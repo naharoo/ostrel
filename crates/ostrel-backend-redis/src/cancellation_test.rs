@@ -29,9 +29,7 @@ fn internal(error: &BackendError) -> &RedisBackendError {
 
 fn result_of(reply: Value) -> Result<CancelResult> {
     let request = request("caller gave up");
-    Cancelling::new(&CallSelector::CallId(call_id()), &request)
-        .unwrap()
-        .result(reply)
+    Cancelling::new(&CallSelector::CallId(call_id()), &request)?.result(reply)
 }
 
 #[test]

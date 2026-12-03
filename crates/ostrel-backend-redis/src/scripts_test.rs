@@ -322,6 +322,13 @@ async fn a_failing_script_reports_the_redis_error() {
         )
         .await
         .unwrap_err();
+    let script = scripts.script(ScriptName::Migrate);
+    let failing_line = script
+        .source
+        .lines()
+        .position(|line| line == "local previous = redis.call('GET', KEYS[1])")
+        .unwrap()
+        + 1;
     assert_eq!(
         error.kind(),
         ErrorKind::Server(ServerErrorKind::ResponseError)
@@ -330,8 +337,8 @@ async fn a_failing_script_reports_the_redis_error() {
         error.detail(),
         Some(
             format!(
-                "Lua redis lib command arguments must be strings or integers script: {}, on @user_script:144.",
-                scripts.script(ScriptName::Migrate).sha
+                "Lua redis lib command arguments must be strings or integers script: {}, on @user_script:{failing_line}.",
+                script.sha
             )
             .as_str()
         )

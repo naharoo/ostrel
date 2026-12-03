@@ -1,37 +1,84 @@
-local call_id = ARGV[1]
-local call = keys.call(call_id)
-local stored = redis.call('HMGET', call, 'state', 'deadline', 'op')
-if not stored[1] then
+local kind, call_id, branch, number = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
+local source = {code = ARGV[5], details = details_of(ARGV[6])}
+local attempt_executed, reason = ARGV[7], ARGV[8]
+
+local call = load_call(call_id)
+if not call or call.outcome then
   return {'stale'}
 end
 local now = backend_now()
-if now < tonumber(stored[2]) or stored[1] == 'COMPLETED' then
-  return {'stale'}
-end
-if stored[1] == 'RUNNING' then
-  return {'attempt_running'}
+local attempts = claimed_attempts(call)
+
+-- A call none of whose attempts was claimed completes; a running one keeps running with the pending outcome
+-- while its attempts stop.
+local function end_call(yields_to_cancel)
+  if call.state == 'RUNNING' then
+    offer_pending(call, attempts, source, yields_to_cancel)
+    stop_live_attempts(call, attempts, reason, now)
+  else
+    complete_call(call, attempts, source, false, now)
+  end
+  return {'applied'}
 end
 
-local unicast = ''
-local branch = redis.call('HMGET', call, branch_field(unicast, 'state'), branch_field(unicast, 'current_attempt'),
-  branch_field(unicast, 'inv'), branch_field(unicast, 'group'))
--- An attempt that was dispatched but never claimed still ended with an outcome of its own.
-local attempts = 0
-if branch[1] ~= 'ADMITTED' and branch[1] ~= 'WAITING' then
-  attempts = tonumber(branch[2])
+if kind == 'deadline' then
+  if now < call.deadline or call.deadline_applied then
+    return {'stale'}
+  end
+  if call.state == 'RUNNING' then
+    redis.call('HSET', call.key, 'deadline_applied', '1')
+    redis.call('ZREM', keys.expiry('CallDeadline'), call_id)
+  end
+  return end_call(false)
 end
-if branch[3] then
-  redis.call('ZREM', keys.queue(stored[3], branch[4]), branch[3])
-  redis.call('DEL', keys.inv(branch[3]))
-  redis.call('ZREM', keys.expiry('Queue'), attempt_id(call_id, unicast, tonumber(branch[2])))
-  redis.call('HDEL', call, branch_field(unicast, 'inv'), branch_field(unicast, 'group'))
+if kind == 'fail_call' then
+  return end_call(false)
 end
-local outcome = cjson.encode({code = 'DEADLINE_EXCEEDED', executed = 'NO', attempts = digits(attempts)})
-redis.call('HSET', call, 'state', 'COMPLETED', 'outcome', outcome,
-  branch_field(unicast, 'state'), 'COMPLETED', branch_field(unicast, 'outcome'), outcome)
-redis.call('ZREM', keys.expiry('Dispatch'), call_id)
-redis.call('ZREM', keys.expiry('CallDeadline'), call_id)
-redis.call('ZREM', keys.calls_active(), call_id)
-redis.call('ZADD', keys.calls_done(), now, call_id)
-publish_call_changed(call_id, 'COMPLETED')
-return {'applied'}
+
+local attempt = live_attempt(attempts, branch, number)
+if not attempt then
+  return {'stale'}
+end
+local record = attempt.record
+
+-- Whether Backend time has reached `timer` after `from`: never for no timer or one ending beyond the time range.
+local function has_run_out(from, timer)
+  if not timer then
+    return false
+  end
+  local due = lease_end(tonumber(from), timer)
+  return due ~= nil and now >= due
+end
+
+local function end_attempt(ended_by)
+  local ended = {code = ended_by.code, executed = attempt_executed, details = ended_by.details}
+  end_attempt_and_call(call, attempts, attempt, ended, ended_by, false, now)
+  return {'applied'}
+end
+
+if kind == 'attempt_lost' then
+  if now < tonumber(record.lease_expires_at) then
+    return {'stale'}
+  end
+  return end_attempt(source)
+end
+if kind == 'stop_grace_ended' then
+  if not record.stopping or not call.pending or not has_run_out(record.stopping.since, call.stop_grace) then
+    return {'stale'}
+  end
+  return end_attempt(call.pending)
+end
+if kind == 'fail_attempt' then
+  return end_attempt(source)
+end
+if kind == 'attempt_timed_out' or kind == 'progress_missed' then
+  local timer, from = call.attempt_timeout, record.claimed_at
+  if kind == 'progress_missed' then
+    timer, from = call.progress_interval, record.progress_from or record.claimed_at
+  end
+  if record.stopping or not has_run_out(from, timer) then
+    return {'stale'}
+  end
+  return end_call(true)
+end
+return redis.error_reply('resolve: unknown resolution ' .. kind)

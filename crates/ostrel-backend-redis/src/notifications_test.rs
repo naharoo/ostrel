@@ -114,10 +114,10 @@ fn reads_a_cancel_of_an_attempt() {
     assert_eq!(
         decode_event(payload.as_bytes()),
         Ok(Event::CancelAttempt {
-            attempt: ostrel_proto::identifiers::AttemptRef {
+            attempt: AttemptRef {
                 call_id,
                 branch: ostrel_proto::identifiers::Branch::Unicast,
-                attempt: ostrel_proto::identifiers::AttemptNumber::try_from(2).unwrap(),
+                attempt: AttemptNumber::try_from(2).unwrap(),
             },
             reason: "caller gave up".to_owned(),
         })

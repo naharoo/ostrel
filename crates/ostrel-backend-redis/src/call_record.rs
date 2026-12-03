@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 
-use ostrel_backend::types::{AttemptRecord, BranchRecord, CallRecord, CallState, SessionId};
+use ostrel_backend::types::{
+    AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, SessionId, StoppingMark,
+};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::identifiers::Ts;
+use ostrel_proto::ostrel::gateway::v1::Progress;
 use redis::Value;
 
+use crate::outcomes::{call_outcome, read_outcome};
 use crate::reply::Fields;
 use crate::scripts::ScriptName;
 
@@ -22,7 +26,7 @@ pub(crate) fn call_state(name: &str) -> Option<CallState> {
 }
 
 /// Reads the `call` script's reply: `absent`, or `call, record, admitted_at, deadline, state, [outcome],
-/// [branch…]`.
+/// [branch…], [cancel], [progress]`, where an empty array is an absent value.
 pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendError> {
     let mut reply = Fields::new(ScriptName::Call, reply)?;
     let tag = reply.text()?;
@@ -36,13 +40,15 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
             let admitted_at = reply.ts()?;
             let deadline = reply.ts()?;
             let state = state(&mut reply)?;
-            let outcome = outcome(reply.nested()?, &init.call_id)?;
+            let outcome = call_outcome(reply.nested()?, &init.call_id)?;
             let branches = reply
                 .nested()?
                 .rows()?
                 .into_iter()
                 .map(|row| branch(row, &init.call_id))
                 .collect::<Result<_>>()?;
+            let cancel = cancel_mark(reply.nested()?)?;
+            let progress = progress(reply.nested()?)?;
             reply.finish()?;
             Ok(Some(CallRecord {
                 init,
@@ -51,11 +57,11 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
                 deadline,
                 wait_until: None,
                 state,
-                cancel: None,
+                cancel,
                 collect: None,
                 branches,
                 decided_outcome: None,
-                progress: None,
+                progress,
                 outcome,
                 expires_at: None,
             }))
@@ -69,20 +75,21 @@ fn state(fields: &mut Fields) -> Result<CallState> {
     call_state(&name).ok_or_else(|| fields.unexpected("a call state", &text_value(&name)))
 }
 
-/// Reads `branch, state, current_attempt, retries, redeliveries, [outcome], [attempt…]`.
+/// Reads `branch, state, current_attempt, retries, redeliveries, [outcome], [attempt…], [pending outcome]`.
 fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
     let branch = row.parse()?;
     let state = state(&mut row)?;
     let current_attempt = row.attempt_number()?;
     let retries = row.number()?;
     let redeliveries = row.number()?;
-    let outcome = outcome(row.nested()?, call_id)?;
+    let outcome = call_outcome(row.nested()?, call_id)?;
     let attempts = row
         .nested()?
         .rows()?
         .into_iter()
         .map(attempt)
         .collect::<Result<_>>()?;
+    let pending_outcome = call_outcome(row.nested()?, call_id)?;
     row.finish()?;
     Ok(BranchRecord {
         branch,
@@ -90,35 +97,14 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         current_attempt,
         retries,
         redeliveries,
-        pending_outcome: None,
+        pending_outcome,
         outcome,
         attempts,
     })
 }
 
-/// Reads nothing, for no outcome, or `code, executed, attempts`; the outcome names its call.
-fn outcome(mut fields: Fields, call_id: &str) -> Result<Option<Outcome>> {
-    if fields.is_empty() {
-        return Ok(None);
-    }
-    let code = fields.text()?;
-    let code = OutcomeCode::from_str_name(&code)
-        .ok_or_else(|| fields.unexpected("an outcome code", &text_value(&code)))?;
-    let executed = fields.text()?;
-    let executed = Executed::from_str_name(&executed)
-        .ok_or_else(|| fields.unexpected("an execution", &text_value(&executed)))?;
-    let attempts = fields.number()?;
-    fields.finish()?;
-    Ok(Some(Outcome {
-        code: code.into(),
-        executed: executed.into(),
-        attempts,
-        call_id: call_id.to_owned(),
-        ..Outcome::default()
-    }))
-}
-
-/// Reads `attempt, group, reg_id, session, node, [label, value, …], claimed_at, lease_expires_at`.
+/// Reads `attempt, group, reg_id, session, node, [label, value, …], claimed_at, lease_expires_at, [stopping],
+/// [outcome], [ended_at]`.
 fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let attempt = row.attempt_number()?;
     let group = row.parse()?;
@@ -134,6 +120,9 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     }
     let claimed_at = row.ts()?;
     let lease_expires_at = row.ts()?;
+    let stopping = stopping_mark(row.nested()?)?;
+    let outcome = read_outcome(row.nested()?)?;
+    let ended_at = optional_ts(row.nested()?)?;
     row.finish()?;
     Ok(AttemptRecord {
         attempt,
@@ -144,10 +133,63 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
         labels,
         claimed_at,
         lease_expires_at,
-        stopping: None,
-        outcome: None,
-        ended_at: None,
+        stopping,
+        outcome,
+        ended_at,
     })
+}
+
+/// Reads nothing, for no cancel, or `requested_at, reason, by`.
+fn cancel_mark(mut fields: Fields) -> Result<Option<CancelMark>> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let mark = CancelMark {
+        requested_at: fields.ts()?,
+        reason: fields.text()?,
+        by: fields.text()?,
+    };
+    fields.finish()?;
+    Ok(Some(mark))
+}
+
+/// Reads nothing, for no progress report, or the latest report encoded.
+fn progress(mut fields: Fields) -> Result<Option<Progress>> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let encoded = fields.bytes()?;
+    let report = <Progress as prost::Message>::decode(encoded.clone()).map_err(|_undecodable| {
+        fields.unexpected(
+            "an encoded ostrel.gateway.v1.Progress",
+            &Value::BulkString(encoded.to_vec()),
+        )
+    })?;
+    fields.finish()?;
+    Ok(Some(report))
+}
+
+/// Reads nothing, for an attempt that is not stopping, or `reason, since`.
+fn stopping_mark(mut fields: Fields) -> Result<Option<StoppingMark>> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let mark = StoppingMark {
+        reason: fields.text()?,
+        since: fields.ts()?,
+    };
+    fields.finish()?;
+    Ok(Some(mark))
+}
+
+/// Reads nothing or one time.
+fn optional_ts(mut fields: Fields) -> Result<Option<Ts>> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let at = fields.ts()?;
+    fields.finish()?;
+    Ok(Some(at))
 }
 
 fn text_value(text: &str) -> Value {

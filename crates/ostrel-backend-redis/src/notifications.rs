@@ -7,6 +7,7 @@ use std::task::{Context, Poll, Waker};
 use futures_core::Stream;
 use ostrel_backend::types::{CallState, Channel, Event, EventStream, QueueGroup, Seq};
 use ostrel_backend::{BackendError, Result};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef};
 use redis::aio::MultiplexedConnection;
 use redis::{Msg, PushInfo, RedisResult};
 
@@ -153,6 +154,14 @@ pub(crate) fn decode_event(payload: &[u8]) -> Result<Event, EventPayloadError> {
             call_id: parsed(&fields, "call_id")?,
             state: state(&fields)?,
         }),
+        "CancelAttempt" => Ok(Event::CancelAttempt {
+            attempt: AttemptRef {
+                call_id: parsed(&fields, "call_id")?,
+                branch: parsed(&fields, "branch")?,
+                attempt: attempt_number(&fields)?,
+            },
+            reason: field(&fields, "reason")?.to_owned(),
+        }),
         _ => Err(EventPayloadError::UnknownEvent {
             event: event.to_owned(),
         }),
@@ -175,6 +184,14 @@ fn queue_group(fields: &BTreeMap<String, String>) -> Result<QueueGroup, EventPay
         return Ok(QueueGroup::Unassigned);
     }
     parsed(fields, "group").map(QueueGroup::Group)
+}
+
+fn attempt_number(fields: &BTreeMap<String, String>) -> Result<AttemptNumber, EventPayloadError> {
+    let number: u32 = parsed(fields, "attempt")?;
+    AttemptNumber::try_from(number).map_err(|_zero| EventPayloadError::InvalidField {
+        field: "attempt",
+        value: number.to_string(),
+    })
 }
 
 fn state(fields: &BTreeMap<String, String>) -> Result<CallState, EventPayloadError> {

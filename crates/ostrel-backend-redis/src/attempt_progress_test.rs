@@ -183,7 +183,7 @@ fn a_reply_that_does_not_name_an_entry_or_has_another_count_of_states_is_unexpec
         (
             states(Vec::new()),
             "one state per heartbeat entry",
-            "array([])",
+            "int(0)",
         ),
         (
             states(vec![Value::Array(vec![text("paused")])]),

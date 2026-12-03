@@ -21,8 +21,11 @@ use ostrel_proto::identifiers::{
 use redis::Value;
 
 use crate::admission::Admitting;
+use crate::attempt_progress::Renewing;
 use crate::call_record::stored_call;
+use crate::cancellation::Cancelling;
 use crate::claim::Claiming;
+use crate::completion::{Completing, completion};
 use crate::connection::CommandPool;
 use crate::contracts::{
     contract_changes, delete_contract_args, put_outcome, put_revision_args, revision_history,
@@ -37,7 +40,7 @@ use crate::layout::{check_migration_target, migration_outcome, parse_layout};
 use crate::membership::{Listing, Registering, deregister_args, group_members, leases, renew_args};
 use crate::nodes::{Heartbeat, live_nodes, node_leave_args};
 use crate::notifications::Notifications;
-use crate::resolution::DeadlineOfCall;
+use crate::resolution::{Resolving, transition};
 use crate::scripts::{ScriptArgs, ScriptName, Scripts};
 use crate::settings::RedisSettings;
 use crate::time::{NonDecreasing, TimeSource, ts_from_reply};
@@ -308,26 +311,24 @@ impl Backend for RedisBackend {
         claiming.invocations(self.run(ScriptName::Claim, &claiming.args()).await?)
     }
 
-    async fn complete(
-        &self,
-        _a: &AttemptRef,
-        _r: AttemptResult,
-        _next: Next,
-    ) -> Result<Completion> {
-        not_implemented("complete")
+    async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
+        let completing = Completing::new(a, &r, &next)?;
+        completion(self.run(ScriptName::Complete, &completing.args()).await?)
     }
 
     async fn resolve(&self, r: Resolve) -> Result<Transition> {
-        let deadline = DeadlineOfCall::new(&r)?;
-        deadline.transition(self.run(ScriptName::Resolve, &deadline.args()).await?)
+        let resolving = Resolving::new(&r)?;
+        transition(self.run(ScriptName::Resolve, &resolving.args()).await?)
     }
 
-    async fn progress(&self, _p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
-        not_implemented("progress")
+    async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
+        let renewing = Renewing::new(p)?;
+        renewing.states(self.run(ScriptName::Progress, &renewing.args()).await?)
     }
 
-    async fn cancel(&self, _s: CallSelector, _c: CancelRequest) -> Result<CancelResult> {
-        not_implemented("cancel")
+    async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult> {
+        let cancelling = Cancelling::new(&s, &c)?;
+        cancelling.result(self.run(ScriptName::Cancel, &cancelling.args()).await?)
     }
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
