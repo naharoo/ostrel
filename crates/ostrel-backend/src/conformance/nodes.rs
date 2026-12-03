@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::NodeId;
 
-use super::samples::{group, node, op, registration, session};
+use super::samples::{group, node, op, registration, session, subjects};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
-use crate::types::{Expired, ExpiryKind, ExpirySubject, NodeInfo, Registration};
+use crate::types::{ExpiryKind, ExpirySubject, NodeInfo, Registration};
 use crate::{Backend, BackendError};
 
 const NODE_TTL: Duration = Duration::from_secs(15);
@@ -13,13 +13,6 @@ const CLAIM_TTL: Duration = Duration::from_secs(30);
 fn by_node_id(mut nodes: Vec<NodeInfo>) -> Vec<NodeInfo> {
     nodes.sort_by_key(|info| info.node_id);
     nodes
-}
-
-fn subjects(claimed: &[Expired]) -> Vec<(ExpiryKind, ExpirySubject)> {
-    claimed
-        .iter()
-        .map(|expired| (expired.kind(), expired.subject().clone()))
-        .collect()
 }
 
 pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<

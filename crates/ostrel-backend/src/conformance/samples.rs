@@ -5,11 +5,17 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_proto::canonical_descriptor_set::ContentHash;
-use ostrel_proto::identifiers::{ContractPackage, GroupName, NodeId, OpId, RegId, Ts};
+use ostrel_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, GroupName, NodeId, OpId, RegId, Ts,
+};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_proto::ostrel::{Delivery, Dispatch};
 
 use super::conformance_start;
 use crate::types::{
-    Cursor, NodeInfo, Page, Registration, RevisionNumber, RevisionWrite, Seq, SessionId,
+    ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject, NewCall,
+    NodeInfo, Page, Registration, RevisionNumber, RevisionWrite, Seq, SessionId, Target,
 };
 
 /// The lease every sample registration asks for.
@@ -110,6 +116,121 @@ pub(crate) fn registration(
         labels: BTreeMap::from([("zone".to_owned(), "a".to_owned())]),
         lease_ttl: LEASE_TTL,
     }
+}
+
+/// How long after admission every sample call's `Dispatch` watchdog is due.
+pub(crate) const DISPATCH_GRACE: Duration = Duration::from_secs(5);
+
+/// How long every sample call may take from its admission.
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_millis(CALL_TIMEOUT_MS);
+
+const CALL_TIMEOUT_MS: u64 = 60_000;
+
+/// The attempt lease every sample claim asks for.
+pub(crate) const ATTEMPT_LEASE_TTL: Duration = Duration::from_secs(30);
+
+/// A new unicast, at-most-once request-response call of `op`, admitted at `admitted_at`: its deadline is
+/// [`CALL_TIMEOUT`] later, it has no attempt timeout, progress interval or idempotency key, and its request,
+/// metadata, forward blob and trace name the call, so every call's are its own.
+pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
+    let call_id = CallId::generate();
+    NewCall {
+        call_id,
+        op: op.clone(),
+        record: CallRecordInit {
+            call_id: call_id.to_string(),
+            op_id: op.to_string(),
+            contract: op.package().to_string(),
+            revision: 1,
+            content_hash: SAMPLE_CONTENT_HASH.to_owned(),
+            exchange_pattern: ExchangePattern::RequestResponse.into(),
+            policy: Some(PolicySnapshot {
+                dispatch: Dispatch::Unicast.into(),
+                delivery: Delivery::AtMostOnce.into(),
+                timeout_ms: CALL_TIMEOUT_MS,
+                ..PolicySnapshot::default()
+            }),
+            tenant: "tenant-a".to_owned(),
+            scope: "client-a".to_owned(),
+            client_id: "client-a".to_owned(),
+            request: format!("request of {call_id}").into_bytes(),
+            forward: format!("forward of {call_id}").into_bytes(),
+            metadata: format!("metadata of {call_id}").into_bytes(),
+            trace: Some(TraceContext {
+                traceparent: format!("traceparent of {call_id}"),
+                tracestate: String::new(),
+                baggage: String::new(),
+            }),
+            caller_node: "caller-node".to_owned(),
+            ..CallRecordInit::default()
+        },
+        deadline: later(admitted_at, CALL_TIMEOUT),
+        dispatch_grace: DISPATCH_GRACE,
+        dedup: None,
+        quotas: Vec::new(),
+    }
+}
+
+const SAMPLE_CONTENT_HASH: &str =
+    "sha256:0000000000000000000000000000000000000000000000000000000000000001";
+
+/// The first dispatch of a unicast call into `group`'s queue.
+pub(crate) fn dispatch_to(group: &GroupName, queue_expires_at: Ts) -> DispatchSpec {
+    DispatchSpec {
+        target: Target::Group {
+            branch: Branch::Unicast,
+            group: group.clone(),
+        },
+        attempt: AttemptNumber::FIRST,
+        queue_expires_at,
+        avoid_session: None,
+        collect: None,
+    }
+}
+
+/// A claim of up to `max` invocations for `registration` by its own Session and node.
+pub(crate) fn claim_request(registration: &Registration, claim_id: &str, max: u32) -> ClaimRequest {
+    ClaimRequest {
+        claim_id: parse::<ClaimId>(claim_id),
+        reg_id: registration.reg_id,
+        session_id: registration.session_id.clone(),
+        node_id: registration.node_id,
+        max,
+        lease_ttl: ATTEMPT_LEASE_TTL,
+    }
+}
+
+/// Attempt `attempt` of a unicast call.
+#[expect(
+    clippy::expect_used,
+    reason = "conformance tests name attempt numbers as positive literals"
+)]
+pub(crate) fn unicast_attempt(call_id: CallId, attempt: u32) -> AttemptRef {
+    AttemptRef {
+        call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::try_from(attempt).expect("a sample attempt number is positive"),
+    }
+}
+
+/// The kind and subject of each claimed expiry entry, in order: what a conformance test compares, as entry ids
+/// are the adapter's own.
+pub(crate) fn subjects(claimed: &[Expired]) -> Vec<(ExpiryKind, ExpirySubject)> {
+    claimed
+        .iter()
+        .map(|expired| (expired.kind(), expired.subject().clone()))
+        .collect()
+}
+
+/// `at` moved back by `by`.
+#[expect(
+    clippy::expect_used,
+    reason = "conformance tests move time back by seconds from 2026, far within the backend time range"
+)]
+pub(crate) fn earlier(at: Ts, by: Duration) -> Ts {
+    let by_micros =
+        i64::try_from(by.as_micros()).expect("a test duration fits in i64 microseconds");
+    Ts::try_from(at.unix_micros() - by_micros).expect("a test time is a valid backend time")
 }
 
 pub(crate) fn first_page(limit: NonZeroU32) -> Page {

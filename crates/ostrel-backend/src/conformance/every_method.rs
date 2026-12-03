@@ -277,6 +277,7 @@ impl Samples {
             op: self.op.clone(),
             record: CallRecordInit::default(),
             deadline: self.at,
+            dispatch_grace: self.ttl,
             dedup: None,
             quotas: Vec::new(),
         }

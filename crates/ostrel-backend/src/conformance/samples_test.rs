@@ -91,3 +91,128 @@ fn sample_nodes_start_at_the_conformance_start() {
 fn a_sample_cursor_has_the_given_text() {
     assert_eq!(cursor("after-1").as_str(), "after-1");
 }
+
+#[test]
+fn a_sample_call_is_a_unicast_at_most_once_request_response_call_whose_record_names_it() {
+    let create = op("acme.orders.v1.Orders/Create");
+    let admitted_at = conformance_start();
+
+    let call = new_call(&create, admitted_at);
+
+    assert_eq!(call.op, create);
+    assert_eq!(call.record.call_id, call.call_id.to_string());
+    assert_eq!(call.record.op_id, "acme.orders.v1.Orders/Create");
+    assert_eq!(call.record.contract, "acme.orders.v1");
+    assert_eq!(call.record.revision, 1);
+    assert_eq!(
+        call.record.exchange_pattern,
+        i32::from(ExchangePattern::RequestResponse)
+    );
+    let policy = call.record.policy.clone().unwrap();
+    assert_eq!(policy.dispatch, i32::from(Dispatch::Unicast));
+    assert_eq!(policy.delivery, i32::from(Delivery::AtMostOnce));
+    assert_eq!(policy.timeout_ms, 60_000);
+    assert_eq!(policy.attempt_timeout_ms, None);
+    assert_eq!(policy.progress_interval_ms, None);
+    assert_eq!(call.deadline, later(admitted_at, CALL_TIMEOUT));
+    assert_eq!(call.dispatch_grace, DISPATCH_GRACE);
+    assert_eq!(call.dedup, None);
+    assert_eq!(call.quotas, Vec::new());
+    assert_eq!(call.record.idempotency_key, "");
+}
+
+#[test]
+fn every_sample_call_has_its_own_id_request_and_trace() {
+    let create = op("acme.orders.v1.Orders/Create");
+
+    let first = new_call(&create, conformance_start());
+    let second = new_call(&create, conformance_start());
+
+    assert_ne!(first.call_id, second.call_id);
+    assert_ne!(first.record.request, second.record.request);
+    assert_ne!(first.record.metadata, second.record.metadata);
+    assert_ne!(first.record.forward, second.record.forward);
+    assert_ne!(first.record.trace, second.record.trace);
+}
+
+#[test]
+fn a_sample_dispatch_is_the_first_attempt_of_a_unicast_call_into_one_group() {
+    let at = conformance_start();
+
+    let spec = dispatch_to(&group("default"), at);
+
+    assert_eq!(
+        spec,
+        DispatchSpec {
+            target: Target::Group {
+                branch: Branch::Unicast,
+                group: group("default"),
+            },
+            attempt: AttemptNumber::FIRST,
+            queue_expires_at: at,
+            avoid_session: None,
+            collect: None,
+        }
+    );
+}
+
+#[test]
+fn a_sample_claim_is_by_the_registrations_own_session_and_node() {
+    let r = registration(
+        &session("s1"),
+        NodeId::generate(),
+        &group("default"),
+        &[op("acme.orders.v1.Orders/Create")],
+    );
+
+    let claim = claim_request(&r, "claim-1", 3);
+
+    assert_eq!(
+        claim,
+        ClaimRequest {
+            claim_id: ClaimId::try_from("claim-1").unwrap(),
+            reg_id: r.reg_id,
+            session_id: r.session_id.clone(),
+            node_id: r.node_id,
+            max: 3,
+            lease_ttl: ATTEMPT_LEASE_TTL,
+        }
+    );
+}
+
+#[test]
+fn a_sample_attempt_is_of_the_unicast_branch() {
+    let call_id = CallId::generate();
+
+    let attempt = unicast_attempt(call_id, 2);
+
+    assert_eq!(attempt.call_id, call_id);
+    assert_eq!(attempt.branch, Branch::Unicast);
+    assert_eq!(attempt.attempt.get(), 2);
+}
+
+#[test]
+fn subjects_lists_each_claimed_entry_by_kind_and_subject() {
+    let call_id = CallId::generate();
+    let entry = Expired::new(
+        crate::types::ExpiryId::try_from("e-1").unwrap(),
+        ExpiryKind::CallDeadline,
+        ExpirySubject::Call(call_id),
+    )
+    .unwrap();
+
+    assert_eq!(
+        subjects(&[entry]),
+        vec![(ExpiryKind::CallDeadline, ExpirySubject::Call(call_id))]
+    );
+}
+
+#[test]
+fn earlier_moves_a_time_back_by_whole_microseconds() {
+    let at = Ts::try_from(2_010).unwrap();
+
+    assert_eq!(
+        earlier(at, Duration::from_millis(2)),
+        Ts::try_from(10).unwrap()
+    );
+}
