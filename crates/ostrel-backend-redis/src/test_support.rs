@@ -213,7 +213,7 @@ impl FakeSecrets {
         *self
             .reads
             .lock()
-            .unwrap()
+            .map_err(|_poisoned| io::Error::other("the read counts are poisoned"))?
             .entry(path.to_owned())
             .or_default() += 1;
         self.files

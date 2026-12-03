@@ -5,6 +5,8 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_proto::identifiers::ContractPackage;
 use redis::{ErrorKind, RedisError, ServerErrorKind};
 
+use crate::tls::CertificateProblem;
+
 /// Why the Redis Backend failed; reported as the source of a [`BackendError::Internal`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RedisBackendError {
@@ -75,6 +77,17 @@ impl From<RedisBackendError> for BackendError {
 pub enum ConnectError {
     #[error("cannot connect to Redis")]
     Unreachable {
+        #[source]
+        source: RedisError,
+    },
+    #[error("Redis presented a TLS certificate the node rejects: {problem}")]
+    ServerCertificateRejected {
+        problem: CertificateProblem,
+        #[source]
+        source: RedisError,
+    },
+    #[error("the TLS handshake with Redis failed")]
+    TlsHandshakeFailed {
         #[source]
         source: RedisError,
     },

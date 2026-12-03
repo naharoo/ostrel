@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use redis::{
 };
 
 use crate::keys::{KeyPrefix, KeyPrefixError};
+use crate::tls::{InvalidPem, RedisTls, ServerCheck, Transport};
 
 /// How the adapter reaches Redis and names its keys, with every secret resolved.
 #[derive(Debug)]
@@ -26,9 +28,11 @@ pub struct RedisSettings {
 pub enum RedisTarget {
     Standalone(ConnectionInfo),
     /// The URL's host is not used: the sentinels name the primary. Its credentials and database apply to it.
+    /// With TLS, both the sentinels and the primary are reached over it.
     Sentinel {
         master_name: String,
         client: SentinelClient,
+        transport: Transport,
     },
 }
 
@@ -41,8 +45,42 @@ pub enum SettingsError {
         #[source]
         source: RedisError,
     },
-    #[error("TLS connections to Redis are not supported yet")]
-    TlsNotSupported,
+    #[error(
+        "backend.redis.url must not turn off certificate checks with #insecure; set backend.redis.tls.insecure_skip_verify instead"
+    )]
+    InsecureUrlFragment,
+    #[error("TLS cannot secure the Unix socket that backend.redis.url names")]
+    TlsOverUnixSocket,
+    #[error("backend.redis.tls settings need backend.redis.tls.enabled")]
+    TlsSettingsWithoutTls,
+    #[error(
+        "backend.redis.tls.ca_file is unused while backend.redis.tls.insecure_skip_verify is set"
+    )]
+    CaFileWithInsecureSkipVerify,
+    #[error("cannot read backend.redis.tls.ca_file")]
+    CaFile(#[source] SecretResolutionError),
+    #[error("backend.redis.tls.ca_file is not valid PEM")]
+    CaFileInvalid(#[source] InvalidPem),
+    #[error("backend.redis.tls.ca_file holds no PEM certificate")]
+    CaFileWithoutCertificates,
+    #[error("cannot read backend.redis.tls.client_cert.cert_file")]
+    ClientCertFile(#[source] SecretResolutionError),
+    #[error("backend.redis.tls.client_cert.cert_file is not valid PEM")]
+    ClientCertInvalid(#[source] InvalidPem),
+    #[error("backend.redis.tls.client_cert.cert_file holds no PEM certificate")]
+    ClientCertWithoutCertificates,
+    #[error("cannot read backend.redis.tls.client_cert.key")]
+    ClientKey(#[source] SecretResolutionError),
+    /// Carries no source: the PEM parser's error can quote a line of the key.
+    #[error("backend.redis.tls.client_cert.key is not a PEM private key")]
+    ClientKeyInvalid,
+    #[error("backend.redis.tls.client_cert.key is not the key of the certificate in cert_file")]
+    ClientKeyMismatch(#[source] rustls::Error),
+    #[error("invalid TLS settings")]
+    Tls {
+        #[source]
+        source: RedisError,
+    },
     #[error(transparent)]
     KeyPrefix(#[from] KeyPrefixError),
     #[error("backend.redis.pool_size must be at least 1")]
@@ -85,14 +123,14 @@ impl RedisSettings {
         config: &RedisConfig,
         secrets: &SecretSource<'_>,
     ) -> Result<Self, SettingsError> {
-        if config.tls.enabled {
-            return Err(SettingsError::TlsNotSupported);
-        }
+        let tls = RedisTls::from_config(&config.tls, secrets)?;
         let url = config.url.resolve(secrets).map_err(SettingsError::Url)?;
         let url = String::from_utf8_lossy(url.expose());
         let target = match (config.mode, &config.sentinel) {
-            (RedisMode::Standalone, None) => RedisTarget::standalone(&url)?,
-            (RedisMode::Sentinel, Some(sentinel)) => sentinel_target(sentinel, &url, secrets)?,
+            (RedisMode::Standalone, None) => RedisTarget::standalone_over(&url, tls.as_ref())?,
+            (RedisMode::Sentinel, Some(sentinel)) => {
+                sentinel_target(sentinel, &url, secrets, tls.as_ref())?
+            }
             (RedisMode::Sentinel, None) => return Err(SettingsError::SentinelSectionMissing),
             (RedisMode::Standalone, Some(_)) => return Err(SettingsError::SentinelSectionUnused),
         };
@@ -103,31 +141,86 @@ impl RedisSettings {
             config.command_timeout.into(),
         )
     }
+
+    /// How the node's connections to Redis travel, for the startup warning [`Transport::warning`] gives.
+    pub fn transport(&self) -> Transport {
+        self.target.transport()
+    }
 }
 
 impl RedisTarget {
+    /// One server, over TLS verified by the system's root certificates when the URL's scheme is `rediss` or
+    /// `valkeys`, in plain text otherwise.
     pub fn standalone(url: &str) -> Result<Self, SettingsError> {
-        Ok(Self::Standalone(parse_url(url)?))
+        Self::standalone_over(url, None)
     }
 
+    /// One server, over `tls` whatever the URL's scheme.
+    pub fn standalone_with_tls(url: &str, tls: &RedisTls) -> Result<Self, SettingsError> {
+        Self::standalone_over(url, Some(tls))
+    }
+
+    fn standalone_over(url: &str, tls: Option<&RedisTls>) -> Result<Self, SettingsError> {
+        let info = parse_url(url)?;
+        let secured = match tls_for(&info, tls) {
+            Some(tls) => tls.secure(info)?,
+            None => info,
+        };
+        Ok(Self::Standalone(secured))
+    }
+
+    /// The primary the sentinels name, over `tls`, or over TLS verified by the system's root certificates
+    /// when the URL's scheme asks for it.
     pub fn sentinel(
         master_name: &str,
         sentinels: &[HostPort],
         sentinel_password: Option<&str>,
         primary_url: &str,
+        tls: Option<&RedisTls>,
     ) -> Result<Self, SettingsError> {
         let primary = parse_url(primary_url)?;
+        let tls = tls_for(&primary, tls);
         let client = sentinel_client(
             master_name,
             sentinels,
             sentinel_password,
             primary.redis_settings(),
+            tls.as_deref(),
         )
         .map_err(|source| SettingsError::Sentinel { source })?;
         Ok(Self::Sentinel {
             master_name: master_name.to_owned(),
             client,
+            transport: tls.map_or(Transport::Plaintext, |tls| tls.transport()),
         })
+    }
+
+    pub fn transport(&self) -> Transport {
+        match self {
+            Self::Standalone(info) => {
+                let ConnectionAddr::TcpTls { insecure, .. } = info.addr() else {
+                    return Transport::Plaintext;
+                };
+                Transport::Tls(if *insecure {
+                    ServerCheck::Skip
+                } else {
+                    ServerCheck::Verify
+                })
+            }
+            Self::Sentinel { transport, .. } => *transport,
+        }
+    }
+}
+
+/// The configured TLS, else TLS verified by the system's root certificates when the URL's scheme asks for it.
+fn tls_for<'tls>(
+    info: &ConnectionInfo,
+    configured: Option<&'tls RedisTls>,
+) -> Option<Cow<'tls, RedisTls>> {
+    match (configured, info.addr()) {
+        (Some(tls), _) => Some(Cow::Borrowed(tls)),
+        (None, ConnectionAddr::TcpTls { .. }) => Some(Cow::Owned(RedisTls::system_roots())),
+        (None, _) => None,
     }
 }
 
@@ -136,14 +229,31 @@ fn sentinel_client(
     sentinels: &[HostPort],
     sentinel_password: Option<&str>,
     primary: &RedisConnectionInfo,
+    tls: Option<&RedisTls>,
 ) -> RedisResult<SentinelClient> {
-    let sentinels = sentinels
-        .iter()
-        .map(|sentinel| ConnectionAddr::Tcp(sentinel.host().to_owned(), sentinel.port()));
+    let sentinels = sentinels.iter().map(|sentinel| {
+        let (host, port) = (sentinel.host().to_owned(), sentinel.port());
+        match tls {
+            Some(_) => ConnectionAddr::TcpTls {
+                host,
+                port,
+                insecure: false,
+                tls_params: None,
+            },
+            None => ConnectionAddr::Tcp(host, port),
+        }
+    });
     let mut builder =
         SentinelClientBuilder::new(sentinels, master_name, SentinelServerType::Master)?
             .set_client_to_redis_db(primary.db())
             .set_client_to_redis_protocol(primary.protocol());
+    if let Some(tls) = tls {
+        builder = builder
+            .set_client_to_sentinel_tls_mode(tls.mode())
+            .set_client_to_sentinel_certificates(tls.certificates())
+            .set_client_to_redis_tls_mode(tls.mode())
+            .set_client_to_redis_certificates(tls.certificates());
+    }
     if let Some(username) = primary.username() {
         builder = builder.set_client_to_redis_username(username);
     }
@@ -160,6 +270,7 @@ fn sentinel_target(
     sentinel: &SentinelConfig,
     primary_url: &str,
     secrets: &SecretSource<'_>,
+    tls: Option<&RedisTls>,
 ) -> Result<RedisTarget, SettingsError> {
     let password = sentinel
         .password
@@ -173,13 +284,14 @@ fn sentinel_target(
         &sentinel.nodes,
         password.as_deref(),
         primary_url,
+        tls,
     )
 }
 
 /// Commands go over RESP3, which every supported server speaks.
 fn parse_url(url: &str) -> Result<ConnectionInfo, SettingsError> {
-    if redis::parse_redis_url(url).is_some_and(|url| matches!(url.scheme(), "rediss" | "valkeys")) {
-        return Err(SettingsError::TlsNotSupported);
+    if redis::parse_redis_url(url).is_some_and(|url| url.fragment() == Some("insecure")) {
+        return Err(SettingsError::InsecureUrlFragment);
     }
     let info = url
         .into_connection_info()
@@ -195,9 +307,14 @@ impl fmt::Debug for RedisTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Standalone(info) => f.debug_tuple("Standalone").field(info).finish(),
-            Self::Sentinel { master_name, .. } => f
+            Self::Sentinel {
+                master_name,
+                transport,
+                ..
+            } => f
                 .debug_struct("Sentinel")
                 .field("master_name", master_name)
+                .field("transport", transport)
                 .finish_non_exhaustive(),
         }
     }

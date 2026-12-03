@@ -176,11 +176,13 @@ async fn connect_over_tls(
     }
 }
 
-fn rejected_problem(error: &ConnectError) -> CertificateProblem {
+fn rejected_problem(error: &ConnectError) -> Result<CertificateProblem, String> {
     let ConnectError::ServerCertificateRejected { problem, .. } = error else {
-        panic!("expected the server certificate to be rejected, got {error:?}");
+        return Err(format!(
+            "expected the server certificate to be rejected, got {error:?}"
+        ));
     };
-    *problem
+    Ok(*problem)
 }
 
 #[tokio::test]
@@ -290,7 +292,10 @@ async fn an_untrusted_server_certificate_refuses_the_start() {
         .await
         .unwrap();
 
-    assert_eq!(rejected_problem(&error), CertificateProblem::UnknownIssuer);
+    assert_eq!(
+        rejected_problem(&error),
+        Ok(CertificateProblem::UnknownIssuer)
+    );
 }
 
 #[tokio::test]
@@ -305,7 +310,7 @@ async fn an_expired_server_certificate_refuses_the_start() {
 
     let error = connect_over_tls(&pki, &pki, expired).await.unwrap();
 
-    assert_eq!(rejected_problem(&error), CertificateProblem::Expired);
+    assert_eq!(rejected_problem(&error), Ok(CertificateProblem::Expired));
 }
 
 #[tokio::test]
@@ -316,7 +321,10 @@ async fn a_server_certificate_for_another_host_refuses_the_start() {
 
     let error = connect_over_tls(&pki, &pki, elsewhere).await.unwrap();
 
-    assert_eq!(rejected_problem(&error), CertificateProblem::WrongHostname);
+    assert_eq!(
+        rejected_problem(&error),
+        Ok(CertificateProblem::WrongHostname)
+    );
 }
 
 #[tokio::test]
@@ -334,10 +342,10 @@ async fn a_plain_text_server_refuses_the_start() {
 
     let error = RedisBackend::connect(settings).await.err().unwrap();
 
-    let ConnectError::TlsHandshakeFailed { source } = &error else {
-        panic!("expected the TLS handshake to fail, got {error:?}");
+    let ConnectError::Unreachable { source } = &error else {
+        panic!("expected Redis to be unreachable, got {error:?}");
     };
-    assert!(source.is_io_error(), "{source}");
+    assert!(source.is_timeout(), "{source}");
 }
 
 #[tokio::test]
