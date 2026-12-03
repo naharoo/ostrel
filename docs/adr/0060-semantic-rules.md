@@ -78,7 +78,7 @@ The rules that judge values on purpose left unchecked by the Op Policy model ([A
 
 - The pipeline step that resolves effective policies can pass them straight to `SemanticRules::check`. Startup re-validation can use the same function to mark ops INVALID.
 - The options of a service and an rpc are read with the shared `contract_descriptor::read_service_defaults` and `read_op_options` ([ADR 0061](0061-breaking-change-check-and-responder-compatibility.md)), which keep custom options ([ADR 0045](0045-descriptor-canonicalisation.md)); the push and check pipeline resolves each op's policy from them and passes it to `SemanticRules::check`. The tests resolve their contracts the same way.
-- An op cannot unset an inherited idempotency key source, group selection `target` or non-empty list. A service with streaming rpcs therefore cannot put idempotency in `(ostrel.service_defaults)`. A cluster default `target` makes every op that does not use `TARGETED` mode break `TARGET_ONLY_TARGETED`.
+- An op cannot unset an inherited idempotency key source, group selection `target` or non-empty list. A service with streaming rpcs therefore cannot put idempotency in `(ostrel.service_defaults)`. A cluster default `target` makes every op that does not use `TARGETED` mode break `TARGET_ONLY_TARGETED`. The maintainer decided to keep it so: no layer can unset a field, and such settings belong on the rpcs that need them (spec §10.1). An explicit unset, or inheritance scoped to the ops a setting suits, was declined.
 - No new dependency: `prost-reflect` and the dev-dependency `protox` were already in `ostrel-registry`.
 
 ## Alternatives considered
