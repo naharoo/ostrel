@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use ostrel_backend::BackendError;
+use ostrel_backend::types::AppErrorBlob;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_proto::identifiers::{GroupName, NodeId};
 use redis::AsyncCommands;
@@ -330,7 +331,10 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "admit",
         "dispatch",
         "claim_invocations",
+        "complete",
         "resolve",
+        "progress",
+        "cancel",
         "call",
         "claim_expired",
         "subscribe",
@@ -350,7 +354,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 19);
+    assert_eq!(called.len() - implemented.len(), 16);
 }
 
 const ORDERS: &str = "acme.orders.v1";
@@ -1189,6 +1193,166 @@ async fn dispatch_and_claim_publish_on_the_channels_of_the_call_and_its_queue() 
     }
 }
 
+#[tokio::test]
+async fn admit_stores_the_stop_grace_in_microseconds() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    call.record.stop_grace_ms = 5_000;
+    let without = sample_call();
+
+    backend.admit(call.clone()).await.unwrap();
+    backend.admit(without.clone()).await.unwrap();
+
+    assert_eq!(
+        hash_field(&redis, &format!("test:call:{}", call.call_id), "stop_grace").await,
+        Some("5000000".to_owned())
+    );
+    assert_eq!(
+        hash_field(
+            &redis,
+            &format!("test:call:{}", without.call_id),
+            "stop_grace"
+        )
+        .await,
+        None
+    );
+}
+
+/// Registers a responder, admits and queues `call` and has the responder claim it; returns the claimed attempt.
+async fn run_call(redis: &TestRedis, backend: &RedisBackend, call: &NewCall) -> AttemptRef {
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    backend.admit(call.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    let mut claimed = backend
+        .claim_invocations(claim_of(&r, &format!("claim-of-{}", call.call_id), 1))
+        .await
+        .unwrap();
+    claimed.pop().unwrap().attempt_ref
+}
+
+#[tokio::test]
+async fn completing_a_running_call_releases_its_attempt_and_moves_it_to_the_completed_calls() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let attempt = run_call(&redis, &backend, &call).await;
+
+    let completion = backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"order 42"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(completion, Completion::Accepted { is_final: true });
+    for index in [
+        "test:exp:AttemptLease",
+        "test:exp:CallDeadline",
+        "test:calls:active",
+    ] {
+        assert_eq!(scored(&redis, index).await, [], "{index}");
+    }
+    let done: Vec<String> = redis
+        .admin()
+        .await
+        .zrange("test:calls:done", 0, -1)
+        .await
+        .unwrap();
+    assert_eq!(done, [call.call_id.to_string()]);
+    let call_key = format!("test:call:{}", call.call_id);
+    for (field, value) in [("state", "COMPLETED"), ("br::state", "COMPLETED")] {
+        assert_eq!(
+            hash_field(&redis, &call_key, field).await.as_deref(),
+            Some(value),
+            "{field}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_declared_error_payload_of_any_bytes_is_read_back_as_stored() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let attempt = run_call(&redis, &backend, &call).await;
+    let every_byte: Vec<u8> = (0..=255).collect();
+    let declared = ostrel_proto::ostrel::gateway::v1::AppError {
+        r#type: "acme.orders.v1.Ünavailable \"quoted\" \\ /".to_owned(),
+        payload: every_byte,
+        retryable: false,
+        message: "line\nbreak\u{0}nul".to_owned(),
+    };
+
+    backend
+        .complete(
+            &attempt,
+            AttemptResult::AppError {
+                err: AppErrorBlob(Bytes::from(prost::Message::encode_to_vec(&declared))),
+                retryable: false,
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    assert_eq!(
+        record.outcome.and_then(|outcome| outcome.app_error),
+        Some(declared.clone())
+    );
+    assert_eq!(
+        record.branches[0].attempts[0]
+            .outcome
+            .as_ref()
+            .and_then(|outcome| outcome.app_error.clone()),
+        Some(declared)
+    );
+}
+
+#[tokio::test]
+async fn a_progress_report_of_any_text_is_read_back_as_reported() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let attempt = run_call(&redis, &backend, &call).await;
+    let report = ostrel_proto::ostrel::gateway::v1::Progress {
+        percent: Some(0),
+        message: "ünïcode \"quoted\"\n\u{0}".to_owned(),
+        at: None,
+    };
+
+    let states = backend
+        .progress(&[AttemptProgress {
+            attempt_ref: attempt,
+            session_id: SessionId::try_from("s1").unwrap(),
+            node_id: NodeId::generate(),
+            lease_ttl: Duration::from_secs(30),
+            progress: Some(report.clone()),
+        }])
+        .await
+        .unwrap();
+
+    assert_eq!(states, [AttemptState::Running]);
+    assert_eq!(
+        backend
+            .call(&call.call_id)
+            .await
+            .unwrap()
+            .and_then(|record| record.progress),
+        Some(report)
+    );
+}
+
 #[cfg(feature = "test-clock")]
 mod test_clock {
     use std::time::Duration;
@@ -1475,5 +1639,96 @@ mod test_clock {
             format!("a ttl of 5s from {now} ends beyond the backend time range")
         );
         assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+    }
+
+    /// Admits `call` with its deadline at the limit, queues it and has a responder claim it.
+    async fn run_until_the_limit(backend: &RedisBackend, call: &mut NewCall) -> AttemptRef {
+        let r = registration("default");
+        backend.register(r.clone()).await.unwrap();
+        call.deadline = Ts::try_from(LIMIT).unwrap();
+        backend.admit(call.clone()).await.unwrap();
+        backend
+            .dispatch(&call.call_id, to_default(call.deadline))
+            .await
+            .unwrap();
+        let mut claimed = backend
+            .claim_invocations(claim_of(&r, "claim-1", 1))
+            .await
+            .unwrap();
+        claimed.pop().unwrap().attempt_ref
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_whose_lease_ends_beyond_the_limit_is_invalid_and_renews_nothing() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, LIMIT - 40_000_000).await;
+        let mut call = sample_call();
+        let attempt = run_until_the_limit(&backend, &mut call).await;
+        let renewing_at = clock.advance(Duration::from_secs(1)).unwrap();
+        let before = scored(&redis, "test:exp:AttemptLease").await;
+        let entry = |lease_ttl| AttemptProgress {
+            attempt_ref: attempt.clone(),
+            session_id: SessionId::try_from("s2").unwrap(),
+            node_id: NodeId::generate(),
+            lease_ttl,
+            progress: None,
+        };
+
+        let error = backend
+            .progress(&[
+                entry(Duration::from_secs(1)),
+                entry(Duration::from_secs(60)),
+            ])
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            invalid_detail(error),
+            format!("a ttl of 60s from {renewing_at} ends beyond the backend time range")
+        );
+        assert_eq!(scored(&redis, "test:exp:AttemptLease").await, before);
+        let record = backend.call(&call.call_id).await.unwrap().unwrap();
+        assert_eq!(
+            record.branches[0].attempts[0].session_id,
+            SessionId::try_from("s1").unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stop_grace_ending_beyond_the_limit_gets_no_entry_and_never_ends() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, LIMIT - 40_000_000).await;
+        let mut call = sample_call();
+        call.record.stop_grace_ms = 60_000;
+        let attempt = run_until_the_limit(&backend, &mut call).await;
+
+        let cancelled = backend
+            .cancel(
+                CallSelector::CallId(call.call_id),
+                CancelRequest {
+                    reason: "caller gave up".to_owned(),
+                    by: "client-a".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        clock.set(Ts::try_from(LIMIT).unwrap()).unwrap();
+        let grace_ended = backend
+            .resolve(Resolve {
+                reason: ostrel_backend::types::ResolveReason::StopGraceExpired,
+                target: ostrel_backend::types::ResolveTarget::Attempt(attempt),
+                next: Next::Final,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            cancelled,
+            CancelResult::Stopping {
+                call_id: call.call_id
+            }
+        );
+        assert_eq!(scored(&redis, "test:exp:StopGrace").await, []);
+        assert_eq!(grace_ended, Transition::Stale);
     }
 }

@@ -1,9 +1,12 @@
 //! A Redis implementation of the Backend port, for Redis OSS and Valkey, standalone or behind Sentinel.
 
 mod admission;
+mod attempt_progress;
 mod backend;
 mod call_record;
+mod cancellation;
 mod claim;
+mod completion;
 mod connection;
 mod contracts;
 mod dispatch;
@@ -15,6 +18,7 @@ mod layout;
 mod membership;
 mod nodes;
 mod notifications;
+mod outcomes;
 mod reply;
 mod resolution;
 mod scripts;

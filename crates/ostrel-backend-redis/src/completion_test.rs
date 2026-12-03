@@ -1,0 +1,173 @@
+use bytes::Bytes;
+use ostrel_backend::types::AppErrorBlob;
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+
+use super::*;
+use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::test_support::ts;
+
+const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+
+fn attempt() -> AttemptRef {
+    AttemptRef {
+        call_id: CALL.parse::<CallId>().unwrap(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::try_from(2).unwrap(),
+    }
+}
+
+fn ok() -> AttemptResult {
+    AttemptResult::Ok {
+        result: Bytes::from_static(b"order 42"),
+    }
+}
+
+fn text(value: &str) -> Value {
+    Value::BulkString(value.as_bytes().to_vec())
+}
+
+fn tagged(tag: &str) -> Value {
+    Value::Array(vec![text(tag)])
+}
+
+fn internal(error: &BackendError) -> &RedisBackendError {
+    let BackendError::Internal { source } = error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    source.downcast_ref::<RedisBackendError>().unwrap()
+}
+
+fn invalid_detail(error: BackendError) -> String {
+    let BackendError::Invalid { detail } = error else {
+        panic!("expected an invalid request, got {error:?}");
+    };
+    detail
+}
+
+#[test]
+fn a_final_result_is_sent_with_its_attempt_and_what_it_makes_of_it() {
+    let attempt = attempt();
+
+    let completing = Completing::new(&attempt, &ok(), &Next::Final).unwrap();
+
+    assert_eq!(
+        completing.args(),
+        ReportedResult::parse(&ok())
+            .unwrap()
+            .push_args(ScriptArgs::new().text(CALL).text("").text(2))
+    );
+}
+
+#[test]
+fn a_result_cannot_keep_its_attempt_live() {
+    let attempt = attempt();
+    let stop = Next::Stop {
+        pending_outcome: Outcome {
+            code: OutcomeCode::DeadlineExceeded.into(),
+            ..Outcome::default()
+        },
+    };
+
+    assert_eq!(
+        Completing::new(&attempt, &ok(), &stop).unwrap_err(),
+        CompleteError::KeepsAttemptLive
+    );
+}
+
+#[test]
+fn a_continuation_that_retries_is_unsupported() {
+    let attempt = attempt();
+
+    for next in [
+        Next::RetryAt(ts(5)),
+        Next::Redeliver {
+            queue_expires_at: ts(5),
+        },
+        Next::StopAndRetryAt(ts(5)),
+    ] {
+        assert_eq!(
+            Completing::new(&attempt, &ok(), &next).unwrap_err(),
+            CompleteError::Unsupported {
+                feature: UnsupportedFeature::Retries
+            },
+            "{next:?}"
+        );
+    }
+}
+
+#[test]
+fn a_malformed_declared_error_is_refused() {
+    let attempt = attempt();
+    let malformed = AttemptResult::AppError {
+        err: AppErrorBlob(Bytes::from_static(&[0x0a, 0x05, b'a'])),
+        retryable: false,
+    };
+
+    assert_eq!(
+        Completing::new(&attempt, &malformed, &Next::Final).unwrap_err(),
+        CompleteError::AppError(AppErrorBlobError::Undecodable)
+    );
+}
+
+#[test]
+fn a_refused_result_is_invalid_and_an_unsupported_continuation_internal() {
+    assert_eq!(
+        invalid_detail(BackendError::from(CompleteError::KeepsAttemptLive)),
+        "a result ends its attempt, so its continuation cannot be Next::Stop"
+    );
+    assert_eq!(
+        invalid_detail(BackendError::from(CompleteError::AppError(
+            AppErrorBlobError::NoType
+        ))),
+        "an app error blob names no error type"
+    );
+    let unsupported = BackendError::from(CompleteError::Unsupported {
+        feature: UnsupportedFeature::Retries,
+    });
+    assert_eq!(
+        internal(&unsupported),
+        &RedisBackendError::Unsupported {
+            feature: UnsupportedFeature::Retries
+        }
+    );
+}
+
+#[test]
+fn every_completion_has_its_reply() {
+    for (tag, expected) in [
+        ("accepted", Completion::Accepted { is_final: true }),
+        ("already_completed", Completion::AlreadyCompleted),
+        ("gone", Completion::Gone),
+    ] {
+        assert_eq!(completion(tagged(tag)).unwrap(), expected, "{tag}");
+    }
+}
+
+#[test]
+fn an_unknown_completion_reply_is_unexpected() {
+    let error = completion(tagged("lost")).unwrap_err();
+
+    assert_eq!(
+        internal(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "a known reply tag",
+            found: "bulk-string('\"lost\"')".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_completion_reply_with_more_fields_is_unexpected() {
+    let error = completion(Value::Array(vec![text("gone"), text("extra")])).unwrap_err();
+
+    assert_eq!(
+        internal(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "no more fields",
+            found: "bulk-string('\"extra\"')".to_owned(),
+        }
+    );
+}

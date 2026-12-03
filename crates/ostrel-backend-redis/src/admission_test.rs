@@ -86,6 +86,7 @@ fn admit_sends_the_call_its_encoded_record_its_deadline_and_its_grace_in_microse
             .text(5_000_000)
             .text("")
             .text("")
+            .text("")
     );
 }
 
@@ -108,6 +109,28 @@ fn admit_sends_the_attempt_timers_in_microseconds() {
             .text(5_000_000)
             .text(20_000)
             .text(10_000)
+            .text("")
+    );
+}
+
+#[test]
+fn admit_sends_the_stop_grace_in_microseconds() {
+    let mut call = sample_call();
+    call.record.stop_grace_ms = 5_000;
+
+    let args = Admitting::new(&call).unwrap().args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text(call.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&call.record.encode_to_vec())
+            .text(61_000_000)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text(5_000_000)
     );
 }
 
@@ -215,6 +238,28 @@ fn an_attempt_timer_of_any_length_is_accepted_as_it_merely_never_comes_due() {
             .text(5_000_000)
             .text(u128::from(u64::MAX) * 1_000)
             .text("")
+            .text("")
+    );
+}
+
+#[test]
+fn a_stop_grace_of_any_length_is_accepted_as_it_merely_never_ends() {
+    let mut call = sample_call();
+    call.record.stop_grace_ms = u64::MAX;
+
+    let args = Admitting::new(&call).unwrap().args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text(call.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&call.record.encode_to_vec())
+            .text(61_000_000)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text(u128::from(u64::MAX) * 1_000)
     );
 }
 
