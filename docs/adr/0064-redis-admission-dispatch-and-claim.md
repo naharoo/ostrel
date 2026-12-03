@@ -1,6 +1,6 @@
 # 0064. Redis admission, dispatch and claim
 
-- Status: Proposed
+- Status: Proposed; amended by [0067](0067-redis-completion-resolution-progress-and-cancel.md)
 - Date: 2026-12-03
 
 ## Context
