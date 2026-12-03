@@ -594,3 +594,71 @@ fn nested_messages_report_violations_at_their_field_paths() {
 fn unset_nested_messages_are_not_checked() {
     assert_eq!(check(NESTED, &[]), []);
 }
+
+#[test]
+fn map_values_are_checked_under_keys_of_every_key_type() {
+    let schema = schema(
+        r"
+message Line { string sku = 1 [(buf.validate.field).string.min_len = 2]; }
+message Subject {
+  map<bool, Line> flags = 1;
+  map<int32, Line> small = 2;
+  map<int64, Line> large = 3;
+  map<uint32, Line> unsigned = 4;
+  map<uint64, Line> huge = 5;
+  map<string, string> plain = 6;
+}
+",
+        "Subject",
+    );
+    let line_type = schema
+        .message()
+        .parent_pool()
+        .get_message_by_name("acme.orders.v1.Line")
+        .unwrap();
+    let short_line = || {
+        let mut line = DynamicMessage::new(line_type.clone());
+        line.set_field_by_name("sku", text("x"));
+        Value::Message(line)
+    };
+    let subject = instance(
+        &schema,
+        &[
+            (
+                "flags",
+                Value::Map([(MapKey::Bool(true), short_line())].into()),
+            ),
+            (
+                "small",
+                Value::Map([(MapKey::I32(-1), short_line())].into()),
+            ),
+            (
+                "large",
+                Value::Map([(MapKey::I64(-2), short_line())].into()),
+            ),
+            (
+                "unsigned",
+                Value::Map([(MapKey::U32(3), short_line())].into()),
+            ),
+            ("huge", Value::Map([(MapKey::U64(4), short_line())].into())),
+            (
+                "plain",
+                Value::Map([(MapKey::String("k".to_owned()), text("v"))].into()),
+            ),
+        ],
+    );
+
+    assert_eq!(
+        violations(&schema, &subject)
+            .into_iter()
+            .map(|(field, _, _)| field)
+            .collect::<Vec<_>>(),
+        [
+            "flags[true].sku",
+            "small[-1].sku",
+            "large[-2].sku",
+            "unsigned[3].sku",
+            "huge[4].sku"
+        ]
+    );
+}

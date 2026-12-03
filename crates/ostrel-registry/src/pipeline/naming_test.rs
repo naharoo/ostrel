@@ -274,3 +274,30 @@ fn naming_error_messages_say_which_name_is_wrong() {
         ]
     );
 }
+
+#[test]
+fn service_defaults_that_do_not_decode_are_left_to_the_options_step() {
+    let pool = pool_of(&[
+        (
+            "vendored/options.proto",
+            r#"
+syntax = "proto3";
+package vendored;
+import "google/protobuf/descriptor.proto";
+extend google.protobuf.ServiceOptions { string defaults = 50101; }
+"#,
+        ),
+        (
+            ORDERS_FILE,
+            r#"
+syntax = "proto3";
+package acme.orders.v1;
+import "vendored/options.proto";
+message M {}
+service Orders { option (vendored.defaults) = "abc"; rpc Create(M) returns (M); }
+"#,
+        ),
+    ]);
+
+    assert_eq!(check_naming("acme.orders.v1", &pool), Ok(package()));
+}
