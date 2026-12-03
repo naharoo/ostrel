@@ -90,9 +90,8 @@ File names are `NNNN-kebab-case-title.md`.
 | [0063](0063-oauth-routes-on-data-listeners.md) | OAuth routes on data listeners | Proposed |
 | [0064](0064-redis-admission-dispatch-and-claim.md) | Redis admission, dispatch and claim | Proposed; amended by 0067, 0066 |
 | [0065](0065-redis-tls.md) | Redis TLS | Proposed |
-| [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md) | Expiry, sweeping, results and notifications in the Backend | Proposed |
 | [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md) | Expiry, sweeping, results and notifications in the Backend | Proposed; amended by 0069 |
-| [0067](0067-redis-completion-resolution-progress-and-cancel.md) | Redis completion, resolution, progress and cancel | Proposed |
 | [0067](0067-redis-completion-resolution-progress-and-cancel.md) | Redis completion, resolution, progress and cancel | Proposed; amended by 0069 |
 | [0068](0068-contract-push-pipeline-revisions-and-schema-validation.md) | Contract push pipeline, revision distribution and schema validation | Proposed |
 | [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md) | Redis expiry, sweeping, results, notifications and calls | Proposed |
+| [0070](0070-core-admission-and-its-local-backend-fake.md) | Core admission: its local Backend fake and the choices the spec leaves open | Proposed |

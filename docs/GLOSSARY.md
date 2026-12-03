@@ -160,6 +160,7 @@ Rules:
 | **Pending outcome** | The outcome Ostrel has decided for a call/branch while one of its attempts is still live (stopping). It becomes the final outcome when no live attempt remains (§11.10). |
 | **Decided outcome** | Broadcast only: the call-level outcome fixed as soon as the Collect Policy's condition holds. From then on the call is finished for callers, although branch cleanup may continue (§15.4). |
 | **Policy snapshot** | The effective Op Policy after caller tightening, stored in the call record at admission; every later decision about the call uses it (§10.2). |
+| **Admission** | The steps a call passes before it runs: the caller is authenticated, the op is resolved, the payload and the metadata are checked, the op's rules are evaluated, the policy is tightened and the call is admitted in the Backend (§11.1). |
 | **Detail code** | Machine-readable refinement of an outcome, e.g. `ATTEMPT_TIMEOUT`, `PROGRESS_TIMEOUT`, `INVALID_RESPONSE` (§12). |
 | **Expiry entry** | A record in the backend's claimable expiry index that must cause an action when its time passes; one per `ExpiryKind` (§19.4). |
 | **Reaper** | Node task that claims due expiry entries of one kind and performs the resulting transition (active expiry, §22.2). |
