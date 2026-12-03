@@ -13,8 +13,8 @@ use crate::types::{
     Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
     EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
     NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionWrite, Seq, SessionId, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
+    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 
 /// The port to the Backend, which holds all state shared by the nodes of a cluster.
@@ -44,7 +44,11 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Result<PutRevision>;
     /// The latest state of every contract changed after `since`.
     async fn contracts(&self, since: Seq) -> Result<ContractChanges>;
-    async fn revision(&self, package: &ContractPackage, rev: u32) -> Result<Option<Revision>>;
+    async fn revision(
+        &self,
+        package: &ContractPackage,
+        rev: RevisionNumber,
+    ) -> Result<Option<Revision>>;
     async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>>;
 
     /// Upserts the node and its `NodeLease` expiry entry.

@@ -32,7 +32,7 @@ fn ts(unix_micros: i64) -> Ts {
 
 fn manual_clock_backend() -> (MemoryBackend, Arc<ManualClock>) {
     let clock = Arc::new(ManualClock::new(ts(1_000)));
-    (MemoryBackend::new(Arc::clone(&clock)), clock)
+    (MemoryBackend::new(Arc::<ManualClock>::clone(&clock)), clock)
 }
 
 fn not_implemented_method(error: &BackendError) -> Option<&'static str> {

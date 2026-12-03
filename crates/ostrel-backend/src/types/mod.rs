@@ -20,7 +20,8 @@ pub use calls::{
 };
 pub use capabilities::Capabilities;
 pub use contracts::{
-    ContractChange, ContractChanges, PutRevision, Revision, RevisionMeta, RevisionWrite, Seq,
+    ContractChange, ContractChanges, PutRevision, Revision, RevisionMeta, RevisionNumber,
+    RevisionNumberError, RevisionWrite, Seq, SeqError,
 };
 pub use expiry::{Expired, ExpiredError, ExpiryKind, ExpirySubject, ExpirySubjectKind, SweepKind};
 pub use listing::{AuditFilter, Page, Paged};

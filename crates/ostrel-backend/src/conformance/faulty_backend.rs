@@ -15,8 +15,8 @@ use crate::types::{
     Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
     EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
     NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionWrite, Seq, SessionId, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
+    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Result};
 
@@ -130,7 +130,11 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         self.deliver(|| self.inner.contracts(since)).await
     }
 
-    async fn revision(&self, package: &ContractPackage, rev: u32) -> Result<Option<Revision>> {
+    async fn revision(
+        &self,
+        package: &ContractPackage,
+        rev: RevisionNumber,
+    ) -> Result<Option<Revision>> {
         self.deliver(|| self.inner.revision(package, rev)).await
     }
 
