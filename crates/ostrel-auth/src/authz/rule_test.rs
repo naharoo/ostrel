@@ -90,7 +90,7 @@ fn a_call_rule_reading_an_absent_attribute_denies() {
 
 #[test]
 fn a_call_rule_failing_at_runtime_denies() {
-    let rule = contract_call_rule("int(client.id) > 0");
+    let rule = CallRule::compile_config(&compiler(), &expression("int(client.id) > 0")).unwrap();
 
     assert_eq!(
         authorize_call(&rule, &client("billing", &[]), &Attributes::default()),
@@ -366,7 +366,7 @@ fn a_cancel_rule_failing_at_runtime_denies() {
 
 #[test]
 fn a_cancel_rule_reading_an_absent_attribute_denies() {
-    let rule = cancel_rule(r#"caller.user.subject == call.user_subject"#);
+    let rule = cancel_rule("caller.user.subject == call.user_subject");
 
     assert_eq!(
         rule.authorize(&call("billing", ""), &caller("billing", ""), &op(), NOW),
