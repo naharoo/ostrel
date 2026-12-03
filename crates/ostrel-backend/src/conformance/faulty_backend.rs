@@ -1,3 +1,300 @@
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use futures_core::Stream;
+use ostrel_proto::identifiers::{
+    AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
+};
+
+use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery};
+use crate::types::{
+    Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
+    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
+    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
+    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Resolve, Revision, RevisionMeta, RevisionWrite, Seq, SessionId, StoredResult, StreamItem,
+    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+};
+use crate::{Backend, BackendError, Result};
+
+/// Wraps any Backend and injects the [`Faults`] its tests set: unavailability, duplicated calls, claims whose
+/// claimer dies, and dropped notifications. Without faults set it forwards every call unchanged.
+pub struct FaultyBackend<B> {
+    inner: B,
+    faults: Arc<Faults>,
+}
+
+impl<B: Backend> FaultyBackend<B> {
+    pub fn new(inner: B) -> Self {
+        Self {
+            inner,
+            faults: Arc::new(Faults::default()),
+        }
+    }
+
+    pub fn faults(&self) -> &Faults {
+        &self.faults
+    }
+
+    /// The wrapped Backend, for calls that must bypass the faults.
+    pub fn inner(&self) -> &B {
+        &self.inner
+    }
+
+    async fn deliver<T, Call, Reply>(&self, call: Call) -> Result<T>
+    where
+        Call: Fn() -> Reply + Send,
+        Reply: Future<Output = Result<T>> + Send,
+    {
+        match self.faults.take_delivery() {
+            Delivery::Unavailable => Err(BackendError::NotExecuted {
+                source: Box::new(InjectedFault::Unavailable),
+            }),
+            Delivery::Once => call().await,
+            Delivery::Twice => {
+                let _lost_reply = call().await;
+                call().await
+            }
+        }
+    }
+
+    async fn deliver_claim<T, Call, Reply>(&self, call: Call) -> Result<Vec<T>>
+    where
+        Call: Fn() -> Reply + Send,
+        Reply: Future<Output = Result<Vec<T>>> + Send,
+    {
+        let claimed = self.deliver(call).await?;
+        match self.faults.take_claim_fate() {
+            ClaimFate::Kept => Ok(claimed),
+            ClaimFate::Dropped => Ok(Vec::new()),
+        }
+    }
+}
+
+/// A subscription that discards every event arriving while the faults drop notifications.
+struct DroppableEvents {
+    events: EventStream,
+    faults: Arc<Faults>,
+}
+
+impl Stream for DroppableEvents {
+    type Item = Event;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Event>> {
+        loop {
+            match self.events.as_mut().poll_next(cx) {
+                Poll::Ready(Some(_dropped))
+                    if self.faults.notification_delivery() == NotificationDelivery::Dropped => {}
+                polled @ (Poll::Ready(_) | Poll::Pending) => return polled,
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl<B: Backend> Backend for FaultyBackend<B> {
+    fn capabilities(&self) -> &Capabilities {
+        self.inner.capabilities()
+    }
+
+    async fn now(&self) -> Result<Ts> {
+        self.deliver(|| self.inner.now()).await
+    }
+
+    async fn layout_version(&self) -> Result<Option<u32>> {
+        self.deliver(|| self.inner.layout_version()).await
+    }
+
+    async fn migrate(&self, to: u32) -> Result<()> {
+        self.deliver(|| self.inner.migrate(to)).await
+    }
+
+    async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
+        self.deliver(|| self.inner.put_revision(w.clone(), expect_seq))
+            .await
+    }
+
+    async fn delete_contract(
+        &self,
+        package: &ContractPackage,
+        expect_seq: Seq,
+    ) -> Result<PutRevision> {
+        self.deliver(|| self.inner.delete_contract(package, expect_seq))
+            .await
+    }
+
+    async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
+        self.deliver(|| self.inner.contracts(since)).await
+    }
+
+    async fn revision(&self, package: &ContractPackage, rev: u32) -> Result<Option<Revision>> {
+        self.deliver(|| self.inner.revision(package, rev)).await
+    }
+
+    async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
+        self.deliver(|| self.inner.revisions(package)).await
+    }
+
+    async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
+        self.deliver(|| self.inner.node_heartbeat(node, ttl)).await
+    }
+
+    async fn node_leave(&self, node_id: &NodeId) -> Result<()> {
+        self.deliver(|| self.inner.node_leave(node_id)).await
+    }
+
+    async fn nodes(&self) -> Result<Vec<NodeInfo>> {
+        self.deliver(|| self.inner.nodes()).await
+    }
+
+    async fn register(&self, r: Registration) -> Result<RegId> {
+        self.deliver(|| self.inner.register(r.clone())).await
+    }
+
+    async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
+        self.deliver(|| self.inner.renew(session, regs)).await
+    }
+
+    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+        self.deliver(|| self.inner.deregister(reg_id)).await
+    }
+
+    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+        self.deliver(|| self.inner.members(op)).await
+    }
+
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
+        self.deliver(|| self.inner.registrations(f.clone(), page.clone()))
+            .await
+    }
+
+    async fn admit(&self, c: NewCall) -> Result<Admission> {
+        self.deliver(|| self.inner.admit(c.clone())).await
+    }
+
+    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
+        self.deliver(|| self.inner.wait(call, until, recheck_at))
+            .await
+    }
+
+    async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
+        self.deliver(|| self.inner.dispatch(call, d.clone())).await
+    }
+
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+        self.deliver_claim(|| self.inner.claim_invocations(c.clone()))
+            .await
+    }
+
+    async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
+        self.deliver(|| self.inner.complete(a, r.clone(), next.clone()))
+            .await
+    }
+
+    async fn resolve(&self, r: Resolve) -> Result<Transition> {
+        self.deliver(|| self.inner.resolve(r.clone())).await
+    }
+
+    async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
+        self.deliver(|| self.inner.progress(p)).await
+    }
+
+    async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult> {
+        self.deliver(|| self.inner.cancel(s.clone(), c.clone()))
+            .await
+    }
+
+    async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
+        self.deliver(|| self.inner.call(id)).await
+    }
+
+    async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
+        self.deliver(|| self.inner.calls(f.clone(), page.clone()))
+            .await
+    }
+
+    async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
+        self.deliver(|| self.inner.result(id)).await
+    }
+
+    async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
+        self.deliver(|| self.inner.dedup_record(op, scope, key))
+            .await
+    }
+
+    async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()> {
+        self.deliver(|| self.inner.grant(s, granted_seq, granted_bytes))
+            .await
+    }
+
+    async fn stream_state(&self, s: &StreamRef) -> Result<StreamState> {
+        self.deliver(|| self.inner.stream_state(s)).await
+    }
+
+    async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult> {
+        self.deliver(|| self.inner.append(s, item.clone())).await
+    }
+
+    async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>> {
+        self.deliver(|| self.inner.read(s, from_seq, max)).await
+    }
+
+    async fn claim_expired(
+        &self,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        self.deliver_claim(|| self.inner.claim_expired(kind, batch, claim_ttl))
+            .await
+    }
+
+    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
+        self.deliver(|| self.inner.ack_expired(kind, ids)).await
+    }
+
+    async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        self.deliver(|| self.inner.sweep(kind, batch)).await
+    }
+
+    async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
+        let events = self.deliver(|| self.inner.subscribe(channels)).await?;
+        Ok(Box::pin(DroppableEvents {
+            events,
+            faults: Arc::clone(&self.faults),
+        }))
+    }
+
+    async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {
+        self.deliver(|| self.inner.unsubscribe(channels)).await
+    }
+
+    async fn notify(&self, channel: Channel, event: Event) -> Result<()> {
+        self.deliver(|| self.inner.notify(channel.clone(), event.clone()))
+            .await
+    }
+
+    async fn put_dek(&self, dek: WrappedDek) -> Result<()> {
+        self.deliver(|| self.inner.put_dek(dek.clone())).await
+    }
+
+    async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>> {
+        self.deliver(|| self.inner.dek(id)).await
+    }
+
+    async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        self.deliver(|| self.inner.append_audit(e.clone())).await
+    }
+
+    async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>> {
+        self.deliver(|| self.inner.audit(f.clone(), page.clone()))
+            .await
+    }
+}
+
 #[cfg(test)]
 #[path = "faulty_backend_test.rs"]
 mod faulty_backend_test;

@@ -1,1 +1,43 @@
+//! The in-memory Backend's state, one part per concern, so each family of Backend methods extends only its own.
+
+mod audit;
+mod calls;
+mod contracts;
+mod crypto;
+mod expiry;
+mod membership;
+mod nodes;
+mod notifications;
+mod streams;
 mod time;
+
+use audit::AuditState;
+use calls::CallsState;
+use contracts::ContractsState;
+use crypto::CryptoState;
+use expiry::ExpiryState;
+use membership::MembershipState;
+use nodes::NodesState;
+use notifications::NotificationsState;
+use streams::StreamsState;
+pub(crate) use time::TimeState;
+
+/// Everything the in-memory Backend holds. Each Backend method is one atomic transition because it runs
+/// entirely while holding the lock around this state.
+#[derive(Debug, Default)]
+#[expect(
+    dead_code,
+    reason = "each concern's part is read by the Backend methods that own it, which are not implemented yet"
+)]
+pub(crate) struct State {
+    pub(crate) time: TimeState,
+    pub(crate) contracts: ContractsState,
+    pub(crate) nodes: NodesState,
+    pub(crate) membership: MembershipState,
+    pub(crate) calls: CallsState,
+    pub(crate) streams: StreamsState,
+    pub(crate) expiry: ExpiryState,
+    pub(crate) notifications: NotificationsState,
+    pub(crate) crypto: CryptoState,
+    pub(crate) audit: AuditState,
+}

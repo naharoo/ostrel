@@ -1,8 +1,11 @@
+use std::future::ready;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::*;
 use crate::conformance::recording_backend::RecordingBackend;
+use crate::{BoxError, Clock};
 
 #[derive(Default)]
 struct CountingFactory {
@@ -12,9 +15,12 @@ struct CountingFactory {
 impl BackendFactory for CountingFactory {
     type Backend = RecordingBackend;
 
-    async fn create(&self, clock: Arc<ManualClock>) -> Result<RecordingBackend, BoxError> {
+    fn create(
+        &self,
+        clock: Arc<ManualClock>,
+    ) -> impl Future<Output = Result<RecordingBackend, BoxError>> + Send {
         self.created.fetch_add(1, Ordering::SeqCst);
-        Ok(RecordingBackend::new(clock))
+        ready(Ok(RecordingBackend::new(clock)))
     }
 }
 
@@ -27,8 +33,11 @@ struct NoBackend;
 impl BackendFactory for FailingFactory {
     type Backend = RecordingBackend;
 
-    async fn create(&self, _clock: Arc<ManualClock>) -> Result<RecordingBackend, BoxError> {
-        Err(Box::new(NoBackend))
+    fn create(
+        &self,
+        _clock: Arc<ManualClock>,
+    ) -> impl Future<Output = Result<RecordingBackend, BoxError>> + Send {
+        ready(Err(BoxError::from(NoBackend)))
     }
 }
 
@@ -67,7 +76,7 @@ async fn each_fixture_creates_its_own_backend() {
 
     assert_eq!(factory.created.load(Ordering::SeqCst), 2);
     assert_eq!(first.backend().inner().calls(), vec!["now"]);
-    assert!(second.backend().inner().calls().is_empty());
+    assert_eq!(second.backend().inner().calls(), Vec::<&str>::new());
 }
 
 #[tokio::test]

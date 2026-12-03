@@ -105,7 +105,7 @@ async fn an_unavailable_backend_fails_the_next_n_calls_without_executing_them() 
 
     assert!(is_injected_unavailability(&first), "{first:?}");
     assert!(is_injected_unavailability(&second), "{second:?}");
-    assert!(backend.inner().calls().is_empty());
+    assert_eq!(backend.inner().calls(), Vec::<&str>::new());
 }
 
 #[tokio::test]
@@ -146,7 +146,7 @@ async fn unavailability_applies_to_every_method() {
             call.method
         );
     }
-    assert!(backend.inner().calls().is_empty());
+    assert_eq!(backend.inner().calls(), Vec::<&str>::new());
 }
 
 #[tokio::test]
@@ -194,7 +194,7 @@ async fn a_dropped_expiry_claim_executes_and_returns_nothing() {
 
     let claimed = claim_expired(&backend).await.unwrap();
 
-    assert!(claimed.is_empty());
+    assert_eq!(claimed, Vec::new());
     assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
 }
 
@@ -205,7 +205,7 @@ async fn a_dropped_invocation_claim_executes_and_returns_nothing() {
 
     let claimed = backend.claim_invocations(claim_request()).await.unwrap();
 
-    assert!(claimed.is_empty());
+    assert_eq!(claimed, Vec::new());
     assert_eq!(backend.inner().calls(), vec!["claim_invocations"]);
 }
 
@@ -232,7 +232,7 @@ async fn methods_other_than_claims_do_not_use_up_dropped_claims() {
 
     let claimed = claim_expired(&backend).await.unwrap();
 
-    assert!(claimed.is_empty());
+    assert_eq!(claimed, Vec::new());
 }
 
 #[tokio::test]
@@ -244,7 +244,7 @@ async fn an_unavailable_claim_does_not_use_up_a_dropped_claim() {
 
     let claimed = claim_expired(&backend).await.unwrap();
 
-    assert!(claimed.is_empty());
+    assert_eq!(claimed, Vec::new());
     assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
 }
 
@@ -320,5 +320,5 @@ async fn an_unavailable_subscribe_fails_without_subscribing() {
     let subscribed = backend.subscribe(&[Channel::Contracts]).await;
 
     assert!(subscribed.is_err());
-    assert!(backend.inner().calls().is_empty());
+    assert_eq!(backend.inner().calls(), Vec::<&str>::new());
 }
