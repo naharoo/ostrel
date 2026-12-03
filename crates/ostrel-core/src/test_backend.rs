@@ -37,6 +37,10 @@ const CAPABILITIES: Capabilities = Capabilities {
 
 /// A method the fake received, with the arguments the tests look at.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the recorded calls carry what the tests look at, one variant per method"
+)]
 pub(crate) enum FakeCall {
     Now,
     Contracts {
@@ -184,7 +188,7 @@ fn invalid_new_call(call: &NewCall) -> Option<String> {
         "the policy snapshot has a zero attempt timeout"
     } else if policy.is_some_and(|policy| policy.progress_interval_ms == Some(0)) {
         "the policy snapshot has a zero progress interval"
-    } else if call.dispatch_grace.is_zero() || call.dispatch_grace.subsec_nanos() % 1_000 != 0 {
+    } else if call.dispatch_grace.is_zero() || !call.dispatch_grace.subsec_nanos().is_multiple_of(1_000) {
         "the dispatch grace is not a positive number of microseconds"
     } else {
         return None;

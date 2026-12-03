@@ -25,7 +25,6 @@ use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
-use prost::Message as _;
 use protox::Compiler;
 use protox::file::{
     ChainFileResolver, DescriptorSetFileResolver, File, FileResolver, GoogleFileResolver,
@@ -66,6 +65,10 @@ listeners:
     bind: 0.0.0.0:7702
     expose: [internal]
     require_client_auth: false
+  - name: internal-http
+    kind: http
+    bind: 0.0.0.0:7703
+    expose: [internal]
 caps:
   max_timeout: 1m
 auth:
@@ -87,6 +90,7 @@ service Orders {
   rpc Watch(CreateOrder) returns (stream Order);
   rpc Upload(stream CreateOrder) returns (Order) { option (ostrel.op) = { expose: ["internal", "public"] }; }
   rpc Lookup(CreateOrder) returns (Order) { option (ostrel.op) = { expose: ["public"] }; }
+  rpc Shared(CreateOrder) returns (Order) { option (ostrel.op) = { expose: ["internal", "public"] }; }
   rpc Legacy(CreateOrder) returns (Order) { option deprecated = true; }
   rpc Slow(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m" }; }
   rpc SlowPublic(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m", expose: ["public"] }; }
@@ -200,7 +204,7 @@ pub(crate) fn create_order_payload(quantity: u32) -> Vec<u8> {
     let message = pool
         .get_message_by_name("acme.orders.v1.CreateOrder")
         .expect("CreateOrder is declared");
-    let mut request = prost_reflect::DynamicMessage::new(message.clone());
+    let mut request = prost_reflect::DynamicMessage::new(message);
     request.set_field_by_name("sku", prost_reflect::Value::String("A-1".to_owned()));
     request.set_field_by_name("quantity", prost_reflect::Value::U32(quantity));
     prost::Message::encode_to_vec(&request)

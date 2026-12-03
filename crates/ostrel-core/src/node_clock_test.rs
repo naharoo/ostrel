@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::conformance::{FaultyBackend, InjectedFault};
-use ostrel_backend::{BackendError, ManualClock};
+use ostrel_backend::{BackendError, Clock, ManualClock};
 use ostrel_proto::identifiers::Ts;
 
 use super::*;
@@ -31,7 +31,9 @@ async fn backend_time_is_the_local_time_corrected_by_the_offset_read_at_sync() {
     let local = local_clock();
     let backend = FakeBackend::new(backend_clock());
 
-    let clock = NodeClock::sync(local.clone(), &backend).await.unwrap();
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .unwrap();
     local.advance(Duration::from_secs(3)).unwrap();
 
     assert_eq!(
@@ -73,7 +75,7 @@ async fn sync_fails_with_the_backend_error_when_backend_time_cannot_be_read() {
 async fn refresh_takes_the_offset_of_the_latest_reading() {
     let local = local_clock();
     let remote = backend_clock();
-    let backend = FakeBackend::new(remote.clone());
+    let backend = FakeBackend::new(Arc::clone(&remote));
     let clock = NodeClock::sync(local, &backend).await.unwrap();
     remote.advance(Duration::from_secs(60)).unwrap();
 
@@ -89,7 +91,7 @@ async fn refresh_takes_the_offset_of_the_latest_reading() {
 async fn a_failed_refresh_keeps_the_previous_offset() {
     let local = local_clock();
     let remote = backend_clock();
-    let backend = FaultyBackend::new(FakeBackend::new(remote.clone()));
+    let backend = FaultyBackend::new(FakeBackend::new(Arc::clone(&remote)));
     let clock = NodeClock::sync(local, &backend).await.unwrap();
     remote.advance(Duration::from_secs(60)).unwrap();
     backend.faults().make_unavailable(1);
@@ -107,7 +109,9 @@ async fn a_failed_refresh_keeps_the_previous_offset() {
 async fn backend_time_beyond_the_largest_time_is_out_of_range() {
     let local = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
     let backend = FakeBackend::new(Arc::new(ManualClock::new(ts(i64::MAX - 1))));
-    let clock = NodeClock::sync(local.clone(), &backend).await.unwrap();
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .unwrap();
     local.advance(Duration::from_micros(2)).unwrap();
 
     assert_eq!(
@@ -122,7 +126,7 @@ async fn backend_time_beyond_the_largest_time_is_out_of_range() {
 #[tokio::test(start_paused = true)]
 async fn follow_refreshes_every_interval_and_survives_a_failed_refresh() {
     let remote = backend_clock();
-    let backend = FaultyBackend::new(FakeBackend::new(remote.clone()));
+    let backend = FaultyBackend::new(FakeBackend::new(Arc::clone(&remote)));
     let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
     backend.inner().take_calls();
     remote.advance(Duration::from_secs(60)).unwrap();

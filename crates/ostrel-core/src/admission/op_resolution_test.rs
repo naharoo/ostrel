@@ -155,7 +155,7 @@ async fn an_op_exposed_on_several_labels_resolves_on_each_of_their_listeners() {
     let latest = orders().await;
 
     let resolved = ["internal", "public"].map(|name| {
-        resolve_op(&latest, "acme.orders.v1.Orders/Upload", &listener(name))
+        resolve_op(&latest, "acme.orders.v1.Orders/Shared", &listener(name))
             .map(|resolved| resolved.id)
             .ok()
     });
@@ -163,8 +163,8 @@ async fn an_op_exposed_on_several_labels_resolves_on_each_of_their_listeners() {
     assert_eq!(
         resolved,
         [
-            Some(op("acme.orders.v1.Orders/Upload")),
-            Some(op("acme.orders.v1.Orders/Upload"))
+            Some(op("acme.orders.v1.Orders/Shared")),
+            Some(op("acme.orders.v1.Orders/Shared"))
         ]
     );
 }
@@ -234,10 +234,10 @@ async fn a_listener_that_carries_the_exchange_pattern_and_dispatch_supports_the_
 #[tokio::test]
 async fn a_listener_that_cannot_carry_the_exchange_pattern_is_unsupported() {
     let latest = orders().await;
-    let upload = resolve_op(&latest, "acme.orders.v1.Orders/Upload", &listener("public")).unwrap();
+    let upload = resolve_op(&latest, "acme.orders.v1.Orders/Upload", &listener("internal-http")).unwrap();
 
     assert_eq!(
-        check_listener_support(&upload, &listener("public")),
+        check_listener_support(&upload, &listener("internal-http")),
         Err(Rejection::ListenerUnsupported {
             exchange_pattern: ExchangePattern::StreamRequest,
             dispatch: Dispatch::Unicast,

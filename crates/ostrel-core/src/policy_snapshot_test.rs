@@ -110,8 +110,7 @@ fn every_streaming_exchange_pattern_snapshots_stream_limits() {
         .iter()
         .map(|pattern| {
             policy_snapshot(&builtin_policy(), *pattern)
-                .map(|snapshot| snapshot.stream.is_some())
-                .unwrap_or(false)
+                .is_ok_and(|snapshot| snapshot.stream.is_some())
         })
         .collect();
 
