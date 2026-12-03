@@ -22,11 +22,11 @@ fn op_layer(options: &proto::OpOptions) -> Result<PolicyLayer, InvalidOptions> {
 
 fn single_problem(options: &proto::OpOptions) -> OptionError {
     let invalid = op_layer(options).expect_err("options are invalid");
-    assert_eq!(invalid.problems.len(), 1, "{invalid:?}");
+    assert_eq!(invalid.problems().len(), 1, "{invalid:?}");
     invalid
-        .problems
-        .into_iter()
-        .next()
+        .problems()
+        .first()
+        .cloned()
         .expect("one problem is present")
 }
 
@@ -275,7 +275,7 @@ fn unknown_enum_numbers_are_rejected_for_every_enum_field() {
         kind: OptionErrorKind::UnknownEnumValue { value: 9 },
     };
     assert_eq!(
-        invalid.problems,
+        invalid.problems(),
         [
             unknown(PolicyField::Dispatch),
             unknown(PolicyField::Delivery),
@@ -542,7 +542,7 @@ fn every_invalid_duration_is_reported_together() {
     let invalid = op_layer(&options).expect_err("durations are invalid");
 
     let fields: Vec<PolicyField> = invalid
-        .problems
+        .problems()
         .iter()
         .map(|problem| problem.field)
         .collect();
