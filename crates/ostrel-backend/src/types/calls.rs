@@ -7,9 +7,10 @@ use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::gateway::v1::{
-    BranchResult, ExchangePattern, Outcome, Progress, TraceContext,
+    AppError, BranchResult, ExchangePattern, Outcome, Progress, TraceContext,
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use prost::Message as _;
 
 use super::contracts::RevisionNumber;
 use super::opaque_id::{ClaimId, SessionId};
@@ -177,9 +178,39 @@ pub enum AttemptResult {
     Cancelled,
 }
 
-/// An encoded `AppError`, enveloped when payload encryption applies.
+/// An encoded `AppError`. Payload encryption envelopes only its `payload`; its `type`, `retryable` and `message`
+/// stay readable, so the Backend returns them in `Outcome.app_error`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppErrorBlob(pub Bytes);
+
+/// Why an [`AppErrorBlob`] is not the declared error of a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AppErrorBlobError {
+    #[error("an app error blob is not an encoded AppError")]
+    Undecodable,
+    #[error("an app error blob names no error type")]
+    NoType,
+    #[error("an app error blob says retryable is {blob} but its result says {result}")]
+    RetryableMismatch { blob: bool, result: bool },
+}
+
+impl AppErrorBlob {
+    /// The declared error, with its payload as stored, of a result whose `retryable` flag is `retryable`.
+    pub fn app_error(&self, retryable: bool) -> Result<AppError, AppErrorBlobError> {
+        let app_error = AppError::decode(self.0.clone())
+            .map_err(|_undecodable| AppErrorBlobError::Undecodable)?;
+        if app_error.r#type.is_empty() {
+            return Err(AppErrorBlobError::NoType);
+        }
+        if app_error.retryable != retryable {
+            return Err(AppErrorBlobError::RetryableMismatch {
+                blob: app_error.retryable,
+                result: retryable,
+            });
+        }
+        Ok(app_error)
+    }
+}
 
 /// The continuation the core decided for an attempt-level outcome; the Backend applies it only while its
 /// preconditions on the attempt still hold.

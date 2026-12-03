@@ -1,8 +1,9 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{AttemptResult, Completion, Next};
+use ostrel_backend::types::{AppErrorBlobError, AttemptResult, Completion, Next};
 use ostrel_proto::identifiers::{AttemptRef, Ts};
 
 use super::State;
+use super::outcomes::ReportedResult;
 use crate::error::{MemoryBackendError, UnsupportedFeature};
 
 /// Why the in-memory Backend refuses a result before looking at its attempt.
@@ -12,6 +13,8 @@ pub(crate) enum CompleteError {
     Unsupported { feature: UnsupportedFeature },
     #[error("a result ends its attempt, so its continuation cannot be Next::Stop")]
     KeepsAttemptLive,
+    #[error(transparent)]
+    AppError(#[from] AppErrorBlobError),
 }
 
 impl From<CompleteError> for BackendError {
@@ -20,7 +23,7 @@ impl From<CompleteError> for BackendError {
             CompleteError::Unsupported { feature } => {
                 MemoryBackendError::Unsupported { feature }.into()
             }
-            CompleteError::KeepsAttemptLive => Self::Invalid {
+            CompleteError::KeepsAttemptLive | CompleteError::AppError(_) => Self::Invalid {
                 detail: error.to_string(),
             },
         }
@@ -28,7 +31,8 @@ impl From<CompleteError> for BackendError {
 }
 
 impl State {
-    /// Records a responder's result for its attempt; a result for an unknown call is gone.
+    /// Records a responder's result for its attempt; a result for an unknown call is gone. A declared error is read
+    /// from its blob first, and a malformed one is refused before anything changes.
     pub(crate) fn complete(
         &mut self,
         attempt_ref: &AttemptRef,
@@ -45,10 +49,11 @@ impl State {
                 });
             }
         }
+        let reported = ReportedResult::parse(result)?;
         let Some(stored) = self.calls.get_mut(&attempt_ref.call_id) else {
             return Ok(Completion::Gone);
         };
-        let (completion, effects) = stored.complete_result(attempt_ref, result, now);
+        let (completion, effects) = stored.complete_result(attempt_ref, reported, now);
         self.apply_call_effects(attempt_ref.call_id, effects);
         Ok(completion)
     }

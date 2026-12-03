@@ -1,5 +1,4 @@
 use ostrel_proto::ostrel::gateway::v1::{AppError, Outcome, OutcomeCode};
-use prost::Message as _;
 
 use super::*;
 
