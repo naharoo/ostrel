@@ -67,12 +67,17 @@ File names are `NNNN-kebab-case-title.md`.
 | [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted |
 | [0041](0041-protobuf-compilation-and-internal-records.md) | Protobuf compilation and internal records | Accepted |
 | [0042](0042-identifier-and-value-formats.md) | Identifier and value formats | Proposed |
-| [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049 |
+| [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049; mirrored enums amended by 0054 |
 | [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted |
 | [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Proposed |
+| [0046](0046-backend-port-types.md) | Backend port types | Proposed |
 | [0046](0046-backend-port-types.md) | Backend port types | Proposed; amended by 0052 |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted |
+| [0047](0047-config-structural-validation.md) | Config structural validation | Accepted; amended by 0054 |
 | [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed |
+| [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed; amended by 0054 |
 | [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Proposed |
+| [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed |
 | [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed; amended by 0052 |
 | [0052](0052-contracts-nodes-and-membership-in-the-backend.md) | Contracts, nodes and membership in the Backend | Proposed |
+| [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |

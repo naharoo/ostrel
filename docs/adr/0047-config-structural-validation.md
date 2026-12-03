@@ -1,6 +1,6 @@
 # 0047. Config structural validation
 
-- Status: Accepted
+- Status: Accepted. Amended by [0054](0054-typed-config-values-and-config-on-proto.md): op globs and group names are checked at parse time
 - Date: 2026-12-03
 
 ## Context
