@@ -10,6 +10,11 @@ use crate::reply::Fields;
 /// sequence stay within it.
 pub(crate) const MAX_EXACT_INTEGER: i64 = 1 << 53;
 
+/// Whether scripts hold `at` exactly, as a Lua number and a sorted-set score.
+pub(crate) fn is_within_time_range(at: Ts) -> bool {
+    at.unix_micros() <= MAX_EXACT_INTEGER
+}
+
 /// How long a lease, a node record or a claimed expiry entry lives: longer than zero, a whole number of
 /// microseconds, and within the times scripts represent exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

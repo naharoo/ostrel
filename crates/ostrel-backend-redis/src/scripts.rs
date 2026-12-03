@@ -27,12 +27,17 @@ pub(crate) enum ScriptName {
     Deregister,
     Members,
     Registrations,
+    Admit,
+    Dispatch,
+    Claim,
+    Call,
+    Resolve,
     ClaimExpired,
 }
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 21] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -48,6 +53,11 @@ impl ScriptName {
         Self::Deregister,
         Self::Members,
         Self::Registrations,
+        Self::Admit,
+        Self::Dispatch,
+        Self::Claim,
+        Self::Call,
+        Self::Resolve,
         Self::ClaimExpired,
     ];
 
@@ -68,6 +78,11 @@ impl ScriptName {
             Self::Deregister => "deregister",
             Self::Members => "members",
             Self::Registrations => "registrations",
+            Self::Admit => "admit",
+            Self::Dispatch => "dispatch",
+            Self::Claim => "claim",
+            Self::Call => "call",
+            Self::Resolve => "resolve",
             Self::ClaimExpired => "claim_expired",
         }
     }
@@ -89,6 +104,11 @@ impl ScriptName {
             Self::Deregister => include_str!("scripts/deregister.lua"),
             Self::Members => include_str!("scripts/members.lua"),
             Self::Registrations => include_str!("scripts/registrations.lua"),
+            Self::Admit => include_str!("scripts/admit.lua"),
+            Self::Dispatch => include_str!("scripts/dispatch.lua"),
+            Self::Claim => include_str!("scripts/claim.lua"),
+            Self::Call => include_str!("scripts/call.lua"),
+            Self::Resolve => include_str!("scripts/resolve.lua"),
             Self::ClaimExpired => include_str!("scripts/claim_expired.lua"),
         }
     }

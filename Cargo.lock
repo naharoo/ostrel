@@ -1708,6 +1708,7 @@ dependencies = [
  "ostrel-backend",
  "ostrel-config",
  "ostrel-proto",
+ "prost",
  "redis",
  "serde_json",
  "testcontainers",
