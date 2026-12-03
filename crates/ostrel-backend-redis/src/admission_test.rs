@@ -87,6 +87,7 @@ fn admit_sends_the_call_its_encoded_record_its_deadline_and_its_grace_in_microse
             .text("")
             .text("")
             .text("")
+            .text(0)
     );
 }
 
@@ -110,6 +111,7 @@ fn admit_sends_the_attempt_timers_in_microseconds() {
             .text(20_000)
             .text(10_000)
             .text("")
+            .text(0)
     );
 }
 
@@ -131,6 +133,7 @@ fn admit_sends_the_stop_grace_in_microseconds() {
             .text("")
             .text("")
             .text(5_000_000)
+            .text(0)
     );
 }
 
@@ -239,6 +242,7 @@ fn an_attempt_timer_of_any_length_is_accepted_as_it_merely_never_comes_due() {
             .text(u128::from(u64::MAX) * 1_000)
             .text("")
             .text("")
+            .text(0)
     );
 }
 
@@ -260,6 +264,7 @@ fn a_stop_grace_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text("")
             .text("")
             .text(u128::from(u64::MAX) * 1_000)
+            .text(0)
     );
 }
 
@@ -569,5 +574,47 @@ fn an_unknown_admit_outcome_is_unexpected() {
             expected: "a known reply tag",
             found: "bulk-string('\"throttled\"')".to_owned(),
         }
+    );
+}
+
+#[test]
+fn admit_sends_the_result_retention_in_microseconds() {
+    let call = with_policy(|policy| policy.result_retention_ms = 900_000);
+
+    let args = Admitting::new(&call).unwrap().args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text(call.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&call.record.encode_to_vec())
+            .text(61_000_000)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text("")
+            .text(900_000_000)
+    );
+}
+
+#[test]
+fn a_result_retention_of_any_length_is_accepted_as_it_merely_never_ends() {
+    let call = with_policy(|policy| policy.result_retention_ms = u64::MAX);
+
+    let args = Admitting::new(&call).unwrap().args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text(call.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&call.record.encode_to_vec())
+            .text(61_000_000)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text("")
+            .text(u128::from(u64::MAX) * 1_000)
     );
 }
