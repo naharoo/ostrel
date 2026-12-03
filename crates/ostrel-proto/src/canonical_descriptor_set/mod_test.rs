@@ -547,6 +547,15 @@ fn canonicalize_produces_the_pinned_encoding_and_content_hash() {
 }
 
 #[test]
+fn into_bytes_yields_the_canonical_encoding() {
+    let set = encode(vec![named_file("a.proto")]);
+
+    let canonical = canonicalize(&set).unwrap();
+
+    assert_eq!(canonical.into_bytes(), b"\x0a\x09\x0a\x07a.proto");
+}
+
+#[test]
 fn content_hash_is_the_hash_of_the_canonical_bytes() {
     let canonical = canonicalize(&orders_descriptor_set()).unwrap();
 

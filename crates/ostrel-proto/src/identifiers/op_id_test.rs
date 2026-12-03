@@ -347,6 +347,40 @@ fn any_op_id_text() -> impl Strategy<Value = String> {
         .prop_map(|(package, service, method)| format!("{package}.{service}/{method}"))
 }
 
+#[test]
+fn package_try_from_str_accepts_what_parse_accepts() {
+    assert_eq!(
+        ContractPackage::try_from("acme.orders.v1"),
+        package("acme.orders.v1")
+    );
+}
+
+#[test]
+fn package_try_from_str_rejects_what_parse_rejects() {
+    assert_eq!(
+        ContractPackage::try_from("acme.orders"),
+        Err(ContractPackageError::MissingMajorVersion {
+            last_segment: "orders".to_owned()
+        })
+    );
+}
+
+#[test]
+fn op_id_try_from_str_accepts_what_parse_accepts() {
+    assert_eq!(
+        OpId::try_from("acme.orders.v1.Orders/Create"),
+        op_id("acme.orders.v1.Orders/Create")
+    );
+}
+
+#[test]
+fn op_id_try_from_str_rejects_what_parse_rejects() {
+    assert_eq!(
+        OpId::try_from("acme.orders.v1.Orders"),
+        Err(OpIdError::MissingMethodSeparator)
+    );
+}
+
 proptest! {
     #[test]
     fn package_display_of_parse_is_identity(text in any_package_text()) {
