@@ -12,3 +12,5 @@ pub mod semantic_rules;
 pub mod servability;
 #[cfg(test)]
 mod test_backend;
+
+pub use contract_rules::ContractRules;

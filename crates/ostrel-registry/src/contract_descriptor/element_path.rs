@@ -3,7 +3,7 @@ use std::fmt;
 use ostrel_proto::identifiers::OpId;
 use prost_reflect::{
     EnumDescriptor, EnumValueDescriptor, FieldDescriptor, MessageDescriptor, MethodDescriptor,
-    ServiceDescriptor,
+    OneofDescriptor, ServiceDescriptor,
 };
 
 use super::{OP_OPTION, SERVICE_DEFAULTS_OPTION};
@@ -50,18 +50,35 @@ impl ElementPath {
     /// `(ostrel.service_defaults)` for a service value, otherwise the rpc's `(ostrel.op)`, where an inherited
     /// value is overridden.
     pub fn option(method: &MethodDescriptor, field: &str, source: SourceLayer) -> Self {
-        let service = method.parent_service().full_name();
         match source {
-            SourceLayer::Service => Self(format!("{service}#{SERVICE_DEFAULTS_OPTION}.{field}")),
+            SourceLayer::Service => Self::service_option(method.parent_service(), field),
             SourceLayer::Builtin
             | SourceLayer::Cluster
             | SourceLayer::Op
             | SourceLayer::GroupOverride
             | SourceLayer::Caller => Self(format!(
                 "{service}/{method}#{OP_OPTION}.{field}",
+                service = method.parent_service().full_name(),
                 method = method.name()
             )),
         }
+    }
+
+    /// The option `field` of a service's `(ostrel.service_defaults)`.
+    pub fn service_option(service: &ServiceDescriptor, field: &str) -> Self {
+        Self(format!(
+            "{}#{SERVICE_DEFAULTS_OPTION}.{field}",
+            service.full_name()
+        ))
+    }
+
+    /// A oneof by its message and name (`acme.orders.v1.Order.choice`).
+    pub(crate) fn oneof(oneof: &OneofDescriptor) -> Self {
+        Self(format!(
+            "{}.{}",
+            oneof.parent_message().full_name(),
+            oneof.name()
+        ))
     }
 
     #[cfg(test)]

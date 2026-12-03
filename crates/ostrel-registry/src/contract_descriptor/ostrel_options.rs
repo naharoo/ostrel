@@ -4,7 +4,7 @@ use ostrel_proto::ostrel::{FILE_DESCRIPTOR_SET, OpOptions};
 use prost_reflect::prost::{DecodeError, Message as _};
 use prost_reflect::{
     DescriptorPool, DynamicMessage, ExtensionDescriptor, MessageDescriptor, MethodDescriptor,
-    ServiceDescriptor,
+    ServiceDescriptor, Value,
 };
 
 /// The extension holding an rpc's options.
@@ -28,6 +28,30 @@ pub(crate) fn read_op_options(method: &MethodDescriptor) -> Result<OpOptions, De
 /// The `(ostrel.service_defaults)` options of `service`, read like [`read_op_options`].
 pub(crate) fn read_service_defaults(service: &ServiceDescriptor) -> Result<OpOptions, DecodeError> {
     decode(
+        &service.options(),
+        &OSTREL_OPTIONS.service_options,
+        &OSTREL_OPTIONS.service_defaults,
+    )
+}
+
+/// The fields of `method`'s `(ostrel.op)` that Ostrel's `ostrel/options.proto` does not declare, each written as
+/// the option path of the message holding it followed by its field number (`retry.9`, or `99` at the top), in the
+/// order they appear; empty when it sets none.
+pub(crate) fn unknown_op_option_fields(
+    method: &MethodDescriptor,
+) -> Result<Vec<String>, DecodeError> {
+    unknown_fields(
+        &method.options(),
+        &OSTREL_OPTIONS.method_options,
+        &OSTREL_OPTIONS.op,
+    )
+}
+
+/// The unknown fields of `service`'s `(ostrel.service_defaults)`, listed like [`unknown_op_option_fields`].
+pub(crate) fn unknown_service_default_fields(
+    service: &ServiceDescriptor,
+) -> Result<Vec<String>, DecodeError> {
+    unknown_fields(
         &service.options(),
         &OSTREL_OPTIONS.service_options,
         &OSTREL_OPTIONS.service_defaults,
@@ -74,13 +98,65 @@ fn decode(
     container: &MessageDescriptor,
     extension: &ExtensionDescriptor,
 ) -> Result<OpOptions, DecodeError> {
-    let reread = DynamicMessage::decode(container.clone(), options.encode_to_vec().as_slice())?;
-    reread
+    reread(options, container)?
         .get_extension(extension)
         .as_message()
         .map(DynamicMessage::transcode_to)
         .transpose()
         .map(Option::unwrap_or_default)
+}
+
+/// `options` decoded against Ostrel's own descriptor of their options message, so the Ostrel extensions are read
+/// by field number.
+fn reread(
+    options: &DynamicMessage,
+    container: &MessageDescriptor,
+) -> Result<DynamicMessage, DecodeError> {
+    DynamicMessage::decode(container.clone(), options.encode_to_vec().as_slice())
+}
+
+fn unknown_fields(
+    options: &DynamicMessage,
+    container: &MessageDescriptor,
+    extension: &ExtensionDescriptor,
+) -> Result<Vec<String>, DecodeError> {
+    let mut found = Vec::new();
+    collect_unknown_fields(
+        &reread(options, container)?.get_extension(extension),
+        None,
+        &mut found,
+    );
+    Ok(found)
+}
+
+/// Appends the unknown fields of `value`, a message or a list of messages, depth first.
+fn collect_unknown_fields(value: &Value, path: Option<&str>, found: &mut Vec<String>) {
+    let within = |name: &str| path.map_or_else(|| name.to_owned(), |path| format!("{path}.{name}"));
+    let messages: Vec<&DynamicMessage> = match value {
+        Value::Message(message) => vec![message],
+        Value::List(items) => items.iter().filter_map(Value::as_message).collect(),
+        Value::Bool(_)
+        | Value::I32(_)
+        | Value::I64(_)
+        | Value::U32(_)
+        | Value::U64(_)
+        | Value::F32(_)
+        | Value::F64(_)
+        | Value::String(_)
+        | Value::Bytes(_)
+        | Value::EnumNumber(_)
+        | Value::Map(_) => Vec::new(),
+    };
+    for message in messages {
+        found.extend(
+            message
+                .unknown_fields()
+                .map(|unknown| within(&unknown.number().to_string())),
+        );
+        for (field, nested) in message.fields() {
+            collect_unknown_fields(nested, Some(&within(field.name())), found);
+        }
+    }
 }
 
 #[cfg(test)]
