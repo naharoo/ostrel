@@ -4,8 +4,9 @@ use ostrel_config::{AuthzDefaults, CapsConfig, ClusterConfig, GroupOverride, OpP
 use ostrel_proto::identifiers::OpId;
 use ostrel_proto::ostrel as proto;
 
-use super::caps::{ViolationsDisplay, cap_violations, group_limit_violation};
+use super::caps::{cap_violations, group_limit_violation};
 use super::layer::PolicyLayer;
+use super::non_empty::NonEmpty;
 use super::{
     CapViolation, CapsExceeded, EffectiveOpPolicy, InvalidOptions, SourceLayer, Sourced,
     builtin_policy,
@@ -24,11 +25,17 @@ pub struct ClusterPolicy {
 /// The cluster defaults or group overrides set a value above its cap, so every op inheriting it would
 /// exceed the cap.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("the cluster Op Policy defaults exceed their caps: {}", ViolationsDisplay(.violations))]
+#[error("the cluster Op Policy defaults exceed their caps: {violations}")]
 pub struct ClusterPolicyError {
+    violations: NonEmpty<CapViolation>,
+}
+
+impl ClusterPolicyError {
     /// Never empty: the defaults' violations in [`super::Cap::ALL`] order, then each override's in file
     /// order.
-    pub violations: Vec<CapViolation>,
+    pub fn violations(&self) -> &[CapViolation] {
+        self.violations.as_slice()
+    }
 }
 
 impl ClusterPolicy {
@@ -49,7 +56,7 @@ impl ClusterPolicy {
     ) -> Result<Self, ClusterPolicyError> {
         let mut cluster_defaults = builtin_policy();
         cluster_defaults.overlay(PolicyLayer::from_cluster_defaults(defaults, authz));
-        let violations: Vec<CapViolation> = cap_violations(&cluster_defaults, caps)
+        let violations = cap_violations(&cluster_defaults, caps)
             .into_iter()
             .chain(overrides.iter().filter_map(|group_override| {
                 group_limit_violation(
@@ -62,7 +69,7 @@ impl ClusterPolicy {
                 )
             }))
             .collect();
-        if !violations.is_empty() {
+        if let Some(violations) = NonEmpty::new(violations) {
             return Err(ClusterPolicyError { violations });
         }
         Ok(Self {
@@ -89,13 +96,9 @@ impl ClusterPolicy {
         let op_layer = read_layer(op_options, SourceLayer::Op);
         let (service_layer, op_layer) = match (service_layer, op_layer) {
             (Ok(service_layer), Ok(op_layer)) => (service_layer, op_layer),
-            (service_layer, op_layer) => {
-                let problems = [service_layer.err(), op_layer.err()]
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|invalid| invalid.problems)
-                    .collect();
-                return Err(InvalidOptions { problems });
+            (Err(invalid), Ok(_)) | (Ok(_), Err(invalid)) => return Err(invalid),
+            (Err(service_invalid), Err(op_invalid)) => {
+                return Err(service_invalid.followed_by(op_invalid));
             }
         };
 
@@ -108,12 +111,8 @@ impl ClusterPolicy {
 
     /// Rejects, never clamps, every value above its cap.
     pub fn check_caps(&self, policy: &EffectiveOpPolicy) -> Result<(), CapsExceeded> {
-        let violations = cap_violations(policy, &self.caps);
-        if violations.is_empty() {
-            Ok(())
-        } else {
-            Err(CapsExceeded { violations })
-        }
+        NonEmpty::new(cap_violations(policy, &self.caps))
+            .map_or(Ok(()), |violations| Err(CapsExceeded::new(violations)))
     }
 
     /// Overlapping overrides for one group resolve to the lowest limit, so their order in the file never

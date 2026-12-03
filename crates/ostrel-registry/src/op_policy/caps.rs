@@ -4,6 +4,7 @@ use std::time::Duration;
 use ostrel_config::{ByteSize, CapsConfig, format_duration};
 use ostrel_proto::identifiers::GroupName;
 
+use super::non_empty::NonEmpty;
 use super::{EffectiveOpPolicy, PolicyField, SourceLayer, Sourced};
 
 /// A hard upper bound from `caps` on an Op Policy field.
@@ -127,23 +128,19 @@ impl std::error::Error for CapViolation {}
 
 /// An effective Op Policy with at least one value above its cap.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("Op Policy exceeds its caps: {}", ViolationsDisplay(.violations))]
+#[error("Op Policy exceeds its caps: {violations}")]
 pub struct CapsExceeded {
-    /// Never empty, in [`Cap::ALL`] order.
-    pub violations: Vec<CapViolation>,
+    violations: NonEmpty<CapViolation>,
 }
 
-pub(super) struct ViolationsDisplay<'a>(pub(super) &'a [CapViolation]);
+impl CapsExceeded {
+    pub(crate) fn new(violations: NonEmpty<CapViolation>) -> Self {
+        Self { violations }
+    }
 
-impl fmt::Display for ViolationsDisplay<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, violation) in self.0.iter().enumerate() {
-            if index > 0 {
-                f.write_str("; ")?;
-            }
-            write!(f, "{violation}")?;
-        }
-        Ok(())
+    /// Never empty, in [`Cap::ALL`] order.
+    pub fn violations(&self) -> &[CapViolation] {
+        self.violations.as_slice()
     }
 }
 

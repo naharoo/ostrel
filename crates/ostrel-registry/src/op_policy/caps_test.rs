@@ -471,7 +471,11 @@ fn every_exceeded_cap_is_reported_together_and_nothing_is_clamped() {
         .check_caps(&policy)
         .expect_err("caps are exceeded");
 
-    let caps: Vec<Cap> = exceeded.violations().iter().map(|found| found.cap).collect();
+    let caps: Vec<Cap> = exceeded
+        .violations()
+        .iter()
+        .map(|found| found.cap)
+        .collect();
     assert_eq!(
         caps,
         [

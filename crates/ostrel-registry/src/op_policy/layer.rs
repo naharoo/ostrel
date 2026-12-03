@@ -1,4 +1,3 @@
-use std::fmt;
 use std::time::Duration;
 
 use ostrel_config::{
@@ -10,6 +9,7 @@ use ostrel_proto::ostrel::{
     group_selection, idempotency,
 };
 
+use super::non_empty::NonEmpty;
 use super::{IdempotencyKeySource, PolicyField, SourceLayer};
 
 /// The Op Policy fields one layer sets; `None` and empty lists are fields it leaves to lower layers.
@@ -64,10 +64,23 @@ pub(crate) struct PolicyLayer {
 
 /// Options of one or more layers that cannot be read into an Op Policy.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-#[error("invalid Op Policy options: {}", ListDisplay(.problems))]
+#[error("invalid Op Policy options: {problems}")]
 pub struct InvalidOptions {
-    /// Never empty.
-    pub problems: Vec<OptionError>,
+    problems: NonEmpty<OptionError>,
+}
+
+impl InvalidOptions {
+    /// Never empty, in the order the problems were found.
+    pub fn problems(&self) -> &[OptionError] {
+        self.problems.as_slice()
+    }
+
+    /// The problems of this layer followed by those of a higher layer.
+    pub(crate) fn followed_by(self, higher: Self) -> Self {
+        Self {
+            problems: self.problems.concat(higher.problems),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -98,20 +111,6 @@ pub enum OptionErrorKind {
         #[source]
         source: GroupNameError,
     },
-}
-
-struct ListDisplay<'a>(&'a [OptionError]);
-
-impl fmt::Display for ListDisplay<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, problem) in self.0.iter().enumerate() {
-            if index > 0 {
-                f.write_str("; ")?;
-            }
-            write!(f, "{problem}")?;
-        }
-        Ok(())
-    }
 }
 
 impl PolicyLayer {
@@ -334,13 +333,7 @@ impl OptionReader {
     }
 
     fn finish(self, layer: PolicyLayer) -> Result<PolicyLayer, InvalidOptions> {
-        if self.problems.is_empty() {
-            Ok(layer)
-        } else {
-            Err(InvalidOptions {
-                problems: self.problems,
-            })
-        }
+        NonEmpty::new(self.problems).map_or(Ok(layer), |problems| Err(InvalidOptions { problems }))
     }
 
     fn duration(&mut self, field: PolicyField, text: Option<&str>) -> Option<Duration> {
