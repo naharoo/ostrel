@@ -8,7 +8,9 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress
 use super::call_effects::{CallEffects, CancelNotice, StoppedAttempt};
 use super::call_snapshot::CallSnapshot;
 use super::calls::attempts_made;
-use super::outcomes::{ResultOutcome, call_executed, for_attempt, for_call, of_code, of_result};
+use super::outcomes::{
+    ReportedResult, ResultOutcome, call_executed, for_attempt, for_call, of_code, of_result,
+};
 use super::queues::QueuedInvocation;
 use super::time::due_after;
 
@@ -262,7 +264,7 @@ impl StoredCall {
     pub(crate) fn complete_result(
         &mut self,
         attempt_ref: &AttemptRef,
-        result: AttemptResult,
+        reported: ReportedResult,
         now: Ts,
     ) -> (Completion, CallEffects) {
         let unchanged = |completion| (completion, CallEffects::default());
@@ -273,7 +275,7 @@ impl StoredCall {
             .attempts
             .get(index)
             .and_then(|attempt| attempt.accepted.as_ref())
-            .filter(|(accepted, _)| *accepted == result)
+            .filter(|(accepted, _)| accepted == reported.result())
             .map(|(_, completion)| *completion);
         if let Some(completion) = replayed {
             return unchanged(completion);
@@ -288,9 +290,10 @@ impl StoredCall {
         else {
             return unchanged(Completion::Gone);
         };
-        let ResultOutcome { outcome, wins } = of_result(&result, attempt.record.stopping.is_some());
+        let ResultOutcome { outcome, wins } =
+            of_result(&reported, attempt.record.stopping.is_some());
         let completion = Completion::Accepted { is_final: true };
-        attempt.accepted = Some((result, completion));
+        attempt.accepted = Some((reported.into_result(), completion));
         attempt.end(outcome.clone(), now);
         let decisive = match (&self.branch.pending_outcome, wins) {
             (Some(pending), false) => pending.clone(),

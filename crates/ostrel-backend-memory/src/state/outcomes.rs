@@ -2,9 +2,9 @@
 //! decide, and the parts of an outcome only the Backend knows (the call id, the attempts made, whether the call
 //! executed).
 
-use ostrel_backend::types::AttemptResult;
+use ostrel_backend::types::{AppErrorBlobError, AttemptResult};
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, Outcome, OutcomeCode};
 
 /// The detail code of a `Cancelled` result for an attempt nobody asked to stop.
 const UNREQUESTED_CANCEL: &str = "UNREQUESTED_CANCEL";
@@ -19,15 +19,47 @@ pub(crate) struct ResultOutcome {
     pub(crate) wins: bool,
 }
 
-pub(crate) fn of_result(result: &AttemptResult, stopping: bool) -> ResultOutcome {
-    let (outcome, wins) = match result {
+/// A responder's result with its declared error read from its blob, parsed once before it is applied.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReportedResult {
+    result: AttemptResult,
+    app_error: Option<AppError>,
+}
+
+impl ReportedResult {
+    pub(crate) fn parse(result: AttemptResult) -> Result<Self, AppErrorBlobError> {
+        let app_error = match &result {
+            AttemptResult::AppError { err, retryable } => Some(err.app_error(*retryable)?),
+            AttemptResult::Ok { .. } | AttemptResult::Failed { .. } | AttemptResult::Cancelled => {
+                None
+            }
+        };
+        Ok(Self { result, app_error })
+    }
+
+    /// The result as the responder reported it, which an exact replay repeats.
+    pub(crate) fn result(&self) -> &AttemptResult {
+        &self.result
+    }
+
+    pub(crate) fn into_result(self) -> AttemptResult {
+        self.result
+    }
+}
+
+pub(crate) fn of_result(reported: &ReportedResult, stopping: bool) -> ResultOutcome {
+    let declared = |executed| Outcome {
+        app_error: reported.app_error.clone(),
+        ..of_attempt(OutcomeCode::AppError, executed)
+    };
+    let (outcome, wins) = match &reported.result {
         AttemptResult::Ok { .. } => (of_attempt(OutcomeCode::Ok, Executed::Yes), true),
         AttemptResult::AppError {
             retryable: false, ..
-        } => (of_attempt(OutcomeCode::AppError, Executed::Yes), true),
+        } => (declared(Executed::Yes), true),
         AttemptResult::AppError {
             retryable: true, ..
-        } => (of_attempt(OutcomeCode::AppError, Executed::No), false),
+        } => (declared(Executed::No), false),
         AttemptResult::Failed {
             detail,
             detail_code,
