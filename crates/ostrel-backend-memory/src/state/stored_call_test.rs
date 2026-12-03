@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use ostrel_backend::types::{CancelResult, StoppingMark, StoredResult};
+use ostrel_backend::types::{CallSummary, CancelResult, StoppingMark, StoredResult};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Progress};
 
@@ -1370,5 +1370,39 @@ fn a_queue_expiry_of_an_attempt_not_queued_changes_nothing() {
     assert_eq!(
         [running.state(), admitted.state(), queued.state()],
         [CallState::Running, CallState::Admitted, CallState::Queued]
+    );
+}
+
+#[test]
+fn a_summary_lists_the_call_its_identities_times_and_final_outcome() {
+    let mut stored = admitted(|call| {
+        call.record.tenant = "tenant-a".to_owned();
+        call.record.scope = "scope-a".to_owned();
+        call.record.client_id = "client-a".to_owned();
+    });
+    assert_eq!(
+        stored.summary(),
+        CallSummary {
+            call_id: call_id(&stored),
+            op: create(),
+            state: CallState::Admitted,
+            tenant: "tenant-a".to_owned(),
+            scope: "scope-a".to_owned(),
+            client_id: "client-a".to_owned(),
+            admitted_at: ts(0),
+            deadline: ts(10_000),
+            outcome: None,
+        }
+    );
+
+    stored.cancel(mark(120), ts(120));
+
+    let summary = stored.summary();
+    assert_eq!(
+        (summary.state, summary.outcome),
+        (
+            CallState::Completed,
+            Some(call_level(&stored, OutcomeCode::Cancelled, Executed::No, 0))
+        )
     );
 }

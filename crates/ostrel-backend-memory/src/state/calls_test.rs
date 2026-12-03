@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use bytes::Bytes;
-use ostrel_backend::types::{BranchRecord, CollectRule, SessionId};
+use ostrel_backend::types::{
+    BranchRecord, CallFilter, CollectRule, Cursor, Page, SessionId, StateFilter,
+};
 use ostrel_proto::identifiers::{NodeId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 
@@ -11,7 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::TraceContext;
 
 use super::*;
 use crate::state::test_support::{
-    BEFORE_EXPIRY, attempt, create, dispatch_to, group, new_call, session, ts,
+    BEFORE_EXPIRY, attempt, create, dispatch_to, group, new_call, op, session, ts,
 };
 
 fn admitted(calls: &mut CallsState, deadline: Ts) -> NewCall {
@@ -646,4 +648,200 @@ fn a_results_sweep_drops_the_results_of_expired_calls_up_to_its_batch_and_keeps_
     );
     assert!(calls.result(&later_one.call_id, expires_at).is_some());
     assert_eq!(calls.sweep(expires_at, batch(10)), 2);
+}
+
+fn page(after: Option<&str>, items: u32) -> Page {
+    Page {
+        after: after.map(|text| Cursor::try_from(text).unwrap()),
+        limit: batch(items),
+    }
+}
+
+fn listed(calls: &CallsState, filter: &CallFilter, page: &Page, now: Ts) -> Vec<CallId> {
+    calls
+        .list(filter, page, now)
+        .unwrap()
+        .items
+        .iter()
+        .map(|summary| summary.call_id)
+        .collect()
+}
+
+fn sorted(mut call_ids: Vec<CallId>) -> Vec<CallId> {
+    call_ids.sort();
+    call_ids
+}
+
+#[test]
+fn a_listing_matches_every_field_of_its_filter() {
+    let mut calls = CallsState::default();
+    let admitted_call = admitted(&mut calls, ts(500));
+    let queued_call = queued(&mut calls, ts(500));
+    let mut other = new_call(&op("acme.billing.v1.Billing/Refund"), ts(500));
+    other.record.client_id = "client-b".to_owned();
+    other.record.tenant = "tenant-b".to_owned();
+    calls.admit(other.clone(), ts(0)).unwrap();
+    let all = page(None, 100);
+    let of_create = |state| CallFilter {
+        op: Some(create()),
+        state,
+        ..CallFilter::default()
+    };
+
+    assert_eq!(
+        listed(&calls, &CallFilter::default(), &all, ts(0)),
+        sorted(vec![
+            admitted_call.call_id,
+            queued_call.call_id,
+            other.call_id
+        ])
+    );
+    assert_eq!(
+        listed(&calls, &of_create(None), &all, ts(0)),
+        sorted(vec![admitted_call.call_id, queued_call.call_id])
+    );
+    assert_eq!(
+        listed(
+            &calls,
+            &of_create(Some(StateFilter::Is(CallState::Queued))),
+            &all,
+            ts(0)
+        ),
+        vec![queued_call.call_id]
+    );
+    for (filter, expected) in [
+        (
+            CallFilter {
+                client_id: Some("client-b".to_owned()),
+                ..CallFilter::default()
+            },
+            vec![other.call_id],
+        ),
+        (
+            CallFilter {
+                tenant: Some("tenant-b".to_owned()),
+                ..CallFilter::default()
+            },
+            vec![other.call_id],
+        ),
+        (
+            CallFilter {
+                client_id: Some("client-b".to_owned()),
+                tenant: Some("tenant-a".to_owned()),
+                ..CallFilter::default()
+            },
+            Vec::new(),
+        ),
+    ] {
+        assert_eq!(listed(&calls, &filter, &all, ts(0)), expected, "{filter:?}");
+    }
+}
+
+#[test]
+fn a_non_terminal_listing_skips_completed_calls() {
+    let mut calls = CallsState::default();
+    let finished = completed(&mut calls, 500);
+    let live = admitted(&mut calls, ts(5_000));
+    let filter = CallFilter {
+        state: Some(StateFilter::NonTerminal),
+        ..CallFilter::default()
+    };
+
+    assert_eq!(
+        listed(&calls, &filter, &page(None, 1), ts(500)),
+        vec![live.call_id]
+    );
+    assert!(
+        listed(&calls, &CallFilter::default(), &page(None, 10), ts(500))
+            .contains(&finished.call_id)
+    );
+}
+
+#[test]
+fn an_expired_call_is_not_listed() {
+    let mut calls = CallsState::default();
+    let call = completed(&mut calls, 500);
+    let expires_at = expiry_of(&calls, &call.call_id);
+
+    assert_eq!(
+        listed(
+            &calls,
+            &CallFilter::default(),
+            &page(None, 10),
+            before(expires_at)
+        ),
+        vec![call.call_id]
+    );
+    assert_eq!(
+        listed(&calls, &CallFilter::default(), &page(None, 10), expires_at),
+        Vec::new()
+    );
+}
+
+#[test]
+fn a_listing_pages_by_the_call_id_of_the_last_item() {
+    let mut calls = CallsState::default();
+    let expected = sorted(
+        (0..3)
+            .map(|_| admitted(&mut calls, ts(500)).call_id)
+            .collect(),
+    );
+    let [first, second, third] = expected.as_slice() else {
+        unreachable!("three calls were admitted");
+    };
+
+    let first_page = calls
+        .list(&CallFilter::default(), &page(None, 2), ts(0))
+        .unwrap();
+    let after = first_page.next.clone().unwrap();
+    let last_page = calls
+        .list(
+            &CallFilter::default(),
+            &page(Some(after.as_str()), 2),
+            ts(0),
+        )
+        .unwrap();
+
+    assert_eq!(
+        first_page
+            .items
+            .iter()
+            .map(|summary| summary.call_id)
+            .collect::<Vec<_>>(),
+        vec![*first, *second]
+    );
+    assert_eq!(after.as_str(), second.to_string());
+    assert_eq!(
+        last_page
+            .items
+            .iter()
+            .map(|summary| summary.call_id)
+            .collect::<Vec<_>>(),
+        vec![*third]
+    );
+    assert_eq!(last_page.next, None);
+}
+
+#[test]
+fn a_cursor_that_is_no_call_id_is_rejected_as_an_invalid_argument() {
+    let calls = CallsState::default();
+    let cursor = Cursor::try_from("r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f").unwrap();
+
+    let error = calls
+        .list(
+            &CallFilter::default(),
+            &Page {
+                after: Some(cursor.clone()),
+                limit: batch(10),
+            },
+            ts(0),
+        )
+        .unwrap_err();
+
+    assert_eq!(error, ListCallsError::ForeignCursor { cursor });
+    assert!(matches!(
+        BackendError::from(error),
+        BackendError::Invalid { detail }
+            if detail == "the calls listing did not hand out cursor r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f"
+    ));
 }
