@@ -70,20 +70,15 @@ File names are `NNNN-kebab-case-title.md`.
 | [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049; mirrored enums amended by 0054; secret resolution amended by 0056 |
 | [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted; amended by 0056 |
 | [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Proposed |
-| [0046](0046-backend-port-types.md) | Backend port types | Proposed |
-| [0046](0046-backend-port-types.md) | Backend port types | Proposed; amended by 0052 |
 | [0046](0046-backend-port-types.md) | Backend port types | Proposed; amended by 0052, 0055 |
-| [0047](0047-config-structural-validation.md) | Config structural validation | Accepted |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted; amended by 0054 |
 | [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed; amended by 0054, 0056 and 0057 |
 | [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Proposed; amended by 0056 |
-| [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed |
 | [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed; amended by 0052 |
 | [0051](0051-client-auth-tokens-and-keys.md) | Client auth: tokens, keys and federation | Proposed |
 | [0052](0052-contracts-nodes-and-membership-in-the-backend.md) | Contracts, nodes and membership in the Backend | Proposed |
-| [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Proposed; amended by 0058 |
+| [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Proposed; amended by 0058, 0065 |
 | [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |
-| [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed |
 | [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed; amended by 0059 |
 | [0056](0056-config-value-types-after-the-config-audit.md) | Config value types after the config audit | Proposed |
 | [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems, never-empty error lists and caps on unlimited values | Proposed |
@@ -93,6 +88,6 @@ File names are `NNNN-kebab-case-title.md`.
 | [0061](0061-breaking-change-check-and-responder-compatibility.md) | Breaking-change check and responder compatibility | Proposed |
 | [0062](0062-authorization-decisions-and-tenant-resolution.md) | Authorization decisions and tenant resolution | Proposed |
 | [0063](0063-oauth-routes-on-data-listeners.md) | OAuth routes on data listeners | Proposed |
-| [0064](0064-redis-admission-dispatch-and-claim.md) | Redis admission, dispatch and claim | Proposed |
 | [0064](0064-redis-admission-dispatch-and-claim.md) | Redis admission, dispatch and claim | Proposed; amended by 0067 |
+| [0065](0065-redis-tls.md) | Redis TLS | Proposed |
 | [0067](0067-redis-completion-resolution-progress-and-cancel.md) | Redis completion, resolution, progress and cancel | Proposed |

@@ -2,7 +2,7 @@
 
 ## 21.1 Supported deployments
 
-- Redis OSS ≥ 7.0 or Valkey ≥ 7.2 [SD], standalone primary (with replicas) or Sentinel-managed. TLS and ACL users supported.
+- Redis OSS ≥ 7.0 or Valkey ≥ 7.2 [SD], standalone primary (with replicas) or Sentinel-managed. TLS and ACL users supported. TLS is rustls with the `ring` provider; it is on when `backend.redis.tls.enabled` is set or the URL's scheme is `rediss`/`valkeys`, secures the sentinels as well as the primary, trusts `tls.ca_file` instead of the system roots, and presents `tls.client_cert` when set; a refused server certificate or TLS handshake refuses the start [SD] ([ADR 0065](../adr/0065-redis-tls.md)).
 - **Redis Cluster is not supported in v1** ([ADR 0029](../adr/0029-redis-cluster-and-multi-region.md)); if needed it becomes a separate backend kind (e.g. `redis-cluster`) behind the same trait and conformance suite: atomic transitions touch keys of different kinds (call record, dedup record, quota keys, queues, expiry indexes) that cannot share one hash slot in general. A future version may support Cluster by hash-tagging all per-tenant state with `{tenant}` and embedding the slot tag in `call_id`; group-level counters would then need separate handling.
 - Startup checks: `maxmemory-policy` MUST be `noeviction` (eviction silently breaks correctness) — if `CONFIG GET` is permitted and the policy differs, refuse to start; if not permitted (managed Redis), log a WARN [SD]. Persistence (AOF `everysec` recommended) is the operator's choice; document data-loss implications (§22.6).
 - Connection: one multiplexed command connection pool (`pool_size`), one pub/sub connection; RESP3 when available.
