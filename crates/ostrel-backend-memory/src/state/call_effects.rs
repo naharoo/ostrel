@@ -85,7 +85,7 @@ impl State {
                 .remove(&call_entry(ExpiryKind::CallDeadline, call_id));
         }
         if let Some(state) = effects.changed {
-            if state == CallState::Completed {
+            if state.is_terminal() {
                 for kind in CALL_ENTRIES {
                     self.expiry.remove(&call_entry(kind, call_id));
                 }

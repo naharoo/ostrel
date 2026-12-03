@@ -359,6 +359,16 @@ pub enum CallState {
     Completed,
 }
 
+impl CallState {
+    /// Whether the call has its final outcome; every other state can still change.
+    pub fn is_terminal(self) -> bool {
+        match self {
+            Self::Completed => true,
+            Self::Admitted | Self::Waiting | Self::Queued | Self::Running | Self::Backoff => false,
+        }
+    }
+}
+
 /// A call as stored in the Backend. A unicast call has exactly one branch, [`Branch::Unicast`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallRecord {
@@ -455,7 +465,24 @@ pub struct CallFilter {
     pub op: Option<OpId>,
     pub client_id: Option<String>,
     pub tenant: Option<String>,
-    pub state: Option<CallState>,
+    pub state: Option<StateFilter>,
+}
+
+/// Which call states a calls listing matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateFilter {
+    Is(CallState),
+    /// Every state that is not terminal, so one listing finds the calls still in progress.
+    NonTerminal,
+}
+
+impl StateFilter {
+    pub fn matches(self, state: CallState) -> bool {
+        match self {
+            Self::Is(wanted) => state == wanted,
+            Self::NonTerminal => !state.is_terminal(),
+        }
+    }
 }
 
 #[cfg(test)]

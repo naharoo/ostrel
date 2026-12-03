@@ -16,7 +16,8 @@ pub use calls::{
     AttemptState, BranchRecord, CallFilter, CallRecord, CallSelector, CallState, CallSummary,
     CancelMark, CancelRequest, CancelResult, ClaimRequest, CollectRule, Completion, DecidedOutcome,
     DedupRecord, DedupRecordState, DedupRef, DedupSpec, DispatchSpec, Invocation, NewCall, Next,
-    QuotaCheck, Resolve, ResolveReason, ResolveTarget, StoppingMark, Target, Transition,
+    QuotaCheck, Resolve, ResolveReason, ResolveTarget, StateFilter, StoppingMark, Target,
+    Transition,
 };
 pub use capabilities::Capabilities;
 pub use contracts::{
