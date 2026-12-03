@@ -33,14 +33,17 @@ pub struct HttpJwksFetcher {
     bearer_token_file: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum JwksFetcherBuildError {
     #[error("the CA certificate holds no PEM certificate")]
     InvalidCaCertificate,
     #[error("cannot read the CA certificate `{}`: {kind}", path.display())]
     CaCertificateUnreadable { path: PathBuf, kind: io::ErrorKind },
-    #[error("cannot set up the HTTP client for key-set fetches: {message}")]
-    ClientSetup { message: String },
+    #[error("cannot set up the HTTP client for key-set fetches")]
+    ClientSetup {
+        #[source]
+        source: reqwest::Error,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -80,9 +83,7 @@ impl HttpJwksFetcher {
         }
         let client = builder
             .build()
-            .map_err(|error| JwksFetcherBuildError::ClientSetup {
-                message: error.to_string(),
-            })?;
+            .map_err(|source| JwksFetcherBuildError::ClientSetup { source })?;
         Ok(Self {
             client,
             issuer: source.issuer,
