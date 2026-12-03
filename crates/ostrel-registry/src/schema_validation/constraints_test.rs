@@ -662,3 +662,62 @@ message Subject {
         ]
     );
 }
+
+/// A copy of `buf/validate/validate.proto` whose `int32` bounds are doubles and whose `float` bounds are
+/// integers.
+const MISMATCHED_VALIDATE_PROTO: &str = r#"
+syntax = "proto2";
+package buf.validate;
+import "google/protobuf/descriptor.proto";
+extend google.protobuf.FieldOptions { optional FieldRules field = 1159; }
+message FieldRules {
+  oneof type {
+    FloatRules float = 1;
+    Int32Rules int32 = 3;
+  }
+}
+message FloatRules { optional int32 gt = 4; }
+message Int32Rules { optional double gt = 4; }
+"#;
+
+#[test]
+fn a_bound_of_another_numeric_kind_than_the_value_is_never_satisfied() {
+    let pool = crate::contract_descriptor::test_support::pool_of(&[
+        (
+            crate::schema_validation::test_support::VALIDATE_FILE,
+            MISMATCHED_VALIDATE_PROTO,
+        ),
+        (
+            crate::contract_descriptor::test_support::ORDERS_FILE,
+            "syntax = \"proto3\";\npackage acme.orders.v1;\nimport \"buf/validate/validate.proto\";\n\
+             message Subject {\n\
+               int32 count = 1 [(buf.validate.field).int32.gt = 0.5];\n\
+               float ratio = 2 [(buf.validate.field).float.gt = 1];\n\
+             }",
+        ),
+    ]);
+    let schema = PayloadSchema::new(pool.get_message_by_name("acme.orders.v1.Subject").unwrap())
+        .expect("test schema builds");
+
+    assert_eq!(
+        violations(
+            &schema,
+            &instance(
+                &schema,
+                &[("count", Value::I32(5)), ("ratio", Value::F32(2.0))]
+            )
+        ),
+        [
+            (
+                "count".to_owned(),
+                "int32.gt".to_owned(),
+                "value must be greater than 0.5".to_owned()
+            ),
+            (
+                "ratio".to_owned(),
+                "float.gt".to_owned(),
+                "value must be greater than 1".to_owned()
+            ),
+        ]
+    );
+}
