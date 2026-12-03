@@ -48,6 +48,19 @@ fn failed(detail_code: &str) -> AttemptResult {
 pub async fn f34_the_first_result_of_an_attempt_wins<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
+    race_results(factory, ok_result("order 42"), app_error(false), true).await?;
+    race_results(factory, app_error(false), ok_result("order 42"), false).await?;
+    Ok(())
+}
+
+/// Two results of one attempt race: the first to reach the Backend wins, the other finds the attempt completed.
+/// The results race in both orders, so the winning result is not always the one that is sent first.
+async fn race_results<F: BackendFactory>(
+    factory: &F,
+    first: AttemptResult,
+    second: AttemptResult,
+    first_is_ok: bool,
+) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let running = run(
@@ -62,19 +75,19 @@ pub async fn f34_the_first_result_of_an_attempt_wins<F: BackendFactory>(
         .await?;
     let completed_at = fixture.clock().advance(Duration::from_secs(1))?;
 
-    let (by_ok, by_error) = tokio::join!(
-        backend.complete(&attempt, ok_result("order 42"), Next::Final),
-        backend.complete(&attempt, app_error(false), Next::Final),
+    let (by_first, by_second) = tokio::join!(
+        backend.complete(&attempt, first, Next::Final),
+        backend.complete(&attempt, second, Next::Final),
     );
-    let (by_ok, by_error) = (by_ok?, by_error?);
+    let (by_first, by_second) = (by_first?, by_second?);
 
     let accepted = Completion::Accepted { is_final: true };
     assert!(
-        (by_ok == accepted && by_error == Completion::AlreadyCompleted)
-            || (by_ok == Completion::AlreadyCompleted && by_error == accepted),
-        "exactly one of two racing results wins and the other is already completed: {by_ok:?}, {by_error:?}"
+        (by_first == accepted && by_second == Completion::AlreadyCompleted)
+            || (by_first == Completion::AlreadyCompleted && by_second == accepted),
+        "exactly one of two racing results wins and the other is already completed: {by_first:?}, {by_second:?}"
     );
-    let (call_won, attempt_won) = if by_ok == accepted {
+    let (call_won, attempt_won) = if (by_first == accepted) == first_is_ok {
         (
             call_outcome(running.call_id(), OutcomeCode::Ok, Executed::Yes, 1),
             attempt_outcome(OutcomeCode::Ok, Executed::Yes),
