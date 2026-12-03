@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
-use crate::{CelExpression, ConfigDuration, SecretRef, SecretReferenceError};
+use crate::{CelExpression, ConfigDuration, SecretRef};
 
 #[test]
 fn client_auth_defaults_match_the_spec() {
@@ -50,28 +50,18 @@ fn token_endpoint_defaults_to_issuer_path() {
 #[test]
 fn signing_keys_reference_is_required() {
     let error = section_error::<ClientAuthConfig>("issuer: i\n");
-    assert!(
-        error.message().contains(
-            &SecretReferenceError::Missing {
-                secret: "signing_keys"
-            }
-            .to_string()
-        ),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: one of `signing_keys_env` or `signing_keys_file` is required"
     );
 }
 
 #[test]
 fn inline_signing_keys_are_rejected() {
     let error = section_error::<ClientAuthConfig>("issuer: i\nsigning_keys: '{\"keys\":[]}'\n");
-    assert!(
-        error.message().contains(
-            &SecretReferenceError::Inline {
-                secret: "signing_keys"
-            }
-            .to_string()
-        ),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `signing_keys` must not hold a secret inline; reference it with `signing_keys_env` or `signing_keys_file`"
     );
 }
 
@@ -80,24 +70,16 @@ fn signing_keys_with_both_env_and_file_are_rejected() {
     let error = section_error::<ClientAuthConfig>(
         "issuer: i\nsigning_keys_env: K\nsigning_keys_file: /k\n",
     );
-    assert!(
-        error.message().contains(
-            &SecretReferenceError::BothSet {
-                secret: "signing_keys"
-            }
-            .to_string()
-        ),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: set exactly one of `signing_keys_env` and `signing_keys_file`, not both"
     );
 }
 
 #[test]
 fn client_auth_requires_issuer() {
     let error = section_error::<ClientAuthConfig>("signing_keys_env: K\n");
-    assert!(
-        error.message().contains("missing field `issuer`"),
-        "{error}"
-    );
+    assert_eq!(error.message(), "missing field `issuer`");
 }
 
 #[test]
@@ -138,19 +120,26 @@ client_id: claims.sub
 
 #[test]
 fn federation_entry_requires_name_issuer_audience_and_client_id() {
-    for (yaml, field) in [
-        ("issuer: i\naudience: a\nclient_id: c\n", "name"),
-        ("name: n\naudience: a\nclient_id: c\n", "issuer"),
-        ("name: n\nissuer: i\nclient_id: c\n", "audience"),
-        ("name: n\nissuer: i\naudience: a\n", "client_id"),
+    for (yaml, expected) in [
+        (
+            "issuer: i\naudience: a\nclient_id: c\n",
+            "missing field `name`",
+        ),
+        (
+            "name: n\naudience: a\nclient_id: c\n",
+            "missing field `issuer`",
+        ),
+        (
+            "name: n\nissuer: i\nclient_id: c\n",
+            "missing field `audience`",
+        ),
+        (
+            "name: n\nissuer: i\naudience: a\n",
+            "missing field `client_id`",
+        ),
     ] {
         let error = section_error::<FederationEntry>(yaml);
-        assert!(
-            error
-                .message()
-                .contains(&format!("missing field `{field}`")),
-            "{error}"
-        );
+        assert_eq!(error.message(), expected);
     }
 }
 
@@ -184,7 +173,7 @@ fn client_entry_reads_labels_and_federation_method() {
 #[test]
 fn client_entry_requires_id() {
     let error = section_error::<ClientEntry>("enabled: true\n");
-    assert!(error.message().contains("missing field `id`"), "{error}");
+    assert_eq!(error.message(), "missing field `id`");
 }
 
 #[test]
@@ -219,11 +208,9 @@ fn client_secret_hash_sources_are_exclusive() {
         "hash_env: H\nhash_file: /h\n",
     ] {
         let error = section_error::<ClientSecretMethod>(yaml);
-        assert!(
-            error
-                .message()
-                .contains(&SecretReferenceError::HashAmbiguous.to_string()),
-            "{yaml}: {error}"
+        assert_eq!(
+            error.message(),
+            "invalid value: map, expected a valid secret reference: set exactly one of `hash`, `hash_env` and `hash_file`"
         );
     }
 }
@@ -233,29 +220,24 @@ fn client_secret_hash_reference_must_not_be_empty() {
     for (yaml, expected) in [
         (
             "hash_env: \"\"\n",
-            SecretReferenceError::EmptyEnvName { secret: "hash" },
+            "invalid value: map, expected a valid secret reference: `hash_env` must name an environment variable",
         ),
         (
             "hash_file: \"\"\n",
-            SecretReferenceError::EmptyFilePath { secret: "hash" },
+            "invalid value: map, expected a valid secret reference: `hash_file` must name a file",
         ),
     ] {
         let error = section_error::<ClientSecretMethod>(yaml);
-        assert!(
-            error.message().contains(&expected.to_string()),
-            "{yaml}: {error}"
-        );
+        assert_eq!(error.message(), expected);
     }
 }
 
 #[test]
 fn client_secret_hash_is_required() {
     let error = section_error::<ClientSecretMethod>("{}");
-    assert!(
-        error
-            .message()
-            .contains(&SecretReferenceError::HashMissing.to_string()),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: one of `hash`, `hash_env` or `hash_file` is required"
     );
 }
 
@@ -283,8 +265,14 @@ fn client_registry_file_is_a_list_of_clients() {
 #[test]
 fn client_registry_file_rejects_unknown_keys() {
     let error = parse_client_registry("- id: a\n  bogus: 1\n").unwrap_err();
-    assert!(error.message().contains("unknown field `bogus`"), "{error}");
-    assert_eq!(error.location().map(|l| l.line), Some(2));
+    assert_eq!(
+        error.message(),
+        "unknown field `bogus`, expected one of id, enabled, labels, methods"
+    );
+    assert_eq!(
+        error.location(),
+        Some(crate::Location { line: 2, column: 3 })
+    );
 }
 
 #[test]
@@ -294,11 +282,15 @@ fn secret_reference_error_points_at_its_mapping() {
         crate::test_support::MINIMAL_CONFIG
     ))
     .unwrap_err();
-    assert!(
-        error
-            .message()
-            .contains(&SecretReferenceError::HashAmbiguous.to_string()),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: set exactly one of `hash`, `hash_env` and `hash_file`"
     );
-    assert_eq!(error.location().map(|l| l.line), Some(17), "{error}");
+    assert_eq!(
+        error.location(),
+        Some(crate::Location {
+            line: 17,
+            column: 11
+        })
+    );
 }

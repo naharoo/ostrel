@@ -19,7 +19,10 @@ fn ops_bind_defaults_to_port_9090_on_all_interfaces() {
 #[test]
 fn ops_bind_rejects_address_without_port() {
     let error = crate::test_support::section_error::<OpsConfig>("bind: localhost\n");
-    assert!(error.message().contains("has no port"), "{error}");
+    assert_eq!(
+        error.message(),
+        "`localhost` has no port; expected host:port"
+    );
 }
 
 #[test]
@@ -52,5 +55,11 @@ fn housekeeping_stop_grace_is_set_when_configured() {
 #[test]
 fn housekeeping_rejects_negative_batch() {
     let error = crate::test_support::section_error::<HousekeepingConfig>("reaper_batch: -1\n");
-    assert_eq!(error.location().map(|l| l.line), Some(1), "{error}");
+    assert_eq!(
+        error.location(),
+        Some(crate::Location {
+            line: 1,
+            column: 15
+        })
+    );
 }

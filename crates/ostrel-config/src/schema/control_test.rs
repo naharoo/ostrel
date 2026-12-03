@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
-use crate::{ConfigDuration, SecretRef, SecretReferenceError};
+use crate::{ConfigDuration, SecretRef};
 
 #[test]
 fn control_defaults_match_the_spec() {
@@ -42,30 +42,23 @@ fn session_cookie_key_is_a_secret_reference() {
 #[test]
 fn inline_cookie_key_is_rejected() {
     let error = section_error::<ControlConfig>("session:\n  cookie_key: c2VjcmV0\n");
-    assert!(
-        error.message().contains(
-            &SecretReferenceError::Inline {
-                secret: "cookie_key"
-            }
-            .to_string()
-        ),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `cookie_key` must not hold a secret inline; reference it with `cookie_key_env` or `cookie_key_file`"
     );
-    assert!(!error.to_string().contains("c2VjcmV0"), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "line 1, column 1: invalid value: map, expected a valid secret reference: `cookie_key` must not hold a secret inline; reference it with `cookie_key_env` or `cookie_key_file`"
+    );
 }
 
 #[test]
 fn cookie_key_with_both_env_and_file_is_rejected() {
     let error =
         section_error::<ControlConfig>("session: { cookie_key_env: K, cookie_key_file: /k }\n");
-    assert!(
-        error.message().contains(
-            &SecretReferenceError::BothSet {
-                secret: "cookie_key"
-            }
-            .to_string()
-        ),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: set exactly one of `cookie_key_env` and `cookie_key_file`, not both"
     );
 }
 

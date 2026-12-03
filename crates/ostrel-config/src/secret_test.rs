@@ -238,7 +238,8 @@ fn secret_value_rejects_non_utf8_text() {
         .with_file("/bin", &[0xff, 0xfe])
         .resolve(&SecretRef::File(PathBuf::from("/bin")))
         .unwrap();
-    assert!(value.expose_str().is_err());
+    let error = value.expose_str().unwrap_err();
+    assert_eq!((error.valid_up_to(), error.error_len()), (0, Some(1)));
 }
 
 #[test]

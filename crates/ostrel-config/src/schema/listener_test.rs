@@ -53,33 +53,36 @@ fn explicit_serve_oauth_overrides_the_kind_default() {
 
 #[test]
 fn listener_requires_name_kind_and_bind() {
-    assert!(
-        section_error::<ListenerConfig>("kind: grpc\nbind: h:1\n")
-            .message()
-            .contains("missing field `name`")
+    assert_eq!(
+        section_error::<ListenerConfig>("kind: grpc\nbind: h:1\n").message(),
+        "missing field `name`"
     );
-    assert!(
-        section_error::<ListenerConfig>("name: a\nbind: h:1\n")
-            .message()
-            .contains("missing field `kind`")
+    assert_eq!(
+        section_error::<ListenerConfig>("name: a\nbind: h:1\n").message(),
+        "missing field `kind`"
     );
-    assert!(
-        section_error::<ListenerConfig>("name: a\nkind: grpc\n")
-            .message()
-            .contains("missing field `bind`")
+    assert_eq!(
+        section_error::<ListenerConfig>("name: a\nkind: grpc\n").message(),
+        "missing field `bind`"
     );
 }
 
 #[test]
 fn unknown_listener_kind_is_rejected() {
     let error = section_error::<ListenerConfig>("name: a\nkind: websocket\nbind: h:1\n");
-    assert!(error.message().contains("websocket"), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"websocket\", expected one of `grpc`, `http`"
+    );
 }
 
 #[test]
 fn listener_bind_without_port_is_rejected() {
     let error = section_error::<ListenerConfig>("name: a\nkind: grpc\nbind: localhost\n");
-    assert!(error.message().contains("has no port"), "{error}");
+    assert_eq!(
+        error.message(),
+        "`localhost` has no port; expected host:port"
+    );
 }
 
 #[test]
@@ -97,10 +100,7 @@ fn listener_tls_requires_cert_and_key() {
     let error = section_error::<ListenerConfig>(
         "name: a\nkind: grpc\nbind: h:1\ntls: { cert_file: /c.pem }\n",
     );
-    assert!(
-        error.message().contains("missing field `key_file`"),
-        "{error}"
-    );
+    assert_eq!(error.message(), "missing field `key_file`");
 }
 
 #[test]
@@ -135,9 +135,9 @@ fn http_max_body_bytes_defaults_to_the_request_cap() {
 #[test]
 fn http_max_body_bytes_rejects_si_unit() {
     let error = section_error::<HttpListenerConfig>("max_body_bytes: 2MB\n");
-    assert!(
-        error.message().contains("unknown size unit `MB`"),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "unknown size unit `MB` in `2MB`; use KiB, MiB, GiB or TiB"
     );
 }
 
@@ -157,10 +157,7 @@ fn cors_is_read_when_present() {
 #[test]
 fn cors_requires_allowed_origins() {
     let error = section_error::<HttpListenerConfig>("cors: { max_age: 10m }\n");
-    assert!(
-        error.message().contains("missing field `allowed_origins`"),
-        "{error}"
-    );
+    assert_eq!(error.message(), "missing field `allowed_origins`");
 }
 
 #[test]

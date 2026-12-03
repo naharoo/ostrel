@@ -139,57 +139,102 @@ fn every_retry_on_value_is_accepted() {
 
 #[test]
 fn unspecified_enum_values_are_rejected() {
-    for yaml in [
-        "dispatch: DISPATCH_UNSPECIFIED\n",
-        "delivery: DELIVERY_UNSPECIFIED\n",
-        "json_unknown_fields: JSON_UNKNOWN_FIELDS_UNSPECIFIED\n",
-        "retry: { retry_on: [RETRY_ON_UNSPECIFIED] }\n",
-        "retry: { backoff: { jitter: JITTER_UNSPECIFIED } }\n",
-        "group_selection: { mode: MODE_UNSPECIFIED }\n",
-        "collect: { policy: POLICY_UNSPECIFIED }\n",
+    for (yaml, expected) in [
+        (
+            "dispatch: DISPATCH_UNSPECIFIED\n",
+            "invalid value: string \"DISPATCH_UNSPECIFIED\", expected one of `UNICAST`, `BROADCAST`",
+        ),
+        (
+            "delivery: DELIVERY_UNSPECIFIED\n",
+            "invalid value: string \"DELIVERY_UNSPECIFIED\", expected one of `AT_MOST_ONCE`, `AT_LEAST_ONCE`",
+        ),
+        (
+            "json_unknown_fields: JSON_UNKNOWN_FIELDS_UNSPECIFIED\n",
+            "invalid value: string \"JSON_UNKNOWN_FIELDS_UNSPECIFIED\", expected one of `REJECT`, `IGNORE`",
+        ),
+        (
+            "retry: { retry_on: [RETRY_ON_UNSPECIFIED] }\n",
+            "invalid value: string \"RETRY_ON_UNSPECIFIED\", expected one of `NO_RESPONDERS`, `THROTTLED`, `OVERLOADED`, `APP_ERROR_RETRYABLE`, `UNAVAILABLE`, `RESPONDER_LOST`, `RESPONDER_FAILED`, `ATTEMPT_TIMEOUT`",
+        ),
+        (
+            "retry: { backoff: { jitter: JITTER_UNSPECIFIED } }\n",
+            "invalid value: string \"JITTER_UNSPECIFIED\", expected one of `NONE`, `FULL`, `EQUAL`",
+        ),
+        (
+            "group_selection: { mode: MODE_UNSPECIFIED }\n",
+            "invalid value: string \"MODE_UNSPECIFIED\", expected one of `ANY`, `PREFERRED`, `TARGETED`",
+        ),
+        (
+            "collect: { policy: POLICY_UNSPECIFIED }\n",
+            "invalid value: string \"POLICY_UNSPECIFIED\", expected one of `ALL`, `FIRST_OK`, `QUORUM`",
+        ),
     ] {
         let error = section_error::<OpPolicyDefaults>(yaml);
-        assert!(error.message().contains("UNSPECIFIED"), "{yaml}: {error}");
+        assert_eq!(error.message(), expected);
     }
 }
 
 #[test]
 fn lowercase_enum_spelling_is_rejected() {
     let error = section_error::<OpPolicyDefaults>("dispatch: unicast\n");
-    assert!(error.message().contains("unicast"), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"unicast\", expected one of `UNICAST`, `BROADCAST`"
+    );
 }
 
 #[test]
 fn per_op_only_fields_are_rejected_at_the_cluster_layer() {
-    for (yaml, key) in [
-        ("errors: [acme.v1.Err]\n", "errors"),
-        ("authz: { call: \"true\" }\n", "authz"),
-        ("quotas: []\n", "quotas"),
-        ("idempotency: { key_field: id }\n", "key_field"),
-        ("idempotency: { key_header: true }\n", "key_header"),
+    for (yaml, expected) in [
+        (
+            "errors: [acme.v1.Err]\n",
+            "unknown field `errors`, expected one of dispatch, delivery, timeout, attempt_timeout, wait_for_responder, idempotency, retry, max_redeliveries, expose, group_selection, collect, stream, progress_interval, max_request_bytes, max_response_bytes, group_max_in_flight, result_retention, encrypt_payloads, inspectable, log_payloads, json_unknown_fields, forward_token",
+        ),
+        (
+            "authz: { call: \"true\" }\n",
+            "unknown field `authz`, expected one of dispatch, delivery, timeout, attempt_timeout, wait_for_responder, idempotency, retry, max_redeliveries, expose, group_selection, collect, stream, progress_interval, max_request_bytes, max_response_bytes, group_max_in_flight, result_retention, encrypt_payloads, inspectable, log_payloads, json_unknown_fields, forward_token",
+        ),
+        (
+            "quotas: []\n",
+            "unknown field `quotas`, expected one of dispatch, delivery, timeout, attempt_timeout, wait_for_responder, idempotency, retry, max_redeliveries, expose, group_selection, collect, stream, progress_interval, max_request_bytes, max_response_bytes, group_max_in_flight, result_retention, encrypt_payloads, inspectable, log_payloads, json_unknown_fields, forward_token",
+        ),
+        (
+            "idempotency: { key_field: id }\n",
+            "unknown field `key_field`, expected one of window, scope, max_cached_result_bytes",
+        ),
+        (
+            "idempotency: { key_header: true }\n",
+            "unknown field `key_header`, expected one of window, scope, max_cached_result_bytes",
+        ),
     ] {
         let error = section_error::<OpPolicyDefaults>(yaml);
-        assert!(
-            error.message().contains(&format!("unknown field `{key}`")),
-            "{yaml}: {error}"
-        );
+        assert_eq!(error.message(), expected);
     }
 }
 
 #[test]
 fn op_policy_size_rejects_invalid_unit() {
     let error = section_error::<OpPolicyDefaults>("max_request_bytes: 1mb\n");
-    assert!(
-        error.message().contains("unknown size unit `mb`"),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "unknown size unit `mb` in `1mb`; use KiB, MiB, GiB or TiB"
     );
 }
 
 #[test]
 fn op_policy_duration_rejects_missing_unit() {
     let error = parse_with("defaults:\n  op_policy:\n    timeout: \"30\"\n").unwrap_err();
-    assert!(error.message().contains("expected a duration"), "{error}");
-    assert_eq!(error.location().map(|l| l.line), Some(11));
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"30\", expected a duration such as \"30s\" (duration `30` has no unit; use ms, s, m, h or d, as in \"30s\")"
+    );
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 11,
+            column: 5
+        })
+    );
 }
 
 #[test]

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::SecretRef;
 use crate::test_support::{parse_section, section_error};
-use crate::{SecretRef, SecretReferenceError};
 
 #[test]
 fn observability_defaults_match_the_spec() {
@@ -54,29 +54,30 @@ fn otlp_reads_protocol_headers_and_ratio() {
 #[test]
 fn otlp_requires_endpoint() {
     let error = section_error::<OtlpConfig>("protocol: grpc\n");
-    assert!(
-        error.message().contains("missing field `endpoint`"),
-        "{error}"
-    );
+    assert_eq!(error.message(), "missing field `endpoint`");
 }
 
 #[test]
 fn inline_otlp_headers_are_rejected() {
     let error =
         section_error::<OtlpConfig>("endpoint: http://o\nheaders: \"authorization=Bearer abc\"\n");
-    assert!(
-        error
-            .message()
-            .contains(&SecretReferenceError::Inline { secret: "headers" }.to_string()),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `headers` must not hold a secret inline; reference it with `headers_env` or `headers_file`"
     );
-    assert!(!error.to_string().contains("Bearer abc"), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "invalid value: map, expected a valid secret reference: `headers` must not hold a secret inline; reference it with `headers_env` or `headers_file`"
+    );
 }
 
 #[test]
 fn unknown_otlp_protocol_is_rejected() {
     let error = section_error::<OtlpConfig>("endpoint: http://o\nprotocol: thrift\n");
-    assert!(error.message().contains("thrift"), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"thrift\", expected one of `grpc`, `http`"
+    );
 }
 
 #[test]

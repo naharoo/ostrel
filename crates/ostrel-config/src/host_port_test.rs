@@ -124,10 +124,8 @@ fn rejects_whitespace_in_host() {
 #[test]
 fn deserialization_reports_invalid_address() {
     let error = crate::yaml::from_yaml_str::<HostPort>("localhost").unwrap_err();
-    assert!(
-        error
-            .message()
-            .contains("`localhost` has no port; expected host:port"),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "`localhost` has no port; expected host:port"
     );
 }

@@ -56,11 +56,20 @@ fn caps_sizes_accept_integers_and_iec_strings() {
 #[test]
 fn caps_size_rejects_negative_integer() {
     let error = section_error::<CapsConfig>("max_request_bytes: -1\n");
-    assert_eq!(error.location().map(|l| l.line), Some(1), "{error}");
+    assert_eq!(
+        error.location(),
+        Some(crate::Location { line: 1, column: 1 })
+    );
 }
 
 #[test]
 fn caps_count_rejects_value_beyond_u32() {
     let error = section_error::<CapsConfig>("max_retry_attempts: 4294967296\n");
-    assert_eq!(error.location().map(|l| l.line), Some(1), "{error}");
+    assert_eq!(
+        error.location(),
+        Some(crate::Location {
+            line: 1,
+            column: 21
+        })
+    );
 }

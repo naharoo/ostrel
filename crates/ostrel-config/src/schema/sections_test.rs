@@ -47,24 +47,22 @@ fn group_override_is_read() {
 
 #[test]
 fn group_override_requires_every_field() {
-    for (yaml, field) in [
-        ("overrides: [{ group: g, group_max_in_flight: 1 }]\n", "ops"),
+    for (yaml, expected) in [
+        (
+            "overrides: [{ group: g, group_max_in_flight: 1 }]\n",
+            "missing field `ops`",
+        ),
         (
             "overrides: [{ ops: [a], group_max_in_flight: 1 }]\n",
-            "group",
+            "missing field `group`",
         ),
         (
             "overrides: [{ ops: [a], group: g }]\n",
-            "group_max_in_flight",
+            "missing field `group_max_in_flight`",
         ),
     ] {
         let error = section_error::<GroupsConfig>(yaml);
-        assert!(
-            error
-                .message()
-                .contains(&format!("missing field `{field}`")),
-            "{error}"
-        );
+        assert_eq!(error.message(), expected);
     }
 }
 
@@ -151,26 +149,24 @@ fn concurrency_quota_in_local_mode_is_read() {
 
 #[test]
 fn quota_requires_name_ops_kind_and_key() {
-    for (yaml, field) in [
-        ("ops: [a]\nkind: rate\nkey: k\n", "name"),
-        ("name: q\nkind: rate\nkey: k\n", "ops"),
-        ("name: q\nops: [a]\nkey: k\n", "kind"),
-        ("name: q\nops: [a]\nkind: rate\n", "key"),
+    for (yaml, expected) in [
+        ("ops: [a]\nkind: rate\nkey: k\n", "missing field `name`"),
+        ("name: q\nkind: rate\nkey: k\n", "missing field `ops`"),
+        ("name: q\nops: [a]\nkey: k\n", "missing field `kind`"),
+        ("name: q\nops: [a]\nkind: rate\n", "missing field `key`"),
     ] {
         let error = section_error::<QuotaConfig>(yaml);
-        assert!(
-            error
-                .message()
-                .contains(&format!("missing field `{field}`")),
-            "{error}"
-        );
+        assert_eq!(error.message(), expected);
     }
 }
 
 #[test]
 fn unknown_quota_kind_is_rejected() {
     let error = section_error::<QuotaConfig>("name: q\nops: [a]\nkind: bandwidth\nkey: k\n");
-    assert!(error.message().contains("bandwidth"), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"bandwidth\", expected one of `rate`, `concurrency`"
+    );
 }
 
 #[test]

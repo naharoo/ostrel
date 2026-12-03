@@ -40,51 +40,44 @@ fn optional_sections_take_their_defaults_when_absent() {
 #[test]
 fn missing_cluster_section_is_rejected() {
     let error = ClusterConfig::from_yaml("backend: { kind: memory }\nlisteners: []\n").unwrap_err();
-    assert!(
-        error.message().contains("missing field `cluster`"),
-        "{error}"
-    );
+    assert_eq!(error.message(), "missing field `cluster`");
 }
 
 #[test]
 fn missing_cluster_name_is_rejected() {
     let error = ClusterConfig::from_yaml("cluster: {}\nbackend: { kind: memory }\nlisteners: []\n")
         .unwrap_err();
-    assert!(error.message().contains("missing field `name`"), "{error}");
+    assert_eq!(error.message(), "missing field `name`");
 }
 
 #[test]
 fn missing_backend_section_is_rejected() {
     let error = ClusterConfig::from_yaml("cluster: { name: t }\nlisteners: []\n").unwrap_err();
-    assert!(
-        error.message().contains("missing field `backend`"),
-        "{error}"
-    );
+    assert_eq!(error.message(), "missing field `backend`");
 }
 
 #[test]
 fn missing_backend_kind_is_rejected() {
     let error =
         ClusterConfig::from_yaml("cluster: { name: t }\nbackend: {}\nlisteners: []\n").unwrap_err();
-    assert!(error.message().contains("missing field `kind`"), "{error}");
+    assert_eq!(error.message(), "missing field `kind`");
 }
 
 #[test]
 fn missing_listeners_section_is_rejected() {
     let error =
         ClusterConfig::from_yaml("cluster: { name: t }\nbackend: { kind: memory }\n").unwrap_err();
-    assert!(
-        error.message().contains("missing field `listeners`"),
-        "{error}"
-    );
+    assert_eq!(error.message(), "missing field `listeners`");
 }
 
 #[test]
 fn empty_document_is_rejected() {
-    assert!(ClusterConfig::from_yaml("").is_err());
+    let error = ClusterConfig::from_yaml("").unwrap_err();
+    assert_eq!(error.message(), "unexpected end of input");
+    assert_eq!(error.location(), Some(Location { line: 1, column: 1 }));
 }
 
-fn assert_unknown_key_rejected(yaml: &str) {
+fn assert_unknown_key_rejected(yaml: &str, expected_message: &str) {
     let expected_line = yaml
         .lines()
         .position(|line| line.contains("bogus"))
@@ -97,10 +90,7 @@ fn assert_unknown_key_rejected(yaml: &str) {
         .unwrap()
         + 1;
     let error = ClusterConfig::from_yaml(yaml).expect_err(yaml);
-    assert!(
-        error.message().contains("unknown field `bogus`"),
-        "case:\n{yaml}\nerror: {error}"
-    );
+    assert_eq!(error.message(), expected_message, "case:\n{yaml}");
     assert_eq!(
         error.location(),
         Some(Location {
@@ -119,125 +109,332 @@ fn with_listener_lines(lines: &str) -> String {
     format!("{MINIMAL_CONFIG}{lines}")
 }
 
-fn unknown_key_cases_outside_auth() -> Vec<String> {
+fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
     let redis = "backend:\n  kind: redis\n  redis:\n    url_env: U\n";
     vec![
-        format!("{MINIMAL_CONFIG}bogus: 1\n"),
-        MINIMAL_CONFIG.replace("  name: test\n", "  name: test\n  bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}node:\n  bogus: 1\n"),
-        with_backend("backend:\n  kind: memory\n  bogus: 1\n"),
-        with_backend(&format!("{redis}    bogus: 1\n")),
-        with_backend(&format!(
-            "{redis}    sentinel:\n      master_name: m\n      nodes: [\"s:1\"]\n      bogus: 1\n"
-        )),
-        with_backend(&format!("{redis}    tls:\n      bogus: 1\n")),
-        with_listener_lines("    bogus: 1\n"),
-        with_listener_lines("    tls:\n      cert_file: /c\n      key_file: /k\n      bogus: 1\n"),
-        with_listener_lines("    keepalive:\n      bogus: 1\n"),
-        with_listener_lines("    http:\n      bogus: 1\n"),
-        with_listener_lines(
-            "    http:\n      cors:\n        allowed_origins: []\n        bogus: 1\n",
+        (
+            format!("{MINIMAL_CONFIG}bogus: 1\n"),
+            "unknown field `bogus`, expected one of cluster, node, backend, listeners, control, ops, responders, defaults, caps, groups, tenancy, metadata, auth, registry, quotas, crypto, observability, audit, housekeeping, sdk",
         ),
-        format!("{MINIMAL_CONFIG}control:\n  bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}control:\n  ui:\n    bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}control:\n  mcp:\n    bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}control:\n  session:\n    bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}ops:\n  bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}responders:\n  bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}defaults:\n  bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    idempotency:\n      bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    retry:\n      bogus: 1\n"),
-        format!(
-            "{MINIMAL_CONFIG}defaults:\n  op_policy:\n    retry:\n      backoff:\n        bogus: 1\n"
+        (
+            MINIMAL_CONFIG.replace("  name: test\n", "  name: test\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of name",
         ),
-        format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    group_selection:\n      bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    collect:\n      bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    stream:\n      bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}caps:\n  bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}groups:\n  bogus: 1\n"),
-        format!(
-            "{MINIMAL_CONFIG}groups:\n  overrides:\n    - ops: [\"a.*\"]\n      group: g\n      group_max_in_flight: 1\n      bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}node:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of drain_timeout, stream_drain_grace",
         ),
-        format!("{MINIMAL_CONFIG}tenancy:\n  bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}metadata:\n  bogus: 1\n"),
+        (
+            with_backend("backend:\n  kind: memory\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of kind, redis",
+        ),
+        (
+            with_backend(&format!("{redis}    bogus: 1\n")),
+            "unknown field `bogus`, expected one of url, url_env, url_file, mode, sentinel, tls, key_prefix, pool_size, pubsub_connections, command_timeout",
+        ),
+        (
+            with_backend(&format!(
+                "{redis}    sentinel:\n      master_name: m\n      nodes: [\"s:1\"]\n      bogus: 1\n"
+            )),
+            "unknown field `bogus`, expected one of master_name, nodes, password, password_env, password_file",
+        ),
+        (
+            with_backend(&format!("{redis}    tls:\n      bogus: 1\n")),
+            "unknown field `bogus`, expected one of enabled, ca_file, insecure_skip_verify",
+        ),
+        (
+            with_listener_lines("    bogus: 1\n"),
+            "unknown field `bogus`, expected one of name, kind, bind, tls, expose, require_client_auth, accept_user_auth, serve_oauth, max_connections, max_concurrent_streams_per_connection, keepalive, http",
+        ),
+        (
+            with_listener_lines(
+                "    tls:\n      cert_file: /c\n      key_file: /k\n      bogus: 1\n",
+            ),
+            "unknown field `bogus`, expected one of cert_file, key_file",
+        ),
+        (
+            with_listener_lines("    keepalive:\n      bogus: 1\n"),
+            "unknown field `bogus`, expected one of interval, timeout",
+        ),
+        (
+            with_listener_lines("    http:\n      bogus: 1\n"),
+            "unknown field `bogus`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, trusted_proxies, cors",
+        ),
+        (
+            with_listener_lines(
+                "    http:\n      cors:\n        allowed_origins: []\n        bogus: 1\n",
+            ),
+            "unknown field `bogus`, expected one of allowed_origins, max_age",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}control:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of bind, public_url, ui, mcp, session",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}control:\n  ui:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of enabled",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}control:\n  mcp:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of enabled, allow_writes",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}control:\n  session:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of cookie_key, cookie_key_env, cookie_key_file, ttl",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}ops:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of bind",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}responders:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of lease_ttl, heartbeat_interval, max_registrations_per_session",
+        ),
     ]
 }
 
-fn unknown_key_cases_from_auth_on() -> Vec<String> {
+fn unknown_key_cases_from_defaults_to_metadata() -> Vec<(String, &'static str)> {
     vec![
-        format!("{MINIMAL_CONFIG}auth:\n  bogus: 1\n"),
-        format!(
-            "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}defaults:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of op_policy",
         ),
-        format!(
-            "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    federation:\n      - name: k8s\n        issuer: https://k\n        audience: ostrel\n        client_id: claims.sub\n        bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of dispatch, delivery, timeout, attempt_timeout, wait_for_responder, idempotency, retry, max_redeliveries, expose, group_selection, collect, stream, progress_interval, max_request_bytes, max_response_bytes, group_max_in_flight, result_retention, encrypt_payloads, inspectable, log_payloads, json_unknown_fields, forward_token",
         ),
-        format!(
-            "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    idempotency:\n      bogus: 1\n"),
+            "unknown field `bogus`, expected one of window, scope, max_cached_result_bytes",
         ),
-        format!(
-            "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        methods:\n          bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    retry:\n      bogus: 1\n"),
+            "unknown field `bogus`, expected one of max_attempts, backoff, retry_on, prefer_different_responder",
         ),
-        format!(
-            "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        methods:\n          client_secret:\n            hash: h\n            bogus: 1\n"
+        (
+            format!(
+                "{MINIMAL_CONFIG}defaults:\n  op_policy:\n    retry:\n      backoff:\n        bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of initial, multiplier, max, jitter",
         ),
-        format!(
-            "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        methods:\n          private_key_jwt:\n            jwks_uri: https://j\n            bogus: 1\n"
+        (
+            format!(
+                "{MINIMAL_CONFIG}defaults:\n  op_policy:\n    group_selection:\n      bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of mode, preferred, target",
         ),
-        format!("{MINIMAL_CONFIG}auth:\n  user:\n    bogus: 1\n"),
-        format!(
-            "{MINIMAL_CONFIG}auth:\n  user:\n    issuers:\n      - name: kc\n        issuer: https://kc\n        audiences: [a]\n        bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    collect:\n      bogus: 1\n"),
+            "unknown field `bogus`, expected one of policy, quorum",
         ),
-        format!("{MINIMAL_CONFIG}auth:\n  user:\n    jwks:\n      bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}auth:\n  control:\n    bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}auth:\n  control:\n    roles:\n      bogus: 1\n"),
-        format!(
-            "{MINIMAL_CONFIG}auth:\n  control:\n    ui:\n      issuer: corp\n      client_id: ui\n      bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}defaults:\n  op_policy:\n    stream:\n      bogus: 1\n"),
+            "unknown field `bogus`, expected one of window_items, window_bytes, max_item_bytes, max_items, idle_timeout, validate_items",
         ),
-        format!(
-            "{MINIMAL_CONFIG}auth:\n  control:\n    cli:\n      issuer: corp\n      client_id: cli\n      bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}caps:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of max_timeout, max_attempt_timeout, max_wait_for_responder, max_retry_attempts, max_redeliveries, max_request_bytes, max_response_bytes, max_cached_result_bytes, max_dedup_window, max_result_retention, max_stream_window_items, max_stream_window_bytes, max_item_bytes, max_idle_timeout, max_capacity_per_session, max_group_max_in_flight",
         ),
-        format!("{MINIMAL_CONFIG}auth:\n  authz:\n    bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}auth:\n  cel:\n    bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}registry:\n  bogus: 1\n"),
-        format!(
-            "{MINIMAL_CONFIG}registry:\n  ownership:\n    - prefix: acme.\n      allow: \"true\"\n      bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}groups:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of overrides",
         ),
-        format!(
-            "{MINIMAL_CONFIG}quotas:\n  - name: q\n    ops: [\"a.*\"]\n    kind: rate\n    key: tenant\n    bogus: 1\n"
+        (
+            format!(
+                "{MINIMAL_CONFIG}groups:\n  overrides:\n    - ops: [\"a.*\"]\n      group: g\n      group_max_in_flight: 1\n      bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of ops, group, group_max_in_flight",
         ),
-        format!("{MINIMAL_CONFIG}crypto:\n  bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}crypto:\n  payload_encryption:\n    bogus: 1\n"),
-        format!(
-            "{MINIMAL_CONFIG}crypto:\n  payload_encryption:\n    static:\n      keys_env: K\n      bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}tenancy:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of tenant",
         ),
-        format!(
-            "{MINIMAL_CONFIG}crypto:\n  payload_encryption:\n    aws_kms:\n      key_id: alias/k\n      bogus: 1\n"
+        (
+            format!("{MINIMAL_CONFIG}metadata:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of allowed_prefixes, max_entries, max_total_bytes",
         ),
-        format!(
-            "{MINIMAL_CONFIG}crypto:\n  payload_encryption:\n    dek_rotation:\n      bogus: 1\n"
+    ]
+}
+
+fn unknown_key_cases_from_auth_to_quotas() -> Vec<(String, &'static str)> {
+    vec![
+        (
+            format!("{MINIMAL_CONFIG}auth:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of client, user, control, authz, cel",
         ),
-        format!("{MINIMAL_CONFIG}crypto:\n  payload_encryption:\n    dek_cache:\n      bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}observability:\n  bogus: 1\n"),
-        format!(
-            "{MINIMAL_CONFIG}observability:\n  otlp:\n    endpoint: http://o:4317\n    bogus: 1\n"
+        (
+            format!(
+                "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of issuer, token_endpoint, audience, token_ttl, signing_keys, signing_keys_env, signing_keys_file, federation, clients, clients_files",
         ),
-        format!("{MINIMAL_CONFIG}observability:\n  metrics:\n    bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}observability:\n  logs:\n    bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}audit:\n  bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}housekeeping:\n  bogus: 1\n"),
-        format!("{MINIMAL_CONFIG}sdk:\n  bogus: 1\n"),
+        (
+            format!(
+                "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    federation:\n      - name: k8s\n        issuer: https://k\n        audience: ostrel\n        client_id: claims.sub\n        bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of name, issuer, jwks_uri, jwks_ca_file, jwks_bearer_token_file, audience, condition, client_id, clock_skew",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of id, enabled, labels, methods",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        methods:\n          bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of federation, client_secret, private_key_jwt",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        methods:\n          client_secret:\n            hash: h\n            bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of hash, hash_env, hash_file",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        methods:\n          private_key_jwt:\n            jwks_uri: https://j\n            bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of jwks_uri",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}auth:\n  user:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of issuers, jwks",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}auth:\n  user:\n    issuers:\n      - name: kc\n        issuer: https://kc\n        audiences: [a]\n        bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of name, issuer, jwks_uri, audiences, algorithms, clock_skew, attributes, required_attributes",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}auth:\n  user:\n    jwks:\n      bogus: 1\n"),
+            "unknown field `bogus`, expected one of refresh_interval, min_refetch_interval, fetch_timeout",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}auth:\n  control:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of issuers, roles, ui, cli",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}auth:\n  control:\n    roles:\n      bogus: 1\n"),
+            "unknown field `bogus`, expected one of viewer, operator, admin",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}auth:\n  control:\n    ui:\n      issuer: corp\n      client_id: ui\n      bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of issuer, client_id, client_secret, client_secret_env, client_secret_file, scopes, redirect_path",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}auth:\n  control:\n    cli:\n      issuer: corp\n      client_id: cli\n      bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of issuer, client_id",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}auth:\n  authz:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of default_call, default_serve, default_cancel",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}auth:\n  cel:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of max_expression_length, max_cost, eval_timeout",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}registry:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of retained_revisions, ownership",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}registry:\n  ownership:\n    - prefix: acme.\n      allow: \"true\"\n      bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of prefix, allow",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}quotas:\n  - name: q\n    ops: [\"a.*\"]\n    kind: rate\n    key: tenant\n    bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of name, ops, kind, key, rate_per_second, burst, max_in_flight, mode",
+        ),
+    ]
+}
+
+fn unknown_key_cases_from_crypto_on() -> Vec<(String, &'static str)> {
+    vec![
+        (
+            format!("{MINIMAL_CONFIG}crypto:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of payload_encryption",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}crypto:\n  payload_encryption:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of provider, static, aws_kms, dek_rotation, dek_cache",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}crypto:\n  payload_encryption:\n    static:\n      keys_env: K\n      bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of keys, keys_env, keys_file",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}crypto:\n  payload_encryption:\n    aws_kms:\n      key_id: alias/k\n      bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of key_id, region, dek_scope, tenant_keys",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}crypto:\n  payload_encryption:\n    dek_rotation:\n      bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of max_age, max_uses",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}crypto:\n  payload_encryption:\n    dek_cache:\n      bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of max_entries, ttl",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}observability:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of otlp, metrics, logs, trace_user_attributes, log_user_attributes",
+        ),
+        (
+            format!(
+                "{MINIMAL_CONFIG}observability:\n  otlp:\n    endpoint: http://o:4317\n    bogus: 1\n"
+            ),
+            "unknown field `bogus`, expected one of endpoint, protocol, headers, headers_env, headers_file, sample_ratio",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}observability:\n  metrics:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of exemplars, group_label",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}observability:\n  logs:\n    bogus: 1\n"),
+            "unknown field `bogus`, expected one of include_tenant",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}audit:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of store_in_backend, retention",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}housekeeping:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of reaper_interval, reaper_batch, sweep_interval, sweep_batch, poll_interval, contracts_poll_interval, dispatch_grace, wait_recheck_interval, stop_grace, claim_grace, invoke_keepalive_interval",
+        ),
+        (
+            format!("{MINIMAL_CONFIG}sdk:\n  bogus: 1\n"),
+            "unknown field `bogus`, expected one of supported_minor_window",
+        ),
     ]
 }
 
 #[test]
 fn unknown_keys_are_rejected_at_every_nesting_level() {
-    for case in unknown_key_cases_outside_auth()
+    for (case, expected_message) in unknown_key_cases_before_defaults()
         .iter()
-        .chain(&unknown_key_cases_from_auth_on())
+        .chain(&unknown_key_cases_from_defaults_to_metadata())
+        .chain(&unknown_key_cases_from_auth_to_quotas())
+        .chain(&unknown_key_cases_from_crypto_on())
     {
-        assert_unknown_key_rejected(case);
+        assert_unknown_key_rejected(case, expected_message);
     }
 }
 
@@ -255,39 +452,67 @@ fn compound_durations_are_accepted() {
 #[test]
 fn duration_with_space_between_components_is_rejected() {
     let error = parse_with("node:\n  drain_timeout: 1h 30m\n").unwrap_err();
-    assert!(error.message().contains("expected a duration"), "{error}");
-    assert!(
-        error
-            .message()
-            .contains("unexpected character ' ' in duration `1h 30m`"),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"1h 30m\", expected a duration such as \"30s\" (unexpected character ' ' in duration `1h 30m`; write components such as \"1h30m\" without spaces, signs or fractions)"
     );
-    assert_eq!(error.location().map(|l| l.line), Some(10), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"1h 30m\", expected a duration such as \"30s\" (unexpected character ' ' in duration `1h 30m`; write components such as \"1h30m\" without spaces, signs or fractions)"
+    );
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 10,
+            column: 3
+        })
+    );
 }
 
 #[test]
 fn duration_without_unit_is_rejected() {
     let error = parse_with("node:\n  drain_timeout: \"30\"\n").unwrap_err();
-    assert!(error.message().contains("expected a duration"), "{error}");
-    assert_eq!(error.location().map(|l| l.line), Some(10));
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"30\", expected a duration such as \"30s\" (duration `30` has no unit; use ms, s, m, h or d, as in \"30s\")"
+    );
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 10,
+            column: 3
+        })
+    );
 }
 
 #[test]
 fn duration_as_yaml_integer_is_rejected() {
     let error = parse_with("node:\n  drain_timeout: 30\n").unwrap_err();
-    assert_eq!(error.location().map(|l| l.line), Some(10), "{error}");
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 10,
+            column: 3
+        })
+    );
 }
 
 #[test]
 fn negative_duration_is_rejected() {
     let error = parse_with("node:\n  drain_timeout: -5s\n").unwrap_err();
-    assert!(error.message().contains("expected a duration"), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"-5s\", expected a duration such as \"30s\" (unexpected character '-' in duration `-5s`; write components such as \"1h30m\" without spaces, signs or fractions)"
+    );
 }
 
 #[test]
 fn duration_with_unknown_unit_is_rejected() {
     let error = parse_with("node:\n  drain_timeout: 30 fortnights\n").unwrap_err();
-    assert!(error.message().contains("expected a duration"), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"30 fortnights\", expected a duration such as \"30s\" (unexpected character ' ' in duration `30 fortnights`; write components such as \"1h30m\" without spaces, signs or fractions)"
+    );
 }
 
 #[test]

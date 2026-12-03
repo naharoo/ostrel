@@ -170,30 +170,26 @@ fn deserializes_yaml_string_with_iec_unit() {
 #[test]
 fn deserialization_rejects_negative_integer() {
     let error = crate::yaml::from_yaml_str::<ByteSize>("-1").unwrap_err();
-    assert!(
-        error
-            .message()
-            .contains("a size in bytes or a string with an IEC unit"),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: integer `-1`, expected a size in bytes or a string with an IEC unit such as \"16MiB\""
     );
 }
 
 #[test]
 fn deserialization_rejects_float() {
     let error = crate::yaml::from_yaml_str::<ByteSize>("1.5").unwrap_err();
-    assert!(
-        error
-            .message()
-            .contains("a size in bytes or a string with an IEC unit"),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid type: floating point `1.5`, expected a size in bytes or a string with an IEC unit such as \"16MiB\""
     );
 }
 
 #[test]
 fn deserialization_reports_invalid_string_reason() {
     let error = crate::yaml::from_yaml_str::<ByteSize>("1MB").unwrap_err();
-    assert!(
-        error.message().contains("unknown size unit `MB` in `1MB`"),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "unknown size unit `MB` in `1MB`; use KiB, MiB, GiB or TiB"
     );
 }
