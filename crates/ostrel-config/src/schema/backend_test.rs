@@ -40,7 +40,7 @@ fn redis_defaults_match_the_spec() {
                 client_cert: None,
                 insecure_skip_verify: false
             },
-            key_prefix: "ostrel:".to_owned(),
+            key_prefix: KeyPrefix::new("ostrel:").unwrap(),
             pool_size: 16,
             pubsub_connections: 1,
             command_timeout: ConfigDuration::from_secs(2),
@@ -235,6 +235,16 @@ fn unknown_redis_mode_is_rejected() {
     assert_eq!(
         error.message(),
         "invalid value: string \"cluster\", expected one of `standalone`, `sentinel`"
+    );
+}
+
+#[test]
+fn an_empty_redis_key_prefix_is_rejected() {
+    let error = section_error::<RedisConfig>("url_env: U\nkey_prefix: ''\n");
+
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"\", expected a non-empty key prefix"
     );
 }
 
