@@ -1,6 +1,6 @@
 # 0023. Clean Architecture crate dependency rule
 
-- Status: Accepted
+- Status: Accepted. Test seams amended by [0056](0056-config-value-types-after-the-config-audit.md)
 - Date: 2026-12-03
 
 ## Context

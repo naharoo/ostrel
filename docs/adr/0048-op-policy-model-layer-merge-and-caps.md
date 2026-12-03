@@ -1,6 +1,6 @@
 # 0048. Op Policy model, layer merge and caps
 
-- Status: Proposed. Amended by [0054](0054-typed-config-values-and-config-on-proto.md): protobuf enums and typed overrides. Amended by [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md): an override without ops is rejected, and caps bound unset and unlimited values
+- Status: Proposed. Amended by [0054](0054-typed-config-values-and-config-on-proto.md): protobuf enums and typed overrides. Amended by [0056](0056-config-value-types-after-the-config-audit.md): whole-millisecond durations. Amended by [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md): an override without ops is rejected, and caps bound unset and unlimited values
 - Date: 2026-12-03
 
 ## Context

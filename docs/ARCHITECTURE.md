@@ -41,7 +41,7 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 | `Clock` | `ostrel-backend` | `SystemClock`; `ManualClock`, compiled into every build and constructed only by tests and the conformance suite |
 | `KeyProvider` | `ostrel-crypto` | `static`, `aws-kms` (cargo feature) |
 
-A new trait is justified only by a second real implementation or a genuine test seam. One-implementation interfaces, "manager" layers and pass-through wrappers are not added.
+These three ports are the only abstraction seams. A test that must replace I/O passes plain functions or values instead of a new trait. One-implementation interfaces, "manager" layers and pass-through wrappers are not added.
 
 ## Where each part of the spec lives
 
