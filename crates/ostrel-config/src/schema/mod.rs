@@ -12,7 +12,7 @@ mod op_policy;
 mod sections;
 
 pub use auth::{
-    AuthConfig, AuthzDefaults, CelLimits, ControlAuthConfig, ControlCliLogin, ControlRoles,
+    AuthConfig, AuthzDefaults, CelLimitsConfig, ControlAuthConfig, ControlCliLogin, ControlRoles,
     ControlUiLogin, JwksConfig, SigningAlgorithm, TokenIssuer, UserAuthConfig,
 };
 pub use backend::{

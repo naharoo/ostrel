@@ -41,7 +41,7 @@ fn client_auth_with(registry: ClientRegistry) -> ClientAuth {
             k8s_federation_entry(),
             FakeFetcher::answering(vec![Ok(TestKey::rsa().key_set("k8s-1"))]).fetch_key_set(),
         )],
-        &CelCompiler::new(CelLimits::try_from(&ostrel_config::CelLimits::default()).unwrap()),
+        &CelCompiler::new(CelLimits::try_from(&ostrel_config::CelLimitsConfig::default()).unwrap()),
         JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
     )
     .unwrap();

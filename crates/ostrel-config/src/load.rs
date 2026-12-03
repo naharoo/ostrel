@@ -18,6 +18,30 @@ pub enum LoadError {
     },
 }
 
+impl PartialEq for LoadError {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Read { path: a, source: x }, Self::Read { path: b, source: y }) => {
+                a == b && x.kind() == y.kind()
+            }
+            (Self::Invalid { path: a, source: x }, Self::Invalid { path: b, source: y }) => {
+                a == b && x == y
+            }
+            (
+                Self::Violations {
+                    path: a,
+                    violations: x,
+                },
+                Self::Violations {
+                    path: b,
+                    violations: y,
+                },
+            ) => a == b && x == y,
+            (Self::Read { .. } | Self::Invalid { .. } | Self::Violations { .. }, _) => false,
+        }
+    }
+}
+
 /// Reads, parses and structurally validates the cluster config file. CEL expressions are not compiled
 /// and secret references are not resolved.
 pub fn load_cluster_config(path: &Path) -> Result<ClusterConfig, LoadError> {

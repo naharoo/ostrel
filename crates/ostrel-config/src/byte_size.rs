@@ -22,12 +22,14 @@ impl ByteSize {
         Self(bytes)
     }
 
-    pub const fn from_kib(kib: u64) -> Self {
-        Self(kib * KIB)
+    /// Takes a `u32` so that the count in bytes always fits.
+    pub const fn from_kib(kib: u32) -> Self {
+        Self(kib as u64 * KIB)
     }
 
-    pub const fn from_mib(mib: u64) -> Self {
-        Self(mib * MIB)
+    /// Takes a `u32` so that the count in bytes always fits.
+    pub const fn from_mib(mib: u32) -> Self {
+        Self(mib as u64 * MIB)
     }
 
     pub const fn bytes(self) -> u64 {
