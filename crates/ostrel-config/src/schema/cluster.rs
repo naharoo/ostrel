@@ -85,6 +85,8 @@ impl ClusterConfig {
                 "backend.redis.sentinel.password".to_owned(),
                 sentinel_password,
             ));
+            let client_key = redis.tls.client_cert.as_ref().map(|client| &client.key);
+            candidates.push(("backend.redis.tls.client_cert.key".to_owned(), client_key));
         }
         candidates.push((
             "control.session.cookie_key".to_owned(),
