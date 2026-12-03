@@ -87,3 +87,22 @@ fn error_display_never_echoes_the_offending_source_line() {
     let error = from_yaml_str::<Probe>("name: a\npassword: hunter2\n").unwrap_err();
     assert!(!error.to_string().contains("hunter2"), "{error}");
 }
+
+#[test]
+fn control_characters_in_a_message_become_spaces() {
+    let error = from_yaml_str::<Probe>("\"bo\\agus\\tx\": 1\n").unwrap_err();
+    assert_eq!(
+        error.message(),
+        "unknown field `bo gus x`, expected `name` or `enabled`"
+    );
+}
+
+#[test]
+fn printable_keeps_text_and_blanks_control_characters() {
+    assert_eq!(printable('a'), 'a');
+    assert_eq!(printable('é'), 'é');
+    assert_eq!(printable(' '), ' ');
+    assert_eq!(printable('\n'), ' ');
+    assert_eq!(printable('\u{7}'), ' ');
+    assert_eq!(printable('\u{9b}'), ' ');
+}

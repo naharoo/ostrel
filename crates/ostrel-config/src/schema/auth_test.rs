@@ -32,10 +32,10 @@ fn authz_default_cancel_allows_the_creating_client_or_same_scope() {
 
 #[test]
 fn cel_limits_defaults_match_the_spec() {
-    let cel: CelLimits = parse_section("{}");
+    let cel: CelLimitsConfig = parse_section("{}");
     assert_eq!(
         cel,
-        CelLimits {
+        CelLimitsConfig {
             max_expression_length: 4096,
             max_cost: 100_000,
             eval_timeout: ConfigDuration::from_millis(10)

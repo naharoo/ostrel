@@ -26,6 +26,18 @@ fn named_constructors_agree_with_parsing() {
 }
 
 #[test]
+fn named_constructors_cannot_overflow_at_their_largest_count() {
+    assert_eq!(
+        ByteSize::from_kib(u32::MAX).bytes(),
+        u64::from(u32::MAX) * 1024
+    );
+    assert_eq!(
+        ByteSize::from_mib(u32::MAX).bytes(),
+        u64::from(u32::MAX) * 1024 * 1024
+    );
+}
+
+#[test]
 fn rejects_empty_string() {
     assert_eq!("".parse::<ByteSize>(), Err(ByteSizeError::Empty));
 }
