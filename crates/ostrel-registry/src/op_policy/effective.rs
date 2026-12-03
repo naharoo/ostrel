@@ -277,3 +277,7 @@ impl Overlay {
         self.value(target, (!entries.is_empty()).then_some(entries));
     }
 }
+
+#[cfg(test)]
+#[path = "effective_test.rs"]
+mod effective_test;

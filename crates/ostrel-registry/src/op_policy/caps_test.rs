@@ -549,3 +549,23 @@ fn every_cap_names_its_config_key() {
         ]
     );
 }
+
+#[test]
+fn caps_exceeded_names_every_violation() {
+    let options = proto::OpOptions {
+        timeout: Some("5h".to_owned()),
+        max_redeliveries: Some(11),
+        ..proto::OpOptions::default()
+    };
+    let policy = resolve_with(&CapsConfig::default(), &options);
+
+    let exceeded = cluster(&CapsConfig::default())
+        .check_caps(&policy)
+        .expect_err("caps are exceeded");
+
+    assert_eq!(
+        exceeded.to_string(),
+        "Op Policy exceeds its caps: timeout = 5h (from op) exceeds caps.max_timeout = 4h; \
+         max_redeliveries = 11 (from op) exceeds caps.max_redeliveries = 10"
+    );
+}

@@ -769,17 +769,33 @@ fn every_cluster_problem_is_reported_together() {
     )
     .expect_err("cluster policy is invalid");
 
-    let kinds: Vec<&str> = problems(&error)
-        .iter()
-        .map(|problem| match problem {
-            ClusterPolicyProblem::InvalidDefault(_) => "default",
-            ClusterPolicyProblem::InvalidOverrideGroup { .. } => "group",
-            ClusterPolicyProblem::InvalidOverrideGlob { .. } => "glob",
-            ClusterPolicyProblem::OverrideWithoutOps { .. } => "no-ops",
-            ClusterPolicyProblem::DefaultExceedsCap(_) => "cap",
-        })
-        .collect();
-    assert_eq!(kinds, ["default", "no-ops", "group", "glob"]);
+    assert_eq!(
+        problems(&error),
+        [
+            ClusterPolicyProblem::InvalidDefault(OptionError {
+                layer: SourceLayer::Cluster,
+                field: PolicyField::GroupSelectionPreferred,
+                kind: OptionErrorKind::InvalidGroupName {
+                    text: "Billing".to_owned(),
+                    source: GroupNameError::InvalidFirstCharacter { character: 'B' },
+                },
+            }),
+            ClusterPolicyProblem::OverrideWithoutOps { index: 0 },
+            ClusterPolicyProblem::InvalidOverrideGroup {
+                index: 1,
+                text: "-x".to_owned(),
+                source: GroupNameError::InvalidFirstCharacter { character: '-' },
+            },
+            ClusterPolicyProblem::InvalidOverrideGlob {
+                index: 1,
+                text: "?".to_owned(),
+                source: OpGlobError::InvalidCharacter {
+                    character: '?',
+                    position: 0,
+                },
+            },
+        ]
+    );
 }
 
 #[test]
