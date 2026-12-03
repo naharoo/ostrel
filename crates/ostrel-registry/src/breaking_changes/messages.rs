@@ -52,13 +52,12 @@ fn fields_in_declaration_order(message: &MessageDescriptor) -> Vec<FieldDescript
     fields
 }
 
-/// Whether `message` reserves the number or the name of `field`; either one makes deleting the field
-/// compatible.
+/// Deleting a field is compatible only when both its number and its name are reserved.
 fn is_reserved(message: &MessageDescriptor, field: &FieldDescriptor) -> bool {
     message
         .reserved_ranges()
         .any(|range| range.contains(&field.number()))
-        || message.reserved_names().any(|name| name == field.name())
+        && message.reserved_names().any(|name| name == field.name())
 }
 
 fn field_changes(old: &FieldDescriptor, new: &FieldDescriptor) -> Vec<BreakingChange> {
