@@ -38,7 +38,7 @@ Merge rules (`⊕`):
 
 ## 7.4 Config file reference
 
-All durations are humantime strings (`"30s"`, `"15m"`, `"4h"`), all sizes are strings with IEC units (`"1MiB"`) or integers (bytes). Unknown keys are an error. The full annotated example is Appendix B; the schema:
+All durations are strings of one or more `<digits><unit>` components with nothing between them, units `d`, `h`, `m`, `s` or `ms` from largest to smallest and each at most once (`"30s"`, `"15m"`, `"4h"`, `"1h30m"`, `"250ms"`); signs, fractions, spaces and a number without a unit are rejected ([ADR 0049](../adr/0049-ostrel-duration-grammar.md)). Contract option durations and duration headers use the same grammar. All sizes are strings with IEC units (`"1MiB"`) or integers (bytes). Unknown keys are an error. The full annotated example is Appendix B; the schema:
 
 ```yaml
 cluster:

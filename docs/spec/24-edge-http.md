@@ -18,8 +18,8 @@ Request headers (all optional):
 | `Content-Type` | `application/json` (default) or `application/x-protobuf` (also accepted: `application/protobuf`) |
 | `Accept` | `application/json`, `application/x-protobuf`, `text/event-stream` |
 | `Idempotency-Key` | key for `key_header` ops |
-| `Ostrel-Timeout` | humantime duration, tighten only |
-| `Ostrel-Wait-For-Responder` | humantime duration, tighten only |
+| `Ostrel-Timeout` | duration (§7.4 grammar, e.g. `30s`), tighten only |
+| `Ostrel-Wait-For-Responder` | duration (§7.4 grammar), tighten only |
 | `Ostrel-Max-Attempts` | integer, tighten only |
 | `Ostrel-Target-Group` | TARGETED only |
 | `Prefer` | `respond-async` → async mode; `wait=<seconds>` for long-poll GETs (RFC 7240) |

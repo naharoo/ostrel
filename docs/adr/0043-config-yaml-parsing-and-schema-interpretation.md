@@ -1,6 +1,6 @@
 # 0043. Config YAML parsing and schema interpretation
 
-- Status: Accepted
+- Status: Accepted. Duration parsing superseded by [0049](0049-ostrel-duration-grammar.md)
 - Date: 2026-12-03
 
 ## Context
