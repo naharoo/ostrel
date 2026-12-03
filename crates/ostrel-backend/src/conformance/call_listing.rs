@@ -1,0 +1,411 @@
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+
+use super::samples::{RESULT_RETENTION, cursor, first_page, later, new_call, op};
+use super::scenarios::{call_outcome, queue, run};
+use super::{
+    BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
+};
+use crate::types::{
+    CallFilter, CallSelector, CallState, CallSummary, CancelRequest, Cursor, NewCall, Page,
+    StateFilter,
+};
+use crate::{Backend, BackendError};
+
+fn create() -> OpId {
+    op("acme.orders.v1.Orders/Create")
+}
+
+fn refund() -> OpId {
+    op("acme.billing.v1.Billing/Refund")
+}
+
+fn limit(items: u32) -> NonZeroU32 {
+    NonZeroU32::new(items).unwrap_or(NonZeroU32::MIN)
+}
+
+fn of_op(op: OpId, state: Option<StateFilter>) -> CallFilter {
+    CallFilter {
+        op: Some(op),
+        state,
+        ..CallFilter::default()
+    }
+}
+
+/// A new call of `op` admitted now, for `client_id` in `tenant`.
+async fn admit_for<B: Backend>(
+    backend: &FaultyBackend<B>,
+    op: &OpId,
+    client_id: &str,
+    tenant: &str,
+) -> Result<NewCall, ConformanceError> {
+    let mut call = new_call(op, backend.now().await?);
+    call.record.client_id = client_id.to_owned();
+    call.record.scope = client_id.to_owned();
+    call.record.tenant = tenant.to_owned();
+    backend.admit(call.clone()).await?;
+    Ok(call)
+}
+
+async fn cancel<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call: &NewCall,
+) -> Result<(), ConformanceError> {
+    backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "caller gave up".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// The summary of `call`, admitted at `admitted_at`, in `state` with `outcome`.
+fn summary_of(
+    call: &NewCall,
+    admitted_at: Ts,
+    state: CallState,
+    outcome: Option<ostrel_proto::ostrel::gateway::v1::Outcome>,
+) -> CallSummary {
+    CallSummary {
+        call_id: call.call_id,
+        op: call.op.clone(),
+        state,
+        tenant: call.record.tenant.clone(),
+        scope: call.record.scope.clone(),
+        client_id: call.record.client_id.clone(),
+        admitted_at,
+        deadline: call.deadline,
+        outcome,
+    }
+}
+
+fn ids(summaries: &[CallSummary]) -> Vec<CallId> {
+    summaries.iter().map(|summary| summary.call_id).collect()
+}
+
+fn by_call_id(mut call_ids: Vec<CallId>) -> Vec<CallId> {
+    call_ids.sort();
+    call_ids
+}
+
+/// Every call matching `filter`, reading page after page of `per_page`.
+async fn all_pages<B: Backend>(
+    backend: &FaultyBackend<B>,
+    filter: &CallFilter,
+    per_page: u32,
+) -> Result<Vec<CallId>, ConformanceError> {
+    let mut listed = Vec::new();
+    let mut after: Option<Cursor> = None;
+    loop {
+        let page = backend
+            .calls(
+                filter.clone(),
+                Page {
+                    after,
+                    limit: limit(per_page),
+                },
+            )
+            .await?;
+        listed.extend(ids(&page.items));
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return Ok(listed),
+        }
+    }
+}
+
+/// Asserts the summaries of client-a's calls of the create op in tenant-a: `admitted`, still `ADMITTED`, `queued`,
+/// and `completed`, cancelled before any dispatch.
+async fn assert_summaries<B: Backend>(
+    backend: &FaultyBackend<B>,
+    admitted: &NewCall,
+    queued: &NewCall,
+    completed: &NewCall,
+) -> Result<(), ConformanceError> {
+    let summaries = backend
+        .calls(
+            CallFilter {
+                client_id: Some("client-a".to_owned()),
+                tenant: Some("tenant-a".to_owned()),
+                op: Some(create()),
+                state: None,
+            },
+            first_page(limit(100)),
+        )
+        .await?
+        .items;
+    let mut expected = vec![
+        summary_of(admitted, conformance_start(), CallState::Admitted, None),
+        summary_of(queued, conformance_start(), CallState::Queued, None),
+        summary_of(
+            completed,
+            conformance_start(),
+            CallState::Completed,
+            Some(call_outcome(
+                completed.call_id,
+                OutcomeCode::Cancelled,
+                Executed::No,
+                0,
+            )),
+        ),
+    ];
+    expected.sort_by_key(|summary| summary.call_id);
+    assert_eq!(
+        summaries, expected,
+        "a summary carries the call's op, state, identities, times and final outcome"
+    );
+
+    Ok(())
+}
+
+pub async fn f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let admitted = admit_for(backend, &create(), "client-a", "tenant-a").await?;
+    let other_client = admit_for(backend, &create(), "client-b", "tenant-a").await?;
+    let other_tenant = admit_for(backend, &create(), "client-a", "tenant-b").await?;
+    let other_op = admit_for(backend, &refund(), "client-a", "tenant-a").await?;
+    let queued = new_call(&create(), conformance_start());
+    queue(backend, &queued).await?;
+    let completed = admit_for(backend, &create(), "client-a", "tenant-a").await?;
+    cancel(backend, &completed).await?;
+    let all = by_call_id(vec![
+        admitted.call_id,
+        other_client.call_id,
+        other_tenant.call_id,
+        other_op.call_id,
+        queued.call_id,
+        completed.call_id,
+    ]);
+    let listing = |filter: CallFilter| backend.calls(filter, first_page(limit(100)));
+
+    let everything = listing(CallFilter::default()).await?;
+    assert_eq!(
+        (ids(&everything.items), everything.next),
+        (all, None),
+        "without a filter every call is listed, by call id, on one page"
+    );
+    let cases = [
+        ("an op", of_op(refund(), None), vec![other_op.call_id]),
+        (
+            "a client",
+            CallFilter {
+                client_id: Some("client-b".to_owned()),
+                ..CallFilter::default()
+            },
+            vec![other_client.call_id],
+        ),
+        (
+            "a tenant",
+            CallFilter {
+                tenant: Some("tenant-b".to_owned()),
+                ..CallFilter::default()
+            },
+            vec![other_tenant.call_id],
+        ),
+        (
+            "one state",
+            of_op(create(), Some(StateFilter::Is(CallState::Queued))),
+            vec![queued.call_id],
+        ),
+        (
+            "every field at once",
+            CallFilter {
+                op: Some(create()),
+                client_id: Some("client-a".to_owned()),
+                tenant: Some("tenant-a".to_owned()),
+                state: Some(StateFilter::Is(CallState::Admitted)),
+            },
+            vec![admitted.call_id],
+        ),
+        (
+            "every non-terminal state",
+            CallFilter {
+                op: Some(create()),
+                client_id: Some("client-a".to_owned()),
+                tenant: Some("tenant-a".to_owned()),
+                state: Some(StateFilter::NonTerminal),
+            },
+            by_call_id(vec![admitted.call_id, queued.call_id]),
+        ),
+        (
+            "a state no call is in",
+            of_op(create(), Some(StateFilter::Is(CallState::Running))),
+            Vec::new(),
+        ),
+    ];
+    for (what, filter, expected) in cases {
+        assert_eq!(
+            ids(&listing(filter).await?.items),
+            expected,
+            "filtering by {what} lists only the calls that match it"
+        );
+    }
+
+    assert_summaries(backend, &admitted, &queued, &completed).await?;
+
+    fixture
+        .clock()
+        .set(later(conformance_start(), RESULT_RETENTION))?;
+    assert!(
+        !ids(&listing(CallFilter::default()).await?.items).contains(&completed.call_id),
+        "a call is not listed once it expired, without a sweep"
+    );
+    Ok(())
+}
+
+pub async fn f130_a_non_terminal_listing_of_one_finds_a_live_call_of_the_op_among_completed_ones<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut completed = Vec::new();
+    for _ in 0..3 {
+        let call = admit_for(backend, &create(), "client-a", "tenant-a").await?;
+        cancel(backend, &call).await?;
+        completed.push(call);
+    }
+    let running = run(&fixture, new_call(&create(), conformance_start())).await?;
+    for _ in 0..3 {
+        let call = admit_for(backend, &create(), "client-a", "tenant-a").await?;
+        cancel(backend, &call).await?;
+        completed.push(call);
+    }
+    let live_of_another_op = admit_for(backend, &refund(), "client-a", "tenant-a").await?;
+    let in_progress = || {
+        backend.calls(
+            of_op(create(), Some(StateFilter::NonTerminal)),
+            first_page(NonZeroU32::MIN),
+        )
+    };
+
+    let found = in_progress().await?;
+    assert_eq!(
+        (ids(&found.items), found.next),
+        (vec![running.call_id()], None),
+        "a listing of one non-terminal call of the op finds the running call among the completed ones"
+    );
+
+    cancel(backend, &running.call).await?;
+    backend
+        .complete(
+            &running.attempt(),
+            crate::types::AttemptResult::Cancelled,
+            crate::types::Next::Final,
+        )
+        .await?;
+    let found = in_progress().await?;
+    assert_eq!(
+        (ids(&found.items), found.next),
+        (Vec::new(), None),
+        "once every call of the op completed, none is in progress, whatever other ops have in flight"
+    );
+    assert_eq!(
+        ids(&backend
+            .calls(
+                of_op(refund(), Some(StateFilter::NonTerminal)),
+                first_page(NonZeroU32::MIN)
+            )
+            .await?
+            .items),
+        vec![live_of_another_op.call_id],
+        "the other op's call is still in progress"
+    );
+    Ok(())
+}
+
+pub async fn f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut admitted = Vec::new();
+    for _ in 0..5 {
+        admitted.push(
+            admit_for(backend, &create(), "client-a", "tenant-a")
+                .await?
+                .call_id,
+        );
+        fixture.clock().advance(Duration::from_millis(1))?;
+    }
+    let other_op = admit_for(backend, &refund(), "client-a", "tenant-a").await?;
+    let filter = of_op(create(), None);
+
+    let first = backend.calls(filter.clone(), first_page(limit(2))).await?;
+    let expected = by_call_id(admitted);
+    assert_eq!(
+        ids(&first.items),
+        expected.iter().take(2).copied().collect::<Vec<_>>(),
+        "a page holds at most its limit, from the first call id"
+    );
+    assert_eq!(
+        first.next,
+        expected.get(1).map(|last| cursor(&last.to_string())),
+        "a page with more after it hands out the call id of its last item as the cursor"
+    );
+    assert_eq!(
+        all_pages(backend, &filter, 2).await?,
+        expected,
+        "following the cursors lists every matching call once, in order"
+    );
+    assert_eq!(
+        all_pages(backend, &filter, 5).await?,
+        expected,
+        "a page exactly as long as the listing has no cursor after it"
+    );
+    let mut every_call = expected.clone();
+    every_call.push(other_op.call_id);
+    assert_eq!(
+        all_pages(backend, &CallFilter::default(), 1).await?,
+        by_call_id(every_call),
+        "pages of one call list every call once, in order"
+    );
+    assert_eq!(
+        ids(&backend
+            .calls(
+                filter.clone(),
+                Page {
+                    after: Some(cursor(&other_op.call_id.to_string())),
+                    limit: limit(100),
+                }
+            )
+            .await?
+            .items),
+        expected
+            .iter()
+            .filter(|call_id| **call_id > other_op.call_id)
+            .copied()
+            .collect::<Vec<_>>(),
+        "a cursor is a position: any call id resumes after it, listed or not"
+    );
+
+    let rejected = backend
+        .calls(
+            filter,
+            Page {
+                after: Some(cursor("not-a-call-id")),
+                limit: limit(10),
+            },
+        )
+        .await;
+    assert!(
+        matches!(rejected, Err(BackendError::Invalid { .. })),
+        "a cursor that is no call id is invalid: {rejected:?}"
+    );
+    Ok(())
+}
