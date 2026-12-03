@@ -68,7 +68,7 @@ fn every_kind_explains_the_change() {
         messages,
         vec![
             "the message was deleted",
-            "field 2 was deleted without reserving its number or its name",
+            "field 2 was deleted without reserving both its number and its name",
             "field number 3 was reserved and is used again",
             "the field type changed from int32 to string",
             "the field cardinality changed from singular to repeated",

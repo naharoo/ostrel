@@ -31,12 +31,45 @@ fn deleting_a_reachable_message_is_message_deleted() {
     assert_eq!(
         changes(
             "message Line {} message Order { Line line = 1; } service Orders { rpc Create(Order) returns (Order); }",
-            "message Order { reserved 1; } service Orders { rpc Create(Order) returns (Order); }"
+            "message Order { reserved 1; reserved \"line\"; } service Orders { rpc Create(Order) returns (Order); }"
         ),
         vec![change(
             "acme.orders.v1.Line",
             BreakingChangeKind::MessageDeleted
         )]
+    );
+}
+
+#[test]
+fn deleting_a_field_reserving_only_its_number_is_field_deleted() {
+    assert_eq!(
+        rules(
+            "message Order { string id = 1; } service Orders { rpc Create(Order) returns (Order); }",
+            "message Order { reserved 1; } service Orders { rpc Create(Order) returns (Order); }"
+        ),
+        vec![BreakingRule::FieldDeleted]
+    );
+}
+
+#[test]
+fn deleting_a_field_reserving_only_its_name_is_field_deleted() {
+    assert_eq!(
+        rules(
+            "message Order { string id = 1; } service Orders { rpc Create(Order) returns (Order); }",
+            "message Order { reserved \"id\"; } service Orders { rpc Create(Order) returns (Order); }"
+        ),
+        vec![BreakingRule::FieldDeleted]
+    );
+}
+
+#[test]
+fn deleting_a_field_reserving_its_number_and_name_is_allowed() {
+    assert_eq!(
+        rules(
+            "message Order { string id = 1; } service Orders { rpc Create(Order) returns (Order); }",
+            "message Order { reserved 1; reserved \"id\"; } service Orders { rpc Create(Order) returns (Order); }"
+        ),
+        Vec::new()
     );
 }
 
@@ -111,7 +144,7 @@ fn deleting_a_reachable_enum_is_enum_deleted() {
     assert_eq!(
         changes(
             "enum State { STATE_UNSPECIFIED = 0; } message Order { State state = 1; } service Orders { rpc Create(Order) returns (Order); }",
-            "message Order { reserved 1; } service Orders { rpc Create(Order) returns (Order); }"
+            "message Order { reserved 1; reserved \"state\"; } service Orders { rpc Create(Order) returns (Order); }"
         ),
         vec![change(
             "acme.orders.v1.State",
