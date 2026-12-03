@@ -1,14 +1,16 @@
 use std::collections::btree_map::Entry;
 
-use ostrel_config::{AuthzDefaults, CapsConfig, ClusterConfig, GroupOverride, OpPolicyDefaults};
+use ostrel_config::{
+    AuthzDefaults, CapsConfig, ClusterConfig, GroupOverride, OpGlob, OpGlobError, OpPolicyDefaults,
+};
 use ostrel_proto::identifiers::{GroupName, GroupNameError, OpId};
 use ostrel_proto::ostrel as proto;
 
 use super::caps::{cap_violations, group_limit_violation};
 use super::layer::PolicyLayer;
 use super::{
-    CapViolation, CapsExceeded, EffectiveOpPolicy, InvalidOptions, OpGlob, OpGlobError,
-    OptionError, SourceLayer, Sourced, builtin_policy,
+    CapViolation, CapsExceeded, EffectiveOpPolicy, InvalidOptions, OptionError, SourceLayer,
+    Sourced, builtin_policy,
 };
 
 /// The cluster's part of every op's Op Policy: built-in defaults merged with `defaults.op_policy` and
@@ -54,8 +56,6 @@ pub enum ClusterPolicyProblem {
         #[source]
         source: OpGlobError,
     },
-    #[error("groups.overrides[{index}].ops is empty, so the override applies to no op")]
-    OverrideWithoutOps { index: usize },
     /// A built-in or cluster default, or a group override, that every op inheriting it would exceed.
     #[error("{0}")]
     DefaultExceedsCap(#[source] CapViolation),
@@ -168,10 +168,11 @@ impl ClusterPolicy {
     /// Overlapping overrides for one group resolve to the lowest limit, so their order in the file never
     /// loosens a limit.
     fn apply_group_overrides(&self, op: &OpId, policy: &mut EffectiveOpPolicy) {
+        let op = op.to_string();
         let matching = self
             .group_overrides
             .iter()
-            .filter(|rule| rule.ops.iter().any(|glob| glob.matches(op)));
+            .filter(|rule| rule.ops.iter().any(|glob| glob.matches(&op)));
         for rule in matching {
             let limit = Sourced::new(rule.limit, SourceLayer::GroupOverride);
             match policy
@@ -209,9 +210,6 @@ impl GroupOverrideRule {
         problems: &mut Vec<ClusterPolicyProblem>,
     ) -> Option<Self> {
         let problems_before = problems.len();
-        if entry.ops.is_empty() {
-            problems.push(ClusterPolicyProblem::OverrideWithoutOps { index });
-        }
         let group = entry
             .group
             .parse::<GroupName>()

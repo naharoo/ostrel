@@ -8,7 +8,6 @@ mod cluster_policy;
 mod duration_text;
 mod effective;
 mod layer;
-mod op_glob;
 mod policy_field;
 mod proto_enums;
 mod source_layer;
@@ -22,6 +21,5 @@ pub use effective::{
     IdempotencyKeySource,
 };
 pub use layer::{InvalidOptions, OptionError, OptionErrorKind};
-pub use op_glob::{OpGlob, OpGlobError};
 pub use policy_field::PolicyField;
 pub use source_layer::{SourceLayer, Sourced};

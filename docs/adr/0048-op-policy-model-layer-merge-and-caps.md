@@ -7,7 +7,7 @@
 
 `ostrel-registry` resolves the effective Op Policy of every op ([spec §7.2](../spec/07-configuration.md)): built-in defaults, then `defaults.op_policy`, then the service's `(ostrel.service_defaults)`, then the rpc's `(ostrel.op)`, then `groups.overrides` for `group_max_in_flight` only. Each resolved field records its source layer, and the result is checked against `caps` ([§7.3](../spec/07-configuration.md)), rejecting rather than clamping. [§10.1](../spec/10-op-policy.md) lists the fields and built-in defaults, and [§10.2](../spec/10-op-policy.md) requires `group_max_in_flight` to be resolved into a default limit plus per-group limits.
 
-The spec does not say how contract option strings are parsed, how `auth.authz` takes part in the merge, what a glob in `groups.overrides` may contain, how overlapping overrides combine, or how caps treat values that mean "none" or "unlimited". [ADR 0043](0043-config-yaml-parsing-and-schema-interpretation.md) left merging and caps to the registry, and the Op Policy enums in `ostrel-config` mirror the protobuf enums because a foundation crate may not depend on `ostrel-proto`.
+The spec does not say how contract option strings are parsed, how `auth.authz` takes part in the merge, how overlapping overrides combine, or how caps treat values that mean "none" or "unlimited". [ADR 0043](0043-config-yaml-parsing-and-schema-interpretation.md) left merging and caps to the registry, and the Op Policy enums in `ostrel-config` mirror the protobuf enums because a foundation crate may not depend on `ostrel-proto`.
 
 ## Decision
 
@@ -36,7 +36,8 @@ The spec does not say how contract option strings are parsed, how `auth.authz` t
 ### Group overrides
 
 - An override changes only `group_max_in_flight.per_group`, never the default limit or any other field. An entry applies to an op when any of its globs matches the op.
-- Op glob syntax: `*` matches any run of characters, including none, `.` and `/`. Every other character matches itself, case-sensitively, and must be an ASCII letter, a digit, `_`, `.` or `/`. An empty glob, any other character and an entry with an empty `ops` list are rejected. The narrow character set leaves room for later syntax such as `?` or classes.
+- Globs are `ostrel_config::OpGlob`, the one op glob definition ([ADR 0047](0047-config-structural-validation.md)), matched against the OpId text.
+- `ClusterPolicy` accepts a `ClusterConfig` that may not have gone through structural validation (`ClusterConfig::from_yaml` and struct literals skip it). It therefore parses override globs and group names itself and reports failures as typed problems instead of assuming them valid. Structural validation checks only that an override group is non-empty, so the group-name format is checked only here. An override with an empty `ops` list is left to structural validation; here it matches no op, which loosens no limit.
 - When several overrides for one group match an op, the lowest limit wins. File order never loosens a concurrency limit.
 
 ### Caps
@@ -50,7 +51,7 @@ The spec does not say how contract option strings are parsed, how `auth.authz` t
 
 - The UI and Admin API can show the source of every field, and of every per-group limit, without recomputing anything.
 - Contract push needs a `ClusterPolicy` built from the running config. A config that fails `ClusterPolicy::new` cannot serve any op, so `config check` and startup must call it.
-- Responsibilities shared with other work: `ostrel-config` structural validation also checks "glob syntax". Both should use one glob definition, which ideally moves to the foundation crate. Authorization evaluation can use the resolved `authz` rules instead of falling back to `auth.authz` itself.
+- Responsibilities shared with other work: authorization evaluation can use the resolved `authz` rules instead of falling back to `auth.authz` itself.
 - Restating a built-in `auth.authz` rule in the file is shown as `builtin`, which is the effective truth but may surprise an operator.
 
 ## Alternatives considered

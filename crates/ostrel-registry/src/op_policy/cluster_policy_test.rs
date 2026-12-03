@@ -629,19 +629,50 @@ fn group_override_with_an_invalid_glob_is_rejected() {
 }
 
 #[test]
-fn group_override_without_ops_is_rejected() {
+fn group_override_without_ops_applies_to_no_op() {
+    let cluster = with_overrides(&[group_override(&[], "billing", 4)]);
+
+    let limits = resolve(&cluster, None, None).group_max_in_flight;
+
+    assert_eq!(limits.per_group, BTreeMap::new());
+}
+
+#[test]
+fn group_override_glob_with_adjacent_wildcards_is_rejected() {
     let error = ClusterPolicy::new(
         &OpPolicyDefaults::default(),
         &AuthzDefaults::default(),
-        &[group_override(&[], "billing", 4)],
+        &[group_override(&["acme.**"], "billing", 4)],
         &CapsConfig::default(),
     )
-    .expect_err("override matches no op");
+    .expect_err("glob is invalid");
 
     assert_eq!(
         problems(&error),
-        [ClusterPolicyProblem::OverrideWithoutOps { index: 0 }]
+        [ClusterPolicyProblem::InvalidOverrideGlob {
+            index: 0,
+            text: "acme.**".to_owned(),
+            source: OpGlobError::AdjacentWildcards,
+        }]
     );
+}
+
+#[test]
+fn group_override_glob_matches_ops_case_sensitively() {
+    let cluster = with_overrides(&[group_override(&["acme.orders.v1.orders/*"], "billing", 4)]);
+
+    let limits = resolve(&cluster, None, None).group_max_in_flight;
+
+    assert_eq!(limits.per_group, BTreeMap::new());
+}
+
+#[test]
+fn group_override_glob_wildcard_matches_across_the_method_separator() {
+    let cluster = with_overrides(&[group_override(&["acme.orders.*Create"], "billing", 4)]);
+
+    let limits = resolve(&cluster, None, None).group_max_in_flight;
+
+    assert_eq!(limits.per_group.len(), 1);
 }
 
 #[test]
@@ -762,7 +793,7 @@ fn every_cluster_problem_is_reported_together() {
         &defaults,
         &AuthzDefaults::default(),
         &[
-            group_override(&[], "billing", 4),
+            group_override(&["acme.*"], "Billing", 4),
             group_override(&["?"], "-x", 4),
         ],
         &CapsConfig::default(),
@@ -780,7 +811,11 @@ fn every_cluster_problem_is_reported_together() {
                     source: GroupNameError::InvalidFirstCharacter { character: 'B' },
                 },
             }),
-            ClusterPolicyProblem::OverrideWithoutOps { index: 0 },
+            ClusterPolicyProblem::InvalidOverrideGroup {
+                index: 0,
+                text: "Billing".to_owned(),
+                source: GroupNameError::InvalidFirstCharacter { character: 'B' },
+            },
             ClusterPolicyProblem::InvalidOverrideGroup {
                 index: 1,
                 text: "-x".to_owned(),
@@ -789,10 +824,7 @@ fn every_cluster_problem_is_reported_together() {
             ClusterPolicyProblem::InvalidOverrideGlob {
                 index: 1,
                 text: "?".to_owned(),
-                source: OpGlobError::InvalidCharacter {
-                    character: '?',
-                    position: 0,
-                },
+                source: OpGlobError::InvalidCharacter { character: '?' },
             },
         ]
     );
