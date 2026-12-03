@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::token_request::CLIENT_CREDENTIALS_GRANT;
 use crate::jwt::DEFAULT_ACCEPTED_ALGORITHMS;
 
-pub const TOKEN_ENDPOINT_PATH: &str = "/oauth2/token";
+pub use ostrel_config::TOKEN_ENDPOINT_PATH;
 pub const AUTHORIZATION_SERVER_METADATA_PATH: &str = "/.well-known/oauth-authorization-server";
 /// Serves the same document as [`AUTHORIZATION_SERVER_METADATA_PATH`]: Ostrel issues no ID tokens.
 pub const OPENID_CONFIGURATION_PATH: &str = "/.well-known/openid-configuration";
