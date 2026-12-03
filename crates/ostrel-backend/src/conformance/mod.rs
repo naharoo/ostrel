@@ -8,7 +8,9 @@
 //! [`run_conformance!`]: crate::run_conformance
 
 mod admission;
+mod cancellation;
 mod claim;
+mod completion;
 mod contracts;
 mod dispatch;
 mod events;
@@ -20,9 +22,12 @@ mod fixture;
 mod membership;
 mod meta;
 mod nodes;
+mod progress;
 #[cfg(test)]
 mod recording_backend;
+mod resolution;
 mod samples;
+mod scenarios;
 
 use std::time::Duration;
 
@@ -31,6 +36,14 @@ pub use admission::{
     f72_admit_replayed_by_call_id_returns_the_same_admission,
     f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
     f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
+};
+pub use cancellation::{
+    f45_cancelling_an_unclaimed_call_completes_it_cancelled_without_executing,
+    f46_cancelling_a_running_call_stops_its_attempt_and_tells_the_attempts_node,
+    f47_cancelling_a_finished_call_changes_nothing_and_returns_its_outcome,
+    f89_an_ignored_cancel_ends_at_the_stop_grace_when_configured_and_never_otherwise,
+    f102_the_first_pending_outcome_wins_except_that_a_cancel_replaces_a_timeout,
+    f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_running_call,
 };
 pub use claim::{
     f26_claim_returns_at_most_max_invocations_oldest_first,
@@ -41,6 +54,12 @@ pub use claim::{
     f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocations,
     f117_claim_takes_only_for_the_claimers_live_registration_and_rejects_bad_requests,
     f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_running,
+};
+pub use completion::{
+    f34_the_first_result_of_an_attempt_wins, f36_a_result_after_the_final_one_is_already_completed,
+    f39_every_final_end_of_a_running_call_releases_its_expiry_entries,
+    f81_complete_replayed_exactly_returns_the_original_completion,
+    f119_a_non_winning_result_of_the_current_attempt_ends_the_call_as_next_decides,
 };
 pub use contracts::{
     f2_put_revision_first_write_is_revision_1_at_seq_1,
@@ -84,6 +103,18 @@ pub use nodes::{
     f108_node_leave_removes_the_node_and_makes_its_node_lease_due_now,
     f109_leases_a_backend_cannot_represent_are_rejected,
 };
+pub use progress::{
+    f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
+    f44_progress_of_an_ended_attempt_is_gone, f105_only_progress_reports_rearm_the_progress_entry,
+    f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
+};
+pub use resolution::{
+    f40_a_resolution_whose_target_has_moved_on_is_stale,
+    f78_a_stopping_attempt_ends_by_its_result_a_cancel_ack_its_lease_or_its_stop_grace,
+    f120_an_attempt_or_progress_timeout_without_retry_stops_the_attempt_with_a_pending_outcome,
+    f121_the_deadline_of_a_running_call_stops_its_attempt_with_deadline_exceeded_pending,
+    f122_a_failure_the_core_decides_completes_the_call_or_ends_the_attempt,
+};
 
 use crate::{BackendError, BoxError, ManualClockError};
 
@@ -103,6 +134,9 @@ pub enum ConformanceError {
     NoEvent { waited: Duration },
     #[error("the subscription ended")]
     SubscriptionEnded,
+    /// A step that sets up a conformance scenario did not get what the scenario needs.
+    #[error("the scenario could not be set up: {what}")]
+    Setup { what: &'static str },
 }
 
 /// Expands to one test per conformance catalogue entry, run against the Backends the given factory creates.
@@ -142,10 +176,24 @@ macro_rules! run_conformance {
             f31_an_unclaimed_invocation_expires_into_a_claimable_queue_entry,
             f32_two_claimers_never_get_the_same_invocation,
             f33_claim_creates_the_attempt_lease_attempt_timeout_and_progress_entries,
+            f34_the_first_result_of_an_attempt_wins,
+            f36_a_result_after_the_final_one_is_already_completed,
+            f39_every_final_end_of_a_running_call_releases_its_expiry_entries,
+            f40_a_resolution_whose_target_has_moved_on_is_stale,
+            f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
+            f44_progress_of_an_ended_attempt_is_gone,
+            f45_cancelling_an_unclaimed_call_completes_it_cancelled_without_executing,
+            f46_cancelling_a_running_call_stops_its_attempt_and_tells_the_attempts_node,
+            f47_cancelling_a_finished_call_changes_nothing_and_returns_its_outcome,
             f72_admit_replayed_by_call_id_returns_the_same_admission,
             f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
             f76_claim_never_hands_out_an_invocation_of_a_terminal_call,
+            f78_a_stopping_attempt_ends_by_its_result_a_cancel_ack_its_lease_or_its_stop_grace,
             f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocations,
+            f81_complete_replayed_exactly_returns_the_original_completion,
+            f89_an_ignored_cancel_ends_at_the_stop_grace_when_configured_and_never_otherwise,
+            f102_the_first_pending_outcome_wins_except_that_a_cancel_replaces_a_timeout,
+            f105_only_progress_reports_rearm_the_progress_entry,
             f106_deleting_a_deleted_contract_is_unchanged_and_an_unknown_one_is_invalid,
             f107_a_contract_pushed_after_its_deletion_continues_its_revision_numbers,
             f108_node_leave_removes_the_node_and_makes_its_node_lease_due_now,
@@ -159,6 +207,12 @@ macro_rules! run_conformance {
             f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_cannot_take,
             f117_claim_takes_only_for_the_claimers_live_registration_and_rejects_bad_requests,
             f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_running,
+            f119_a_non_winning_result_of_the_current_attempt_ends_the_call_as_next_decides,
+            f120_an_attempt_or_progress_timeout_without_retry_stops_the_attempt_with_a_pending_outcome,
+            f121_the_deadline_of_a_running_call_stops_its_attempt_with_deadline_exceeded_pending,
+            f122_a_failure_the_core_decides_completes_the_call_or_ends_the_attempt,
+            f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
+            f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_running_call,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

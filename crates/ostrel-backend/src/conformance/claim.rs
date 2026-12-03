@@ -10,9 +10,8 @@ use super::samples::{
     ATTEMPT_LEASE_TTL, LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, op,
     registration, rev, session, subjects, unicast_attempt,
 };
-use super::{
-    BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
-};
+use super::scenarios::queued_call;
+use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     AttemptRecord, CallState, Channel, ClaimRequest, Event, ExpiryKind, ExpirySubject, Invocation,
     NewCall, Next, Registration, Resolve, ResolveReason, ResolveTarget,
@@ -21,23 +20,6 @@ use crate::{Backend, BackendError};
 
 const CLAIM_TTL: Duration = Duration::from_secs(30);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
-
-/// Admits a new call of `op` at the current Backend time and queues it for `group` until its deadline.
-async fn queued_call<B: Backend>(
-    backend: &FaultyBackend<B>,
-    op: &OpId,
-    group: &str,
-) -> Result<NewCall, ConformanceError> {
-    let call = new_call(op, backend.now().await?);
-    backend.admit(call.clone()).await?;
-    backend
-        .dispatch(
-            &call.call_id,
-            dispatch_to(&super::samples::group(group), call.deadline),
-        )
-        .await?;
-    Ok(call)
-}
 
 fn attempt_refs(invocations: &[Invocation]) -> Vec<AttemptRef> {
     invocations

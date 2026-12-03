@@ -18,6 +18,15 @@ pub(crate) async fn next_event(events: &mut EventStream) -> Result<Event, Confor
     }
 }
 
+/// Waits for `expected`, skipping the other notifications published before it.
+pub(crate) async fn await_event(
+    events: &mut EventStream,
+    expected: &Event,
+) -> Result<(), ConformanceError> {
+    while next_event(events).await? != *expected {}
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "events_test.rs"]
 mod events_test;

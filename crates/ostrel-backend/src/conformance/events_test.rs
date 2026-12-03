@@ -78,3 +78,41 @@ async fn fails_when_the_subscription_ends() {
         "{error:?}"
     );
 }
+
+#[tokio::test]
+async fn awaits_a_notification_skipping_the_ones_before_it() {
+    let mut events = scripted(
+        vec![
+            Event::ContractsChanged { seq: Seq::from(1) },
+            Event::ContractsChanged { seq: Seq::from(2) },
+            Event::ContractsChanged { seq: Seq::from(3) },
+        ],
+        Then::Pend,
+    );
+
+    await_event(&mut events, &Event::ContractsChanged { seq: Seq::from(2) })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        next_event(&mut events).await.unwrap(),
+        Event::ContractsChanged { seq: Seq::from(3) }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn fails_when_the_awaited_notification_never_arrives() {
+    let mut events = scripted(
+        vec![Event::ContractsChanged { seq: Seq::from(1) }],
+        Then::Pend,
+    );
+
+    let error = await_event(&mut events, &Event::ContractsChanged { seq: Seq::from(2) })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, ConformanceError::NoEvent { waited } if waited == EVENT_WAIT),
+        "{error:?}"
+    );
+}
