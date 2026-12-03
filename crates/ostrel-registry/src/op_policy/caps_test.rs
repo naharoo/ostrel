@@ -5,7 +5,9 @@ use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel as proto;
 
 use super::*;
-use crate::op_policy::{ClusterPolicy, EffectiveOpPolicy, PolicyField, SourceLayer, Sourced};
+use crate::op_policy::{
+    ClusterPolicy, EffectiveOpPolicy, PolicyField, SourceLayer, Sourced, builtin_policy,
+};
 
 const MIB: u64 = 1 << 20;
 
@@ -19,8 +21,8 @@ fn cluster(caps: &CapsConfig) -> ClusterPolicy {
     .expect("cluster policy is valid")
 }
 
-fn resolve_with(caps: &CapsConfig, op_options: &proto::OpOptions) -> EffectiveOpPolicy {
-    cluster(caps)
+fn resolve(op_options: &proto::OpOptions) -> EffectiveOpPolicy {
+    cluster(&CapsConfig::default())
         .resolve(
             &"acme.orders.v1.Orders/Create"
                 .parse()
@@ -32,11 +34,7 @@ fn resolve_with(caps: &CapsConfig, op_options: &proto::OpOptions) -> EffectiveOp
 }
 
 fn violations_with(caps: &CapsConfig, op_options: &proto::OpOptions) -> Vec<CapViolation> {
-    let policy = resolve_with(caps, op_options);
-    match cluster(caps).check_caps(&policy) {
-        Ok(()) => Vec::new(),
-        Err(exceeded) => exceeded.violations().to_vec(),
-    }
+    cap_violations(&resolve(op_options), caps)
 }
 
 fn violations(op_options: &proto::OpOptions) -> Vec<CapViolation> {
@@ -52,7 +50,7 @@ fn violation(
     CapViolation {
         field,
         group: None,
-        value,
+        value: ExceedingValue::Set(value),
         cap,
         cap_value,
         source: SourceLayer::Op,
@@ -83,7 +81,9 @@ fn idempotency(options: proto::Idempotency) -> proto::OpOptions {
 
 #[test]
 fn builtin_policy_is_within_the_default_caps() {
-    assert_eq!(violations(&proto::OpOptions::default()), []);
+    let cluster = cluster(&CapsConfig::default());
+
+    assert_eq!(cluster.check_caps(&builtin_policy()), Ok(()));
 }
 
 #[test]
@@ -96,12 +96,25 @@ fn timeout_is_capped_by_max_timeout() {
     assert_eq!(violations(&at("4h")), []);
     assert_eq!(
         violations(&at("4h1ms")),
-        [violation(
-            PolicyField::Timeout,
-            duration("4h1ms"),
-            Cap::MaxTimeout,
-            duration("4h")
-        )]
+        [
+            violation(
+                PolicyField::Timeout,
+                duration("4h1ms"),
+                Cap::MaxTimeout,
+                duration("4h")
+            ),
+            CapViolation {
+                field: PolicyField::AttemptTimeout,
+                group: None,
+                value: ExceedingValue::UnsetBoundedBy {
+                    field: PolicyField::Timeout,
+                    bound: duration("4h1ms"),
+                },
+                cap: Cap::MaxAttemptTimeout,
+                cap_value: duration("4h"),
+                source: SourceLayer::Op,
+            },
+        ]
     );
 }
 
@@ -392,14 +405,18 @@ fn stream_idle_timeout_is_capped_by_max_idle_timeout() {
 
 #[test]
 fn group_max_in_flight_is_capped_by_max_group_max_in_flight() {
+    let caps = CapsConfig {
+        max_group_max_in_flight: Some(100_000),
+        ..CapsConfig::default()
+    };
     let at = |limit| proto::OpOptions {
         group_max_in_flight: Some(limit),
         ..proto::OpOptions::default()
     };
 
-    assert_eq!(violations(&at(100_000)), []);
+    assert_eq!(violations_with(&caps, &at(100_000)), []);
     assert_eq!(
-        violations(&at(100_001)),
+        violations_with(&caps, &at(100_001)),
         [violation(
             PolicyField::GroupMaxInFlight,
             LimitValue::Count(100_001),
@@ -412,26 +429,25 @@ fn group_max_in_flight_is_capped_by_max_group_max_in_flight() {
 #[test]
 fn per_group_limit_is_capped_by_max_group_max_in_flight() {
     let caps = CapsConfig {
-        max_group_max_in_flight: 5,
+        max_group_max_in_flight: Some(5),
         ..CapsConfig::default()
     };
     let billing: GroupName = "billing".parse().expect("test group name is valid");
-    let mut policy = resolve_with(&caps, &proto::OpOptions::default());
+    let mut policy = resolve(&proto::OpOptions {
+        group_max_in_flight: Some(5),
+        ..proto::OpOptions::default()
+    });
     policy
         .group_max_in_flight
         .per_group
         .insert(billing.clone(), Sourced::new(6, SourceLayer::GroupOverride));
 
-    let exceeded = cluster(&caps)
-        .check_caps(&policy)
-        .expect_err("per-group limit exceeds the cap");
-
     assert_eq!(
-        exceeded.violations(),
+        cap_violations(&policy, &caps),
         [CapViolation {
             field: PolicyField::GroupMaxInFlight,
             group: Some(billing),
-            value: LimitValue::Count(6),
+            value: ExceedingValue::Set(LimitValue::Count(6)),
             cap: Cap::MaxGroupMaxInFlight,
             cap_value: LimitValue::Count(5),
             source: SourceLayer::GroupOverride,
@@ -440,18 +456,121 @@ fn per_group_limit_is_capped_by_max_group_max_in_flight() {
 }
 
 #[test]
-fn unlimited_and_absent_values_are_within_every_cap() {
+fn unset_attempt_timeout_is_bounded_by_the_timeout() {
     let caps = CapsConfig {
-        max_group_max_in_flight: 1,
-        max_attempt_timeout: Some(Duration::from_millis(1)),
+        max_attempt_timeout: Some(Duration::from_mins(10)),
+        ..CapsConfig::default()
+    };
+    let at = |text: &str| proto::OpOptions {
+        timeout: Some(text.to_owned()),
+        ..proto::OpOptions::default()
+    };
+
+    assert_eq!(violations_with(&caps, &at("10m")), []);
+    assert_eq!(
+        violations_with(&caps, &at("1h")),
+        [CapViolation {
+            field: PolicyField::AttemptTimeout,
+            group: None,
+            value: ExceedingValue::UnsetBoundedBy {
+                field: PolicyField::Timeout,
+                bound: duration("1h"),
+            },
+            cap: Cap::MaxAttemptTimeout,
+            cap_value: duration("10m"),
+            source: SourceLayer::Op,
+        }]
+    );
+}
+
+#[test]
+fn set_attempt_timeout_is_capped_on_its_own_even_below_a_longer_timeout() {
+    let caps = CapsConfig {
+        max_attempt_timeout: Some(Duration::from_mins(10)),
+        ..CapsConfig::default()
+    };
+    let options = proto::OpOptions {
+        timeout: Some("1h".to_owned()),
+        attempt_timeout: Some("10m".to_owned()),
+        ..proto::OpOptions::default()
+    };
+
+    assert_eq!(violations_with(&caps, &options), []);
+}
+
+#[test]
+fn unlimited_group_max_in_flight_exceeds_a_set_cap() {
+    let caps = CapsConfig {
+        max_group_max_in_flight: Some(100),
         ..CapsConfig::default()
     };
 
-    let policy = resolve_with(&caps, &proto::OpOptions::default());
+    assert_eq!(
+        cap_violations(&builtin_policy(), &caps),
+        [CapViolation {
+            field: PolicyField::GroupMaxInFlight,
+            group: None,
+            value: ExceedingValue::Unlimited,
+            cap: Cap::MaxGroupMaxInFlight,
+            cap_value: LimitValue::Count(100),
+            source: SourceLayer::Builtin,
+        }]
+    );
+}
 
-    assert_eq!(policy.group_max_in_flight.default_limit.value, None);
-    assert_eq!(policy.attempt_timeout.value, None);
-    assert_eq!(cluster(&caps).check_caps(&policy), Ok(()));
+#[test]
+fn group_max_in_flight_is_unbounded_without_max_group_max_in_flight() {
+    let caps = CapsConfig::default();
+    let billing: GroupName = "billing".parse().expect("test group name is valid");
+    let mut policy = resolve(&proto::OpOptions {
+        group_max_in_flight: Some(u32::MAX),
+        ..proto::OpOptions::default()
+    });
+    policy
+        .group_max_in_flight
+        .per_group
+        .insert(billing, Sourced::new(u32::MAX, SourceLayer::GroupOverride));
+
+    assert_eq!(caps.max_group_max_in_flight, None);
+    assert_eq!(cap_violations(&policy, &caps), []);
+    assert_eq!(cap_violations(&builtin_policy(), &caps), []);
+}
+
+#[test]
+fn unset_attempt_timeout_violation_names_the_bound_it_used() {
+    let found = CapViolation {
+        field: PolicyField::AttemptTimeout,
+        group: None,
+        value: ExceedingValue::UnsetBoundedBy {
+            field: PolicyField::Timeout,
+            bound: duration("6h"),
+        },
+        cap: Cap::MaxAttemptTimeout,
+        cap_value: duration("4h"),
+        source: SourceLayer::Op,
+    };
+
+    assert_eq!(
+        found.to_string(),
+        "attempt_timeout = unset, bounded by timeout = 6h (from op) exceeds caps.max_attempt_timeout = 4h"
+    );
+}
+
+#[test]
+fn unlimited_violation_names_the_value_unlimited() {
+    let found = CapViolation {
+        field: PolicyField::GroupMaxInFlight,
+        group: None,
+        value: ExceedingValue::Unlimited,
+        cap: Cap::MaxGroupMaxInFlight,
+        cap_value: LimitValue::Count(100),
+        source: SourceLayer::Builtin,
+    };
+
+    assert_eq!(
+        found.to_string(),
+        "group_max_in_flight = unlimited (from builtin) exceeds caps.max_group_max_in_flight = 100"
+    );
 }
 
 #[test]
@@ -465,7 +584,7 @@ fn every_exceeded_cap_is_reported_together_and_nothing_is_clamped() {
         }),
         ..proto::OpOptions::default()
     };
-    let policy = resolve_with(&CapsConfig::default(), &options);
+    let policy = resolve(&options);
 
     let exceeded = cluster(&CapsConfig::default())
         .check_caps(&policy)
@@ -480,6 +599,7 @@ fn every_exceeded_cap_is_reported_together_and_nothing_is_clamped() {
         caps,
         [
             Cap::MaxTimeout,
+            Cap::MaxAttemptTimeout,
             Cap::MaxRedeliveries,
             Cap::MaxStreamWindowItems
         ]
@@ -508,7 +628,7 @@ fn violation_of_a_group_limit_names_the_group() {
     let found = CapViolation {
         field: PolicyField::GroupMaxInFlight,
         group: Some("billing".parse().expect("test group name is valid")),
-        value: LimitValue::Count(6),
+        value: ExceedingValue::Set(LimitValue::Count(6)),
         cap: Cap::MaxGroupMaxInFlight,
         cap_value: LimitValue::Count(5),
         source: SourceLayer::GroupOverride,
@@ -561,7 +681,7 @@ fn caps_exceeded_names_every_violation() {
         max_redeliveries: Some(11),
         ..proto::OpOptions::default()
     };
-    let policy = resolve_with(&CapsConfig::default(), &options);
+    let policy = resolve(&options);
 
     let exceeded = cluster(&CapsConfig::default())
         .check_caps(&policy)
@@ -570,6 +690,7 @@ fn caps_exceeded_names_every_violation() {
     assert_eq!(
         exceeded.to_string(),
         "Op Policy exceeds its caps: timeout = 5h (from op) exceeds caps.max_timeout = 4h; \
+         attempt_timeout = unset, bounded by timeout = 5h (from op) exceeds caps.max_attempt_timeout = 4h; \
          max_redeliveries = 11 (from op) exceeds caps.max_redeliveries = 10"
     );
 }
