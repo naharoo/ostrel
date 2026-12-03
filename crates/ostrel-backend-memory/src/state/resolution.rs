@@ -134,7 +134,7 @@ fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
         ResolveReason::Deadline => Ok(Reason::Deadline),
         ResolveReason::StopGraceExpired => Ok(Reason::StopGraceExpired),
         ResolveReason::Fail { outcome } => Ok(Reason::Fail(outcome.clone())),
-        ResolveReason::QueueExpired => Err(ResolveError::NotImplemented {
+        ResolveReason::QueueExpired { .. } => Err(ResolveError::NotImplemented {
             reason: "QueueExpired",
         }),
         ResolveReason::WaitExpired => unsupported(UnsupportedFeature::Waiting),

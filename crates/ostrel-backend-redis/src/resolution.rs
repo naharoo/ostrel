@@ -214,7 +214,7 @@ impl Reason {
             ResolveReason::Deadline => Ok(Self::Deadline),
             ResolveReason::StopGraceExpired => Ok(Self::StopGraceExpired),
             ResolveReason::Fail { outcome } => Ok(Self::Fail(outcome.clone())),
-            ResolveReason::QueueExpired => Err(ResolveError::NotImplemented {
+            ResolveReason::QueueExpired { .. } => Err(ResolveError::NotImplemented {
                 reason: "QueueExpired",
             }),
             ResolveReason::WaitExpired => unsupported(UnsupportedFeature::Waiting),

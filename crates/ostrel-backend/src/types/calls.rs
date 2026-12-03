@@ -270,14 +270,20 @@ pub enum ResolveReason {
     AttemptLost,
     AttemptTimedOut,
     ProgressMissed,
-    QueueExpired,
+    /// An invocation nobody claimed before its queue expiry; `outcome` is `OVERLOADED` or `NO_RESPONDERS`, as the
+    /// core decided from the queue's live registrations.
+    QueueExpired {
+        outcome: Outcome,
+    },
     WaitExpired,
     Deadline,
     StopGraceExpired,
     CollectSatisfied,
     StreamInterrupted,
     StreamIdle,
-    Fail { outcome: Outcome },
+    Fail {
+        outcome: Outcome,
+    },
 }
 
 /// What a resolution applies to; the Backend checks it against the stored identity and returns `Stale` when it

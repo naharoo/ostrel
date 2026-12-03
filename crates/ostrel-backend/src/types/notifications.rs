@@ -31,6 +31,38 @@ impl Channel {
             Self::Node(node_id) => format!("node:{node_id}"),
         }
     }
+
+    /// Whether `event` is published on this channel. A node channel carries the cancels of any attempt, as only
+    /// the attempt's record knows which node holds it.
+    pub fn carries(&self, event: &Event) -> bool {
+        match (self, event) {
+            (Self::Contracts, Event::ContractsChanged { .. })
+            | (Self::Membership, Event::MembershipChanged { .. })
+            | (Self::Node(_), Event::CancelAttempt { .. }) => true,
+            (
+                Self::Queue { op, group },
+                Event::Enqueued {
+                    op: of,
+                    group: into,
+                },
+            ) => op == of && group == into,
+            (Self::Call(call_id), Event::CallChanged { call_id: of, .. }) => call_id == of,
+            (Self::Call(call_id), Event::StreamActivity { stream }) => *call_id == stream.call_id,
+            (
+                Self::Contracts
+                | Self::Membership
+                | Self::Queue { .. }
+                | Self::Call(_)
+                | Self::Node(_),
+                Event::ContractsChanged { .. }
+                | Event::MembershipChanged { .. }
+                | Event::Enqueued { .. }
+                | Event::CallChanged { .. }
+                | Event::CancelAttempt { .. }
+                | Event::StreamActivity { .. },
+            ) => false,
+        }
+    }
 }
 
 impl fmt::Display for Channel {
