@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
-use ostrel_backend::types::{CallFilter, CallState, Page, StateFilter};
+use ostrel_backend::types::{CallFilter, Page, StateFilter};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::OpId;
 
@@ -10,15 +10,6 @@ use crate::breaking_changes::{
     BreakingChange, BreakingChanges, BreakingRule, ContractDescriptors, check_breaking_changes,
     removed_ops,
 };
-
-/// The call states that keep an op in use.
-const NON_TERMINAL_CALL_STATES: [CallState; 5] = [
-    CallState::Admitted,
-    CallState::Waiting,
-    CallState::Queued,
-    CallState::Running,
-    CallState::Backoff,
-];
 
 /// The ops of `ops` that have a live registration or a non-terminal call.
 pub(crate) async fn ops_in_use(
@@ -38,21 +29,16 @@ async fn is_in_use(backend: &dyn Backend, op: &OpId) -> Result<bool, BackendErro
     if !backend.members(op).await?.is_empty() {
         return Ok(true);
     }
-    for state in NON_TERMINAL_CALL_STATES {
-        let filter = CallFilter {
-            op: Some(op.clone()),
-            state: Some(StateFilter::Is(state)),
-            ..CallFilter::default()
-        };
-        let page = Page {
-            after: None,
-            limit: NonZeroU32::MIN,
-        };
-        if !backend.calls(filter, page).await?.items.is_empty() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let filter = CallFilter {
+        op: Some(op.clone()),
+        state: Some(StateFilter::NonTerminal),
+        ..CallFilter::default()
+    };
+    let page = Page {
+        after: None,
+        limit: NonZeroU32::MIN,
+    };
+    Ok(!backend.calls(filter, page).await?.items.is_empty())
 }
 
 /// What the breaking-change check lets through: the ops removed, and the breaking changes a forced push
