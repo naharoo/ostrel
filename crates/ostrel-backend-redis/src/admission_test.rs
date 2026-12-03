@@ -9,6 +9,7 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use prost::Message as _;
 
 use super::*;
+use crate::error::UnsupportedFeature;
 use crate::test_support::{sample_call, ts};
 use crate::ttl::{MAX_EXACT_INTEGER, TtlError};
 
