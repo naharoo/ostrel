@@ -60,6 +60,7 @@ pub use completion::{
     f39_every_final_end_of_a_running_call_releases_its_expiry_entries,
     f81_complete_replayed_exactly_returns_the_original_completion,
     f119_a_non_winning_result_of_the_current_attempt_ends_the_call_as_next_decides,
+    f125_a_declared_error_is_returned_readable_and_a_malformed_one_is_refused,
 };
 pub use contracts::{
     f2_put_revision_first_write_is_revision_1_at_seq_1,
@@ -213,6 +214,7 @@ macro_rules! run_conformance {
             f122_a_failure_the_core_decides_completes_the_call_or_ends_the_attempt,
             f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
             f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_running_call,
+            f125_a_declared_error_is_returned_readable_and_a_malformed_one_is_refused,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

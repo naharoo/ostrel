@@ -1,21 +1,23 @@
 use std::time::Duration;
 
+use bytes::Bytes;
 use ostrel_proto::identifiers::{AttemptRef, CallId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, Outcome, OutcomeCode};
+use prost::Message as _;
 
 use super::events::{await_event, next_event};
 use super::samples::{ATTEMPT_LEASE_TTL, later, new_call, op, unicast_attempt};
 use super::scenarios::{
     CallOutcome, app_error, attempt_outcome, call_outcome, call_with_stop_grace, completed_record,
-    decided, entries_due_for, long_after_deadline, ok_result, queue, record_of, run,
-    with_detail_code,
+    decided, declared_error, entries_due_for, long_after_deadline, ok_result, queue, record_of,
+    run, with_declared_error, with_detail_code,
 };
 use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    AttemptResult, CallSelector, CallState, CancelRequest, Channel, Completion, Event, NewCall,
-    Next, Resolve, ResolveReason, ResolveTarget,
+    AppErrorBlob, AttemptResult, CallSelector, CallState, CancelRequest, Channel, Completion,
+    Event, NewCall, Next, Resolve, ResolveReason, ResolveTarget,
 };
 use crate::{Backend, BackendError};
 
@@ -72,19 +74,23 @@ pub async fn f34_the_first_result_of_an_attempt_wins<F: BackendFactory>(
             || (by_ok == Completion::AlreadyCompleted && by_error == accepted),
         "exactly one of two racing results wins and the other is already completed: {by_ok:?}, {by_error:?}"
     );
-    let winner = if by_ok == accepted {
-        OutcomeCode::Ok
+    let (call_won, attempt_won) = if by_ok == accepted {
+        (
+            call_outcome(running.call_id(), OutcomeCode::Ok, Executed::Yes, 1),
+            attempt_outcome(OutcomeCode::Ok, Executed::Yes),
+        )
     } else {
-        OutcomeCode::AppError
+        (
+            with_declared_error(
+                call_outcome(running.call_id(), OutcomeCode::AppError, Executed::Yes, 1),
+                false,
+            ),
+            with_declared_error(attempt_outcome(OutcomeCode::AppError, Executed::Yes), false),
+        )
     };
     assert_eq!(
         record_of(backend, &running.call_id()).await?,
-        completed_record(
-            &before,
-            &call_outcome(running.call_id(), winner, Executed::Yes, 1),
-            &attempt_outcome(winner, Executed::Yes),
-            completed_at,
-        ),
+        completed_record(&before, &call_won, &attempt_won, completed_at),
         "the call completed with the winning result, executed YES, when it was accepted"
     );
     assert_eq!(
@@ -387,8 +393,13 @@ pub async fn f119_a_non_winning_result_of_the_current_attempt_ends_the_call_as_n
         (
             "a retryable declared error",
             app_error(true),
-            attempt_outcome(OutcomeCode::AppError, Executed::No),
-            |call_id| call_outcome(call_id, OutcomeCode::AppError, Executed::No, 1),
+            with_declared_error(attempt_outcome(OutcomeCode::AppError, Executed::No), true),
+            |call_id| {
+                with_declared_error(
+                    call_outcome(call_id, OutcomeCode::AppError, Executed::No, 1),
+                    true,
+                )
+            },
         ),
         (
             "a failure",
@@ -505,6 +516,112 @@ async fn refuses_results_without_a_claimed_attempt_or_with_a_stop<F: BackendFact
         record_of(backend, &queued.call_id).await?.state,
         CallState::Queued,
         "nor the queued one"
+    );
+    Ok(())
+}
+
+pub async fn f125_a_declared_error_is_returned_readable_and_a_malformed_one_is_refused<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for retryable in [false, true] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let running = run(
+            &fixture,
+            new_call(&op("acme.orders.v1.Orders/Create"), conformance_start()),
+        )
+        .await?;
+
+        backend
+            .complete(&running.attempt(), app_error(retryable), Next::Final)
+            .await?;
+
+        let record = record_of(backend, &running.call_id()).await?;
+        let attempt_errors = record
+            .branches
+            .iter()
+            .flat_map(|branch| branch.attempts.iter())
+            .map(|attempt| {
+                attempt
+                    .outcome
+                    .as_ref()
+                    .and_then(|outcome| outcome.app_error.clone())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            (
+                record.outcome.and_then(|outcome| outcome.app_error),
+                attempt_errors
+            ),
+            (
+                Some(declared_error(retryable)),
+                vec![Some(declared_error(retryable))]
+            ),
+            "the call and its attempt carry the declared error (retryable: {retryable}) with its type, \
+             message and flag readable and its payload as the node stored it"
+        );
+    }
+    refuses_malformed_declared_errors(factory).await
+}
+
+async fn refuses_malformed_declared_errors<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        new_call(&op("acme.orders.v1.Orders/Create"), conformance_start()),
+    )
+    .await?;
+    let unchanged = record_of(backend, &running.call_id()).await?;
+    let blob = |error: AppError| AppErrorBlob(Bytes::from(error.encode_to_vec()));
+    let malformed = [
+        (
+            "bytes that are no encoded AppError",
+            AppErrorBlob(Bytes::from_static(&[0x0a, 0x05, b'a'])),
+            false,
+        ),
+        (
+            "an AppError that names no error type",
+            blob(AppError {
+                r#type: String::new(),
+                ..declared_error(false)
+            }),
+            false,
+        ),
+        (
+            "an AppError whose retryable flag the result contradicts",
+            blob(declared_error(true)),
+            false,
+        ),
+    ];
+    for (what, err, retryable) in malformed {
+        let refused = backend
+            .complete(
+                &running.attempt(),
+                AttemptResult::AppError { err, retryable },
+                Next::Final,
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(BackendError::Invalid { .. })),
+            "{what} is invalid: {refused:?}"
+        );
+    }
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?,
+        unchanged,
+        "refused results change nothing"
+    );
+    assert_eq!(
+        backend
+            .complete(&running.attempt(), app_error(false), Next::Final)
+            .await?,
+        Completion::Accepted { is_final: true },
+        "the attempt still takes a well-formed result"
     );
     Ok(())
 }
