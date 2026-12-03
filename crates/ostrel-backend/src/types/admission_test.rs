@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::*;
-use crate::types::{NewCall, RevisionNumber};
+use crate::types::{DedupSpec, NewCall, RevisionNumber};
 
 fn op() -> OpId {
     "acme.orders.v1.Orders/Create".parse().unwrap()
@@ -167,6 +167,24 @@ fn a_zero_progress_interval_is_rejected_naming_the_timer() {
         ValidatedCall::try_from(&call),
         Err(CallRecordError::ZeroProgressInterval {
             call_id: call.call_id,
+        })
+    );
+}
+
+#[test]
+fn a_call_with_an_unsupported_feature_is_rejected_naming_it() {
+    let mut call = call();
+    call.dedup = Some(DedupSpec {
+        scope_hash: [1; 32],
+        key_hash: [2; 32],
+        request_hash: [3; 32],
+    });
+
+    assert_eq!(
+        ValidatedCall::try_from(&call),
+        Err(CallRecordError::Unsupported {
+            call_id: call.call_id,
+            feature: UnsupportedFeature::Dedup,
         })
     );
 }
