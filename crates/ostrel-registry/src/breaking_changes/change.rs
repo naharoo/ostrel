@@ -1,7 +1,8 @@
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
-use super::{BreakingRule, ElementPath, FieldCardinality, FieldType, OneofMembership};
+use super::{BreakingRule, FieldCardinality, FieldType, OneofMembership};
+use crate::contract_descriptor::ElementPath;
 use crate::op_policy::NonEmpty;
 
 /// One breaking change, at the element of the contract it concerns: the element of the new revision where

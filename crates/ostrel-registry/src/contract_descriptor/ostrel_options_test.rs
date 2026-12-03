@@ -1,0 +1,157 @@
+use ostrel_proto::ostrel::{Delivery, Dispatch};
+use prost_reflect::DescriptorPool;
+
+use super::*;
+use crate::contract_descriptor::test_support::{ORDERS_FILE, orders_pool, pool_of};
+
+const VENDORED_FILE: &str = "vendored/options.proto";
+
+fn orders(pool: &DescriptorPool) -> ServiceDescriptor {
+    pool.get_service_by_name("acme.orders.v1.Orders").unwrap()
+}
+
+fn create(pool: &DescriptorPool) -> MethodDescriptor {
+    orders(pool)
+        .methods()
+        .find(|method| method.name() == "Create")
+        .unwrap()
+}
+
+/// The error of decoding the string `abc` as a dynamic `ostrel.OpOptions` message.
+fn undecodable_abc() -> DecodeError {
+    let ostrel = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    DynamicMessage::decode(
+        ostrel.get_message_by_name("ostrel.OpOptions").unwrap(),
+        b"abc".as_slice(),
+    )
+    .unwrap_err()
+}
+
+#[test]
+fn options_without_ostrel_extensions_read_as_all_unset() {
+    let pool = orders_pool("message M {}\nservice Orders { rpc Create(M) returns (M); }");
+
+    assert_eq!(
+        (
+            read_service_defaults(&orders(&pool)),
+            read_op_options(&create(&pool))
+        ),
+        (Ok(OpOptions::default()), Ok(OpOptions::default()))
+    );
+}
+
+#[test]
+fn reads_the_service_defaults_and_the_op_options() {
+    let pool = orders_pool(
+        r#"
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { delivery: AT_LEAST_ONCE timeout: "30s" };
+  rpc Create(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
+}
+"#,
+    );
+
+    assert_eq!(
+        (
+            read_service_defaults(&orders(&pool)),
+            read_op_options(&create(&pool))
+        ),
+        (
+            Ok(OpOptions {
+                delivery: Delivery::AtLeastOnce.into(),
+                timeout: Some("30s".to_owned()),
+                ..OpOptions::default()
+            }),
+            Ok(OpOptions {
+                dispatch: Dispatch::Broadcast.into(),
+                ..OpOptions::default()
+            })
+        )
+    );
+}
+
+#[test]
+fn reads_options_by_field_number_whatever_the_contract_calls_the_extensions() {
+    let pool = pool_of(&[
+        (
+            VENDORED_FILE,
+            r#"
+syntax = "proto3";
+package vendored;
+import "google/protobuf/descriptor.proto";
+enum Dispatch { DISPATCH_UNSPECIFIED = 0; UNICAST = 1; BROADCAST = 2; }
+message Op { Dispatch dispatch = 1; }
+extend google.protobuf.MethodOptions { Op op = 50100; }
+extend google.protobuf.ServiceOptions { Op defaults = 50101; }
+"#,
+        ),
+        (
+            ORDERS_FILE,
+            r#"
+syntax = "proto3";
+package acme.orders.v1;
+import "vendored/options.proto";
+message M {}
+service Orders {
+  option (vendored.defaults) = { dispatch: UNICAST };
+  rpc Create(M) returns (M) { option (vendored.op) = { dispatch: BROADCAST }; }
+}
+"#,
+        ),
+    ]);
+
+    assert_eq!(
+        (
+            read_service_defaults(&orders(&pool)),
+            read_op_options(&create(&pool))
+        ),
+        (
+            Ok(OpOptions {
+                dispatch: Dispatch::Unicast.into(),
+                ..OpOptions::default()
+            }),
+            Ok(OpOptions {
+                dispatch: Dispatch::Broadcast.into(),
+                ..OpOptions::default()
+            })
+        )
+    );
+}
+
+#[test]
+fn a_value_that_is_not_op_options_under_ostrel_numbers_is_a_decode_error() {
+    let pool = pool_of(&[
+        (
+            VENDORED_FILE,
+            r#"
+syntax = "proto3";
+package vendored;
+import "google/protobuf/descriptor.proto";
+extend google.protobuf.MethodOptions { string op = 50100; }
+extend google.protobuf.ServiceOptions { string defaults = 50101; }
+"#,
+        ),
+        (
+            ORDERS_FILE,
+            r#"
+syntax = "proto3";
+package acme.orders.v1;
+import "vendored/options.proto";
+message M {}
+service Orders {
+  option (vendored.defaults) = "abc";
+  rpc Create(M) returns (M) { option (vendored.op) = "abc"; }
+}
+"#,
+        ),
+    ]);
+
+    assert_eq!(
+        (
+            read_service_defaults(&orders(&pool)),
+            read_op_options(&create(&pool))
+        ),
+        (Err(undecodable_abc()), Err(undecodable_abc()))
+    );
+}

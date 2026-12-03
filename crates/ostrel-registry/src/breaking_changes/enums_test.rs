@@ -1,6 +1,7 @@
 use super::*;
-use crate::breaking_changes::test_support::{orders_pool, path};
+use crate::breaking_changes::test_support::path;
 use crate::breaking_changes::{BreakingChange, BreakingChangeKind};
+use crate::contract_descriptor::test_support::orders_pool;
 
 const STATE: &str = "acme.orders.v1.State";
 

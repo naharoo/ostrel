@@ -1,8 +1,7 @@
 use prost_reflect::{FieldDescriptor, MessageDescriptor};
 
-use super::{
-    BreakingChange, BreakingChangeKind, ElementPath, FieldCardinality, FieldType, OneofMembership,
-};
+use super::{BreakingChange, BreakingChangeKind, FieldCardinality, FieldType, OneofMembership};
+use crate::contract_descriptor::ElementPath;
 
 /// The breaking changes of a reachable message: its deletion, or the changes of its fields in declaration
 /// order, then the fields of the new message that reuse a number reserved in the old one.

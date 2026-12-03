@@ -1,8 +1,9 @@
 use ostrel_proto::identifiers::OpId;
 
 use super::*;
-use crate::breaking_changes::test_support::{contract, op, path};
+use crate::breaking_changes::test_support::{contract, path};
 use crate::breaking_changes::{BreakingChange, BreakingChangeKind, FieldType, ScalarType};
+use crate::contract_descriptor::test_support::op;
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 

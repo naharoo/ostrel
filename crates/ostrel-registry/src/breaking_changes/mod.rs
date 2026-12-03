@@ -3,7 +3,6 @@
 
 mod change;
 mod contract;
-mod element_path;
 mod enums;
 mod field_type;
 mod messages;
@@ -21,7 +20,6 @@ use ostrel_proto::identifiers::OpId;
 
 pub use change::{BreakingChange, BreakingChangeKind, BreakingChanges};
 pub use contract::{ContractDescriptors, ReadContractError};
-pub use element_path::ElementPath;
 pub use field_type::{FieldCardinality, FieldType, OneofMembership, ScalarType};
 pub use responder::{IncompatibleContract, ResponderViolation, check_responder_compatibility};
 pub use rule::BreakingRule;

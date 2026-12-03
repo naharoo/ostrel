@@ -1,7 +1,7 @@
 use prost_reflect::{DescriptorPool, FieldDescriptor};
 
 use super::*;
-use crate::breaking_changes::test_support::{ORDERS_FILE, orders_pool, pool_of};
+use crate::contract_descriptor::test_support::{ORDERS_FILE, orders_pool, pool_of};
 
 const BODY: &str = r"
 enum State { STATE_UNSPECIFIED = 0; }

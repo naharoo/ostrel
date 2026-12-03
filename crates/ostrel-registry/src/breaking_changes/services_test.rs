@@ -4,8 +4,9 @@ use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::*;
-use crate::breaking_changes::test_support::{op, path};
+use crate::breaking_changes::test_support::path;
 use crate::breaking_changes::{BreakingChange, BreakingChangeKind};
+use crate::contract_descriptor::test_support::op;
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 

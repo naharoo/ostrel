@@ -1,6 +1,7 @@
 use prost_reflect::{EnumDescriptor, EnumValueDescriptor};
 
-use super::{BreakingChange, BreakingChangeKind, ElementPath};
+use super::{BreakingChange, BreakingChangeKind};
+use crate::contract_descriptor::ElementPath;
 
 /// The breaking changes of a reachable enum: its deletion, or the changes of its values in declaration
 /// order.
