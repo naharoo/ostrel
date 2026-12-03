@@ -15,6 +15,7 @@ mod secret;
 mod signing_keys;
 mod token_endpoint_limits;
 mod token_request;
+mod trusted_proxies;
 
 pub use access_token::{
     AccessToken, AccessTokenError, AccessTokenSettings, AccessTokenSettingsError, AccessTokens,
