@@ -1,4 +1,4 @@
-//! The storage backend port: its trait, types, capabilities, clock, and the conformance suite every backend must pass.
+//! The Backend port: its trait, types, capabilities, clock, and the conformance suite every Backend must pass.
 
 mod backend;
 mod clock;
@@ -8,5 +8,5 @@ mod error;
 pub mod types;
 
 pub use backend::Backend;
-pub use clock::{Clock, ManualClock, ManualClockError, SystemClock, SystemClockError};
+pub use clock::{Clock, ManualClock, ManualClockError, SystemClock};
 pub use error::{BackendError, BoxError, Result};

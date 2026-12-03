@@ -13,7 +13,7 @@ pub trait Clock: Send + Sync {
 pub struct SystemClock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum SystemClockError {
+enum SystemClockError {
     #[error("system time is before the Unix epoch")]
     BeforeUnixEpoch,
     #[error("system time is beyond the largest backend time")]
