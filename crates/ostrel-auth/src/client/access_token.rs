@@ -2,9 +2,9 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use ostrel_config::ClientAuthConfig;
-use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Map, Value, json};
 
+use super::random::RandomSource;
 use super::registry::{ClientLookupError, ClientRegistry, RegisteredClient};
 use super::signing_keys::{SigningKeySet, TokenSigningAlgorithm};
 use crate::cel::ClientIdentity;
@@ -135,6 +135,16 @@ impl AccessTokens {
         client: &RegisteredClient,
         now: SystemTime,
     ) -> Result<IssuedAccessToken, IssueError> {
+        self.issue_with(&RandomSource::SYSTEM, client, now)
+    }
+
+    /// Issues an access token, taking the token id's randomness from `random`.
+    fn issue_with(
+        &self,
+        random: &RandomSource<'_>,
+        client: &RegisteredClient,
+        now: SystemTime,
+    ) -> Result<IssuedAccessToken, IssueError> {
         if !client.is_enabled() {
             return Err(IssueError::ClientDisabled {
                 client_id: client.id().to_owned(),
@@ -158,7 +168,7 @@ impl AccessTokens {
             ("iat", issued_at.into()),
             ("nbf", issued_at.into()),
             ("exp", expires.into()),
-            ("jti", token_id()?.into()),
+            ("jti", token_id(random)?.into()),
             ("ostrel_labels", json!(client.labels())),
         ]
         .into_iter()
@@ -227,11 +237,9 @@ fn text_claim<'a>(claims: &'a Map<String, Value>, claim: &str) -> Option<&'a str
     claims.get(claim).and_then(Value::as_str)
 }
 
-fn token_id() -> Result<String, IssueError> {
+fn token_id(random: &RandomSource<'_>) -> Result<String, IssueError> {
     let mut bytes = [0u8; JTI_LENGTH];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_unavailable| IssueError::Signing)?;
+    (random.fill)(&mut bytes).map_err(|_unavailable| IssueError::Signing)?;
     Ok(encode(&bytes))
 }
 
