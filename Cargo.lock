@@ -740,6 +740,7 @@ name = "ostrel-config"
 version = "0.1.0"
 dependencies = [
  "humantime-serde",
+ "proptest",
  "serde",
  "serde-saphyr",
  "thiserror",

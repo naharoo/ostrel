@@ -7,6 +7,7 @@
 
 mod byte_size;
 mod cel_expression;
+mod duration;
 mod host_port;
 mod load;
 mod op_glob;
