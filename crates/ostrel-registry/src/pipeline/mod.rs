@@ -50,11 +50,12 @@ use ostrel_proto::identifiers::{ContractPackage, OpId};
 pub use expressions::{CelError, CelErrors};
 pub use linked::{LinkError, LinkedContract};
 pub use naming::{NamingError, NamingErrors};
+pub use ostrel_auth::control::{ControlPrincipal, ControlRole};
 pub use ostrel_backend::types::{RevisionNumber, Seq};
 pub use ownership::{Ownership, OwnershipError, OwnershipRuleError};
 pub use problem::{ContractProblem, PipelineErrorKind};
 pub use report::{CheckReport, PushReport, PushWarning, RevisionChange};
-pub use request::{ControlPrincipal, ControlRole, PushMode, PushRequest};
+pub use request::{PushMode, PushRequest};
 
 use breaking::{BreakingVerdict, judge, ops_in_use};
 use expressions::compile_contract_expressions;

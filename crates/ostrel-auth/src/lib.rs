@@ -3,6 +3,7 @@
 pub mod authz;
 pub mod cel;
 pub mod client;
+pub mod control;
 pub mod jwt;
 pub mod tenancy;
 #[cfg(test)]
