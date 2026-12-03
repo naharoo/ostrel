@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use ostrel_backend::types::{DedupSpec, QuotaCheck};
+use ostrel_backend::types::{CallRecordError, DedupSpec, QuotaCheck};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
@@ -34,10 +34,10 @@ fn rejection(call: &NewCall) -> AdmissionError {
 }
 
 fn unsupported(call: &NewCall, feature: UnsupportedFeature) -> AdmissionError {
-    AdmissionError::Unsupported {
+    AdmissionError::Record(CallRecordError::Unsupported {
         call_id: call.call_id,
         feature,
-    }
+    })
 }
 
 fn detail(error: BackendError) -> String {
@@ -152,28 +152,28 @@ fn a_record_that_contradicts_the_call_it_is_admitted_as_is_rejected() {
     let call = with_record(|record| record.call_id = other_call.to_string());
     assert_eq!(
         rejection(&call),
-        AdmissionError::OtherCall {
+        AdmissionError::Record(CallRecordError::OtherCall {
             call_id: call.call_id,
             named: other_call.to_string(),
-        }
+        })
     );
 
     let call = with_record(|record| "acme.orders.v1.Orders/Ship".clone_into(&mut record.op_id));
     assert_eq!(
         rejection(&call),
-        AdmissionError::OtherOp {
+        AdmissionError::Record(CallRecordError::OtherOp {
             call_id: call.call_id,
             op: call.op.clone(),
             named: "acme.orders.v1.Orders/Ship".to_owned(),
-        }
+        })
     );
 
     let call = with_record(|record| record.revision = 0);
     assert_eq!(
         rejection(&call),
-        AdmissionError::RevisionZero {
+        AdmissionError::Record(CallRecordError::RevisionZero {
             call_id: call.call_id
-        }
+        })
     );
 }
 
@@ -184,10 +184,10 @@ fn a_record_without_a_known_exchange_pattern_is_rejected() {
 
         assert_eq!(
             rejection(&call),
-            AdmissionError::UnknownExchangePattern {
+            AdmissionError::Record(CallRecordError::UnknownExchangePattern {
                 call_id: call.call_id,
                 value,
-            }
+            })
         );
     }
 }
@@ -197,9 +197,9 @@ fn a_record_without_a_policy_snapshot_or_a_known_dispatch_is_rejected() {
     let call = with_record(|record| record.policy = None);
     assert_eq!(
         rejection(&call),
-        AdmissionError::NoPolicy {
+        AdmissionError::Record(CallRecordError::NoPolicy {
             call_id: call.call_id
-        }
+        })
     );
 
     for value in [0, 99] {
@@ -207,10 +207,10 @@ fn a_record_without_a_policy_snapshot_or_a_known_dispatch_is_rejected() {
 
         assert_eq!(
             rejection(&call),
-            AdmissionError::UnknownDispatch {
+            AdmissionError::Record(CallRecordError::UnknownDispatch {
                 call_id: call.call_id,
                 value,
-            }
+            })
         );
     }
 }
@@ -220,17 +220,17 @@ fn a_zero_attempt_timer_is_rejected() {
     let call = with_policy(|policy| policy.attempt_timeout_ms = Some(0));
     assert_eq!(
         rejection(&call),
-        AdmissionError::ZeroAttemptTimeout {
+        AdmissionError::Record(CallRecordError::ZeroAttemptTimeout {
             call_id: call.call_id
-        }
+        })
     );
 
     let call = with_policy(|policy| policy.progress_interval_ms = Some(0));
     assert_eq!(
         rejection(&call),
-        AdmissionError::ZeroProgressInterval {
+        AdmissionError::Record(CallRecordError::ZeroProgressInterval {
             call_id: call.call_id
-        }
+        })
     );
 }
 
@@ -415,44 +415,44 @@ fn a_rejected_call_is_an_invalid_request_saying_why() {
     let call_id: CallId = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".parse().unwrap();
     let cases = [
         (
-            AdmissionError::OtherCall {
+            AdmissionError::Record(CallRecordError::OtherCall {
                 call_id,
                 named: "c_other".to_owned(),
-            },
+            }),
             format!("the record of call {call_id} names call \"c_other\""),
         ),
         (
-            AdmissionError::OtherOp {
+            AdmissionError::Record(CallRecordError::OtherOp {
                 call_id,
                 op: crate::test_support::create(),
                 named: "x".to_owned(),
-            },
+            }),
             format!(
                 "the record of call {call_id} names op \"x\", not acme.orders.v1.Orders/Create"
             ),
         ),
         (
-            AdmissionError::RevisionZero { call_id },
+            AdmissionError::Record(CallRecordError::RevisionZero { call_id }),
             format!("the record of call {call_id} names revision 0"),
         ),
         (
-            AdmissionError::UnknownExchangePattern { call_id, value: 9 },
+            AdmissionError::Record(CallRecordError::UnknownExchangePattern { call_id, value: 9 }),
             format!("the record of call {call_id} has no known exchange pattern: 9"),
         ),
         (
-            AdmissionError::NoPolicy { call_id },
+            AdmissionError::Record(CallRecordError::NoPolicy { call_id }),
             format!("the record of call {call_id} has no policy snapshot"),
         ),
         (
-            AdmissionError::UnknownDispatch { call_id, value: 9 },
+            AdmissionError::Record(CallRecordError::UnknownDispatch { call_id, value: 9 }),
             format!("the policy snapshot of call {call_id} has no known dispatch: 9"),
         ),
         (
-            AdmissionError::ZeroAttemptTimeout { call_id },
+            AdmissionError::Record(CallRecordError::ZeroAttemptTimeout { call_id }),
             format!("the policy snapshot of call {call_id} has a zero attempt timeout"),
         ),
         (
-            AdmissionError::ZeroProgressInterval { call_id },
+            AdmissionError::Record(CallRecordError::ZeroProgressInterval { call_id }),
             format!("the policy snapshot of call {call_id} has a zero progress interval"),
         ),
         (
@@ -495,10 +495,10 @@ fn a_call_id_admitted_as_another_call_is_a_conflict() {
 
 #[test]
 fn an_unsupported_feature_is_an_internal_error_naming_it() {
-    let error = BackendError::from(AdmissionError::Unsupported {
+    let error = BackendError::from(AdmissionError::Record(CallRecordError::Unsupported {
         call_id: CallId::generate(),
         feature: UnsupportedFeature::Broadcast,
-    });
+    }));
 
     assert_eq!(
         internal(&error),
