@@ -7,7 +7,10 @@
 //!
 //! [`run_conformance!`]: crate::run_conformance
 
+mod admission;
+mod claim;
 mod contracts;
+mod dispatch;
 mod events;
 mod every_method;
 mod factory;
@@ -23,6 +26,22 @@ mod samples;
 
 use std::time::Duration;
 
+pub use admission::{
+    f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadline_entries,
+    f72_admit_replayed_by_call_id_returns_the_same_admission,
+    f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
+    f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
+};
+pub use claim::{
+    f26_claim_returns_at_most_max_invocations_oldest_first,
+    f27_claim_takes_from_every_op_of_the_registration_in_turn,
+    f32_two_claimers_never_get_the_same_invocation,
+    f33_claim_creates_the_attempt_lease_attempt_timeout_and_progress_entries,
+    f76_claim_never_hands_out_an_invocation_of_a_terminal_call,
+    f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocations,
+    f117_claim_takes_only_for_the_claimers_live_registration_and_rejects_bad_requests,
+    f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_running,
+};
 pub use contracts::{
     f2_put_revision_first_write_is_revision_1_at_seq_1,
     f3_put_revision_with_the_latest_content_hash_is_unchanged,
@@ -34,6 +53,11 @@ pub use contracts::{
     f106_deleting_a_deleted_contract_is_unchanged_and_an_unknown_one_is_invalid,
     f107_a_contract_pushed_after_its_deletion_continues_its_revision_numbers,
     f111_contract_changes_are_published_on_the_contracts_channel,
+};
+pub use dispatch::{
+    f25_dispatch_queues_the_call_and_publishes_enqueued,
+    f31_an_unclaimed_invocation_expires_into_a_claimable_queue_entry,
+    f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_cannot_take,
 };
 pub use every_method::{MethodCall, call_every_method};
 pub use factory::BackendFactory;
@@ -111,6 +135,17 @@ macro_rules! run_conformance {
             f14_deregister_removes_the_registration,
             f15_membership_changes_are_published_on_the_membership_channel,
             f16_advertised_credits_are_reflected_in_members_and_registrations,
+            f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadline_entries,
+            f25_dispatch_queues_the_call_and_publishes_enqueued,
+            f26_claim_returns_at_most_max_invocations_oldest_first,
+            f27_claim_takes_from_every_op_of_the_registration_in_turn,
+            f31_an_unclaimed_invocation_expires_into_a_claimable_queue_entry,
+            f32_two_claimers_never_get_the_same_invocation,
+            f33_claim_creates_the_attempt_lease_attempt_timeout_and_progress_entries,
+            f72_admit_replayed_by_call_id_returns_the_same_admission,
+            f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
+            f76_claim_never_hands_out_an_invocation_of_a_terminal_call,
+            f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocations,
             f106_deleting_a_deleted_contract_is_unchanged_and_an_unknown_one_is_invalid,
             f107_a_contract_pushed_after_its_deletion_continues_its_revision_numbers,
             f108_node_leave_removes_the_node_and_makes_its_node_lease_due_now,
@@ -120,6 +155,10 @@ macro_rules! run_conformance {
             f112_registrations_lists_live_registrations_by_filter_in_pages,
             f113_register_rejects_a_registration_without_ops_or_with_a_repeated_op,
             f114_migrate_sets_the_layout_version_idempotently,
+            f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
+            f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_cannot_take,
+            f117_claim_takes_only_for_the_claimers_live_registration_and_rejects_bad_requests,
+            f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_running,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
