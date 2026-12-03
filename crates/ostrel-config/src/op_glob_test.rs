@@ -151,3 +151,25 @@ fn empty_glob_is_a_parse_error() {
         "invalid value: string \"\", expected an op glob (an op glob must not be empty)"
     );
 }
+
+#[test]
+fn displays_as_written() {
+    assert_eq!(glob("acme.*.v1.Orders/*").to_string(), "acme.*.v1.Orders/*");
+}
+
+#[test]
+fn glob_without_wildcard_matches_only_the_same_op() {
+    let exact = glob("acme.orders.v1.Orders/Create");
+    assert!(exact.matches("acme.orders.v1.Orders/Create"));
+    assert!(!exact.matches("acme.orders.v1.Orders/CreateMany"));
+    assert!(!exact.matches("x.acme.orders.v1.Orders/Create"));
+}
+
+#[test]
+fn literals_between_wildcards_match_in_order_without_overlapping_the_suffix() {
+    let pattern = glob("a*bc*c");
+    assert!(pattern.matches("abcc"));
+    assert!(pattern.matches("axbcyc"));
+    assert!(!pattern.matches("abc"));
+    assert!(!pattern.matches("acbc"));
+}

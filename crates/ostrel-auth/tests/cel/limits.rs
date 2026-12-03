@@ -213,7 +213,7 @@ fn evaluation_running_past_the_timeout_fails() {
 
 #[test]
 fn limits_convert_from_the_config_defaults() {
-    let limits = CelLimits::try_from(&ostrel_config::CelLimits::default()).unwrap();
+    let limits = CelLimits::try_from(&ostrel_config::CelLimitsConfig::default()).unwrap();
     assert_eq!(
         (
             limits.max_expression_length(),
@@ -226,9 +226,9 @@ fn limits_convert_from_the_config_defaults() {
 
 #[test]
 fn limits_from_config_reject_zero_expression_length() {
-    let config = ostrel_config::CelLimits {
+    let config = ostrel_config::CelLimitsConfig {
         max_expression_length: 0,
-        ..ostrel_config::CelLimits::default()
+        ..ostrel_config::CelLimitsConfig::default()
     };
     assert_eq!(
         CelLimits::try_from(&config),
@@ -238,9 +238,9 @@ fn limits_from_config_reject_zero_expression_length() {
 
 #[test]
 fn limits_from_config_reject_zero_cost() {
-    let config = ostrel_config::CelLimits {
+    let config = ostrel_config::CelLimitsConfig {
         max_cost: 0,
-        ..ostrel_config::CelLimits::default()
+        ..ostrel_config::CelLimitsConfig::default()
     };
     assert_eq!(
         CelLimits::try_from(&config),
@@ -250,9 +250,9 @@ fn limits_from_config_reject_zero_cost() {
 
 #[test]
 fn limits_from_config_reject_zero_timeout() {
-    let config = ostrel_config::CelLimits {
+    let config = ostrel_config::CelLimitsConfig {
         eval_timeout: ostrel_config::ConfigDuration::ZERO,
-        ..ostrel_config::CelLimits::default()
+        ..ostrel_config::CelLimitsConfig::default()
     };
     assert_eq!(
         CelLimits::try_from(&config),

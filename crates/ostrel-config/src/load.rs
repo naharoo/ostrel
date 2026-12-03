@@ -37,3 +37,7 @@ pub fn load_cluster_config(path: &Path) -> Result<ClusterConfig, LoadError> {
         })?;
     Ok(config)
 }
+
+#[cfg(test)]
+#[path = "load_test.rs"]
+mod load_test;

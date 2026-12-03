@@ -58,7 +58,7 @@ fn new_reports_the_first_zero_limit() {
 
 #[test]
 fn config_limits_convert() {
-    let config = ostrel_config::CelLimits {
+    let config = ostrel_config::CelLimitsConfig {
         max_expression_length: u32::MAX,
         max_cost: 7,
         eval_timeout: ostrel_config::ConfigDuration::from_secs(1),
@@ -76,7 +76,7 @@ fn config_limits_convert() {
 
 #[test]
 fn config_limits_are_validated() {
-    let config = ostrel_config::CelLimits {
+    let config = ostrel_config::CelLimitsConfig {
         max_expression_length: 4096,
         max_cost: 1000,
         eval_timeout: ostrel_config::ConfigDuration::ZERO,
