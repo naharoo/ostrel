@@ -39,7 +39,7 @@ impl std::fmt::Display for UnsupportedFeature {
     }
 }
 
-/// The values a Backend reads from a call's record after validating it once at admission.
+/// The values a Backend reads from a call's record after parsing it once at admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedCall {
     pub revision: RevisionNumber,
@@ -47,7 +47,10 @@ pub struct ValidatedCall {
     pub idempotency_key: Option<String>,
     pub attempt_timeout: Option<Duration>,
     pub progress_interval: Option<Duration>,
+    /// How long a stopping attempt may run before it counts as gone (`housekeeping.stop_grace`); none when
+    /// unset.
     pub stop_grace: Option<Duration>,
+    /// How long the call keeps its result once completed (`result_retention`); zero keeps none.
     pub result_retention: Duration,
 }
 
@@ -81,10 +84,10 @@ pub enum CallRecordError {
     },
 }
 
-impl TryFrom<&NewCall> for ValidatedCall {
-    type Error = CallRecordError;
-
-    fn try_from(call: &NewCall) -> Result<Self, Self::Error> {
+impl ValidatedCall {
+    /// Parses a call's record once, at admission: the record must describe the call it is admitted as and
+    /// ask for nothing a Backend cannot do.
+    pub fn parse(call: &NewCall) -> Result<Self, CallRecordError> {
         let call_id = call.call_id;
         let record = &call.record;
         if record.call_id != call_id.to_string() {
@@ -139,6 +142,22 @@ impl TryFrom<&NewCall> for ValidatedCall {
                 .filter(|stop_grace| !stop_grace.is_zero()),
             result_retention: Duration::from_millis(policy.result_retention_ms),
         })
+    }
+}
+
+impl TryFrom<&NewCall> for ValidatedCall {
+    type Error = CallRecordError;
+
+    fn try_from(call: &NewCall) -> Result<Self, Self::Error> {
+        Self::parse(call)
+    }
+}
+
+impl From<CallRecordError> for crate::BackendError {
+    fn from(error: CallRecordError) -> Self {
+        Self::Invalid {
+            detail: error.to_string(),
+        }
     }
 }
 

@@ -1,12 +1,18 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
-use ostrel_backend::types::{DedupSpec, QuotaCheck};
+use ostrel_backend::BackendError;
+use ostrel_backend::types::{DedupSpec, NewCall, QuotaCheck, RevisionNumber};
+use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::*;
 use crate::MemoryBackendError;
+use crate::error::UnsupportedFeature;
+use crate::state::calls::AdmitCallError;
 use crate::state::test_support::{RESULT_RETENTION_MS, create, new_call, ts};
 
 fn call() -> NewCall {
@@ -328,7 +334,10 @@ fn a_contradicting_record_is_an_invalid_argument_with_its_message() {
 fn an_unsupported_feature_is_an_internal_error_naming_it() {
     let call = call();
 
-    let backend_error = BackendError::from(unsupported(&call, UnsupportedFeature::ExactQuotas));
+    let backend_error = BackendError::from(AdmitCallError::Snapshot(unsupported(
+        &call,
+        UnsupportedFeature::ExactQuotas,
+    )));
 
     let BackendError::Internal { source } = &backend_error else {
         panic!("expected an internal error, got {backend_error:?}");

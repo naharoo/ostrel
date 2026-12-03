@@ -6,8 +6,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, CallFilter, CallRecord, CallState, CallSummary, Cursor, DispatchSpec,
-    Invocation, NewCall, Page, Paged, StoredResult, Target,
+    AttemptRecord, CallFilter, CallRecord, CallRecordError, CallState, CallSummary, Cursor,
+    DispatchSpec, Invocation, NewCall, Page, Paged, StoredResult, Target,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -46,7 +46,10 @@ impl From<AdmitCallError> for BackendError {
             AdmitCallError::Reused { .. } => Self::Conflict {
                 detail: error.to_string(),
             },
-            AdmitCallError::Snapshot(snapshot) => snapshot.into(),
+            AdmitCallError::Snapshot(CallRecordError::Unsupported { feature, .. }) => {
+                MemoryBackendError::Unsupported { feature }.into()
+            }
+            AdmitCallError::Snapshot(error) => error.into(),
         }
     }
 }
