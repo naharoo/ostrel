@@ -48,6 +48,30 @@ fn expand_rejects_an_invalid_pattern() {
 }
 
 #[test]
+fn expand_reports_a_path_it_cannot_read() {
+    let pattern = "/etc/ostrel/clients/*.yaml";
+
+    let error = collect_files(
+        pattern,
+        vec![Err((
+            PathBuf::from("/etc/ostrel/clients"),
+            io::Error::from(io::ErrorKind::PermissionDenied),
+        ))]
+        .into_iter(),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        RegistryFilesError::Unlistable {
+            pattern: pattern.to_owned(),
+            path: PathBuf::from("/etc/ostrel/clients"),
+            kind: io::ErrorKind::PermissionDenied,
+        }
+    );
+}
+
+#[test]
 fn read_returns_the_file_text() {
     let dir = scratch_dir("read");
     fs::write(dir.join("a.yaml"), "- id: a\n").unwrap();
