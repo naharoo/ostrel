@@ -11,9 +11,12 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+cel = { version = "0.16.1", default-features = false, features = ["regex", "chrono"] }
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 humantime-serde = "1.1.1"
 proptest = "1.12.0"
 prost = "0.14.6"
+prost-reflect = "0.16.5"
 prost-types = "0.14.6"
 protox = "0.10.0"
 serde = { version = "1.0.229", features = ["derive"] }

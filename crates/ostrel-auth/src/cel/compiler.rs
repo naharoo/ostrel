@@ -1,0 +1,447 @@
+use std::fmt;
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use cel::{Context, Env, ExecutionError, Program, Value};
+use prost_reflect::{DynamicMessage, ReflectMessage};
+
+use super::budget::{EvaluationBudget, Exhaustion};
+use super::checker::Checker;
+use super::cost::CostEstimate;
+use super::environment::{CelEnvironment, RequestSchema, ResultType};
+use super::error::{CompileError, EvaluationError};
+use super::functions::FunctionCatalogue;
+use super::identity::{AttributeValue, Attributes, CallerIdentity, Claims, ClientIdentity};
+use super::limits::CelLimits;
+use super::value::{
+    attributes_value, call_value, caller_value, claims_value, client_value, empty_call_value,
+    empty_op_value, group_value, op_value, request_value, timestamp, type_name,
+};
+use super::variables::Variables;
+
+/// Compiles expressions for the environments of Ostrel's CEL dialect under one set of [`CelLimits`].
+pub struct CelCompiler {
+    runtime: Arc<Env>,
+    functions: FunctionCatalogue,
+    limits: CelLimits,
+}
+
+/// A checked expression, evaluated to a `T`: `bool`, `String` or [`AttributeValue`], as its environment yields.
+pub struct CompiledExpression<T> {
+    environment: CelEnvironment,
+    source: String,
+    program: Arc<Program>,
+    runtime: Arc<Env>,
+    limits: CelLimits,
+    iteration_allowance: u64,
+    result: PhantomData<fn() -> T>,
+}
+
+/// The Rust type of an environment's [`ResultType`].
+pub trait ExpressionResult: sealed::FromCel {}
+
+impl ExpressionResult for bool {}
+impl ExpressionResult for String {}
+impl ExpressionResult for AttributeValue {}
+
+mod sealed {
+    use cel::Value;
+
+    use super::super::environment::ResultType;
+    use super::super::error::EvaluationError;
+
+    pub trait FromCel: Sized {
+        const RESULT_TYPE: ResultType;
+
+        fn from_cel(value: Value) -> Result<Self, EvaluationError>;
+    }
+}
+
+impl sealed::FromCel for bool {
+    const RESULT_TYPE: ResultType = ResultType::Bool;
+
+    fn from_cel(value: Value) -> Result<Self, EvaluationError> {
+        if let Value::Bool(value) = value {
+            Ok(value)
+        } else {
+            Err(unexpected_result(ResultType::Bool, &value))
+        }
+    }
+}
+
+impl sealed::FromCel for String {
+    const RESULT_TYPE: ResultType = ResultType::String;
+
+    fn from_cel(value: Value) -> Result<Self, EvaluationError> {
+        if let Value::String(value) = &value {
+            Ok(value.to_string())
+        } else {
+            Err(unexpected_result(ResultType::String, &value))
+        }
+    }
+}
+
+impl sealed::FromCel for AttributeValue {
+    const RESULT_TYPE: ResultType = ResultType::Attribute;
+
+    fn from_cel(value: Value) -> Result<Self, EvaluationError> {
+        let attribute = match &value {
+            Value::String(value) => Some(Self::String(value.to_string())),
+            Value::Bool(value) => Some(Self::Bool(*value)),
+            Value::Int(value) => Some(Self::Int(*value)),
+            Value::List(elements) => elements
+                .iter()
+                .map(string_element)
+                .collect::<Option<Vec<_>>>()
+                .map(Self::StringList),
+            Value::Map(_)
+            | Value::Function(..)
+            | Value::UInt(_)
+            | Value::Float(_)
+            | Value::Bytes(_)
+            | Value::Duration(_)
+            | Value::Timestamp(_)
+            | Value::Opaque(_)
+            | Value::Struct(_)
+            | Value::Null => None,
+        };
+        attribute.ok_or_else(|| unexpected_result(ResultType::Attribute, &value))
+    }
+}
+
+fn string_element(element: &Value) -> Option<String> {
+    if let Value::String(element) = element {
+        Some(element.to_string())
+    } else {
+        None
+    }
+}
+
+fn unexpected_result(expected: ResultType, found: &Value) -> EvaluationError {
+    EvaluationError::UnexpectedResultType {
+        expected,
+        found: type_name(found).to_owned(),
+    }
+}
+
+impl CelCompiler {
+    #[expect(
+        clippy::expect_used,
+        reason = "registering a bundled extension on a fresh standard environment cannot clash"
+    )]
+    pub fn new(limits: CelLimits) -> Self {
+        let mut runtime = Env::stdlib().with_optional_support(false);
+        runtime
+            .add_extension(cel::extensions::strings)
+            .expect("the strings extension registers on the standard environment");
+        let runtime = Arc::new(runtime);
+        Self {
+            functions: FunctionCatalogue::new(Arc::clone(&runtime)),
+            runtime,
+            limits,
+        }
+    }
+
+    /// Compiles an expression from the cluster config, checking it against its environment.
+    pub fn compile_config_expression<T: ExpressionResult>(
+        &self,
+        environment: CelEnvironment,
+        source: &str,
+    ) -> Result<CompiledExpression<T>, CompileError> {
+        self.compile(environment, source)
+    }
+
+    /// Compiles an expression from a contract's IDL options: checks it like a config expression, then evaluates it
+    /// once against a default request and empty identities, rejecting it unless that evaluation succeeds or fails only
+    /// for a missing value.
+    pub fn compile_contract_expression<T: ExpressionResult>(
+        &self,
+        environment: CelEnvironment,
+        source: &str,
+    ) -> Result<CompiledExpression<T>, CompileError> {
+        if !environment.is_contract_environment() {
+            return Err(CompileError::NotAContractEnvironment { environment });
+        }
+        let expression = self.compile(environment, source)?;
+        expression.probe()?;
+        Ok(expression)
+    }
+
+    fn compile<T: ExpressionResult>(
+        &self,
+        environment: CelEnvironment,
+        source: &str,
+    ) -> Result<CompiledExpression<T>, CompileError> {
+        let result_type = environment.result_type();
+        if T::RESULT_TYPE != result_type {
+            return Err(CompileError::EnvironmentResultType {
+                environment: result_type,
+                requested: T::RESULT_TYPE,
+            });
+        }
+        let limit = self.limits.max_expression_length();
+        if source.len() > limit {
+            return Err(CompileError::ExpressionTooLong {
+                length: source.len(),
+                limit,
+            });
+        }
+        let program = self
+            .runtime
+            .compile(source)
+            .map_err(|errors| CompileError::Syntax {
+                message: errors.to_string(),
+            })?;
+        let shape = Checker::new(&environment, &self.functions, self.runtime.types())
+            .check(program.expression())?;
+        if !shape.may_be(result_type) {
+            return Err(CompileError::ResultTypeMismatch {
+                expected: result_type,
+                found: shape.name(),
+            });
+        }
+        let cost = CostEstimate::of(program.expression());
+        let iteration_allowance = cost.iteration_allowance(self.limits.max_cost()).ok_or(
+            CompileError::CostLimitExceeded {
+                estimated: cost.single_pass,
+                limit: self.limits.max_cost(),
+            },
+        )?;
+        Ok(CompiledExpression {
+            environment,
+            source: source.to_owned(),
+            program: Arc::new(program),
+            runtime: Arc::clone(&self.runtime),
+            limits: self.limits,
+            iteration_allowance,
+            result: PhantomData,
+        })
+    }
+}
+
+impl<T: ExpressionResult> CompiledExpression<T> {
+    pub fn environment(&self) -> &CelEnvironment {
+        &self.environment
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Evaluates the expression; on error, what to do is the environment's
+    /// [`EvaluationFailureEffect`](super::EvaluationFailureEffect).
+    ///
+    /// Fails with [`EvaluationError::VariablesMismatch`] when `variables` belong to another environment and with
+    /// [`EvaluationError::RequestTypeMismatch`] when the request is not of the message type it was compiled for.
+    pub fn evaluate(&self, variables: &Variables<'_>) -> Result<T, EvaluationError> {
+        let expected = self.environment.variable_set();
+        if variables.set() != expected {
+            return Err(EvaluationError::VariablesMismatch {
+                expected,
+                provided: variables.set(),
+            });
+        }
+        let bindings = self.bindings(variables)?;
+        self.execute(bindings)
+    }
+
+    fn bindings(
+        &self,
+        variables: &Variables<'_>,
+    ) -> Result<Vec<(&'static str, Value)>, EvaluationError> {
+        Ok(match *variables {
+            Variables::Claims { claims } => vec![("claims", claims_value(claims))],
+            Variables::Tenancy { client, user } => {
+                vec![
+                    ("client", client_value(client)),
+                    ("user", attributes_value(user)),
+                ]
+            }
+            Variables::Call {
+                client,
+                user,
+                tenant,
+                request,
+                op,
+                now,
+            } => {
+                let mut bindings = vec![
+                    ("client", client_value(client)),
+                    ("user", attributes_value(user)),
+                    ("tenant", Value::from(tenant)),
+                    ("op", op_value(op)),
+                    ("now", timestamp(now)),
+                ];
+                if let Some(request) = self.request_binding(request)? {
+                    bindings.push(("request", request));
+                }
+                bindings
+            }
+            Variables::Scope {
+                client,
+                user,
+                tenant,
+                op,
+            } => vec![
+                ("client", client_value(client)),
+                ("user", attributes_value(user)),
+                ("tenant", Value::from(tenant)),
+                ("op", op_value(op)),
+            ],
+            Variables::Serve {
+                client,
+                op,
+                group,
+                now,
+            } => vec![
+                ("client", client_value(client)),
+                ("op", op_value(op)),
+                ("group", group_value(group)),
+                ("now", timestamp(now)),
+            ],
+            Variables::Cancel {
+                call,
+                caller,
+                op,
+                now,
+            } => vec![
+                ("call", call_value(call)),
+                ("caller", caller_value(caller)),
+                ("op", op_value(op)),
+                ("now", timestamp(now)),
+            ],
+            Variables::Control { control, now } => vec![
+                ("control", attributes_value(control)),
+                ("now", timestamp(now)),
+            ],
+        })
+    }
+
+    /// `request` is bound only when the expression was compiled against its message type; otherwise the expression
+    /// cannot reference it.
+    fn request_binding(&self, request: &DynamicMessage) -> Result<Option<Value>, EvaluationError> {
+        match self.environment.request_schema() {
+            Some(RequestSchema::Message(expected)) => {
+                let provided = request.descriptor();
+                if provided != *expected {
+                    return Err(EvaluationError::RequestTypeMismatch {
+                        expected: expected.full_name().to_owned(),
+                        provided: provided.full_name().to_owned(),
+                    });
+                }
+                request_value(request).map(Some)
+            }
+            Some(RequestSchema::Unavailable) | None => Ok(None),
+        }
+    }
+
+    fn execute(&self, bindings: Vec<(&'static str, Value)>) -> Result<T, EvaluationError> {
+        let budget = EvaluationBudget::new(self.iteration_allowance, self.limits.eval_timeout());
+        let mut context = Context::with_env(Arc::clone(&self.runtime));
+        for (name, value) in bindings {
+            context.add_variable_from_value(name, value);
+        }
+        context.set_interrupt(&budget);
+        match self.program.execute(&context) {
+            Ok(value) => T::from_cel(value),
+            Err(ExecutionError::Interrupted) => Err(match budget.exhaustion() {
+                Some(Exhaustion::Cost) => EvaluationError::CostLimitExceeded {
+                    limit: self.limits.max_cost(),
+                },
+                Some(Exhaustion::Time) => EvaluationError::Timeout {
+                    limit: self.limits.eval_timeout(),
+                },
+                None => EvaluationError::Failed {
+                    message: ExecutionError::Interrupted.to_string(),
+                },
+            }),
+            Err(error @ (ExecutionError::NoSuchKey(_) | ExecutionError::IndexOutOfBounds(_))) => {
+                Err(EvaluationError::MissingValue {
+                    message: error.to_string(),
+                })
+            }
+            Err(error) => Err(EvaluationError::Failed {
+                message: error.to_string(),
+            }),
+        }
+    }
+
+    /// Evaluates against a default request (every field at its default) and empty identities.
+    fn probe(&self) -> Result<(), CompileError> {
+        let client = ClientIdentity::default();
+        let user = Attributes::default();
+        let now = SystemTime::UNIX_EPOCH;
+        let mut bindings = vec![
+            ("claims", claims_value(&Claims::default())),
+            ("client", client_value(&client)),
+            ("user", attributes_value(&user)),
+            ("tenant", Value::from("")),
+            ("op", empty_op_value()),
+            ("now", timestamp(now)),
+            ("group", Value::from("")),
+            ("call", empty_call_value()),
+            ("caller", caller_value(&CallerIdentity::default())),
+            ("control", attributes_value(&Attributes::default())),
+        ];
+        if let Some(RequestSchema::Message(message)) = self.environment.request_schema() {
+            let request =
+                request_value(&DynamicMessage::new(message.clone())).map_err(|error| {
+                    CompileError::ProbeFailed {
+                        message: error.to_string(),
+                    }
+                })?;
+            bindings.push(("request", request));
+        }
+        match self.execute(bindings) {
+            Ok(_) | Err(EvaluationError::MissingValue { .. }) => Ok(()),
+            Err(error) => Err(CompileError::ProbeFailed {
+                message: probe_failure(&error),
+            }),
+        }
+    }
+}
+
+fn probe_failure(error: &EvaluationError) -> String {
+    match error {
+        EvaluationError::Failed { message } => message.clone(),
+        EvaluationError::CostLimitExceeded { .. }
+        | EvaluationError::Timeout { .. }
+        | EvaluationError::VariablesMismatch { .. }
+        | EvaluationError::RequestTypeMismatch { .. }
+        | EvaluationError::UnexpectedResultType { .. }
+        | EvaluationError::MissingValue { .. } => error.to_string(),
+    }
+}
+
+impl<T> Clone for CompiledExpression<T> {
+    fn clone(&self) -> Self {
+        Self {
+            environment: self.environment.clone(),
+            source: self.source.clone(),
+            program: Arc::clone(&self.program),
+            runtime: Arc::clone(&self.runtime),
+            limits: self.limits,
+            iteration_allowance: self.iteration_allowance,
+            result: PhantomData,
+        }
+    }
+}
+
+impl<T> fmt::Debug for CompiledExpression<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompiledExpression")
+            .field("environment", &self.environment)
+            .field("source", &self.source)
+            .field("iteration_allowance", &self.iteration_allowance)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for CelCompiler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CelCompiler")
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
