@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use super::*;
 
 fn ts(unix_micros: i64) -> Ts {
@@ -61,4 +63,34 @@ fn a_node_that_left_is_not_live() {
     nodes.leave(&NodeId::generate());
 
     assert_eq!(nodes.live(ts(1)), Vec::new());
+}
+
+fn batch(size: u32) -> NonZeroU32 {
+    NonZeroU32::new(size).unwrap()
+}
+
+#[test]
+fn a_sweep_removes_the_nodes_whose_lease_ended_and_counts_them() {
+    let mut nodes = NodesState::default();
+    let ended = node("1.0.0");
+    let ends_now = node("1.0.0");
+    let live = node("1.0.0");
+    nodes.heartbeat(ended, ts(5));
+    nodes.heartbeat(ends_now, ts(10));
+    nodes.heartbeat(live.clone(), ts(11));
+
+    assert_eq!(nodes.sweep(ts(10), batch(10)), 2);
+    assert_eq!(nodes.nodes.len(), 1);
+    assert_eq!(nodes.live(ts(10)), vec![live]);
+}
+
+#[test]
+fn a_sweep_removes_at_most_its_batch() {
+    let mut nodes = NodesState::default();
+    nodes.heartbeat(node("1.0.0"), ts(5));
+    nodes.heartbeat(node("1.0.0"), ts(5));
+
+    assert_eq!(nodes.sweep(ts(10), batch(1)), 1);
+    assert_eq!(nodes.sweep(ts(10), batch(1)), 1);
+    assert_eq!(nodes.sweep(ts(10), batch(1)), 0);
 }

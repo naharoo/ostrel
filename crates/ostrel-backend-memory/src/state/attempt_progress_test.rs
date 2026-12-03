@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::Progress;
 
 use super::*;
 use crate::state::test_support::{
-    CLAIMED_AT, LEASE_ENDS, attempt, create, drain, due, new_call, run, session, ts,
+    BEFORE_EXPIRY, CLAIMED_AT, LEASE_ENDS, attempt, create, drain, due, new_call, run, session, ts,
 };
 
 fn heartbeat(attempt_ref: AttemptRef, lease_ttl: Duration) -> AttemptProgress {
@@ -42,7 +42,7 @@ fn an_unusable_lease_ttl_renews_nothing() {
     let mut state = State::default();
     let call = new_call(&create(), ts(5_000));
     run(&mut state, &call);
-    let before = state.calls.record(&call.call_id);
+    let before = state.calls.record(&call.call_id, BEFORE_EXPIRY);
 
     let rejected = state.progress(
         &[
@@ -53,7 +53,7 @@ fn an_unusable_lease_ttl_renews_nothing() {
     );
 
     assert_eq!(rejected, Err(TtlError::Zero));
-    assert_eq!(state.calls.record(&call.call_id), before);
+    assert_eq!(state.calls.record(&call.call_id, BEFORE_EXPIRY), before);
     assert_eq!(
         due(&mut state, ExpiryKind::AttemptLease, ts(LEASE_ENDS)),
         vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]

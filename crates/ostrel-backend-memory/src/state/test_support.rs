@@ -24,6 +24,15 @@ use super::outcomes::ReportedResult;
 pub(crate) const DISPATCH_GRACE: Duration = Duration::from_micros(50);
 pub(crate) const LEASE_TTL: Duration = Duration::from_micros(100);
 
+/// How long every test call keeps its result once completed: far longer than any unit test runs.
+pub(crate) const RESULT_RETENTION_MS: u64 = 1_000_000;
+
+/// A time at which no test call has expired yet, for reading records whatever happened to them.
+pub(crate) const BEFORE_EXPIRY: Ts = Ts::UNIX_EPOCH;
+
+/// When the invocation of a call queued directly on its [`super::stored_call::StoredCall`] expires.
+pub(crate) const QUEUE_EXPIRES_AT: i64 = 5_000;
+
 pub(crate) fn ts(unix_micros: i64) -> Ts {
     Ts::try_from(unix_micros).unwrap()
 }
@@ -44,7 +53,8 @@ pub(crate) fn session(text: &str) -> SessionId {
     SessionId::try_from(text).unwrap()
 }
 
-/// A valid unicast, at-most-once request-response call of `op` due at `deadline`.
+/// A valid unicast, at-most-once request-response call of `op` due at `deadline`, keeping its result for
+/// [`RESULT_RETENTION_MS`].
 pub(crate) fn new_call(op: &OpId, deadline: Ts) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
@@ -62,6 +72,7 @@ pub(crate) fn new_call(op: &OpId, deadline: Ts) -> NewCall {
                 dispatch: Dispatch::Unicast.into(),
                 delivery: Delivery::AtMostOnce.into(),
                 timeout_ms: 1,
+                result_retention_ms: RESULT_RETENTION_MS,
                 ..PolicySnapshot::default()
             }),
             request: b"request".to_vec(),

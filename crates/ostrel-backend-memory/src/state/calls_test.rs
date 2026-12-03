@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 use bytes::Bytes;
 use ostrel_backend::types::{BranchRecord, CollectRule, SessionId};
@@ -9,7 +10,9 @@ use ostrel_backend::types::RevisionNumber;
 use ostrel_proto::ostrel::gateway::v1::TraceContext;
 
 use super::*;
-use crate::state::test_support::{attempt, create, dispatch_to, group, new_call, session, ts};
+use crate::state::test_support::{
+    BEFORE_EXPIRY, attempt, create, dispatch_to, group, new_call, session, ts,
+};
 
 fn admitted(calls: &mut CallsState, deadline: Ts) -> NewCall {
     let call = new_call(&create(), deadline);
@@ -42,7 +45,7 @@ fn assignment(number: u32, claimed_at: Ts) -> AttemptRecord {
 }
 
 fn state_of(calls: &CallsState, call_id: &CallId) -> Option<(CallState, Vec<CallState>)> {
-    calls.record(call_id).map(|record| {
+    calls.record(call_id, BEFORE_EXPIRY).map(|record| {
         (
             record.state,
             record.branches.iter().map(|branch| branch.state).collect(),
@@ -59,7 +62,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
 
     assert_eq!(admitted, Admitted::New);
     assert_eq!(
-        calls.record(&call.call_id),
+        calls.record(&call.call_id, BEFORE_EXPIRY),
         Some(CallRecord {
             init: call.record.clone(),
             dedup: None,
@@ -89,19 +92,22 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
 
 #[test]
 fn an_unknown_call_has_no_record() {
-    assert_eq!(CallsState::default().record(&CallId::generate()), None);
+    assert_eq!(
+        CallsState::default().record(&CallId::generate(), BEFORE_EXPIRY),
+        None
+    );
 }
 
 #[test]
 fn admitting_the_same_call_again_is_a_replay_that_changes_nothing() {
     let mut calls = CallsState::default();
     let call = admitted(&mut calls, ts(500));
-    let before = calls.record(&call.call_id);
+    let before = calls.record(&call.call_id, BEFORE_EXPIRY);
 
     let replayed = calls.admit(call.clone(), ts(20)).unwrap();
 
     assert_eq!(replayed, Admitted::Replayed);
-    assert_eq!(calls.record(&call.call_id), before);
+    assert_eq!(calls.record(&call.call_id, BEFORE_EXPIRY), before);
 }
 
 #[test]
@@ -126,7 +132,9 @@ fn admitting_another_call_under_an_admitted_call_id_is_rejected_naming_it() {
         format!("call {} is already admitted as another call", call.call_id)
     );
     assert_eq!(
-        calls.record(&call.call_id).map(|record| record.deadline),
+        calls
+            .record(&call.call_id, BEFORE_EXPIRY)
+            .map(|record| record.deadline),
         Some(ts(500))
     );
 }
@@ -145,7 +153,7 @@ fn a_call_whose_record_does_not_parse_is_rejected_and_not_stored() {
             call_id: call.call_id
         })
     );
-    assert_eq!(calls.record(&call.call_id), None);
+    assert_eq!(calls.record(&call.call_id, BEFORE_EXPIRY), None);
 }
 
 #[test]
@@ -186,7 +194,7 @@ fn queueing_an_admitted_call_makes_it_and_its_branch_queued_at_the_dispatched_at
             attempt_ref: attempt(call.call_id, 2),
         })
     );
-    let record = calls.record(&call.call_id).unwrap();
+    let record = calls.record(&call.call_id, BEFORE_EXPIRY).unwrap();
     assert_eq!(record.state, CallState::Queued);
     assert_eq!(
         record
@@ -372,7 +380,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
             progress_interval: Some(Duration::from_millis(10)),
         }
     );
-    let record = calls.record(&call.call_id).unwrap();
+    let record = calls.record(&call.call_id, BEFORE_EXPIRY).unwrap();
     assert_eq!(record.state, CallState::Running);
     assert_eq!(
         record
@@ -443,7 +451,7 @@ fn the_deadline_completes_an_admitted_call_after_no_attempt() {
         ..Outcome::default()
     };
     assert_eq!(completion, DeadlineCompletion::Completed { queued: None });
-    let record = calls.record(&call.call_id).unwrap();
+    let record = calls.record(&call.call_id, BEFORE_EXPIRY).unwrap();
     assert_eq!(
         (record.state, record.outcome.clone()),
         (CallState::Completed, Some(outcome.clone()))
@@ -478,7 +486,7 @@ fn the_deadline_completes_a_queued_call_after_its_unclaimed_attempt_and_hands_ba
     );
     assert_eq!(
         calls
-            .record(&call.call_id)
+            .record(&call.call_id, BEFORE_EXPIRY)
             .and_then(|record| record.outcome)
             .map(|outcome| (outcome.code(), outcome.executed(), outcome.attempts)),
         Some((OutcomeCode::DeadlineExceeded, Executed::No, 1))
@@ -539,4 +547,103 @@ fn only_dispatched_attempts_count_as_made() {
     ] {
         assert_eq!(attempts_made(dispatched, second), 2);
     }
+}
+
+/// A call admitted at 0 that its deadline completed at `completed_at`, so it expires
+/// [`crate::state::test_support::RESULT_RETENTION_MS`] later.
+fn completed(calls: &mut CallsState, completed_at: i64) -> NewCall {
+    let call = admitted(calls, ts(completed_at));
+    calls.complete_at_deadline(&call.call_id, ts(completed_at));
+    call
+}
+
+fn expiry_of(calls: &CallsState, call_id: &CallId) -> Ts {
+    calls
+        .record(call_id, BEFORE_EXPIRY)
+        .and_then(|record| record.expires_at)
+        .unwrap()
+}
+
+fn before(at: Ts) -> Ts {
+    ts(at.unix_micros() - 1)
+}
+
+fn batch(size: u32) -> NonZeroU32 {
+    NonZeroU32::new(size).unwrap()
+}
+
+#[test]
+fn a_call_and_its_result_are_absent_from_its_expiry_on() {
+    let mut calls = CallsState::default();
+    let call = completed(&mut calls, 500);
+    let expires_at = expiry_of(&calls, &call.call_id);
+
+    assert!(calls.record(&call.call_id, before(expires_at)).is_some());
+    assert!(calls.result(&call.call_id, before(expires_at)).is_some());
+    assert!(calls.get_mut(&call.call_id, before(expires_at)).is_some());
+    assert_eq!(calls.record(&call.call_id, expires_at), None);
+    assert_eq!(calls.result(&call.call_id, expires_at), None);
+    assert!(calls.get_mut(&call.call_id, expires_at).is_none());
+}
+
+#[test]
+fn an_unknown_or_unfinished_call_has_no_result() {
+    let mut calls = CallsState::default();
+    let call = queued(&mut calls, ts(500));
+
+    assert_eq!(calls.result(&call.call_id, ts(0)), None);
+    assert_eq!(calls.result(&CallId::generate(), ts(0)), None);
+}
+
+#[test]
+fn the_call_id_of_an_expired_call_is_admitted_as_a_new_call() {
+    let mut calls = CallsState::default();
+    let call = completed(&mut calls, 500);
+    let expires_at = expiry_of(&calls, &call.call_id);
+
+    assert_eq!(calls.admit(call.clone(), expires_at), Ok(Admitted::New));
+    assert_eq!(
+        state_of(&calls, &call.call_id),
+        Some((CallState::Admitted, vec![CallState::Admitted]))
+    );
+}
+
+#[test]
+fn a_calls_sweep_removes_the_expired_calls_up_to_its_batch() {
+    let mut calls = CallsState::default();
+    let first = completed(&mut calls, 500);
+    let second = completed(&mut calls, 500);
+    let later_one = completed(&mut calls, 600);
+    let unfinished = queued(&mut calls, ts(500));
+    let expires_at = expiry_of(&calls, &first.call_id);
+
+    assert_eq!(calls.sweep(before(expires_at), batch(10)), 0);
+    assert_eq!(calls.sweep(expires_at, batch(1)), 1);
+    assert_eq!(calls.sweep(expires_at, batch(10)), 1);
+    assert_eq!(calls.sweep(expires_at, batch(10)), 0);
+    assert_eq!(
+        [&first, &second, &later_one, &unfinished]
+            .map(|call| calls.calls.contains_key(&call.call_id)),
+        [false, false, true, true]
+    );
+}
+
+#[test]
+fn a_results_sweep_drops_the_results_of_expired_calls_up_to_its_batch_and_keeps_the_calls() {
+    let mut calls = CallsState::default();
+    let first = completed(&mut calls, 500);
+    let second = completed(&mut calls, 500);
+    let later_one = completed(&mut calls, 600);
+    let expires_at = expiry_of(&calls, &first.call_id);
+
+    assert_eq!(calls.sweep_results(before(expires_at), batch(10)), 0);
+    assert_eq!(calls.sweep_results(expires_at, batch(1)), 1);
+    assert_eq!(calls.sweep_results(expires_at, batch(10)), 1);
+    assert_eq!(calls.sweep_results(expires_at, batch(10)), 0);
+    assert_eq!(
+        [&first, &second, &later_one].map(|call| calls.calls.contains_key(&call.call_id)),
+        [true, true, true]
+    );
+    assert!(calls.result(&later_one.call_id, expires_at).is_some());
+    assert_eq!(calls.sweep(expires_at, batch(10)), 2);
 }

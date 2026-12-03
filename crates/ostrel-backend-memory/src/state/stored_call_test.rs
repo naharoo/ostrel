@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use ostrel_backend::types::{CancelResult, StoppingMark};
+use ostrel_backend::types::{CancelResult, StoppingMark, StoredResult};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Progress};
 
@@ -9,7 +9,8 @@ use super::*;
 use crate::state::call_effects::{CallEffects, CancelNotice, StoppedAttempt};
 use crate::state::queues::QueuedInvocation;
 use crate::state::test_support::{
-    app_error_result, attempt, create, declared_error, group, new_call, reported, session, ts,
+    QUEUE_EXPIRES_AT, RESULT_RETENTION_MS, app_error_result, attempt, create, declared_error,
+    group, new_call, reported, session, ts,
 };
 
 const REASON: &str = "caller gave up";
@@ -23,7 +24,7 @@ fn admitted(change: impl FnOnce(&mut NewCall)) -> StoredCall {
 
 fn queued() -> StoredCall {
     let mut stored = admitted(|_| {});
-    stored.queue(AttemptNumber::FIRST, group("default"));
+    stored.queue(AttemptNumber::FIRST, group("default"), ts(QUEUE_EXPIRES_AT));
     stored
 }
 
@@ -46,7 +47,7 @@ fn claimed(node_id: NodeId) -> AttemptRecord {
 
 fn running_with(change: impl FnOnce(&mut NewCall)) -> (StoredCall, NodeId) {
     let mut stored = admitted(change);
-    stored.queue(AttemptNumber::FIRST, group("default"));
+    stored.queue(AttemptNumber::FIRST, group("default"), ts(QUEUE_EXPIRES_AT));
     let node_id = NodeId::generate();
     stored.start(claimed(node_id));
     (stored, node_id)
@@ -1148,5 +1149,226 @@ fn a_winning_declared_error_completes_the_call_carrying_it() {
             app_error: Some(declared_error(false)),
             ..call_level(&stored, OutcomeCode::AppError, Executed::Yes, 1)
         })
+    );
+}
+
+/// When a call completed at `completed_at` expires: [`RESULT_RETENTION_MS`] later.
+fn expires_after(completed_at: i64) -> Ts {
+    let retention_micros = i64::try_from(RESULT_RETENTION_MS).unwrap() * 1_000;
+    ts(completed_at + retention_micros)
+}
+
+fn retaining(retention_ms: u64) -> impl FnOnce(&mut NewCall) {
+    move |call| call.record.policy.as_mut().unwrap().result_retention_ms = retention_ms
+}
+
+#[test]
+fn a_call_expires_its_result_retention_after_it_completed_however_it_ended() {
+    let (mut by_result, _node) = running();
+    let attempt_ref = first(&by_result);
+    by_result.complete_result(&attempt_ref, reported(ok()), ts(150));
+    let (mut by_lost_lease, _node) = running();
+    let attempt_ref = first(&by_lost_lease);
+    by_lost_lease.end_attempt(&attempt_ref, &AttemptEnd::Lost, ts(200));
+    let mut by_cancel = queued();
+    by_cancel.cancel(mark(120), ts(120));
+    let mut by_failure = queued();
+    by_failure.fail(&decided(OutcomeCode::NoResponders, ""), ts(130));
+
+    assert_eq!(
+        [&by_result, &by_lost_lease, &by_cancel, &by_failure]
+            .map(|stored| stored.record().expires_at),
+        [
+            Some(expires_after(150)),
+            Some(expires_after(200)),
+            Some(expires_after(120)),
+            Some(expires_after(130))
+        ]
+    );
+}
+
+#[test]
+fn a_call_does_not_expire_before_it_completes() {
+    let (stored, _node) = running();
+
+    assert_eq!(stored.record().expires_at, None);
+    assert!(!stored.is_expired(ts(i64::MAX)));
+}
+
+#[test]
+fn a_call_is_expired_from_its_expiry_on() {
+    let mut stored = queued();
+    stored.cancel(mark(120), ts(120));
+    let expires_at = expires_after(120);
+
+    assert!(!stored.is_expired(ts(expires_at.unix_micros() - 1)));
+    assert!(stored.is_expired(expires_at));
+}
+
+#[test]
+fn a_call_retaining_no_result_expires_as_it_completes() {
+    let mut stored = admitted(retaining(0));
+    stored.cancel(mark(120), ts(120));
+
+    assert_eq!(stored.record().expires_at, Some(ts(120)));
+    assert!(stored.is_expired(ts(120)));
+}
+
+#[test]
+fn a_call_retaining_its_result_beyond_backend_time_never_expires() {
+    let mut stored = admitted(retaining(u64::MAX));
+    stored.cancel(mark(120), ts(120));
+
+    assert_eq!(stored.record().expires_at, None);
+    assert!(!stored.is_expired(ts(i64::MAX)));
+}
+
+#[test]
+fn the_result_of_an_ok_holds_the_outcome_and_the_response() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+    stored.complete_result(&attempt_ref, reported(ok()), ts(150));
+
+    assert_eq!(
+        stored.result(),
+        Some(StoredResult {
+            outcome: Some(call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1)),
+            payload: b"done".to_vec(),
+            branches: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn the_result_of_a_call_ended_without_a_response_holds_only_its_outcome() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+    stored.complete_result(&attempt_ref, reported(app_error_result(false)), ts(150));
+
+    let outcome = stored.record().outcome;
+    assert_eq!(
+        stored.result(),
+        Some(StoredResult {
+            outcome,
+            payload: Vec::new(),
+            branches: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn a_call_has_no_result_until_it_completes() {
+    let (stored, _node) = running();
+
+    assert_eq!(stored.result(), None);
+}
+
+#[test]
+fn a_dropped_result_is_gone_and_is_dropped_once() {
+    let mut stored = queued();
+    stored.cancel(mark(120), ts(120));
+
+    assert!(stored.drop_result());
+    assert!(!stored.drop_result());
+    assert_eq!(stored.result(), None);
+    assert_eq!(stored.state(), CallState::Completed);
+}
+
+#[test]
+fn an_unfinished_call_has_no_result_to_drop() {
+    let mut stored = queued();
+
+    assert!(!stored.drop_result());
+}
+
+#[test]
+fn a_queue_expiry_completes_the_queued_call_with_the_outcome_and_deletes_its_invocation() {
+    let mut stored = queued();
+    let attempt_ref = first(&stored);
+    let source = decided(OutcomeCode::Overloaded, "");
+
+    let effects = stored.expire_queued(&attempt_ref, &source, ts(QUEUE_EXPIRES_AT));
+
+    assert_eq!(
+        effects,
+        Some(CallEffects {
+            dequeued: Some(QueuedInvocation {
+                op: create(),
+                group: group("default"),
+                attempt_ref,
+            }),
+            changed: Some(CallState::Completed),
+            ..CallEffects::default()
+        })
+    );
+    let outcome = call_level(&stored, OutcomeCode::Overloaded, Executed::No, 1);
+    assert_eq!(
+        (
+            stored.state(),
+            stored.record().outcome,
+            stored.record().expires_at
+        ),
+        (
+            CallState::Completed,
+            Some(outcome),
+            Some(expires_after(QUEUE_EXPIRES_AT))
+        )
+    );
+}
+
+#[test]
+fn a_queue_expiry_before_the_invocations_queue_expiry_changes_nothing() {
+    let mut stored = queued();
+    let attempt_ref = first(&stored);
+
+    let effects = stored.expire_queued(
+        &attempt_ref,
+        &decided(OutcomeCode::Overloaded, ""),
+        ts(QUEUE_EXPIRES_AT - 1),
+    );
+
+    assert_eq!(effects, None);
+    assert_eq!(stored.state(), CallState::Queued);
+}
+
+#[test]
+fn a_queue_expiry_once_the_deadline_has_come_changes_nothing() {
+    let mut stored = queued();
+    let attempt_ref = first(&stored);
+    let deadline = stored.admitted().deadline;
+
+    let effects = stored.expire_queued(
+        &attempt_ref,
+        &decided(OutcomeCode::Overloaded, ""),
+        deadline,
+    );
+
+    assert_eq!(effects, None);
+    assert_eq!(stored.state(), CallState::Queued);
+}
+
+#[test]
+fn a_queue_expiry_of_an_attempt_not_queued_changes_nothing() {
+    let (mut running, _node) = running();
+    let mut admitted = admitted(|_| {});
+    let mut queued = queued();
+    let source = decided(OutcomeCode::Overloaded, "");
+    let now = ts(QUEUE_EXPIRES_AT);
+
+    assert_eq!(running.expire_queued(&first(&running), &source, now), None);
+    assert_eq!(
+        admitted.expire_queued(&first(&admitted), &source, now),
+        None
+    );
+    let second = attempt(call_id(&queued), 2);
+    assert_eq!(queued.expire_queued(&second, &source, now), None);
+    let branch = AttemptRef {
+        branch: Branch::Group(group("default")),
+        ..first(&queued)
+    };
+    assert_eq!(queued.expire_queued(&branch, &source, now), None);
+    assert_eq!(
+        [running.state(), admitted.state(), queued.state()],
+        [CallState::Running, CallState::Admitted, CallState::Queued]
     );
 }

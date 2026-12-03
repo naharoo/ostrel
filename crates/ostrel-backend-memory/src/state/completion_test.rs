@@ -7,7 +7,8 @@ use super::*;
 use ostrel_backend::types::AppErrorBlobError;
 
 use crate::state::test_support::{
-    LEASE_ENDS, attempt, create, drain, due, malformed_app_error_result, new_call, run, ts,
+    BEFORE_EXPIRY, LEASE_ENDS, attempt, create, drain, due, malformed_app_error_result, new_call,
+    run, ts,
 };
 
 fn ok() -> AttemptResult {
@@ -38,7 +39,10 @@ fn retry_continuations_are_unsupported() {
         );
     }
     assert_eq!(
-        state.calls.record(&call.call_id).map(|record| record.state),
+        state
+            .calls
+            .record(&call.call_id, BEFORE_EXPIRY)
+            .map(|record| record.state),
         Some(CallState::Running)
     );
 }
@@ -57,7 +61,10 @@ fn a_stop_continuation_is_rejected_as_a_result_ends_its_attempt() {
         Err(CompleteError::KeepsAttemptLive)
     );
     assert_eq!(
-        state.calls.record(&call.call_id).map(|record| record.state),
+        state
+            .calls
+            .record(&call.call_id, BEFORE_EXPIRY)
+            .map(|record| record.state),
         Some(CallState::Running)
     );
 }
@@ -105,7 +112,10 @@ fn a_result_completes_the_call_releases_its_entries_and_publishes() {
 
     assert_eq!(completion, Ok(Completion::Accepted { is_final: true }));
     assert_eq!(
-        state.calls.record(&call.call_id).map(|record| record.state),
+        state
+            .calls
+            .record(&call.call_id, BEFORE_EXPIRY)
+            .map(|record| record.state),
         Some(CallState::Completed)
     );
     assert_eq!(
@@ -149,7 +159,7 @@ fn a_malformed_app_error_is_refused_before_anything_changes() {
     let mut state = State::default();
     let call = new_call(&create(), ts(5_000));
     run(&mut state, &call);
-    let before = state.calls.record(&call.call_id);
+    let before = state.calls.record(&call.call_id, BEFORE_EXPIRY);
 
     let refused = state.complete(
         &attempt(call.call_id, 1),
@@ -162,7 +172,7 @@ fn a_malformed_app_error_is_refused_before_anything_changes() {
         refused,
         Err(CompleteError::AppError(AppErrorBlobError::Undecodable))
     );
-    assert_eq!(state.calls.record(&call.call_id), before);
+    assert_eq!(state.calls.record(&call.call_id, BEFORE_EXPIRY), before);
 }
 
 #[test]
