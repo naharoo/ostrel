@@ -1,14 +1,14 @@
 use super::*;
 use crate::breaking_changes::test_support::{op, orders_pool};
 
-const BODY: &str = r#"
+const BODY: &str = r"
 message Order {
   message Line { string sku = 1; }
   enum State { STATE_UNSPECIFIED = 0; STATE_OPEN = 1; }
   string id = 1;
 }
 service Orders { rpc Create(Order) returns (Order); }
-"#;
+";
 
 #[test]
 fn message_path_is_its_full_name() {

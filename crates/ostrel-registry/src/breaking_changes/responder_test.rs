@@ -6,10 +6,10 @@ use crate::breaking_changes::{BreakingChange, BreakingChangeKind, FieldType, Sca
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 
-const BASE: &str = r#"
+const BASE: &str = r"
 message Order { string id = 1; }
 service Orders { rpc Create(Order) returns (Order); }
-"#;
+";
 
 fn check(latest: &str, responder: &str, registered: &[OpId]) -> Result<(), IncompatibleContract> {
     check_responder_compatibility(&contract(latest), &contract(responder), registered)
@@ -22,23 +22,23 @@ fn identical_contract_is_compatible() {
 
 #[test]
 fn older_revision_without_a_later_addition_is_compatible() {
-    let latest = r#"
+    let latest = r"
 message Order { string id = 1; string note = 2; }
 service Orders { rpc Create(Order) returns (Order); }
-"#;
+";
 
     assert_eq!(check(latest, BASE, &[op(CREATE)]), Ok(()));
 }
 
 #[test]
 fn newer_additive_revision_is_compatible() {
-    let responder = r#"
+    let responder = r"
 message Order { string id = 1; string note = 2; }
 service Orders {
   rpc Create(Order) returns (Order);
   rpc Cancel(Order) returns (Order);
 }
-"#;
+";
 
     assert_eq!(check(BASE, responder, &[op(CREATE)]), Ok(()));
 }
@@ -49,23 +49,23 @@ fn compatible_in_one_direction_only_is_enough() {
 message Order { string id = 1; reserved 2; reserved "note"; }
 service Orders { rpc Create(Order) returns (Order); }
 "#;
-    let responder = r#"
+    let responder = r"
 message Order { string id = 1; string note = 2; }
 service Orders { rpc Create(Order) returns (Order); }
-"#;
+";
 
     assert_eq!(check(latest, responder, &[op(CREATE)]), Ok(()));
 }
 
 #[test]
 fn op_removed_from_the_latest_revision_but_not_registered_is_compatible() {
-    let responder = r#"
+    let responder = r"
 message Order { string id = 1; }
 service Orders {
   rpc Create(Order) returns (Order);
   rpc Cancel(Order) returns (Order);
 }
-"#;
+";
 
     assert_eq!(check(BASE, responder, &[op(CREATE)]), Ok(()));
     assert_eq!(check(responder, BASE, &[op(CREATE)]), Ok(()));
@@ -73,13 +73,13 @@ service Orders {
 
 #[test]
 fn registered_op_missing_from_the_latest_revision_is_incompatible() {
-    let responder = r#"
+    let responder = r"
 message Order { string id = 1; }
 service Orders {
   rpc Create(Order) returns (Order);
   rpc Cancel(Order) returns (Order);
 }
-"#;
+";
     let cancel = op("acme.orders.v1.Orders/Cancel");
 
     let incompatible = check(BASE, responder, &[op(CREATE), cancel.clone()]).unwrap_err();
@@ -92,16 +92,16 @@ service Orders {
 
 #[test]
 fn registered_op_missing_from_the_responder_contract_is_incompatible() {
-    let latest = r#"
+    let latest = r"
 message Order { string id = 1; }
 service Orders {
   rpc Create(Order) returns (Order);
   rpc Cancel(Order) returns (Order);
 }
-"#;
+";
     let cancel = op("acme.orders.v1.Orders/Cancel");
 
-    let incompatible = check(latest, BASE, &[cancel.clone()]).unwrap_err();
+    let incompatible = check(latest, BASE, std::slice::from_ref(&cancel)).unwrap_err();
 
     assert_eq!(
         incompatible.violations(),
@@ -111,10 +111,10 @@ service Orders {
 
 #[test]
 fn breaking_in_both_directions_reports_the_changes_of_both() {
-    let responder = r#"
+    let responder = r"
 message Order { int64 id = 1; }
 service Orders { rpc Create(Order) returns (Order); }
-"#;
+";
     let to_latest = BreakingChange {
         path: path("acme.orders.v1.Order.id"),
         kind: BreakingChangeKind::FieldTypeChanged {
@@ -144,16 +144,16 @@ service Orders { rpc Create(Order) returns (Order); }
 
 #[test]
 fn different_request_types_are_incompatible_in_both_directions() {
-    let latest = r#"
+    let latest = r"
 message Order { string id = 1; }
 message Other { string id = 1; }
 service Orders { rpc Create(Order) returns (Order); }
-"#;
-    let responder = r#"
+";
+    let responder = r"
 message Order { string id = 1; }
 message Other { string id = 1; }
 service Orders { rpc Create(Other) returns (Order); }
-"#;
+";
     let types_changed = |old: &str, new: &str| BreakingChange {
         path: path(CREATE),
         kind: BreakingChangeKind::RpcTypesChanged {
@@ -184,10 +184,10 @@ service Orders { rpc Create(Other) returns (Order); }
 
 #[test]
 fn different_exchange_patterns_are_incompatible() {
-    let responder = r#"
+    let responder = r"
 message Order { string id = 1; }
 service Orders { rpc Create(Order) returns (stream Order); }
-"#;
+";
 
     let incompatible = check(BASE, responder, &[op(CREATE)]).unwrap_err();
 
@@ -208,16 +208,16 @@ service Orders { rpc Create(Order) returns (stream Order); }
 
 #[test]
 fn missing_ops_and_breaking_changes_are_reported_together() {
-    let responder = r#"
+    let responder = r"
 message Order { int64 id = 1; }
 service Orders {
   rpc Create(Order) returns (Order);
   rpc Cancel(Order) returns (Order);
 }
-"#;
+";
     let cancel = op("acme.orders.v1.Orders/Cancel");
 
-    let incompatible = check(BASE, responder, &[op(CREATE), cancel.clone()]).unwrap_err();
+    let incompatible = check(BASE, responder, &[op(CREATE), cancel]).unwrap_err();
 
     assert_eq!(
         incompatible
@@ -239,13 +239,13 @@ service Orders {
 
 #[test]
 fn missing_op_is_reported_even_when_the_contracts_are_otherwise_compatible() {
-    let latest = r#"
+    let latest = r"
 message Order { string id = 1; }
 service Orders {
   rpc Create(Order) returns (Order);
   rpc Cancel(Order) returns (Order);
 }
-"#;
+";
 
     let incompatible = check(latest, BASE, &[op("acme.orders.v1.Orders/Cancel")]).unwrap_err();
 
