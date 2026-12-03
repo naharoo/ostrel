@@ -23,11 +23,12 @@
 | `P meta:layout` | string | layout version (written by `migrate`) |
 | `P contracts:seq` | string | global change sequence |
 | `P contracts:log` | zset | member `pkg` → score = seq of its latest change |
-| `P contract:{pkg}` | hash | `latest`, `deleted`, per-revision fields `rev:{n}:hash`, `rev:{n}:meta` |
+| `P contract:{pkg}` | hash | `latest` (the last revision number written, kept after deletion), `deleted` (`1` once deleted), per-revision fields `rev:{n}:hash`, `rev:{n}:meta` (JSON of text fields `pushed_by`, `pushed_at`, `forced`, `change_summary`) [SD] |
 | `P contract:{pkg}:blob:{n}` | string | canonical descriptor set bytes |
 | `P nodes` | zset | node_id → lease expires_at |
-| `P node:{id}` | hash | NodeInfo |
-| `P reg:{reg_id}` | hash | session, node, group, ops (json), capacity, advertised_credits, labels, expires_at |
+| `P node:{id}` | hash | NodeInfo: `version`, `started_at` |
+| `P reg:{reg_id}` | hash | session, node, group, ops (json), capacity, advertised_credits, labels (json), lease_ttl (µs) [SD], expires_at |
+| `P regs` | zset | every `reg_id`, all scored 0, for listing registrations in `reg_id` order [SD] |
 | `P members:{op}` | zset | `group\x1freg_id` → lease expires_at |
 | `P q:{op}:{group}` | zset | member `inv_id` → score = enqueue time in µs (≤ 2^53, exact as a double); FIFO ties broken by member (inv_id contains a per-node monotonic counter); group `*` = unassigned |
 | `P inv:{inv_id}` | hash | call_id, branch, attempt, avoid_session, allowed_groups (optional), enqueued_at, expires_at |
@@ -43,9 +44,11 @@
 | `P dedup:{op}:{scope_hash}:{key_hash}` | hash | call_id, request_hash, state, cached, admitted_at, expires_at; an `IN_FLIGHT` record whose call record is missing is treated as absent |
 | `P quota:rate:{name}:{key_hash}` | string | GCRA theoretical arrival time |
 | `P quota:conc:{name}:{key_hash}` | zset | member call_id → score admitted_at; members whose call record is missing or terminal are pruned lazily (no time-based expiry, because calls may legitimately outlive their deadline while stopping) |
-| `P exp:{kind}` | zset | expiry id → expires_at (or claim visibility time) |
+| `P exp:{kind}` | zset | expiry id → expires_at (or claim visibility time); the id names the subject: node id, call id, `call_id|branch` or `call_id|branch|attempt` [SD] |
 | `P dek:{dek_id}` | hash | wrapped key, provider, key ref, created_at, expires_at |
 | `P audit` | stream | audit events (`XADD * MINID ~`) |
+
+Notifications are published on the channel `P` + the channel name (`P contracts`, `P call:{call_id}`, …) as a JSON object of text fields tagged by `event` [SD]. Scripts hold times and sequences as Lua numbers, so the Redis Backend's time range ends at 2^53 µs and its contracts sequence at 2^53 [SD].
 
 Native TTLs (`PEXPIREAT`) are set on: terminal call records/results/streams, completed dedup records, rate keys, DEKs, node/reg hashes — always in addition to explicit `expires_at` and lazy checks (L79). `members:{op}` entries are pruned lazily with `ZREMRANGEBYSCORE … -inf now` inside scripts that read them; `quota:conc:*` entries are **not** pruned by time — only by call state (missing/terminal), as described for `admit` and the `Quotas` sweeper.
 

@@ -81,9 +81,10 @@ File names are `NNNN-kebab-case-title.md`.
 | [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed; amended by 0052 |
 | [0051](0051-client-auth-tokens-and-keys.md) | Client auth: tokens, keys and federation | Proposed |
 | [0052](0052-contracts-nodes-and-membership-in-the-backend.md) | Contracts, nodes and membership in the Backend | Proposed |
-| [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Proposed |
+| [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Proposed; amended by 0058 |
 | [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |
 | [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed |
 | [0056](0056-config-value-types-after-the-config-audit.md) | Config value types after the config audit | Proposed |
 | [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems and never-empty error lists | Proposed |
 | [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems, never-empty error lists and caps on unlimited values | Proposed |
+| [0058](0058-redis-contracts-nodes-and-membership.md) | Redis contracts, nodes and membership | Proposed |
