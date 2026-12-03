@@ -67,7 +67,7 @@ and `src/admission_test.rs` starts with `use super::*;`. For `src/admission/mod.
 
 ### Conformance tests
 
-Every test in the conformance catalogue ([spec Appendix F](spec/f-conformance-catalogue.md)) carries its immutable code in the function name, e.g. `f28_group_max_in_flight_enforced_across_parallel_claimers`. New conformance tests get the next free code appended to the catalogue in the same change. Both adapters run the same suite; an adapter-only behaviour is not a conformance test.
+Every test in the conformance catalogue ([spec Appendix F](spec/f-conformance-catalogue.md)) carries its immutable code in the function name, e.g. `f28_group_max_in_flight_enforced_across_parallel_claimers`. New conformance tests get the next free code appended to the catalogue in the same change. Both adapters run the same suite, each from an integration test that invokes `ostrel_backend::run_conformance!` with its `BackendFactory`; a new catalogue test is a public `fN_…` function in the `conformance` module plus its entry in that macro. An adapter-only behaviour is not a conformance test.
 
 ### Naming
 

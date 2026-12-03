@@ -24,7 +24,7 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 | Layer | Crates | Role |
 |---|---|---|
 | Foundation | `ostrel-proto`, `ostrel-config` | Wire and internal protobuf types, shared identifier newtypes, descriptor canonicalisation and content hash (one implementation for registry and codegen); cluster config schema, loading and structural validation. No I/O frameworks. |
-| Ports | `ostrel-backend` | The `Backend` trait and its types, `Capabilities`, the `Clock` port, and the conformance suite that defines what a correct Backend is. |
+| Ports | `ostrel-backend` | The `Backend` trait and its types, `Capabilities`, the `Clock` port, and the conformance suite that defines what a correct Backend is, with its fixture and fault injection (cargo feature `conformance`, for tests only). |
 | Domain / use cases | `ostrel-core`, `ostrel-registry`, `ostrel-auth`, `ostrel-crypto` | All of Ostrel's rules: call lifecycle, outcomes, retries, dedup, broadcast, streams, cancellation (core); contracts, options, Op Policy layer merge and caps, semantic and breaking-change rules (registry); CEL, tokens, attributes, authorization (auth); payload envelope and the `KeyProvider` port (crypto). |
 | Driven adapters | `ostrel-backend-memory`, `ostrel-backend-redis` | Implement the `Backend` port. Never imported by domain crates. |
 | Driving adapters | `ostrel-edge-grpc`, `ostrel-edge-http`, `ostrel-control` | Translate a transport (gRPC frames, HTTP/SSE, Admin API/UI/MCP) into core use cases and back. They hold no business rules and do not see the Backend: core exposes the use cases and re-exports the types they need. |
