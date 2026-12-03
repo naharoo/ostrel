@@ -10,7 +10,9 @@ use ostrel_proto::ostrel as proto;
 use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, RetryOn};
 
 use super::*;
-use crate::op_policy::{Cap, CapViolation, IdempotencyKeySource, LimitValue, PolicyField};
+use crate::op_policy::{
+    Cap, CapViolation, ClusterPolicyProblem, IdempotencyKeySource, LimitValue, PolicyField,
+};
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 
@@ -571,12 +573,103 @@ fn overlapping_overrides_for_one_group_resolve_to_the_lowest_limit() {
 }
 
 #[test]
-fn group_override_without_ops_applies_to_no_op() {
-    let cluster = with_overrides(&[group_override(&[], "billing", 4)]);
+fn group_override_without_ops_is_rejected() {
+    let error = ClusterPolicy::new(
+        &OpPolicyDefaults::default(),
+        &AuthzDefaults::default(),
+        &[
+            group_override(&["acme.*"], "shipping", 4),
+            group_override(&[], "billing", 4),
+        ],
+        &CapsConfig::default(),
+    )
+    .expect_err("an override without ops is invalid");
 
-    let limits = resolve(&cluster, None, None).group_max_in_flight;
+    assert_eq!(
+        error.problems(),
+        [ClusterPolicyProblem::OverrideWithoutOps {
+            index: 1,
+            group: group("billing"),
+        }]
+    );
+    assert_eq!(
+        error.to_string(),
+        "invalid cluster Op Policy: groups.overrides[1].ops is empty, so the override of group billing applies to no op"
+    );
+}
 
-    assert_eq!(limits.per_group, BTreeMap::new());
+#[test]
+fn group_override_without_ops_in_an_unvalidated_config_is_rejected() {
+    let config = ClusterConfig::from_yaml(
+        "\
+cluster: { name: test }
+backend: { kind: memory }
+listeners: [{ name: internal, kind: grpc, bind: '0.0.0.0:7700' }]
+groups:
+  overrides:
+    - ops: []
+      group: billing
+      group_max_in_flight: 40
+",
+    )
+    .expect("config parses without structural validation");
+
+    let error =
+        ClusterPolicy::from_config(&config).expect_err("an override without ops is invalid");
+
+    assert_eq!(
+        error.problems(),
+        [ClusterPolicyProblem::OverrideWithoutOps {
+            index: 0,
+            group: group("billing"),
+        }]
+    );
+}
+
+#[test]
+fn overrides_without_ops_are_reported_with_the_cap_violations() {
+    let caps = CapsConfig {
+        max_group_max_in_flight: 50,
+        ..CapsConfig::default()
+    };
+    let defaults = OpPolicyDefaults {
+        timeout: Some(Duration::from_hours(5)),
+        ..OpPolicyDefaults::default()
+    };
+
+    let error = ClusterPolicy::new(
+        &defaults,
+        &AuthzDefaults::default(),
+        &[group_override(&[], "shipping", 51)],
+        &caps,
+    )
+    .expect_err("defaults and override are invalid");
+
+    assert_eq!(
+        error.problems(),
+        [
+            ClusterPolicyProblem::CapExceeded(CapViolation {
+                field: PolicyField::Timeout,
+                group: None,
+                value: LimitValue::Duration(Duration::from_hours(5)),
+                cap: Cap::MaxTimeout,
+                cap_value: LimitValue::Duration(Duration::from_hours(4)),
+                source: SourceLayer::Cluster,
+            }),
+            ClusterPolicyProblem::OverrideWithoutOps {
+                index: 0,
+                group: group("shipping"),
+            },
+            ClusterPolicyProblem::CapExceeded(CapViolation {
+                field: PolicyField::GroupMaxInFlight,
+                group: Some(group("shipping")),
+                value: LimitValue::Count(51),
+                cap: Cap::MaxGroupMaxInFlight,
+                cap_value: LimitValue::Count(50),
+                source: SourceLayer::GroupOverride,
+            }),
+        ]
+    );
 }
 
 #[test]
@@ -613,15 +706,15 @@ fn cluster_default_exceeding_a_cap_is_rejected() {
     .expect_err("default exceeds max_timeout");
 
     assert_eq!(
-        error.violations(),
-        [CapViolation {
+        error.problems(),
+        [ClusterPolicyProblem::CapExceeded(CapViolation {
             field: PolicyField::Timeout,
             group: None,
             value: LimitValue::Duration(Duration::from_hours(5)),
             cap: Cap::MaxTimeout,
             cap_value: LimitValue::Duration(Duration::from_hours(4)),
             source: SourceLayer::Cluster,
-        }]
+        })]
     );
 }
 
@@ -641,15 +734,15 @@ fn builtin_default_exceeding_a_lowered_cap_is_rejected() {
     .expect_err("builtin timeout exceeds max_timeout");
 
     assert_eq!(
-        error.violations(),
-        [CapViolation {
+        error.problems(),
+        [ClusterPolicyProblem::CapExceeded(CapViolation {
             field: PolicyField::Timeout,
             group: None,
             value: LimitValue::Duration(Duration::from_secs(30)),
             cap: Cap::MaxTimeout,
             cap_value: LimitValue::Duration(Duration::from_secs(10)),
             source: SourceLayer::Builtin,
-        }]
+        })]
     );
 }
 
@@ -688,15 +781,15 @@ fn group_override_exceeding_max_group_max_in_flight_is_rejected() {
     .expect_err("override exceeds the cap");
 
     assert_eq!(
-        error.violations(),
-        [CapViolation {
+        error.problems(),
+        [ClusterPolicyProblem::CapExceeded(CapViolation {
             field: PolicyField::GroupMaxInFlight,
             group: Some(group("shipping")),
             value: LimitValue::Count(51),
             cap: Cap::MaxGroupMaxInFlight,
             cap_value: LimitValue::Count(50),
             source: SourceLayer::GroupOverride,
-        }]
+        })]
     );
 }
 
@@ -720,29 +813,29 @@ fn every_exceeded_cap_is_reported_together() {
     .expect_err("defaults and override exceed their caps");
 
     assert_eq!(
-        error.violations(),
+        error.problems(),
         [
-            CapViolation {
+            ClusterPolicyProblem::CapExceeded(CapViolation {
                 field: PolicyField::Timeout,
                 group: None,
                 value: LimitValue::Duration(Duration::from_hours(5)),
                 cap: Cap::MaxTimeout,
                 cap_value: LimitValue::Duration(Duration::from_hours(4)),
                 source: SourceLayer::Cluster,
-            },
-            CapViolation {
+            }),
+            ClusterPolicyProblem::CapExceeded(CapViolation {
                 field: PolicyField::GroupMaxInFlight,
                 group: Some(group("shipping")),
                 value: LimitValue::Count(51),
                 cap: Cap::MaxGroupMaxInFlight,
                 cap_value: LimitValue::Count(50),
                 source: SourceLayer::GroupOverride,
-            },
+            }),
         ]
     );
     assert_eq!(
         error.to_string(),
-        "the cluster Op Policy defaults exceed their caps: timeout = 5h (from cluster) exceeds caps.max_timeout = 4h; \
+        "invalid cluster Op Policy: timeout = 5h (from cluster) exceeds caps.max_timeout = 4h; \
          group_max_in_flight for group shipping = 51 (from group_override) exceeds caps.max_group_max_in_flight = 50"
     );
 }
