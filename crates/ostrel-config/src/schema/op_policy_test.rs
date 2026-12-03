@@ -1,8 +1,15 @@
 use std::time::Duration;
 
+use ostrel_proto::identifiers::GroupName;
+use ostrel_proto::ostrel::{self as proto, collect, group_selection};
+
 use super::*;
 use crate::test_support::{parse_section, parse_with, section_error};
-use crate::{ByteSize, CelExpression};
+use crate::{ByteSize, CelExpression, Location};
+
+fn group(name: &str) -> GroupName {
+    name.parse().expect("test group name is valid")
+}
 
 #[test]
 fn absent_op_policy_defaults_leave_every_field_unset() {
@@ -60,8 +67,8 @@ forward_token: true
     assert_eq!(
         policy,
         OpPolicyDefaults {
-            dispatch: Some(Dispatch::Broadcast),
-            delivery: Some(Delivery::AtLeastOnce),
+            dispatch: Some(proto::Dispatch::Broadcast),
+            delivery: Some(proto::Delivery::AtLeastOnce),
             timeout: Some(Duration::from_mins(1)),
             attempt_timeout: Some(Duration::from_secs(20)),
             wait_for_responder: Some(Duration::from_secs(5)),
@@ -76,24 +83,24 @@ forward_token: true
                     initial: Some(Duration::from_millis(100)),
                     multiplier: Some(1.5),
                     max: Some(Duration::from_secs(5)),
-                    jitter: Some(Jitter::Equal),
+                    jitter: Some(proto::Jitter::Equal),
                 },
                 retry_on: vec![
-                    RetryOn::NoResponders,
-                    RetryOn::Overloaded,
-                    RetryOn::AttemptTimeout
+                    proto::RetryOn::NoResponders,
+                    proto::RetryOn::Overloaded,
+                    proto::RetryOn::AttemptTimeout
                 ],
                 prefer_different_responder: Some(false),
             },
             max_redeliveries: Some(2),
             expose: vec!["internal".to_owned(), "public".to_owned()],
             group_selection: GroupSelectionDefaults {
-                mode: Some(GroupSelectionMode::Targeted),
-                preferred: vec!["a".to_owned(), "b".to_owned()],
+                mode: Some(group_selection::Mode::Targeted),
+                preferred: vec![group("a"), group("b")],
                 target: Some(CelExpression::new("'tenant-' + tenant")),
             },
             collect: CollectDefaults {
-                policy: Some(CollectPolicy::Quorum),
+                policy: Some(collect::Policy::Quorum),
                 quorum: Some(2)
             },
             stream: StreamDefaults {
@@ -112,7 +119,7 @@ forward_token: true
             encrypt_payloads: Some(true),
             inspectable: Some(true),
             log_payloads: Some(false),
-            json_unknown_fields: Some(JsonUnknownFields::Ignore),
+            json_unknown_fields: Some(proto::JsonUnknownFields::Ignore),
             forward_token: Some(true),
         }
     );
@@ -179,4 +186,42 @@ fn op_policy_duration_rejects_missing_unit() {
     let error = parse_with("defaults:\n  op_policy:\n    timeout: \"30\"\n").unwrap_err();
     assert!(error.message().contains("expected a duration"), "{error}");
     assert_eq!(error.location().map(|l| l.line), Some(11));
+}
+
+#[test]
+fn invalid_preferred_group_name_is_a_parse_error_at_its_entry() {
+    let error = parse_with(
+        "defaults:\n  op_policy:\n    group_selection:\n      preferred: [eu-west, Billing]\n",
+    )
+    .expect_err("preferred group name is invalid");
+
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"Billing\", expected a group name (group name must start with a lowercase ASCII letter or digit, found 'B')"
+    );
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 12,
+            column: 28
+        })
+    );
+}
+
+#[test]
+fn unspecified_delivery_is_a_parse_error_at_its_key() {
+    let error = parse_with("defaults:\n  op_policy:\n    delivery: DELIVERY_UNSPECIFIED\n")
+        .expect_err("unspecified delivery is invalid");
+
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"DELIVERY_UNSPECIFIED\", expected one of `AT_MOST_ONCE`, `AT_LEAST_ONCE`"
+    );
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 11,
+            column: 5
+        })
+    );
 }

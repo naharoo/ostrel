@@ -733,6 +733,7 @@ version = "0.1.0"
 name = "ostrel-config"
 version = "0.1.0"
 dependencies = [
+ "ostrel-proto",
  "proptest",
  "serde",
  "serde-saphyr",

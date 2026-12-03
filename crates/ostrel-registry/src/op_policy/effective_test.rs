@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ostrel_config::{
-    ByteSize, CelExpression, CollectPolicy, Delivery, Dispatch, GroupSelectionMode, Jitter,
-    JsonUnknownFields, RetryOn,
-};
+use ostrel_config::{ByteSize, CelExpression};
 use ostrel_proto::ostrel::Quota;
+use ostrel_proto::ostrel::collect::Policy as CollectPolicy;
+use ostrel_proto::ostrel::group_selection::Mode as GroupSelectionMode;
+use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, JsonUnknownFields, RetryOn};
 
 use super::*;
 use crate::op_policy::builtin_policy;

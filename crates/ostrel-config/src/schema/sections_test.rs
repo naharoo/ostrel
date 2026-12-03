@@ -1,8 +1,17 @@
 use std::time::Duration;
 
 use super::*;
-use crate::test_support::{parse_section, section_error};
-use crate::{ByteSize, CelExpression};
+use crate::test_support::{parse_section, parse_with, section_error};
+use crate::{ByteSize, CelExpression, Location, OpGlob};
+use ostrel_proto::identifiers::GroupName;
+
+fn glob(pattern: &str) -> OpGlob {
+    pattern.parse().expect("test op glob is valid")
+}
+
+fn group(name: &str) -> GroupName {
+    name.parse().expect("test group name is valid")
+}
 
 #[test]
 fn responders_defaults_match_the_spec() {
@@ -31,8 +40,8 @@ fn group_override_is_read() {
     assert_eq!(
         groups.overrides,
         [GroupOverride {
-            ops: vec!["acme.orders.v1.*".to_owned()],
-            group: "billing".to_owned(),
+            ops: vec![glob("acme.orders.v1.*")],
+            group: group("billing"),
             group_max_in_flight: 40
         }]
     );
@@ -120,7 +129,7 @@ fn rate_quota_is_read_with_exact_mode_by_default() {
         quota,
         QuotaConfig {
             name: "tenant-rate".to_owned(),
-            ops: vec!["acme.*".to_owned()],
+            ops: vec![glob("acme.*")],
             kind: QuotaKind::Rate,
             key: CelExpression::new("tenant"),
             rate_per_second: Some(200.0),
@@ -186,5 +195,65 @@ fn sdk_defaults_match_the_spec() {
         SdkConfig {
             supported_minor_window: 4
         }
+    );
+}
+
+#[test]
+fn group_override_with_an_invalid_group_name_is_a_parse_error_at_its_key() {
+    let error = parse_with(
+        "groups:\n  overrides:\n    - ops: [\"acme.*\"]\n      group: Billing\n      group_max_in_flight: 4\n",
+    )
+    .expect_err("group name is invalid");
+
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"Billing\", expected a group name (group name must start with a lowercase ASCII letter or digit, found 'B')"
+    );
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 12,
+            column: 7
+        })
+    );
+}
+
+#[test]
+fn group_override_with_an_invalid_op_glob_is_a_parse_error_at_its_entry() {
+    let error = parse_with(
+        "groups:\n  overrides:\n    - ops:\n        - acme.*\n        - \"acme.**\"\n      group: billing\n      group_max_in_flight: 4\n",
+    )
+    .expect_err("op glob is invalid");
+
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"acme.**\", expected an op glob (`**` is not supported; a single `*` already matches across `.` and `/`)"
+    );
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 13,
+            column: 11
+        })
+    );
+}
+
+#[test]
+fn quota_with_an_invalid_op_glob_is_a_parse_error_at_its_entry() {
+    let error = parse_with(
+        "quotas:\n  - name: q\n    ops:\n      - acme.*\n      - \"\"\n    kind: rate\n    key: tenant\n",
+    )
+    .expect_err("op glob is empty");
+
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"\", expected an op glob (an op glob must not be empty)"
+    );
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 13,
+            column: 9
+        })
     );
 }

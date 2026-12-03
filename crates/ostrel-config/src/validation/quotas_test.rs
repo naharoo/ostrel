@@ -1,5 +1,5 @@
 use crate::test_support::{parse_section, valid_config, violation, violations};
-use crate::{ClusterConfig, Condition, OpGlobError, QuotaConfig, QuotaKind, ViolationKind};
+use crate::{ClusterConfig, Condition, QuotaConfig, QuotaKind, ViolationKind};
 
 fn quota(yaml: &str) -> QuotaConfig {
     parse_section(yaml)
@@ -79,19 +79,6 @@ fn rejects_quota_without_op_globs() {
     assert_eq!(
         violations(&with_quotas(vec![unscoped])),
         violation("quotas[0].ops", ViolationKind::Empty)
-    );
-}
-
-#[test]
-fn rejects_invalid_quota_op_glob() {
-    let mut invalid = rate_quota();
-    invalid.ops = vec!["acme.*".to_owned(), String::new()];
-    assert_eq!(
-        violations(&with_quotas(vec![invalid])),
-        violation(
-            "quotas[0].ops[1]",
-            ViolationKind::InvalidOpGlob(OpGlobError::Empty)
-        )
     );
 }
 

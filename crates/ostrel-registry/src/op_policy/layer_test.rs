@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use ostrel_config::{
-    AuthzDefaults, BackoffDefaults, ByteSize, CelExpression, CollectDefaults, CollectPolicy,
-    Delivery, Dispatch, DurationError, GroupSelectionDefaults, GroupSelectionMode,
-    IdempotencyDefaults, Jitter, JsonUnknownFields, OpPolicyDefaults, RetryDefaults, RetryOn,
-    StreamDefaults,
+    AuthzDefaults, BackoffDefaults, ByteSize, CelExpression, CollectDefaults, DurationError,
+    GroupSelectionDefaults, IdempotencyDefaults, OpPolicyDefaults, RetryDefaults, StreamDefaults,
 };
 use ostrel_proto::ostrel as proto;
+use ostrel_proto::ostrel::collect::Policy as CollectPolicy;
+use ostrel_proto::ostrel::group_selection::Mode as GroupSelectionMode;
+use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, JsonUnknownFields, RetryOn};
 use proto::{collect, group_selection, idempotency, quota};
 
 use super::*;
@@ -600,7 +601,7 @@ fn invalid_preferred_group_name_is_rejected() {
 fn empty_cluster_defaults_contribute_nothing() {
     assert_eq!(
         PolicyLayer::from_cluster_defaults(&OpPolicyDefaults::default(), &AuthzDefaults::default()),
-        Ok(PolicyLayer::empty(SourceLayer::Cluster))
+        PolicyLayer::empty(SourceLayer::Cluster)
     );
 }
 
@@ -632,7 +633,7 @@ fn every_cluster_default_is_read_into_the_cluster_layer() {
         expose: vec!["public".to_owned()],
         group_selection: GroupSelectionDefaults {
             mode: Some(GroupSelectionMode::Preferred),
-            preferred: vec!["eu-west".to_owned()],
+            preferred: vec![group("eu-west")],
             target: Some(CelExpression::new("tenant")),
         },
         collect: CollectDefaults {
@@ -659,8 +660,7 @@ fn every_cluster_default_is_read_into_the_cluster_layer() {
         forward_token: Some(true),
     };
 
-    let layer = PolicyLayer::from_cluster_defaults(&defaults, &AuthzDefaults::default())
-        .expect("defaults are valid");
+    let layer = PolicyLayer::from_cluster_defaults(&defaults, &AuthzDefaults::default());
 
     let expected = PolicyLayer {
         dispatch: Some(Dispatch::Broadcast),
@@ -713,8 +713,7 @@ fn cluster_authz_rules_that_differ_from_the_builtin_rules_are_cluster_values() {
         ..AuthzDefaults::default()
     };
 
-    let layer = PolicyLayer::from_cluster_defaults(&OpPolicyDefaults::default(), &authz)
-        .expect("defaults are valid");
+    let layer = PolicyLayer::from_cluster_defaults(&OpPolicyDefaults::default(), &authz);
 
     assert_eq!(layer.authz_call, Some(CelExpression::new("true")));
     assert_eq!(layer.authz_serve, None);
@@ -729,8 +728,7 @@ fn every_cluster_authz_rule_is_read() {
         default_cancel: CelExpression::new("false"),
     };
 
-    let layer = PolicyLayer::from_cluster_defaults(&OpPolicyDefaults::default(), &authz)
-        .expect("defaults are valid");
+    let layer = PolicyLayer::from_cluster_defaults(&OpPolicyDefaults::default(), &authz);
 
     assert_eq!(layer.authz_call, Some(CelExpression::new("true")));
     assert_eq!(
@@ -738,32 +736,6 @@ fn every_cluster_authz_rule_is_read() {
         Some(CelExpression::new("client.id != ''"))
     );
     assert_eq!(layer.authz_cancel, Some(CelExpression::new("false")));
-}
-
-#[test]
-fn invalid_cluster_preferred_group_name_is_rejected() {
-    let defaults = OpPolicyDefaults {
-        group_selection: GroupSelectionDefaults {
-            preferred: vec![String::new()],
-            ..GroupSelectionDefaults::default()
-        },
-        ..OpPolicyDefaults::default()
-    };
-
-    let invalid = PolicyLayer::from_cluster_defaults(&defaults, &AuthzDefaults::default())
-        .expect_err("group name is invalid");
-
-    assert_eq!(
-        invalid.problems,
-        [OptionError {
-            layer: SourceLayer::Cluster,
-            field: PolicyField::GroupSelectionPreferred,
-            kind: OptionErrorKind::InvalidGroupName {
-                text: String::new(),
-                source: GroupNameError::Empty,
-            },
-        }]
-    );
 }
 
 #[test]
