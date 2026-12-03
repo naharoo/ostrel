@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::ops::Bound;
 
 use ostrel_backend::BackendError;
@@ -8,6 +9,7 @@ use ostrel_backend::types::{
 };
 use ostrel_proto::identifiers::{GroupName, OpId, RegId, Ts};
 
+use super::sweep::batch_size;
 use super::time::{TtlError, expires_at};
 
 /// Registrations and their leases. An entry whose lease has ended stays until it is replaced or deregistered,
@@ -162,6 +164,22 @@ impl MembershipState {
             .remove(reg_id)
             .filter(|lease| lease.is_live(now))
             .map(|lease| lease.registration.ops)
+    }
+
+    /// Removes up to `batch` registrations whose lease has ended at `now`, and returns them.
+    pub(crate) fn sweep(&mut self, now: Ts, batch: NonZeroU32) -> Vec<Registration> {
+        let expired: Vec<RegId> = self
+            .registrations
+            .iter()
+            .filter(|(_, lease)| !lease.is_live(now))
+            .map(|(reg_id, _)| *reg_id)
+            .take(batch_size(batch))
+            .collect();
+        expired
+            .iter()
+            .filter_map(|reg_id| self.registrations.remove(reg_id))
+            .map(|lease| lease.registration)
+            .collect()
     }
 
     /// One entry per group with live registrations serving `op`, by group name.

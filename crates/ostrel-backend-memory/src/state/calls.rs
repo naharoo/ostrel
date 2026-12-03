@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, CallRecord, CallState, DispatchSpec, Invocation, NewCall, Target,
+    AttemptRecord, CallRecord, CallState, DispatchSpec, Invocation, NewCall, StoredResult, Target,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -13,6 +14,7 @@ use super::call_snapshot::{CallSnapshot, CallSnapshotError};
 use super::outcomes::of_code;
 use super::queues::QueuedInvocation;
 use super::stored_call::StoredCall;
+use super::sweep::{batch_size, count};
 use crate::error::{MemoryBackendError, UnsupportedFeature};
 
 /// Call records with their branches and attempts. Every call is unicast: Broadcast is refused at admission.
@@ -97,8 +99,9 @@ pub(crate) enum DeadlineCompletion {
 }
 
 impl CallsState {
+    /// An expired call no longer holds its call id, which is admitted as a new call.
     pub(crate) fn admit(&mut self, call: NewCall, now: Ts) -> Result<Admitted, AdmitCallError> {
-        if let Some(stored) = self.calls.get(&call.call_id) {
+        if let Some(stored) = self.live(&call.call_id, now) {
             return if *stored.admitted() == call {
                 Ok(Admitted::Replayed)
             } else {
@@ -113,12 +116,59 @@ impl CallsState {
         Ok(Admitted::New)
     }
 
-    pub(crate) fn record(&self, call_id: &CallId) -> Option<CallRecord> {
-        self.calls.get(call_id).map(StoredCall::record)
+    pub(crate) fn record(&self, call_id: &CallId, now: Ts) -> Option<CallRecord> {
+        self.live(call_id, now).map(StoredCall::record)
     }
 
-    pub(crate) fn get_mut(&mut self, call_id: &CallId) -> Option<&mut StoredCall> {
-        self.calls.get_mut(call_id)
+    pub(crate) fn result(&self, call_id: &CallId, now: Ts) -> Option<StoredResult> {
+        self.live(call_id, now).and_then(StoredCall::result)
+    }
+
+    /// The call, unless it has expired by `now`: every read treats an expired call as absent.
+    fn live(&self, call_id: &CallId, now: Ts) -> Option<&StoredCall> {
+        self.calls
+            .get(call_id)
+            .filter(|stored| !stored.is_expired(now))
+    }
+
+    pub(crate) fn get_mut(&mut self, call_id: &CallId, now: Ts) -> Option<&mut StoredCall> {
+        self.calls
+            .get_mut(call_id)
+            .filter(|stored| !stored.is_expired(now))
+    }
+
+    /// Removes up to `batch` calls that have expired by `now`; how many it removed.
+    pub(crate) fn sweep(&mut self, now: Ts, batch: NonZeroU32) -> u64 {
+        let expired: Vec<CallId> = self
+            .calls
+            .iter()
+            .filter(|(_, stored)| stored.is_expired(now))
+            .map(|(call_id, _)| *call_id)
+            .take(batch_size(batch))
+            .collect();
+        for call_id in &expired {
+            self.calls.remove(call_id);
+        }
+        count(expired.len())
+    }
+
+    /// Drops the results of up to `batch` calls that have expired by `now` and still keep one; how many it
+    /// dropped. The calls themselves stay until a calls sweep.
+    pub(crate) fn sweep_results(&mut self, now: Ts, batch: NonZeroU32) -> u64 {
+        let mut dropped = 0;
+        for stored in self
+            .calls
+            .values_mut()
+            .filter(|stored| stored.is_expired(now))
+        {
+            if dropped == batch_size(batch) {
+                break;
+            }
+            if stored.drop_result() {
+                dropped += 1;
+            }
+        }
+        count(dropped)
     }
 
     /// Moves an `ADMITTED` call to `QUEUED` at the dispatched attempt and returns the invocation to enqueue; any
@@ -134,7 +184,7 @@ impl CallsState {
             .calls
             .get_mut(call_id)
             .filter(|stored| stored.state() == CallState::Admitted)
-            .map(|stored| stored.queue(spec.attempt, group)))
+            .map(|stored| stored.queue(spec.attempt, group, spec.queue_expires_at)))
     }
 
     /// Records the claimed attempt and moves its call to `RUNNING`; `None` unless the attempt is the current one
@@ -161,8 +211,7 @@ impl CallsState {
     /// Completes a call without a claimed attempt `DEADLINE_EXCEEDED` once Backend time has reached its deadline.
     pub(crate) fn complete_at_deadline(&mut self, call_id: &CallId, now: Ts) -> DeadlineCompletion {
         let Some(stored) = self
-            .calls
-            .get_mut(call_id)
+            .get_mut(call_id, now)
             .filter(|stored| now >= stored.admitted().deadline)
         else {
             return DeadlineCompletion::Stale;
@@ -172,7 +221,7 @@ impl CallsState {
             CallState::Running => DeadlineCompletion::AttemptRunning,
             CallState::Admitted | CallState::Waiting | CallState::Queued | CallState::Backoff => {
                 let (_outcome, effects) =
-                    stored.complete_unclaimed(&of_code(OutcomeCode::DeadlineExceeded));
+                    stored.complete_unclaimed(&of_code(OutcomeCode::DeadlineExceeded), now);
                 DeadlineCompletion::Completed {
                     queued: effects.dequeued,
                 }

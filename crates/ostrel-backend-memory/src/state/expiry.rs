@@ -55,6 +55,16 @@ impl ExpiryState {
         }
     }
 
+    /// Removes the entries of `kind` with these ids, claimed or not, whose subjects need no action; unknown ids
+    /// are skipped.
+    pub(crate) fn ack(&mut self, kind: ExpiryKind, ids: &[ExpiryId]) {
+        if let Some(index) = self.indexes.get_mut(&kind) {
+            for id in ids {
+                index.remove(id);
+            }
+        }
+    }
+
     /// Moves an existing entry to `due_at` if that is earlier; an absent entry stays absent.
     pub(crate) fn bring_forward(&mut self, kind: ExpiryKind, id: &ExpiryId, due_at: Ts) {
         let Some(index) = self.indexes.get_mut(&kind) else {

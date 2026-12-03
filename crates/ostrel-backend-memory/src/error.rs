@@ -25,6 +25,7 @@ pub enum UnsupportedFeature {
     Retries,
     Waiting,
     Streams,
+    RevisionRetention,
 }
 
 impl fmt::Display for UnsupportedFeature {
@@ -39,6 +40,7 @@ impl fmt::Display for UnsupportedFeature {
             Self::Retries => "retries and redelivery",
             Self::Waiting => "waiting for a live registration",
             Self::Streams => "streams",
+            Self::RevisionRetention => "revision retention",
         })
     }
 }

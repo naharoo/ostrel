@@ -50,7 +50,7 @@ impl State {
             }
         }
         let reported = ReportedResult::parse(result)?;
-        let Some(stored) = self.calls.get_mut(&attempt_ref.call_id) else {
+        let Some(stored) = self.calls.get_mut(&attempt_ref.call_id, now) else {
             return Ok(Completion::Gone);
         };
         let (completion, effects) = stored.complete_result(attempt_ref, reported, now);
