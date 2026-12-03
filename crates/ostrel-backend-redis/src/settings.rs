@@ -63,6 +63,8 @@ pub enum SettingsError {
     CaFileInvalid(#[source] InvalidPem),
     #[error("backend.redis.tls.ca_file holds no PEM certificate")]
     CaFileWithoutCertificates,
+    #[error("backend.redis.tls.ca_file holds a certificate that cannot be trusted as an authority")]
+    CaFileUntrustworthy(#[source] rustls::Error),
     #[error("cannot read backend.redis.tls.client_cert.cert_file")]
     ClientCertFile(#[source] SecretResolutionError),
     #[error("backend.redis.tls.client_cert.cert_file is not valid PEM")]
@@ -76,11 +78,6 @@ pub enum SettingsError {
     ClientKeyInvalid,
     #[error("backend.redis.tls.client_cert.key is not the key of the certificate in cert_file")]
     ClientKeyMismatch(#[source] rustls::Error),
-    #[error("invalid TLS settings")]
-    Tls {
-        #[source]
-        source: RedisError,
-    },
     #[error(transparent)]
     KeyPrefix(#[from] KeyPrefixError),
     #[error("backend.redis.pool_size must be at least 1")]
