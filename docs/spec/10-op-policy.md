@@ -43,6 +43,8 @@
 | `json_unknown_fields` | `REJECT` | yes | yes | no | — |
 | `forward_token` | false | yes | yes | no | — |
 
+A layer sets or overrides a field; it never unsets one. Once the cluster defaults or `(ostrel.service_defaults)` set a field, every op below inherits it and cannot clear it, and an empty list in a lower layer means "not set here", not "empty". A setting that does not suit every op of a layer belongs on the rpcs that need it: idempotency in `(ostrel.service_defaults)` makes every streaming rpc of the service break `IDEMPOTENCY_REQUIRES_UNARY`, and a cluster default `group_selection.target` makes every op not in `TARGETED` mode break `TARGET_ONLY_TARGETED`.
+
 ## 10.2 Policy snapshot
 
 At admission, the node serializes the effective policy (after caller tightening) into the call record (`policy` field, protobuf `ostrel.internal.v1.PolicySnapshot` [SD]) together with the contract revision number and content hash. Because the group is not always known at admission (`ANY` selection, unassigned queues), the snapshot carries `group_max_in_flight` as a **map** `{default, per_group: {group → limit}}` resolved from the op policy and `config.groups.overrides`; the limit for a group is looked up when an invocation is claimed. Every later decision about that call (retries, redelivery, dedup behaviour, stream limits, retention) uses the snapshot, never the current registry state.
