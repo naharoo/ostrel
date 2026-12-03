@@ -35,7 +35,7 @@ Uniqueness covers every address the node binds: each listener, `control.bind` an
 
 | Rule | Choice |
 |---|---|
-| Listeners | At least one. Names non-empty and unique. `expose` non-empty with non-empty labels. `http` only on `http` listeners. `cors.allowed_origins` non-empty when `cors` is present. `trusted_proxies` entries are `address/prefix` CIDRs with a prefix of at most 32 (IPv4) or 128 (IPv6) |
+| Listeners | At least one. Names non-empty and unique. `expose` non-empty with non-empty labels. `http` only on `http` listeners. `cors.allowed_origins` non-empty when `cors` is present. `trusted_proxies` entries are parsed as `Cidr` values when the file is read (amended by [ADR 0063](0063-oauth-routes-on-data-listeners.md)), so a malformed one is a parse error, not a violation |
 | Backend | `redis` required with `kind: redis` and forbidden with `kind: memory`. `sentinel` required in `sentinel` mode and forbidden in `standalone`; `master_name` and `nodes` non-empty. `tls.ca_file` and `tls.insecure_skip_verify` only with `tls.enabled` |
 | `control.public_url` | Required when `control.ui.enabled`. When set (UI on or off) it is an absolute `http://` or `https://` URL with a host and no whitespace. `https` is not enforced so that local development works |
 | `heartbeat_interval ≤ lease_ttl / 3` | Checked exactly as `3 × heartbeat_interval ≤ lease_ttl`, with no rounding; an interval too large to triple is a violation |

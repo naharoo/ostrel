@@ -74,11 +74,11 @@ listeners:                           # REQUIRED, ≥1 data listener
     max_connections: int             # [SD] 10000
     max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc)
     keepalive: { interval: duration, timeout: duration }
+    trusted_proxies: [cidr]          # proxies whose X-Forwarded-For names the client: audit/logs, token endpoint per-IP limit (§25.2.1)
     http:                            # kind: http only
       sse_keepalive_interval: duration           # [SD] 15s
       max_sync_wait: duration        # [SD] 60s; longer sync requests are auto-converted to async (§24.3)
       max_body_bytes: size           # [SD] = caps.max_request_bytes
-      trusted_proxies: [cidr]        # for X-Forwarded-For in audit/logs
       cors:                          # [SD] optional; absent = CORS disabled (§24.9)
         allowed_origins: [string]
         max_age: duration
