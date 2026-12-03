@@ -228,3 +228,34 @@ fn connect_failures_say_what_went_wrong() {
         "cannot load the `now` script into Redis"
     );
 }
+
+#[test]
+fn a_feature_beyond_the_core_loop_is_an_internal_error_naming_it() {
+    let error = BackendError::from(RedisBackendError::Unsupported {
+        feature: UnsupportedFeature::Dedup,
+    });
+
+    let BackendError::Internal { source } = &error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    assert_eq!(
+        source.to_string(),
+        "the Redis backend does not support deduplication yet"
+    );
+}
+
+#[test]
+fn every_unsupported_feature_has_its_name() {
+    let names = [
+        (UnsupportedFeature::Dedup, "deduplication"),
+        (UnsupportedFeature::ExactQuotas, "EXACT-mode quotas"),
+        (UnsupportedFeature::GroupMaxInFlight, "group_max_in_flight"),
+        (UnsupportedFeature::Broadcast, "Broadcast dispatch"),
+        (UnsupportedFeature::UnassignedQueue, "the unassigned queue"),
+        (UnsupportedFeature::AvoidSession, "avoid_session"),
+    ];
+
+    for (feature, name) in names {
+        assert_eq!(feature.to_string(), name);
+    }
+}

@@ -1,8 +1,12 @@
 //! A Redis implementation of the Backend port, for Redis OSS and Valkey, standalone or behind Sentinel.
 
+mod admission;
 mod backend;
+mod call_record;
+mod claim;
 mod connection;
 mod contracts;
+mod dispatch;
 mod error;
 mod eviction;
 mod expiry;
@@ -12,6 +16,7 @@ mod membership;
 mod nodes;
 mod notifications;
 mod reply;
+mod resolution;
 mod scripts;
 mod settings;
 #[cfg(test)]

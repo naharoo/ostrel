@@ -71,6 +71,74 @@ fn reads_a_membership_change() {
 }
 
 #[test]
+fn reads_an_enqueued_invocation_of_a_group_queue_or_the_unassigned_queue() {
+    assert_eq!(
+        decode_event(
+            br#"{"event":"Enqueued","op":"acme.orders.v1.Orders\/Create","group":"default"}"#
+        ),
+        Ok(Event::Enqueued {
+            op: create(),
+            group: QueueGroup::Group("default".parse().unwrap()),
+        })
+    );
+    assert_eq!(
+        decode_event(br#"{"event":"Enqueued","op":"acme.orders.v1.Orders\/Create","group":"*"}"#),
+        Ok(Event::Enqueued {
+            op: create(),
+            group: QueueGroup::Unassigned,
+        })
+    );
+}
+
+#[test]
+fn reads_a_call_change() {
+    let call_id = ostrel_proto::identifiers::CallId::generate();
+    let payload = format!(r#"{{"event":"CallChanged","call_id":"{call_id}","state":"QUEUED"}}"#);
+
+    assert_eq!(
+        decode_event(payload.as_bytes()),
+        Ok(Event::CallChanged {
+            call_id,
+            state: CallState::Queued,
+        })
+    );
+}
+
+#[test]
+fn a_queue_or_call_change_with_an_invalid_field_is_no_event() {
+    let call_id = ostrel_proto::identifiers::CallId::generate();
+    let cases = [
+        (
+            br#"{"event":"Enqueued","op":"acme.orders.v1.Orders\/Create","group":"not a group"}"#
+                .to_vec(),
+            "group",
+            "not a group",
+        ),
+        (
+            br#"{"event":"CallChanged","call_id":"c_x","state":"QUEUED"}"#.to_vec(),
+            "call_id",
+            "c_x",
+        ),
+        (
+            format!(r#"{{"event":"CallChanged","call_id":"{call_id}","state":"queued"}}"#)
+                .into_bytes(),
+            "state",
+            "queued",
+        ),
+    ];
+
+    for (payload, field, value) in cases {
+        assert_eq!(
+            decode_event(&payload),
+            Err(EventPayloadError::InvalidField {
+                field,
+                value: value.to_owned(),
+            })
+        );
+    }
+}
+
+#[test]
 fn a_payload_that_is_not_an_object_of_text_fields_is_no_event() {
     for payload in [
         &b"not json"[..],
