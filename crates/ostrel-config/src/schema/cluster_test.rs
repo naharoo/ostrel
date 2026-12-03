@@ -140,7 +140,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_backend(&format!("{redis}    tls:\n      bogus: 1\n")),
-            "unknown field `bogus`, expected one of enabled, ca_file, insecure_skip_verify",
+            "unknown field `bogus`, expected one of enabled, ca_file, client_cert, insecure_skip_verify",
         ),
         (
             with_listener_lines("    bogus: 1\n"),
