@@ -15,26 +15,30 @@ fn unknown(name: &str) -> Result<Shape, CompileError> {
 
 #[test]
 fn standard_global_function_resolves() {
-    assert!(catalogue().resolve("size", CallStyle::Global, 1).is_ok());
+    assert_eq!(
+        catalogue().resolve("size", CallStyle::Global, 1),
+        Ok(Shape::Dyn)
+    );
 }
 
 #[test]
 fn standard_receiver_function_resolves() {
-    assert!(
-        catalogue()
-            .resolve("startsWith", CallStyle::Receiver, 1)
-            .is_ok()
+    assert_eq!(
+        catalogue().resolve("startsWith", CallStyle::Receiver, 1),
+        Ok(Shape::Dyn)
     );
 }
 
 #[test]
 fn matches_is_part_of_the_dialect_in_both_call_styles() {
-    assert!(
-        catalogue()
-            .resolve("matches", CallStyle::Receiver, 1)
-            .is_ok()
+    assert_eq!(
+        catalogue().resolve("matches", CallStyle::Receiver, 1),
+        Ok(Shape::Dyn)
     );
-    assert!(catalogue().resolve("matches", CallStyle::Global, 2).is_ok());
+    assert_eq!(
+        catalogue().resolve("matches", CallStyle::Global, 2),
+        Ok(Shape::Dyn)
+    );
 }
 
 #[test]
@@ -48,10 +52,9 @@ fn listed_strings_extension_functions_resolve() {
         ("join", 0),
     ];
     for (name, arguments) in calls {
-        assert!(
-            catalogue()
-                .resolve(name, CallStyle::Receiver, arguments)
-                .is_ok(),
+        assert_eq!(
+            catalogue().resolve(name, CallStyle::Receiver, arguments),
+            Ok(Shape::Dyn),
             "{name}"
         );
     }
