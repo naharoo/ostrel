@@ -1,0 +1,151 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::conformance::{FaultyBackend, InjectedFault};
+use ostrel_backend::{BackendError, ManualClock};
+use ostrel_proto::identifiers::Ts;
+
+use super::*;
+use crate::test_backend::{FakeBackend, FakeCall};
+use crate::test_support::{BACKEND_AHEAD, LOCAL_START_MICROS, backend_clock, local_clock};
+
+fn ts(unix_micros: i64) -> Ts {
+    Ts::try_from(unix_micros).unwrap()
+}
+
+/// Whether `error` is the `NotExecuted` failure a `FaultyBackend` injects for an unavailable Backend.
+fn injected_unavailable<T>(result: &Result<T, BackendError>) -> bool {
+    matches!(
+        result,
+        Err(BackendError::NotExecuted { source })
+            if source.downcast_ref::<InjectedFault>() == Some(&InjectedFault::Unavailable)
+    )
+}
+
+fn micros(duration: Duration) -> i64 {
+    i64::try_from(duration.as_micros()).unwrap()
+}
+
+#[tokio::test]
+async fn backend_time_is_the_local_time_corrected_by_the_offset_read_at_sync() {
+    let local = local_clock();
+    let backend = FakeBackend::new(backend_clock());
+
+    let clock = NodeClock::sync(local.clone(), &backend).await.unwrap();
+    local.advance(Duration::from_secs(3)).unwrap();
+
+    assert_eq!(
+        (clock.local_now(), clock.backend_now(), backend.take_calls()),
+        (
+            ts(LOCAL_START_MICROS + 3_000_000),
+            Ok(ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD) + 3_000_000)),
+            vec![FakeCall::Now],
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_backend_behind_the_node_gives_a_negative_offset() {
+    let local = local_clock();
+    local.advance(Duration::from_secs(7)).unwrap();
+    let backend = FakeBackend::new(local_clock());
+
+    let clock = NodeClock::sync(local, &backend).await.unwrap();
+
+    assert_eq!(clock.backend_now(), Ok(ts(LOCAL_START_MICROS)));
+}
+
+#[tokio::test]
+async fn sync_fails_with_the_backend_error_when_backend_time_cannot_be_read() {
+    let backend = FaultyBackend::new(FakeBackend::new(backend_clock()));
+    backend.faults().make_unavailable(1);
+
+    let synced = NodeClock::sync(local_clock(), &backend).await;
+
+    assert!(
+        injected_unavailable(&synced),
+        "{:?}",
+        synced.map(|clock| clock.backend_now())
+    );
+}
+
+#[tokio::test]
+async fn refresh_takes_the_offset_of_the_latest_reading() {
+    let local = local_clock();
+    let remote = backend_clock();
+    let backend = FakeBackend::new(remote.clone());
+    let clock = NodeClock::sync(local, &backend).await.unwrap();
+    remote.advance(Duration::from_secs(60)).unwrap();
+
+    clock.refresh(&backend).await.unwrap();
+
+    assert_eq!(
+        clock.backend_now(),
+        Ok(ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD) + 60_000_000))
+    );
+}
+
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_previous_offset() {
+    let local = local_clock();
+    let remote = backend_clock();
+    let backend = FaultyBackend::new(FakeBackend::new(remote.clone()));
+    let clock = NodeClock::sync(local, &backend).await.unwrap();
+    remote.advance(Duration::from_secs(60)).unwrap();
+    backend.faults().make_unavailable(1);
+
+    let refreshed = clock.refresh(&backend).await;
+
+    assert!(injected_unavailable(&refreshed), "{refreshed:?}");
+    assert_eq!(
+        clock.backend_now(),
+        Ok(ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD)))
+    );
+}
+
+#[tokio::test]
+async fn backend_time_beyond_the_largest_time_is_out_of_range() {
+    let local = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+    let backend = FakeBackend::new(Arc::new(ManualClock::new(ts(i64::MAX - 1))));
+    let clock = NodeClock::sync(local.clone(), &backend).await.unwrap();
+    local.advance(Duration::from_micros(2)).unwrap();
+
+    assert_eq!(
+        clock.backend_now(),
+        Err(BackendTimeOutOfRange {
+            local: ts(2),
+            offset_micros: i64::MAX - 1,
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn follow_refreshes_every_interval_and_survives_a_failed_refresh() {
+    let remote = backend_clock();
+    let backend = FaultyBackend::new(FakeBackend::new(remote.clone()));
+    let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
+    backend.inner().take_calls();
+    remote.advance(Duration::from_secs(60)).unwrap();
+    backend.faults().make_unavailable(1);
+
+    let followed = tokio::time::timeout(
+        BACKEND_TIME_REFRESH_INTERVAL * 2 + Duration::from_secs(5),
+        clock.follow(&backend, BACKEND_TIME_REFRESH_INTERVAL),
+    )
+    .await;
+
+    assert!(followed.is_err(), "follow runs until it is dropped");
+    assert_eq!(
+        (backend.inner().take_calls(), clock.backend_now()),
+        (
+            vec![FakeCall::Now],
+            Ok(ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD) + 60_000_000)),
+        ),
+        "the first refresh failed without reaching the Backend; the second took the new offset"
+    );
+}
+
+#[test]
+fn backend_time_is_refreshed_every_ten_seconds() {
+    assert_eq!(BACKEND_TIME_REFRESH_INTERVAL, Duration::from_secs(10));
+}

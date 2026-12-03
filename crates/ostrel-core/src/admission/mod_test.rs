@@ -1,0 +1,460 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::types::NewCall;
+use ostrel_config::CelExpression;
+use ostrel_config::{MetadataConfig, OpGlob, QuotaConfig, QuotaKind, QuotaMode};
+use ostrel_proto::identifiers::{CallId, NodeId, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason, TraceContext,
+};
+use ostrel_registry::latest_revisions::LatestRevisions;
+
+use super::*;
+use crate::node_clock::NodeClock;
+use crate::test_backend::{FakeBackend, FakeCall};
+use crate::test_support::{
+    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults,
+    backend_clock, cel_compiler, client_auth, config, create_order_payload, listener, local_clock,
+    op, orders_revision, synced_revisions, system_time, tenant_expression,
+};
+
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+
+struct Fixture {
+    backend: FakeBackend,
+    latest: Arc<LatestRevisions>,
+    clock: NodeClock,
+    local: Arc<ostrel_backend::ManualClock>,
+    request: AdmissionRequest,
+}
+
+async fn fixture() -> Fixture {
+    let backend = FakeBackend::new(backend_clock());
+    backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let local = local_clock();
+    let clock = NodeClock::sync(local.clone(), &backend).await.unwrap();
+    let request = AdmissionRequest {
+        op: CREATE.to_owned(),
+        listener: listener("internal"),
+        client_token: Some(access_token("orders-app", system_time(start()))),
+        user_token: None,
+        payload: Some(valid_payload()),
+        type_name: None,
+        metadata: BTreeMap::new(),
+        options: CallOptions::default(),
+        node_id: NodeId::generate(),
+        trace: TraceContext::default(),
+    };
+    Fixture {
+        backend,
+        latest,
+        clock,
+        local,
+        request,
+    }
+}
+
+fn start() -> Ts {
+    Ts::try_from(LOCAL_START_MICROS).unwrap()
+}
+
+fn valid_payload() -> Vec<u8> {
+    create_order_payload(2)
+}
+
+fn pipeline<'a>(fixture: &'a Fixture) -> AdmissionPipeline<'a> {
+    AdmissionPipeline::new(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.clock,
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &cel_compiler(),
+        &config().metadata,
+        &housekeeping(),
+        &cluster_quotas(),
+        fixture.request.node_id.clone(),
+    )
+}
+
+fn housekeeping() -> HousekeepingConfig {
+    config().housekeeping
+}
+
+fn cluster_quotas() -> Vec<QuotaConfig> {
+    Vec::new()
+}
+
+fn rejected(code: OutcomeCode, reason: RejectReason, detail: &str) -> Outcome {
+    Outcome {
+        code: code.into(),
+        executed: Executed::No.into(),
+        reject_reason: reason.into(),
+        detail: detail.to_owned(),
+        ..Outcome::default()
+    }
+}
+
+#[tokio::test]
+async fn a_call_is_admitted_with_its_deadline_from_backend_time() {
+    let fixture = fixture().await;
+
+    let admitted = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+    let expected_deadline =
+        Ts::try_from(LOCAL_START_MICROS + i64::try_from(BACKEND_AHEAD.as_micros()).unwrap())
+            .unwrap()
+            .unix_micros()
+            + 30_000_000;
+    assert_eq!(
+        admitted.map(|admitted| (admitted.call_id, admitted.deadline.unix_micros())),
+        Ok((
+            admitted
+                .as_ref()
+                .map(|admitted| admitted.call_id)
+                .unwrap_or_default(),
+            expected_deadline
+        ))
+    );
+    assert_eq!(
+        admitted.map(|admitted| admitted.effective_timeout),
+        Ok(Duration::from_secs(30))
+    );
+    assert_eq!(admitted.map(|admitted| admitted.revision), Ok(1));
+}
+
+#[tokio::test]
+async fn the_admitted_call_is_the_one_the_backend_stored() {
+    let fixture = fixture().await;
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let stored = fixture.backend.admitted();
+    assert_eq!(stored.len(), 1);
+    let (call, _) = &stored[0];
+    assert_eq!(call.call_id, admitted.call_id);
+    assert_eq!(call.op, op(CREATE));
+    assert_eq!(call.record.contract, "acme.orders.v1");
+    assert_eq!(call.record.revision, 1);
+    assert_eq!(call.record.tenant, "acme");
+    assert_eq!(call.record.client_id, "orders-app");
+    assert_eq!(call.record.scope, "tenant:acme");
+    assert_eq!(
+        call.record.exchange_pattern,
+        ExchangePattern::RequestResponse.into()
+    );
+    assert_eq!(
+        call.record.policy.as_ref().map(|policy| policy.timeout_ms),
+        Some(30_000)
+    );
+}
+
+#[tokio::test]
+async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit() {
+    let cases: Vec<(&str, Box<dyn Fn(&mut Fixture)>, Outcome, Vec<FakeCall>)> = vec![
+        (
+            "an unauthenticated caller",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.client_token = None;
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::Unauthenticated,
+                "the client access token is missing",
+            ),
+            Vec::new(),
+        ),
+        (
+            "an op that does not exist",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Cancel".to_owned();
+            }),
+            rejected(OutcomeCode::Rejected, RejectReason::NotFound, "unknown op"),
+            Vec::new(),
+        ),
+        (
+            "an op the listener does not serve",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Lookup".to_owned();
+            }),
+            rejected(OutcomeCode::Rejected, RejectReason::NotFound, "unknown op"),
+            Vec::new(),
+        ),
+        (
+            "an op that is invalid under the current configuration",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Slow".to_owned();
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::PolicyInvalid,
+                "the op is invalid under the current configuration",
+            ),
+            Vec::new(),
+        ),
+        (
+            "an exchange pattern the listener cannot carry",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Upload".to_owned();
+                fixture.request.listener = listener("public");
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::Unsupported,
+                "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
+            ),
+            Vec::new(),
+        ),
+        (
+            "an exchange pattern the core does not support yet",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Watch".to_owned();
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::Unsupported,
+                "the REQUEST_STREAM exchange pattern is not supported yet",
+            ),
+            Vec::new(),
+        ),
+        (
+            "a payload over the op's limit",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Small".to_owned();
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::PayloadTooLarge,
+                "payload is 7 bytes, over the limit of 4 bytes",
+            ),
+            Vec::new(),
+        ),
+        (
+            "metadata that is not allowed",
+            Box::new(|fixture: &mut Fixture| {
+                fixture
+                    .request
+                    .metadata
+                    .insert("x-other".to_owned(), "1".to_owned());
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                "metadata key `x-other` does not start with an allowed prefix",
+            ),
+            Vec::new(),
+        ),
+        (
+            "a caller the op's rule denies",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Bulk".to_owned();
+                fixture.request.payload = Some(create_order_payload(20));
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::PermissionDenied,
+                "permission denied",
+            ),
+            Vec::new(),
+        ),
+        (
+            "a timeout that is not positive",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.options.timeout = Some(Duration::ZERO);
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                "the caller's timeout is not positive",
+            ),
+            Vec::new(),
+        ),
+        (
+            "a target group the op does not select",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.options.target_group = Some("tenant-acme".parse().unwrap());
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                "the op does not select target groups",
+            ),
+            Vec::new(),
+        ),
+    ];
+
+    for (what, change, expected, expected_calls) in cases {
+        let mut fixture = fixture().await;
+        change(&mut fixture);
+        fixture.backend.take_calls();
+
+        let outcome = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .map_err(AdmissionError::outcome)
+            .unwrap_err();
+
+        assert_eq!(outcome, expected, "{what}");
+        assert_eq!(
+            fixture.backend.take_calls(),
+            expected_calls,
+            "{what} writes nothing to the backend"
+        );
+        assert_eq!(
+            fixture.backend.admitted(),
+            Vec::new(),
+            "{what} creates no call record"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_backend_is_read_for_time_before_the_call_is_admitted() {
+    let fixture = fixture().await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let calls = fixture.backend.take_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], FakeCall::Now);
+    assert!(matches!(calls[1], FakeCall::Admit(_)));
+}
+
+#[tokio::test]
+async fn an_admitted_call_is_admitted_once_and_a_replay_returns_the_same_call() {
+    let fixture = fixture().await;
+
+    let first = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+    let second = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(first.call_id, second.call_id);
+    assert_eq!(fixture.backend.admitted().len(), 1);
+}
+
+#[tokio::test]
+async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_retries() {
+    let fixture = fixture().await;
+    fixture.backend.script_admits(vec![
+        crate::test_backend::AdmitReply::NotExecuted,
+        crate::test_backend::AdmitReply::NotExecuted,
+    ]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let calls = fixture.backend.take_calls();
+    let mut call_ids = calls
+        .iter()
+        .filter_map(|call| match call {
+            FakeCall::Admit(call) => Some(call.call_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let first = call_ids.remove(0);
+    assert_eq!(call_ids, vec![first; 2]);
+    assert_eq!(first, admitted.call_id);
+}
+
+#[tokio::test]
+async fn a_backend_that_never_admits_ends_the_call_unavailable() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::NotExecuted; 3]);
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(AdmissionError::outcome)
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Unavailable.into(),
+            executed: Executed::No.into(),
+            detail: "the backend is unavailable".to_owned(),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(fixture.backend.admitted(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_backend_that_admits_without_its_reply_ends_the_call_internal_with_the_call_id() {
+    let fixture = fixture().await;
+    fixture.backend.script_admits(vec![
+        crate::test_backend::AdmitReply::Ambiguous { executed: true },
+        crate::test_backend::AdmitReply::Ambiguous { executed: true },
+        crate::test_backend::AdmitReply::Ambiguous { executed: true },
+    ]);
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(AdmissionError::outcome)
+        .unwrap_err();
+
+    assert_eq!(outcome.code, OutcomeCode::Internal.into());
+    assert_eq!(outcome.executed, Executed::Unknown.into());
+    assert_eq!(outcome.detail_code, "BACKEND_AMBIGUOUS");
+    assert!(outcome.call_id.starts_with("c_"));
+}
+
+#[tokio::test]
+async fn a_local_quota_of_the_cluster_is_not_supported_yet() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Create".to_owned();
+
+    let pipeline = AdmissionPipeline::new(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.clock,
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &cel_compiler(),
+        &config().metadata,
+        &housekeeping(),
+        &[QuotaConfig {
+            name: "per-tenant".to_owned(),
+            ops: vec!["acme.orders.*".parse().unwrap()],
+            kind: QuotaKind::Rate,
+            key: CelExpression::new("tenant"),
+            rate_per_second: Some(10.0),
+            burst: Some(10),
+            max_in_flight: None,
+            mode: QuotaMode::default(),
+        }],
+        fixture.request.node_id.clone(),
+    );
+
+    let outcome = pipeline
+        .admit(fixture.request.clone())
+        .await
+        .map_err(AdmissionError::outcome)
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::Unsupported,
+            "quotas are not supported yet"
+        )
+    );
+}

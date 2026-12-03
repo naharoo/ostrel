@@ -1824,6 +1824,23 @@ version = "0.1.0"
 [[package]]
 name = "ostrel-core"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "ostrel-auth",
+ "ostrel-backend",
+ "ostrel-config",
+ "ostrel-proto",
+ "ostrel-registry",
+ "prost",
+ "prost-reflect",
+ "prost-types",
+ "protox",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "ostrel-crypto"

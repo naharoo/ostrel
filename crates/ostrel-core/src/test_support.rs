@@ -1,0 +1,353 @@
+//! A cluster, a contract, Clients and clocks shared by the core's unit tests.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use bytes::Bytes;
+use ostrel_auth::authz::AuthzDefaultRules;
+use ostrel_auth::cel::{CelCompiler, CelLimits};
+use ostrel_auth::client::{
+    AccessTokenSettings, AccessTokens, ClientAuth, ClientRegistry, Federation, JwksRefreshPolicy,
+    SigningKeySet,
+};
+use ostrel_auth::tenancy::TenantExpression;
+use ostrel_backend::ManualClock;
+use ostrel_backend::types::{Revision, RevisionMeta, RevisionNumber};
+use ostrel_config::{
+    ClientAuthConfig, ClientEntry, ClientMethods, ClusterConfig, ConfigDuration, ListenerConfig,
+    SecretRef, SecretSource,
+};
+use ostrel_proto::canonical_descriptor_set::canonicalize;
+use ostrel_proto::identifiers::{OpId, Ts};
+use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
+use ostrel_registry::ContractRules;
+use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_registry::op_policy::ClusterPolicy;
+use prost::Message as _;
+use protox::Compiler;
+use protox::file::{
+    ChainFileResolver, DescriptorSetFileResolver, File, FileResolver, GoogleFileResolver,
+};
+use serde_json::json;
+
+use crate::test_backend::FakeBackend;
+
+/// The local clock of the node under test: 2027-01-15T08:00:00Z.
+pub(crate) const LOCAL_START_MICROS: i64 = 1_800_000_000_000_000;
+/// The Backend's clock runs this far ahead of the node's.
+pub(crate) const BACKEND_AHEAD: Duration = Duration::from_secs(5);
+
+const ISSUER: &str = "https://ostrel.internal.acme.com";
+const P256_D: &str = "vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc";
+const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
+const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
+
+/// Listener `internal` (grpc) serves `internal`, `public` (http) serves `public`, `anonymous` (grpc) serves
+/// `internal` without client auth. Calls are allowed to `orders-app` by default; the tenant comes from the
+/// Client's `tenant` label. Timeouts are capped at one minute.
+pub(crate) const CLUSTER_YAML: &str = r#"
+cluster:
+  name: test
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+    expose: [internal]
+  - name: public
+    kind: http
+    bind: 0.0.0.0:7701
+    expose: [public]
+  - name: anonymous
+    kind: grpc
+    bind: 0.0.0.0:7702
+    expose: [internal]
+    require_client_auth: false
+caps:
+  max_timeout: 1m
+auth:
+  authz:
+    default_call: "client.id == 'orders-app'"
+metadata:
+  allowed_prefixes: ["x-acme-"]
+  max_entries: 3
+  max_total_bytes: 64
+"#;
+
+/// The `acme.orders.v1` contract the admission tests call. `Slow` and `SlowPublic` exceed the timeout cap and
+/// `Garbled`'s options do not read, so all three are INVALID.
+pub(crate) const ORDERS_CONTRACT: &str = r#"
+message CreateOrder { string sku = 1; uint32 quantity = 2; }
+message Order { string id = 1; }
+service Orders {
+  rpc Create(CreateOrder) returns (Order);
+  rpc Watch(CreateOrder) returns (stream Order);
+  rpc Upload(stream CreateOrder) returns (Order) { option (ostrel.op) = { expose: ["internal", "public"] }; }
+  rpc Lookup(CreateOrder) returns (Order) { option (ostrel.op) = { expose: ["public"] }; }
+  rpc Legacy(CreateOrder) returns (Order) { option deprecated = true; }
+  rpc Slow(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m" }; }
+  rpc SlowPublic(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m", expose: ["public"] }; }
+  rpc Garbled(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "soon" }; }
+  rpc Small(CreateOrder) returns (Order) { option (ostrel.op) = { max_request_bytes: 4 }; }
+  rpc Bulk(CreateOrder) returns (Order) { option (ostrel.op) = { authz: { call: "request.quantity < 10" } }; }
+  rpc Pinned(CreateOrder) returns (Order) {
+    option (ostrel.op) = { group_selection: { mode: TARGETED, target: "'tenant-' + tenant" } };
+  }
+  rpc Routed(CreateOrder) returns (Order) { option (ostrel.op) = { group_selection: { mode: TARGETED } }; }
+  rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
+}
+"#;
+
+const ORDERS_FILE: &str = "acme/orders/v1/orders.proto";
+const ORDERS_HEADER: &str = r#"
+syntax = "proto3";
+package acme.orders.v1;
+import "ostrel/options.proto";
+"#;
+
+pub(crate) fn config() -> ClusterConfig {
+    ClusterConfig::from_yaml(CLUSTER_YAML).expect("test config parses")
+}
+
+pub(crate) fn listener(name: &str) -> ListenerConfig {
+    config()
+        .listeners
+        .into_iter()
+        .find(|listener| listener.name == name)
+        .expect("the test cluster has the listener")
+}
+
+pub(crate) fn cel_compiler() -> CelCompiler {
+    CelCompiler::new(
+        CelLimits::new(4096, 100_000, Duration::from_millis(100)).expect("test limits are valid"),
+    )
+}
+
+pub(crate) fn rules() -> Arc<ContractRules> {
+    let config = config();
+    Arc::new(ContractRules::new(
+        ClusterPolicy::from_config(&config).expect("test cluster policy is valid"),
+        cel_compiler(),
+        config.listeners,
+    ))
+}
+
+pub(crate) fn op(text: &str) -> OpId {
+    text.parse().expect("test OpId is valid")
+}
+
+struct InlineFiles(Vec<(String, String)>);
+
+impl FileResolver for InlineFiles {
+    fn open_file(&self, name: &str) -> Result<File, protox::Error> {
+        self.0
+            .iter()
+            .find(|(file_name, _)| file_name == name)
+            .map_or_else(
+                || Err(protox::Error::file_not_found(name)),
+                |(_, source)| File::from_source(name, source),
+            )
+    }
+}
+
+/// The canonical descriptor set of the `acme.orders.v1` contract whose source after the header is `body`.
+fn orders_descriptor_set(
+    body: &str,
+) -> ostrel_proto::canonical_descriptor_set::CanonicalDescriptorSet {
+    let mut resolver = ChainFileResolver::new();
+    resolver.add(InlineFiles(vec![(
+        ORDERS_FILE.to_owned(),
+        format!("{ORDERS_HEADER}{body}"),
+    )]));
+    resolver.add(
+        DescriptorSetFileResolver::decode(FILE_DESCRIPTOR_SET)
+            .expect("Ostrel's descriptor set decodes"),
+    );
+    resolver.add(GoogleFileResolver::new());
+    let mut compiler = Compiler::with_file_resolver(resolver);
+    compiler
+        .open_files([ORDERS_FILE])
+        .expect("test sources compile");
+    canonicalize(&compiler.descriptor_pool().encode_to_vec())
+        .expect("test descriptor set canonicalizes")
+}
+
+/// Revision `number` of the `acme.orders.v1` contract `body`, as the Backend returns it.
+pub(crate) fn orders_revision(body: &str, number: u32) -> Revision {
+    let canonical = orders_descriptor_set(body);
+    Revision {
+        meta: RevisionMeta {
+            package: "acme.orders.v1".parse().expect("test package is valid"),
+            revision: RevisionNumber::try_from(number).expect("test revision number is valid"),
+            content_hash: canonical.content_hash().clone(),
+            pushed_by: "orders-team".to_owned(),
+            pushed_at: Ts::UNIX_EPOCH,
+            forced: false,
+            change_summary: String::new(),
+        },
+        descriptor_set: Bytes::from(canonical.into_bytes()),
+    }
+}
+
+/// The request payload of a `CreateOrder` with `quantity` items of the SKU `A-1`, encoded.
+pub(crate) fn create_order_payload(quantity: u32) -> Vec<u8> {
+    let revision = orders_revision(ORDERS_CONTRACT, 1);
+    let pool = prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref())
+        .expect("test descriptor set decodes");
+    let message = pool
+        .get_message_by_name("acme.orders.v1.CreateOrder")
+        .expect("CreateOrder is declared");
+    let mut request = prost_reflect::DynamicMessage::new(message.clone());
+    request.set_field_by_name("sku", prost_reflect::Value::String("A-1".to_owned()));
+    request.set_field_by_name("quantity", prost_reflect::Value::U32(quantity));
+    prost::Message::encode_to_vec(&request)
+}
+
+/// The node's latest revisions after it synced from `backend`.
+pub(crate) async fn synced_revisions(backend: &FakeBackend) -> Arc<LatestRevisions> {
+    let latest = LatestRevisions::new(rules());
+    let synced = latest
+        .sync(backend)
+        .await
+        .expect("the fake Backend lists contracts");
+    assert_eq!(synced.failed, Vec::new(), "every test revision loads");
+    Arc::new(latest)
+}
+
+/// `{ "keys": [...] }` with the one active P-256 signing key.
+fn signing_keys() -> SigningKeySet {
+    SigningKeySet::from_json(
+        json!({"keys": [
+            {"kid": "sk-1", "status": "active",
+             "jwk": {"kty": "EC", "crv": "P-256", "x": P256_X, "y": P256_Y, "d": P256_D}},
+        ]})
+        .to_string()
+        .as_bytes(),
+    )
+    .expect("test signing keys are valid")
+}
+
+fn client(id: &str, enabled: bool, labels: &[(&str, &str)]) -> ClientEntry {
+    ClientEntry {
+        id: id.to_owned(),
+        enabled,
+        labels: labels
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect::<BTreeMap<_, _>>(),
+        methods: ClientMethods::default(),
+    }
+}
+
+/// `orders-app` (label `tenant: acme`), `billing-app` (no labels) and the disabled `retired-app`.
+fn client_auth_config() -> ClientAuthConfig {
+    ClientAuthConfig {
+        issuer: ISSUER.to_owned(),
+        token_endpoint: None,
+        audience: Some("ostrel-test".to_owned()),
+        token_ttl: ConfigDuration::from_mins(15),
+        signing_keys: SecretRef::Env("OSTREL_SIGNING_KEYS".to_owned()),
+        federation: Vec::new(),
+        clients: vec![
+            client("orders-app", true, &[("tenant", "acme")]),
+            client("billing-app", true, &[]),
+            client("retired-app", false, &[]),
+        ],
+        clients_files: Vec::new(),
+    }
+}
+
+fn client_registry() -> ClientRegistry {
+    let no_secrets = SecretSource {
+        env_var: &|_| None,
+        read_file: &|_| Err(io::Error::other("no secret files in tests")),
+    };
+    ClientRegistry::load(
+        &client_auth_config(),
+        |_| Ok(Vec::new()),
+        |_| Err(io::Error::other("no registry files in tests")),
+        &no_secrets,
+    )
+    .expect("test client registry loads")
+}
+
+fn access_tokens() -> AccessTokens {
+    AccessTokens::new(
+        AccessTokenSettings::from_config(&client_auth_config(), "test")
+            .expect("test token settings are valid"),
+        signing_keys(),
+    )
+}
+
+pub(crate) fn client_auth() -> Arc<ClientAuth> {
+    Arc::new(ClientAuth::new(
+        client_registry(),
+        access_tokens(),
+        Federation::new(
+            Vec::new(),
+            &cel_compiler(),
+            JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30))
+                .expect("test refresh policy is valid"),
+        )
+        .expect("test federation builds"),
+    ))
+}
+
+/// An access token for `client_id` issued at `at`, valid for 15 minutes; also for a disabled Client, which
+/// was enabled when it was issued.
+pub(crate) fn access_token(client_id: &str, at: SystemTime) -> String {
+    let mut config = client_auth_config();
+    for entry in &mut config.clients {
+        entry.enabled = true;
+    }
+    let no_secrets = SecretSource {
+        env_var: &|_| None,
+        read_file: &|_| Err(io::Error::other("no secret files in tests")),
+    };
+    let registry = ClientRegistry::load(
+        &config,
+        |_| Ok(Vec::new()),
+        |_| Err(io::Error::other("no registry files in tests")),
+        &no_secrets,
+    )
+    .expect("test client registry loads");
+    let client = registry.get(client_id).expect("the test Client exists");
+    access_tokens()
+        .issue(client, at)
+        .expect("test token is issued")
+        .token
+        .expose()
+        .to_owned()
+}
+
+pub(crate) fn tenant_expression() -> TenantExpression {
+    TenantExpression::compile(&cel_compiler(), &config().tenancy).expect("tenancy compiles")
+}
+
+pub(crate) fn authz_defaults() -> AuthzDefaultRules {
+    AuthzDefaultRules::compile(&cel_compiler(), &config().auth.authz)
+        .expect("test authz defaults compile")
+}
+
+pub(crate) fn local_clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::new(
+        Ts::try_from(LOCAL_START_MICROS).expect("test time is valid"),
+    ))
+}
+
+/// The Backend's clock, `BACKEND_AHEAD` of a node clock started now.
+pub(crate) fn backend_clock() -> Arc<ManualClock> {
+    let clock = local_clock();
+    clock
+        .advance(BACKEND_AHEAD)
+        .expect("test time stays in range");
+    clock
+}
+
+pub(crate) fn system_time(ts: Ts) -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        + Duration::from_micros(u64::try_from(ts.unix_micros()).expect("test time is positive"))
+}

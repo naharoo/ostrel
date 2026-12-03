@@ -1,0 +1,322 @@
+use ostrel_auth::authz::Denial;
+use ostrel_auth::cel::{CompileError, EvaluationError};
+use ostrel_auth::client::AccessTokenError;
+use ostrel_auth::tenancy::TenantUnresolved;
+use ostrel_config::{ByteSize, ConfigDuration};
+use ostrel_proto::identifiers::{CallId, GroupNameError};
+use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode, RejectReason};
+use ostrel_registry::op_policy::PolicyField;
+use ostrel_registry::schema_validation::PayloadError;
+
+use super::*;
+use crate::admission::custom_metadata::MetadataViolation;
+use crate::admission::supported_semantics::UnsupportedFeature;
+use crate::policy_snapshot::UnrepresentableDuration;
+
+fn missing_value() -> EvaluationError {
+    EvaluationError::MissingValue {
+        message: "no such key: tenant".to_owned(),
+    }
+}
+
+fn rejected(reason: RejectReason, detail: &str) -> Outcome {
+    Outcome {
+        code: OutcomeCode::Rejected.into(),
+        executed: Executed::No.into(),
+        reject_reason: reason.into(),
+        detail: detail.to_owned(),
+        ..Outcome::default()
+    }
+}
+
+#[test]
+fn every_rejection_has_the_reject_reason_of_its_admission_step() {
+    let rejections = [
+        (Rejection::ClientTokenMissing, RejectReason::Unauthenticated),
+        (
+            Rejection::ClientTokenInvalid(AccessTokenError::MissingClientId),
+            RejectReason::Unauthenticated,
+        ),
+        (Rejection::UserTokenRequired, RejectReason::Unauthenticated),
+        (
+            Rejection::UserTokenUnsupported,
+            RejectReason::Unauthenticated,
+        ),
+        (
+            Rejection::TenantUnresolved(TenantUnresolved(missing_value())),
+            RejectReason::InvalidArgument,
+        ),
+        (Rejection::UnknownOp, RejectReason::NotFound),
+        (Rejection::OpNotExposed, RejectReason::NotFound),
+        (Rejection::OpInvalid, RejectReason::PolicyInvalid),
+        (
+            Rejection::ExpressionUncompilable {
+                field: PolicyField::AuthzCall,
+                error: CompileError::Syntax {
+                    message: "unexpected end".to_owned(),
+                },
+            },
+            RejectReason::PolicyInvalid,
+        ),
+        (
+            Rejection::PolicyUnrepresentable(UnrepresentableDuration {
+                field: PolicyField::ResultRetention,
+                duration: ConfigDuration::MAX,
+            }),
+            RejectReason::PolicyInvalid,
+        ),
+        (
+            Rejection::ListenerUnsupported {
+                exchange_pattern: ExchangePattern::Channel,
+                dispatch: Dispatch::Unicast,
+            },
+            RejectReason::Unsupported,
+        ),
+        (
+            Rejection::NotYetSupported(UnsupportedFeature::Retries),
+            RejectReason::Unsupported,
+        ),
+        (Rejection::PayloadMissing, RejectReason::InvalidArgument),
+        (
+            Rejection::Payload(PayloadError::TooLarge {
+                size: 11,
+                limit: ByteSize::from_bytes(10),
+            }),
+            RejectReason::PayloadTooLarge,
+        ),
+        (
+            Rejection::Payload(PayloadError::MessageTypeMismatch {
+                expected: "acme.orders.v1.CreateOrder".to_owned(),
+                found: "acme.orders.v1.ShipOrder".to_owned(),
+            }),
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::Metadata(MetadataViolation::TooManyEntries { count: 4, max: 3 }),
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::PermissionDenied(Denial::RuleNotSatisfied),
+            RejectReason::PermissionDenied,
+        ),
+        (Rejection::TimeoutNotPositive, RejectReason::InvalidArgument),
+        (
+            Rejection::WaitForResponderNegative,
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::IdempotencyKeyNotAccepted,
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::TargetGroupNotTargeted,
+            RejectReason::InvalidArgument,
+        ),
+        (Rejection::TargetGroupMissing, RejectReason::InvalidArgument),
+        (
+            Rejection::TargetGroupInvalid(GroupNameError::Empty),
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::TargetUnresolved(missing_value()),
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::TargetNotAGroup(GroupNameError::Empty),
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::TargetGroupMismatch {
+                requested: "tenant-globex".parse().unwrap(),
+            },
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::ScopeUnresolved(missing_value()),
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::DeadlineUnrepresentable,
+            RejectReason::InvalidArgument,
+        ),
+    ];
+
+    let mismatched: Vec<_> = rejections
+        .iter()
+        .filter(|(rejection, reason)| rejection.reason() != *reason)
+        .collect();
+
+    assert_eq!(mismatched, Vec::<&(Rejection, RejectReason)>::new());
+}
+
+#[test]
+fn a_rejection_ends_the_call_rejected_and_not_executed_without_a_call_id() {
+    let error = AdmissionError::from(Rejection::Payload(PayloadError::TooLarge {
+        size: 11,
+        limit: ByteSize::from_bytes(10),
+    }));
+
+    assert_eq!(
+        error.outcome(),
+        rejected(
+            RejectReason::PayloadTooLarge,
+            "payload is 11 bytes, over the limit of 10 bytes"
+        )
+    );
+}
+
+#[test]
+fn an_unknown_op_and_an_op_not_exposed_on_the_listener_are_indistinguishable() {
+    assert_eq!(
+        AdmissionError::from(Rejection::UnknownOp).outcome(),
+        AdmissionError::from(Rejection::OpNotExposed).outcome()
+    );
+    assert_eq!(
+        AdmissionError::from(Rejection::UnknownOp).outcome(),
+        rejected(RejectReason::NotFound, "unknown op")
+    );
+}
+
+#[test]
+fn a_permission_denied_never_tells_why_the_rule_denied() {
+    let not_satisfied =
+        AdmissionError::from(Rejection::PermissionDenied(Denial::RuleNotSatisfied)).outcome();
+    let failed = AdmissionError::from(Rejection::PermissionDenied(Denial::EvaluationFailed(
+        missing_value(),
+    )))
+    .outcome();
+
+    assert_eq!(not_satisfied, failed);
+    assert_eq!(
+        not_satisfied,
+        rejected(RejectReason::PermissionDenied, "permission denied")
+    );
+}
+
+#[test]
+fn a_rejected_client_token_never_tells_what_is_wrong_with_it() {
+    assert_eq!(
+        AdmissionError::from(Rejection::ClientTokenInvalid(
+            AccessTokenError::WrongTokenType {
+                found: Some("secret-type".to_owned())
+            }
+        ))
+        .outcome(),
+        rejected(
+            RejectReason::Unauthenticated,
+            "the client access token is not valid"
+        )
+    );
+}
+
+#[test]
+fn expression_failures_never_reveal_identity_values() {
+    let outcomes = [
+        Rejection::TenantUnresolved(TenantUnresolved(missing_value())),
+        Rejection::TargetUnresolved(missing_value()),
+        Rejection::ScopeUnresolved(missing_value()),
+    ]
+    .map(|rejection| AdmissionError::from(rejection).outcome().detail);
+
+    assert_eq!(
+        outcomes,
+        [
+            "the caller's tenant could not be resolved",
+            "the op's target group could not be resolved",
+            "the call's dedup scope could not be resolved",
+        ]
+        .map(str::to_owned)
+    );
+}
+
+#[test]
+fn a_target_group_mismatch_never_reveals_the_computed_group() {
+    assert_eq!(
+        AdmissionError::from(Rejection::TargetGroupMismatch {
+            requested: "tenant-globex".parse().unwrap(),
+        })
+        .outcome(),
+        rejected(
+            RejectReason::InvalidArgument,
+            "target_group tenant-globex is not the op's target group"
+        )
+    );
+}
+
+#[test]
+fn an_uncompilable_expression_names_the_policy_field() {
+    assert_eq!(
+        AdmissionError::from(Rejection::ExpressionUncompilable {
+            field: PolicyField::GroupSelectionTarget,
+            error: CompileError::Syntax {
+                message: "unexpected end".to_owned(),
+            },
+        })
+        .outcome(),
+        rejected(
+            RejectReason::PolicyInvalid,
+            "the op's group_selection.target does not compile under the current configuration"
+        )
+    );
+}
+
+#[test]
+fn a_feature_not_supported_yet_is_named() {
+    assert_eq!(
+        AdmissionError::from(Rejection::NotYetSupported(
+            UnsupportedFeature::AtLeastOnceDelivery
+        ))
+        .outcome(),
+        rejected(
+            RejectReason::Unsupported,
+            "AT_LEAST_ONCE delivery is not supported yet"
+        )
+    );
+}
+
+#[test]
+fn an_unexecuted_admission_ends_the_call_unavailable_without_a_call_id() {
+    assert_eq!(
+        AdmissionError::Unavailable.outcome(),
+        Outcome {
+            code: OutcomeCode::Unavailable.into(),
+            executed: Executed::No.into(),
+            detail: "the backend is unavailable".to_owned(),
+            ..Outcome::default()
+        }
+    );
+}
+
+#[test]
+fn an_ambiguous_admission_ends_the_call_internal_backend_ambiguous_with_its_call_id() {
+    let call_id = CallId::generate();
+
+    assert_eq!(
+        AdmissionError::BackendAmbiguous { call_id }.outcome(),
+        Outcome {
+            code: OutcomeCode::Internal.into(),
+            executed: Executed::Unknown.into(),
+            detail: "the backend did not confirm the admission; attach with the call id".to_owned(),
+            detail_code: "BACKEND_AMBIGUOUS".to_owned(),
+            call_id: call_id.to_string(),
+            ..Outcome::default()
+        }
+    );
+}
+
+#[test]
+fn a_contradicted_admission_ends_the_call_internal_with_its_call_id() {
+    let call_id = CallId::generate();
+
+    assert_eq!(
+        AdmissionError::BackendContradicted { call_id }.outcome(),
+        Outcome {
+            code: OutcomeCode::Internal.into(),
+            executed: Executed::Unknown.into(),
+            detail: "internal error".to_owned(),
+            call_id: call_id.to_string(),
+            ..Outcome::default()
+        }
+    );
+}
