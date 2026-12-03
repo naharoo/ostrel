@@ -94,6 +94,22 @@ fn call_reply(record: &CallRecordInit, state: &str, outcome: Value, branch: Valu
     call_reply_with(record, state, outcome, branch, no_outcome(), no_outcome())
 }
 
+/// A call reply with its expiry: nothing, or one time.
+fn call_reply_expiring(
+    record: &CallRecordInit,
+    state: &str,
+    outcome: Value,
+    branch: Value,
+    expires_at: Value,
+) -> Value {
+    let Value::Array(mut fields) = call_reply(record, state, outcome, branch) else {
+        unreachable!("a call reply is an array");
+    };
+    fields.pop();
+    fields.push(expires_at);
+    Value::Array(fields)
+}
+
 /// A call reply with its cancel mark and progress report.
 fn call_reply_with(
     record: &CallRecordInit,
@@ -113,6 +129,7 @@ fn call_reply_with(
         Value::Array(vec![branch]),
         cancel,
         progress,
+        no_outcome(),
     ])
 }
 
@@ -619,4 +636,53 @@ fn an_unreadable_progress_report_or_stop_or_end_is_unexpected() {
 
         assert_unexpected(&error, expected, found);
     }
+}
+
+#[test]
+fn reads_when_a_completed_call_expires() {
+    let record = sample_call().record;
+
+    let stored = stored_call(call_reply_expiring(
+        &record,
+        "COMPLETED",
+        deadline_exceeded(0),
+        branch_row("COMPLETED", deadline_exceeded(0), Vec::new()),
+        Value::Array(vec![Value::Int(900_061_000_000)]),
+    ))
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(stored.expires_at, Some(ts(900_061_000_000)));
+}
+
+#[test]
+fn a_call_without_an_expiry_never_expires() {
+    let record = sample_call().record;
+
+    let stored = stored_call(call_reply(
+        &record,
+        "COMPLETED",
+        deadline_exceeded(0),
+        branch_row("COMPLETED", deadline_exceeded(0), Vec::new()),
+    ))
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(stored.expires_at, None);
+}
+
+#[test]
+fn an_unreadable_expiry_is_unexpected() {
+    let record = sample_call().record;
+
+    let error = stored_call(call_reply_expiring(
+        &record,
+        "COMPLETED",
+        deadline_exceeded(0),
+        branch_row("COMPLETED", deadline_exceeded(0), Vec::new()),
+        Value::Array(vec![Value::Int(-1)]),
+    ))
+    .unwrap_err();
+
+    assert_unexpected(&error, "a backend time", "int(-1)");
 }

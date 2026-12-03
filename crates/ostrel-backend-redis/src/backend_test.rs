@@ -887,6 +887,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "dispatch_grace",
             "init",
             "op",
+            "result_retention",
             "state",
         ]
     );
@@ -904,6 +905,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
         ("br::current_attempt", "1".to_owned()),
         ("deadline", "61000000".to_owned()),
         ("dispatch_grace", "5000000".to_owned()),
+        ("result_retention", "0".to_owned()),
     ] {
         assert_eq!(
             hash_field(&redis, &call_key, field).await,
@@ -1730,5 +1732,72 @@ mod test_clock {
         );
         assert_eq!(scored(&redis, "test:exp:StopGrace").await, []);
         assert_eq!(grace_ended, Transition::Stale);
+    }
+
+    fn cancel_request() -> CancelRequest {
+        CancelRequest {
+            reason: "caller gave up".to_owned(),
+            by: "client-a".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_completed_call_expires_its_result_retention_after_it_completed() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at(&redis, 1_000).await;
+        let mut call = sample_call();
+        call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
+        let call_key = format!("test:call:{}", call.call_id);
+        backend.admit(call.clone()).await.unwrap();
+
+        backend
+            .cancel(CallSelector::CallId(call.call_id), cancel_request())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            hash_field(&redis, &call_key, "expires_at").await,
+            Some("900001000".to_owned())
+        );
+        assert_eq!(
+            backend
+                .call(&call.call_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .expires_at,
+            Some(Ts::try_from(900_001_000).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_retaining_its_result_beyond_the_limit_never_expires() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at(&redis, LIMIT - 40_000_000).await;
+        let mut call = sample_call();
+        call.deadline = Ts::try_from(LIMIT).unwrap();
+        call.record.policy.as_mut().unwrap().result_retention_ms = 60_000;
+        let call_key = format!("test:call:{}", call.call_id);
+        backend.admit(call.clone()).await.unwrap();
+
+        backend
+            .cancel(CallSelector::CallId(call.call_id), cancel_request())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            hash_field(&redis, &call_key, "result_retention").await,
+            Some("60000000".to_owned())
+        );
+        assert_eq!(hash_field(&redis, &call_key, "expires_at").await, None);
+        assert_eq!(
+            backend
+                .call(&call.call_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .expires_at,
+            None
+        );
     }
 }
