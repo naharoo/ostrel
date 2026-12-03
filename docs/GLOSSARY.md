@@ -76,6 +76,14 @@ Rules:
 | **Breaking change** | A difference from one revision of a contract to the next that a breaking-change rule (`FIELD_DELETED`, `RPC_TYPES_CHANGED`, …) forbids within a major version; reported with its rule code and element path. |
 | **Reachable type** | A message or enum reached from an op's request, response or declared errors, directly or through fields; only reachable types are compared for breaking changes. |
 | **Element path** | Where in a contract something is, written with descriptor element names: `acme.orders.v1.Order.id`, `acme.orders.v1.State.STATE_OPEN`, `acme.orders.v1.Orders/Create`, `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`. |
+| **Contract pipeline** | The steps a contract check or push runs in order (parse and link, ownership, naming, options, semantic rules, CEL, caps, servability, breaking-change check, then the write for a push), stopping at the first that fails (§9.5). |
+| **Ownership rule** | An entry of `registry.ownership`: a package prefix and a CEL `allow` over the `control` identity; the rule of the longest prefix a package starts with decides who besides an admin may push it. |
+| **Control role** | A control-plane principal's role (`viewer`, `operator`, `admin`), resolved from `auth.control.roles`; only an admin pushes without an ownership rule, forces a push or deletes a contract. |
+| **Forced push** | A push by an admin with `force: true` that overrides the breaking changes of the new revision, except removing an op in use; stored with the revision's `forced` flag. |
+| **Servability** | Whether an op can be called through a visibility label it exposes: some Listener serving the label supports the op's exchange pattern and dispatch; an unservable label rejects a push (`NOT_SERVABLE`) and makes a loaded op unusable through that label. |
+| **Loaded revision** | A revision as a node holds it: its own descriptor pool and every op re-validated against the node's config, valid or INVALID with its reasons. |
+| **INVALID op** | An op of a loaded revision whose options no longer read, or that breaks a semantic rule or a cap under the current config; calls to it are rejected with `POLICY_INVALID`. |
+| **Schema validation** | Checking a payload against its message type of the call's revision: its size limit, its decoding and the enforced subset of the `buf.validate` (protovalidate) rules on its fields; rules outside the subset are ignored with a push warning. |
 | **Responder compatibility** | Whether a responder's contract can serve the ops it registers: each exists in both it and the latest revision, and one of the two is free of breaking changes towards the other. |
 
 ## Routing

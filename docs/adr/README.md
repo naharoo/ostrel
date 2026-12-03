@@ -79,8 +79,6 @@ File names are `NNNN-kebab-case-title.md`.
 | [0052](0052-contracts-nodes-and-membership-in-the-backend.md) | Contracts, nodes and membership in the Backend | Proposed |
 | [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Proposed; amended by 0058, 0065 |
 | [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |
-| [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed |
-| [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed; amended by 0059 |
 | [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed; amended by 0059, 0066 |
 | [0056](0056-config-value-types-after-the-config-audit.md) | Config value types after the config audit | Proposed |
 | [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems, never-empty error lists and caps on unlimited values | Proposed |
@@ -90,9 +88,8 @@ File names are `NNNN-kebab-case-title.md`.
 | [0061](0061-breaking-change-check-and-responder-compatibility.md) | Breaking-change check and responder compatibility | Proposed |
 | [0062](0062-authorization-decisions-and-tenant-resolution.md) | Authorization decisions and tenant resolution | Proposed |
 | [0063](0063-oauth-routes-on-data-listeners.md) | OAuth routes on data listeners | Proposed |
-| [0064](0064-redis-admission-dispatch-and-claim.md) | Redis admission, dispatch and claim | Proposed |
-| [0064](0064-redis-admission-dispatch-and-claim.md) | Redis admission, dispatch and claim | Proposed; amended by 0067 |
 | [0064](0064-redis-admission-dispatch-and-claim.md) | Redis admission, dispatch and claim | Proposed; amended by 0067, 0066 |
 | [0065](0065-redis-tls.md) | Redis TLS | Proposed |
 | [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md) | Expiry, sweeping, results and notifications in the Backend | Proposed |
 | [0067](0067-redis-completion-resolution-progress-and-cancel.md) | Redis completion, resolution, progress and cancel | Proposed |
+| [0068](0068-contract-push-pipeline-revisions-and-schema-validation.md) | Contract push pipeline, revision distribution and schema validation | Proposed |
