@@ -1,0 +1,409 @@
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId};
+use ostrel_proto::ostrel::gateway::v1::Progress;
+
+use super::events::next_event;
+use super::samples::{ATTEMPT_LEASE_TTL, earlier, later, new_call, op, session, unicast_attempt};
+use super::scenarios::{call_with_timers, entries_due_for, ok_result, record_of, run};
+use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
+use crate::types::{
+    AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState, CancelRequest, Channel,
+    Event, ExpiryKind, ExpirySubject, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+};
+use crate::{Backend, BackendError};
+
+const ONE_MICROSECOND: Duration = Duration::from_micros(1);
+
+fn heartbeat(attempt: &AttemptRef, session_text: &str, node_id: NodeId) -> AttemptProgress {
+    AttemptProgress {
+        attempt_ref: attempt.clone(),
+        session_id: session(session_text),
+        node_id,
+        lease_ttl: ATTEMPT_LEASE_TTL,
+        progress: None,
+    }
+}
+
+fn report(heartbeat: AttemptProgress, percent: u32) -> AttemptProgress {
+    AttemptProgress {
+        progress: Some(Progress {
+            percent: Some(percent),
+            message: format!("{percent}% done"),
+            at: None,
+        }),
+        ..heartbeat
+    }
+}
+
+fn lost(attempt: &AttemptRef) -> Resolve {
+    Resolve {
+        reason: ResolveReason::AttemptLost,
+        target: ResolveTarget::Attempt(attempt.clone()),
+        next: Next::Final,
+    }
+}
+
+fn cancel_request() -> CancelRequest {
+    CancelRequest {
+        reason: "caller gave up".to_owned(),
+        by: "client-a".to_owned(),
+    }
+}
+
+pub async fn f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        new_call(&op("acme.orders.v1.Orders/Create"), conformance_start()),
+    )
+    .await?;
+    let attempt = running.attempt();
+    let first_lease_end = running.invocation.lease_expires_at;
+    let resumed_on = NodeId::generate();
+    let renewed_at = fixture.clock().advance(Duration::from_secs(10))?;
+
+    let states = backend
+        .progress(&[
+            heartbeat(&attempt, "resumed-session", resumed_on),
+            heartbeat(&unicast_attempt(CallId::generate(), 1), "s9", resumed_on),
+        ])
+        .await?;
+
+    let renewed_lease_end = later(renewed_at, ATTEMPT_LEASE_TTL);
+    assert_eq!(
+        states,
+        vec![AttemptState::Running, AttemptState::Gone],
+        "one state per entry, in order"
+    );
+    assert_eq!(
+        record_of(backend, &running.call_id())
+            .await?
+            .branches
+            .iter()
+            .flat_map(|branch| branch.attempts.iter().map(|attempt| (
+                attempt.session_id.clone(),
+                attempt.node_id,
+                attempt.lease_expires_at,
+                attempt.claimed_at,
+            )))
+            .collect::<Vec<_>>(),
+        vec![(
+            session("resumed-session"),
+            resumed_on,
+            renewed_lease_end,
+            conformance_start(),
+        )],
+        "the attempt is leased anew and moved to the reporting Session and node"
+    );
+    assert_eq!(
+        entries_due_for(&fixture, running.call_id(), first_lease_end).await?,
+        Vec::new(),
+        "the old lease end is no longer due"
+    );
+    assert_eq!(
+        backend.resolve(lost(&attempt)).await?,
+        Transition::Stale,
+        "the attempt is not lost at its old lease end"
+    );
+
+    let mut old_node = backend
+        .subscribe(&[Channel::Node(running.responder.node_id)])
+        .await?;
+    let mut new_node = backend.subscribe(&[Channel::Node(resumed_on)]).await?;
+    backend
+        .cancel(CallSelector::CallId(running.call_id()), cancel_request())
+        .await?;
+    assert_eq!(
+        next_event(&mut new_node).await?,
+        Event::CancelAttempt {
+            attempt: attempt.clone(),
+            reason: "caller gave up".to_owned(),
+        },
+        "a cancel reaches the node the attempt moved to"
+    );
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            std::future::poll_fn(|cx| old_node.as_mut().poll_next(cx))
+        )
+        .await
+        .is_err(),
+        "and not the node it left"
+    );
+
+    assert_eq!(
+        entries_due_for(
+            &fixture,
+            running.call_id(),
+            earlier(renewed_lease_end, ONE_MICROSECOND)
+        )
+        .await?,
+        Vec::new()
+    );
+    assert_eq!(
+        entries_due_for(&fixture, running.call_id(), renewed_lease_end).await?,
+        vec![(
+            ExpiryKind::AttemptLease,
+            ExpirySubject::Attempt(attempt.clone())
+        )],
+        "the AttemptLease entry moved to the new lease end"
+    );
+    Ok(())
+}
+
+pub async fn f44_progress_of_an_ended_attempt_is_gone<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let create = op("acme.orders.v1.Orders/Create");
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(&fixture, new_call(&create, conformance_start())).await?;
+    let attempt = running.attempt();
+    backend
+        .complete(&attempt, ok_result("done"), Next::Final)
+        .await?;
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&attempt, "s1", running.responder.node_id)])
+            .await?,
+        vec![AttemptState::Gone],
+        "the attempt's result was accepted"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(&fixture, new_call(&create, conformance_start())).await?;
+    let attempt = running.attempt();
+    fixture.clock().set(running.invocation.lease_expires_at)?;
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&attempt, "s1", running.responder.node_id)])
+            .await?,
+        vec![AttemptState::Gone],
+        "the attempt's lease has ended, though nothing resolved it yet"
+    );
+    assert_eq!(
+        backend.resolve(lost(&attempt)).await?,
+        Transition::Applied,
+        "the heartbeat after the lease end renewed nothing"
+    );
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&attempt, "s1", running.responder.node_id)])
+            .await?,
+        vec![AttemptState::Gone],
+        "the attempt was lost"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(&fixture, new_call(&create, conformance_start())).await?;
+    let attempt = running.attempt();
+    backend
+        .cancel(CallSelector::CallId(running.call_id()), cancel_request())
+        .await?;
+    backend
+        .complete(&attempt, AttemptResult::Cancelled, Next::Final)
+        .await?;
+    assert_eq!(
+        backend
+            .progress(&[
+                heartbeat(&attempt, "s1", running.responder.node_id),
+                heartbeat(
+                    &unicast_attempt(running.call_id(), 2),
+                    "s1",
+                    running.responder.node_id
+                ),
+            ])
+            .await?,
+        vec![AttemptState::Gone, AttemptState::Gone],
+        "the call is terminal, and its attempt 2 was never claimed"
+    );
+    Ok(())
+}
+
+pub async fn f105_only_progress_reports_rearm_the_progress_entry<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let create = op("acme.orders.v1.Orders/Create");
+    let interval = Duration::from_secs(10);
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        call_with_timers(backend, &create, None, Some(10_000)).await?,
+    )
+    .await?;
+    let attempt = running.attempt();
+    fixture.clock().advance(Duration::from_secs(5))?;
+    backend
+        .progress(&[heartbeat(&attempt, "s1", running.responder.node_id)])
+        .await?;
+    assert_eq!(
+        entries_due_for(
+            &fixture,
+            running.call_id(),
+            later(conformance_start(), interval)
+        )
+        .await?,
+        vec![(
+            ExpiryKind::Progress,
+            ExpirySubject::Attempt(attempt.clone())
+        )],
+        "an automatic heartbeat leaves the Progress entry where the claim put it"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        call_with_timers(backend, &create, None, Some(10_000)).await?,
+    )
+    .await?;
+    let attempt = running.attempt();
+    let mut call_events = backend
+        .subscribe(&[Channel::Call(running.call_id())])
+        .await?;
+    let reported_at = fixture.clock().advance(Duration::from_secs(5))?;
+    let reported = report(heartbeat(&attempt, "s1", running.responder.node_id), 40);
+
+    assert_eq!(
+        backend.progress(std::slice::from_ref(&reported)).await?,
+        vec![AttemptState::Running]
+    );
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?.progress,
+        reported.progress,
+        "the report is recorded on the call"
+    );
+    assert_eq!(
+        next_event(&mut call_events).await?,
+        Event::CallChanged {
+            call_id: running.call_id(),
+            state: CallState::Running,
+        },
+        "the report is published on the call's channel"
+    );
+    let missed_at = later(reported_at, interval);
+    assert_eq!(
+        entries_due_for(
+            &fixture,
+            running.call_id(),
+            earlier(missed_at, ONE_MICROSECOND)
+        )
+        .await?,
+        Vec::new(),
+        "the report moved the Progress entry"
+    );
+    assert_eq!(
+        backend
+            .resolve(Resolve {
+                reason: ResolveReason::ProgressMissed,
+                target: ResolveTarget::Attempt(attempt.clone()),
+                next: Next::Stop {
+                    pending_outcome: super::scenarios::decided(
+                        ostrel_proto::ostrel::gateway::v1::OutcomeCode::ResponderFailed,
+                        "PROGRESS_TIMEOUT"
+                    ),
+                },
+            })
+            .await?,
+        Transition::Stale,
+        "no progress is missed a progress interval after the claim, as a report came since"
+    );
+    assert_eq!(
+        entries_due_for(&fixture, running.call_id(), missed_at).await?,
+        vec![(
+            ExpiryKind::Progress,
+            ExpirySubject::Attempt(attempt.clone())
+        )],
+        "the Progress entry is due a progress interval after the report"
+    );
+    Ok(())
+}
+
+pub async fn f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        call_with_timers(
+            backend,
+            &op("acme.orders.v1.Orders/Create"),
+            None,
+            Some(10_000),
+        )
+        .await?,
+    )
+    .await?;
+    let attempt = running.attempt();
+    let node_id = running.responder.node_id;
+    let unchanged = record_of(backend, &running.call_id()).await?;
+    fixture.clock().advance(Duration::from_secs(1))?;
+
+    assert_eq!(
+        backend.progress(&[]).await?,
+        Vec::new(),
+        "no entries have no states"
+    );
+    for (what, lease_ttl) in [
+        ("a zero lease ttl", Duration::ZERO),
+        (
+            "a lease ttl finer than a microsecond",
+            Duration::from_nanos(1),
+        ),
+    ] {
+        let rejected = backend
+            .progress(&[
+                heartbeat(&attempt, "s1", node_id),
+                AttemptProgress {
+                    lease_ttl,
+                    ..heartbeat(&attempt, "s1", node_id)
+                },
+            ])
+            .await;
+        assert!(
+            matches!(rejected, Err(BackendError::Invalid { .. })),
+            "{what} is invalid: {rejected:?}"
+        );
+    }
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?,
+        unchanged,
+        "an invalid entry renews nothing, not even the valid entries before it"
+    );
+
+    backend
+        .cancel(CallSelector::CallId(running.call_id()), cancel_request())
+        .await?;
+    let reported_at = fixture.clock().advance(Duration::from_secs(1))?;
+    assert_eq!(
+        backend
+            .progress(&[report(heartbeat(&attempt, "s1", node_id), 50)])
+            .await?,
+        vec![AttemptState::CancelRequested {
+            reason: "caller gave up".to_owned(),
+        }]
+    );
+    assert_eq!(
+        entries_due_for(
+            &fixture,
+            running.call_id(),
+            later(reported_at, Duration::from_secs(10))
+        )
+        .await?,
+        Vec::new(),
+        "a report of a stopping attempt does not bring back its Progress entry"
+    );
+    Ok(())
+}

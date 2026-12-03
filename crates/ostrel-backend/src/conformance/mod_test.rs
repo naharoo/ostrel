@@ -77,3 +77,15 @@ fn an_ended_subscription_fails_a_conformance_test() {
         "the subscription ended"
     );
 }
+
+#[test]
+fn a_scenario_that_cannot_be_set_up_fails_saying_which_step() {
+    let error = ConformanceError::Setup {
+        what: "the responder claims the queued call",
+    };
+
+    assert_eq!(
+        error.to_string(),
+        "the scenario could not be set up: the responder claims the queued call"
+    );
+}
