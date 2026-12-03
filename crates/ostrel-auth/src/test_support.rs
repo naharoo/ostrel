@@ -21,6 +21,7 @@ use ring::signature::{
 };
 use serde_json::{Value, json};
 
+use crate::client::random::{RandomSource, RandomUnavailable};
 use crate::client::{ClientRegistry, FetchKeySet, JwksFetchError, RegistryFilesError};
 use crate::jwt::KeySet;
 
@@ -353,4 +354,13 @@ pub(crate) fn not_found() -> JwksFetchError {
         url: "https://issuer.example/jwks".to_owned(),
         status: 404,
     }
+}
+
+/// A random source that fails every fill, to test what happens when the system random source is unavailable.
+pub(crate) const FAILING_RANDOM: RandomSource<'static> = RandomSource {
+    fill: &failing_fill,
+};
+
+fn failing_fill(_dest: &mut [u8]) -> Result<(), RandomUnavailable> {
+    Err(RandomUnavailable)
 }

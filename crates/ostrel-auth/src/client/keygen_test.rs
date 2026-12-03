@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::client::{SigningKeySet, SigningKeyStatus, TokenSigningAlgorithm};
 use crate::jwt::VerificationKey;
-use crate::test_support::b64;
+use crate::test_support::{FAILING_RANDOM, b64};
 
 fn entry(key: &GeneratedSigningKey) -> Value {
     serde_json::from_str(&key.to_json()).unwrap()
@@ -84,6 +84,14 @@ fn ec_private_scalar_is_read_from_a_pkcs8_document() {
     let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
     let scalar = ec_private_scalar(document.as_ref()).unwrap();
     assert_eq!(scalar.len(), 32);
+}
+
+#[test]
+fn a_random_source_that_fails_is_reported() {
+    assert_eq!(
+        ed25519_key(&FAILING_RANDOM),
+        Err(KeygenError::RandomUnavailable)
+    );
 }
 
 #[test]
