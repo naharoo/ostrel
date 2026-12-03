@@ -128,6 +128,9 @@ Rules:
 | **Attributes** | Normalized identity values extracted from tokens via CEL mappings (`user.subject`, `user.tenant`, …). |
 | **Secret reference** | A `*_env` (environment variable) or `*_file` (file path) config key naming where a secret is read from; raw secrets never appear in the config file. |
 | **Tenant** | String attribute resolved per call by a configurable CEL expression. `""` if none. |
+| **Authorization rule** | A CEL bool expression deciding whether a party may call (`authz.call`), serve (`authz.serve`) or cancel (`authz.cancel`) an op; absent from the contract, the `auth.authz.default_*` rule applies. A rule that cannot be evaluated denies. |
+| **Attach rule** | The fixed rule for `Attach` and `GetCall`: the creating client, or a party in the call's non-empty dedup scope (§17.4). |
+| **Anonymous caller** | A caller with neither a client id nor a dedup scope; denied attach and cancel whatever the rules say. |
 | **DEK** | Data encryption key: a random key that encrypts payloads at rest, stored in the Backend wrapped by a master key and identified by `dek_id` [SD: `d_` + UUIDv7] (§27). |
 | **CEL environment** | Where a CEL expression appears (attribute mapping, `authz.call`, `idempotency.scope`, …); it fixes the expression's variables, result type and what an evaluation error means (§25.6). |
 | **Contract expression** | A CEL expression from a contract's IDL options (`authz.*`, `idempotency.scope`, `group_selection.target`, quota `key`), compiled at contract push; the others are config expressions, compiled at config load. |
