@@ -75,8 +75,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0046](0046-backend-port-types.md) | Backend port types | Proposed; amended by 0052, 0055 |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted; amended by 0054 |
-| [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed |
-| [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed; amended by 0054 |
+| [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed; amended by 0054 and 0057 |
 | [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Proposed |
 | [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed |
 | [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed; amended by 0052 |
@@ -85,3 +84,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Proposed |
 | [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |
 | [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed |
+| [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems and never-empty error lists | Proposed |
