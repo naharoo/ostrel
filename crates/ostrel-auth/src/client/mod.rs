@@ -45,3 +45,4 @@ pub use token_endpoint_limits::TokenEndpointLimits;
 pub use token_request::{
     BasicCredentials, ClientAuthentication, OAuthError, TokenRequest, TokenRequestError,
 };
+pub use trusted_proxies::TrustedProxies;
