@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -276,7 +276,7 @@ fn for_federation_entry_reports_an_unreadable_ca_file() {
         JwksFetcherBuildError::CaCertificateUnreadable {
             path,
             kind: io::ErrorKind::NotFound,
-        } if path == PathBuf::from("/nonexistent/ca.crt")
+        } if path == Path::new("/nonexistent/ca.crt")
     ));
 }
 

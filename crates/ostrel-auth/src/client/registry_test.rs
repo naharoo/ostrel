@@ -90,7 +90,7 @@ fn load_registers_the_inline_clients_with_their_labels() {
         }
     );
     assert_eq!(
-        registry.get("legacy-batch").map(|client| client.id()),
+        registry.get("legacy-batch").map(RegisteredClient::id),
         Some("legacy-batch")
     );
     assert!(registry.get("nobody").is_none());
@@ -118,11 +118,11 @@ fn load_adds_the_clients_of_every_file_each_pattern_matches() {
     )
     .unwrap();
     assert_eq!(
-        registry.get("inline").map(|client| client.id()),
+        registry.get("inline").map(RegisteredClient::id),
         Some("inline")
     );
     assert_eq!(
-        registry.get("from-a").map(|client| client.id()),
+        registry.get("from-a").map(RegisteredClient::id),
         Some("from-a")
     );
     assert!(!registry.get("from-b").unwrap().is_enabled());
@@ -136,7 +136,7 @@ fn load_reads_a_file_matched_by_two_patterns_once() {
     );
     let registry = load_with_files(Vec::new(), &["/c/*.yaml", "/c/a.*"], &files).unwrap();
     assert_eq!(
-        registry.get("from-a").map(|client| client.id()),
+        registry.get("from-a").map(RegisteredClient::id),
         Some("from-a")
     );
 }
