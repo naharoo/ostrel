@@ -556,13 +556,13 @@ fn undeclared_global_function_is_unknown() {
 
 #[test]
 fn receiver_function_on_a_bound_value_passes() {
-    for source in [
-        "tenant.startsWith('a')",
-        "'a'.lowerAscii()",
-        "tenant.lowerAscii().upperAscii()",
-        "request.labels.all(l, l.startsWith('a'))",
+    for (source, shape) in [
+        ("tenant.startsWith('a')", Shape::Dyn),
+        ("'a'.lowerAscii()", Shape::Dyn),
+        ("tenant.lowerAscii().upperAscii()", Shape::Dyn),
+        ("request.labels.all(l, l.startsWith('a'))", Shape::Bool),
     ] {
-        assert!(check_call(source).is_ok(), "{source}");
+        assert_eq!(check_call(source), Ok(shape), "{source}");
     }
 }
 

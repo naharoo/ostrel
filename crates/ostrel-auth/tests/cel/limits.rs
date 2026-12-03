@@ -93,10 +93,12 @@ fn limits_expose_their_values() {
 fn expression_at_the_length_limit_is_accepted() {
     let source = "group == 'abcd'";
     let compiler = compiler_with(source.len(), 100, Duration::from_secs(1));
-    assert!(
+    assert_eq!(
         compiler
             .compile_config_expression::<bool>(CelEnvironment::AuthzServe, source)
-            .is_ok()
+            .unwrap()
+            .source(),
+        source
     );
 }
 
@@ -133,10 +135,12 @@ fn expression_length_counts_bytes() {
 #[test]
 fn expression_whose_single_pass_cost_is_the_limit_is_accepted() {
     let compiler = compiler_with(4096, 3, Duration::from_secs(1));
-    assert!(
+    assert_eq!(
         compiler
             .compile_config_expression::<bool>(CelEnvironment::AuthzServe, "group == 'a'")
-            .is_ok()
+            .unwrap()
+            .source(),
+        "group == 'a'"
     );
 }
 

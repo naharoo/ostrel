@@ -1,4 +1,6 @@
-use ostrel_auth::cel::{CelEnvironment, CompileError, EvaluationError, ResultType};
+use ostrel_auth::cel::{
+    CelEnvironment, CompileError, EvaluationError, ExpressionResult, ResultType,
+};
 
 use crate::support::{compiler, place_order_schema};
 
@@ -11,6 +13,17 @@ fn contract_rule(source: &str) -> Result<(), CompileError> {
         .map(drop)
 }
 
+/// Asserts that `source` compiles as a contract expression in `environment`, and that the compiled expression
+/// keeps both.
+fn assert_compiles<T: ExpressionResult>(environment: CelEnvironment, source: &str) {
+    let compiled = compiler()
+        .compile_contract_expression::<T>(environment.clone(), source)
+        .unwrap();
+
+    assert_eq!(compiled.source(), source);
+    assert_eq!(compiled.environment(), &environment);
+}
+
 #[test]
 fn type_error_visible_only_by_evaluation_is_rejected_at_push() {
     assert!(matches!(
@@ -21,14 +34,14 @@ fn type_error_visible_only_by_evaluation_is_rejected_at_push() {
 
 #[test]
 fn the_same_type_error_is_not_probed_in_config_expressions() {
-    assert!(
-        compiler()
-            .compile_config_expression::<bool>(
-                CelEnvironment::AuthzCall(place_order_schema()),
-                "request.quantity + request.customer_id == 1"
-            )
-            .is_ok()
-    );
+    let source = "request.quantity + request.customer_id == 1";
+    let environment = CelEnvironment::AuthzCall(place_order_schema());
+    let compiled = compiler()
+        .compile_config_expression::<bool>(environment.clone(), source)
+        .unwrap();
+
+    assert_eq!(compiled.source(), source);
+    assert_eq!(compiled.environment(), &environment);
 }
 
 #[test]
@@ -67,49 +80,15 @@ fn probe_rejects_a_result_of_the_wrong_type() {
 
 #[test]
 fn every_contract_environment_compiles_as_a_contract_expression() {
-    let compiler = compiler();
-    assert!(
-        compiler
-            .compile_contract_expression::<bool>(
-                CelEnvironment::AuthzCall(place_order_schema()),
-                "true"
-            )
-            .is_ok()
+    assert_compiles::<bool>(CelEnvironment::AuthzCall(place_order_schema()), "true");
+    assert_compiles::<bool>(CelEnvironment::AuthzServe, "group == 'g'");
+    assert_compiles::<bool>(CelEnvironment::AuthzCancel, "call.scope == caller.scope");
+    assert_compiles::<String>(CelEnvironment::Scope, "client.id");
+    assert_compiles::<String>(
+        CelEnvironment::GroupTarget(place_order_schema()),
+        "'tenant-' + tenant",
     );
-    assert!(
-        compiler
-            .compile_contract_expression::<bool>(CelEnvironment::AuthzServe, "group == 'g'")
-            .is_ok()
-    );
-    assert!(
-        compiler
-            .compile_contract_expression::<bool>(
-                CelEnvironment::AuthzCancel,
-                "call.scope == caller.scope"
-            )
-            .is_ok()
-    );
-    assert!(
-        compiler
-            .compile_contract_expression::<String>(CelEnvironment::Scope, "client.id")
-            .is_ok()
-    );
-    assert!(
-        compiler
-            .compile_contract_expression::<String>(
-                CelEnvironment::GroupTarget(place_order_schema()),
-                "'tenant-' + tenant"
-            )
-            .is_ok()
-    );
-    assert!(
-        compiler
-            .compile_contract_expression::<String>(
-                CelEnvironment::QuotaKey(place_order_schema()),
-                "tenant"
-            )
-            .is_ok()
-    );
+    assert_compiles::<String>(CelEnvironment::QuotaKey(place_order_schema()), "tenant");
 }
 
 #[test]
