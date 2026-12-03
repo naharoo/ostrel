@@ -232,6 +232,11 @@ fn a_listing_reply_the_adapter_does_not_know_is_unexpected() {
     let cases = [
         (Value::Int(1), "an array", "int(1)"),
         (
+            Value::Array(vec![text(FIRST)]),
+            "an array",
+            "bulk-string('\"c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01\"')",
+        ),
+        (
             Value::Array(vec![row(FIRST, "PAUSED", Vec::new())]),
             "a call state",
             "bulk-string('\"PAUSED\"')",

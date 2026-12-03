@@ -190,6 +190,18 @@ fn settings_made_in_code_have_one_pub_sub_connection_unless_told_otherwise() {
 }
 
 #[test]
+fn a_zero_command_timeout_in_the_config_is_rejected() {
+    let config = RedisConfig {
+        command_timeout: ConfigDuration::from_millis(0),
+        ..standalone_config()
+    };
+
+    let error = from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
+
+    assert_eq!(error, SettingsError::ZeroCommandTimeout);
+}
+
+#[test]
 fn no_pub_sub_connection_is_rejected() {
     let config = RedisConfig {
         pubsub_connections: 0,

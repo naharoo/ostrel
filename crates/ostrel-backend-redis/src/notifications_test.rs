@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -22,8 +22,12 @@ async fn open(redis: &TestRedis, prefix: &str) -> Notifications {
 }
 
 async fn open_over(redis: &TestRedis, prefix: &str, connections: u32) -> Notifications {
+    open_at(&redis.url, prefix, connections).await
+}
+
+async fn open_at(url: &str, prefix: &str, connections: u32) -> Notifications {
     let pool = CommandPool::open(
-        RedisTarget::standalone(&redis.url).unwrap(),
+        RedisTarget::standalone(url).unwrap(),
         NonZeroU32::new(1).unwrap(),
         WAIT,
     )
@@ -893,6 +897,27 @@ async fn channels_are_spread_over_the_configured_pub_sub_connections() {
     }
 }
 
+#[tokio::test]
+async fn a_subscription_of_channels_one_connection_owns_subscribes_on_that_connection_only() {
+    let redis = TestRedis::start().await;
+    let notifications = open_over(&redis, "test:", 2).await;
+    let call_id = calls_on_two_connections()[0];
+
+    let mut events = notifications
+        .subscribe(&[Channel::Call(call_id)])
+        .await
+        .unwrap();
+
+    assert_eq!(pub_sub_clients(&redis).await, 1);
+    publish(
+        &redis,
+        &format!("test:call:{call_id}"),
+        &String::from_utf8(encode_event(&queued(call_id))).unwrap(),
+    )
+    .await;
+    assert_eq!(next_event(&mut events).await, queued(call_id));
+}
+
 /// Publishes `event` on `channel` until `events` receives it: a reopened pub/sub connection subscribes again
 /// some time after the old one dropped, and what is published before is lost.
 async fn await_delivery_resumed(
@@ -980,4 +1005,159 @@ async fn a_pub_sub_connection_dropped_twice_is_reopened_each_time() {
         )
         .await;
     }
+}
+
+fn has_drop_signal(connection: &PubSubConnection) -> bool {
+    let signalled = std::pin::pin!(connection.dropped.notified());
+    signalled
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_ready()
+}
+
+#[test]
+fn a_push_is_a_message_for_the_hub_or_the_drop_of_the_current_connection() {
+    let hub = Hub::default();
+    let subscription = Subscription::new(vec!["test:contracts".to_owned()]);
+    hub.add(&subscription);
+    let connection = PubSubConnection::new(0, NonZeroU32::MIN);
+    connection.generation.store(2, Ordering::SeqCst);
+    let watched = Arc::downgrade(&connection);
+    let disconnection = || PushInfo {
+        kind: redis::PushKind::Disconnection,
+        data: Vec::new(),
+    };
+
+    on_push(
+        PushInfo {
+            kind: redis::PushKind::Message,
+            data: vec![
+                redis::Value::BulkString(b"test:contracts".to_vec()),
+                redis::Value::BulkString(br#"{"event":"ContractsChanged","seq":"1"}"#.to_vec()),
+            ],
+        },
+        &hub,
+        &watched,
+        2,
+    );
+    assert_eq!(
+        subscription.inbox().events,
+        [Event::ContractsChanged { seq: Seq::from(1) }]
+    );
+    assert!(!has_drop_signal(&connection), "a message is no drop");
+
+    on_push(disconnection(), &hub, &watched, 1);
+    assert!(
+        !has_drop_signal(&connection),
+        "the drop of a connection already replaced is ignored"
+    );
+
+    on_push(disconnection(), &hub, &watched, 2);
+    assert!(
+        has_drop_signal(&connection),
+        "the drop of the current connection is signalled"
+    );
+
+    drop(connection);
+    on_push(disconnection(), &hub, &watched, 2);
+}
+
+#[tokio::test]
+async fn a_subscription_redis_refuses_fails_with_its_error_and_receives_nothing() {
+    let redis = TestRedis::start().await;
+    redis
+        .add_user("limited", "secret", &["~*", "&test:membership", "+@all"])
+        .await;
+    let notifications = open_at(&redis.url_for("limited", "secret"), "test:", 1).await;
+
+    let error = notifications
+        .subscribe(&[Channel::Contracts])
+        .await
+        .err()
+        .unwrap();
+
+    let BackendError::Internal { source } = &error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    assert_eq!(
+        source.downcast_ref::<redis::RedisError>().unwrap().kind(),
+        redis::ErrorKind::Server(redis::ServerErrorKind::NoPerm)
+    );
+    assert_eq!(notifications.hub.channels(), BTreeSet::new());
+}
+
+#[tokio::test]
+async fn a_pub_sub_connection_that_cannot_be_reopened_is_tried_again_until_it_opens() {
+    let redis = TestRedis::start().await;
+    redis
+        .add_user("node", "secret", &["~*", "&*", "+@all"])
+        .await;
+    let log = CapturedLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_writer(move || writer.clone())
+        .finish();
+    let _default = tracing::subscriber::set_default(subscriber);
+    let notifications = open_at(&redis.url_for("node", "secret"), "test:", 1).await;
+    let mut events = notifications
+        .subscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+    let cannot_reopen = " WARN ostrel_backend_redis::notifications: cannot reopen the Redis pub/sub connection connection=0 error=";
+
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg("node")
+        .arg("off")
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+    kill_pub_sub_clients(&redis).await;
+    tokio::time::timeout(WAIT, async {
+        while !log.text().contains(cannot_reopen) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("reopening fails while the user is off");
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg("node")
+        .arg("on")
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+
+    await_delivery_resumed(
+        &redis,
+        &mut events,
+        "test:contracts",
+        &Event::ContractsChanged { seq: Seq::from(3) },
+    )
+    .await;
+    let text = log.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("ostrel_backend_redis::notifications"))
+        .collect();
+    assert_eq!(
+        lines.first(),
+        Some(
+            &" WARN ostrel_backend_redis::notifications: the Redis pub/sub connection dropped; reopening it connection=0"
+        )
+    );
+    let retries = &lines[1..lines.len() - 1];
+    assert!(!retries.is_empty(), "{lines:?}");
+    assert!(
+        retries
+            .iter()
+            .all(|line| line.starts_with(cannot_reopen) && line.contains(" retry_in=")),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.last(),
+        Some(
+            &" INFO ostrel_backend_redis::notifications: reopened the Redis pub/sub connection connection=0"
+        )
+    );
 }
