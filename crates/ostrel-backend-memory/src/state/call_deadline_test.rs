@@ -1,7 +1,9 @@
 use std::num::NonZeroU32;
 
-use ostrel_backend::types::{CallState, Event, Next, ResolveReason, ResolveTarget};
-use ostrel_proto::identifiers::{Branch, CallId};
+use ostrel_backend::types::{
+    CallState, Event, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+};
+use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 use ostrel_backend::types::Channel;
@@ -17,10 +19,6 @@ fn deadline_of(call_id: CallId) -> Resolve {
         target: ResolveTarget::Call(call_id),
         next: Next::Final,
     }
-}
-
-fn not_implemented() -> MemoryBackendError {
-    MemoryBackendError::NotImplemented { method: "resolve" }
 }
 
 #[test]
@@ -103,7 +101,7 @@ fn a_stale_deadline_changes_and_publishes_nothing() {
 }
 
 #[test]
-fn the_deadline_of_a_running_call_is_not_implemented_yet() {
+fn the_deadline_of_a_running_call_stops_its_attempt_once() {
     let mut state = State::default();
     let r = registration("s1", "default", &[create()]);
     state.membership.register(r.clone(), ts(0)).unwrap();
@@ -115,45 +113,44 @@ fn the_deadline_of_a_running_call_is_not_implemented_yet() {
     state
         .claim(claim_request(&r, "claim-1", 1), ts(10))
         .unwrap();
+    let mut node = state
+        .notifications
+        .subscribe(&[Channel::Node(r.node_id)])
+        .unwrap();
 
-    let error = state
-        .resolve(&deadline_of(call.call_id), ts(500))
-        .unwrap_err();
+    let transition = state.resolve(&deadline_of(call.call_id), ts(500)).unwrap();
 
-    assert_eq!(error, not_implemented());
+    assert_eq!(transition, Transition::Applied);
+    let record = state.calls.record(&call.call_id).unwrap();
     assert_eq!(
-        state.calls.record(&call.call_id).map(|record| record.state),
-        Some(CallState::Running)
+        (
+            record.state,
+            record
+                .branches
+                .iter()
+                .map(|branch| branch.pending_outcome.as_ref().map(Outcome::code))
+                .collect::<Vec<_>>()
+        ),
+        (
+            CallState::Running,
+            vec![Some(
+                ostrel_proto::ostrel::gateway::v1::OutcomeCode::DeadlineExceeded
+            )]
+        )
     );
-}
-
-#[test]
-fn every_other_resolution_is_not_implemented_yet() {
-    let mut state = State::default();
-    let call_id = CallId::generate();
-    let others = [
-        Resolve {
-            reason: ResolveReason::QueueExpired,
-            ..deadline_of(call_id)
-        },
-        Resolve {
-            target: ResolveTarget::Branch {
-                call_id,
-                branch: Branch::Unicast,
-            },
-            ..deadline_of(call_id)
-        },
-        Resolve {
-            target: ResolveTarget::Attempt(attempt(call_id, 1)),
-            ..deadline_of(call_id)
-        },
-        Resolve {
-            next: Next::RetryAt(ts(10)),
-            ..deadline_of(call_id)
-        },
-    ];
-
-    for other in others {
-        assert_eq!(state.resolve(&other, ts(0)), Err(not_implemented()));
-    }
+    assert_eq!(
+        drain(&mut node),
+        vec![Event::CancelAttempt {
+            attempt: attempt(call.call_id, 1),
+            reason: "DEADLINE".to_owned(),
+        }]
+    );
+    assert_eq!(
+        due(&mut state, ExpiryKind::CallDeadline, ts(500)),
+        Vec::new()
+    );
+    assert_eq!(
+        state.resolve(&deadline_of(call.call_id), ts(501)),
+        Ok(Transition::Stale)
+    );
 }

@@ -111,3 +111,14 @@ fn a_rejected_ttl_is_an_invalid_argument() {
         "{error:?}"
     );
 }
+
+#[test]
+fn a_timer_comes_due_its_duration_later() {
+    assert_eq!(due_after(ts(7), Duration::from_micros(5)), Some(ts(12)));
+}
+
+#[test]
+fn a_timer_that_would_end_beyond_backend_time_never_comes_due() {
+    assert_eq!(due_after(ts(i64::MAX - 1), Duration::from_micros(5)), None);
+    assert_eq!(due_after(ts(7), Duration::MAX), None);
+}

@@ -46,8 +46,21 @@ fn a_unicast_at_most_once_call_parses_into_what_the_backend_delivers() {
             idempotency_key: None,
             attempt_timeout: None,
             progress_interval: None,
+            stop_grace: None,
         }
     );
+}
+
+#[test]
+fn a_stop_grace_is_carried_and_zero_means_none() {
+    let with_grace = with_record(|record| record.stop_grace_ms = 5_000);
+    let without = with_record(|record| record.stop_grace_ms = 0);
+
+    assert_eq!(
+        CallSnapshot::parse(&with_grace).unwrap().stop_grace,
+        Some(Duration::from_secs(5))
+    );
+    assert_eq!(CallSnapshot::parse(&without).unwrap().stop_grace, None);
 }
 
 #[test]
