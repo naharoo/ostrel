@@ -1,0 +1,57 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{GroupName, NodeId, OpId, RegId, Ts};
+
+use super::opaque_id::SessionId;
+
+/// A responder's declaration that its Session serves `ops` in `group` with `capacity`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registration {
+    pub reg_id: RegId,
+    pub session_id: SessionId,
+    pub node_id: NodeId,
+    pub group: GroupName,
+    /// All ops of one contract.
+    pub ops: Vec<OpId>,
+    pub capacity: u32,
+    /// Instance labels.
+    pub labels: BTreeMap<String, String>,
+    pub lease_ttl: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegRenewal {
+    pub reg_id: RegId,
+    pub advertised_credits: u32,
+}
+
+/// The lease of one renewed registration, in the order of the renewals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseState {
+    Ok { expires_at: Ts },
+    Gone,
+}
+
+/// One group of an op's live membership.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupInfo {
+    pub group: GroupName,
+    pub live_registrations: u32,
+    /// The sum of the last credits its live registrations advertised; approximate by design.
+    pub advertised_credits: u64,
+}
+
+/// Narrows a registrations listing; an absent field matches everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegFilter {
+    pub op: Option<OpId>,
+    pub group: Option<GroupName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistrationInfo {
+    pub registration: Registration,
+    pub advertised_credits: u32,
+    pub expires_at: Ts,
+}

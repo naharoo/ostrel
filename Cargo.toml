@@ -11,8 +11,11 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+async-trait = "0.1.92"
+bytes = "1.12.2"
 cel = { version = "0.16.1", default-features = false, features = ["regex", "chrono"] }
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+futures-core = "0.3.34"
 humantime-serde = "1.1.1"
 proptest = "1.12.0"
 prost = "0.14.6"

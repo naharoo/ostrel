@@ -715,6 +715,13 @@ dependencies = [
 [[package]]
 name = "ostrel-backend"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-core",
+ "ostrel-proto",
+ "thiserror",
+]
 
 [[package]]
 name = "ostrel-backend-memory"

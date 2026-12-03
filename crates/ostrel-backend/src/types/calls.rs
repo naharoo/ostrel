@@ -1,0 +1,423 @@
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use bytes::Bytes;
+use ostrel_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
+};
+use ostrel_proto::ostrel::gateway::v1::{
+    BranchResult, ExchangePattern, Outcome, Progress, TraceContext,
+};
+use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+
+use super::opaque_id::{ClaimId, SessionId};
+
+/// Everything `admit` needs to create a call atomically.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewCall {
+    pub call_id: CallId,
+    pub op: OpId,
+    pub record: CallRecordInit,
+    pub deadline: Ts,
+    /// Absent when the op is not idempotent or the call carries no idempotency key.
+    pub dedup: Option<DedupSpec>,
+    /// The EXACT-mode quotas that apply to the call.
+    pub quotas: Vec<QuotaCheck>,
+}
+
+/// SHA-256 hashes identifying a call's Dedup Record and the request it was admitted with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DedupSpec {
+    pub scope_hash: [u8; 32],
+    pub key_hash: [u8; 32],
+    pub request_hash: [u8; 32],
+}
+
+/// `key_hash` is `sha256(quota_name || 0x00 || key)`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QuotaCheck {
+    Rate {
+        name: String,
+        key_hash: [u8; 32],
+        rate_per_second: f64,
+        burst: u32,
+    },
+    /// The slot is held until the call is terminal.
+    Concurrency {
+        name: String,
+        key_hash: [u8; 32],
+        max_in_flight: u32,
+    },
+}
+
+/// The result of `admit`. A replay with the same `call_id` returns the original `Admitted`, `Attached` or
+/// `Conflict`; `Throttled` changed nothing and is evaluated afresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admission {
+    Admitted {
+        call_id: CallId,
+    },
+    /// A Dedup Record with an equal request hash exists: the caller becomes an attachment of its call.
+    Attached {
+        call_id: CallId,
+        record_state: DedupRecordState,
+    },
+    /// A Dedup Record with a different request hash exists.
+    Conflict {
+        call_id: CallId,
+    },
+    Throttled {
+        quota: String,
+        retry_after: Duration,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DedupRecordState {
+    InFlight,
+    Completed { cached: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DedupRecord {
+    pub call_id: CallId,
+    pub request_hash: [u8; 32],
+    pub state: DedupRecordState,
+    pub admitted_at: Ts,
+    /// Set once completed; an in-flight record does not expire by time.
+    pub expires_at: Option<Ts>,
+}
+
+/// The result of a precondition-checked transition (`wait`, `dispatch`, `resolve`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transition {
+    Applied,
+    /// The call, branch or attempt has moved on; nothing changed.
+    Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchSpec {
+    pub target: Target,
+    /// From `BACKOFF` this must equal the branch's `current_attempt`; otherwise it becomes it.
+    pub attempt: AttemptNumber,
+    pub queue_expires_at: Ts,
+    /// The Session of the previous attempt, which may not claim the invocation while it is younger than 1 s.
+    pub avoid_session: Option<SessionId>,
+    /// Stored on the call by a Broadcast's first dispatch.
+    pub collect: Option<CollectRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// The queue of one group. `branch` is [`Branch::Unicast`] for a unicast call, else the branch being retried.
+    Group { branch: Branch, group: GroupName },
+    /// The op's unassigned queue. With `allowed_groups`, only registrations of those groups may claim it.
+    Unassigned {
+        allowed_groups: Option<Vec<GroupName>>,
+    },
+    /// One branch per group of the Membership snapshot.
+    Broadcast { groups: Vec<GroupName> },
+}
+
+/// The Collect Policy of a Broadcast, applied by the Backend as a counting rule over its branches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectRule {
+    All,
+    FirstOk,
+    Quorum(NonZeroU32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimRequest {
+    pub claim_id: ClaimId,
+    pub reg_id: RegId,
+    pub session_id: SessionId,
+    pub node_id: NodeId,
+    pub max: u32,
+    pub lease_ttl: Duration,
+}
+
+/// One claimed delivery of an attempt to a responder. The `payload`, `metadata` (an encoded `CallMetadata`) and
+/// `forward` (an encoded `ForwardBlob`) are user data, enveloped when payload encryption applies.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Invocation {
+    pub attempt_ref: AttemptRef,
+    pub op: OpId,
+    pub revision: u32,
+    pub exchange_pattern: ExchangePattern,
+    pub deadline: Ts,
+    pub idempotency_key: Option<String>,
+    pub payload: Bytes,
+    pub metadata: Bytes,
+    pub forward: Bytes,
+    pub trace: TraceContext,
+    pub lease_expires_at: Ts,
+}
+
+/// What a responder reported for an attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttemptResult {
+    Ok {
+        result: Bytes,
+    },
+    AppError {
+        err: AppErrorBlob,
+        retryable: bool,
+    },
+    Failed {
+        detail: String,
+        detail_code: String,
+    },
+    /// The responder acknowledged a cancel.
+    Cancelled,
+}
+
+/// An encoded `AppError`, enveloped when payload encryption applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppErrorBlob(pub Bytes);
+
+/// The continuation the core decided for an attempt-level outcome; the Backend applies it only while its
+/// preconditions on the attempt still hold.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Next {
+    /// Final for the branch, unless another attempt is still live: then it becomes the pending outcome.
+    Final,
+    /// `current_attempt += 1`, `retries += 1`, `BACKOFF`, `RetryDue` at the time.
+    RetryAt(Ts),
+    /// `current_attempt += 1`, enqueued now in the same group; `redeliveries += 1`, `retries` unchanged.
+    Redeliver { queue_expires_at: Ts },
+    /// The attempt stays live but stopping; the branch gets the pending outcome.
+    Stop { pending_outcome: Outcome },
+    /// The attempt stays live but stopping and becomes non-current: `current_attempt += 1`, `retries += 1`,
+    /// `BACKOFF`, `RetryDue` at the time.
+    StopAndRetryAt(Ts),
+}
+
+impl Next {
+    /// Whether the attempt ends now, rather than staying live as a stopping attempt.
+    pub fn ends_attempt(&self) -> bool {
+        match self {
+            Self::Final | Self::RetryAt(_) | Self::Redeliver { .. } => true,
+            Self::Stop { .. } | Self::StopAndRetryAt(_) => false,
+        }
+    }
+
+    /// Whether the branch's `current_attempt` moves to the next attempt number.
+    pub fn advances_current_attempt(&self) -> bool {
+        match self {
+            Self::RetryAt(_) | Self::Redeliver { .. } | Self::StopAndRetryAt(_) => true,
+            Self::Final | Self::Stop { .. } => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Completion {
+    /// The result was recorded; `is_final` when it made the call or branch final.
+    Accepted { is_final: bool },
+    /// Another result is already final.
+    AlreadyCompleted,
+    /// The attempt or its call no longer exists.
+    Gone,
+}
+
+/// A node- or reaper-produced outcome with the continuation the core decided for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resolve {
+    pub reason: ResolveReason,
+    pub target: ResolveTarget,
+    pub next: Next,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolveReason {
+    AttemptLost,
+    AttemptTimedOut,
+    ProgressMissed,
+    QueueExpired,
+    WaitExpired,
+    Deadline,
+    StopGraceExpired,
+    CollectSatisfied,
+    StreamInterrupted,
+    StreamIdle,
+    Fail { outcome: Outcome },
+}
+
+/// What a resolution applies to; the Backend checks it against the stored identity and returns `Stale` when it
+/// no longer matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveTarget {
+    Attempt(AttemptRef),
+    Branch { call_id: CallId, branch: Branch },
+    Call(CallId),
+}
+
+/// A heartbeat entry for one in-flight attempt, re-homing it to the reporting Session and node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttemptProgress {
+    pub attempt_ref: AttemptRef,
+    pub session_id: SessionId,
+    pub node_id: NodeId,
+    pub lease_ttl: Duration,
+    /// Present only for a progress report from the handler; automatic heartbeats carry none.
+    pub progress: Option<Progress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttemptState {
+    /// Live and not stopping, current or not.
+    Running,
+    /// Live and stopping, for whatever reason.
+    CancelRequested { reason: String },
+    /// Ended.
+    Gone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallSelector {
+    CallId(CallId),
+    /// The scope is computed from the requesting caller's identity.
+    IdempotencyKey {
+        op: OpId,
+        scope: String,
+        key: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CancelRequest {
+    /// At most 256 characters.
+    pub reason: String,
+    /// The principal that requested the cancel.
+    pub by: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CancelResult {
+    /// The cancel flag is set and the live attempts are stopping; the call completes when they end.
+    Stopping {
+        call_id: CallId,
+    },
+    /// The call is finished, by this cancel or before it: terminal, or a Broadcast with a decided outcome.
+    Finished {
+        call_id: CallId,
+        outcome: Outcome,
+    },
+    NotFound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallState {
+    Admitted,
+    Waiting,
+    Queued,
+    Running,
+    Backoff,
+    Completed,
+}
+
+/// A call as stored in the Backend. A unicast call has exactly one branch, [`Branch::Unicast`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallRecord {
+    pub init: CallRecordInit,
+    pub dedup: Option<DedupRef>,
+    pub admitted_at: Ts,
+    pub deadline: Ts,
+    pub wait_until: Option<Ts>,
+    pub state: CallState,
+    pub cancel: Option<CancelMark>,
+    pub collect: Option<CollectRule>,
+    pub branches: Vec<BranchRecord>,
+    /// Broadcast only: the call-level outcome fixed by the Collect Policy, with the branch results so far.
+    pub decided_outcome: Option<DecidedOutcome>,
+    pub progress: Option<Progress>,
+    /// Set once the call is terminal.
+    pub outcome: Option<Outcome>,
+    pub expires_at: Option<Ts>,
+}
+
+/// The `op` is the call's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DedupRef {
+    pub scope_hash: [u8; 32],
+    pub key_hash: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CancelMark {
+    pub requested_at: Ts,
+    pub reason: String,
+    pub by: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BranchRecord {
+    pub branch: Branch,
+    pub state: CallState,
+    pub current_attempt: AttemptNumber,
+    pub retries: u32,
+    pub redeliveries: u32,
+    pub pending_outcome: Option<Outcome>,
+    pub outcome: Option<Outcome>,
+    pub attempts: Vec<AttemptRecord>,
+}
+
+/// A claimed attempt.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttemptRecord {
+    pub attempt: AttemptNumber,
+    pub group: GroupName,
+    pub reg_id: RegId,
+    pub session_id: SessionId,
+    pub node_id: NodeId,
+    /// The responder instance's labels.
+    pub labels: BTreeMap<String, String>,
+    pub claimed_at: Ts,
+    pub lease_expires_at: Ts,
+    pub stopping: Option<StoppingMark>,
+    /// Set once the attempt ended, together with `ended_at`.
+    pub outcome: Option<Outcome>,
+    pub ended_at: Option<Ts>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppingMark {
+    pub reason: String,
+    pub since: Ts,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecidedOutcome {
+    pub outcome: Outcome,
+    pub branches: Vec<BranchResult>,
+}
+
+/// A call as listed by `calls()`, with the fields cancel authorization reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallSummary {
+    pub call_id: CallId,
+    pub op: OpId,
+    pub state: CallState,
+    pub tenant: String,
+    pub scope: String,
+    pub client_id: String,
+    pub admitted_at: Ts,
+    pub deadline: Ts,
+    pub outcome: Option<Outcome>,
+}
+
+/// Narrows a calls listing; an absent field matches everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallFilter {
+    pub op: Option<OpId>,
+    pub client_id: Option<String>,
+    pub tenant: Option<String>,
+    pub state: Option<CallState>,
+}
+
+#[cfg(test)]
+#[path = "calls_test.rs"]
+mod calls_test;

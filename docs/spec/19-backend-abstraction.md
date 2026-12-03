@@ -41,10 +41,10 @@ pub trait Backend: Send + Sync + 'static {
     // ── contracts (§9) ────────────────────────────────────────────────────
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision>;
         // PutRevision::Written{seq, revision} | Unchanged{revision} | SeqMismatch{current}
-    async fn delete_contract(&self, package: &str, expect_seq: Seq) -> Result<PutRevision>;
+    async fn delete_contract(&self, package: &ContractPackage, expect_seq: Seq) -> Result<PutRevision>;
     async fn contracts(&self, since: Seq) -> Result<ContractChanges>;   // latest revisions changed after `since`
-    async fn revision(&self, package: &str, rev: u32) -> Result<Option<Revision>>;
-    async fn revisions(&self, package: &str) -> Result<Vec<RevisionMeta>>;
+    async fn revision(&self, package: &ContractPackage, rev: u32) -> Result<Option<Revision>>;
+    async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>>;
 
     // ── nodes ─────────────────────────────────────────────────────────────
     async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()>;  // upsert + NODE_LEASE expiry
@@ -72,7 +72,7 @@ pub trait Backend: Send + Sync + 'static {
         // per-branch precondition: call not terminal/cancelled and target branch(es) ∈ {ADMITTED, WAITING, BACKOFF}
         // (the call itself may be RUNNING when retrying one broadcast branch). → QUEUED.
         // DispatchSpec{target, attempt, queue_expires_at, avoid_session, collect: Option<CollectRule>}
-        // Target::Group{branch, group} | Unassigned | Broadcast{groups}
+        // Target::Group{branch, group} | Unassigned{allowed_groups} | Broadcast{groups}
         // from BACKOFF the spec's attempt MUST equal the branch's current_attempt (already advanced by
         // RetryAt/StopAndRetryAt); otherwise sets current_attempt = attempt.
         // enqueues invocation(s), Queue expiry entries; removes Dispatch/Wait/RetryDue
@@ -90,7 +90,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
         // responder-produced result; rules of §13.5 (first-wins, attempt currency, stopping).
         // `next` = core-computed continuation if this result is a non-final current-attempt outcome:
-        // Next::Final | RetryAt(Ts). Completion::Accepted{final: bool} | AlreadyCompleted | Gone
+        // Next::Final | RetryAt(Ts). Completion::Accepted{is_final: bool} | AlreadyCompleted | Gone
         // Every attempt-ending effect removes the attempt from the group in-flight set and its expiry entries.
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
         // node/reaper-produced outcomes, each with core-computed Next:
@@ -145,7 +145,7 @@ pub trait Backend: Send + Sync + 'static {
 
 Relative to the method set sketched during design (capabilities, now, put_revision, contracts, node_heartbeat, register, renew, deregister, members, admit, dispatch, claim_invocations, complete, progress, cancel, call, append/read, claim_expired, sweep, subscribe/notify), this spec adds methods needed to make every transition semantic and atomic: `wait`, `resolve` (node/reaper outcomes), `grant` and `stream_state` (stream credits), `ack_expired`, read-only listing methods for the control plane, contract deletion/history, DEK and audit storage, layout/migrate. All follow §19.1.
 
-Key types (abbreviated; full definitions in `ostrel-backend/src/types.rs`):
+Key types (abbreviated; full definitions in `ostrel-backend/src/types/`):
 
 ```rust
 pub struct NewCall {
@@ -172,11 +172,12 @@ pub enum Next {
     StopAndRetryAt(Ts),                      // attempt stays live but stopping (non-current); current_attempt += 1;
                                              // retries += 1; BACKOFF; RetryDue at ts (attempt/progress timeout)
 }
-pub struct CollectRule { pub policy: CollectPolicy, pub quorum: u32 }   // stored on the call; applied as counting
+pub enum CollectRule { All, FirstOk, Quorum(NonZeroU32) }   // stored on the call; applied as counting
 pub struct Invocation {
     pub attempt_ref: AttemptRef, pub op: OpId, pub revision: u32, pub exchange_pattern: ExchangePattern,
-    pub deadline: Ts, pub attempt: u32, pub idempotency_key: Option<String>, pub payload: Bytes /* maybe encrypted */,
-    pub metadata: Vec<(String,String)>, pub forward: ForwardBlob, pub trace: TraceContext,
+    pub deadline: Ts, pub idempotency_key: Option<String>, pub payload: Bytes /* maybe encrypted */,
+    pub metadata: Bytes /* encoded CallMetadata, maybe encrypted */, pub forward: Bytes /* encoded ForwardBlob, maybe encrypted */,
+    pub trace: TraceContext,
     pub lease_expires_at: Ts,
 }
 pub enum ExpiryKind {
@@ -184,10 +185,12 @@ pub enum ExpiryKind {
     Queue, Wait, RetryDue, CallDeadline, StreamIdle,
 }
 pub enum SweepKind { Calls, Results, Dedup, Streams, Registrations, Nodes, Revisions, Deks, Audit, Quotas }
-pub enum Channel { Contracts, Membership, Queue{op: OpId, group: String /* "*" = unassigned */}, Call(CallId), Node(NodeId) }
+pub enum QueueGroup { Group(GroupName), Unassigned /* text "*" */ }
+pub enum Channel { Contracts, Membership, Queue{op: OpId, group: QueueGroup}, Call(CallId), Node(NodeId) }
+    // names: contracts, membership, queue:{op}:{group}, call:{call_id}, node:{node_id}
 pub enum Event {
     ContractsChanged{seq: Seq}, MembershipChanged{op: OpId},
-    Enqueued{op: OpId, group: String},
+    Enqueued{op: OpId, group: QueueGroup},
     CallChanged{call_id: CallId, state: CallState},          // terminal, progress, branch result, stream activity, cancel
     CancelAttempt{attempt: AttemptRef, reason: String},      // to the node holding the attempt's session
     StreamActivity{stream: StreamRef},
@@ -198,7 +201,7 @@ Transitions that change call state publish `CallChanged` on `Call(call_id)`; dis
 
 ## 19.4 Expiry claiming
 
-- `claim_expired(kind, batch, claim_ttl)` atomically selects up to `batch` entries with `expires_at ≤ now` and re-schedules each to `now + claim_ttl` (hidden while being processed). It returns `Expired{id, kind, subject}`.
+- `claim_expired(kind, batch, claim_ttl)` atomically selects up to `batch` entries with `expires_at ≤ now` and re-schedules each to `now + claim_ttl` (hidden while being processed). It returns `Expired{id, kind, subject}`. The kind fixes what the subject is: a node (`NodeLease`), a call (`Dispatch`, `Wait`, `CallDeadline`, `StreamIdle`), a call/branch (`RetryDue`) or an attempt (`AttemptLease`, `AttemptTimeout`, `Progress`, `StopGrace`, and `Queue`, whose invocation is identified by its attempt).
 - The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on).
 - If a node dies mid-processing, the entry reappears after `claim_ttl` [SD: 30 s] and another node handles it. Transitions are idempotent/stale-checked, so double handling is harmless.
 
