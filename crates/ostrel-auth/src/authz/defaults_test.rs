@@ -1,9 +1,10 @@
 use ostrel_config::CelExpression;
 
+use super::super::decision::{AuthzDecision, Denial};
 use super::super::test_support::{NOW, call, caller, client, compiler, group, op};
 use super::*;
 use crate::cel::test_support::{empty, order};
-use crate::cel::{Attributes, ResultType};
+use crate::cel::{Attributes, ClientIdentity, ResultType};
 
 fn built_in() -> AuthzDefaultRules {
     AuthzDefaultRules::compile(&compiler(), &AuthzDefaults::default()).unwrap()
