@@ -5,18 +5,21 @@ use std::num::NonZeroU32;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use bytes::Bytes;
 use ostrel_backend::types::{
-    ClaimId, ClaimRequest, DispatchSpec, Event, EventStream, ExpiryKind, ExpirySubject, NewCall,
-    Registration, SessionId, Target,
+    AppErrorBlob, AttemptResult, ClaimId, ClaimRequest, DispatchSpec, Event, EventStream,
+    ExpiryKind, ExpirySubject, NewCall, Registration, SessionId, Target,
 };
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
 };
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, TraceContext};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
+use prost::Message as _;
 
 use super::State;
+use super::outcomes::ReportedResult;
 
 pub(crate) const DISPATCH_GRACE: Duration = Duration::from_micros(50);
 pub(crate) const LEASE_TTL: Duration = Duration::from_micros(100);
@@ -166,4 +169,35 @@ pub(crate) fn run(state: &mut State, call: &NewCall) -> Registration {
         .unwrap();
     assert_eq!(claimed.len(), 1, "the responder claims the call");
     responder
+}
+
+/// The declared error the unit tests' handlers return; its payload stands for an enveloped one.
+pub(crate) fn declared_error(retryable: bool) -> AppError {
+    AppError {
+        r#type: "acme.orders.v1.OutOfStock".to_owned(),
+        payload: b"enveloped details".to_vec(),
+        retryable,
+        message: "out of stock".to_owned(),
+    }
+}
+
+/// A result with [`declared_error`], encoded as the node passes it.
+pub(crate) fn app_error_result(retryable: bool) -> AttemptResult {
+    AttemptResult::AppError {
+        err: AppErrorBlob(Bytes::from(declared_error(retryable).encode_to_vec())),
+        retryable,
+    }
+}
+
+/// A result whose app error blob is no encoded `AppError`.
+pub(crate) fn malformed_app_error_result() -> AttemptResult {
+    AttemptResult::AppError {
+        err: AppErrorBlob(Bytes::from_static(&[0x0a, 0x05, b'a'])),
+        retryable: false,
+    }
+}
+
+/// `result` parsed, as the Backend parses every result before applying it.
+pub(crate) fn reported(result: AttemptResult) -> ReportedResult {
+    ReportedResult::parse(result).unwrap()
 }

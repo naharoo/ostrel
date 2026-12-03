@@ -16,6 +16,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
+prost = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 
 [lints]
