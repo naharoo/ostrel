@@ -4,7 +4,7 @@
 # listed under [crates], and every crate listed must exist.
 #
 # Layers, from the inside out:
-#   foundation       → proto and config; depend on no other Ostrel crate
+#   foundation       → proto and config; proto depends on no Ostrel crate, config only on proto
 #   port             → the backend port; knows only the proto types
 #   domain           → the gateway's logic; talks to storage only through the backend port
 #   driven-adapter   → implementations of the backend port
