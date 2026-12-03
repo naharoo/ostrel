@@ -69,6 +69,8 @@ Rules:
 | **Policy layer** | One source of Op Policy values: built-in defaults, cluster defaults, service defaults, op options, group overrides or caller options, merged in that order; a higher layer wins for every field it sets. |
 | **Source layer** | The policy layer that supplied a field of an effective Op Policy (`builtin`, `cluster`, `service`, `op`, `group_override`, `caller`), shown in the UI and Admin API. |
 | **Cap** | A hard upper bound in `config.caps` on an Op Policy field or Responder setting; a value above it is rejected, never clamped. |
+| **Semantic rule** | A rule every op's effective Op Policy must satisfy before its contract is accepted (`ALO_REQUIRES_UNARY`, `RETRY_SAFETY`, …); breaking it is an **error**, which rejects the contract and marks an already registered op INVALID, or a **warning**, which names a setting that is ignored. |
+| **Rule code** | The immutable name of a semantic or breaking-change rule, reported with every violation of it; never renamed, renumbered or reused. |
 | **Group override** | An entry of `groups.overrides` that sets `group_max_in_flight` for one group of the ops its op globs match. |
 | **Declared error** | An application error message type listed in an op's `errors` option. |
 | **Breaking change** | A difference from one revision of a contract to the next that a breaking-change rule (`FIELD_DELETED`, `RPC_TYPES_CHANGED`, …) forbids within a major version; reported with its rule code and element path. |
