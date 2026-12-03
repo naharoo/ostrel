@@ -8,12 +8,11 @@ mod cluster_policy;
 mod effective;
 mod layer;
 mod policy_field;
-mod proto_enums;
 mod source_layer;
 
 pub use builtin::builtin_policy;
 pub use caps::{Cap, CapViolation, CapsExceeded, LimitValue};
-pub use cluster_policy::{ClusterPolicy, ClusterPolicyError, ClusterPolicyProblem};
+pub use cluster_policy::{ClusterPolicy, ClusterPolicyError};
 pub use effective::{
     EffectiveAuthz, EffectiveBackoff, EffectiveCollect, EffectiveGroupSelection,
     EffectiveIdempotency, EffectiveOpPolicy, EffectiveRetry, EffectiveStream, GroupLimits,

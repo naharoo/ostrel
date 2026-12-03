@@ -1,6 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use serde::{Deserialize, Deserializer};
+
 /// A glob over `OpId`s, as in `groups.overrides[].ops` and `quotas[].ops`. `*` matches any run of
 /// characters, including none, `.` and `/`; every other character matches itself, case-sensitively.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -77,6 +79,12 @@ fn is_glob_character(character: char) -> bool {
 impl fmt::Display for OpGlob {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for OpGlob {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::parsed::from_str(deserializer, "an op glob")
     }
 }
 

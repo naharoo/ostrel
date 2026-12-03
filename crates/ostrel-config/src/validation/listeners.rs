@@ -17,9 +17,7 @@ pub(super) fn check_listeners(config: &ClusterConfig, report: &mut Report) {
 }
 
 fn check_listener(key: &str, listener: &ListenerConfig, report: &mut Report) {
-    if listener.expose.is_empty() {
-        report.push(format!("{key}.expose"), ViolationKind::Empty);
-    }
+    report.non_empty_list(format!("{key}.expose"), &listener.expose);
     for (index, label) in listener.expose.iter().enumerate() {
         report.non_empty(format!("{key}.expose[{index}]"), label);
     }

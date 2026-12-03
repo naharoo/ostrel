@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
+use ostrel_proto::identifiers::GroupName;
 use serde::Deserialize;
 
-use crate::{ByteSize, CelExpression};
+use crate::{ByteSize, CelExpression, OpGlob};
 
 /// `responders`: Registration leases and limits.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -34,12 +35,13 @@ pub struct GroupsConfig {
     pub overrides: Vec<GroupOverride>,
 }
 
-/// A per-Group `group_max_in_flight` for the ops matching `ops` (globs over `OpId`).
+/// A per-Group `group_max_in_flight` for the ops matching `ops`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupOverride {
-    pub ops: Vec<String>,
-    pub group: String,
+    pub ops: Vec<OpGlob>,
+    #[serde(deserialize_with = "crate::parsed::value")]
+    pub group: GroupName,
     pub group_max_in_flight: u32,
 }
 
@@ -111,8 +113,7 @@ pub struct OwnershipRule {
 #[serde(deny_unknown_fields)]
 pub struct QuotaConfig {
     pub name: String,
-    /// Globs over `OpId`.
-    pub ops: Vec<String>,
+    pub ops: Vec<OpGlob>,
     pub kind: QuotaKind,
     /// CEL string expression; `""` at call time means the quota does not apply.
     pub key: CelExpression,

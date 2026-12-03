@@ -1,16 +1,14 @@
 use std::collections::btree_map::Entry;
 
-use ostrel_config::{
-    AuthzDefaults, CapsConfig, ClusterConfig, GroupOverride, OpGlob, OpGlobError, OpPolicyDefaults,
-};
-use ostrel_proto::identifiers::{GroupName, GroupNameError, OpId};
+use ostrel_config::{AuthzDefaults, CapsConfig, ClusterConfig, GroupOverride, OpPolicyDefaults};
+use ostrel_proto::identifiers::OpId;
 use ostrel_proto::ostrel as proto;
 
-use super::caps::{cap_violations, group_limit_violation};
+use super::caps::{ViolationsDisplay, cap_violations, group_limit_violation};
 use super::layer::PolicyLayer;
 use super::{
-    CapViolation, CapsExceeded, EffectiveOpPolicy, InvalidOptions, OptionError, SourceLayer,
-    Sourced, builtin_policy,
+    CapViolation, CapsExceeded, EffectiveOpPolicy, InvalidOptions, SourceLayer, Sourced,
+    builtin_policy,
 };
 
 /// The cluster's part of every op's Op Policy: built-in defaults merged with `defaults.op_policy` and
@@ -19,46 +17,18 @@ use super::{
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClusterPolicy {
     defaults: EffectiveOpPolicy,
-    group_overrides: Vec<GroupOverrideRule>,
+    group_overrides: Vec<GroupOverride>,
     caps: CapsConfig,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct GroupOverrideRule {
-    ops: Vec<OpGlob>,
-    group: GroupName,
-    limit: u32,
-}
-
-/// Why the cluster config cannot provide an Op Policy for its ops.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
-#[error("the cluster Op Policy is invalid ({} problem(s))", .problems.len())]
+/// The cluster defaults or group overrides set a value above its cap, so every op inheriting it would
+/// exceed the cap.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the cluster Op Policy defaults exceed their caps: {}", ViolationsDisplay(.violations))]
 pub struct ClusterPolicyError {
-    /// Never empty: the defaults' problems, then each override's in file order, then exceeded caps.
-    pub problems: Vec<ClusterPolicyProblem>,
-}
-
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub enum ClusterPolicyProblem {
-    #[error("defaults.op_policy: {0}")]
-    InvalidDefault(#[source] OptionError),
-    #[error("groups.overrides[{index}].group: `{text}` is not a group name")]
-    InvalidOverrideGroup {
-        index: usize,
-        text: String,
-        #[source]
-        source: GroupNameError,
-    },
-    #[error("groups.overrides[{index}].ops: `{text}` is not an op glob")]
-    InvalidOverrideGlob {
-        index: usize,
-        text: String,
-        #[source]
-        source: OpGlobError,
-    },
-    /// A built-in or cluster default, or a group override, that every op inheriting it would exceed.
-    #[error("{0}")]
-    DefaultExceedsCap(#[source] CapViolation),
+    /// Never empty: the defaults' violations in [`super::Cap::ALL`] order, then each override's in file
+    /// order.
+    pub violations: Vec<CapViolation>,
 }
 
 impl ClusterPolicy {
@@ -71,52 +41,33 @@ impl ClusterPolicy {
         )
     }
 
-    /// Fails with every problem found. Caps are checked only when the defaults and overrides are readable.
     pub fn new(
         defaults: &OpPolicyDefaults,
         authz: &AuthzDefaults,
         overrides: &[GroupOverride],
         caps: &CapsConfig,
     ) -> Result<Self, ClusterPolicyError> {
-        let mut problems = Vec::new();
-        let cluster_layer = PolicyLayer::from_cluster_defaults(defaults, authz)
-            .map_err(|invalid| {
-                problems.extend(
-                    invalid
-                        .problems
-                        .into_iter()
-                        .map(ClusterPolicyProblem::InvalidDefault),
-                );
-            })
-            .ok();
-        let group_overrides: Vec<GroupOverrideRule> = overrides
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| GroupOverrideRule::read(index, entry, &mut problems))
-            .collect();
-        let Some(cluster_layer) = cluster_layer.filter(|_| problems.is_empty()) else {
-            return Err(ClusterPolicyError { problems });
-        };
-
         let mut cluster_defaults = builtin_policy();
-        cluster_defaults.overlay(cluster_layer);
-        let exceeded = cap_violations(&cluster_defaults, caps)
+        cluster_defaults.overlay(PolicyLayer::from_cluster_defaults(defaults, authz));
+        let violations: Vec<CapViolation> = cap_violations(&cluster_defaults, caps)
             .into_iter()
-            .chain(group_overrides.iter().filter_map(|rule| {
+            .chain(overrides.iter().filter_map(|group_override| {
                 group_limit_violation(
-                    &rule.group,
-                    &Sourced::new(rule.limit, SourceLayer::GroupOverride),
+                    &group_override.group,
+                    &Sourced::new(
+                        group_override.group_max_in_flight,
+                        SourceLayer::GroupOverride,
+                    ),
                     caps,
                 )
             }))
-            .map(ClusterPolicyProblem::DefaultExceedsCap);
-        problems.extend(exceeded);
-        if !problems.is_empty() {
-            return Err(ClusterPolicyError { problems });
+            .collect();
+        if !violations.is_empty() {
+            return Err(ClusterPolicyError { violations });
         }
         Ok(Self {
             defaults: cluster_defaults,
-            group_overrides,
+            group_overrides: overrides.to_vec(),
             caps: caps.clone(),
         })
     }
@@ -174,7 +125,7 @@ impl ClusterPolicy {
             .iter()
             .filter(|rule| rule.ops.iter().any(|glob| glob.matches(&op)));
         for rule in matching {
-            let limit = Sourced::new(rule.limit, SourceLayer::GroupOverride);
+            let limit = Sourced::new(rule.group_max_in_flight, SourceLayer::GroupOverride);
             match policy
                 .group_max_in_flight
                 .per_group
@@ -184,7 +135,7 @@ impl ClusterPolicy {
                     vacant.insert(limit);
                 }
                 Entry::Occupied(mut occupied) => {
-                    if rule.limit < occupied.get().value {
+                    if rule.group_max_in_flight < occupied.get().value {
                         occupied.insert(limit);
                     }
                 }
@@ -201,44 +152,6 @@ fn read_layer(
         || Ok(PolicyLayer::empty(source)),
         |options| PolicyLayer::from_op_options(options, source),
     )
-}
-
-impl GroupOverrideRule {
-    fn read(
-        index: usize,
-        entry: &GroupOverride,
-        problems: &mut Vec<ClusterPolicyProblem>,
-    ) -> Option<Self> {
-        let problems_before = problems.len();
-        let group = entry
-            .group
-            .parse::<GroupName>()
-            .map_err(|source| {
-                problems.push(ClusterPolicyProblem::InvalidOverrideGroup {
-                    index,
-                    text: entry.group.clone(),
-                    source,
-                });
-            })
-            .ok();
-        let mut ops = Vec::with_capacity(entry.ops.len());
-        for text in &entry.ops {
-            match text.parse::<OpGlob>() {
-                Ok(glob) => ops.push(glob),
-                Err(source) => problems.push(ClusterPolicyProblem::InvalidOverrideGlob {
-                    index,
-                    text: text.clone(),
-                    source,
-                }),
-            }
-        }
-        let group = group.filter(|_| problems.len() == problems_before)?;
-        Some(Self {
-            ops,
-            group,
-            limit: entry.group_max_in_flight,
-        })
-    }
 }
 
 #[cfg(test)]

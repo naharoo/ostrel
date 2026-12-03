@@ -2,13 +2,14 @@ use std::fmt;
 use std::time::Duration;
 
 use ostrel_config::{
-    AuthzDefaults, ByteSize, CelExpression, CollectPolicy, Delivery, Dispatch, DurationError,
-    GroupSelectionMode, Jitter, JsonUnknownFields, OpPolicyDefaults, RetryOn, parse_duration,
+    AuthzDefaults, ByteSize, CelExpression, DurationError, OpPolicyDefaults, parse_duration,
 };
 use ostrel_proto::identifiers::{GroupName, GroupNameError};
-use ostrel_proto::ostrel::{self as proto, idempotency};
+use ostrel_proto::ostrel::{
+    self as proto, Delivery, Dispatch, Jitter, JsonUnknownFields, RetryOn, collect,
+    group_selection, idempotency,
+};
 
-use super::proto_enums;
 use super::{IdempotencyKeySource, PolicyField, SourceLayer};
 
 /// The Op Policy fields one layer sets; `None` and empty lists are fields it leaves to lower layers.
@@ -37,10 +38,10 @@ pub(crate) struct PolicyLayer {
     pub(crate) authz_serve: Option<CelExpression>,
     pub(crate) authz_cancel: Option<CelExpression>,
     pub(crate) expose: Vec<String>,
-    pub(crate) group_selection_mode: Option<GroupSelectionMode>,
+    pub(crate) group_selection_mode: Option<group_selection::Mode>,
     pub(crate) group_selection_preferred: Vec<GroupName>,
     pub(crate) group_selection_target: Option<CelExpression>,
-    pub(crate) collect_policy: Option<CollectPolicy>,
+    pub(crate) collect_policy: Option<collect::Policy>,
     pub(crate) collect_quorum: Option<u32>,
     pub(crate) stream_window_items: Option<u32>,
     pub(crate) stream_window_bytes: Option<ByteSize>,
@@ -166,10 +167,6 @@ impl PolicyLayer {
 
     /// Reads `(ostrel.service_defaults)` or `(ostrel.op)` options. Every problem is reported, not only the
     /// first.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one line per Op Policy field keeps the mapping from OpOptions reviewable"
-    )]
     pub(crate) fn from_op_options(
         options: &proto::OpOptions,
         source: SourceLayer,
@@ -185,16 +182,8 @@ impl PolicyLayer {
 
         let layer = Self {
             source,
-            dispatch: reader.enumeration(
-                PolicyField::Dispatch,
-                options.dispatch,
-                proto_enums::dispatch,
-            ),
-            delivery: reader.enumeration(
-                PolicyField::Delivery,
-                options.delivery,
-                proto_enums::delivery,
-            ),
+            dispatch: reader.enumeration(PolicyField::Dispatch, options.dispatch),
+            delivery: reader.enumeration(PolicyField::Delivery, options.delivery),
             timeout: reader.duration(PolicyField::Timeout, options.timeout.as_deref()),
             attempt_timeout: reader.duration(
                 PolicyField::AttemptTimeout,
@@ -219,11 +208,8 @@ impl PolicyLayer {
             retry_backoff_multiplier: backoff.multiplier,
             retry_backoff_max: reader
                 .duration(PolicyField::RetryBackoffMax, backoff.max.as_deref()),
-            retry_backoff_jitter: reader.enumeration(
-                PolicyField::RetryBackoffJitter,
-                backoff.jitter,
-                proto_enums::jitter,
-            ),
+            retry_backoff_jitter: reader
+                .enumeration(PolicyField::RetryBackoffJitter, backoff.jitter),
             retry_on: reader.retry_on(&retry.retry_on),
             retry_prefer_different_responder: retry.prefer_different_responder,
             max_redeliveries: options.max_redeliveries,
@@ -232,18 +218,11 @@ impl PolicyLayer {
             authz_serve: authz.serve.map(CelExpression::new),
             authz_cancel: authz.cancel.map(CelExpression::new),
             expose: options.expose.clone(),
-            group_selection_mode: reader.enumeration(
-                PolicyField::GroupSelectionMode,
-                group_selection.mode,
-                proto_enums::group_selection_mode,
-            ),
+            group_selection_mode: reader
+                .enumeration(PolicyField::GroupSelectionMode, group_selection.mode),
             group_selection_preferred: reader.group_names(&group_selection.preferred),
             group_selection_target: group_selection.target.map(CelExpression::new),
-            collect_policy: reader.enumeration(
-                PolicyField::CollectPolicy,
-                collect.policy,
-                proto_enums::collect_policy,
-            ),
+            collect_policy: reader.enumeration(PolicyField::CollectPolicy, collect.policy),
             collect_quorum: collect.quorum,
             stream_window_items: stream.window_items,
             stream_window_bytes: stream.window_bytes.map(ByteSize::from_bytes),
@@ -269,11 +248,8 @@ impl PolicyLayer {
             encrypt_payloads: options.encrypt_payloads,
             inspectable: options.inspectable,
             log_payloads: options.log_payloads,
-            json_unknown_fields: reader.enumeration(
-                PolicyField::JsonUnknownFields,
-                options.json_unknown_fields,
-                proto_enums::json_unknown_fields,
-            ),
+            json_unknown_fields: reader
+                .enumeration(PolicyField::JsonUnknownFields, options.json_unknown_fields),
             forward_token: options.forward_token,
         };
         reader.finish(layer)
@@ -284,12 +260,11 @@ impl PolicyLayer {
     pub(crate) fn from_cluster_defaults(
         defaults: &OpPolicyDefaults,
         authz: &AuthzDefaults,
-    ) -> Result<Self, InvalidOptions> {
-        let mut reader = OptionReader::new(SourceLayer::Cluster);
+    ) -> Self {
         let builtin_authz = AuthzDefaults::default();
         let changed =
             |rule: &CelExpression, builtin: &CelExpression| (rule != builtin).then(|| rule.clone());
-        let layer = Self {
+        Self {
             dispatch: defaults.dispatch,
             delivery: defaults.delivery,
             timeout: defaults.timeout,
@@ -311,7 +286,7 @@ impl PolicyLayer {
             authz_cancel: changed(&authz.default_cancel, &builtin_authz.default_cancel),
             expose: defaults.expose.clone(),
             group_selection_mode: defaults.group_selection.mode,
-            group_selection_preferred: reader.group_names(&defaults.group_selection.preferred),
+            group_selection_preferred: defaults.group_selection.preferred.clone(),
             group_selection_target: defaults.group_selection.target.clone(),
             collect_policy: defaults.collect.policy,
             collect_quorum: defaults.collect.quorum,
@@ -332,8 +307,7 @@ impl PolicyLayer {
             json_unknown_fields: defaults.json_unknown_fields,
             forward_token: defaults.forward_token,
             ..Self::empty(SourceLayer::Cluster)
-        };
-        reader.finish(layer)
+        }
     }
 }
 
@@ -386,13 +360,12 @@ impl OptionReader {
         }
     }
 
-    fn enumeration<T>(
+    fn enumeration<T: TryFrom<i32> + Default + PartialEq>(
         &mut self,
         field: PolicyField,
         number: i32,
-        map: fn(i32) -> Result<Option<T>, i32>,
     ) -> Option<T> {
-        match map(number) {
+        match specified(number) {
             Ok(value) => value,
             Err(value) => {
                 self.report(field, OptionErrorKind::UnknownEnumValue { value });
@@ -404,7 +377,7 @@ impl OptionReader {
     fn retry_on(&mut self, numbers: &[i32]) -> Vec<RetryOn> {
         let mut conditions = Vec::with_capacity(numbers.len());
         for &number in numbers {
-            match proto_enums::retry_on(number) {
+            match specified(number) {
                 Ok(Some(condition)) => conditions.push(condition),
                 Ok(None) => self.report(
                     PolicyField::RetryRetryOn,
@@ -448,6 +421,15 @@ impl OptionReader {
             }
         }
         groups
+    }
+}
+
+/// Reads a protobuf enum field. Its zero value (`*_UNSPECIFIED`) means the field is unset and reads as
+/// `None`; a number the enum does not define is returned as the error.
+fn specified<T: TryFrom<i32> + Default + PartialEq>(number: i32) -> Result<Option<T>, i32> {
+    match T::try_from(number) {
+        Ok(value) => Ok((value != T::default()).then_some(value)),
+        Err(_undefined) => Err(number),
     }
 }
 
