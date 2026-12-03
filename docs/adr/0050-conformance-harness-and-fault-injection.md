@@ -1,6 +1,6 @@
 # 0050. Conformance harness and fault injection
 
-- Status: Proposed
+- Status: Proposed; amended by [0052](0052-contracts-nodes-and-membership-in-the-backend.md)
 - Date: 2026-12-03
 
 ## Context
