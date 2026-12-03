@@ -18,12 +18,22 @@ use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
 
+use redis::Value;
+
 use crate::connection::CommandPool;
+use crate::contracts::{
+    contract_changes, delete_contract_args, put_outcome, put_revision_args, revision_history,
+    stored_revision,
+};
 use crate::error::{ConnectError, RedisBackendError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
+use crate::expiry::ExpiryClaim;
 use crate::keys::Keys;
 use crate::layout::{check_migration_target, migration_outcome, parse_layout};
-use crate::scripts::{ScriptName, Scripts};
+use crate::membership::{Listing, Registering, deregister_args, group_members, leases, renew_args};
+use crate::nodes::{Heartbeat, live_nodes, node_leave_args};
+use crate::notifications::Notifications;
+use crate::scripts::{ScriptArgs, ScriptName, Scripts};
 use crate::settings::RedisSettings;
 use crate::time::{NonDecreasing, TimeSource, ts_from_reply};
 
@@ -41,6 +51,7 @@ const CAPABILITIES: Capabilities = Capabilities {
 pub struct RedisBackend {
     pool: CommandPool,
     scripts: Scripts,
+    notifications: Notifications,
     keys: Keys,
     time: NonDecreasing,
 }
@@ -73,16 +84,21 @@ impl RedisBackend {
             settings.command_timeout,
         )
         .await?;
-        let scripts = Scripts::new(time);
+        let keys = Keys::new(settings.key_prefix);
+        let scripts = Scripts::new(time, keys.prefix());
         {
             let mut connection = pool.connection().await?;
             warn_if_unverified(check_eviction_policy(&mut connection).await?);
             scripts.load_all(&mut connection).await?;
         }
+        let notifications = Notifications::open(&pool, keys.clone())
+            .await
+            .map_err(|source| ConnectError::Unreachable { source })?;
         Ok(Self {
             pool,
             scripts,
-            keys: Keys::new(settings.key_prefix),
+            notifications,
+            keys,
             time: NonDecreasing::default(),
         })
     }
@@ -91,13 +107,18 @@ impl RedisBackend {
         &self,
         name: ScriptName,
         keys: &[String],
-        args: &[String],
+        args: &ScriptArgs,
     ) -> Result<T> {
         let mut connection = self.pool.connection().await?;
         self.scripts
             .run(&mut connection, name, keys, args)
             .await
             .map_err(command_failed)
+    }
+
+    /// Runs a script that names its keys itself and replies with a value its caller decodes.
+    async fn run(&self, name: ScriptName, args: &ScriptArgs) -> Result<Value> {
+        self.run_script(name, &[], args).await
     }
 }
 
@@ -122,7 +143,9 @@ impl Backend for RedisBackend {
     }
 
     async fn now(&self) -> Result<Ts> {
-        let reading: i64 = self.run_script(ScriptName::Now, &[], &[]).await?;
+        let reading: i64 = self
+            .run_script(ScriptName::Now, &[], &ScriptArgs::new())
+            .await?;
         Ok(self.time.observe(ts_from_reply(reading)?))
     }
 
@@ -141,71 +164,119 @@ impl Backend for RedisBackend {
             .run_script(
                 ScriptName::Migrate,
                 &[self.keys.layout()],
-                &[to.to_string()],
+                &ScriptArgs::new().text(to),
             )
             .await?;
         let previous = previous.as_deref().map(parse_layout).transpose()?;
         migration_outcome(previous, to)
     }
 
-    async fn put_revision(&self, _w: RevisionWrite, _expect_seq: Seq) -> Result<PutRevision> {
-        not_implemented("put_revision")
+    async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
+        let channel = self.keys.channel(&Channel::Contracts);
+        let reply = self
+            .run(
+                ScriptName::PutRevision,
+                &put_revision_args(&w, expect_seq, &channel),
+            )
+            .await?;
+        put_outcome(ScriptName::PutRevision, &w.package, reply)
     }
 
     async fn delete_contract(
         &self,
-        _package: &ContractPackage,
-        _expect_seq: Seq,
+        package: &ContractPackage,
+        expect_seq: Seq,
     ) -> Result<PutRevision> {
-        not_implemented("delete_contract")
+        let channel = self.keys.channel(&Channel::Contracts);
+        let reply = self
+            .run(
+                ScriptName::DeleteContract,
+                &delete_contract_args(package, expect_seq, &channel),
+            )
+            .await?;
+        put_outcome(ScriptName::DeleteContract, package, reply)
     }
 
-    async fn contracts(&self, _since: Seq) -> Result<ContractChanges> {
-        not_implemented("contracts")
+    async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
+        let reply = self
+            .run(ScriptName::Contracts, &ScriptArgs::new().text(since))
+            .await?;
+        contract_changes(reply)
     }
 
     async fn revision(
         &self,
-        _package: &ContractPackage,
-        _rev: RevisionNumber,
+        package: &ContractPackage,
+        rev: RevisionNumber,
     ) -> Result<Option<Revision>> {
-        not_implemented("revision")
+        let reply = self
+            .run(
+                ScriptName::Revision,
+                &ScriptArgs::new().text(package).text(rev),
+            )
+            .await?;
+        stored_revision(package, reply)
     }
 
-    async fn revisions(&self, _package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
-        not_implemented("revisions")
+    async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
+        let reply = self
+            .run(ScriptName::Revisions, &ScriptArgs::new().text(package))
+            .await?;
+        revision_history(package, reply)
     }
 
-    async fn node_heartbeat(&self, _node: &NodeInfo, _ttl: Duration) -> Result<()> {
-        not_implemented("node_heartbeat")
+    async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
+        let heartbeat = Heartbeat::new(node, ttl)?;
+        let reply = self
+            .run(ScriptName::NodeHeartbeat, &heartbeat.args())
+            .await?;
+        heartbeat.outcome(reply)
     }
 
-    async fn node_leave(&self, _node_id: &NodeId) -> Result<()> {
-        not_implemented("node_leave")
+    async fn node_leave(&self, node_id: &NodeId) -> Result<()> {
+        self.run(ScriptName::NodeLeave, &node_leave_args(*node_id))
+            .await?;
+        Ok(())
     }
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
-        not_implemented("nodes")
+        live_nodes(self.run(ScriptName::Nodes, &ScriptArgs::new()).await?)
     }
 
-    async fn register(&self, _r: Registration) -> Result<RegId> {
-        not_implemented("register")
+    async fn register(&self, r: Registration) -> Result<RegId> {
+        let registering = Registering::new(&r)?;
+        let channel = self.keys.channel(&Channel::Membership);
+        let reply = self
+            .run(ScriptName::Register, &registering.args(&channel))
+            .await?;
+        registering.outcome(reply)?;
+        Ok(r.reg_id)
     }
 
-    async fn renew(&self, _session: &SessionId, _regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
-        not_implemented("renew")
+    async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
+        leases(
+            self.run(ScriptName::Renew, &renew_args(session, regs))
+                .await?,
+        )
     }
 
-    async fn deregister(&self, _reg_id: &RegId) -> Result<()> {
-        not_implemented("deregister")
+    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+        let channel = self.keys.channel(&Channel::Membership);
+        self.run(ScriptName::Deregister, &deregister_args(*reg_id, &channel))
+            .await?;
+        Ok(())
     }
 
-    async fn members(&self, _op: &OpId) -> Result<Vec<GroupInfo>> {
-        not_implemented("members")
+    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+        group_members(
+            self.run(ScriptName::Members, &ScriptArgs::new().text(op))
+                .await?,
+        )
     }
 
-    async fn registrations(&self, _f: RegFilter, _page: Page) -> Result<Paged<RegistrationInfo>> {
-        not_implemented("registrations")
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
+        let listing = Listing::new(f, page)?;
+        listing.page(self.run(ScriptName::Registrations, &listing.args()).await?)
     }
 
     async fn admit(&self, _c: NewCall) -> Result<Admission> {
@@ -289,11 +360,12 @@ impl Backend for RedisBackend {
 
     async fn claim_expired(
         &self,
-        _kind: ExpiryKind,
-        _batch: u32,
-        _claim_ttl: Duration,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        not_implemented("claim_expired")
+        let claim = ExpiryClaim::new(kind, batch, claim_ttl)?;
+        claim.claimed(self.run(ScriptName::ClaimExpired, &claim.args()).await?)
     }
 
     async fn ack_expired(&self, _kind: ExpiryKind, _ids: &[ExpiryId]) -> Result<()> {
@@ -304,8 +376,8 @@ impl Backend for RedisBackend {
         not_implemented("sweep")
     }
 
-    async fn subscribe(&self, _channels: &[Channel]) -> Result<EventStream> {
-        not_implemented("subscribe")
+    async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
+        self.notifications.subscribe(channels).await
     }
 
     async fn unsubscribe(&self, _channels: &[Channel]) -> Result<()> {

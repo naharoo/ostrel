@@ -1,23 +1,74 @@
+use std::fmt::{self, Write as _};
+
 use redis::{ErrorKind, FromRedisValue, RedisResult, ServerErrorKind};
 
 use crate::connection::PooledConnection;
 use crate::error::ConnectError;
+use crate::keys::KeyPrefix;
 use crate::time::TimeSource;
+use crate::ttl::MAX_EXACT_INTEGER;
 
-/// The Lua scripts that perform the adapter's atomic state transitions.
+/// The Lua scripts that perform the adapter's atomic state transitions and the reads that must see one
+/// consistent state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScriptName {
     Now,
     Migrate,
+    PutRevision,
+    DeleteContract,
+    Contracts,
+    Revision,
+    Revisions,
+    NodeHeartbeat,
+    NodeLeave,
+    Nodes,
+    Register,
+    Renew,
+    Deregister,
+    Members,
+    Registrations,
+    ClaimExpired,
 }
 
 impl ScriptName {
-    pub(crate) const ALL: [Self; 2] = [Self::Now, Self::Migrate];
+    /// Every script, in declaration order.
+    pub(crate) const ALL: [Self; 16] = [
+        Self::Now,
+        Self::Migrate,
+        Self::PutRevision,
+        Self::DeleteContract,
+        Self::Contracts,
+        Self::Revision,
+        Self::Revisions,
+        Self::NodeHeartbeat,
+        Self::NodeLeave,
+        Self::Nodes,
+        Self::Register,
+        Self::Renew,
+        Self::Deregister,
+        Self::Members,
+        Self::Registrations,
+        Self::ClaimExpired,
+    ];
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Now => "now",
             Self::Migrate => "migrate",
+            Self::PutRevision => "put_revision",
+            Self::DeleteContract => "delete_contract",
+            Self::Contracts => "contracts",
+            Self::Revision => "revision",
+            Self::Revisions => "revisions",
+            Self::NodeHeartbeat => "node_heartbeat",
+            Self::NodeLeave => "node_leave",
+            Self::Nodes => "nodes",
+            Self::Register => "register",
+            Self::Renew => "renew",
+            Self::Deregister => "deregister",
+            Self::Members => "members",
+            Self::Registrations => "registrations",
+            Self::ClaimExpired => "claim_expired",
         }
     }
 
@@ -25,8 +76,48 @@ impl ScriptName {
         match self {
             Self::Now => include_str!("scripts/now.lua"),
             Self::Migrate => include_str!("scripts/migrate.lua"),
+            Self::PutRevision => include_str!("scripts/put_revision.lua"),
+            Self::DeleteContract => include_str!("scripts/delete_contract.lua"),
+            Self::Contracts => include_str!("scripts/contracts.lua"),
+            Self::Revision => include_str!("scripts/revision.lua"),
+            Self::Revisions => include_str!("scripts/revisions.lua"),
+            Self::NodeHeartbeat => include_str!("scripts/node_heartbeat.lua"),
+            Self::NodeLeave => include_str!("scripts/node_leave.lua"),
+            Self::Nodes => include_str!("scripts/nodes.lua"),
+            Self::Register => include_str!("scripts/register.lua"),
+            Self::Renew => include_str!("scripts/renew.lua"),
+            Self::Deregister => include_str!("scripts/deregister.lua"),
+            Self::Members => include_str!("scripts/members.lua"),
+            Self::Registrations => include_str!("scripts/registrations.lua"),
+            Self::ClaimExpired => include_str!("scripts/claim_expired.lua"),
         }
     }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The definitions every script starts with after its time prelude: the key prefix and the numeric limits
+/// scripts enforce, each taken from its one home in the adapter.
+fn constants_prelude(prefix: &KeyPrefix) -> String {
+    format!(
+        "local P = {}\nlocal MAX_EXACT_INTEGER = {MAX_EXACT_INTEGER}\nlocal MAX_REVISION = {}\n",
+        lua_string_literal(&prefix.to_string()),
+        u32::MAX
+    )
+}
+
+/// `text` as a Lua string literal of decimal byte escapes, which holds any bytes, quotes and newlines
+/// included.
+pub(crate) fn lua_string_literal(text: &str) -> String {
+    let mut literal = String::from("\"");
+    for byte in text.bytes() {
+        // Writing to a String cannot fail.
+        let _infallible = write!(literal, "\\{byte}");
+    }
+    literal.push('"');
+    literal
 }
 
 pub(crate) struct Script {
@@ -36,34 +127,76 @@ pub(crate) struct Script {
 }
 
 impl Script {
-    fn new(name: ScriptName, time: &TimeSource) -> Self {
-        let source = format!("{}\n{}", time.prelude(), name.body());
+    fn new(name: ScriptName, time: &TimeSource, prefix: &KeyPrefix) -> Self {
+        let source = format!(
+            "{}\n{}\n{}\n{}",
+            time.prelude(),
+            constants_prelude(prefix),
+            include_str!("scripts/shared.lua"),
+            name.body()
+        );
         let sha = redis::Script::new(&source).get_hash().to_owned();
         Self { source, sha }
     }
 }
 
-/// Every script, built for one time source, and how to run them.
+/// The arguments of one script invocation, each sent as a binary-safe string.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct ScriptArgs(Vec<Vec<u8>>);
+
+impl ScriptArgs {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub(crate) fn text(mut self, value: impl fmt::Display) -> Self {
+        self.0.push(value.to_string().into_bytes());
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn bytes(mut self, value: &[u8]) -> Self {
+        self.0.push(value.to_vec());
+        self
+    }
+
+    /// A count followed by the items, so a script can read a list of any length and the arguments after it.
+    #[must_use]
+    pub(crate) fn list<T: fmt::Display>(self, items: impl ExactSizeIterator<Item = T>) -> Self {
+        let counted = self.text(items.len());
+        items.fold(counted, Self::text)
+    }
+}
+
+impl fmt::Debug for ScriptArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|arg| String::from_utf8_lossy(arg)))
+            .finish()
+    }
+}
+
+/// Every script, built for one time source and key prefix, and how to run them.
 pub(crate) struct Scripts {
     time: TimeSource,
-    now: Script,
-    migrate: Script,
+    scripts: [Script; ScriptName::ALL.len()],
 }
 
 impl Scripts {
-    pub(crate) fn new(time: TimeSource) -> Self {
+    pub(crate) fn new(time: TimeSource, prefix: &KeyPrefix) -> Self {
         Self {
-            now: Script::new(ScriptName::Now, &time),
-            migrate: Script::new(ScriptName::Migrate, &time),
+            scripts: ScriptName::ALL.map(|name| Script::new(name, &time, prefix)),
             time,
         }
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "scripts are built from ScriptName::ALL, which lists every name in declaration order"
+    )]
     pub(crate) fn script(&self, name: ScriptName) -> &Script {
-        match name {
-            ScriptName::Now => &self.now,
-            ScriptName::Migrate => &self.migrate,
-        }
+        &self.scripts[name.index()]
     }
 
     /// Loads every script, so the first invocations need no reload.
@@ -89,11 +222,15 @@ impl Scripts {
         connection: &mut PooledConnection<'_>,
         name: ScriptName,
         keys: &[String],
-        args: &[String],
+        args: &ScriptArgs,
     ) -> RedisResult<T> {
         let script = self.script(name);
         let mut command = redis::cmd("EVALSHA");
-        command.arg(&script.sha).arg(keys.len()).arg(keys).arg(args);
+        command
+            .arg(&script.sha)
+            .arg(keys.len())
+            .arg(keys)
+            .arg(&args.0);
         if let Some(time) = self.time.script_time_arg() {
             command.arg(time);
         }

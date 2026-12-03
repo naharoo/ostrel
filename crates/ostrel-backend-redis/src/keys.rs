@@ -1,5 +1,7 @@
 use std::fmt;
 
+use ostrel_backend::types::Channel;
+
 /// What every key and notification channel of one cluster starts with (`backend.redis.key_prefix`), so
 /// clusters and other applications can share a Redis.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +30,8 @@ impl fmt::Display for KeyPrefix {
     }
 }
 
-/// The names of the keys the adapter stores, each under the key prefix.
+/// The names the adapter gives keys and notification channels outside its scripts, each under the key
+/// prefix. Scripts name their keys themselves, from the prefix they are built with.
 #[derive(Debug, Clone)]
 pub(crate) struct Keys {
     prefix: KeyPrefix,
@@ -42,6 +45,15 @@ impl Keys {
     /// The layout version written by `migrate`.
     pub(crate) fn layout(&self) -> String {
         self.key("meta:layout")
+    }
+
+    /// The Redis pub/sub channel a notification channel is published on.
+    pub(crate) fn channel(&self, channel: &Channel) -> String {
+        self.key(&channel.name())
+    }
+
+    pub(crate) fn prefix(&self) -> &KeyPrefix {
+        &self.prefix
     }
 
     fn key(&self, name: &str) -> String {

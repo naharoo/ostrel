@@ -1,3 +1,138 @@
+use std::collections::VecDeque;
+use std::str::FromStr;
+
+use bytes::Bytes;
+use ostrel_backend::{BackendError, Result};
+use ostrel_proto::identifiers::Ts;
+use redis::Value;
+
+use crate::error::RedisBackendError;
+use crate::scripts::ScriptName;
+
+/// Reads a script's reply, an array, field by field. Every field that is missing or of another shape than
+/// expected fails as [`RedisBackendError::UnexpectedReply`] naming the script: the adapter and its scripts
+/// disagree, so nothing about the transition is known.
+#[derive(Debug)]
+pub(crate) struct Fields {
+    script: ScriptName,
+    values: VecDeque<Value>,
+}
+
+impl Fields {
+    pub(crate) fn new(script: ScriptName, reply: Value) -> Result<Self> {
+        let Value::Array(values) = reply else {
+            return Err(unexpected(script, "an array", &reply));
+        };
+        Ok(Self {
+            script,
+            values: values.into(),
+        })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    pub(crate) fn bytes(&mut self) -> Result<Bytes> {
+        let value = self.next("a string")?;
+        let Value::BulkString(bytes) = value else {
+            return Err(self.unexpected("a string", &value));
+        };
+        Ok(bytes.into())
+    }
+
+    pub(crate) fn text(&mut self) -> Result<String> {
+        let bytes = self.bytes()?;
+        String::from_utf8(bytes.to_vec()).map_err(|not_utf8| {
+            self.unexpected("UTF-8 text", &Value::BulkString(not_utf8.into_bytes()))
+        })
+    }
+
+    /// Text that must parse as `T`.
+    pub(crate) fn parse<T: FromStr>(&mut self) -> Result<T> {
+        let text = self.text()?;
+        text.parse().map_err(|_unparsable| {
+            self.unexpected(
+                std::any::type_name::<T>(),
+                &Value::BulkString(text.into_bytes()),
+            )
+        })
+    }
+
+    pub(crate) fn int(&mut self) -> Result<i64> {
+        let value = self.next("an integer")?;
+        let Value::Int(number) = value else {
+            return Err(self.unexpected("an integer", &value));
+        };
+        Ok(number)
+    }
+
+    /// An integer that must fit `T`.
+    pub(crate) fn number<T: TryFrom<i64>>(&mut self) -> Result<T> {
+        let number = self.int()?;
+        T::try_from(number).map_err(|_out_of_range| {
+            self.unexpected(std::any::type_name::<T>(), &Value::Int(number))
+        })
+    }
+
+    pub(crate) fn ts(&mut self) -> Result<Ts> {
+        let micros = self.int()?;
+        Ts::try_from(micros)
+            .map_err(|_before_epoch| self.unexpected("a backend time", &Value::Int(micros)))
+    }
+
+    /// A nested array, read the same way.
+    pub(crate) fn nested(&mut self) -> Result<Self> {
+        let value = self.next("an array")?;
+        Self::new(self.script, value)
+    }
+
+    /// Every remaining field, each a nested array.
+    pub(crate) fn rows(mut self) -> Result<Vec<Self>> {
+        let mut rows = Vec::with_capacity(self.values.len());
+        while !self.is_empty() {
+            rows.push(self.nested()?);
+        }
+        Ok(rows)
+    }
+
+    /// Fails if fields are left over, which means the script replied with more than the adapter reads.
+    pub(crate) fn finish(mut self) -> Result<()> {
+        match self.values.pop_front() {
+            None => Ok(()),
+            Some(extra) => Err(self.unexpected("no more fields", &extra)),
+        }
+    }
+
+    /// The error for a reply whose leading tag is not one the script sends.
+    pub(crate) fn unknown_tag(&self, tag: &str) -> BackendError {
+        self.unexpected(
+            "a known reply tag",
+            &Value::BulkString(tag.as_bytes().to_vec()),
+        )
+    }
+
+    fn next(&mut self, expected: &'static str) -> Result<Value> {
+        self.values
+            .pop_front()
+            .ok_or_else(|| self.unexpected(expected, &Value::Nil))
+    }
+
+    /// The error for a field that was read but does not hold what the adapter expected.
+    pub(crate) fn unexpected(&self, expected: &'static str, found: &Value) -> BackendError {
+        unexpected(self.script, expected, found)
+    }
+}
+
+fn unexpected(script: ScriptName, expected: &'static str, found: &Value) -> BackendError {
+    RedisBackendError::UnexpectedReply {
+        script: script.as_str(),
+        expected,
+        found: format!("{found:?}"),
+    }
+    .into()
+}
+
 #[cfg(test)]
 #[path = "reply_test.rs"]
 mod reply_test;

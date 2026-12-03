@@ -1,3 +1,124 @@
+use std::time::Duration;
+
+use ostrel_backend::types::{Expired, ExpiryId, ExpiryKind, ExpirySubject, ExpirySubjectKind};
+use ostrel_backend::{BackendError, Result};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use redis::Value;
+
+use crate::error::RedisBackendError;
+use crate::reply::Fields;
+use crate::scripts::{ScriptArgs, ScriptName};
+use crate::ttl::Ttl;
+
+/// Separates the parts of a branch or attempt subject in an expiry id. Neither call ids nor group names
+/// contain it.
+const SUBJECT_SEPARATOR: char = '|';
+
+/// The id of the expiry entry about `subject`: the node id, the call id, `call_id|branch` or
+/// `call_id|branch|attempt`, with an empty branch for a unicast call. Each kind of entry has one kind of
+/// subject, so ids never collide within an index.
+#[expect(
+    clippy::expect_used,
+    reason = "every subject's text starts with an identifier, which is never empty"
+)]
+pub(crate) fn expiry_id(subject: &ExpirySubject) -> ExpiryId {
+    let text = match subject {
+        ExpirySubject::Node(node_id) => node_id.to_string(),
+        ExpirySubject::Call(call_id) => call_id.to_string(),
+        ExpirySubject::Branch { call_id, branch } => {
+            format!("{call_id}{SUBJECT_SEPARATOR}{branch}")
+        }
+        ExpirySubject::Attempt(attempt) => format!(
+            "{}{SUBJECT_SEPARATOR}{}{SUBJECT_SEPARATOR}{}",
+            attempt.call_id, attempt.branch, attempt.attempt
+        ),
+    };
+    ExpiryId::try_from(text).expect("an expiry id starts with a non-empty identifier")
+}
+
+/// The entry with id `id` in the `kind` index, its subject read back from the id.
+pub(crate) fn expired(kind: ExpiryKind, id: &str) -> Result<Expired, RedisBackendError> {
+    let unreadable = || RedisBackendError::ExpiryIdUnreadable {
+        kind,
+        id: id.to_owned(),
+    };
+    let subject = subject(kind.subject_kind(), id).ok_or_else(unreadable)?;
+    let id = ExpiryId::try_from(id).map_err(|_empty| unreadable())?;
+    Expired::new(id, kind, subject).map_err(|_mismatch| unreadable())
+}
+
+fn subject(kind: ExpirySubjectKind, id: &str) -> Option<ExpirySubject> {
+    let mut parts = id.split(SUBJECT_SEPARATOR);
+    let subject = match kind {
+        ExpirySubjectKind::Node => ExpirySubject::Node(parts.next()?.parse().ok()?),
+        ExpirySubjectKind::Call => ExpirySubject::Call(parts.next()?.parse().ok()?),
+        ExpirySubjectKind::Branch => ExpirySubject::Branch {
+            call_id: parts.next()?.parse().ok()?,
+            branch: parts.next()?.parse().ok()?,
+        },
+        ExpirySubjectKind::Attempt => {
+            let call_id: CallId = parts.next()?.parse().ok()?;
+            let branch: Branch = parts.next()?.parse().ok()?;
+            let attempt = AttemptNumber::try_from(parts.next()?.parse::<u32>().ok()?).ok()?;
+            ExpirySubject::Attempt(AttemptRef {
+                call_id,
+                branch,
+                attempt,
+            })
+        }
+    };
+    parts.next().is_none().then_some(subject)
+}
+
+/// A claim of up to `batch` due entries of `kind`, each hidden for `claim_ttl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExpiryClaim {
+    kind: ExpiryKind,
+    batch: u32,
+    claim_ttl: Ttl,
+}
+
+impl ExpiryClaim {
+    pub(crate) fn new(kind: ExpiryKind, batch: u32, claim_ttl: Duration) -> Result<Self> {
+        if batch == 0 {
+            return Err(BackendError::Invalid {
+                detail: "a claim of expired entries needs a batch of at least one".to_owned(),
+            });
+        }
+        Ok(Self {
+            kind,
+            batch,
+            claim_ttl: Ttl::new(claim_ttl)?,
+        })
+    }
+
+    pub(crate) fn args(&self) -> ScriptArgs {
+        ScriptArgs::new()
+            .text(self.kind.name())
+            .text(self.batch)
+            .text(self.claim_ttl.micros())
+    }
+
+    /// The claimed entries, earliest due first.
+    pub(crate) fn claimed(&self, reply: Value) -> Result<Vec<Expired>> {
+        let mut reply = Fields::new(ScriptName::ClaimExpired, reply)?;
+        let tag = reply.text()?;
+        match tag.as_str() {
+            "claimed" => {
+                let mut ids = reply.nested()?;
+                reply.finish()?;
+                let mut claimed = Vec::new();
+                while !ids.is_empty() {
+                    claimed.push(expired(self.kind, &ids.text()?)?);
+                }
+                Ok(claimed)
+            }
+            "beyond_time_range" => Err(self.claim_ttl.beyond_range(&mut reply)),
+            _ => Err(reply.unknown_tag(&tag)),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "expiry_test.rs"]
 mod expiry_test;

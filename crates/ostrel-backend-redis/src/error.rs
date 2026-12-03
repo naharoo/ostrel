@@ -1,4 +1,6 @@
 use ostrel_backend::BackendError;
+use ostrel_backend::types::ExpiryKind;
+use ostrel_proto::identifiers::ContractPackage;
 use redis::{ErrorKind, RedisError, ServerErrorKind};
 
 /// Why the Redis Backend failed; reported as the source of a [`BackendError::Internal`].
@@ -12,6 +14,18 @@ pub enum RedisBackendError {
     NoMigrationPath { from: u32, to: u32 },
     #[error("Redis time {unix_micros} µs is outside the backend time range")]
     TimeOutOfRange { unix_micros: i64 },
+    #[error("the `{script}` script replied {found} where the adapter expected {expected}")]
+    UnexpectedReply {
+        script: &'static str,
+        expected: &'static str,
+        found: String,
+    },
+    #[error("the contracts change sequence is exhausted")]
+    SeqExhausted,
+    #[error("the revision numbers of contract {package} are exhausted")]
+    RevisionsExhausted { package: ContractPackage },
+    #[error("the {kind} expiry entry {id:?} names no {kind} subject")]
+    ExpiryIdUnreadable { kind: ExpiryKind, id: String },
 }
 
 impl From<RedisBackendError> for BackendError {
