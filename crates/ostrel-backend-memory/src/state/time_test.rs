@@ -43,3 +43,71 @@ fn backend_time_moves_on_once_the_clock_passes_it_again() {
 
     assert_eq!(time.observe(ts(8)), ts(8));
 }
+
+#[test]
+fn a_ttl_expires_that_long_after_now() {
+    assert_eq!(
+        expires_at(ts(1_000), Duration::from_millis(15)),
+        Ok(ts(16_000))
+    );
+}
+
+#[test]
+fn a_ttl_of_one_microsecond_expires_one_microsecond_later() {
+    assert_eq!(expires_at(ts(7), Duration::from_micros(1)), Ok(ts(8)));
+}
+
+#[test]
+fn a_zero_ttl_is_rejected() {
+    assert_eq!(expires_at(ts(7), Duration::ZERO), Err(TtlError::Zero));
+}
+
+#[test]
+fn a_ttl_with_a_fraction_of_a_microsecond_is_rejected() {
+    let ttl = Duration::from_nanos(1_500);
+
+    assert_eq!(
+        expires_at(ts(7), ttl),
+        Err(TtlError::NotWholeMicroseconds { ttl })
+    );
+}
+
+#[test]
+fn a_ttl_ending_after_the_largest_backend_time_is_rejected() {
+    let ttl = Duration::from_micros(2);
+    let from = ts(i64::MAX - 1);
+
+    assert_eq!(
+        expires_at(from, ttl),
+        Err(TtlError::OutOfRange { from, ttl })
+    );
+}
+
+#[test]
+fn a_ttl_ending_at_the_largest_backend_time_is_accepted() {
+    assert_eq!(
+        expires_at(ts(i64::MAX - 1), Duration::from_micros(1)),
+        Ok(ts(i64::MAX))
+    );
+}
+
+#[test]
+fn a_ttl_beyond_i64_microseconds_is_rejected() {
+    let from = ts(0);
+    let ttl = Duration::from_secs(u64::MAX);
+
+    assert_eq!(
+        expires_at(from, ttl),
+        Err(TtlError::OutOfRange { from, ttl })
+    );
+}
+
+#[test]
+fn a_rejected_ttl_is_an_invalid_argument() {
+    let error = BackendError::from(TtlError::Zero);
+
+    assert!(
+        matches!(&error, BackendError::Invalid { detail } if detail == "a ttl must be longer than zero"),
+        "{error:?}"
+    );
+}

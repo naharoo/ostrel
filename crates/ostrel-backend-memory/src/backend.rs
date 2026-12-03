@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -10,13 +11,13 @@ use ostrel_backend::types::{
     Resolve, Revision, RevisionMeta, RevisionWrite, Seq, SessionId, StoredResult, StreamItem,
     StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
-use ostrel_backend::{Backend, Clock, Result};
+use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
 
 use crate::error::MemoryBackendError;
-use crate::state::State;
+use crate::state::{State, expires_at, node_lease};
 
 /// Nothing persists and nothing is shared beyond the process; payload size limits are the gateway's caps, not
 /// this Backend's.
@@ -50,6 +51,31 @@ impl MemoryBackend {
             .lock()
             .map_err(|_poisoned| MemoryBackendError::StatePoisoned.into())
     }
+
+    /// The state, locked, and Backend time for the transition about to run on it.
+    fn lock_at_now(&self) -> Result<(MutexGuard<'_, State>, Ts)> {
+        let mut state = self.lock()?;
+        let now = state.time.observe(self.clock.now());
+        Ok((state, now))
+    }
+}
+
+/// Publishes `ContractsChanged` when a contract write or deletion advanced the sequence.
+fn publish_contract_change(state: &mut State, put: PutRevision) {
+    match put {
+        PutRevision::Written { seq, .. } => state
+            .notifications
+            .publish(&Channel::Contracts, &Event::ContractsChanged { seq }),
+        PutRevision::Unchanged { .. } | PutRevision::SeqMismatch { .. } => {}
+    }
+}
+
+fn publish_membership_change(state: &mut State, ops: Vec<OpId>) {
+    for op in ops {
+        state
+            .notifications
+            .publish(&Channel::Membership, &Event::MembershipChanged { op });
+    }
 }
 
 fn not_implemented<T>(method: &'static str) -> Result<T> {
@@ -63,72 +89,98 @@ impl Backend for MemoryBackend {
     }
 
     async fn now(&self) -> Result<Ts> {
-        let mut state = self.lock()?;
-        Ok(state.time.observe(self.clock.now()))
+        let (_state, now) = self.lock_at_now()?;
+        Ok(now)
     }
 
     async fn layout_version(&self) -> Result<Option<u32>> {
-        not_implemented("layout_version")
+        Ok(self.lock()?.layout.version())
     }
 
-    async fn migrate(&self, _to: u32) -> Result<()> {
-        not_implemented("migrate")
+    async fn migrate(&self, to: u32) -> Result<()> {
+        Ok(self.lock()?.layout.migrate(to)?)
     }
 
-    async fn put_revision(&self, _w: RevisionWrite, _expect_seq: Seq) -> Result<PutRevision> {
-        not_implemented("put_revision")
+    async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
+        let (mut state, now) = self.lock_at_now()?;
+        let put = state.contracts.put_revision(w, expect_seq, now);
+        publish_contract_change(&mut state, put);
+        Ok(put)
     }
 
     async fn delete_contract(
         &self,
-        _package: &ContractPackage,
-        _expect_seq: Seq,
+        package: &ContractPackage,
+        expect_seq: Seq,
     ) -> Result<PutRevision> {
-        not_implemented("delete_contract")
+        let mut state = self.lock()?;
+        let put = state.contracts.delete(package, expect_seq)?;
+        publish_contract_change(&mut state, put);
+        Ok(put)
     }
 
-    async fn contracts(&self, _since: Seq) -> Result<ContractChanges> {
-        not_implemented("contracts")
+    async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
+        Ok(self.lock()?.contracts.changes(since))
     }
 
-    async fn revision(&self, _package: &ContractPackage, _rev: u32) -> Result<Option<Revision>> {
-        not_implemented("revision")
+    async fn revision(&self, package: &ContractPackage, rev: u32) -> Result<Option<Revision>> {
+        Ok(self.lock()?.contracts.revision(package, rev))
     }
 
-    async fn revisions(&self, _package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
-        not_implemented("revisions")
+    async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
+        Ok(self.lock()?.contracts.revisions(package))
     }
 
-    async fn node_heartbeat(&self, _node: &NodeInfo, _ttl: Duration) -> Result<()> {
-        not_implemented("node_heartbeat")
+    async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        let lease_ends = expires_at(now, ttl)?;
+        state.nodes.heartbeat(node.clone(), lease_ends);
+        state.expiry.schedule(node_lease(node.node_id), lease_ends);
+        Ok(())
     }
 
-    async fn node_leave(&self, _node_id: &NodeId) -> Result<()> {
-        not_implemented("node_leave")
+    async fn node_leave(&self, node_id: &NodeId) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        state.nodes.leave(node_id);
+        let lease = node_lease(*node_id);
+        state.expiry.bring_forward(lease.kind(), lease.id(), now);
+        Ok(())
     }
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
-        not_implemented("nodes")
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.nodes.live(now))
     }
 
-    async fn register(&self, _r: Registration) -> Result<RegId> {
-        not_implemented("register")
+    async fn register(&self, r: Registration) -> Result<RegId> {
+        let (mut state, now) = self.lock_at_now()?;
+        let reg_id = r.reg_id;
+        let ops = r.ops.clone();
+        state.membership.register(r, now)?;
+        publish_membership_change(&mut state, ops);
+        Ok(reg_id)
     }
 
-    async fn renew(&self, _session: &SessionId, _regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
-        not_implemented("renew")
+    async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.membership.renew(session, regs, now)?)
     }
 
-    async fn deregister(&self, _reg_id: &RegId) -> Result<()> {
-        not_implemented("deregister")
+    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        let ops = state.membership.deregister(reg_id, now).unwrap_or_default();
+        publish_membership_change(&mut state, ops);
+        Ok(())
     }
 
-    async fn members(&self, _op: &OpId) -> Result<Vec<GroupInfo>> {
-        not_implemented("members")
+    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.membership.members(op, now))
     }
 
-    async fn registrations(&self, _f: RegFilter, _page: Page) -> Result<Paged<RegistrationInfo>> {
-        not_implemented("registrations")
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.membership.registrations(&f, &page, now)?)
     }
 
     async fn admit(&self, _c: NewCall) -> Result<Admission> {
@@ -212,11 +264,16 @@ impl Backend for MemoryBackend {
 
     async fn claim_expired(
         &self,
-        _kind: ExpiryKind,
-        _batch: u32,
-        _claim_ttl: Duration,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        not_implemented("claim_expired")
+        let batch = NonZeroU32::new(batch).ok_or_else(|| BackendError::Invalid {
+            detail: "a claim of expired entries needs a batch of at least one".to_owned(),
+        })?;
+        let (mut state, now) = self.lock_at_now()?;
+        let hidden_until = expires_at(now, claim_ttl)?;
+        Ok(state.expiry.claim(kind, now, batch, hidden_until))
     }
 
     async fn ack_expired(&self, _kind: ExpiryKind, _ids: &[ExpiryId]) -> Result<()> {
@@ -227,8 +284,8 @@ impl Backend for MemoryBackend {
         not_implemented("sweep")
     }
 
-    async fn subscribe(&self, _channels: &[Channel]) -> Result<EventStream> {
-        not_implemented("subscribe")
+    async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
+        Ok(self.lock()?.notifications.subscribe(channels)?)
     }
 
     async fn unsubscribe(&self, _channels: &[Channel]) -> Result<()> {
