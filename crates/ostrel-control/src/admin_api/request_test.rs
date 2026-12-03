@@ -273,3 +273,57 @@ fn upload_error_messages_name_the_field_and_the_problem() {
         ]
     );
 }
+
+#[test]
+fn a_json_descriptor_set_that_is_not_a_string_is_refused() {
+    assert_eq!(
+        from_json(&json(r#"{"package":"acme.orders.v1","descriptor_set":7}"#)).err(),
+        Some(UploadError::InvalidField {
+            field: "descriptor_set",
+            detail: "it is not a string".to_owned()
+        })
+    );
+}
+
+#[test]
+fn multipart_parts_with_the_descriptor_set_twice_are_refused() {
+    assert_eq!(
+        from_parts(vec![
+            ("package".to_owned(), Bytes::from_static(b"acme.orders.v1")),
+            ("descriptor_set".to_owned(), Bytes::from_static(&[1])),
+            ("descriptor_set".to_owned(), Bytes::from_static(&[2])),
+        ])
+        .err(),
+        Some(UploadError::RepeatedField {
+            field: "descriptor_set".to_owned()
+        })
+    );
+}
+
+#[test]
+fn multipart_parts_with_the_force_flag_twice_are_refused() {
+    assert_eq!(
+        from_parts(vec![
+            ("package".to_owned(), Bytes::from_static(b"acme.orders.v1")),
+            ("descriptor_set".to_owned(), Bytes::from_static(&[1])),
+            ("force".to_owned(), Bytes::from_static(b"true")),
+            ("force".to_owned(), Bytes::from_static(b"false")),
+        ])
+        .err(),
+        Some(UploadError::RepeatedField {
+            field: "force".to_owned()
+        })
+    );
+}
+
+#[test]
+fn multipart_parts_with_a_force_flag_of_false_are_not_a_forced_push() {
+    let upload = from_parts(vec![
+        ("package".to_owned(), Bytes::from_static(b"acme.orders.v1")),
+        ("descriptor_set".to_owned(), Bytes::from_static(&[1])),
+        ("force".to_owned(), Bytes::from_static(b"false")),
+    ])
+    .unwrap();
+
+    assert!(!upload.force);
+}
