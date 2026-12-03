@@ -9,7 +9,7 @@
 | `dispatch` | `UNICAST` | yes | yes | no | — |
 | `delivery` | `AT_MOST_ONCE` | yes | yes | no | — |
 | `timeout` | 30s [SD] | yes | yes | shorter only | `max_timeout` |
-| `attempt_timeout` | none | yes | yes | no | `max_attempt_timeout` |
+| `attempt_timeout` | none | yes | yes | no | `max_attempt_timeout` (unset: `timeout` is checked) |
 | `wait_for_responder` | 0 | yes | yes | shorter only [SD] | `max_wait_for_responder` |
 | `idempotency.key_field` / `key_header` | none | no (per-op only) | yes | key value only | — |
 | `idempotency.window` | 1h [SD] | yes | yes | no | `max_dedup_window` |
@@ -35,7 +35,7 @@
 | `quotas` | [] (plus cluster `quotas`) | separate (§26) | yes | no | — |
 | `max_request_bytes` | 1MiB | yes | yes | no | `max_request_bytes` |
 | `max_response_bytes` | 1MiB | yes | yes | no | `max_response_bytes` |
-| `group_max_in_flight` | unlimited | yes (+ per-group overrides) | yes | no | `max_group_max_in_flight` |
+| `group_max_in_flight` | unlimited | yes (+ per-group overrides) | yes | no | `max_group_max_in_flight` when set (unlimited then exceeds it) |
 | `result_retention` | 15m [SD] | yes | yes | no | `max_result_retention` |
 | `encrypt_payloads` | false | yes | yes | no | — |
 | `inspectable` | false | yes | yes | no | — |
