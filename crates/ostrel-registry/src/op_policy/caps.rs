@@ -115,16 +115,42 @@ impl fmt::Display for LimitValue {
     }
 }
 
+/// What a capped field resolved to when it exceeds its cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExceedingValue {
+    Set(LimitValue),
+    /// An unlimited value, which exceeds any cap that is set.
+    Unlimited,
+    /// An unset value that another field bounds in its place: an attempt cannot outlive its call, so an unset
+    /// `attempt_timeout` is bounded by `timeout`.
+    UnsetBoundedBy {
+        field: PolicyField,
+        bound: LimitValue,
+    },
+}
+
+impl fmt::Display for ExceedingValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Set(value) => write!(f, "{value}"),
+            Self::Unlimited => f.write_str("unlimited"),
+            Self::UnsetBoundedBy { field, bound } => {
+                write!(f, "unset, bounded by {field} = {bound}")
+            }
+        }
+    }
+}
+
 /// A resolved value above its cap. Values are never clamped to a cap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapViolation {
     pub field: PolicyField,
     /// The group of a per-group `group_max_in_flight` limit.
     pub group: Option<GroupName>,
-    pub value: LimitValue,
+    pub value: ExceedingValue,
     pub cap: Cap,
     pub cap_value: LimitValue,
-    /// The layer that supplied the value.
+    /// The layer that supplied the value, or the bound of an unset value.
     pub source: SourceLayer,
 }
 
@@ -163,7 +189,7 @@ impl CapsExceeded {
 }
 
 /// Every value of `policy` above its cap in `caps`, in [`Cap::ALL`] order with per-group limits after the
-/// default limit. "None" and "unlimited" values are bounded by no cap.
+/// default limit.
 pub(crate) fn cap_violations(policy: &EffectiveOpPolicy, caps: &CapsConfig) -> Vec<CapViolation> {
     let [up_to_the_default_group_limit @ .., result_retention] = field_violations(policy, caps);
     let per_group = policy
@@ -188,12 +214,7 @@ fn field_violations(policy: &EffectiveOpPolicy, caps: &CapsConfig) -> [Option<Ca
             Cap::MaxTimeout,
             caps.max_timeout,
         ),
-        bounded_if_set(
-            PolicyField::AttemptTimeout,
-            &policy.attempt_timeout,
-            Cap::MaxAttemptTimeout,
-            caps.max_attempt_timeout(),
-        ),
+        attempt_timeout_violation(policy, caps),
         bounded(
             PolicyField::WaitForResponder,
             &policy.wait_for_responder,
@@ -260,7 +281,7 @@ fn field_violations(policy: &EffectiveOpPolicy, caps: &CapsConfig) -> [Option<Ca
             Cap::MaxResponseBytes,
             caps.max_response_bytes,
         ),
-        bounded_if_set(
+        bounded_unless_unlimited(
             PolicyField::GroupMaxInFlight,
             &policy.group_max_in_flight.default_limit,
             Cap::MaxGroupMaxInFlight,
@@ -275,7 +296,7 @@ fn field_violations(policy: &EffectiveOpPolicy, caps: &CapsConfig) -> [Option<Ca
     ]
 }
 
-/// The violation of a per-group `group_max_in_flight` limit, if it exceeds its cap.
+/// The violation of a per-group `group_max_in_flight` limit, if a cap is set and the limit exceeds it.
 pub(crate) fn group_limit_violation(
     group: &GroupName,
     limit: &Sourced<u32>,
@@ -285,7 +306,7 @@ pub(crate) fn group_limit_violation(
         PolicyField::GroupMaxInFlight,
         limit,
         Cap::MaxGroupMaxInFlight,
-        caps.max_group_max_in_flight,
+        caps.max_group_max_in_flight?,
     )
     .map(|violation| CapViolation {
         group: Some(group.clone()),
@@ -293,39 +314,84 @@ pub(crate) fn group_limit_violation(
     })
 }
 
-/// The violation of `value` if it is above `cap_value`. Both share one type, so a value is never compared
-/// with a cap of another unit.
+/// An unset `attempt_timeout` is bounded by the op's `timeout`, so that bound is what the cap checks.
+fn attempt_timeout_violation(
+    policy: &EffectiveOpPolicy,
+    caps: &CapsConfig,
+) -> Option<CapViolation> {
+    let cap_value = caps.max_attempt_timeout();
+    let attempt_timeout = &policy.attempt_timeout;
+    match attempt_timeout.value {
+        Some(set) => bounded(
+            PolicyField::AttemptTimeout,
+            &Sourced::new(set, attempt_timeout.source),
+            Cap::MaxAttemptTimeout,
+            cap_value,
+        ),
+        None => over_cap(
+            PolicyField::AttemptTimeout,
+            &policy.timeout,
+            Cap::MaxAttemptTimeout,
+            cap_value,
+            |bound| ExceedingValue::UnsetBoundedBy {
+                field: PolicyField::Timeout,
+                bound,
+            },
+        ),
+    }
+}
+
+/// The violation of a field whose `None` means "unlimited": an unset cap bounds nothing, and a set cap is
+/// exceeded by an unlimited value.
+fn bounded_unless_unlimited<T: Ord + Copy + Into<LimitValue>>(
+    field: PolicyField,
+    value: &Sourced<Option<T>>,
+    cap: Cap,
+    cap_value: Option<T>,
+) -> Option<CapViolation> {
+    let cap_value = cap_value?;
+    match value.value {
+        Some(set) => bounded(field, &Sourced::new(set, value.source), cap, cap_value),
+        None => Some(CapViolation {
+            field,
+            group: None,
+            value: ExceedingValue::Unlimited,
+            cap,
+            cap_value: cap_value.into(),
+            source: value.source,
+        }),
+    }
+}
+
+/// The violation of `value` if it is above `cap_value`.
 fn bounded<T: Ord + Copy + Into<LimitValue>>(
     field: PolicyField,
     value: &Sourced<T>,
     cap: Cap,
     cap_value: T,
 ) -> Option<CapViolation> {
-    bounded_if_set(
-        field,
-        &Sourced::new(Some(value.value), value.source),
-        cap,
-        cap_value,
-    )
+    over_cap(field, value, cap, cap_value, ExceedingValue::Set)
 }
 
-/// Like [`bounded`] for a field whose `None` means "none" or "unlimited", which no cap bounds.
-fn bounded_if_set<T: Ord + Copy + Into<LimitValue>>(
+/// The violation of `field` if `value` is above `cap_value`, reported as `describe` renders the value. Both
+/// share one type, so a value is never compared with a cap of another unit.
+fn over_cap<T: Ord + Copy + Into<LimitValue>>(
     field: PolicyField,
-    value: &Sourced<Option<T>>,
+    value: &Sourced<T>,
     cap: Cap,
     cap_value: T,
+    describe: impl FnOnce(LimitValue) -> ExceedingValue,
 ) -> Option<CapViolation> {
-    let set = value.value?;
-    (set > cap_value).then(|| CapViolation {
+    (value.value > cap_value).then(|| CapViolation {
         field,
         group: None,
-        value: set.into(),
+        value: describe(value.value.into()),
         cap,
         cap_value: cap_value.into(),
         source: value.source,
     })
 }
+
 #[cfg(test)]
 #[path = "caps_test.rs"]
 mod caps_test;

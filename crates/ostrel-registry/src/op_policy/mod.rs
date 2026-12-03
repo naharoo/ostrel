@@ -12,7 +12,7 @@ mod policy_field;
 mod source_layer;
 
 pub use builtin::builtin_policy;
-pub use caps::{Cap, CapViolation, CapsExceeded, LimitValue};
+pub use caps::{Cap, CapViolation, CapsExceeded, ExceedingValue, LimitValue};
 pub use cluster_policy::{ClusterPolicy, ClusterPolicyError, ClusterPolicyProblem};
 pub use effective::{
     EffectiveAuthz, EffectiveBackoff, EffectiveCollect, EffectiveGroupSelection,
