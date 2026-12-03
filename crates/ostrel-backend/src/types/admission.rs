@@ -1,3 +1,247 @@
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+
+use super::calls::NewCall;
+use super::contracts::RevisionNumber;
+
+/// A feature a call, dispatch or transition may ask for that an adapter does not support yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedFeature {
+    Dedup,
+    ExactQuotas,
+    GroupMaxInFlight,
+    Broadcast,
+    UnassignedQueue,
+    AvoidSession,
+    Retries,
+    Waiting,
+    Streams,
+    RevisionRetention,
+}
+
+impl std::fmt::Display for UnsupportedFeature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Dedup => "deduplication",
+            Self::ExactQuotas => "EXACT-mode quotas",
+            Self::GroupMaxInFlight => "group_max_in_flight",
+            Self::Broadcast => "Broadcast dispatch",
+            Self::UnassignedQueue => "the unassigned queue",
+            Self::AvoidSession => "avoid_session",
+            Self::Retries => "retries and redelivery",
+            Self::Waiting => "waiting for a live registration",
+            Self::Streams => "streams",
+            Self::RevisionRetention => "revision retention",
+        })
+    }
+}
+
+/// The values a Backend reads from a call's record after validating it once at admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedCall {
+    pub revision: RevisionNumber,
+    pub exchange_pattern: ExchangePattern,
+    pub idempotency_key: Option<String>,
+    pub attempt_timeout: Option<Duration>,
+    pub progress_interval: Option<Duration>,
+    pub stop_grace: Option<Duration>,
+    pub result_retention: Duration,
+    pub unsupported_feature: Option<UnsupportedFeature>,
+}
+
+/// Why a call's record does not describe the call it is admitted as.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CallRecordError {
+    #[error("the record of call {call_id} names call {named:?}")]
+    OtherCall { call_id: CallId, named: String },
+    #[error("the record of call {call_id} names op {named:?}, not {op}")]
+    OtherOp {
+        call_id: CallId,
+        op: OpId,
+        named: String,
+    },
+    #[error("the record of call {call_id} names revision 0")]
+    RevisionZero { call_id: CallId },
+    #[error("the record of call {call_id} has no known exchange pattern: {value}")]
+    UnknownExchangePattern { call_id: CallId, value: i32 },
+    #[error("the record of call {call_id} has no policy snapshot")]
+    NoPolicy { call_id: CallId },
+    #[error("the policy snapshot of call {call_id} has no known dispatch: {value}")]
+    UnknownDispatch { call_id: CallId, value: i32 },
+    #[error("the policy snapshot of call {call_id} has a zero attempt timeout")]
+    ZeroAttemptTimeout { call_id: CallId },
+    #[error("the policy snapshot of call {call_id} has a zero progress interval")]
+    ZeroProgressInterval { call_id: CallId },
+}
+
+impl TryFrom<&NewCall> for ValidatedCall {
+    type Error = CallRecordError;
+
+    fn try_from(call: &NewCall) -> Result<Self, Self::Error> {
+        let call_id = call.call_id;
+        let record = &call.record;
+        if record.call_id != call_id.to_string() {
+            return Err(CallRecordError::OtherCall {
+                call_id,
+                named: record.call_id.clone(),
+            });
+        }
+        if record.op_id != call.op.to_string() {
+            return Err(CallRecordError::OtherOp {
+                call_id,
+                op: call.op.clone(),
+                named: record.op_id.clone(),
+            });
+        }
+        let revision = RevisionNumber::try_from(record.revision)
+            .map_err(|_zero| CallRecordError::RevisionZero { call_id })?;
+        let exchange_pattern = match ExchangePattern::try_from(record.exchange_pattern) {
+            Ok(ExchangePattern::Unspecified) | Err(_) => {
+                return Err(CallRecordError::UnknownExchangePattern {
+                    call_id,
+                    value: record.exchange_pattern,
+                });
+            }
+            Ok(pattern) => pattern,
+        };
+        let policy = record
+            .policy
+            .as_ref()
+            .ok_or(CallRecordError::NoPolicy { call_id })?;
+        match Dispatch::try_from(policy.dispatch) {
+            Ok(Dispatch::Unspecified) | Err(_) => {
+                return Err(CallRecordError::UnknownDispatch {
+                    call_id,
+                    value: policy.dispatch,
+                });
+            }
+            Ok(_) => {}
+        };
+        let attempt_timeout = timer(policy.attempt_timeout_ms)
+            .map_err(|_zero| CallRecordError::ZeroAttemptTimeout { call_id })?;
+        let progress_interval = timer(policy.progress_interval_ms)
+            .map_err(|_zero| CallRecordError::ZeroProgressInterval { call_id })?;
+        Ok(Self {
+            revision,
+            exchange_pattern,
+            idempotency_key: Some(record.idempotency_key.clone()).filter(|key| !key.is_empty()),
+            attempt_timeout,
+            progress_interval,
+            stop_grace: Some(Duration::from_millis(record.stop_grace_ms))
+                .filter(|stop_grace| !stop_grace.is_zero()),
+            result_retention: Duration::from_millis(policy.result_retention_ms),
+            unsupported_feature: unsupported_feature(call, policy),
+        })
+    }
+}
+
+fn unsupported_feature(
+    call: &NewCall,
+    policy: &ostrel_proto::ostrel::internal::v1::PolicySnapshot,
+) -> Option<UnsupportedFeature> {
+    if policy.dispatch == i32::from(Dispatch::Broadcast) {
+        Some(UnsupportedFeature::Broadcast)
+    } else if call.dedup.is_some() {
+        Some(UnsupportedFeature::Dedup)
+    } else if !call.quotas.is_empty() {
+        Some(UnsupportedFeature::ExactQuotas)
+    } else if policy
+        .group_max_in_flight
+        .as_ref()
+        .is_some_and(|limits| limits.default_limit.is_some() || !limits.per_group.is_empty())
+    {
+        Some(UnsupportedFeature::GroupMaxInFlight)
+    } else {
+        None
+    }
+}
+
+fn timer(milliseconds: Option<u64>) -> Result<Option<Duration>, ZeroTimer> {
+    match milliseconds {
+        None => Ok(None),
+        Some(0) => Err(ZeroTimer),
+        Some(milliseconds) => Ok(Some(Duration::from_millis(milliseconds))),
+    }
+}
+
+struct ZeroTimer;
+
+/// A cancel reason no longer than 256 Unicode scalar values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CancelReason(String);
+
+/// Why a cancel reason cannot be passed to a Backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CancelReasonError {
+    #[error("a cancel reason has {characters} characters, more than 256")]
+    TooLong { characters: usize },
+}
+
+impl CancelReason {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for CancelReason {
+    type Error = CancelReasonError;
+
+    fn try_from(reason: String) -> Result<Self, Self::Error> {
+        let characters = reason.chars().count();
+        if characters > 256 {
+            return Err(CancelReasonError::TooLong { characters });
+        }
+        Ok(Self(reason))
+    }
+}
+
+/// A time-to-live that is longer than zero and a whole number of microseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ttl(Duration);
+
+/// Why a time-to-live cannot be used by a Backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TtlError {
+    #[error("a ttl must be longer than zero")]
+    Zero,
+    #[error("a ttl of {ttl:?} is not a whole number of microseconds")]
+    NotWholeMicroseconds { ttl: Duration },
+    #[error("a ttl of {ttl:?} from {from} ends beyond the backend time range")]
+    OutOfRange { from: Ts, ttl: Duration },
+}
+
+impl Ttl {
+    pub fn new(ttl: Duration) -> Result<Self, TtlError> {
+        if ttl.is_zero() {
+            return Err(TtlError::Zero);
+        }
+        if !ttl.subsec_nanos().is_multiple_of(1_000) {
+            return Err(TtlError::NotWholeMicroseconds { ttl });
+        }
+        Ok(Self(ttl))
+    }
+
+    pub fn micros(self) -> u128 {
+        self.0.as_micros()
+    }
+}
+
+/// When something kept for `ttl` from `now` expires.
+pub fn expires_at(now: Ts, ttl: Duration) -> Result<Ts, TtlError> {
+    let ttl = Ttl::new(ttl)?;
+    i64::try_from(ttl.micros())
+        .ok()
+        .and_then(|ttl_micros| now.unix_micros().checked_add(ttl_micros))
+        .and_then(|end_micros| Ts::try_from(end_micros).ok())
+        .ok_or(TtlError::OutOfRange {
+            from: now,
+            ttl: ttl.0,
+        })
+}
+
 #[cfg(test)]
 #[path = "admission_test.rs"]
 mod admission_test;
