@@ -42,7 +42,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bytes::Bytes;
-use ostrel_backend::types::{PutRevision, RevisionWrite, Seq};
+use ostrel_backend::types::{PutRevision, RevisionWrite};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::OwnershipRule;
 use ostrel_proto::identifiers::{ContractPackage, OpId};
@@ -50,7 +50,9 @@ use ostrel_proto::identifiers::{ContractPackage, OpId};
 pub use expressions::{CelError, CelErrors};
 pub use linked::{LinkError, LinkedContract};
 pub use naming::{NamingError, NamingErrors};
+pub use ostrel_backend::types::{RevisionNumber, Seq};
 pub use ownership::{Ownership, OwnershipError, OwnershipRuleError};
+pub use problem::{ContractProblem, PipelineErrorKind};
 pub use report::{CheckReport, PushReport, PushWarning, RevisionChange};
 pub use request::{ControlPrincipal, ControlRole, PushMode, PushRequest};
 

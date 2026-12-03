@@ -6,10 +6,6 @@ use prost_reflect::prost::DecodeError;
 use prost_reflect::{DescriptorPool, DynamicMessage};
 
 use super::*;
-use crate::pipeline::{
-    ContractPipeline, ControlPrincipal, LinkError, NamingError, NamingErrors, OptionsErrors,
-    OwnershipError, PipelineError, PushMode, PushRequest, PushWarning,
-};
 use crate::breaking_changes::{BreakingChangeKind, FieldType, ScalarType};
 use crate::contract_descriptor::ElementPath;
 use crate::contract_descriptor::test_support::{ORDERS_FILE, orders_pool, package, pool_of};
@@ -17,6 +13,10 @@ use crate::contract_ops::{OptionsError, read_contract_ops};
 use crate::latest_revisions::LatestRevisions;
 use crate::pipeline::test_support::{
     V1, V1_BREAKING, acme_team, admin, orders_team, pipeline, request, rules, stranger,
+};
+use crate::pipeline::{
+    ContractPipeline, ControlPrincipal, LinkError, NamingError, NamingErrors, OptionsErrors,
+    OwnershipError, PipelineError, PushMode, PushRequest, PushWarning,
 };
 use crate::schema_validation::test_support::{VALIDATE_FILE, VALIDATE_PROTO};
 use crate::schema_validation::{IgnoredValidateRule, ValidateRuleError, ValidateRuleErrorKind};
@@ -213,7 +213,7 @@ fn naming_errors_are_listed_in_order_with_their_own_codes() {
             NamingError::GroupName {
                 path: path("acme.orders.Orders/Create#ostrel.op.group_selection.preferred"),
                 text: "Bad!".to_owned(),
-                source: group.clone(),
+                source: group,
             },
             NamingError::DuplicateQuotaName {
                 path: path("acme.orders.Orders/Create#ostrel.op.quotas"),
@@ -313,12 +313,12 @@ service Orders { rpc Create(M) returns (M) { option (ostrel.op) = { timeout: "so
 
 // The semantic rules.
 
-const BROADCAST_STREAM_REDELIVERED: &str = r#"
+const BROADCAST_STREAM_REDELIVERED: &str = r"
 message M {}
 service Orders {
   rpc Create(M) returns (stream M) { option (ostrel.op) = { dispatch: BROADCAST max_redeliveries: 2 }; }
 }
-"#;
+";
 
 #[tokio::test]
 async fn semantic_rule_errors_are_coded_by_their_rule_and_keep_their_warnings() {
