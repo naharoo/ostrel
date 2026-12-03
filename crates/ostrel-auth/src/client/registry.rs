@@ -1,3 +1,288 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use ostrel_config::{
+    ClientAuthConfig, ClientEntry, ClientSecretHash as ConfiguredHash, ParseError,
+    SecretResolutionError, SecretSource, parse_client_registry,
+};
+
+use super::registry_files::RegistryFilesError;
+use super::secret::{ClientSecret, ClientSecretHash, ClientSecretHashError};
+use crate::cel::ClientIdentity;
+
+/// The Clients allowed to obtain access tokens, loaded once at startup from `auth.client.clients` and the files of
+/// `auth.client.clients_files`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientRegistry {
+    clients: BTreeMap<String, RegisteredClient>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredClient {
+    id: String,
+    enabled: bool,
+    labels: BTreeMap<String, String>,
+    federation_entries: BTreeSet<String>,
+    client_secret: Option<ClientSecretHash>,
+}
+
+/// A way a Client may authenticate at the token endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientAuthMethod {
+    ClientSecret,
+    Federation { entry: String },
+}
+
+/// Why the client registry cannot be loaded.
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub enum ClientRegistryError {
+    #[error(transparent)]
+    Files(#[from] RegistryFilesError),
+    #[error("cannot read client registry file `{}`: {kind}", path.display())]
+    FileUnreadable { path: PathBuf, kind: io::ErrorKind },
+    #[error("client registry file `{}` is not a list of clients: {source}", path.display())]
+    FileInvalid { path: PathBuf, source: ParseError },
+    #[error("a client has an empty id")]
+    EmptyClientId,
+    #[error("client `{client_id}` is registered twice")]
+    DuplicateClient { client_id: String },
+    #[error(
+        "client `{client_id}` lists federation entry `{entry}`, which `auth.client.federation` does not define"
+    )]
+    UnknownFederationEntry { client_id: String, entry: String },
+    #[error("client `{client_id}` uses private_key_jwt, which this version does not support")]
+    PrivateKeyJwtNotSupported { client_id: String },
+    #[error("cannot read the client secret hash of client `{client_id}`: {source}")]
+    HashUnresolvable {
+        client_id: String,
+        source: SecretResolutionError,
+    },
+    #[error("the client secret hash of client `{client_id}` is invalid: {source}")]
+    HashInvalid {
+        client_id: String,
+        source: ClientSecretHashError,
+    },
+}
+
+/// Why a Client may not obtain or use a token. Every variant is `invalid_client` at the token endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ClientLookupError {
+    #[error("client `{client_id}` is not registered")]
+    UnknownClient { client_id: String },
+    #[error("client `{client_id}` is disabled")]
+    ClientDisabled { client_id: String },
+    #[error("client `{client_id}` may not authenticate with {method:?}")]
+    MethodNotAllowed {
+        client_id: String,
+        method: ClientAuthMethod,
+    },
+    #[error("wrong client secret for client `{client_id}`")]
+    SecretMismatch { client_id: String },
+}
+
+impl ClientRegistry {
+    /// Loads the inline clients, then the clients of every file the `clients_files` patterns match (each file once),
+    /// resolving client secret hash references through `secrets`.
+    pub fn load(
+        config: &ClientAuthConfig,
+        expand_pattern: impl Fn(&str) -> Result<Vec<PathBuf>, RegistryFilesError>,
+        read_file: impl Fn(&Path) -> io::Result<String>,
+        secrets: &impl SecretSource,
+    ) -> Result<Self, ClientRegistryError> {
+        let mut entries = config.clients.clone();
+        let mut files = BTreeSet::new();
+        for pattern in &config.clients_files {
+            for path in expand_pattern(pattern)? {
+                if files.insert(path.clone()) {
+                    entries.extend(read_registry_file(&path, &read_file)?);
+                }
+            }
+        }
+        let federation_entries: BTreeSet<&str> = config
+            .federation
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        let mut clients = BTreeMap::new();
+        for entry in entries {
+            let client = RegisteredClient::from_entry(entry, &federation_entries, secrets)?;
+            if clients.contains_key(&client.id) {
+                return Err(ClientRegistryError::DuplicateClient {
+                    client_id: client.id,
+                });
+            }
+            clients.insert(client.id.clone(), client);
+        }
+        Ok(Self { clients })
+    }
+
+    pub fn get(&self, client_id: &str) -> Option<&RegisteredClient> {
+        self.clients.get(client_id)
+    }
+
+    /// The Client, if it is registered and enabled.
+    pub fn enabled_client(&self, client_id: &str) -> Result<&RegisteredClient, ClientLookupError> {
+        let client = self
+            .get(client_id)
+            .ok_or_else(|| ClientLookupError::UnknownClient {
+                client_id: client_id.to_owned(),
+            })?;
+        if client.enabled {
+            Ok(client)
+        } else {
+            Err(ClientLookupError::ClientDisabled {
+                client_id: client_id.to_owned(),
+            })
+        }
+    }
+
+    /// The enabled Client whose `client_secret` method accepts `secret`.
+    pub fn authenticate_with_secret(
+        &self,
+        client_id: &str,
+        secret: &ClientSecret,
+    ) -> Result<&RegisteredClient, ClientLookupError> {
+        let client = self.enabled_client(client_id)?;
+        let hash =
+            client
+                .client_secret
+                .as_ref()
+                .ok_or_else(|| ClientLookupError::MethodNotAllowed {
+                    client_id: client_id.to_owned(),
+                    method: ClientAuthMethod::ClientSecret,
+                })?;
+        if hash.verify(secret) {
+            Ok(client)
+        } else {
+            Err(ClientLookupError::SecretMismatch {
+                client_id: client_id.to_owned(),
+            })
+        }
+    }
+
+    /// The enabled Client a federation entry mapped an assertion to, if it lists that entry.
+    pub fn federated_client(
+        &self,
+        client_id: &str,
+        entry: &str,
+    ) -> Result<&RegisteredClient, ClientLookupError> {
+        let client = self.enabled_client(client_id)?;
+        if client.federation_entries.contains(entry) {
+            Ok(client)
+        } else {
+            Err(ClientLookupError::MethodNotAllowed {
+                client_id: client_id.to_owned(),
+                method: ClientAuthMethod::Federation {
+                    entry: entry.to_owned(),
+                },
+            })
+        }
+    }
+}
+
+fn read_registry_file(
+    path: &Path,
+    read_file: impl Fn(&Path) -> io::Result<String>,
+) -> Result<Vec<ClientEntry>, ClientRegistryError> {
+    let text = read_file(path).map_err(|error| ClientRegistryError::FileUnreadable {
+        path: path.to_path_buf(),
+        kind: error.kind(),
+    })?;
+    parse_client_registry(&text).map_err(|source| ClientRegistryError::FileInvalid {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+impl RegisteredClient {
+    fn from_entry(
+        entry: ClientEntry,
+        federation_entries: &BTreeSet<&str>,
+        secrets: &impl SecretSource,
+    ) -> Result<Self, ClientRegistryError> {
+        if entry.id.is_empty() {
+            return Err(ClientRegistryError::EmptyClientId);
+        }
+        if entry.methods.private_key_jwt.is_some() {
+            return Err(ClientRegistryError::PrivateKeyJwtNotSupported {
+                client_id: entry.id,
+            });
+        }
+        if let Some(unknown) = entry
+            .methods
+            .federation
+            .iter()
+            .find(|name| !federation_entries.contains(name.as_str()))
+        {
+            return Err(ClientRegistryError::UnknownFederationEntry {
+                client_id: entry.id.clone(),
+                entry: unknown.clone(),
+            });
+        }
+        let client_secret = entry
+            .methods
+            .client_secret
+            .as_ref()
+            .map(|method| resolve_hash(&entry.id, &method.hash, secrets))
+            .transpose()?;
+        Ok(Self {
+            id: entry.id,
+            enabled: entry.enabled,
+            labels: entry.labels,
+            federation_entries: entry.methods.federation.into_iter().collect(),
+            client_secret,
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn labels(&self) -> &BTreeMap<String, String> {
+        &self.labels
+    }
+
+    /// The Client as CEL's `client` sees it, with its registry labels.
+    pub fn identity(&self) -> ClientIdentity {
+        ClientIdentity {
+            id: self.id.clone(),
+            labels: self.labels.clone(),
+        }
+    }
+}
+
+/// A referenced hash is read once; surrounding whitespace (a file's trailing newline) is not part of a PHC string.
+fn resolve_hash(
+    client_id: &str,
+    configured: &ConfiguredHash,
+    secrets: &impl SecretSource,
+) -> Result<ClientSecretHash, ClientRegistryError> {
+    let invalid = |source| ClientRegistryError::HashInvalid {
+        client_id: client_id.to_owned(),
+        source,
+    };
+    match configured {
+        ConfiguredHash::Inline(text) => ClientSecretHash::parse(text).map_err(invalid),
+        ConfiguredHash::Reference(reference) => {
+            let resolved = reference.resolve(secrets).map_err(|source| {
+                ClientRegistryError::HashUnresolvable {
+                    client_id: client_id.to_owned(),
+                    source,
+                }
+            })?;
+            let text = resolved
+                .expose_str()
+                .map_err(|_not_utf8| invalid(ClientSecretHashError::Malformed))?;
+            ClientSecretHash::parse(text.trim()).map_err(invalid)
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "registry_test.rs"]
 mod registry_test;

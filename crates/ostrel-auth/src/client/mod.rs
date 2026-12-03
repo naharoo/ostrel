@@ -1,4 +1,5 @@
-//! Client auth: Ostrel as the OAuth 2.0 authorization server for Clients.
+//! Client auth: Ostrel as the OAuth 2.0 authorization server for Clients. The client registry, the signing keys,
+//! federated client assertions, `client_secret` verification, and the issuance and validation of access tokens.
 
 mod access_token;
 mod client_auth;
@@ -11,3 +12,26 @@ mod registry_files;
 mod secret;
 mod signing_keys;
 mod token_request;
+
+pub use access_token::{
+    AccessToken, AccessTokenError, AccessTokenSettings, AccessTokenSettingsError, AccessTokens,
+    AuthenticatedClient, IssueError, IssuedAccessToken,
+};
+pub use client_auth::{ClientAuth, TokenEndpointError};
+pub use federation::{ClientAssertion, Federation, FederationError, FederationSetupError};
+pub use jwks_cache::{
+    FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy, JwksRefreshPolicyError, KeySetFetch,
+};
+pub use jwks_fetcher::{HttpJwksFetcher, JwksFetchError, JwksFetcherBuildError, JwksSource};
+pub use keygen::{GeneratedSigningKey, KeygenError, generate_signing_key};
+pub use registry::{
+    ClientAuthMethod, ClientLookupError, ClientRegistry, ClientRegistryError, RegisteredClient,
+};
+pub use registry_files::{RegistryFilesError, expand_clients_files, read_clients_file};
+pub use secret::{ClientSecret, ClientSecretHash, ClientSecretHashError, hash_client_secret};
+pub use signing_keys::{
+    SigningError, SigningKeySet, SigningKeyStatus, SigningKeysError, TokenSigningAlgorithm,
+};
+pub use token_request::{
+    BasicCredentials, ClientAuthentication, OAuthError, TokenRequest, TokenRequestError,
+};
