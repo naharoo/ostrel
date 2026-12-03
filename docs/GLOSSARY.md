@@ -32,6 +32,13 @@ Rules:
 | **Data plane** | Everything involved in calls: listeners, call processing, backend. |
 | **Control plane** | Admin API, built-in UI, CLI (`ostrel ctl`) and MCP endpoint; served on the control port. |
 
+## Configuration
+
+| Term | Definition |
+|---|---|
+| **Structural validation** | The checks of a parsed cluster config that span fields or sections (required-if rules, uniqueness, cross-references, value ranges), run without I/O; each broken rule is a **violation** reported at its config key, all of them together. |
+| **Op glob** | A pattern over OpIds in config (`groups.overrides[].ops`, `quotas[].ops`) in which `*` matches any run of characters, including `.` and `/`. |
+
 ## Participants
 
 | Term | Definition |

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::{ClusterConfig, ParseError};
+use crate::{ClusterConfig, ConfigViolations, ParseError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
@@ -11,16 +11,29 @@ pub enum LoadError {
     },
     #[error("invalid config file `{}`: {source}", path.display())]
     Invalid { path: PathBuf, source: ParseError },
+    #[error("config file `{}` breaks structural rules: {violations}", path.display())]
+    Violations {
+        path: PathBuf,
+        violations: ConfigViolations,
+    },
 }
 
-/// Reads and parses the cluster config file. Secret references are not resolved.
+/// Reads, parses and structurally validates the cluster config file. CEL expressions are not compiled
+/// and secret references are not resolved.
 pub fn load_cluster_config(path: &Path) -> Result<ClusterConfig, LoadError> {
     let yaml = std::fs::read_to_string(path).map_err(|source| LoadError::Read {
         path: path.to_owned(),
         source,
     })?;
-    ClusterConfig::from_yaml(&yaml).map_err(|source| LoadError::Invalid {
+    let config = ClusterConfig::from_yaml(&yaml).map_err(|source| LoadError::Invalid {
         path: path.to_owned(),
         source,
-    })
+    })?;
+    config
+        .validate()
+        .map_err(|violations| LoadError::Violations {
+            path: path.to_owned(),
+            violations,
+        })?;
+    Ok(config)
 }

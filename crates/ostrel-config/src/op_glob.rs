@@ -1,0 +1,85 @@
+use std::fmt;
+use std::str::FromStr;
+
+/// A glob over `OpId`s, as in `groups.overrides[].ops` and `quotas[].ops`. `*` matches any run of
+/// characters, including none, `.` and `/`; every other character matches itself, case-sensitively.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OpGlob(String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum OpGlobError {
+    #[error("an op glob must not be empty")]
+    Empty,
+    #[error(
+        "`{character}` cannot appear in an op glob; use letters, digits, `_`, `.`, `/` and `*`"
+    )]
+    InvalidCharacter { character: char },
+    #[error("an op glob has at most one `/`, between service and method")]
+    MultipleSlashes,
+    #[error("`**` is not supported; a single `*` already matches across `.` and `/`")]
+    AdjacentWildcards,
+}
+
+impl OpGlob {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn matches(&self, op_id: &str) -> bool {
+        let mut literals = self.0.split('*');
+        let Some(prefix) = literals.next() else {
+            return false;
+        };
+        let Some(mut rest) = op_id.strip_prefix(prefix) else {
+            return false;
+        };
+        let mut literals: Vec<&str> = literals.collect();
+        let Some(suffix) = literals.pop() else {
+            return rest.is_empty();
+        };
+        for literal in literals {
+            match rest.split_once(literal) {
+                Some((_, after)) => rest = after,
+                None => return false,
+            }
+        }
+        rest.ends_with(suffix)
+    }
+}
+
+impl FromStr for OpGlob {
+    type Err = OpGlobError;
+
+    fn from_str(pattern: &str) -> Result<Self, Self::Err> {
+        if pattern.is_empty() {
+            return Err(OpGlobError::Empty);
+        }
+        if let Some(character) = pattern
+            .chars()
+            .find(|&character| !is_glob_character(character))
+        {
+            return Err(OpGlobError::InvalidCharacter { character });
+        }
+        if pattern.matches('/').count() > 1 {
+            return Err(OpGlobError::MultipleSlashes);
+        }
+        if pattern.contains("**") {
+            return Err(OpGlobError::AdjacentWildcards);
+        }
+        Ok(Self(pattern.to_owned()))
+    }
+}
+
+fn is_glob_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '/' | '*')
+}
+
+impl fmt::Display for OpGlob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+#[path = "op_glob_test.rs"]
+mod op_glob_test;

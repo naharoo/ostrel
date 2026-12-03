@@ -1,26 +1,31 @@
 //! Gateway configuration schema, loading and structural validation.
 //!
 //! [`load_cluster_config`] reads the cluster config file into a [`ClusterConfig`] with every default
-//! applied. Secrets appear only as [`SecretRef`]s; [`SecretRef::resolve`] reads them through a
+//! applied and checks it with [`ClusterConfig::validate`], which reports every structural violation
+//! at once. Secrets appear only as [`SecretRef`]s; [`SecretRef::resolve`] reads them through a
 //! [`SecretSource`].
 
 mod byte_size;
 mod cel_expression;
 mod host_port;
 mod load;
+mod op_glob;
 mod schema;
 mod secret;
 #[cfg(test)]
 mod test_support;
+mod validation;
 mod yaml;
 
 pub use byte_size::{ByteSize, ByteSizeError};
 pub use cel_expression::CelExpression;
 pub use host_port::{HostPort, HostPortError};
 pub use load::{LoadError, load_cluster_config};
+pub use op_glob::{OpGlob, OpGlobError};
 pub use schema::*;
 pub use secret::{
     ProcessSecretSource, SecretRef, SecretReferenceError, SecretResolutionError, SecretSource,
     SecretValue,
 };
+pub use validation::{Condition, ConfigViolations, Violation, ViolationKind};
 pub use yaml::{Location, ParseError};

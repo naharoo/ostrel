@@ -1,0 +1,300 @@
+//! Structural validation: the rules of the cluster config that span fields or sections, checked over a
+//! parsed [`ClusterConfig`] without I/O. CEL compilation and secret resolution are not part of it.
+
+mod auth;
+mod backend;
+mod control;
+mod crypto;
+mod groups;
+mod listeners;
+mod observability;
+mod quotas;
+mod timing;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::time::Duration;
+
+use crate::{
+    BackendKind, ClusterConfig, DekScope, KeyProviderKind, ListenerKind, OpGlob, OpGlobError,
+    QuotaKind, RedisMode,
+};
+
+/// Every structural violation of one cluster config, in file order. Never empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigViolations(Vec<Violation>);
+
+impl ConfigViolations {
+    pub fn violations(&self) -> &[Violation] {
+        &self.0
+    }
+}
+
+impl fmt::Display for ConfigViolations {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} structural violations in the cluster config:",
+            self.0.len()
+        )?;
+        for violation in &self.0 {
+            write!(f, "\n  {violation}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ConfigViolations {}
+
+/// One broken rule, at the config key it concerns, e.g. `listeners[1].bind`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Violation {
+    key: String,
+    kind: ViolationKind,
+}
+
+impl Violation {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn kind(&self) -> &ViolationKind {
+        &self.kind
+    }
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "`{}`: {}", self.key, self.kind)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ViolationKind {
+    #[error("must not be empty")]
+    Empty,
+    #[error("must be greater than zero")]
+    NotPositive,
+    #[error("must be between 0 and 1")]
+    NotARatio,
+    #[error("must be lowercase")]
+    NotLowercase,
+    #[error("must be an absolute http:// or https:// URL")]
+    InvalidUrl,
+    #[error("must be an IP network in CIDR notation, e.g. 10.0.0.0/8")]
+    InvalidCidr,
+    #[error("{0}")]
+    InvalidOpGlob(OpGlobError),
+    #[error("duplicates `{first_key}`")]
+    Duplicate { first_key: String },
+    #[error("overlaps the address of `{other_key}`")]
+    BindConflict { other_key: String },
+    #[error(
+        "{heartbeat_interval:?} is more than a third of `responders.lease_ttl` ({lease_ttl:?})"
+    )]
+    HeartbeatTooLong {
+        heartbeat_interval: Duration,
+        lease_ttl: Duration,
+    },
+    #[error("required when {when}")]
+    Required { when: Condition },
+    #[error("not allowed when {when}")]
+    NotAllowed { when: Condition },
+    #[error("label `{label}` is served by no listener")]
+    UnservedLabel { label: String },
+    #[error("`{name}` names no entry of `{target}`")]
+    UnknownReference { name: String, target: &'static str },
+}
+
+/// The setting that makes a key required or not allowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Condition {
+    BackendKindIs(BackendKind),
+    RedisModeIs(RedisMode),
+    RedisTlsDisabled,
+    ListenerKindIs(ListenerKind),
+    UiEnabled,
+    QuotaKindIs(QuotaKind),
+    KeyProviderIs(KeyProviderKind),
+    DekScopeIs(DekScope),
+}
+
+impl fmt::Display for Condition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BackendKindIs(kind) => {
+                let kind = match kind {
+                    BackendKind::Memory => "memory",
+                    BackendKind::Redis => "redis",
+                };
+                write!(f, "`backend.kind` is {kind}")
+            }
+            Self::RedisModeIs(mode) => {
+                let mode = match mode {
+                    RedisMode::Standalone => "standalone",
+                    RedisMode::Sentinel => "sentinel",
+                };
+                write!(f, "`backend.redis.mode` is {mode}")
+            }
+            Self::RedisTlsDisabled => f.write_str("`backend.redis.tls.enabled` is false"),
+            Self::ListenerKindIs(kind) => {
+                let kind = match kind {
+                    ListenerKind::Grpc => "grpc",
+                    ListenerKind::Http => "http",
+                };
+                write!(f, "the listener's `kind` is {kind}")
+            }
+            Self::UiEnabled => f.write_str("`control.ui.enabled` is true"),
+            Self::QuotaKindIs(kind) => {
+                let kind = match kind {
+                    QuotaKind::Rate => "rate",
+                    QuotaKind::Concurrency => "concurrency",
+                };
+                write!(f, "the quota's `kind` is {kind}")
+            }
+            Self::KeyProviderIs(provider) => {
+                let provider = match provider {
+                    KeyProviderKind::None => "none",
+                    KeyProviderKind::Static => "static",
+                    KeyProviderKind::AwsKms => "aws-kms",
+                };
+                write!(f, "`crypto.payload_encryption.provider` is {provider}")
+            }
+            Self::DekScopeIs(scope) => {
+                let scope = match scope {
+                    DekScope::Cluster => "cluster",
+                    DekScope::Tenant => "tenant",
+                    DekScope::TenantOp => "tenant_op",
+                };
+                write!(
+                    f,
+                    "`crypto.payload_encryption.aws_kms.dek_scope` is {scope}"
+                )
+            }
+        }
+    }
+}
+
+impl ClusterConfig {
+    /// Checks every structural rule and reports all violations together. CEL expressions are not
+    /// compiled and secret references are not resolved here.
+    pub fn validate(&self) -> Result<(), ConfigViolations> {
+        let mut report = Report::default();
+        report.non_empty("cluster.name", &self.cluster.name);
+        backend::check(&self.backend, &mut report);
+        listeners::check_listeners(self, &mut report);
+        control::check(&self.control, &mut report);
+        timing::check_responders(&self.responders, &mut report);
+        listeners::check_default_expose(self, &mut report);
+        groups::check(&self.groups, &mut report);
+        observability::check_metadata(&self.metadata, &mut report);
+        auth::check(&self.auth, &mut report);
+        quotas::check(&self.quotas, &mut report);
+        crypto::check(&self.crypto.payload_encryption, &mut report);
+        observability::check_observability(&self.observability, &mut report);
+        timing::check_housekeeping(&self.housekeeping, &mut report);
+        report.into_result()
+    }
+}
+
+#[derive(Default)]
+struct Report(Vec<Violation>);
+
+impl Report {
+    fn push(&mut self, key: impl Into<String>, kind: ViolationKind) {
+        self.0.push(Violation {
+            key: key.into(),
+            kind,
+        });
+    }
+
+    fn non_empty(&mut self, key: impl Into<String>, value: &str) {
+        if value.is_empty() {
+            self.push(key, ViolationKind::Empty);
+        }
+    }
+
+    fn positive(&mut self, key: impl Into<String>, value: impl Into<u64>) {
+        if value.into() == 0 {
+            self.push(key, ViolationKind::NotPositive);
+        }
+    }
+
+    fn positive_duration(&mut self, key: impl Into<String>, value: Duration) {
+        if value.is_zero() {
+            self.push(key, ViolationKind::NotPositive);
+        }
+    }
+
+    fn http_url(&mut self, key: impl Into<String>, value: &str) {
+        if !is_http_url(value) {
+            self.push(key, ViolationKind::InvalidUrl);
+        }
+    }
+
+    fn op_globs(&mut self, key: &str, globs: &[String]) {
+        if globs.is_empty() {
+            self.push(key, ViolationKind::Empty);
+        }
+        for (index, glob) in globs.iter().enumerate() {
+            if let Err(error) = glob.parse::<OpGlob>() {
+                self.push(
+                    format!("{key}[{index}]"),
+                    ViolationKind::InvalidOpGlob(error),
+                );
+            }
+        }
+    }
+
+    fn into_result(self) -> Result<(), ConfigViolations> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(ConfigViolations(self.0))
+        }
+    }
+}
+
+/// Names that must be non-empty and unique within one list; remembers where each was first used.
+#[derive(Default)]
+struct UniqueNames<'a>(HashMap<&'a str, String>);
+
+impl<'a> UniqueNames<'a> {
+    fn check(&mut self, report: &mut Report, key: String, name: &'a str) {
+        if name.is_empty() {
+            report.push(key, ViolationKind::Empty);
+            return;
+        }
+        match self.0.get(name) {
+            Some(first_key) => report.push(
+                key,
+                ViolationKind::Duplicate {
+                    first_key: first_key.clone(),
+                },
+            ),
+            None => {
+                self.0.insert(name, key);
+            }
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+}
+
+/// An absolute `http://` or `https://` URL with a non-empty authority and no whitespace.
+fn is_http_url(value: &str) -> bool {
+    let Some(rest) = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty() && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+#[cfg(test)]
+#[path = "mod_test.rs"]
+mod mod_test;

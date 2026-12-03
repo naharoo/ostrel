@@ -1,0 +1,109 @@
+use super::*;
+
+fn glob(pattern: &str) -> OpGlob {
+    pattern
+        .parse()
+        .unwrap_or_else(|error| panic!("`{pattern}` must parse: {error}"))
+}
+
+fn rejection(pattern: &str) -> OpGlobError {
+    pattern
+        .parse::<OpGlob>()
+        .expect_err("glob must be rejected")
+}
+
+#[test]
+fn parses_spec_examples() {
+    for pattern in ["acme.*", "acme.orders.v1.*", "acme.reports.v1.Reports/*"] {
+        assert_eq!(glob(pattern).as_str(), pattern);
+    }
+}
+
+#[test]
+fn parses_a_literal_op_id() {
+    assert_eq!(
+        glob("acme.orders.v1.Orders/Create").as_str(),
+        "acme.orders.v1.Orders/Create"
+    );
+}
+
+#[test]
+fn parses_a_lone_wildcard() {
+    assert_eq!(glob("*").as_str(), "*");
+}
+
+#[test]
+fn rejects_empty_pattern() {
+    assert_eq!(rejection(""), OpGlobError::Empty);
+}
+
+#[test]
+fn rejects_characters_outside_op_ids_and_wildcard() {
+    for (pattern, character) in [
+        ("acme.?", '?'),
+        ("acme.[ab]", '['),
+        ("acme. orders", ' '),
+        ("acme-orders.*", '-'),
+        ("acmé.*", 'é'),
+        ("acme.**/{a,b}", '{'),
+    ] {
+        assert_eq!(
+            rejection(pattern),
+            OpGlobError::InvalidCharacter { character },
+            "{pattern}"
+        );
+    }
+}
+
+#[test]
+fn rejects_more_than_one_slash() {
+    assert_eq!(rejection("acme.v1.S/M/x"), OpGlobError::MultipleSlashes);
+}
+
+#[test]
+fn rejects_adjacent_wildcards() {
+    assert_eq!(rejection("acme.**"), OpGlobError::AdjacentWildcards);
+}
+
+#[test]
+fn wildcard_matches_across_dots_and_the_slash() {
+    let acme = glob("acme.*");
+    assert!(acme.matches("acme.orders.v1.Orders/Create"));
+    assert!(acme.matches("acme.reports.v1.Reports/Run"));
+    assert!(!acme.matches("other.orders.v1.Orders/Create"));
+    assert!(!acme.matches("acmeorders.v1.Orders/Create"));
+}
+
+#[test]
+fn wildcard_matches_the_empty_string() {
+    assert!(glob("acme.orders.v1.Orders/Create*").matches("acme.orders.v1.Orders/Create"));
+}
+
+#[test]
+fn method_wildcard_matches_only_its_service() {
+    let reports = glob("acme.reports.v1.Reports/*");
+    assert!(reports.matches("acme.reports.v1.Reports/Run"));
+    assert!(!reports.matches("acme.reports.v1.Exports/Run"));
+}
+
+#[test]
+fn inner_wildcards_backtrack() {
+    let pattern = glob("acme.*.v1.*/Get*");
+    assert!(pattern.matches("acme.orders.v1.Orders/GetOrder"));
+    assert!(pattern.matches("acme.a.v1.b.v1.C/Get"));
+    assert!(!pattern.matches("acme.orders.v2.Orders/GetOrder"));
+    assert!(!pattern.matches("acme.orders.v1.Orders/ListOrders"));
+}
+
+#[test]
+fn literal_matches_only_itself_case_sensitively() {
+    let create = glob("acme.orders.v1.Orders/Create");
+    assert!(create.matches("acme.orders.v1.Orders/Create"));
+    assert!(!create.matches("acme.orders.v1.Orders/create"));
+    assert!(!create.matches("acme.orders.v1.Orders/CreateMany"));
+}
+
+#[test]
+fn lone_wildcard_matches_every_op() {
+    assert!(glob("*").matches("acme.orders.v1.Orders/Create"));
+}
