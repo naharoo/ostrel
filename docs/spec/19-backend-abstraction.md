@@ -27,7 +27,7 @@ pub struct Capabilities {
 ## 19.3 The trait (normative signatures; Rust)
 
 ```rust
-pub type Ts = i64;                       // backend time, unix epoch microseconds
+pub struct Ts(i64);                      // backend time, unix epoch microseconds, never negative (ostrel-proto)
 pub type Seq = u64;                      // global contracts change sequence
 
 #[async_trait::async_trait]
@@ -157,7 +157,7 @@ pub enum QuotaCheck {
     Rate { name: String, key_hash: [u8;32], rate_per_second: f64, burst: u32 },
     Concurrency { name: String, key_hash: [u8;32], max_in_flight: u32 },   // slot held until call terminal
 }
-pub struct AttemptRef { pub call_id: CallId, pub branch: String, pub attempt: u32 }
+pub struct AttemptRef { pub call_id: CallId, pub branch: Branch /* "" = unicast, else group name */, pub attempt: AttemptNumber /* ≥ 1 */ }
 pub enum AttemptResult {
     Ok { result: Bytes }, AppError { err: AppErrorBlob, retryable: bool },
     Failed { detail: String, detail_code: String }, Cancelled,

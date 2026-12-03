@@ -105,6 +105,7 @@ Rules:
 | **Control auth** | Authentication for the control plane. Ostrel is a resource server (and OIDC relying party for UI login). |
 | **Attributes** | Normalized identity values extracted from tokens via CEL mappings (`user.subject`, `user.tenant`, …). |
 | **Tenant** | String attribute resolved per call by a configurable CEL expression. `""` if none. |
+| **DEK** | Data encryption key: a random key that encrypts payloads at rest, stored in the Backend wrapped by a master key and identified by `dek_id` [SD: `d_` + UUIDv7] (§27). |
 
 ## Lifecycle mechanics
 
