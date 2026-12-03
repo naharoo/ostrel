@@ -1,4 +1,5 @@
 use ostrel_backend::types::ExpirySubjectKind;
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName};
 
 use super::*;
 
@@ -162,5 +163,87 @@ fn a_kind_without_entries_claims_nothing() {
     assert_eq!(
         expiry.claim(ExpiryKind::CallDeadline, ts(5), batch(5), ts(40)),
         Vec::new()
+    );
+}
+
+#[test]
+fn a_call_entry_is_about_its_call_and_named_after_it() {
+    let call_id = CallId::generate();
+
+    let entry = call_entry(ExpiryKind::Dispatch, call_id);
+
+    assert_eq!(entry.kind(), ExpiryKind::Dispatch);
+    assert_eq!(entry.subject(), &ExpirySubject::Call(call_id));
+    assert_eq!(entry.id().as_str(), call_id.to_string());
+}
+
+#[test]
+fn an_attempt_entry_is_about_its_attempt_and_named_after_its_call_branch_and_number() {
+    let call_id = CallId::generate();
+    let unicast = AttemptRef {
+        call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    let branch = AttemptRef {
+        branch: Branch::Group("eu".parse::<GroupName>().unwrap()),
+        attempt: AttemptNumber::try_from(2).unwrap(),
+        ..unicast.clone()
+    };
+
+    let entry = attempt_entry(ExpiryKind::Queue, &unicast);
+
+    assert_eq!(entry.kind(), ExpiryKind::Queue);
+    assert_eq!(entry.subject(), &ExpirySubject::Attempt(unicast));
+    assert_eq!(entry.id().as_str(), format!("{call_id}//1"));
+    assert_eq!(
+        attempt_entry(ExpiryKind::AttemptLease, &branch)
+            .id()
+            .as_str(),
+        format!("{call_id}/eu/2")
+    );
+}
+
+#[test]
+fn a_removed_entry_is_never_claimed() {
+    let mut expiry = ExpiryState::default();
+    let removed = CallId::generate();
+    let kept = CallId::generate();
+    expiry.schedule(call_entry(ExpiryKind::Dispatch, removed), ts(5));
+    expiry.schedule(call_entry(ExpiryKind::Dispatch, kept), ts(5));
+
+    expiry.remove(&call_entry(ExpiryKind::Dispatch, removed));
+
+    assert_eq!(
+        subjects(&expiry.claim(ExpiryKind::Dispatch, ts(5), batch(5), ts(40))),
+        vec![ExpirySubject::Call(kept)]
+    );
+}
+
+#[test]
+fn removing_an_entry_leaves_the_entries_of_other_kinds() {
+    let mut expiry = ExpiryState::default();
+    let call_id = CallId::generate();
+    expiry.schedule(call_entry(ExpiryKind::CallDeadline, call_id), ts(5));
+
+    expiry.remove(&call_entry(ExpiryKind::Dispatch, call_id));
+
+    assert_eq!(
+        subjects(&expiry.claim(ExpiryKind::CallDeadline, ts(5), batch(5), ts(40))),
+        vec![ExpirySubject::Call(call_id)]
+    );
+}
+
+#[test]
+fn removing_an_absent_entry_changes_nothing() {
+    let mut expiry = ExpiryState::default();
+    let call_id = CallId::generate();
+    expiry.schedule(call_entry(ExpiryKind::Dispatch, call_id), ts(5));
+
+    expiry.remove(&call_entry(ExpiryKind::Dispatch, CallId::generate()));
+
+    assert_eq!(
+        subjects(&expiry.claim(ExpiryKind::Dispatch, ts(5), batch(5), ts(40))),
+        vec![ExpirySubject::Call(call_id)]
     );
 }
