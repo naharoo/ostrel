@@ -70,7 +70,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049 |
 | [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted |
 | [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Proposed |
-| [0046](0046-backend-port-types.md) | Backend port types | Proposed |
+| [0046](0046-backend-port-types.md) | Backend port types | Proposed; amended by 0052 |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted |
 | [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed |
 | [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Proposed |

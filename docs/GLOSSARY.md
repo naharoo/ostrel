@@ -58,6 +58,8 @@ Rules:
 | **Contract** | One protobuf package with a major version suffix (e.g. `acme.orders.v1`), registered with its dependency closure. |
 | **Revision** | One accepted version of a contract within its major version. Has a monotonically increasing number and a content hash. |
 | **Canonical descriptor set** | A contract's encoded `FileDescriptorSet` in canonical form (source info removed, `json_name` populated, files sorted by name, deterministic encoding); what the registry stores and codegen embeds. |
+| **Revision number** | A revision's number within its contract: 1 for the first accepted push, one more for each later one, never reused, even after the contract is deleted. |
+| **Change sequence** | The Backend's global count of contract changes (revision writes and deletions), 0 before the first; nodes fetch the contracts changed after the sequence they last saw. |
 | **Content hash** | `sha256:` followed by the lowercase hex SHA-256 digest of a canonical descriptor set; identifies a revision's content. |
 | **Service** | A protobuf `service` in a contract. |
 | **Operation (op)** | One `rpc` in a service. Identified by **OpId** `<package>.<Service>/<Method>`. |

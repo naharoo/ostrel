@@ -28,7 +28,8 @@ pub struct Capabilities {
 
 ```rust
 pub struct Ts(i64);                      // backend time, unix epoch microseconds, never negative (ostrel-proto)
-pub type Seq = u64;                      // global contracts change sequence
+pub struct Seq(u64);                     // global contracts change sequence: 0 before the first change, +1 per change
+pub struct RevisionNumber(NonZeroU32);   // a revision's number within its contract, starting at 1
 
 #[async_trait::async_trait]
 pub trait Backend: Send + Sync + 'static {
@@ -43,7 +44,7 @@ pub trait Backend: Send + Sync + 'static {
         // PutRevision::Written{seq, revision} | Unchanged{revision} | SeqMismatch{current}
     async fn delete_contract(&self, package: &ContractPackage, expect_seq: Seq) -> Result<PutRevision>;
     async fn contracts(&self, since: Seq) -> Result<ContractChanges>;   // latest revisions changed after `since`
-    async fn revision(&self, package: &ContractPackage, rev: u32) -> Result<Option<Revision>>;
+    async fn revision(&self, package: &ContractPackage, rev: RevisionNumber) -> Result<Option<Revision>>;
     async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>>;
 
     // ── nodes ─────────────────────────────────────────────────────────────
@@ -174,7 +175,7 @@ pub enum Next {
 }
 pub enum CollectRule { All, FirstOk, Quorum(NonZeroU32) }   // stored on the call; applied as counting
 pub struct Invocation {
-    pub attempt_ref: AttemptRef, pub op: OpId, pub revision: u32, pub exchange_pattern: ExchangePattern,
+    pub attempt_ref: AttemptRef, pub op: OpId, pub revision: RevisionNumber, pub exchange_pattern: ExchangePattern,
     pub deadline: Ts, pub idempotency_key: Option<String>, pub payload: Bytes /* maybe encrypted */,
     pub metadata: Bytes /* encoded CallMetadata, maybe encrypted */, pub forward: Bytes /* encoded ForwardBlob, maybe encrypted */,
     pub trace: TraceContext,

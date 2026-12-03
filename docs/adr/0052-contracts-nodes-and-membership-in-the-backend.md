@@ -35,6 +35,13 @@
 - `registrations(filter, page)` lists live registrations by `reg_id`; a page's cursor is the `reg_id` of its last item, and a cursor the Backend did not hand out is `Invalid`.
 - `register` publishes `MembershipChanged { op }` for each of its ops; `deregister` does the same when it removed a live registration, and nothing otherwise.
 
+**Contract value types.** This amends [ADR 0046](0046-backend-port-types.md)'s signature changes:
+
+- `Seq` is a newtype over `u64` instead of a `u64` alias: `Seq::ZERO` before the first change, `next()` advances it and fails with `SeqError::Exhausted` instead of wrapping. Any `u64` is a sequence (`From<u64>`), as adapters read it back from their own records.
+- A revision number is `RevisionNumber`, a newtype over `NonZeroU32` instead of `u32`: `RevisionNumber::FIRST` is 1, `TryFrom<u32>` rejects 0 (`RevisionNumberError::Zero`), and `next()` fails with `Exhausted` instead of wrapping. It is the type of `PutRevision`'s revisions, `RevisionMeta::revision`, `Invocation::revision` and the `rev` argument of `Backend::revision`, so asking for revision 0 is unrepresentable.
+- `RevisionWrite::content_hash` and `RevisionMeta::content_hash` are `ostrel_proto::canonical_descriptor_set::ContentHash` instead of `String`, so only a well-formed hash reaches the Backend.
+- A Backend that cannot advance the sequence or a contract's revision number fails the write with `BackendError::Internal` and changes nothing.
+
 **Meta.** `migrate(to)` writes the layout version; layouts start at 1, so `migrate(0)` is `Invalid`. The in-memory Backend supports layout 1 only.
 
 **Notifications in the in-memory Backend.** Each subscription has its own bounded inbox (1024 events) that drops its oldest event when full; publishing delivers to every open subscription of the channel inside the transition. This keeps the lossy, per-subscriber behaviour [§20](../spec/20-backend-memory.md) asks of `tokio::sync::broadcast` without a runtime dependency. A subscription without channels is `Invalid`.
