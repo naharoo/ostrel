@@ -1,6 +1,5 @@
 //! Tokens, principals and scripted pipeline calls shared by the Admin API tests.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -8,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostrel_auth::cel::{CelCompiler, CelLimits};
-use ostrel_auth::client::{FetchKeySet, JwksFetchError, JwksRefreshPolicy, KeySetFetch};
+use ostrel_auth::client::{FetchKeySet, JwksRefreshPolicy, KeySetFetch};
 use ostrel_auth::control::{ControlAuth, ControlPrincipal};
 use ostrel_auth::jwt::KeySet;
 use ostrel_auth::token_issuers::{BearerToken, TokenIssuers};
@@ -241,7 +240,7 @@ pub(crate) struct CapturedLog {
 impl Default for CapturedLog {
     fn default() -> Self {
         let buffer = Arc::new(Mutex::new(Vec::new()));
-        let writer = LogWriter(buffer.clone());
+        let writer = LogWriter(Arc::clone(&buffer));
         let subscriber = tracing_subscriber::fmt()
             .without_time()
             .with_ansi(false)
@@ -271,41 +270,15 @@ struct LogWriter(Arc<Mutex<Vec<u8>>>);
 
 impl io::Write for LogWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        let mut buffer = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        buffer.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-/// The attributes of a principal, as a map.
-pub(crate) fn attributes_of(principal: &ControlPrincipal) -> BTreeMap<String, Value> {
-    principal
-        .control
-        .iter()
-        .map(|(name, value)| {
-            let value = match value {
-                ostrel_auth::cel::AttributeValue::String(text) => json!(text),
-                ostrel_auth::cel::AttributeValue::StringList(texts) => json!(texts),
-                ostrel_auth::cel::AttributeValue::Bool(flag) => json!(flag),
-                ostrel_auth::cel::AttributeValue::Int(number) => json!(number),
-            };
-            (name.clone(), value)
-        })
-        .collect()
-}
-
-/// The fetch function of a key set that is not there.
-pub(crate) fn missing_keys() -> FetchKeySet {
-    Arc::new(|| {
-        let missing: KeySetFetch = Box::pin(async move {
-            Err(JwksFetchError::Status {
-                url: "https://login.acme.com/jwks".to_owned(),
-                status: 404,
-            })
-        });
-        missing
-    })
 }

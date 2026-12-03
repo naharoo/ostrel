@@ -33,7 +33,7 @@ fn app(check: ContractCheck, push: ContractPush) -> Router {
         auth: Arc::new(control_auth()),
         check,
         push,
-        now: Arc::new(|| now()),
+        now: Arc::new(now),
     })
 }
 
@@ -116,7 +116,7 @@ async fn a_check_without_a_bearer_token_is_unauthorized() {
     assert_eq!(answer.body["status"], 401);
     assert_eq!(answer.body["ok"], false);
     assert_eq!(answer.body["detail"], "the request has no bearer token");
-    assert!(calls.calls().is_empty());
+    assert_eq!(calls.calls().len(), 0);
 }
 
 #[tokio::test]
@@ -140,7 +140,7 @@ async fn a_check_with_a_bearer_token_that_does_not_verify_is_unauthorized() {
             .unwrap()
             .starts_with("the bearer token is not valid")
     );
-    assert!(calls.calls().is_empty());
+    assert_eq!(calls.calls().len(), 0);
 }
 
 #[tokio::test]
@@ -163,7 +163,7 @@ async fn a_check_with_a_token_that_grants_no_role_is_forbidden() {
     assert_eq!(answer.body["type"], "urn:ostrel:control:forbidden");
     assert_eq!(answer.body["status"], 403);
     assert!(log.text().contains("action=\"control.denied\""));
-    assert!(calls.calls().is_empty());
+    assert_eq!(calls.calls().len(), 0);
 }
 
 #[tokio::test]
