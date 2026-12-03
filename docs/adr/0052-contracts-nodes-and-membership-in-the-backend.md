@@ -44,7 +44,7 @@
 
 **Meta.** `migrate(to)` writes the layout version; layouts start at 1, so `migrate(0)` is `Invalid`. The in-memory Backend supports layout 1 only.
 
-**Notifications in the in-memory Backend.** Each subscription has its own bounded inbox (1024 events) that drops its oldest event when full; publishing delivers to every open subscription of the channel inside the transition. This keeps the lossy, per-subscriber behaviour [§20](../spec/20-backend-memory.md) asks of `tokio::sync::broadcast` without a runtime dependency. A subscription without channels is `Invalid`.
+**Notifications in the in-memory Backend.** Each subscription has its own bounded inbox (1024 events) that drops its oldest event when full; publishing delivers to every open subscription of the channel inside the transition. This replaces the `tokio::sync::broadcast` per channel family that [§20](../spec/20-backend-memory.md) used to name, by the maintainer's decision: it keeps the same lossy, per-subscriber behaviour without a runtime dependency in the adapter, and §20 now describes that behaviour instead of the mechanism. A subscription without channels is `Invalid`.
 
 **Expiry in the in-memory Backend.** `claim_expired` is implemented for every kind now, because F9 claims `NodeLease` entries: it returns up to `batch` due entries earliest first and hides each until `now + claim_ttl`. A batch of 0 is `Invalid`.
 
