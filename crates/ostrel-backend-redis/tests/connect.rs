@@ -13,8 +13,8 @@ use ostrel_backend_redis::{
     RedisSettings, check_layout,
 };
 use ostrel_config::{
-    ConfigDuration, RedisClientCertConfig, RedisConfig, RedisMode, RedisTlsConfig, SecretRef,
-    SecretSource, SentinelConfig,
+    ConfigDuration, KeyPrefix, RedisClientCertConfig, RedisConfig, RedisMode, RedisTlsConfig,
+    SecretRef, SecretSource, SentinelConfig,
 };
 use rcgen::date_time_ymd;
 use support::{Issued, Pki, Server, certificate_for};
@@ -33,7 +33,7 @@ fn config() -> RedisConfig {
         mode: RedisMode::Standalone,
         sentinel: None,
         tls: RedisTlsConfig::default(),
-        key_prefix: "ostrel:".to_owned(),
+        key_prefix: KeyPrefix::new("ostrel:").unwrap(),
         pool_size: 4,
         pubsub_connections: 1,
         command_timeout: ConfigDuration::from_secs(2),

@@ -47,7 +47,7 @@ fn appendix_b_backend_is_sentinel_redis_with_tls() {
         redis.tls.ca_file,
         Some(PathBuf::from("/etc/ostrel/redis-ca.pem"))
     );
-    assert_eq!(redis.key_prefix, "ostrel:");
+    assert_eq!(redis.key_prefix.as_str(), "ostrel:");
 }
 
 #[test]
