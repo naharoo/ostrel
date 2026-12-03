@@ -1,0 +1,55 @@
+-- Each heartbeat entry is sent as this many arguments, after the count of entries.
+local ENTRY_ARGS = 8
+local count = tonumber(ARGV[1])
+local now = backend_now()
+
+local entries = {}
+for i = 1, count do
+  local base = 1 + (i - 1) * ENTRY_ARGS
+  local lease_expires_at = lease_end(now, tonumber(ARGV[base + 6]))
+  if not lease_expires_at then
+    return {'beyond_time_range', i, now}
+  end
+  entries[i] = {call_id = ARGV[base + 1], branch = ARGV[base + 2], number = tonumber(ARGV[base + 3]),
+    session = ARGV[base + 4], node = ARGV[base + 5], lease_expires_at = lease_expires_at,
+    reported = ARGV[base + 7] == '1', report = ARGV[base + 8]}
+end
+
+-- Renews a live attempt whose lease has not ended and moves it to the entry's Session and node. Only a progress
+-- report re-arms the attempt's Progress entry, and only while the attempt is not stopping.
+local function renew(entry)
+  local call = load_call(entry.call_id)
+  if not call or call.outcome then
+    return {'gone'}
+  end
+  local attempt = live_attempt(claimed_attempts(call), entry.branch, entry.number)
+  if not attempt or tonumber(attempt.record.lease_expires_at) <= now then
+    return {'gone'}
+  end
+  local record = attempt.record
+  local id = attempt_id(call.id, UNICAST, attempt.number)
+  record.session = entry.session
+  record.node = entry.node
+  record.lease_expires_at = digits(entry.lease_expires_at)
+  redis.call('ZADD', keys.expiry('AttemptLease'), entry.lease_expires_at, id)
+  if entry.reported then
+    record.progress_from = digits(now)
+    redis.call('HSET', call.key, 'progress', entry.report)
+    local due = call.progress_interval and lease_end(now, call.progress_interval)
+    if due and not record.stopping then
+      redis.call('ZADD', keys.expiry('Progress'), due, id)
+    end
+    publish_call_changed(call.id, 'RUNNING')
+  end
+  save_attempt(call, attempt)
+  if record.stopping then
+    return {'cancel_requested', record.stopping.reason}
+  end
+  return {'running'}
+end
+
+local states = {}
+for i = 1, count do
+  states[i] = renew(entries[i])
+end
+return {'renewed', states}

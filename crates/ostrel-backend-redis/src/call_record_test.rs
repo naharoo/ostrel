@@ -518,7 +518,7 @@ fn reads_a_stopping_attempt_and_the_pending_outcome_of_its_branch_naming_the_cal
             code: OutcomeCode::DeadlineExceeded.into(),
             executed: Executed::Unknown.into(),
             attempts: 1,
-            call_id: record.call_id.clone(),
+            call_id: record.call_id,
             ..Outcome::default()
         })
     );

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use ostrel_backend::BackendError;
-use ostrel_backend::types::AppErrorBlob;
 use ostrel_backend::conformance::call_every_method;
+use ostrel_backend::types::AppErrorBlob;
 use ostrel_proto::identifiers::{GroupName, NodeId};
 use redis::AsyncCommands;
 

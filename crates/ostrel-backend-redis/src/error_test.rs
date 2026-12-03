@@ -254,7 +254,10 @@ fn every_unsupported_feature_has_its_name() {
         (UnsupportedFeature::UnassignedQueue, "the unassigned queue"),
         (UnsupportedFeature::AvoidSession, "avoid_session"),
         (UnsupportedFeature::Retries, "retries and redelivery"),
-        (UnsupportedFeature::Waiting, "waiting for a live registration"),
+        (
+            UnsupportedFeature::Waiting,
+            "waiting for a live registration",
+        ),
         (UnsupportedFeature::Streams, "streams"),
     ];
 

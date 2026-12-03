@@ -1,5 +1,5 @@
 local call_id, op, init, deadline = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
-local dispatch_grace, attempt_timeout, progress_interval = ARGV[5], ARGV[6], ARGV[7]
+local dispatch_grace, attempt_timeout, progress_interval, stop_grace = ARGV[5], ARGV[6], ARGV[7], ARGV[8]
 local call = keys.call(call_id)
 local admitted = redis.call('HMGET', call, 'init', 'deadline', 'dispatch_grace')
 if admitted[1] then
@@ -21,6 +21,9 @@ if attempt_timeout ~= '' then
 end
 if progress_interval ~= '' then
   redis.call('HSET', call, 'progress_interval', progress_interval)
+end
+if stop_grace ~= '' then
+  redis.call('HSET', call, 'stop_grace', stop_grace)
 end
 redis.call('ZADD', keys.expiry('Dispatch'), dispatch_due, call_id)
 redis.call('ZADD', keys.expiry('CallDeadline'), deadline, call_id)

@@ -29,8 +29,13 @@ fn app_error_result(retryable: bool) -> AttemptResult {
     }
 }
 
-fn details_of(outcome: Outcome) -> Vec<u8> {
-    encoded_details(&outcome)
+fn details_of(outcome: &Outcome) -> Vec<u8> {
+    encoded_details(outcome)
+}
+
+/// An outcome whose only field is a `retry_after` of 2 s, decoded from its encoding.
+fn retrying_after_two_seconds() -> Outcome {
+    Outcome::decode(&[0x42, 0x02, 0x08, 0x02][..]).unwrap()
 }
 
 fn attempt_ended(code: OutcomeCode, executed: Executed, details: Vec<u8>) -> AttemptOutcome {
@@ -61,17 +66,13 @@ fn row(values: Vec<Value>) -> Fields {
 
 #[test]
 fn the_details_of_an_outcome_are_everything_but_its_code_execution_attempts_and_call() {
-    let mut expected = Outcome {
+    let expected = Outcome {
         reject_reason: RejectReason::InvalidArgument.into(),
         app_error: Some(declared(false)),
         detail: "bad request".to_owned(),
         detail_code: "FIELD".to_owned(),
-        retry_after: Some(Default::default()),
-        ..Outcome::default()
+        ..retrying_after_two_seconds()
     };
-    if let Some(retry_after) = expected.retry_after.as_mut() {
-        retry_after.seconds = 2;
-    }
     let outcome = Outcome {
         code: OutcomeCode::Rejected.into(),
         executed: Executed::No.into(),
@@ -115,7 +116,7 @@ fn a_decided_outcome_keeps_its_code_and_details_only() {
     assert_eq!(decided.code(), OutcomeCode::ResponderFailed);
     assert_eq!(
         decided.details(),
-        details_of(Outcome {
+        details_of(&Outcome {
             detail: "drained".to_owned(),
             detail_code: "DRAIN_TIMEOUT".to_owned(),
             ..Outcome::default()
@@ -222,7 +223,7 @@ fn a_non_retryable_declared_error_wins_and_carries_the_error() {
     let declared_error = attempt_ended(
         OutcomeCode::AppError,
         Executed::Yes,
-        details_of(Outcome {
+        details_of(&Outcome {
             app_error: Some(declared(false)),
             ..Outcome::default()
         }),
@@ -241,7 +242,7 @@ fn a_retryable_declared_error_does_not_win_and_did_not_execute() {
     let declared_error = attempt_ended(
         OutcomeCode::AppError,
         Executed::No,
-        details_of(Outcome {
+        details_of(&Outcome {
             app_error: Some(declared(true)),
             ..Outcome::default()
         }),
@@ -264,7 +265,7 @@ fn a_failure_does_not_win_and_carries_its_detail() {
     let crashed = attempt_ended(
         OutcomeCode::ResponderFailed,
         Executed::Unknown,
-        details_of(Outcome {
+        details_of(&Outcome {
             detail: "handler crashed".to_owned(),
             detail_code: "PANIC".to_owned(),
             ..Outcome::default()
@@ -291,7 +292,7 @@ fn a_cancel_acknowledges_a_stop_and_is_an_unrequested_cancel_otherwise() {
         attempt_ended(
             OutcomeCode::ResponderFailed,
             Executed::Unknown,
-            details_of(Outcome {
+            details_of(&Outcome {
                 detail_code: "UNREQUESTED_CANCEL".to_owned(),
                 ..Outcome::default()
             })
@@ -413,7 +414,7 @@ fn an_absent_outcome_reads_as_none() {
 
 #[test]
 fn an_outcome_reads_its_code_execution_attempts_and_details() {
-    let details = details_of(Outcome {
+    let details = details_of(&Outcome {
         app_error: Some(declared(false)),
         detail: "out".to_owned(),
         ..Outcome::default()

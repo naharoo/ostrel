@@ -36,6 +36,7 @@ local keys = {
 local channels = {
   call = function(call_id) return key('call:' .. call_id) end,
   queue = function(op, group) return key('queue:' .. op .. ':' .. group) end,
+  node = function(node_id) return key('node:' .. node_id) end,
 }
 
 -- The expiry id of an attempt: `call_id|branch|attempt`, with an empty branch for a unicast call.
@@ -127,4 +128,197 @@ local function record_contract_change(package, channel)
   redis.call('ZADD', keys.contracts_log(), seq, package)
   publish(channel, {event = 'ContractsChanged', seq = digits(seq)})
   return seq
+end
+
+-- The one branch of a unicast call.
+local UNICAST = ''
+-- The expiry entries a stopping attempt no longer has; its lease and stop grace run on.
+local STOPPED_TIMERS = {'AttemptTimeout', 'Progress'}
+-- Every expiry entry an attempt can have.
+local ATTEMPT_ENTRIES = {'AttemptLease', 'AttemptTimeout', 'Progress', 'StopGrace'}
+-- The expiry entries about a call itself, none of which a completed call needs.
+local CALL_ENTRIES = {'Dispatch', 'CallDeadline'}
+
+local function remove_entries(kinds, id)
+  for _, kind in ipairs(kinds) do
+    redis.call('ZREM', keys.expiry(kind), id)
+  end
+end
+
+local function decoded(json)
+  if json then
+    return cjson.decode(json)
+  end
+  return nil
+end
+
+-- Outcome details arrive as encoded bytes, empty when there are none.
+local function details_of(encoded)
+  if encoded == '' then
+    return nil
+  end
+  return encoded
+end
+
+-- A unicast call as the transitions of its attempts read it, or nil if it is unknown.
+local function load_call(call_id)
+  local call = keys.call(call_id)
+  local f = redis.call('HMGET', call, 'op', 'deadline', 'stop_grace', 'attempt_timeout', 'progress_interval',
+    'cancel', 'deadline_applied', branch_field(UNICAST, 'state'), branch_field(UNICAST, 'current_attempt'),
+    branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'), branch_field(UNICAST, 'pending'),
+    branch_field(UNICAST, 'outcome'))
+  if not f[1] then
+    return nil
+  end
+  return {id = call_id, key = call, op = f[1], deadline = tonumber(f[2]), stop_grace = tonumber(f[3]),
+    attempt_timeout = tonumber(f[4]), progress_interval = tonumber(f[5]), cancelled = f[6] ~= false,
+    deadline_applied = f[7] ~= false, state = f[8], current_attempt = tonumber(f[9]), inv = f[10], group = f[11],
+    pending = decoded(f[12]), outcome = decoded(f[13])}
+end
+
+-- The claimed attempts of the call, oldest first, each `{number, record}` with its record decoded.
+local function claimed_attempts(call)
+  local attempts = {}
+  for number = 1, call.current_attempt do
+    local json = redis.call('HGET', call.key, attempt_field(UNICAST, number))
+    if json then
+      table.insert(attempts, {number = number, record = cjson.decode(json)})
+    end
+  end
+  return attempts
+end
+
+local function claimed_attempt(attempts, branch, number)
+  if branch ~= UNICAST then
+    return nil
+  end
+  for _, attempt in ipairs(attempts) do
+    if attempt.number == number then
+      return attempt
+    end
+  end
+  return nil
+end
+
+-- The claimed attempt while it has not ended, or nil.
+local function live_attempt(attempts, branch, number)
+  local attempt = claimed_attempt(attempts, branch, number)
+  if attempt and not attempt.record.ended_at then
+    return attempt
+  end
+  return nil
+end
+
+local function save_attempt(call, attempt)
+  redis.call('HSET', call.key, attempt_field(UNICAST, attempt.number), cjson.encode(attempt.record))
+end
+
+-- Whether the call executed: YES when a responder's result won it; else UNKNOWN when one of its attempts may have
+-- run its handler, a live attempt included, and NO when none did.
+local function call_executed(won, attempts)
+  if won then
+    return 'YES'
+  end
+  for _, attempt in ipairs(attempts) do
+    local outcome = attempt.record.outcome
+    if not outcome or outcome.executed == 'YES' or outcome.executed == 'UNKNOWN' then
+      return 'UNKNOWN'
+    end
+  end
+  return 'NO'
+end
+
+-- The attempts a call has dispatched: none before its first dispatch.
+local function attempts_made(call)
+  if call.state == 'ADMITTED' or call.state == 'WAITING' then
+    return 0
+  end
+  return call.current_attempt
+end
+
+-- The code and details of `source` as the outcome of the call, with what only the Backend knows.
+local function call_outcome(call, attempts, source, won)
+  return {code = source.code, details = source.details, executed = call_executed(won, attempts),
+    attempts = digits(attempts_made(call))}
+end
+
+-- An outcome as scripts reply with it: nothing, or `code, executed, attempts, details`.
+local function outcome_row(outcome)
+  if not outcome then
+    return {}
+  end
+  return {outcome.code, outcome.executed, tonumber(outcome.attempts or '0'), outcome.details or ''}
+end
+
+-- Ends the call with `source` as its outcome, deleting its queued invocation and every entry of the call.
+-- Returns the outcome.
+local function complete_call(call, attempts, source, won, now)
+  local outcome = call_outcome(call, attempts, source, won)
+  local json = cjson.encode(outcome)
+  if call.inv then
+    redis.call('ZREM', keys.queue(call.op, call.group), call.inv)
+    redis.call('DEL', keys.inv(call.inv))
+    redis.call('ZREM', keys.expiry('Queue'), attempt_id(call.id, UNICAST, call.current_attempt))
+    redis.call('HDEL', call.key, branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'))
+  end
+  redis.call('HSET', call.key, 'state', 'COMPLETED', 'outcome', json,
+    branch_field(UNICAST, 'state'), 'COMPLETED', branch_field(UNICAST, 'outcome'), json)
+  redis.call('HDEL', call.key, branch_field(UNICAST, 'pending'))
+  remove_entries(CALL_ENTRIES, call.id)
+  redis.call('ZREM', keys.calls_active(), call.id)
+  redis.call('ZADD', keys.calls_done(), now, call.id)
+  publish_call_changed(call.id, 'COMPLETED')
+  return outcome
+end
+
+-- Ends a live attempt with `ended` (code, executed, details) and the call with its pending outcome unless the
+-- result won, else with `source`. Without retries a call has at most one live attempt, so its end ends the call.
+local function end_attempt_and_call(call, attempts, attempt, ended, source, won, now)
+  attempt.record.outcome = ended
+  attempt.record.ended_at = digits(now)
+  save_attempt(call, attempt)
+  remove_entries(ATTEMPT_ENTRIES, attempt_id(call.id, UNICAST, attempt.number))
+  local decisive = source
+  if call.pending and not won then
+    decisive = call.pending
+  end
+  complete_call(call, attempts, decisive, won, now)
+end
+
+-- The first pending outcome wins: `source` becomes the pending outcome only if there is none. One set by an attempt
+-- or progress timeout yields to an explicit cancel.
+local function offer_pending(call, attempts, source, yields_to_cancel)
+  if call.pending then
+    return
+  end
+  local pending = call_outcome(call, attempts, source, false)
+  if yields_to_cancel then
+    pending.yields_to_cancel = '1'
+  end
+  call.pending = pending
+  redis.call('HSET', call.key, branch_field(UNICAST, 'pending'), cjson.encode(pending))
+end
+
+-- Marks every live attempt stopping for `reason`, or gives one already stopping the later reason while it keeps its
+-- start, and tells each attempt's node to cancel it.
+local function stop_live_attempts(call, attempts, reason, now)
+  local stop_grace_due = call.stop_grace and lease_end(now, call.stop_grace)
+  for _, attempt in ipairs(attempts) do
+    if not attempt.record.ended_at then
+      local id = attempt_id(call.id, UNICAST, attempt.number)
+      if attempt.record.stopping then
+        attempt.record.stopping.reason = reason
+      else
+        attempt.record.stopping = {reason = reason, since = digits(now)}
+        remove_entries(STOPPED_TIMERS, id)
+        if stop_grace_due then
+          redis.call('ZADD', keys.expiry('StopGrace'), stop_grace_due, id)
+        end
+      end
+      save_attempt(call, attempt)
+      publish(channels.node(attempt.record.node), {event = 'CancelAttempt', call_id = call.id, branch = UNICAST,
+        attempt = digits(attempt.number), reason = reason})
+    end
+  end
+  publish_call_changed(call.id, 'RUNNING')
 end

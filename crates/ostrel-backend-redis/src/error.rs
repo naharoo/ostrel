@@ -32,7 +32,7 @@ pub enum RedisBackendError {
     ExpiryIdUnreadable { kind: ExpiryKind, id: String },
 }
 
-/// What a call or dispatch may ask for that the Redis Backend refuses rather than ignore.
+/// What a call, dispatch or transition may ask for that the Redis Backend refuses rather than ignore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsupportedFeature {
     Dedup,
@@ -41,6 +41,9 @@ pub enum UnsupportedFeature {
     Broadcast,
     UnassignedQueue,
     AvoidSession,
+    Retries,
+    Waiting,
+    Streams,
 }
 
 impl fmt::Display for UnsupportedFeature {
@@ -52,6 +55,9 @@ impl fmt::Display for UnsupportedFeature {
             Self::Broadcast => "Broadcast dispatch",
             Self::UnassignedQueue => "the unassigned queue",
             Self::AvoidSession => "avoid_session",
+            Self::Retries => "retries and redelivery",
+            Self::Waiting => "waiting for a live registration",
+            Self::Streams => "streams",
         })
     }
 }
