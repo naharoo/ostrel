@@ -23,9 +23,9 @@ fn max(count: u32) -> NonZeroU32 {
 fn enqueued(queues: &mut QueuesState, of: &[(&OpId, &str)]) -> Vec<QueuedInvocation> {
     of.iter()
         .map(|(op, group_name)| {
-            let queued = invocation(op, group_name);
-            queues.enqueue(queued.clone(), ts(100));
-            queued
+            let added = invocation(op, group_name);
+            queues.enqueue(added.clone(), ts(100));
+            added
         })
         .collect()
 }
@@ -44,7 +44,7 @@ fn an_empty_queue_yields_nothing() {
 fn a_take_returns_at_most_max_invocations_oldest_first_and_removes_them() {
     let mut queues = QueuesState::default();
     let create = create();
-    let queued = enqueued(
+    let added = enqueued(
         &mut queues,
         &[
             (&create, "default"),
@@ -66,8 +66,8 @@ fn a_take_returns_at_most_max_invocations_oldest_first_and_removes_them() {
         ts(0),
     );
 
-    assert_eq!(first, queued[..2].to_vec());
-    assert_eq!(rest, queued[2..].to_vec());
+    assert_eq!(first, added[..2].to_vec());
+    assert_eq!(rest, added[2..].to_vec());
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn a_take_reads_only_the_queues_of_the_given_group_and_ops() {
     let mut queues = QueuesState::default();
     let create = create();
     let ship = ship();
-    let queued = enqueued(
+    let added = enqueued(
         &mut queues,
         &[(&create, "other"), (&ship, "default"), (&create, "default")],
     );
@@ -87,7 +87,7 @@ fn a_take_reads_only_the_queues_of_the_given_group_and_ops() {
         ts(0),
     );
 
-    assert_eq!(taken, vec![queued[2].clone()]);
+    assert_eq!(taken, vec![added[2].clone()]);
 }
 
 #[test]
@@ -95,14 +95,14 @@ fn each_round_takes_the_head_of_every_op_oldest_head_first() {
     let mut queues = QueuesState::default();
     let create = create();
     let ship = ship();
-    let queued = enqueued(
+    let added = enqueued(
         &mut queues,
         &[
+            (&create, "default"),
+            (&create, "default"),
+            (&create, "default"),
             (&ship, "default"),
-            (&create, "default"),
-            (&create, "default"),
             (&ship, "default"),
-            (&create, "default"),
         ],
     );
 
@@ -111,12 +111,13 @@ fn each_round_takes_the_head_of_every_op_oldest_head_first() {
     assert_eq!(
         taken,
         vec![
-            queued[0].clone(),
-            queued[1].clone(),
-            queued[3].clone(),
-            queued[2].clone(),
-            queued[4].clone(),
-        ]
+            added[0].clone(),
+            added[3].clone(),
+            added[1].clone(),
+            added[4].clone(),
+            added[2].clone(),
+        ],
+        "rounds of one head per op, not one queue after another or all by age"
     );
 }
 
@@ -125,7 +126,7 @@ fn a_round_cut_short_by_max_takes_the_oldest_heads() {
     let mut queues = QueuesState::default();
     let create = create();
     let ship = ship();
-    let queued = enqueued(
+    let added = enqueued(
         &mut queues,
         &[
             (&create, "default"),
@@ -136,7 +137,7 @@ fn a_round_cut_short_by_max_takes_the_oldest_heads() {
 
     let taken = queues.take(&[ship, create], &group("default"), max(1), ts(0));
 
-    assert_eq!(taken, vec![queued[0].clone()]);
+    assert_eq!(taken, vec![added[0].clone()]);
 }
 
 #[test]
@@ -165,7 +166,7 @@ fn an_invocation_is_not_taken_once_its_queue_expiry_has_come_and_stays_queued() 
     assert_eq!(
         before_expiry,
         vec![expiring],
-        "the expired invocation stayed queued for its Queue reaper"
+        "the expired invocation stayed added for its Queue reaper"
     );
 }
 
@@ -173,9 +174,9 @@ fn an_invocation_is_not_taken_once_its_queue_expiry_has_come_and_stays_queued() 
 fn removing_an_invocation_takes_it_out_of_its_queue_only() {
     let mut queues = QueuesState::default();
     let create = create();
-    let queued = enqueued(&mut queues, &[(&create, "default"), (&create, "default")]);
+    let added = enqueued(&mut queues, &[(&create, "default"), (&create, "default")]);
 
-    queues.remove(&queued[0]);
+    queues.remove(&added[0]);
     queues.remove(&invocation(&create, "default"));
     queues.remove(&invocation(&create, "absent"));
 
@@ -186,6 +187,6 @@ fn removing_an_invocation_takes_it_out_of_its_queue_only() {
             max(5),
             ts(0)
         ),
-        vec![queued[1].clone()]
+        vec![added[1].clone()]
     );
 }

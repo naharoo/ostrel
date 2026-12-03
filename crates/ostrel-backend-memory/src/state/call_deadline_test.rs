@@ -4,6 +4,8 @@ use ostrel_backend::types::{CallState, Event, Next, ResolveReason, ResolveTarget
 use ostrel_proto::identifiers::{Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
+use ostrel_backend::types::Channel;
+
 use super::*;
 use crate::state::test_support::{
     attempt, claim_request, create, dispatch_to, drain, due, group, new_call, registration, ts,

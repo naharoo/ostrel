@@ -48,7 +48,7 @@ fn not_implemented_method(error: &BackendError) -> Option<&'static str> {
     };
     match source.downcast_ref::<MemoryBackendError>()? {
         MemoryBackendError::NotImplemented { method } => Some(method),
-        MemoryBackendError::StatePoisoned => None,
+        MemoryBackendError::Unsupported { .. } | MemoryBackendError::StatePoisoned => None,
     }
 }
 
