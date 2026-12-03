@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use ostrel_backend::types::{CollectRule, SessionId};
+use ostrel_backend::types::{BranchRecord, CollectRule, SessionId};
 use ostrel_proto::identifiers::{NodeId, RegId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 
 use ostrel_backend::types::RevisionNumber;
 use ostrel_proto::ostrel::gateway::v1::TraceContext;

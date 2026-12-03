@@ -181,6 +181,7 @@ fn forwarded(attempt_ref: &AttemptRef, node_id: NodeId, reason: &str) -> CallEff
 fn an_ok_completes_the_call_and_ends_its_attempt() {
     let (mut stored, _node) = running();
     let attempt_ref = first(&stored);
+    let claimed_attempt = only_attempt(&stored);
 
     let (completion, effects) = stored.complete_result(&attempt_ref, ok(), ts(150));
 
@@ -202,7 +203,7 @@ fn an_ok_completes_the_call_and_ends_its_attempt() {
         AttemptRecord {
             outcome: Some(of(OutcomeCode::Ok, Executed::Yes)),
             ended_at: Some(ts(150)),
-            ..claimed(only_attempt(&stored).node_id)
+            ..claimed_attempt
         }
     );
 }
@@ -566,12 +567,12 @@ fn missed_progress_is_due_a_progress_interval_after_the_latest_report() {
     stored.renew(
         &attempt_ref,
         &renewal(node_id, 600, Some(report())),
-        ts(500),
+        ts(150),
     );
 
-    assert_eq!(stored.stop_attempt(&attempt_ref, &missed, ts(1_100)), None);
+    assert_eq!(stored.stop_attempt(&attempt_ref, &missed, ts(1_149)), None);
     assert_eq!(
-        stored.stop_attempt(&attempt_ref, &missed, ts(1_500)),
+        stored.stop_attempt(&attempt_ref, &missed, ts(1_150)),
         Some(stopping(&attempt_ref, node_id, "PROGRESS_TIMEOUT", None))
     );
 }
@@ -992,6 +993,7 @@ fn report() -> Progress {
 #[test]
 fn renewing_a_live_attempt_moves_its_lease_session_and_node() {
     let (mut stored, _node) = running();
+    let claimed_attempt = only_attempt(&stored);
     let resumed_on = NodeId::generate();
 
     let renewed = stored.renew(&first(&stored), &renewal(resumed_on, 400, None), ts(150));
@@ -1010,7 +1012,7 @@ fn renewing_a_live_attempt_moves_its_lease_session_and_node() {
             session_id: session("s9"),
             node_id: resumed_on,
             lease_expires_at: ts(400),
-            ..claimed(only_attempt(&stored).node_id)
+            ..claimed_attempt
         }
     );
     assert_eq!(stored.record().progress, None);

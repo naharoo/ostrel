@@ -291,13 +291,17 @@ fn resolve_errors_say_what_is_wrong() {
 
 #[test]
 fn resolve_errors_keep_their_backend_error() {
-    let internal = |error: ResolveError| match BackendError::from(error) {
-        BackendError::Internal { source } => source.downcast_ref::<MemoryBackendError>().copied(),
-        other => panic!("expected an internal error, got {other:?}"),
+    let internal = |error: ResolveError| {
+        let BackendError::Internal { source } = BackendError::from(error) else {
+            panic!("expected an internal error");
+        };
+        source.downcast_ref::<MemoryBackendError>().copied()
     };
-    let invalid = |error: ResolveError| match BackendError::from(error) {
-        BackendError::Invalid { detail } => detail,
-        other => panic!("expected an invalid request, got {other:?}"),
+    let invalid = |error: ResolveError| {
+        let BackendError::Invalid { detail } = BackendError::from(error) else {
+            panic!("expected an invalid request");
+        };
+        detail
     };
 
     assert_eq!(
