@@ -89,7 +89,10 @@ fn load_registers_the_inline_clients_with_their_labels() {
             labels: BTreeMap::from([("team".to_owned(), "payments".to_owned())]),
         }
     );
-    assert!(registry.get("legacy-batch").is_some());
+    assert_eq!(
+        registry.get("legacy-batch").map(|client| client.id()),
+        Some("legacy-batch")
+    );
     assert!(registry.get("nobody").is_none());
 }
 
@@ -114,8 +117,14 @@ fn load_adds_the_clients_of_every_file_each_pattern_matches() {
         &files,
     )
     .unwrap();
-    assert!(registry.get("inline").is_some());
-    assert!(registry.get("from-a").is_some());
+    assert_eq!(
+        registry.get("inline").map(|client| client.id()),
+        Some("inline")
+    );
+    assert_eq!(
+        registry.get("from-a").map(|client| client.id()),
+        Some("from-a")
+    );
     assert!(!registry.get("from-b").unwrap().is_enabled());
 }
 
@@ -126,7 +135,10 @@ fn load_reads_a_file_matched_by_two_patterns_once() {
         &[("/c/a.yaml", "- id: from-a\n")],
     );
     let registry = load_with_files(Vec::new(), &["/c/*.yaml", "/c/a.*"], &files).unwrap();
-    assert!(registry.get("from-a").is_some());
+    assert_eq!(
+        registry.get("from-a").map(|client| client.id()),
+        Some("from-a")
+    );
 }
 
 #[test]

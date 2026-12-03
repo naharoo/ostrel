@@ -580,9 +580,24 @@ fn a_call_and_its_result_are_absent_from_its_expiry_on() {
     let call = completed(&mut calls, 500);
     let expires_at = expiry_of(&calls, &call.call_id);
 
-    assert!(calls.record(&call.call_id, before(expires_at)).is_some());
-    assert!(calls.result(&call.call_id, before(expires_at)).is_some());
-    assert!(calls.get_mut(&call.call_id, before(expires_at)).is_some());
+    assert_eq!(
+        calls
+            .record(&call.call_id, before(expires_at))
+            .map(|record| (record.init.call_id, record.state)),
+        Some((call.call_id.to_string(), CallState::Completed))
+    );
+    assert_eq!(
+        calls
+            .result(&call.call_id, before(expires_at))
+            .map(|result| result.outcome.map(|outcome| outcome.code)),
+        Some(Some(OutcomeCode::DeadlineExceeded.into()))
+    );
+    assert_eq!(
+        calls
+            .get_mut(&call.call_id, before(expires_at))
+            .map(|stored| stored.snapshot().revision),
+        Some(RevisionNumber::try_from(3).unwrap())
+    );
     assert_eq!(calls.record(&call.call_id, expires_at), None);
     assert_eq!(calls.result(&call.call_id, expires_at), None);
     assert!(calls.get_mut(&call.call_id, expires_at).is_none());
@@ -646,7 +661,12 @@ fn a_results_sweep_drops_the_results_of_expired_calls_up_to_its_batch_and_keeps_
         [&first, &second, &later_one].map(|call| calls.calls.contains_key(&call.call_id)),
         [true, true, true]
     );
-    assert!(calls.result(&later_one.call_id, expires_at).is_some());
+    assert_eq!(
+        calls
+            .result(&later_one.call_id, expires_at)
+            .map(|result| result.outcome.map(|outcome| outcome.code)),
+        Some(Some(OutcomeCode::DeadlineExceeded.into()))
+    );
     assert_eq!(calls.sweep(expires_at, batch(10)), 2);
 }
 

@@ -1071,7 +1071,10 @@ async fn claim_takes_the_invocation_out_of_its_queue_and_keeps_the_claim_for_rep
             "{field}"
         );
     }
-    assert!(hash_field(&redis, &call_key, "att::1").await.is_some());
+    let attempt = hash_field(&redis, &call_key, "att::1").await.unwrap();
+    let attempt: serde_json::Value = serde_json::from_str(&attempt).unwrap();
+    assert_eq!(attempt["group"], "default");
+    assert_eq!(attempt["reg_id"], r.reg_id.to_string());
     assert_eq!(
         expire_time_millis(&redis, "test:claim:claim-1").await,
         (claimed_at + 60_000_000 + 999) / 1_000
