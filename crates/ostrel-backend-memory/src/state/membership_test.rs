@@ -449,7 +449,7 @@ fn a_redefinition_is_a_conflict_and_other_rejections_are_invalid_arguments() {
     ];
 
     assert!(
-        matches!(conflict, BackendError::Conflict { .. }),
+        matches!(&conflict, BackendError::Conflict { detail } if *detail == format!("registration {reg_id} is live with another group or other ops")),
         "{conflict:?}"
     );
     for error in invalid {
