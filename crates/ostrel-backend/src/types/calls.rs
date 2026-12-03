@@ -21,6 +21,8 @@ pub struct NewCall {
     pub op: OpId,
     pub record: CallRecordInit,
     pub deadline: Ts,
+    /// How long after admission the call's `Dispatch` watchdog is due (`housekeeping.dispatch_grace`).
+    pub dispatch_grace: Duration,
     /// Absent when the op is not idempotent or the call carries no idempotency key.
     pub dedup: Option<DedupSpec>,
     /// The EXACT-mode quotas that apply to the call.

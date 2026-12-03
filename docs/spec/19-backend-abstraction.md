@@ -151,7 +151,8 @@ Key types (abbreviated; full definitions in `ostrel-backend/src/types/`):
 ```rust
 pub struct NewCall {
     pub call_id: CallId, pub op: OpId, pub record: CallRecordInit,   // everything in §11.7 known at admission
-    pub deadline: Ts, pub dedup: Option<DedupSpec>, pub quotas: Vec<QuotaCheck>,
+    pub deadline: Ts, pub dispatch_grace: Duration,                  // Dispatch watchdog at admitted_at + dispatch_grace
+    pub dedup: Option<DedupSpec>, pub quotas: Vec<QuotaCheck>,
 }
 pub struct DedupSpec { pub scope_hash: [u8;32], pub key_hash: [u8;32], pub request_hash: [u8;32] }
 pub enum QuotaCheck {
