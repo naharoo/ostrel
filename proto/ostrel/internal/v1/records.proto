@@ -1,0 +1,191 @@
+// Records Ostrel stores in the Backend. Not a public contract.
+//
+// Field-number discipline. These records outlive the node version that wrote them: during a rolling upgrade
+// older and newer nodes read and write the same records. Every change to this package must therefore keep
+// the wire format readable in both directions:
+//
+// - Never renumber a field or an enum value, and never change a field's type or cardinality.
+// - Add fields with new numbers only; a reader that does not know a field ignores it, so a new field's
+//   absence must mean what older writers meant.
+// - Delete a field or an enum value by `reserved`-ing both its number and its name, never by reusing them.
+// - Every field and enum value is listed in `field-numbers.lock` next to this file; the ostrel-proto tests
+//   fail when a locked entry changes or disappears without being reserved, and when a new entry is not
+//   locked yet.
+//
+// Conventions: durations are `uint64` milliseconds with a `_ms` suffix; instants are `int64` microseconds
+// since the Unix epoch with a `_unix_us` suffix; enums from the `ostrel` and `ostrel.gateway.v1` packages are
+// reused rather than copied. A `bytes` field documented as holding user data carries the payload envelope
+// when payload encryption applies to the call.
+syntax = "proto3";
+package ostrel.internal.v1;
+
+import "google/protobuf/struct.proto";
+import "ostrel/gateway/v1/gateway.proto";
+import "ostrel/options.proto";
+
+// Everything about a call known at admission, written into the call record.
+message CallRecordInit {
+  string call_id = 1;
+  string op_id = 2;
+  string contract = 3;                                // contract package, e.g. "acme.orders.v1"
+  uint32 revision = 4;
+  string content_hash = 5;                            // "sha256:" + hex, of the revision the call was admitted against
+  ostrel.gateway.v1.ExchangePattern exchange_pattern = 6;
+  PolicySnapshot policy = 7;
+  string tenant = 8;
+  string scope = 9;                                   // dedup scope, computed even for non-idempotent ops
+  string client_id = 10;
+  string user_subject = 11;                           // empty without an on-behalf-of identity
+  string user_issuer = 12;
+  string idempotency_key = 13;
+  bytes request = 14;                                 // user data: the request payload
+  bytes forward = 15;                                 // user data: an encoded ForwardBlob
+  bytes metadata = 16;                                // user data: an encoded CallMetadata
+  ostrel.gateway.v1.TraceContext trace = 17;          // context of the call span
+  string caller_node = 18;                            // node holding the original caller stream
+  uint64 stop_grace_ms = 19;                          // copied from cluster config; 0 = unset
+}
+
+// Custom metadata of a call, forwarded unchanged to responders.
+message CallMetadata {
+  map<string, string> entries = 1;
+}
+
+// The effective Op Policy of a call after caller tightening: every later decision about the call uses it.
+// Every value is resolved; absence means only what the field's comment says.
+message PolicySnapshot {
+  message Idempotency {
+    oneof source {
+      string key_field = 1;
+      bool key_header = 2;
+    }
+    uint64 window_ms = 3;
+    string scope = 4;                                 // CEL string expression
+    uint64 max_cached_result_bytes = 5;
+  }
+  message Backoff {
+    uint64 initial_ms = 1;
+    double multiplier = 2;
+    uint64 max_ms = 3;
+    ostrel.Jitter jitter = 4;
+  }
+  message Retry {
+    uint32 max_attempts = 1;
+    Backoff backoff = 2;
+    repeated ostrel.RetryOn retry_on = 3;
+    bool prefer_different_responder = 4;
+  }
+  message Authz {
+    string call = 1;
+    string serve = 2;
+    string cancel = 3;
+  }
+  message GroupSelection {
+    ostrel.GroupSelection.Mode mode = 1;
+    repeated string preferred = 2;
+    optional string target = 3;                       // absent = no target expression
+  }
+  message Collect {
+    ostrel.Collect.Policy policy = 1;
+    uint32 quorum = 2;
+  }
+  message Stream {
+    uint32 window_items = 1;
+    uint64 window_bytes = 2;
+    uint64 max_item_bytes = 3;
+    optional uint64 max_items = 4;                    // absent = unlimited
+    uint64 idle_timeout_ms = 5;
+    bool validate_items = 6;
+  }
+  message Quota {
+    string name = 1;
+    ostrel.Quota.Kind kind = 2;
+    string key = 3;                                   // CEL string expression
+    double rate_per_second = 4;
+    uint32 burst = 5;
+    uint32 max_in_flight = 6;
+    ostrel.Quota.Mode mode = 7;
+  }
+  // The group is not always known at admission, so the limit is looked up per group at claim time.
+  message GroupLimits {
+    optional uint32 default_limit = 1;                // absent = unlimited
+    map<string, uint32> per_group = 2;                // overrides from `groups.overrides`
+  }
+
+  ostrel.Dispatch dispatch = 1;
+  ostrel.Delivery delivery = 2;
+  uint64 timeout_ms = 3;
+  optional uint64 attempt_timeout_ms = 4;             // absent = none
+  uint64 wait_for_responder_ms = 5;
+  Idempotency idempotency = 6;                        // absent = the op is not idempotent
+  Retry retry = 7;
+  uint32 max_redeliveries = 8;
+  repeated string errors = 9;
+  Authz authz = 10;
+  repeated string expose = 11;
+  GroupSelection group_selection = 12;
+  Collect collect = 13;
+  Stream stream = 14;                                 // absent for request-response ops
+  optional uint64 progress_interval_ms = 15;          // absent = no progress requirement
+  repeated Quota quotas = 16;
+  uint64 max_request_bytes = 17;
+  uint64 max_response_bytes = 18;
+  GroupLimits group_max_in_flight = 19;
+  uint64 result_retention_ms = 20;
+  bool encrypt_payloads = 21;
+  bool inspectable = 22;
+  bool log_payloads = 23;
+  ostrel.JsonUnknownFields json_unknown_fields = 24;
+  bool forward_token = 25;
+}
+
+// Identities delivered to responders with every invocation of a call; dropped when the call becomes terminal.
+message ForwardBlob {
+  ostrel.gateway.v1.Identity client = 1;
+  ostrel.gateway.v1.Identity user = 2;                // absent without an on-behalf-of identity
+  bytes token = 3;                                    // user data: the raw on-behalf-of token, only with `forward_token`
+}
+
+// The result of a completed call, kept for `result_retention` and while its dedup record lives.
+message StoredResult {
+  ostrel.gateway.v1.Outcome outcome = 1;              // app error payloads inside are user data
+  bytes payload = 2;                                  // user data: the response payload
+  repeated ostrel.gateway.v1.BranchResult branches = 3;  // broadcast only; payloads inside are user data
+}
+
+enum KeyProviderKind {
+  KEY_PROVIDER_KIND_UNSPECIFIED = 0;
+  STATIC = 1;
+  AWS_KMS = 2;
+}
+
+// A data encryption key, wrapped by its key provider. Never holds key material in plaintext.
+message WrappedDek {
+  string dek_id = 1;
+  KeyProviderKind provider = 2;
+  string master_key_id = 3;                           // static master key id or KMS key ARN/alias
+  bytes wrapped_key = 4;
+  map<string, string> encryption_context = 5;
+  string tenant = 6;                                  // DEK scope; "-" when the scope has no tenant
+  string op = 7;                                      // DEK scope; "*" when the scope has no op
+  int64 created_at_unix_us = 8;
+  int64 expires_at_unix_us = 9;
+}
+
+message AuditEvent {
+  message Actor {
+    string surface = 1;
+    string subject = 2;
+    string client_id = 3;
+    string ip = 4;
+  }
+
+  string id = 1;
+  int64 at_unix_us = 2;
+  Actor actor = 3;
+  string action = 4;                                  // e.g. "contract.pushed", "payload.viewed"
+  string target = 5;
+  google.protobuf.Struct details = 6;
+  string outcome = 7;
+  string trace_id = 8;
+}
