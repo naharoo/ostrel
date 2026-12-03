@@ -67,8 +67,9 @@ File names are `NNNN-kebab-case-title.md`.
 | [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted |
 | [0041](0041-protobuf-compilation-and-internal-records.md) | Protobuf compilation and internal records | Accepted |
 | [0042](0042-identifier-and-value-formats.md) | Identifier and value formats | Proposed |
-| [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted |
+| [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049 |
 | [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted |
 | [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Proposed |
 | [0046](0046-backend-port-types.md) | Backend port types | Proposed |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted |
+| [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Proposed |

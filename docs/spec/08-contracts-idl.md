@@ -25,7 +25,7 @@ extend google.protobuf.MethodOptions  { OpOptions op = 50100; }
 extend google.protobuf.ServiceOptions { OpOptions service_defaults = 50101; }
 ```
 
-`OpOptions` fields (all optional; absence = inherit):
+`OpOptions` fields (all optional; absence = inherit). A string duration uses the config duration grammar (§7.4), e.g. `"30s"` or `"1h30m"`:
 
 | Field | Type | Meaning |
 |---|---|---|
