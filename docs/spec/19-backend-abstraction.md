@@ -215,7 +215,7 @@ Since every mutating method is idempotent (§19.1 rule 3), nodes retry both kind
 
 ## 19.6 Conformance suite
 
-- Lives in `ostrel-backend` as a public test harness: `pub async fn run_conformance<B: BackendFactory>(factory)`. Each adapter crate runs it in CI (`memory` always; `redis` against a Redis/Valkey container via testcontainers).
+- Lives in `ostrel-backend` as a public test harness (module `conformance`, cargo feature `conformance`): `run_conformance!(factory)` with a `BackendFactory` expands to one test per catalogue entry, each on a fresh Backend. Each adapter crate runs it in CI (`memory` always; `redis` against a Redis/Valkey container via testcontainers).
 - Uses a controllable clock: the memory backend accepts an injected `Clock`; for Redis, tests advance time by adjusting the `now` offset used by the adapter's test mode (scripts receive time via an optional argument that is honoured only when compiled with `test-clock` feature) [SD].
-- Fault injection: dropped notifications (subscription returns nothing), node death between claim and transition (claim then drop), duplicate method invocations, backend unavailability for N calls.
+- Fault injection: dropped notifications (subscription returns nothing), node death between claim and transition (claim then drop), duplicate method invocations, backend unavailability for N calls. Injected by `FaultyBackend`, a decorator around any adapter.
 - Test catalogue: Appendix F. Every method has positive, negative, concurrency (parallel racing callers on multiple simulated nodes) and expiry tests.

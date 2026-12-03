@@ -139,6 +139,8 @@ Rules:
 | **Clock** | The port that gives Backend time to adapters without a clock of their own (the in-memory Backend): `SystemClock` in production, `ManualClock` in tests, which only moves forward. |
 | **Capabilities** | Flags a Backend adapter declares (`native_expiry`, `notifications`, `durable`, `multi_node`, `max_value_bytes`); they degrade behaviour gracefully, never change semantics (§19.2). |
 | **Conformance suite** | The executable specification of Backend behaviour; an adapter is correct iff it passes it (§19.6, Appendix F). |
+| **Backend factory** | What an adapter gives the conformance suite to create a fresh Backend, reading time from an injected `ManualClock`, for every conformance test; `BackendFactory` in code. |
+| **Fault injection** | Making a Backend fail the way networks and nodes do (unavailable for N calls, duplicated calls, claims whose claimer dies, dropped notifications) so the conformance suite can test recovery; done by `FaultyBackend`, a decorator around any adapter. |
 | **Layout version** | Version of the Backend's data layout, written by `ostrel migrate` and checked at node startup (§6.4). |
 | **Stream channel** | Per-direction (`up`: caller → responder, `down`: responder → caller), ordered, bounded log of a streaming call's items in the Backend (§16.2). |
 | **Item** | One message on a stream channel, numbered by a contiguous `seq` starting at 1 per direction. |
