@@ -1,6 +1,6 @@
 # 0055. Admission, dispatch and claim in the Backend
 
-- Status: Proposed; amended by [0059](0059-completion-resolution-progress-and-cancel-in-the-backend.md)
+- Status: Proposed; amended by [0059](0059-completion-resolution-progress-and-cancel-in-the-backend.md), [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md)
 - Date: 2026-12-03
 
 ## Context

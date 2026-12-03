@@ -5,6 +5,6 @@
 - Expiry indexes: `BTreeMap<(Ts, ExpiryId), ExpiryKind>` per kind; `claim_expired` moves entries to `now + claim_ttl`.
 - Queues: `VecDeque` per `(op, group)` plus unassigned per op.
 - Notifications: each subscription has its own bounded inbox; publishing delivers to every open subscription of the channel, and a full inbox drops its oldest event. Lossy by nature (tests also exercise polling).
-- `sweep` deletes expired records (no native expiry) — capability `native_expiry = false`.
+- `sweep` deletes expired records (no native expiry) — capability `native_expiry = false`. It is never given the registry's revision retention, so it refuses to sweep `Revisions` ([ADR 0066](../adr/0066-expiry-sweeping-results-and-notifications-in-the-backend.md)).
 - Capabilities: `notifications: true, durable: false, multi_node: false`.
 - Used by `ostrel dev`, unit/integration tests, and SDK test kits.
