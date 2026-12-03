@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
-use crate::{ConfigDuration, SecretRef, SecretReferenceError};
+use crate::{ConfigDuration, SecretRef};
 
 #[test]
 fn memory_backend_has_no_redis_section() {
@@ -19,7 +19,10 @@ fn memory_backend_has_no_redis_section() {
 #[test]
 fn unknown_backend_kind_is_rejected() {
     let error = section_error::<BackendConfig>("kind: postgres\n");
-    assert!(error.message().contains("postgres"), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"postgres\", expected one of `memory`, `redis`"
+    );
 }
 
 #[test]
@@ -56,11 +59,9 @@ fn redis_url_from_file_is_accepted() {
 #[test]
 fn redis_url_reference_is_required() {
     let error = section_error::<RedisConfig>("mode: standalone\n");
-    assert!(
-        error
-            .message()
-            .contains(&SecretReferenceError::Missing { secret: "url" }.to_string()),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: one of `url_env` or `url_file` is required"
     );
 }
 
@@ -70,25 +71,27 @@ fn redis_url_with_both_env_and_file_is_rejected() {
         "cluster: { name: t }\nlisteners: []\nbackend:\n  kind: redis\n  redis:\n    url_env: U\n    url_file: /u\n",
     )
     .unwrap_err();
-    assert!(
-        error
-            .message()
-            .contains(&SecretReferenceError::BothSet { secret: "url" }.to_string()),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: set exactly one of `url_env` and `url_file`, not both"
     );
-    assert_eq!(error.location().map(|l| l.line), Some(5), "{error}");
+    assert_eq!(
+        error.location(),
+        Some(crate::Location { line: 5, column: 3 })
+    );
 }
 
 #[test]
 fn inline_redis_url_is_rejected() {
     let error = section_error::<RedisConfig>("url: redis://user:pass@host:6379/0\n");
-    assert!(
-        error
-            .message()
-            .contains(&SecretReferenceError::Inline { secret: "url" }.to_string()),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `url` must not hold a secret inline; reference it with `url_env` or `url_file`"
     );
-    assert!(!error.to_string().contains("user:pass"), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "invalid value: map, expected a valid secret reference: `url` must not hold a secret inline; reference it with `url_env` or `url_file`"
+    );
 }
 
 #[test]
@@ -121,32 +124,31 @@ fn inline_sentinel_password_is_rejected() {
     let error = section_error::<SentinelConfig>(
         "master_name: m\nnodes: [\"s:26379\"]\npassword: hunter2\n",
     );
-    assert!(
-        error
-            .message()
-            .contains(&SecretReferenceError::Inline { secret: "password" }.to_string()),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `password` must not hold a secret inline; reference it with `password_env` or `password_file`"
     );
 }
 
 #[test]
 fn sentinel_requires_master_name_and_nodes() {
-    assert!(
-        section_error::<SentinelConfig>("nodes: [\"s:1\"]\n")
-            .message()
-            .contains("missing field `master_name`")
+    assert_eq!(
+        section_error::<SentinelConfig>("nodes: [\"s:1\"]\n").message(),
+        "missing field `master_name`"
     );
-    assert!(
-        section_error::<SentinelConfig>("master_name: m\n")
-            .message()
-            .contains("missing field `nodes`")
+    assert_eq!(
+        section_error::<SentinelConfig>("master_name: m\n").message(),
+        "missing field `nodes`"
     );
 }
 
 #[test]
 fn sentinel_node_without_port_is_rejected() {
     let error = section_error::<SentinelConfig>("master_name: m\nnodes: [sentinel]\n");
-    assert!(error.message().contains("has no port"), "{error}");
+    assert_eq!(
+        error.message(),
+        "`sentinel` has no port; expected host:port"
+    );
 }
 
 #[test]
@@ -167,7 +169,10 @@ fn redis_tls_settings_are_read() {
 #[test]
 fn unknown_redis_mode_is_rejected() {
     let error = section_error::<RedisConfig>("url_env: U\nmode: cluster\n");
-    assert!(error.message().contains("cluster"), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"cluster\", expected one of `standalone`, `sentinel`"
+    );
 }
 
 #[test]

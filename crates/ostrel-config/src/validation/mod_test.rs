@@ -81,11 +81,10 @@ fn display_of_conditional_violations_names_the_condition() {
     let mut config = valid_config();
     config.crypto.payload_encryption.provider = KeyProviderKind::AwsKms;
     let error = config.validate().expect_err("aws_kms section is missing");
-    assert!(
-        error.to_string().contains(
-            "`crypto.payload_encryption.aws_kms`: required when `crypto.payload_encryption.provider` is aws-kms"
-        ),
-        "{error}"
+    assert_eq!(
+        error.to_string(),
+        "1 structural violations in the cluster config:\n\
+         \x20 `crypto.payload_encryption.aws_kms`: required when `crypto.payload_encryption.provider` is aws-kms"
     );
     assert_eq!(
         Condition::DekScopeIs(DekScope::Cluster).to_string(),

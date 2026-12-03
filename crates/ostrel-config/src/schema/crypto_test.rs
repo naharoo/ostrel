@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
-use crate::{ConfigDuration, SecretRef, SecretReferenceError};
+use crate::{ConfigDuration, SecretRef};
 
 #[test]
 fn payload_encryption_is_off_by_default() {
@@ -40,7 +40,10 @@ fn every_provider_kind_is_accepted() {
 #[test]
 fn unknown_provider_kind_is_rejected() {
     let error = section_error::<PayloadEncryptionConfig>("provider: vault\n");
-    assert!(error.message().contains("vault"), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"vault\", expected one of `none`, `static`, `aws-kms`"
+    );
 }
 
 #[test]
@@ -58,22 +61,18 @@ fn static_master_keys_are_a_secret_reference() {
 #[test]
 fn static_master_keys_reference_is_required() {
     let error = section_error::<PayloadEncryptionConfig>("static: {}\n");
-    assert!(
-        error
-            .message()
-            .contains(&SecretReferenceError::Missing { secret: "keys" }.to_string()),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: one of `keys_env` or `keys_file` is required"
     );
 }
 
 #[test]
 fn inline_static_master_keys_are_rejected() {
     let error = section_error::<PayloadEncryptionConfig>("static: { keys: '{\"keys\":[]}' }\n");
-    assert!(
-        error
-            .message()
-            .contains(&SecretReferenceError::Inline { secret: "keys" }.to_string()),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `keys` must not hold a secret inline; reference it with `keys_env` or `keys_file`"
     );
 }
 
@@ -119,10 +118,7 @@ fn every_dek_scope_is_accepted() {
 #[test]
 fn aws_kms_requires_key_id() {
     let error = section_error::<AwsKmsConfig>("region: eu-west-1\n");
-    assert!(
-        error.message().contains("missing field `key_id`"),
-        "{error}"
-    );
+    assert_eq!(error.message(), "missing field `key_id`");
 }
 
 #[test]

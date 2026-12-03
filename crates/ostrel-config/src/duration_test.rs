@@ -200,13 +200,13 @@ fn rejects_whitespace_between_components() {
 
 #[test]
 fn rejects_leading_and_trailing_whitespace() {
-    for input in [" 5s", "5s ", "5s\n"] {
-        assert!(
-            matches!(
-                rejected(input),
-                DurationError::UnexpectedCharacter { character, .. } if character.is_whitespace()
-            ),
-            "{input:?}"
+    for (input, character) in [(" 5s", ' '), ("5s ", ' '), ("5s\n", '\n')] {
+        assert_eq!(
+            rejected(input),
+            DurationError::UnexpectedCharacter {
+                input: input.to_owned(),
+                character
+            }
         );
     }
 }
@@ -368,28 +368,44 @@ fn deserializes_a_null_optional_duration_as_none() {
 #[test]
 fn deserialization_reports_the_reason_with_location() {
     let error = crate::yaml::from_yaml_str::<Fields>("required: 30s\noptional: 5us\n").unwrap_err();
-    assert!(error.message().contains("expected a duration"), "{error}");
-    assert!(
-        error
-            .message()
-            .contains("unknown duration unit `us` in `5us`"),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"5us\", expected a duration such as \"30s\" (unknown duration unit `us` in `5us`; use ms, s, m, h or d)"
     );
-    assert_eq!(error.location().map(|l| l.line), Some(2), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"5us\", expected a duration such as \"30s\" (unknown duration unit `us` in `5us`; use ms, s, m, h or d)"
+    );
+    assert_eq!(
+        error.location(),
+        Some(crate::Location { line: 2, column: 1 })
+    );
 }
 
 #[test]
 fn deserialization_rejects_a_yaml_integer() {
     let error = crate::yaml::from_yaml_str::<Fields>("required: 30\n").unwrap_err();
-    assert!(error.message().contains("a duration"), "{error}");
-    assert_eq!(error.location().map(|l| l.line), Some(1), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"30\", expected a duration such as \"30s\" (duration `30` has no unit; use ms, s, m, h or d, as in \"30s\")"
+    );
+    assert_eq!(
+        error.location(),
+        Some(crate::Location { line: 1, column: 1 })
+    );
 }
 
 #[test]
 fn deserialization_rejects_a_yaml_sequence() {
     let error = crate::yaml::from_yaml_str::<Fields>("required: [30s]\n").unwrap_err();
     assert_eq!(error.message(), "expected string scalar", "{error}");
-    assert_eq!(error.location().map(|l| l.line), Some(1), "{error}");
+    assert_eq!(
+        error.location(),
+        Some(crate::Location {
+            line: 1,
+            column: 11
+        })
+    );
 }
 
 #[test]

@@ -182,10 +182,12 @@ fn load_reads_and_parses_a_config_file() {
 fn load_reports_missing_file() {
     let path = Path::new("/nonexistent/ostrel/ostrel.yaml");
     let error = load_cluster_config(path).unwrap_err();
-    assert!(
-        matches!(&error, LoadError::Read { path: reported, source }
-            if reported == path && source.kind() == std::io::ErrorKind::NotFound),
-        "{error:?}"
+    assert_eq!(
+        error,
+        LoadError::Read {
+            path: path.to_owned(),
+            source: std::io::Error::from(std::io::ErrorKind::NotFound),
+        }
     );
 }
 
@@ -197,8 +199,17 @@ fn load_reports_invalid_file_with_its_path_and_location() {
         panic!("expected Invalid, got {error:?}")
     };
     assert_eq!(path, &fixture);
-    assert_eq!(source.location().map(|location| location.line), Some(4));
-    assert!(error.to_string().contains("unknown-key.yaml"), "{error}");
+    assert_eq!(
+        source.location(),
+        Some(ostrel_config::Location { line: 4, column: 3 })
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "invalid config file `{}`: line 4, column 3: unknown field `knd`, expected one of kind, redis",
+            fixture.display()
+        )
+    );
 }
 
 #[test]
@@ -216,8 +227,13 @@ fn load_reports_every_structural_violation_with_the_path() {
         .map(ostrel_config::Violation::key)
         .collect();
     assert_eq!(keys, ["backend.redis", "listeners"]);
-    assert!(
-        error.to_string().contains("structural-violations.yaml"),
-        "{error}"
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "config file `{}` breaks structural rules: 2 structural violations in the cluster config:\n\
+             \x20 `backend.redis`: required when `backend.kind` is redis\n\
+             \x20 `listeners`: must not be empty",
+            fixture.display()
+        )
     );
 }

@@ -83,7 +83,7 @@ fn group_name_must_be_a_string_scalar() {
     let error = from_yaml_str::<Group>("group: [billing]\n").expect_err("group is a sequence");
 
     assert_eq!(error.message(), "expected string scalar");
-    assert_eq!(error.location().map(|location| location.line), Some(1));
+    assert_eq!(error.location(), Some(Location { line: 1, column: 8 }));
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize)]

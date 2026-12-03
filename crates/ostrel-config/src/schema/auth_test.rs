@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
-use crate::{CelExpression, ConfigDuration, SecretRef, SecretReferenceError};
+use crate::{CelExpression, ConfigDuration, SecretRef};
 
 #[test]
 fn auth_sections_are_absent_by_default() {
@@ -69,20 +69,17 @@ fn user_issuer_defaults_match_the_spec() {
 
 #[test]
 fn user_issuer_requires_name_issuer_and_audiences() {
-    assert!(
-        section_error::<TokenIssuer>("issuer: i\naudiences: [a]\n")
-            .message()
-            .contains("missing field `name`")
+    assert_eq!(
+        section_error::<TokenIssuer>("issuer: i\naudiences: [a]\n").message(),
+        "missing field `name`"
     );
-    assert!(
-        section_error::<TokenIssuer>("name: n\naudiences: [a]\n")
-            .message()
-            .contains("missing field `issuer`")
+    assert_eq!(
+        section_error::<TokenIssuer>("name: n\naudiences: [a]\n").message(),
+        "missing field `issuer`"
     );
-    assert!(
-        section_error::<TokenIssuer>("name: n\nissuer: i\n")
-            .message()
-            .contains("missing field `audiences`")
+    assert_eq!(
+        section_error::<TokenIssuer>("name: n\nissuer: i\n").message(),
+        "missing field `audiences`"
     );
 }
 
@@ -96,11 +93,24 @@ fn every_asymmetric_algorithm_is_accepted() {
 
 #[test]
 fn hmac_algorithms_are_rejected() {
-    for algorithm in ["HS256", "HS384", "HS512"] {
+    for (algorithm, expected) in [
+        (
+            "HS256",
+            "invalid value: string \"HS256\", expected one of `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `EdDSA`",
+        ),
+        (
+            "HS384",
+            "invalid value: string \"HS384\", expected one of `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `EdDSA`",
+        ),
+        (
+            "HS512",
+            "invalid value: string \"HS512\", expected one of `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `EdDSA`",
+        ),
+    ] {
         let error = section_error::<TokenIssuer>(&format!(
             "name: n\nissuer: i\naudiences: [a]\nalgorithms: [{algorithm}]\n"
         ));
-        assert!(error.message().contains(algorithm), "{error}");
+        assert_eq!(error.message(), expected);
     }
 }
 
@@ -108,7 +118,10 @@ fn hmac_algorithms_are_rejected() {
 fn none_algorithm_is_rejected() {
     let error =
         section_error::<TokenIssuer>("name: n\nissuer: i\naudiences: [a]\nalgorithms: [none]\n");
-    assert!(error.message().contains("none"), "{error}");
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"none\", expected one of `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `EdDSA`"
+    );
 }
 
 #[test]
@@ -177,29 +190,25 @@ fn control_ui_login_defaults_and_secret_reference() {
 fn inline_control_ui_client_secret_is_rejected() {
     let error =
         section_error::<ControlUiLogin>("issuer: corp\nclient_id: ui\nclient_secret: s3cr3t\n");
-    assert!(
-        error.message().contains(
-            &SecretReferenceError::Inline {
-                secret: "client_secret"
-            }
-            .to_string()
-        ),
-        "{error}"
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected a valid secret reference: `client_secret` must not hold a secret inline; reference it with `client_secret_env` or `client_secret_file`"
     );
-    assert!(!error.to_string().contains("s3cr3t"), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "invalid value: map, expected a valid secret reference: `client_secret` must not hold a secret inline; reference it with `client_secret_env` or `client_secret_file`"
+    );
 }
 
 #[test]
 fn control_ui_login_requires_issuer_and_client_id() {
-    assert!(
-        section_error::<ControlUiLogin>("client_id: ui\n")
-            .message()
-            .contains("missing field `issuer`")
+    assert_eq!(
+        section_error::<ControlUiLogin>("client_id: ui\n").message(),
+        "missing field `issuer`"
     );
-    assert!(
-        section_error::<ControlUiLogin>("issuer: corp\n")
-            .message()
-            .contains("missing field `client_id`")
+    assert_eq!(
+        section_error::<ControlUiLogin>("issuer: corp\n").message(),
+        "missing field `client_id`"
     );
 }
 
