@@ -1,3 +1,233 @@
-/// Registrations and their leases.
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+
+use ostrel_backend::BackendError;
+use ostrel_backend::types::{
+    Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, SessionId,
+};
+use ostrel_proto::identifiers::{GroupName, OpId, RegId, Ts};
+
+use super::time::{TtlError, expires_at};
+
+/// Registrations and their leases. An entry whose lease has ended stays until it is replaced or deregistered,
+/// but is absent to every read.
 #[derive(Debug, Default)]
-pub(crate) struct MembershipState {}
+pub(crate) struct MembershipState {
+    registrations: BTreeMap<RegId, RegistrationLease>,
+}
+
+#[derive(Debug, Clone)]
+struct RegistrationLease {
+    registration: Registration,
+    advertised_credits: u32,
+    expires_at: Ts,
+}
+
+impl RegistrationLease {
+    fn is_live(&self, now: Ts) -> bool {
+        self.expires_at > now
+    }
+
+    fn matches(&self, filter: &RegFilter) -> bool {
+        let serves_op = filter
+            .op
+            .as_ref()
+            .is_none_or(|op| self.registration.ops.contains(op));
+        let in_group = filter
+            .group
+            .as_ref()
+            .is_none_or(|group| self.registration.group == *group);
+        serves_op && in_group
+    }
+
+    fn info(&self) -> RegistrationInfo {
+        RegistrationInfo {
+            registration: self.registration.clone(),
+            advertised_credits: self.advertised_credits,
+            expires_at: self.expires_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum MembershipError {
+    #[error("registration {reg_id} serves no op")]
+    NoOps { reg_id: RegId },
+    #[error("registration {reg_id} lists op {op} more than once")]
+    RepeatedOp { reg_id: RegId, op: OpId },
+    #[error("registration {reg_id} is live with another group or other ops")]
+    Redefined { reg_id: RegId },
+    #[error("the registrations listing did not hand out cursor {cursor}")]
+    ForeignCursor { cursor: Cursor },
+    #[error(transparent)]
+    Ttl(#[from] TtlError),
+}
+
+impl From<MembershipError> for BackendError {
+    fn from(error: MembershipError) -> Self {
+        match error {
+            MembershipError::Redefined { .. } => Self::Conflict {
+                detail: error.to_string(),
+            },
+            MembershipError::NoOps { .. }
+            | MembershipError::RepeatedOp { .. }
+            | MembershipError::ForeignCursor { .. }
+            | MembershipError::Ttl(_) => Self::Invalid {
+                detail: error.to_string(),
+            },
+        }
+    }
+}
+
+impl MembershipState {
+    /// A new registration advertises its whole capacity, as nothing is in flight for it yet. Registering a live
+    /// registration again re-binds it to the new Session and node, takes the new capacity, labels and lease ttl,
+    /// restarts its lease and keeps its advertised credits; its group and ops cannot change.
+    pub(crate) fn register(&mut self, r: Registration, now: Ts) -> Result<(), MembershipError> {
+        validate_ops(&r)?;
+        let expires_at = expires_at(now, r.lease_ttl)?;
+        let live = self
+            .registrations
+            .get(&r.reg_id)
+            .filter(|lease| lease.is_live(now));
+        let advertised_credits = match live {
+            Some(lease)
+                if lease.registration.group != r.group || lease.registration.ops != r.ops =>
+            {
+                return Err(MembershipError::Redefined { reg_id: r.reg_id });
+            }
+            Some(lease) => lease.advertised_credits,
+            None => r.capacity,
+        };
+        self.registrations.insert(
+            r.reg_id,
+            RegistrationLease {
+                registration: r,
+                advertised_credits,
+                expires_at,
+            },
+        );
+        Ok(())
+    }
+
+    /// Only the Session a live registration is bound to renews it; for anyone else it is gone.
+    pub(crate) fn renew(
+        &mut self,
+        session: &SessionId,
+        renewals: &[RegRenewal],
+        now: Ts,
+    ) -> Result<Vec<LeaseState>, MembershipError> {
+        let mut leases = Vec::with_capacity(renewals.len());
+        for renewal in renewals {
+            let held = self
+                .registrations
+                .get_mut(&renewal.reg_id)
+                .filter(|lease| lease.is_live(now) && lease.registration.session_id == *session);
+            let state = match held {
+                Some(lease) => {
+                    lease.expires_at = expires_at(now, lease.registration.lease_ttl)?;
+                    lease.advertised_credits = renewal.advertised_credits;
+                    LeaseState::Ok {
+                        expires_at: lease.expires_at,
+                    }
+                }
+                None => LeaseState::Gone,
+            };
+            leases.push(state);
+        }
+        Ok(leases)
+    }
+
+    /// The ops of the registration if it was live, as their membership changed.
+    pub(crate) fn deregister(&mut self, reg_id: &RegId, now: Ts) -> Option<Vec<OpId>> {
+        self.registrations
+            .remove(reg_id)
+            .filter(|lease| lease.is_live(now))
+            .map(|lease| lease.registration.ops)
+    }
+
+    /// One entry per group with live registrations serving `op`, by group name.
+    pub(crate) fn members(&self, op: &OpId, now: Ts) -> Vec<GroupInfo> {
+        let mut groups: BTreeMap<&GroupName, GroupInfo> = BTreeMap::new();
+        for lease in self
+            .registrations
+            .values()
+            .filter(|lease| lease.is_live(now) && lease.registration.ops.contains(op))
+        {
+            let group = &lease.registration.group;
+            let info = groups.entry(group).or_insert_with(|| GroupInfo {
+                group: group.clone(),
+                live_registrations: 0,
+                advertised_credits: 0,
+            });
+            info.live_registrations += 1;
+            info.advertised_credits += u64::from(lease.advertised_credits);
+        }
+        groups.into_values().collect()
+    }
+
+    /// Live registrations matching `filter`, by reg id. A page's cursor is the reg id of its last item.
+    pub(crate) fn registrations(
+        &self,
+        filter: &RegFilter,
+        page: &Page,
+        now: Ts,
+    ) -> Result<Paged<RegistrationInfo>, MembershipError> {
+        let start = match &page.after {
+            Some(cursor) => Bound::Excluded(parse_cursor(cursor)?),
+            None => Bound::Unbounded,
+        };
+        let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
+        let mut matching = self
+            .registrations
+            .range((start, Bound::Unbounded))
+            .map(|(_, lease)| lease)
+            .filter(|lease| lease.is_live(now) && lease.matches(filter));
+        let items: Vec<RegistrationInfo> = matching
+            .by_ref()
+            .take(limit)
+            .map(RegistrationLease::info)
+            .collect();
+        let next = matching
+            .next()
+            .and(items.last())
+            .map(|last| cursor_after(&last.registration.reg_id));
+        Ok(Paged { items, next })
+    }
+}
+
+fn validate_ops(r: &Registration) -> Result<(), MembershipError> {
+    if r.ops.is_empty() {
+        return Err(MembershipError::NoOps { reg_id: r.reg_id });
+    }
+    let mut seen = BTreeSet::new();
+    match r.ops.iter().find(|op| !seen.insert(*op)) {
+        Some(op) => Err(MembershipError::RepeatedOp {
+            reg_id: r.reg_id,
+            op: op.clone(),
+        }),
+        None => Ok(()),
+    }
+}
+
+fn parse_cursor(cursor: &Cursor) -> Result<RegId, MembershipError> {
+    cursor
+        .as_str()
+        .parse()
+        .map_err(|_not_a_reg_id| MembershipError::ForeignCursor {
+            cursor: cursor.clone(),
+        })
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "a reg id is never empty text, so it is always a valid cursor"
+)]
+fn cursor_after(reg_id: &RegId) -> Cursor {
+    Cursor::try_from(reg_id.to_string()).expect("a reg id is never empty")
+}
+
+#[cfg(test)]
+#[path = "membership_test.rs"]
+mod membership_test;

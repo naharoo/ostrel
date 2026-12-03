@@ -5,6 +5,7 @@ mod calls;
 mod contracts;
 mod crypto;
 mod expiry;
+mod layout;
 mod membership;
 mod nodes;
 mod notifications;
@@ -16,11 +17,13 @@ use calls::CallsState;
 use contracts::ContractsState;
 use crypto::CryptoState;
 use expiry::ExpiryState;
+pub(crate) use expiry::node_lease;
+use layout::LayoutState;
 use membership::MembershipState;
 use nodes::NodesState;
 use notifications::NotificationsState;
 use streams::StreamsState;
-pub(crate) use time::TimeState;
+pub(crate) use time::{TimeState, expires_at};
 
 /// Everything the in-memory Backend holds. Each Backend method is one atomic transition because it runs
 /// entirely while holding the lock around this state.
@@ -31,6 +34,7 @@ pub(crate) use time::TimeState;
 )]
 pub(crate) struct State {
     pub(crate) time: TimeState,
+    pub(crate) layout: LayoutState,
     pub(crate) contracts: ContractsState,
     pub(crate) nodes: NodesState,
     pub(crate) membership: MembershipState,
