@@ -162,6 +162,9 @@ pub enum QuotaCheck {
 pub struct AttemptRef { pub call_id: CallId, pub branch: Branch /* "" = unicast, else group name */, pub attempt: AttemptNumber /* ≥ 1 */ }
 pub enum AttemptResult {
     Ok { result: Bytes }, AppError { err: AppErrorBlob, retryable: bool },
+        // AppErrorBlob: an encoded AppError whose payload alone is enveloped (§27); its type, retryable and message
+        // stay readable, and the backend returns it as stored in Outcome.app_error of the attempt and the call.
+        // A blob that does not decode, names no type or contradicts `retryable` → Invalid; nothing changes.
     Failed { detail: String, detail_code: String }, Cancelled,
 }
 pub enum Next {
