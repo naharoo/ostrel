@@ -27,6 +27,11 @@ pub use jwks_cache::{
 };
 pub use jwks_fetcher::{HttpJwksFetcher, JwksFetchError, JwksFetcherBuildError, JwksSource};
 pub use keygen::{GeneratedSigningKey, KeygenError, generate_signing_key};
+pub use metadata::{
+    AUTHORIZATION_SERVER_METADATA_PATH, AuthorizationServerMetadata, JWKS_PATH,
+    OPENID_CONFIGURATION_PATH, TOKEN_ENDPOINT_PATH,
+};
+pub use rate_limit::{RateLimit, RateLimited};
 pub use registry::{
     ClientAuthMethod, ClientLookupError, ClientRegistry, ClientRegistryError, RegisteredClient,
 };
@@ -35,6 +40,7 @@ pub use secret::{ClientSecret, ClientSecretHash, ClientSecretHashError, hash_cli
 pub use signing_keys::{
     SigningError, SigningKeySet, SigningKeyStatus, SigningKeysError, TokenSigningAlgorithm,
 };
+pub use token_endpoint_limits::TokenEndpointLimits;
 pub use token_request::{
     BasicCredentials, ClientAuthentication, OAuthError, TokenRequest, TokenRequestError,
 };

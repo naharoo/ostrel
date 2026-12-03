@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
@@ -6,7 +6,9 @@ use super::access_token::{
     AccessTokenError, AccessTokens, AuthenticatedClient, IssueError, IssuedAccessToken,
 };
 use super::federation::{Federation, FederationError};
-use super::registry::{ClientLookupError, ClientRegistry};
+use super::rate_limit::RateLimited;
+use super::registry::{ClientLookupError, ClientRegistry, RegisteredClient};
+use super::token_endpoint_limits::TokenEndpointLimits;
 use super::token_request::{ClientAuthentication, OAuthError, TokenRequest, TokenRequestError};
 
 /// Client auth as the token endpoint, the JWKS route and the data plane use it: one registry, one signing key set
@@ -29,6 +31,8 @@ pub enum TokenEndpointError {
     Federation(#[from] FederationError),
     #[error(transparent)]
     Issue(#[from] IssueError),
+    #[error(transparent)]
+    RateLimited(#[from] RateLimited),
 }
 
 impl ClientAuth {
@@ -41,13 +45,32 @@ impl ClientAuth {
     }
 
     /// Answers a client credentials request: authenticates the Client by its secret or a federated assertion and
-    /// issues an access token.
+    /// issues an access token. The `client_id` the request claims is rate limited before any credential is
+    /// checked; an assertion that claims none is limited by the Client it maps to, once authenticated.
     pub async fn issue_token(
         &self,
         request: &TokenRequest,
+        limits: &TokenEndpointLimits,
         now: SystemTime,
     ) -> Result<IssuedAccessToken, TokenEndpointError> {
-        let client = match request.client_authentication()? {
+        let authentication = request.client_authentication()?;
+        let claimed = authentication.claimed_client_id();
+        if let Some(client_id) = claimed {
+            limits.admit_client(client_id, now)?;
+        }
+        let client = self.authenticate(authentication, now).await?;
+        if claimed.is_none() {
+            limits.admit_client(client.id(), now)?;
+        }
+        Ok(self.tokens.issue(client, now)?)
+    }
+
+    async fn authenticate(
+        &self,
+        authentication: ClientAuthentication<'_>,
+        now: SystemTime,
+    ) -> Result<&RegisteredClient, TokenEndpointError> {
+        Ok(match authentication {
             ClientAuthentication::ClientSecret { client_id, secret } => {
                 self.registry.authenticate_with_secret(client_id, secret)?
             }
@@ -59,8 +82,7 @@ impl ClientAuth {
                     .authenticate(assertion, client_id, &self.registry, now)
                     .await?
             }
-        };
-        Ok(self.tokens.issue(client, now)?)
+        })
     }
 
     /// The document served at `/.well-known/jwks.json`.
@@ -87,6 +109,15 @@ impl TokenEndpointError {
             Self::Issue(
                 IssueError::ClockBeforeEpoch | IssueError::ExpiryOutOfRange | IssueError::Signing,
             ) => OAuthError::ServerError,
+            Self::RateLimited(_) => OAuthError::TemporarilyUnavailable,
+        }
+    }
+
+    /// How long a rate-limited request should wait before it is sent again.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited(limited) => Some(limited.retry_after),
+            Self::Request(_) | Self::Client(_) | Self::Federation(_) | Self::Issue(_) => None,
         }
     }
 }
