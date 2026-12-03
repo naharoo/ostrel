@@ -7,16 +7,25 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+argon2 = { workspace = true }
+base64 = { workspace = true }
 cel = { workspace = true }
 chrono = { workspace = true }
+glob = { workspace = true }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-proto = { path = "../ostrel-proto" }
 prost-reflect = { workspace = true }
+reqwest = { workspace = true }
+ring = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 protox = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }
 
 [lints]
 workspace = true

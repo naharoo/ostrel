@@ -1,0 +1,450 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use ostrel_config::{
+    ClientSecretHash, ClientSecretMethod, PrivateKeyJwtMethod, SecretRef, SecretResolutionError,
+};
+
+use super::*;
+use crate::cel::ClientIdentity;
+use crate::client::{ClientSecret, ClientSecretHashError, RegistryFilesError};
+use crate::test_support::{
+    FakeRegistryFiles, FakeSecrets, cheap_hash, client, client_auth_config, federated_client,
+    secret_client,
+};
+
+fn load(clients: Vec<ClientEntry>) -> Result<ClientRegistry, ClientRegistryError> {
+    load_with_secrets(clients, &FakeSecrets::default())
+}
+
+fn load_with_secrets(
+    clients: Vec<ClientEntry>,
+    secrets: &FakeSecrets,
+) -> Result<ClientRegistry, ClientRegistryError> {
+    let files = FakeRegistryFiles::default();
+    ClientRegistry::load(
+        &client_auth_config(clients),
+        |pattern| files.expand(pattern),
+        |path| files.read(path),
+        secrets,
+    )
+}
+
+fn with_files(patterns: &[(&str, &[&str])], files: &[(&str, &str)]) -> FakeRegistryFiles {
+    FakeRegistryFiles {
+        patterns: patterns
+            .iter()
+            .map(|(pattern, paths)| {
+                (
+                    (*pattern).to_owned(),
+                    paths.iter().map(PathBuf::from).collect(),
+                )
+            })
+            .collect(),
+        files: files
+            .iter()
+            .map(|(path, text)| (PathBuf::from(path), (*text).to_owned()))
+            .collect(),
+    }
+}
+
+fn load_with_files(
+    inline: Vec<ClientEntry>,
+    patterns: &[&str],
+    files: &FakeRegistryFiles,
+) -> Result<ClientRegistry, ClientRegistryError> {
+    let mut config = client_auth_config(inline);
+    config.clients_files = patterns
+        .iter()
+        .map(|pattern| (*pattern).to_owned())
+        .collect();
+    ClientRegistry::load(
+        &config,
+        |pattern| files.expand(pattern),
+        |path| files.read(path),
+        &FakeSecrets::default(),
+    )
+}
+
+fn secret(text: &str) -> ClientSecret {
+    ClientSecret::new(text.to_owned())
+}
+
+#[test]
+fn load_registers_the_inline_clients_with_their_labels() {
+    let mut worker = client("billing-worker");
+    worker.labels = BTreeMap::from([("team".to_owned(), "payments".to_owned())]);
+    let registry = load(vec![worker, client("legacy-batch")]).unwrap();
+    let registered = registry.get("billing-worker").unwrap();
+    assert_eq!(registered.id(), "billing-worker");
+    assert!(registered.is_enabled());
+    assert_eq!(
+        registered.identity(),
+        ClientIdentity {
+            id: "billing-worker".to_owned(),
+            labels: BTreeMap::from([("team".to_owned(), "payments".to_owned())]),
+        }
+    );
+    assert!(registry.get("legacy-batch").is_some());
+    assert!(registry.get("nobody").is_none());
+}
+
+#[test]
+fn load_adds_the_clients_of_every_file_each_pattern_matches() {
+    let files = with_files(
+        &[(
+            "/etc/ostrel/clients/*.yaml",
+            &["/etc/ostrel/clients/a.yaml", "/etc/ostrel/clients/b.yaml"],
+        )],
+        &[
+            ("/etc/ostrel/clients/a.yaml", "- id: from-a\n"),
+            (
+                "/etc/ostrel/clients/b.yaml",
+                "- id: from-b\n  enabled: false\n",
+            ),
+        ],
+    );
+    let registry = load_with_files(
+        vec![client("inline")],
+        &["/etc/ostrel/clients/*.yaml"],
+        &files,
+    )
+    .unwrap();
+    assert!(registry.get("inline").is_some());
+    assert!(registry.get("from-a").is_some());
+    assert!(!registry.get("from-b").unwrap().is_enabled());
+}
+
+#[test]
+fn load_reads_a_file_matched_by_two_patterns_once() {
+    let files = with_files(
+        &[("/c/*.yaml", &["/c/a.yaml"]), ("/c/a.*", &["/c/a.yaml"])],
+        &[("/c/a.yaml", "- id: from-a\n")],
+    );
+    let registry = load_with_files(Vec::new(), &["/c/*.yaml", "/c/a.*"], &files).unwrap();
+    assert!(registry.get("from-a").is_some());
+}
+
+#[test]
+fn load_accepts_a_pattern_that_matches_no_file() {
+    let files = with_files(&[("/c/*.yaml", &[])], &[]);
+    let registry = load_with_files(vec![client("inline")], &["/c/*.yaml"], &files).unwrap();
+    assert_eq!(
+        registry.get("inline").map(RegisteredClient::id),
+        Some("inline")
+    );
+}
+
+#[test]
+fn load_rejects_an_invalid_pattern() {
+    assert_eq!(
+        load_with_files(Vec::new(), &["/c/[.yaml"], &FakeRegistryFiles::default()).unwrap_err(),
+        ClientRegistryError::Files(RegistryFilesError::InvalidPattern {
+            pattern: "/c/[.yaml".to_owned(),
+            position: 0,
+            reason: "unknown to the fake"
+        })
+    );
+}
+
+#[test]
+fn load_rejects_an_unreadable_file() {
+    let files = with_files(&[("/c/*.yaml", &["/c/gone.yaml"])], &[]);
+    assert_eq!(
+        load_with_files(Vec::new(), &["/c/*.yaml"], &files).unwrap_err(),
+        ClientRegistryError::FileUnreadable {
+            path: PathBuf::from("/c/gone.yaml"),
+            kind: io::ErrorKind::NotFound
+        }
+    );
+}
+
+#[test]
+fn load_rejects_a_file_that_is_not_a_client_list() {
+    let files = with_files(
+        &[("/c/*.yaml", &["/c/bad.yaml"])],
+        &[("/c/bad.yaml", "clients:\n  - id: a\n")],
+    );
+    assert_eq!(
+        load_with_files(Vec::new(), &["/c/*.yaml"], &files).unwrap_err(),
+        ClientRegistryError::FileInvalid {
+            path: PathBuf::from("/c/bad.yaml"),
+            source: parse_client_registry("clients:\n  - id: a\n").unwrap_err()
+        }
+    );
+}
+
+#[test]
+fn load_rejects_a_client_id_registered_twice_across_files() {
+    let files = with_files(
+        &[("/c/*.yaml", &["/c/a.yaml"])],
+        &[("/c/a.yaml", "- id: billing-worker\n")],
+    );
+    assert_eq!(
+        load_with_files(vec![client("billing-worker")], &["/c/*.yaml"], &files).unwrap_err(),
+        ClientRegistryError::DuplicateClient {
+            client_id: "billing-worker".to_owned()
+        }
+    );
+}
+
+#[test]
+fn load_rejects_an_empty_client_id() {
+    assert_eq!(
+        load(vec![client("")]).unwrap_err(),
+        ClientRegistryError::EmptyClientId
+    );
+}
+
+#[test]
+fn load_rejects_a_file_client_naming_an_unknown_federation_entry() {
+    let files = with_files(
+        &[("/c/*.yaml", &["/c/a.yaml"])],
+        &[(
+            "/c/a.yaml",
+            "- id: a\n  methods:\n    federation: [github]\n",
+        )],
+    );
+    assert_eq!(
+        load_with_files(Vec::new(), &["/c/*.yaml"], &files).unwrap_err(),
+        ClientRegistryError::UnknownFederationEntry {
+            client_id: "a".to_owned(),
+            entry: "github".to_owned()
+        }
+    );
+}
+
+#[test]
+fn load_rejects_private_key_jwt_which_is_not_supported_yet() {
+    let mut partner = client("partner-gateway");
+    partner.methods.private_key_jwt = Some(PrivateKeyJwtMethod {
+        jwks_uri: "https://partner.example.com/jwks.json".to_owned(),
+    });
+    assert_eq!(
+        load(vec![partner]).unwrap_err(),
+        ClientRegistryError::PrivateKeyJwtNotSupported {
+            client_id: "partner-gateway".to_owned()
+        }
+    );
+}
+
+fn referenced_hash_client(reference: SecretRef) -> ClientEntry {
+    let mut entry = client("legacy-batch");
+    entry.methods.client_secret = Some(ClientSecretMethod {
+        hash: ClientSecretHash::Reference(reference),
+    });
+    entry
+}
+
+#[test]
+fn load_resolves_a_hash_reference_and_trims_surrounding_whitespace() {
+    let secrets = FakeSecrets {
+        env: BTreeMap::new(),
+        files: BTreeMap::from([(
+            PathBuf::from("/run/hash"),
+            format!("{}\n", cheap_hash("s3cr3t")).into_bytes(),
+        )]),
+    };
+    let registry = load_with_secrets(
+        vec![referenced_hash_client(SecretRef::File("/run/hash".into()))],
+        &secrets,
+    )
+    .unwrap();
+    assert_eq!(
+        registry
+            .authenticate_with_secret("legacy-batch", &secret("s3cr3t"))
+            .map(RegisteredClient::id),
+        Ok("legacy-batch")
+    );
+}
+
+#[test]
+fn load_rejects_a_hash_reference_that_does_not_resolve() {
+    assert_eq!(
+        load(vec![referenced_hash_client(SecretRef::Env(
+            "LEGACY_HASH".to_owned(),
+        ))])
+        .unwrap_err(),
+        ClientRegistryError::HashUnresolvable {
+            client_id: "legacy-batch".to_owned(),
+            source: SecretResolutionError::EnvVarNotSet {
+                var: "LEGACY_HASH".to_owned()
+            }
+        }
+    );
+}
+
+#[test]
+fn load_rejects_a_resolved_hash_that_is_not_utf8() {
+    let secrets = FakeSecrets {
+        env: BTreeMap::new(),
+        files: BTreeMap::from([(PathBuf::from("/run/hash"), vec![0xff, 0xfe])]),
+    };
+    assert_eq!(
+        load_with_secrets(
+            vec![referenced_hash_client(SecretRef::File("/run/hash".into()))],
+            &secrets,
+        )
+        .unwrap_err(),
+        ClientRegistryError::HashInvalid {
+            client_id: "legacy-batch".to_owned(),
+            source: ClientSecretHashError::Malformed
+        }
+    );
+}
+
+#[test]
+fn load_rejects_a_hash_that_is_not_argon2id() {
+    let mut entry = client("legacy-batch");
+    entry.methods.client_secret = Some(ClientSecretMethod {
+        hash: ClientSecretHash::Inline(cheap_hash("s3cr3t").replacen("argon2id", "argon2i", 1)),
+    });
+    assert_eq!(
+        load(vec![entry]).unwrap_err(),
+        ClientRegistryError::HashInvalid {
+            client_id: "legacy-batch".to_owned(),
+            source: ClientSecretHashError::NotArgon2id {
+                algorithm: "argon2i".to_owned()
+            }
+        }
+    );
+}
+
+#[test]
+fn authenticate_with_secret_accepts_the_right_secret() {
+    let registry = load(vec![secret_client("legacy-batch", "s3cr3t")]).unwrap();
+    assert_eq!(
+        registry
+            .authenticate_with_secret("legacy-batch", &secret("s3cr3t"))
+            .map(RegisteredClient::id),
+        Ok("legacy-batch")
+    );
+}
+
+#[test]
+fn authenticate_with_secret_rejects_a_wrong_secret() {
+    let registry = load(vec![secret_client("legacy-batch", "s3cr3t")]).unwrap();
+    assert_eq!(
+        registry
+            .authenticate_with_secret("legacy-batch", &secret("guess"))
+            .unwrap_err(),
+        ClientLookupError::SecretMismatch {
+            client_id: "legacy-batch".to_owned()
+        }
+    );
+}
+
+#[test]
+fn authenticate_with_secret_rejects_an_unknown_client() {
+    let registry = load(vec![secret_client("legacy-batch", "s3cr3t")]).unwrap();
+    assert_eq!(
+        registry
+            .authenticate_with_secret("nobody", &secret("s3cr3t"))
+            .unwrap_err(),
+        ClientLookupError::UnknownClient {
+            client_id: "nobody".to_owned()
+        }
+    );
+}
+
+#[test]
+fn authenticate_with_secret_rejects_a_disabled_client_even_with_the_right_secret() {
+    let mut entry = secret_client("legacy-batch", "s3cr3t");
+    entry.enabled = false;
+    let registry = load(vec![entry]).unwrap();
+    assert_eq!(
+        registry
+            .authenticate_with_secret("legacy-batch", &secret("s3cr3t"))
+            .unwrap_err(),
+        ClientLookupError::ClientDisabled {
+            client_id: "legacy-batch".to_owned()
+        }
+    );
+}
+
+#[test]
+fn authenticate_with_secret_rejects_a_client_without_the_client_secret_method() {
+    let registry = load(vec![federated_client("billing-worker", "k8s")]).unwrap();
+    assert_eq!(
+        registry
+            .authenticate_with_secret("billing-worker", &secret("s3cr3t"))
+            .unwrap_err(),
+        ClientLookupError::MethodNotAllowed {
+            client_id: "billing-worker".to_owned(),
+            method: ClientAuthMethod::ClientSecret
+        }
+    );
+}
+
+#[test]
+fn federated_client_accepts_a_client_listing_the_entry() {
+    let registry = load(vec![federated_client("billing-worker", "k8s")]).unwrap();
+    assert_eq!(
+        registry
+            .federated_client("billing-worker", "k8s")
+            .map(RegisteredClient::id),
+        Ok("billing-worker")
+    );
+}
+
+#[test]
+fn federated_client_rejects_a_client_not_listing_the_entry() {
+    let registry = load(vec![secret_client("legacy-batch", "s3cr3t")]).unwrap();
+    assert_eq!(
+        registry
+            .federated_client("legacy-batch", "k8s")
+            .unwrap_err(),
+        ClientLookupError::MethodNotAllowed {
+            client_id: "legacy-batch".to_owned(),
+            method: ClientAuthMethod::Federation {
+                entry: "k8s".to_owned()
+            }
+        }
+    );
+}
+
+#[test]
+fn federated_client_rejects_unknown_and_disabled_clients() {
+    let mut disabled = federated_client("disabled-worker", "k8s");
+    disabled.enabled = false;
+    let registry = load(vec![disabled]).unwrap();
+    assert_eq!(
+        registry.federated_client("nobody", "k8s").unwrap_err(),
+        ClientLookupError::UnknownClient {
+            client_id: "nobody".to_owned()
+        }
+    );
+    assert_eq!(
+        registry
+            .federated_client("disabled-worker", "k8s")
+            .unwrap_err(),
+        ClientLookupError::ClientDisabled {
+            client_id: "disabled-worker".to_owned()
+        }
+    );
+}
+
+#[test]
+fn enabled_client_rejects_unknown_and_disabled_clients() {
+    let mut disabled = client("disabled-worker");
+    disabled.enabled = false;
+    let registry = load(vec![client("billing-worker"), disabled]).unwrap();
+    assert_eq!(
+        registry
+            .enabled_client("billing-worker")
+            .map(RegisteredClient::id),
+        Ok("billing-worker")
+    );
+    assert_eq!(
+        registry.enabled_client("nobody").unwrap_err(),
+        ClientLookupError::UnknownClient {
+            client_id: "nobody".to_owned()
+        }
+    );
+    assert_eq!(
+        registry.enabled_client("disabled-worker").unwrap_err(),
+        ClientLookupError::ClientDisabled {
+            client_id: "disabled-worker".to_owned()
+        }
+    );
+}
