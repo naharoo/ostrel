@@ -25,9 +25,15 @@ fn caps_defaults_match_the_spec() {
             max_item_bytes: ByteSize::from_mib(16),
             max_idle_timeout: Duration::from_hours(24),
             max_capacity_per_session: 1024,
-            max_group_max_in_flight: 100_000,
+            max_group_max_in_flight: None,
         }
     );
+}
+
+#[test]
+fn max_group_max_in_flight_is_read_when_set() {
+    let caps: CapsConfig = parse_section("max_group_max_in_flight: 500\n");
+    assert_eq!(caps.max_group_max_in_flight, Some(500));
 }
 
 #[test]

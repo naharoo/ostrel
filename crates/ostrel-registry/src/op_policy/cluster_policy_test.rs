@@ -11,7 +11,8 @@ use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, RetryOn};
 
 use super::*;
 use crate::op_policy::{
-    Cap, CapViolation, ClusterPolicyProblem, IdempotencyKeySource, LimitValue, PolicyField,
+    Cap, CapViolation, ClusterPolicyProblem, ExceedingValue, IdempotencyKeySource, LimitValue,
+    PolicyField,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -629,11 +630,13 @@ groups:
 #[test]
 fn overrides_without_ops_are_reported_with_the_cap_violations() {
     let caps = CapsConfig {
-        max_group_max_in_flight: 50,
+        max_group_max_in_flight: Some(50),
         ..CapsConfig::default()
     };
     let defaults = OpPolicyDefaults {
         timeout: Some(Duration::from_hours(5)),
+        attempt_timeout: Some(Duration::from_mins(1)),
+        group_max_in_flight: Some(50),
         ..OpPolicyDefaults::default()
     };
 
@@ -651,7 +654,7 @@ fn overrides_without_ops_are_reported_with_the_cap_violations() {
             ClusterPolicyProblem::CapExceeded(CapViolation {
                 field: PolicyField::Timeout,
                 group: None,
-                value: LimitValue::Duration(Duration::from_hours(5)),
+                value: ExceedingValue::Set(LimitValue::Duration(Duration::from_hours(5))),
                 cap: Cap::MaxTimeout,
                 cap_value: LimitValue::Duration(Duration::from_hours(4)),
                 source: SourceLayer::Cluster,
@@ -663,7 +666,7 @@ fn overrides_without_ops_are_reported_with_the_cap_violations() {
             ClusterPolicyProblem::CapExceeded(CapViolation {
                 field: PolicyField::GroupMaxInFlight,
                 group: Some(group("shipping")),
-                value: LimitValue::Count(51),
+                value: ExceedingValue::Set(LimitValue::Count(51)),
                 cap: Cap::MaxGroupMaxInFlight,
                 cap_value: LimitValue::Count(50),
                 source: SourceLayer::GroupOverride,
@@ -694,6 +697,7 @@ fn group_override_glob_wildcard_matches_across_the_method_separator() {
 fn cluster_default_exceeding_a_cap_is_rejected() {
     let defaults = OpPolicyDefaults {
         timeout: Some(Duration::from_hours(5)),
+        attempt_timeout: Some(Duration::from_mins(1)),
         ..OpPolicyDefaults::default()
     };
 
@@ -710,7 +714,7 @@ fn cluster_default_exceeding_a_cap_is_rejected() {
         [ClusterPolicyProblem::CapExceeded(CapViolation {
             field: PolicyField::Timeout,
             group: None,
-            value: LimitValue::Duration(Duration::from_hours(5)),
+            value: ExceedingValue::Set(LimitValue::Duration(Duration::from_hours(5))),
             cap: Cap::MaxTimeout,
             cap_value: LimitValue::Duration(Duration::from_hours(4)),
             source: SourceLayer::Cluster,
@@ -735,12 +739,84 @@ fn builtin_default_exceeding_a_lowered_cap_is_rejected() {
 
     assert_eq!(
         error.problems(),
+        [
+            ClusterPolicyProblem::CapExceeded(CapViolation {
+                field: PolicyField::Timeout,
+                group: None,
+                value: ExceedingValue::Set(LimitValue::Duration(Duration::from_secs(30))),
+                cap: Cap::MaxTimeout,
+                cap_value: LimitValue::Duration(Duration::from_secs(10)),
+                source: SourceLayer::Builtin,
+            }),
+            ClusterPolicyProblem::CapExceeded(CapViolation {
+                field: PolicyField::AttemptTimeout,
+                group: None,
+                value: ExceedingValue::UnsetBoundedBy {
+                    field: PolicyField::Timeout,
+                    bound: LimitValue::Duration(Duration::from_secs(30)),
+                },
+                cap: Cap::MaxAttemptTimeout,
+                cap_value: LimitValue::Duration(Duration::from_secs(10)),
+                source: SourceLayer::Builtin,
+            })
+        ]
+    );
+}
+
+#[test]
+fn builtin_unset_attempt_timeout_bounded_by_a_timeout_above_a_lowered_cap_is_rejected() {
+    let caps = CapsConfig {
+        max_attempt_timeout: Some(Duration::from_secs(10)),
+        ..CapsConfig::default()
+    };
+
+    let error = ClusterPolicy::new(
+        &OpPolicyDefaults::default(),
+        &AuthzDefaults::default(),
+        &[],
+        &caps,
+    )
+    .expect_err("builtin timeout bounds the unset attempt timeout above the cap");
+
+    assert_eq!(
+        error.problems(),
         [ClusterPolicyProblem::CapExceeded(CapViolation {
-            field: PolicyField::Timeout,
+            field: PolicyField::AttemptTimeout,
             group: None,
-            value: LimitValue::Duration(Duration::from_secs(30)),
-            cap: Cap::MaxTimeout,
+            value: ExceedingValue::UnsetBoundedBy {
+                field: PolicyField::Timeout,
+                bound: LimitValue::Duration(Duration::from_secs(30)),
+            },
+            cap: Cap::MaxAttemptTimeout,
             cap_value: LimitValue::Duration(Duration::from_secs(10)),
+            source: SourceLayer::Builtin,
+        })]
+    );
+}
+
+#[test]
+fn builtin_unlimited_group_max_in_flight_is_rejected_once_the_cap_is_set() {
+    let caps = CapsConfig {
+        max_group_max_in_flight: Some(100),
+        ..CapsConfig::default()
+    };
+
+    let error = ClusterPolicy::new(
+        &OpPolicyDefaults::default(),
+        &AuthzDefaults::default(),
+        &[],
+        &caps,
+    )
+    .expect_err("unlimited exceeds a set max_group_max_in_flight");
+
+    assert_eq!(
+        error.problems(),
+        [ClusterPolicyProblem::CapExceeded(CapViolation {
+            field: PolicyField::GroupMaxInFlight,
+            group: None,
+            value: ExceedingValue::Unlimited,
+            cap: Cap::MaxGroupMaxInFlight,
+            cap_value: LimitValue::Count(100),
             source: SourceLayer::Builtin,
         })]
     );
@@ -765,12 +841,17 @@ fn cluster_default_lowered_below_a_lowered_cap_is_accepted() {
 #[test]
 fn group_override_exceeding_max_group_max_in_flight_is_rejected() {
     let caps = CapsConfig {
-        max_group_max_in_flight: 50,
+        max_group_max_in_flight: Some(50),
         ..CapsConfig::default()
     };
 
+    let defaults = OpPolicyDefaults {
+        group_max_in_flight: Some(50),
+        ..OpPolicyDefaults::default()
+    };
+
     let error = ClusterPolicy::new(
-        &OpPolicyDefaults::default(),
+        &defaults,
         &AuthzDefaults::default(),
         &[
             group_override(&["acme.*"], "billing", 50),
@@ -785,7 +866,7 @@ fn group_override_exceeding_max_group_max_in_flight_is_rejected() {
         [ClusterPolicyProblem::CapExceeded(CapViolation {
             field: PolicyField::GroupMaxInFlight,
             group: Some(group("shipping")),
-            value: LimitValue::Count(51),
+            value: ExceedingValue::Set(LimitValue::Count(51)),
             cap: Cap::MaxGroupMaxInFlight,
             cap_value: LimitValue::Count(50),
             source: SourceLayer::GroupOverride,
@@ -796,11 +877,13 @@ fn group_override_exceeding_max_group_max_in_flight_is_rejected() {
 #[test]
 fn every_exceeded_cap_is_reported_together() {
     let caps = CapsConfig {
-        max_group_max_in_flight: 50,
+        max_group_max_in_flight: Some(50),
         ..CapsConfig::default()
     };
     let defaults = OpPolicyDefaults {
         timeout: Some(Duration::from_hours(5)),
+        attempt_timeout: Some(Duration::from_mins(1)),
+        group_max_in_flight: Some(50),
         ..OpPolicyDefaults::default()
     };
 
@@ -818,7 +901,7 @@ fn every_exceeded_cap_is_reported_together() {
             ClusterPolicyProblem::CapExceeded(CapViolation {
                 field: PolicyField::Timeout,
                 group: None,
-                value: LimitValue::Duration(Duration::from_hours(5)),
+                value: ExceedingValue::Set(LimitValue::Duration(Duration::from_hours(5))),
                 cap: Cap::MaxTimeout,
                 cap_value: LimitValue::Duration(Duration::from_hours(4)),
                 source: SourceLayer::Cluster,
@@ -826,7 +909,7 @@ fn every_exceeded_cap_is_reported_together() {
             ClusterPolicyProblem::CapExceeded(CapViolation {
                 field: PolicyField::GroupMaxInFlight,
                 group: Some(group("shipping")),
-                value: LimitValue::Count(51),
+                value: ExceedingValue::Set(LimitValue::Count(51)),
                 cap: Cap::MaxGroupMaxInFlight,
                 cap_value: LimitValue::Count(50),
                 source: SourceLayer::GroupOverride,
