@@ -58,7 +58,15 @@ pub struct SentinelConfig {
 pub struct RedisTlsConfig {
     pub enabled: bool,
     pub ca_file: Option<PathBuf>,
+    pub client_cert: Option<RedisClientCertConfig>,
     pub insecure_skip_verify: bool,
+}
+
+/// `backend.redis.tls.client_cert`: the certificate chain a node presents to Redis, and its private key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedisClientCertConfig {
+    pub cert_file: PathBuf,
+    pub key: SecretRef,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +141,35 @@ impl TryFrom<SentinelKeys> for SentinelConfig {
             password: SecretKeys::new(keys.password, keys.password_env, keys.password_file)
                 .optional("password")?,
         })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RedisClientCertKeys {
+    cert_file: PathBuf,
+    #[serde(default)]
+    key: Option<IgnoredAny>,
+    #[serde(default)]
+    key_env: Option<String>,
+    #[serde(default)]
+    key_file: Option<PathBuf>,
+}
+
+impl TryFrom<RedisClientCertKeys> for RedisClientCertConfig {
+    type Error = SecretReferenceError;
+
+    fn try_from(keys: RedisClientCertKeys) -> Result<Self, Self::Error> {
+        Ok(Self {
+            cert_file: keys.cert_file,
+            key: SecretKeys::new(keys.key, keys.key_env, keys.key_file).required("key")?,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for RedisClientCertConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_checked::<D, RedisClientCertKeys, Self>(deserializer)
     }
 }
 

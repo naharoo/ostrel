@@ -54,6 +54,9 @@ fn check_redis(redis: &RedisConfig, report: &mut Report) {
         if redis.tls.ca_file.is_some() {
             report.push("backend.redis.tls.ca_file", tls_disabled.clone());
         }
+        if redis.tls.client_cert.is_some() {
+            report.push("backend.redis.tls.client_cert", tls_disabled.clone());
+        }
         if redis.tls.insecure_skip_verify {
             report.push("backend.redis.tls.insecure_skip_verify", tls_disabled);
         }

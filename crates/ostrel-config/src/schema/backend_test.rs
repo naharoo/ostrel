@@ -225,7 +225,7 @@ fn unknown_redis_tls_client_cert_key_is_rejected() {
     );
     assert_eq!(
         error.message(),
-        "unknown field `passphrase_file`, expected one of `cert_file`, `key`, `key_env`, `key_file`"
+        "unknown field `passphrase_file`, expected one of cert_file, key, key_env, key_file"
     );
 }
 

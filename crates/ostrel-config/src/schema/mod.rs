@@ -16,7 +16,8 @@ pub use auth::{
     ControlUiLogin, JwksConfig, SigningAlgorithm, TokenIssuer, UserAuthConfig,
 };
 pub use backend::{
-    BackendConfig, BackendKind, RedisConfig, RedisMode, RedisTlsConfig, SentinelConfig,
+    BackendConfig, BackendKind, RedisClientCertConfig, RedisConfig, RedisMode, RedisTlsConfig,
+    SentinelConfig,
 };
 pub use caps::CapsConfig;
 pub use client_auth::{
