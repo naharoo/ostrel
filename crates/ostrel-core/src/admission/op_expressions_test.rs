@@ -3,7 +3,8 @@ use std::time::SystemTime;
 
 use ostrel_auth::authz::{AuthzDecision, CallRule, Denial};
 use ostrel_auth::cel::{
-    Attributes, CelEnvironment, ClientIdentity, CompiledExpression, RequestSchema, Variables,
+    Attributes, CelEnvironment, ClientIdentity, CompileError, CompiledExpression, RequestSchema,
+    Variables,
 };
 use ostrel_config::CelExpression;
 use ostrel_proto::identifiers::OpId;
@@ -17,10 +18,12 @@ use crate::admission::caller::Caller;
 use crate::test_support::{authz_defaults, cel_compiler, config, op, orders_revision};
 
 fn create_order_type() -> MessageDescriptor {
-    let revision = orders_revision(crate::test_support::ORDERS_CONTRACT, 1);
-    prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref())
-        .unwrap()
-        .get_message_by_name("acme.orders.v1.CreateOrder")
+    static POOL: std::sync::OnceLock<prost_reflect::DescriptorPool> = std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let revision = orders_revision(crate::test_support::ORDERS_CONTRACT, 1);
+        prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref()).unwrap()
+    });
+    pool.get_message_by_name("acme.orders.v1.CreateOrder")
         .unwrap()
 }
 
@@ -68,7 +71,7 @@ fn context<'a>(op: &'a OpId, caller: &'a Caller, request: &'a DynamicMessage) ->
 fn cluster_policy() -> EffectiveOpPolicy {
     let mut policy = builtin_policy();
     policy.authz.call = Sourced::new(
-        config().auth.authz.default_call.clone(),
+        config().auth.authz.default_call,
         SourceLayer::Cluster,
     );
     policy

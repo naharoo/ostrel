@@ -6,7 +6,6 @@ use ostrel_proto::ostrel::group_selection;
 use ostrel_registry::op_policy::{EffectiveOpPolicy, SourceLayer, Sourced, builtin_policy};
 
 use super::*;
-use crate::admission::caller::Caller;
 
 fn policy_with_timeout(timeout: ConfigDuration) -> EffectiveOpPolicy {
     let mut policy = builtin_policy();
@@ -32,6 +31,11 @@ fn policy_targeted() -> EffectiveOpPolicy {
     policy
 }
 
+/// A protobuf duration of `seconds` seconds.
+fn duration(seconds: i64) -> prost_types::Duration {
+    prost_types::Duration { seconds, nanos: 0 }
+}
+
 fn options(timeout: Option<prost_types::Duration>) -> CallOptions {
     CallOptions {
         timeout,
@@ -52,7 +56,7 @@ fn tighten(
 #[test]
 fn a_shorter_timeout_is_accepted() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));
-    let mut options = options(Some(prost_types::Duration::from_secs(10)));
+    let mut options = options(Some(duration(10)));
 
     let tightened = tighten(&policy, &options);
 
@@ -60,7 +64,7 @@ fn a_shorter_timeout_is_accepted() {
         tightened.map(|tightened| tightened.timeout),
         Ok(Duration::from_secs(10))
     );
-    options.timeout = Some(prost_types::Duration::from_secs(30));
+    options.timeout = Some(duration(30));
     assert_eq!(
         tighten(&policy, &options).map(|tightened| tightened.timeout),
         Ok(Duration::from_secs(30)),
@@ -71,7 +75,7 @@ fn a_shorter_timeout_is_accepted() {
 #[test]
 fn a_longer_timeout_is_clamped_to_the_policy() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));
-    let options = options(Some(prost_types::Duration::from_secs(60)));
+    let options = options(Some(duration(60)));
 
     assert_eq!(
         tighten(&policy, &options).map(|tightened| tightened.timeout),
@@ -84,15 +88,10 @@ fn a_timeout_of_zero_or_less_is_rejected() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));
 
     let rejected = [
-        prost_types::Duration::default(),
-        prost_types::Duration {
-            seconds: -1,
-            nanos: 0,
-        },
+        duration(0),
+        duration(-1),
     ]
-    .map(|timeout| {
-        tighten(&policy, &options(Some(timeout))).map(|tightened| tightened.timeout)
-    });
+    .map(|timeout| tighten(&policy, &options(Some(timeout))).map(|tightened| tightened.timeout));
 
     assert_eq!(
         rejected,
@@ -122,12 +121,12 @@ fn a_shorter_wait_for_responder_is_accepted_and_a_longer_one_is_clamped() {
             tighten(&policy, &options(None)).map(|tightened| tightened.wait_for_responder),
             {
                 let mut options = options(None);
-                options.wait_for_responder = Some(prost_types::Duration::from_secs(5));
+                options.wait_for_responder = Some(duration(5));
                 tighten(&policy, &options).map(|tightened| tightened.wait_for_responder)
             },
             {
                 let mut options = options(None);
-                options.wait_for_responder = Some(prost_types::Duration::from_secs(30));
+                options.wait_for_responder = Some(duration(30));
                 tighten(&policy, &options).map(|tightened| tightened.wait_for_responder)
             },
         ),
@@ -143,10 +142,7 @@ fn a_shorter_wait_for_responder_is_accepted_and_a_longer_one_is_clamped() {
 fn a_negative_wait_for_responder_is_rejected() {
     let policy = policy_with_wait(ConfigDuration::from_secs(10));
     let mut options = options(None);
-    options.wait_for_responder = Some(prost_types::Duration {
-        seconds: -1,
-        nanos: 0,
-    });
+    options.wait_for_responder = Some(duration(-1));
 
     assert_eq!(
         tighten(&policy, &options),
@@ -158,7 +154,7 @@ fn a_negative_wait_for_responder_is_rejected() {
 fn a_wait_for_responder_of_zero_is_accepted() {
     let policy = policy_with_wait(ConfigDuration::from_secs(10));
     let mut options = options(None);
-    options.wait_for_responder = Some(prost_types::Duration::default());
+    options.wait_for_responder = Some(duration(0));
 
     assert_eq!(
         tighten(&policy, &options).map(|tightened| tightened.wait_for_responder),
@@ -226,8 +222,8 @@ fn an_idempotency_key_is_accepted_only_when_the_op_takes_one() {
 #[test]
 fn the_caller_never_loosens_a_policy_field() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));
-    let mut options = options(Some(prost_types::Duration::from_secs(300)));
-    options.wait_for_responder = Some(prost_types::Duration::from_secs(300));
+    let mut options = options(Some(duration(300)));
+    options.wait_for_responder = Some(duration(300));
     options.max_attempts = Some(100);
 
     let tightened = tighten(&policy, &options).unwrap();
@@ -257,9 +253,7 @@ fn a_caller_target_group_is_matched_against_the_computed_target() {
     );
     assert_eq!(
         match_target_group(Some(&computed), Some(&other)),
-        Err(Rejection::TargetGroupMismatch {
-            requested: computed
-        })
+        Err(Rejection::TargetGroupMismatch { requested: other })
     );
 }
 

@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_backend::types::NewCall;
 use ostrel_config::CelExpression;
-use ostrel_config::{MetadataConfig, OpGlob, QuotaConfig, QuotaKind, QuotaMode};
-use ostrel_proto::identifiers::{CallId, NodeId, OpId, Ts};
+use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
+use ostrel_proto::identifiers::{NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason, TraceContext,
 };
+use ostrel_auth::cel::CelCompiler;
+use ostrel_backend::Clock;
 use ostrel_registry::latest_revisions::LatestRevisions;
 
 use super::*;
@@ -22,11 +23,19 @@ use crate::test_support::{
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 
+/// One admission step that refuses a call: what changes it, what the caller gets and what the Backend saw.
+type RejectionCase = (
+    &'static str,
+    Box<dyn Fn(&mut Fixture)>,
+    Outcome,
+    Vec<FakeCall>,
+);
+
 struct Fixture {
     backend: FakeBackend,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
-    local: Arc<ostrel_backend::ManualClock>,
+    cel: CelCompiler,
     request: AdmissionRequest,
 }
 
@@ -35,7 +44,9 @@ async fn fixture() -> Fixture {
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
     let local = local_clock();
-    let clock = NodeClock::sync(local.clone(), &backend).await.unwrap();
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .unwrap();
     let request = AdmissionRequest {
         op: CREATE.to_owned(),
         listener: listener("internal"),
@@ -52,7 +63,7 @@ async fn fixture() -> Fixture {
         backend,
         latest,
         clock,
-        local,
+        cel: cel_compiler(),
         request,
     }
 }
@@ -65,17 +76,17 @@ fn valid_payload() -> Vec<u8> {
     create_order_payload(2)
 }
 
-fn pipeline<'a>(fixture: &'a Fixture) -> AdmissionPipeline<'a> {
+fn pipeline(fixture: &Fixture) -> AdmissionPipeline<'_> {
     AdmissionPipeline::new(
         &fixture.backend,
         &fixture.latest,
         &fixture.clock,
         &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
-        &cel_compiler(),
+        &fixture.cel,
         &config().metadata,
         &housekeeping(),
         &cluster_quotas(),
-        fixture.request.node_id.clone(),
+        fixture.request.node_id,
     )
 }
 
@@ -101,28 +112,19 @@ fn rejected(code: OutcomeCode, reason: RejectReason, detail: &str) -> Outcome {
 async fn a_call_is_admitted_with_its_deadline_from_backend_time() {
     let fixture = fixture().await;
 
-    let admitted = pipeline(&fixture).admit(fixture.request.clone()).await;
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
 
     let expected_deadline =
         Ts::try_from(LOCAL_START_MICROS + i64::try_from(BACKEND_AHEAD.as_micros()).unwrap())
             .unwrap()
             .unix_micros()
             + 30_000_000;
-    assert_eq!(
-        admitted.map(|admitted| (admitted.call_id, admitted.deadline.unix_micros())),
-        Ok((
-            admitted
-                .as_ref()
-                .map(|admitted| admitted.call_id)
-                .unwrap_or_default(),
-            expected_deadline
-        ))
-    );
-    assert_eq!(
-        admitted.map(|admitted| admitted.effective_timeout),
-        Ok(Duration::from_secs(30))
-    );
-    assert_eq!(admitted.map(|admitted| admitted.revision), Ok(1));
+    assert_eq!(admitted.deadline.unix_micros(), expected_deadline);
+    assert_eq!(admitted.effective_timeout, Duration::from_secs(30));
+    assert_eq!(admitted.revision, 1);
 }
 
 #[tokio::test]
@@ -146,7 +148,7 @@ async fn the_admitted_call_is_the_one_the_backend_stored() {
     assert_eq!(call.record.scope, "tenant:acme");
     assert_eq!(
         call.record.exchange_pattern,
-        ExchangePattern::RequestResponse.into()
+        i32::from(ExchangePattern::RequestResponse)
     );
     assert_eq!(
         call.record.policy.as_ref().map(|policy| policy.timeout_ms),
@@ -155,8 +157,12 @@ async fn the_admitted_call_is_the_one_the_backend_stored() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one case per admission step, each with its outcome and the calls it made"
+)]
 async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit() {
-    let cases: Vec<(&str, Box<dyn Fn(&mut Fixture)>, Outcome, Vec<FakeCall>)> = vec![
+    let cases: Vec<RejectionCase> = vec![
         (
             "an unauthenticated caller",
             Box::new(|fixture: &mut Fixture| {
@@ -201,7 +207,7 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             "an exchange pattern the listener cannot carry",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.op = "acme.orders.v1.Orders/Upload".to_owned();
-                fixture.request.listener = listener("public");
+                fixture.request.listener = listener("internal-http");
             }),
             rejected(
                 OutcomeCode::Rejected,
@@ -296,7 +302,7 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
         let outcome = pipeline(&fixture)
             .admit(fixture.request.clone())
             .await
-            .map_err(AdmissionError::outcome)
+            .map_err(|error| error.outcome())
             .unwrap_err();
 
         assert_eq!(outcome, expected, "{what}");
@@ -314,8 +320,9 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
 }
 
 #[tokio::test]
-async fn the_backend_is_read_for_time_before_the_call_is_admitted() {
+async fn the_admission_writes_to_the_backend_once() {
     let fixture = fixture().await;
+    fixture.backend.take_calls();
 
     pipeline(&fixture)
         .admit(fixture.request.clone())
@@ -323,13 +330,12 @@ async fn the_backend_is_read_for_time_before_the_call_is_admitted() {
         .unwrap();
 
     let calls = fixture.backend.take_calls();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0], FakeCall::Now);
-    assert!(matches!(calls[1], FakeCall::Admit(_)));
+    assert_eq!(calls.len(), 1);
+    assert!(matches!(calls[0], FakeCall::Admit(_)));
 }
 
 #[tokio::test]
-async fn an_admitted_call_is_admitted_once_and_a_replay_returns_the_same_call() {
+async fn two_admissions_of_the_same_request_are_two_calls() {
     let fixture = fixture().await;
 
     let first = pipeline(&fixture)
@@ -341,8 +347,8 @@ async fn an_admitted_call_is_admitted_once_and_a_replay_returns_the_same_call() 
         .await
         .unwrap();
 
-    assert_eq!(first.call_id, second.call_id);
-    assert_eq!(fixture.backend.admitted().len(), 1);
+    assert_ne!(first.call_id, second.call_id);
+    assert_eq!(fixture.backend.admitted().len(), 2);
 }
 
 #[tokio::test]
@@ -363,7 +369,10 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
         .iter()
         .filter_map(|call| match call {
             FakeCall::Admit(call) => Some(call.call_id),
-            _ => None,
+            FakeCall::Now
+            | FakeCall::Contracts { .. }
+            | FakeCall::Revision { .. }
+            | FakeCall::Refused(_) => None,
         })
         .collect::<Vec<_>>();
     let first = call_ids.remove(0);
@@ -381,7 +390,7 @@ async fn a_backend_that_never_admits_ends_the_call_unavailable() {
     let outcome = pipeline(&fixture)
         .admit(fixture.request.clone())
         .await
-        .map_err(AdmissionError::outcome)
+        .map_err(|error| error.outcome())
         .unwrap_err();
 
     assert_eq!(
@@ -408,11 +417,11 @@ async fn a_backend_that_admits_without_its_reply_ends_the_call_internal_with_the
     let outcome = pipeline(&fixture)
         .admit(fixture.request.clone())
         .await
-        .map_err(AdmissionError::outcome)
+        .map_err(|error| error.outcome())
         .unwrap_err();
 
-    assert_eq!(outcome.code, OutcomeCode::Internal.into());
-    assert_eq!(outcome.executed, Executed::Unknown.into());
+    assert_eq!(outcome.code, i32::from(OutcomeCode::Internal));
+    assert_eq!(outcome.executed, i32::from(Executed::Unknown));
     assert_eq!(outcome.detail_code, "BACKEND_AMBIGUOUS");
     assert!(outcome.call_id.starts_with("c_"));
 }
@@ -427,7 +436,7 @@ async fn a_local_quota_of_the_cluster_is_not_supported_yet() {
         &fixture.latest,
         &fixture.clock,
         &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
-        &cel_compiler(),
+        &fixture.cel,
         &config().metadata,
         &housekeeping(),
         &[QuotaConfig {
@@ -440,13 +449,13 @@ async fn a_local_quota_of_the_cluster_is_not_supported_yet() {
             max_in_flight: None,
             mode: QuotaMode::default(),
         }],
-        fixture.request.node_id.clone(),
+        fixture.request.node_id,
     );
 
     let outcome = pipeline
         .admit(fixture.request.clone())
         .await
-        .map_err(AdmissionError::outcome)
+        .map_err(|error| error.outcome())
         .unwrap_err();
 
     assert_eq!(

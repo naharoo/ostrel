@@ -31,6 +31,10 @@ fn rejected(reason: RejectReason, detail: &str) -> Outcome {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one case per admission step, each with its reason"
+)]
 fn every_rejection_has_the_reject_reason_of_its_admission_step() {
     let rejections = [
         (Rejection::ClientTokenMissing, RejectReason::Unauthenticated),
