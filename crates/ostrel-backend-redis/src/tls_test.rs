@@ -172,6 +172,40 @@ fn a_ca_file_with_broken_pem_is_rejected() {
 }
 
 #[test]
+fn a_ca_file_with_a_certificate_that_cannot_be_a_trust_anchor_is_rejected() {
+    let secrets = FakeSecrets::default().with_file(
+        CA_FILE,
+        "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+    );
+
+    let error = from_config(&with_ca_file(), &secrets).unwrap_err();
+
+    assert_eq!(
+        error,
+        SettingsError::CaFileUntrustworthy(rustls::Error::InvalidCertificate(
+            CertificateError::BadEncoding
+        ))
+    );
+}
+
+#[test]
+fn a_pem_failure_reports_the_parser_error_as_its_source() {
+    let secrets = FakeSecrets::default().with_file(CA_FILE, "-----BEGIN CERTIFICATE-----\nAAAA\n");
+
+    let error = from_config(&with_ca_file(), &secrets).unwrap_err();
+
+    let invalid = error.source().expect("the invalid PEM");
+    assert_eq!(
+        invalid.to_string(),
+        "missing section end marker: [67, 69, 82, 84, 73, 70, 73, 67, 65, 84, 69]"
+    );
+    assert_eq!(
+        invalid.source().map(ToString::to_string),
+        Some(invalid.to_string())
+    );
+}
+
+#[test]
 fn insecure_skip_verify_skips_the_server_check() {
     let config = RedisTlsConfig {
         insecure_skip_verify: true,
@@ -372,6 +406,13 @@ fn tls_failures_say_what_went_wrong() {
         "backend.redis.tls.client_cert.cert_file holds no PEM certificate"
     );
     assert_eq!(
+        SettingsError::CaFileUntrustworthy(rustls::Error::InvalidCertificate(
+            CertificateError::BadEncoding
+        ))
+        .to_string(),
+        "backend.redis.tls.ca_file holds a certificate that cannot be trusted as an authority"
+    );
+    assert_eq!(
         SettingsError::ClientKeyInvalid.to_string(),
         "backend.redis.tls.client_cert.key is not a PEM private key"
     );
@@ -486,6 +527,27 @@ fn an_io_failure_that_carries_no_tls_error_leaves_redis_unreachable() {
         panic!("expected an unreachable Redis, got {error:?}");
     };
     assert_eq!(source.to_string(), failure.to_string());
+}
+
+#[test]
+fn failures_that_carry_no_io_error_leave_redis_unreachable() {
+    let failures = [
+        RedisError::from((redis::ErrorKind::Io, "lost without a cause")),
+        RedisError::from(
+            rustls::pki_types::ServerName::try_from("not a host name!")
+                .expect_err("an invalid DNS name"),
+        ),
+        redis::make_extension_error("BUSY".to_owned(), None),
+    ];
+
+    for failure in failures {
+        let error = connect_error(failure.clone());
+
+        let ConnectError::Unreachable { source } = &error else {
+            panic!("expected an unreachable Redis, got {error:?}");
+        };
+        assert_eq!(source.to_string(), failure.to_string());
+    }
 }
 
 #[test]
