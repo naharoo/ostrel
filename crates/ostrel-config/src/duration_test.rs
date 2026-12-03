@@ -11,41 +11,46 @@ fn rejected(input: &str) -> DurationError {
 
 #[test]
 fn parses_each_unit() {
-    assert_eq!(parse_duration("10ms"), Ok(Duration::from_millis(10)));
-    assert_eq!(parse_duration("30s"), Ok(Duration::from_secs(30)));
-    assert_eq!(parse_duration("15m"), Ok(Duration::from_mins(15)));
-    assert_eq!(parse_duration("4h"), Ok(Duration::from_hours(4)));
-    assert_eq!(parse_duration("7d"), Ok(Duration::from_hours(168)));
+    assert_eq!(parse_duration("10ms"), Ok(ConfigDuration::from_millis(10)));
+    assert_eq!(parse_duration("30s"), Ok(ConfigDuration::from_secs(30)));
+    assert_eq!(parse_duration("15m"), Ok(ConfigDuration::from_mins(15)));
+    assert_eq!(parse_duration("4h"), Ok(ConfigDuration::from_hours(4)));
+    assert_eq!(parse_duration("7d"), Ok(ConfigDuration::from_hours(168)));
 }
 
 #[test]
 fn parses_zero_with_a_unit() {
-    assert_eq!(parse_duration("0s"), Ok(Duration::ZERO));
-    assert_eq!(parse_duration("0ms"), Ok(Duration::ZERO));
+    assert_eq!(parse_duration("0s"), Ok(ConfigDuration::ZERO));
+    assert_eq!(parse_duration("0ms"), Ok(ConfigDuration::ZERO));
 }
 
 #[test]
 fn parses_values_that_a_larger_unit_could_express() {
-    assert_eq!(parse_duration("60s"), Ok(Duration::from_mins(1)));
-    assert_eq!(parse_duration("1500ms"), Ok(Duration::from_millis(1500)));
+    assert_eq!(parse_duration("60s"), Ok(ConfigDuration::from_mins(1)));
+    assert_eq!(
+        parse_duration("1500ms"),
+        Ok(ConfigDuration::from_millis(1500))
+    );
     assert_eq!(parse_duration("48h"), parse_duration("2d"));
 }
 
 #[test]
 fn parses_leading_zeros() {
-    assert_eq!(parse_duration("05s"), Ok(Duration::from_secs(5)));
+    assert_eq!(parse_duration("05s"), Ok(ConfigDuration::from_secs(5)));
 }
 
 #[test]
 fn parses_components_in_descending_unit_order() {
-    assert_eq!(parse_duration("1h30m"), Ok(Duration::from_mins(90)));
+    assert_eq!(parse_duration("1h30m"), Ok(ConfigDuration::from_mins(90)));
     assert_eq!(
         parse_duration("1d2h3m4s5ms"),
-        Ok(Duration::from_secs(86_400 + 2 * 3_600 + 3 * 60 + 4) + Duration::from_millis(5))
+        Ok(ConfigDuration::from_millis(
+            ((86_400 + 2 * 3_600 + 3 * 60 + 4) * 1_000) + 5
+        ))
     );
     assert_eq!(
         parse_duration("2m500ms"),
-        Ok(Duration::from_millis(120_500))
+        Ok(ConfigDuration::from_millis(120_500))
     );
 }
 
@@ -275,7 +280,7 @@ fn rejects_number_overflowing_u64() {
 fn accepts_largest_count_of_milliseconds() {
     assert_eq!(
         parse_duration("18446744073709551615ms"),
-        Ok(Duration::from_millis(u64::MAX))
+        Ok(ConfigDuration::from_millis(u64::MAX))
     );
 }
 
@@ -283,7 +288,7 @@ fn accepts_largest_count_of_milliseconds() {
 fn accepts_largest_count_of_seconds() {
     assert_eq!(
         parse_duration("18446744073709551615s"),
-        Ok(Duration::from_secs(u64::MAX))
+        Ok(ConfigDuration::from_secs(u64::MAX))
     );
 }
 
@@ -331,10 +336,9 @@ fn error_messages_name_the_input_and_the_problem() {
 #[derive(serde::Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Fields {
-    #[serde(with = "crate::duration")]
-    required: Duration,
-    #[serde(default, with = "crate::duration::option")]
-    optional: Option<Duration>,
+    required: ConfigDuration,
+    #[serde(default)]
+    optional: Option<ConfigDuration>,
 }
 
 #[test]
@@ -343,8 +347,8 @@ fn deserializes_a_yaml_string() {
     assert_eq!(
         fields,
         Fields {
-            required: Duration::from_secs(30),
-            optional: Some(Duration::from_mins(90)),
+            required: ConfigDuration::from_secs(30),
+            optional: Some(ConfigDuration::from_mins(90)),
         }
     );
 }
@@ -352,6 +356,12 @@ fn deserializes_a_yaml_string() {
 #[test]
 fn deserializes_an_absent_optional_duration_as_none() {
     let fields: Fields = crate::yaml::from_yaml_str("required: 30s\n").unwrap();
+    assert_eq!(fields.optional, None);
+}
+
+#[test]
+fn deserializes_a_null_optional_duration_as_none() {
+    let fields: Fields = crate::yaml::from_yaml_str("required: 30s\noptional: null\n").unwrap();
     assert_eq!(fields.optional, None);
 }
 
@@ -376,90 +386,167 @@ fn deserialization_rejects_a_yaml_integer() {
 }
 
 #[test]
-fn formats_zero_as_zero_seconds() {
-    assert_eq!(format_duration(Duration::ZERO), Ok("0s".to_owned()));
-}
-
-#[test]
-fn formats_each_unit() {
-    assert_eq!(
-        format_duration(Duration::from_millis(250)),
-        Ok("250ms".to_owned())
-    );
-    assert_eq!(
-        format_duration(Duration::from_secs(30)),
-        Ok("30s".to_owned())
-    );
-    assert_eq!(
-        format_duration(Duration::from_mins(15)),
-        Ok("15m".to_owned())
-    );
-    assert_eq!(
-        format_duration(Duration::from_hours(4)),
-        Ok("4h".to_owned())
-    );
-    assert_eq!(
-        format_duration(Duration::from_hours(168)),
-        Ok("7d".to_owned())
-    );
-}
-
-#[test]
-fn formats_with_the_largest_units_and_omits_zero_components() {
-    assert_eq!(
-        format_duration(Duration::from_secs(60)),
-        Ok("1m".to_owned())
-    );
-    assert_eq!(
-        format_duration(Duration::from_mins(90)),
-        Ok("1h30m".to_owned())
-    );
-    assert_eq!(
-        format_duration(Duration::from_hours(25) + Duration::from_secs(1)),
-        Ok("1d1h1s".to_owned())
-    );
-    assert_eq!(
-        format_duration(Duration::from_millis(1500)),
-        Ok("1s500ms".to_owned())
-    );
-}
-
-#[test]
-fn formats_the_largest_duration_with_millisecond_precision() {
-    let largest = Duration::from_secs(u64::MAX) + Duration::from_millis(999);
-    assert_eq!(
-        format_duration(largest),
-        Ok("213503982334601d7h15s999ms".to_owned())
-    );
-}
-
-#[test]
-fn refuses_to_format_a_sub_millisecond_part() {
-    let duration = Duration::from_millis(1) + Duration::from_nanos(1);
-    assert_eq!(
-        format_duration(duration),
-        Err(DurationFormatError::SubMillisecond { duration })
-    );
-    assert_eq!(
-        DurationFormatError::SubMillisecond { duration }.to_string(),
-        "duration 1.000001ms has a sub-millisecond part, which the duration grammar cannot express"
-    );
-}
-
-#[test]
 fn deserialization_rejects_a_yaml_sequence() {
     let error = crate::yaml::from_yaml_str::<Fields>("required: [30s]\n").unwrap_err();
     assert_eq!(error.message(), "expected string scalar", "{error}");
     assert_eq!(error.location().map(|l| l.line), Some(1), "{error}");
 }
 
-const UNITS: [(&str, Duration); 5] = [
-    ("d", Duration::from_hours(24)),
-    ("h", Duration::from_secs(3_600)),
-    ("m", Duration::from_secs(60)),
-    ("s", Duration::from_secs(1)),
-    ("ms", Duration::from_millis(1)),
+#[test]
+fn constructors_agree_with_parsing() {
+    assert_eq!(
+        Ok(ConfigDuration::from_millis(250)),
+        parse_duration("250ms")
+    );
+    assert_eq!(Ok(ConfigDuration::from_secs(30)), parse_duration("30s"));
+    assert_eq!(Ok(ConfigDuration::from_mins(15)), parse_duration("15m"));
+    assert_eq!(Ok(ConfigDuration::from_hours(4)), parse_duration("4h"));
+    assert_eq!(Ok(ConfigDuration::from_days(7)), parse_duration("7d"));
+}
+
+#[test]
+fn unit_constructors_cannot_overflow_at_their_largest_count() {
+    assert_eq!(
+        Duration::from(ConfigDuration::from_days(u32::MAX)),
+        Duration::from_secs(u64::from(u32::MAX) * 86_400)
+    );
+    assert_eq!(
+        Duration::from(ConfigDuration::from_hours(u32::MAX)),
+        Duration::from_secs(u64::from(u32::MAX) * 3_600)
+    );
+    assert_eq!(
+        Duration::from(ConfigDuration::from_mins(u32::MAX)),
+        Duration::from_secs(u64::from(u32::MAX) * 60)
+    );
+    assert_eq!(
+        Duration::from(ConfigDuration::from_secs(u64::MAX)),
+        Duration::from_secs(u64::MAX)
+    );
+    assert_eq!(
+        Duration::from(ConfigDuration::from_millis(u64::MAX)),
+        Duration::from_millis(u64::MAX)
+    );
+}
+
+#[test]
+fn largest_duration_is_the_largest_whole_number_of_milliseconds() {
+    assert_eq!(
+        Duration::from(ConfigDuration::MAX),
+        Duration::from_secs(u64::MAX) + Duration::from_millis(999)
+    );
+    assert_eq!(
+        parse_duration("213503982334601d7h15s999ms"),
+        Ok(ConfigDuration::MAX)
+    );
+}
+
+#[test]
+fn converts_to_a_std_duration_exactly() {
+    assert_eq!(
+        Duration::from(ConfigDuration::from_millis(1_500)),
+        Duration::from_millis(1_500)
+    );
+    assert_eq!(
+        ConfigDuration::from_mins(2).as_duration(),
+        Duration::from_secs(120)
+    );
+}
+
+#[test]
+fn zero_is_zero_and_nothing_else_is() {
+    assert!(ConfigDuration::ZERO.is_zero());
+    assert!(!ConfigDuration::from_millis(1).is_zero());
+}
+
+#[test]
+fn defaults_to_zero() {
+    assert_eq!(ConfigDuration::default(), ConfigDuration::ZERO);
+}
+
+#[test]
+fn orders_by_length() {
+    assert!(ConfigDuration::from_millis(999) < ConfigDuration::from_secs(1));
+    assert!(ConfigDuration::from_hours(24) == ConfigDuration::from_days(1));
+}
+
+#[test]
+fn checked_mul_multiplies_whole_milliseconds() {
+    assert_eq!(
+        ConfigDuration::from_millis(3_334).checked_mul(3),
+        Some(ConfigDuration::from_millis(10_002))
+    );
+}
+
+#[test]
+fn checked_mul_reports_overflow_as_none() {
+    assert_eq!(ConfigDuration::MAX.checked_mul(2), None);
+}
+
+#[test]
+fn formats_zero_as_zero_seconds() {
+    assert_eq!(format_duration(ConfigDuration::ZERO), "0s");
+}
+
+#[test]
+fn formats_each_unit() {
+    assert_eq!(format_duration(ConfigDuration::from_millis(250)), "250ms");
+    assert_eq!(format_duration(ConfigDuration::from_secs(30)), "30s");
+    assert_eq!(format_duration(ConfigDuration::from_mins(15)), "15m");
+    assert_eq!(format_duration(ConfigDuration::from_hours(4)), "4h");
+    assert_eq!(format_duration(ConfigDuration::from_days(7)), "7d");
+}
+
+#[test]
+fn formats_with_the_largest_units_and_omits_zero_components() {
+    assert_eq!(format_duration(ConfigDuration::from_secs(60)), "1m");
+    assert_eq!(format_duration(ConfigDuration::from_mins(90)), "1h30m");
+    assert_eq!(
+        format_duration(ConfigDuration::from_secs(25 * 3_600 + 1)),
+        "1d1h1s"
+    );
+    assert_eq!(
+        format_duration(ConfigDuration::from_millis(1500)),
+        "1s500ms"
+    );
+}
+
+#[test]
+fn formats_the_largest_duration_with_millisecond_precision() {
+    assert_eq!(
+        format_duration(ConfigDuration::MAX),
+        "213503982334601d7h15s999ms"
+    );
+}
+
+#[test]
+fn displays_in_the_canonical_form() {
+    assert_eq!(ConfigDuration::from_mins(90).to_string(), "1h30m");
+    assert_eq!(ConfigDuration::ZERO.to_string(), "0s");
+}
+
+#[test]
+fn parses_from_str() {
+    assert_eq!("1h30m".parse(), Ok(ConfigDuration::from_mins(90)));
+    assert_eq!(
+        "1h 30m".parse::<ConfigDuration>(),
+        Err(DurationError::UnexpectedCharacter {
+            input: "1h 30m".to_owned(),
+            character: ' '
+        })
+    );
+}
+
+const UNITS: [(&str, u64); 5] = [
+    ("d", 86_400_000),
+    ("h", 3_600_000),
+    ("m", 60_000),
+    ("s", 1_000),
+    ("ms", 1),
 ];
+
+fn whole_milliseconds(seconds: u64, millis: u64) -> ConfigDuration {
+    parse_duration(&format!("{seconds}s{millis}ms")).expect("seconds and milliseconds parse")
+}
 
 proptest! {
     #[test]
@@ -468,14 +555,14 @@ proptest! {
     ) {
         prop_assume!(counts.iter().any(Option::is_some));
         let mut input = String::new();
-        let mut expected = Duration::ZERO;
+        let mut expected = 0_u64;
         for ((unit, length), count) in UNITS.iter().zip(counts) {
             if let Some(count) = count {
                 write!(input, "{count}{unit}").unwrap();
-                expected += *length * count;
+                expected += length * u64::from(count);
             }
         }
-        prop_assert_eq!(parse_duration(&input), Ok(expected));
+        prop_assert_eq!(parse_duration(&input), Ok(ConfigDuration::from_millis(expected)));
     }
 
     #[test]
@@ -486,9 +573,9 @@ proptest! {
         let (unit, length) = UNITS[unit_index];
         let input = format!("{count}{unit}");
         let expected = if unit == "ms" {
-            Some(Duration::from_millis(count))
+            Some(ConfigDuration::from_millis(count))
         } else {
-            count.checked_mul(length.as_secs()).map(Duration::from_secs)
+            count.checked_mul(length / 1_000).map(ConfigDuration::from_secs)
         };
         let parsed = parse_duration(&input);
         if let Some(duration) = expected {
@@ -503,9 +590,8 @@ proptest! {
         seconds in any::<u64>(),
         millis in 0_u64..1_000,
     ) {
-        let duration = Duration::from_secs(seconds) + Duration::from_millis(millis);
-        let text = format_duration(duration).unwrap();
-        prop_assert_eq!(parse_duration(&text), Ok(duration));
+        let duration = whole_milliseconds(seconds, millis);
+        prop_assert_eq!(parse_duration(&format_duration(duration)), Ok(duration));
     }
 
     #[test]
@@ -513,7 +599,19 @@ proptest! {
         seconds in any::<u64>(),
         millis in 0_u64..1_000,
     ) {
-        let canonical = format_duration(Duration::from_secs(seconds) + Duration::from_millis(millis)).unwrap();
-        prop_assert_eq!(format_duration(parse_duration(&canonical).unwrap()), Ok(canonical));
+        let canonical = format_duration(whole_milliseconds(seconds, millis));
+        prop_assert_eq!(format_duration(parse_duration(&canonical).unwrap()), canonical);
+    }
+
+    #[test]
+    fn conversion_keeps_every_millisecond(
+        seconds in any::<u64>(),
+        millis in 0_u64..1_000,
+    ) {
+        let duration = whole_milliseconds(seconds, millis);
+        prop_assert_eq!(
+            Duration::from(duration),
+            Duration::from_secs(seconds) + Duration::from_millis(millis)
+        );
     }
 }

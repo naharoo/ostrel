@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use ostrel_config::{
-    AuthzDefaults, BackoffDefaults, CapsConfig, CelExpression, ClusterConfig, GroupOverride,
-    OpPolicyDefaults, RetryDefaults,
+    AuthzDefaults, BackoffDefaults, CapsConfig, CelExpression, ClusterConfig, ConfigDuration,
+    GroupOverride, OpPolicyDefaults, RetryDefaults,
 };
 use ostrel_proto::identifiers::{GroupName, OpId};
 use ostrel_proto::ostrel as proto;
@@ -96,7 +95,7 @@ fn empty_options_change_nothing() {
 #[test]
 fn cluster_default_overrides_the_builtin_value() {
     let defaults = OpPolicyDefaults {
-        timeout: Some(Duration::from_mins(1)),
+        timeout: Some(ConfigDuration::from_mins(1)),
         ..OpPolicyDefaults::default()
     };
 
@@ -104,7 +103,7 @@ fn cluster_default_overrides_the_builtin_value() {
 
     assert_eq!(
         policy.timeout,
-        Sourced::new(Duration::from_mins(1), SourceLayer::Cluster)
+        Sourced::new(ConfigDuration::from_mins(1), SourceLayer::Cluster)
     );
     assert_eq!(policy.delivery.source, SourceLayer::Builtin);
 }
@@ -112,7 +111,7 @@ fn cluster_default_overrides_the_builtin_value() {
 #[test]
 fn service_defaults_override_the_cluster_and_op_options_override_the_service() {
     let defaults = OpPolicyDefaults {
-        timeout: Some(Duration::from_mins(1)),
+        timeout: Some(ConfigDuration::from_mins(1)),
         ..OpPolicyDefaults::default()
     };
 
@@ -125,11 +124,11 @@ fn service_defaults_override_the_cluster_and_op_options_override_the_service() {
 
     assert_eq!(
         from_service.timeout,
-        Sourced::new(Duration::from_mins(2), SourceLayer::Service)
+        Sourced::new(ConfigDuration::from_mins(2), SourceLayer::Service)
     );
     assert_eq!(
         from_op.timeout,
-        Sourced::new(Duration::from_mins(3), SourceLayer::Op)
+        Sourced::new(ConfigDuration::from_mins(3), SourceLayer::Op)
     );
 }
 
@@ -235,7 +234,7 @@ fn message_fields_merge_field_by_field_across_layers() {
     assert_eq!(retry.max_attempts, Sourced::new(3, SourceLayer::Op));
     assert_eq!(
         retry.backoff.initial,
-        Sourced::new(Duration::from_secs(1), SourceLayer::Service)
+        Sourced::new(ConfigDuration::from_secs(1), SourceLayer::Service)
     );
     assert_eq!(
         retry.backoff.jitter,
@@ -243,7 +242,7 @@ fn message_fields_merge_field_by_field_across_layers() {
     );
     assert_eq!(
         retry.backoff.max,
-        Sourced::new(Duration::from_secs(10), SourceLayer::Builtin)
+        Sourced::new(ConfigDuration::from_secs(10), SourceLayer::Builtin)
     );
     assert_eq!(
         retry.prefer_different_responder.source,
@@ -361,7 +360,7 @@ fn optional_field_without_builtin_value_is_set_by_a_layer() {
 
     assert_eq!(
         policy.attempt_timeout,
-        Sourced::new(Some(Duration::from_secs(5)), SourceLayer::Op)
+        Sourced::new(Some(ConfigDuration::from_secs(5)), SourceLayer::Op)
     );
     assert_eq!(
         policy.stream.max_items,
@@ -634,8 +633,8 @@ fn overrides_without_ops_are_reported_with_the_cap_violations() {
         ..CapsConfig::default()
     };
     let defaults = OpPolicyDefaults {
-        timeout: Some(Duration::from_hours(5)),
-        attempt_timeout: Some(Duration::from_mins(1)),
+        timeout: Some(ConfigDuration::from_hours(5)),
+        attempt_timeout: Some(ConfigDuration::from_mins(1)),
         group_max_in_flight: Some(50),
         ..OpPolicyDefaults::default()
     };
@@ -654,9 +653,9 @@ fn overrides_without_ops_are_reported_with_the_cap_violations() {
             ClusterPolicyProblem::CapExceeded(CapViolation {
                 field: PolicyField::Timeout,
                 group: None,
-                value: ExceedingValue::Set(LimitValue::Duration(Duration::from_hours(5))),
+                value: ExceedingValue::Set(LimitValue::Duration(ConfigDuration::from_hours(5))),
                 cap: Cap::MaxTimeout,
-                cap_value: LimitValue::Duration(Duration::from_hours(4)),
+                cap_value: LimitValue::Duration(ConfigDuration::from_hours(4)),
                 source: SourceLayer::Cluster,
             }),
             ClusterPolicyProblem::OverrideWithoutOps {
@@ -696,8 +695,8 @@ fn group_override_glob_wildcard_matches_across_the_method_separator() {
 #[test]
 fn cluster_default_exceeding_a_cap_is_rejected() {
     let defaults = OpPolicyDefaults {
-        timeout: Some(Duration::from_hours(5)),
-        attempt_timeout: Some(Duration::from_mins(1)),
+        timeout: Some(ConfigDuration::from_hours(5)),
+        attempt_timeout: Some(ConfigDuration::from_mins(1)),
         ..OpPolicyDefaults::default()
     };
 
@@ -714,9 +713,9 @@ fn cluster_default_exceeding_a_cap_is_rejected() {
         [ClusterPolicyProblem::CapExceeded(CapViolation {
             field: PolicyField::Timeout,
             group: None,
-            value: ExceedingValue::Set(LimitValue::Duration(Duration::from_hours(5))),
+            value: ExceedingValue::Set(LimitValue::Duration(ConfigDuration::from_hours(5))),
             cap: Cap::MaxTimeout,
-            cap_value: LimitValue::Duration(Duration::from_hours(4)),
+            cap_value: LimitValue::Duration(ConfigDuration::from_hours(4)),
             source: SourceLayer::Cluster,
         })]
     );
@@ -725,7 +724,7 @@ fn cluster_default_exceeding_a_cap_is_rejected() {
 #[test]
 fn builtin_default_exceeding_a_lowered_cap_is_rejected() {
     let caps = CapsConfig {
-        max_timeout: Duration::from_secs(10),
+        max_timeout: ConfigDuration::from_secs(10),
         ..CapsConfig::default()
     };
 
@@ -743,9 +742,9 @@ fn builtin_default_exceeding_a_lowered_cap_is_rejected() {
             ClusterPolicyProblem::CapExceeded(CapViolation {
                 field: PolicyField::Timeout,
                 group: None,
-                value: ExceedingValue::Set(LimitValue::Duration(Duration::from_secs(30))),
+                value: ExceedingValue::Set(LimitValue::Duration(ConfigDuration::from_secs(30))),
                 cap: Cap::MaxTimeout,
-                cap_value: LimitValue::Duration(Duration::from_secs(10)),
+                cap_value: LimitValue::Duration(ConfigDuration::from_secs(10)),
                 source: SourceLayer::Builtin,
             }),
             ClusterPolicyProblem::CapExceeded(CapViolation {
@@ -753,10 +752,10 @@ fn builtin_default_exceeding_a_lowered_cap_is_rejected() {
                 group: None,
                 value: ExceedingValue::UnsetBoundedBy {
                     field: PolicyField::Timeout,
-                    bound: LimitValue::Duration(Duration::from_secs(30)),
+                    bound: LimitValue::Duration(ConfigDuration::from_secs(30)),
                 },
                 cap: Cap::MaxAttemptTimeout,
-                cap_value: LimitValue::Duration(Duration::from_secs(10)),
+                cap_value: LimitValue::Duration(ConfigDuration::from_secs(10)),
                 source: SourceLayer::Builtin,
             })
         ]
@@ -766,7 +765,7 @@ fn builtin_default_exceeding_a_lowered_cap_is_rejected() {
 #[test]
 fn builtin_unset_attempt_timeout_bounded_by_a_timeout_above_a_lowered_cap_is_rejected() {
     let caps = CapsConfig {
-        max_attempt_timeout: Some(Duration::from_secs(10)),
+        max_attempt_timeout: Some(ConfigDuration::from_secs(10)),
         ..CapsConfig::default()
     };
 
@@ -785,10 +784,10 @@ fn builtin_unset_attempt_timeout_bounded_by_a_timeout_above_a_lowered_cap_is_rej
             group: None,
             value: ExceedingValue::UnsetBoundedBy {
                 field: PolicyField::Timeout,
-                bound: LimitValue::Duration(Duration::from_secs(30)),
+                bound: LimitValue::Duration(ConfigDuration::from_secs(30)),
             },
             cap: Cap::MaxAttemptTimeout,
-            cap_value: LimitValue::Duration(Duration::from_secs(10)),
+            cap_value: LimitValue::Duration(ConfigDuration::from_secs(10)),
             source: SourceLayer::Builtin,
         })]
     );
@@ -825,11 +824,11 @@ fn builtin_unlimited_group_max_in_flight_is_rejected_once_the_cap_is_set() {
 #[test]
 fn cluster_default_lowered_below_a_lowered_cap_is_accepted() {
     let caps = CapsConfig {
-        max_timeout: Duration::from_secs(10),
+        max_timeout: ConfigDuration::from_secs(10),
         ..CapsConfig::default()
     };
     let defaults = OpPolicyDefaults {
-        timeout: Some(Duration::from_secs(10)),
+        timeout: Some(ConfigDuration::from_secs(10)),
         ..OpPolicyDefaults::default()
     };
 
@@ -881,8 +880,8 @@ fn every_exceeded_cap_is_reported_together() {
         ..CapsConfig::default()
     };
     let defaults = OpPolicyDefaults {
-        timeout: Some(Duration::from_hours(5)),
-        attempt_timeout: Some(Duration::from_mins(1)),
+        timeout: Some(ConfigDuration::from_hours(5)),
+        attempt_timeout: Some(ConfigDuration::from_mins(1)),
         group_max_in_flight: Some(50),
         ..OpPolicyDefaults::default()
     };
@@ -901,9 +900,9 @@ fn every_exceeded_cap_is_reported_together() {
             ClusterPolicyProblem::CapExceeded(CapViolation {
                 field: PolicyField::Timeout,
                 group: None,
-                value: ExceedingValue::Set(LimitValue::Duration(Duration::from_hours(5))),
+                value: ExceedingValue::Set(LimitValue::Duration(ConfigDuration::from_hours(5))),
                 cap: Cap::MaxTimeout,
-                cap_value: LimitValue::Duration(Duration::from_hours(4)),
+                cap_value: LimitValue::Duration(ConfigDuration::from_hours(4)),
                 source: SourceLayer::Cluster,
             }),
             ClusterPolicyProblem::CapExceeded(CapViolation {
@@ -959,5 +958,5 @@ caps:
         Sourced::new(CelExpression::new("true"), SourceLayer::Cluster)
     );
     assert_eq!(policy.group_max_in_flight.per_group.len(), 1);
-    assert_eq!(cluster.caps().max_timeout, Duration::from_mins(1));
+    assert_eq!(cluster.caps().max_timeout, ConfigDuration::from_mins(1));
 }

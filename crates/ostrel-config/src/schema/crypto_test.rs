@@ -1,5 +1,5 @@
+use crate::ConfigDuration;
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
@@ -15,12 +15,12 @@ fn payload_encryption_is_off_by_default() {
             static_keys: None,
             aws_kms: None,
             dek_rotation: DekRotationConfig {
-                max_age: Duration::from_hours(1),
+                max_age: ConfigDuration::from_hours(1),
                 max_uses: 16_777_216
             },
             dek_cache: DekCacheConfig {
                 max_entries: 10_000,
-                ttl: Duration::from_mins(5)
+                ttl: ConfigDuration::from_mins(5)
             },
         }
     );

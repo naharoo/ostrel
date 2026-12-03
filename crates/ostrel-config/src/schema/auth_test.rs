@@ -1,5 +1,5 @@
+use crate::ConfigDuration;
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
@@ -39,7 +39,7 @@ fn cel_limits_defaults_match_the_spec() {
         CelLimits {
             max_expression_length: 4096,
             max_cost: 100_000,
-            eval_timeout: Duration::from_millis(10)
+            eval_timeout: ConfigDuration::from_millis(10)
         }
     );
 }
@@ -61,7 +61,7 @@ fn user_issuer_defaults_match_the_spec() {
                 SigningAlgorithm::Es256,
                 SigningAlgorithm::EdDsa
             ],
-            clock_skew: Duration::from_secs(30),
+            clock_skew: ConfigDuration::from_secs(30),
             attributes: BTreeMap::new(),
             required_attributes: Vec::new(),
         }
@@ -135,9 +135,9 @@ fn user_jwks_defaults_match_the_spec() {
     assert_eq!(
         user.jwks,
         JwksConfig {
-            refresh_interval: Duration::from_mins(10),
-            min_refetch_interval: Duration::from_secs(30),
-            fetch_timeout: Duration::from_secs(5),
+            refresh_interval: ConfigDuration::from_mins(10),
+            min_refetch_interval: ConfigDuration::from_secs(30),
+            fetch_timeout: ConfigDuration::from_secs(5),
         }
     );
 }

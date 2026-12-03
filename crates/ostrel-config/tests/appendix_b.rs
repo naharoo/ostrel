@@ -1,7 +1,7 @@
 //! The spec's annotated example config must always load.
 
+use ostrel_config::ConfigDuration;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use ostrel_config::{
     BackendKind, ByteSize, CelExpression, ClusterConfig, DekScope, KeyProviderKind, ListenerKind,
@@ -70,7 +70,7 @@ fn appendix_b_listeners() {
     assert!(!public.require_client_auth);
     assert_eq!(
         public.http.as_ref().map(|http| http.max_sync_wait),
-        Some(Duration::from_secs(30))
+        Some(ConfigDuration::from_secs(30))
     );
 }
 
@@ -89,7 +89,7 @@ fn appendix_b_control_and_responders() {
     assert!(!config.control.mcp.allow_writes);
     assert_eq!(
         config.responders.heartbeat_interval,
-        Duration::from_secs(10)
+        ConfigDuration::from_secs(10)
     );
 }
 
@@ -98,7 +98,7 @@ fn appendix_b_defaults_caps_and_groups() {
     let config = appendix_b().unwrap();
     assert_eq!(
         config.defaults.op_policy.timeout,
-        Some(Duration::from_secs(30))
+        Some(ConfigDuration::from_secs(30))
     );
     assert_eq!(config.defaults.op_policy.stream.window_items, Some(64));
     assert_eq!(config.caps.max_capacity_per_session, 256);

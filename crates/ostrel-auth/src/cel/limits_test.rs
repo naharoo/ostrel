@@ -61,7 +61,7 @@ fn config_limits_convert() {
     let config = ostrel_config::CelLimits {
         max_expression_length: u32::MAX,
         max_cost: 7,
-        eval_timeout: SECOND,
+        eval_timeout: ostrel_config::ConfigDuration::from_secs(1),
     };
 
     let limits = CelLimits::try_from(&config).unwrap();
@@ -79,7 +79,7 @@ fn config_limits_are_validated() {
     let config = ostrel_config::CelLimits {
         max_expression_length: 4096,
         max_cost: 1000,
-        eval_timeout: Duration::ZERO,
+        eval_timeout: ostrel_config::ConfigDuration::ZERO,
     };
 
     assert_eq!(

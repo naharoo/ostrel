@@ -1,5 +1,5 @@
+use crate::ConfigDuration;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use super::*;
 use crate::test_support::{MINIMAL_CONFIG, parse_with};
@@ -246,8 +246,11 @@ fn unknown_keys_are_rejected_at_every_nesting_level() {
 fn compound_durations_are_accepted() {
     let config =
         parse_with("node:\n  drain_timeout: 1h30m\n  stream_drain_grace: 250ms\n").unwrap();
-    assert_eq!(config.node.drain_timeout, Duration::from_mins(90));
-    assert_eq!(config.node.stream_drain_grace, Duration::from_millis(250));
+    assert_eq!(config.node.drain_timeout, ConfigDuration::from_mins(90));
+    assert_eq!(
+        config.node.stream_drain_grace,
+        ConfigDuration::from_millis(250)
+    );
 }
 
 #[test]

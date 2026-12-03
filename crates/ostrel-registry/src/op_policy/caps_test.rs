@@ -1,6 +1,4 @@
-use std::time::Duration;
-
-use ostrel_config::{AuthzDefaults, ByteSize, CapsConfig, OpPolicyDefaults};
+use ostrel_config::{AuthzDefaults, ByteSize, CapsConfig, ConfigDuration, OpPolicyDefaults};
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel as proto;
 
@@ -140,7 +138,7 @@ fn attempt_timeout_is_capped_by_max_timeout_when_max_attempt_timeout_is_unset() 
 #[test]
 fn attempt_timeout_is_capped_by_max_attempt_timeout() {
     let caps = CapsConfig {
-        max_attempt_timeout: Some(Duration::from_mins(1)),
+        max_attempt_timeout: Some(ConfigDuration::from_mins(1)),
         ..CapsConfig::default()
     };
     let at = |text: &str| proto::OpOptions {
@@ -458,7 +456,7 @@ fn per_group_limit_is_capped_by_max_group_max_in_flight() {
 #[test]
 fn unset_attempt_timeout_is_bounded_by_the_timeout() {
     let caps = CapsConfig {
-        max_attempt_timeout: Some(Duration::from_mins(10)),
+        max_attempt_timeout: Some(ConfigDuration::from_mins(10)),
         ..CapsConfig::default()
     };
     let at = |text: &str| proto::OpOptions {
@@ -486,7 +484,7 @@ fn unset_attempt_timeout_is_bounded_by_the_timeout() {
 #[test]
 fn set_attempt_timeout_is_capped_on_its_own_even_below_a_longer_timeout() {
     let caps = CapsConfig {
-        max_attempt_timeout: Some(Duration::from_mins(10)),
+        max_attempt_timeout: Some(ConfigDuration::from_mins(10)),
         ..CapsConfig::default()
     };
     let options = proto::OpOptions {
@@ -604,7 +602,7 @@ fn every_exceeded_cap_is_reported_together_and_nothing_is_clamped() {
             Cap::MaxStreamWindowItems
         ]
     );
-    assert_eq!(policy.timeout.value, Duration::from_hours(5));
+    assert_eq!(policy.timeout.value, ConfigDuration::from_hours(5));
     assert_eq!(policy.max_redeliveries.value, 99);
 }
 
@@ -693,13 +691,6 @@ fn caps_exceeded_names_every_violation() {
          attempt_timeout = unset, bounded by timeout = 5h (from op) exceeds caps.max_attempt_timeout = 4h; \
          max_redeliveries = 11 (from op) exceeds caps.max_redeliveries = 10"
     );
-}
-
-#[test]
-fn sub_millisecond_duration_renders_exactly_instead_of_failing() {
-    let value = LimitValue::Duration(Duration::from_millis(1500) + Duration::from_nanos(1));
-
-    assert_eq!(value.to_string(), "1.500000001s");
 }
 
 #[test]

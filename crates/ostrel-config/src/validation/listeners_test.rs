@@ -1,4 +1,4 @@
-use std::time::Duration;
+use crate::ConfigDuration;
 
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
@@ -221,8 +221,8 @@ fn accepts_http_settings_on_http_listener() {
 #[test]
 fn rejects_zero_keepalive_interval_and_timeout() {
     let mut config = valid_config();
-    config.listeners[0].keepalive.interval = Duration::ZERO;
-    config.listeners[0].keepalive.timeout = Duration::ZERO;
+    config.listeners[0].keepalive.interval = ConfigDuration::ZERO;
+    config.listeners[0].keepalive.timeout = ConfigDuration::ZERO;
     assert_eq!(
         violations(&config),
         [
@@ -257,7 +257,7 @@ fn rejects_zero_connection_limits() {
 #[test]
 fn rejects_zero_sse_keepalive_interval() {
     let http = HttpListenerConfig {
-        sse_keepalive_interval: Duration::ZERO,
+        sse_keepalive_interval: ConfigDuration::ZERO,
         ..HttpListenerConfig::default()
     };
     assert_eq!(

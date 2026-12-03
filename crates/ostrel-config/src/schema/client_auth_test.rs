@@ -1,6 +1,6 @@
+use crate::ConfigDuration;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
@@ -16,7 +16,7 @@ fn client_auth_defaults_match_the_spec() {
             issuer: "https://ostrel".to_owned(),
             token_endpoint: None,
             audience: None,
-            token_ttl: Duration::from_mins(15),
+            token_ttl: ConfigDuration::from_mins(15),
             signing_keys: SecretRef::Env("OSTREL_SIGNING_KEYS".to_owned()),
             federation: Vec::new(),
             clients: Vec::new(),
@@ -132,7 +132,7 @@ client_id: claims.sub
                 "claims.sub.startsWith('system:serviceaccount:')"
             )),
             client_id: CelExpression::new("claims.sub"),
-            clock_skew: Duration::from_secs(30),
+            clock_skew: ConfigDuration::from_secs(30),
         }
     );
 }

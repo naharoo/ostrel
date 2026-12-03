@@ -1,4 +1,4 @@
-use std::time::Duration;
+use crate::ConfigDuration;
 
 use super::*;
 use crate::test_support::{valid_config, violation, violations};
@@ -23,7 +23,7 @@ fn rejects_empty_cluster_name() {
 fn reports_every_violation_in_file_order_not_only_the_first() {
     let mut config = valid_config();
     config.listeners.clear();
-    config.responders.heartbeat_interval = Duration::from_secs(11);
+    config.responders.heartbeat_interval = ConfigDuration::from_secs(11);
     config.crypto.payload_encryption.provider = KeyProviderKind::Static;
     config.housekeeping.reaper_batch = 0;
 
@@ -34,8 +34,8 @@ fn reports_every_violation_in_file_order_not_only_the_first() {
             (
                 "responders.heartbeat_interval",
                 ViolationKind::HeartbeatTooLong {
-                    heartbeat_interval: Duration::from_secs(11),
-                    lease_ttl: Duration::from_secs(30),
+                    heartbeat_interval: ConfigDuration::from_secs(11),
+                    lease_ttl: ConfigDuration::from_secs(30),
                 },
             ),
             (
@@ -63,6 +63,18 @@ fn display_names_every_violation_with_its_key() {
         "2 structural violations in the cluster config:\n\
          \x20 `cluster.name`: must not be empty\n\
          \x20 `responders.max_registrations_per_session`: must be greater than zero"
+    );
+}
+
+#[test]
+fn heartbeat_violation_displays_durations_in_the_config_grammar() {
+    let kind = ViolationKind::HeartbeatTooLong {
+        heartbeat_interval: ConfigDuration::from_millis(1_500),
+        lease_ttl: ConfigDuration::from_secs(4),
+    };
+    assert_eq!(
+        kind.to_string(),
+        "1s500ms is more than a third of `responders.lease_ttl` (4s)"
     );
 }
 

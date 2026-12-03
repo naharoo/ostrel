@@ -1,9 +1,9 @@
-use std::time::Duration;
+use crate::ConfigDuration;
 
 use crate::test_support::{valid_config, violation, violations};
 use crate::{ClusterConfig, HousekeepingConfig, ViolationKind};
 
-fn responders(lease_ttl: Duration, heartbeat_interval: Duration) -> ClusterConfig {
+fn responders(lease_ttl: ConfigDuration, heartbeat_interval: ConfigDuration) -> ClusterConfig {
     let mut config = valid_config();
     config.responders.lease_ttl = lease_ttl;
     config.responders.heartbeat_interval = heartbeat_interval;
@@ -11,8 +11,8 @@ fn responders(lease_ttl: Duration, heartbeat_interval: Duration) -> ClusterConfi
 }
 
 fn heartbeat_too_long(
-    heartbeat_interval: Duration,
-    lease_ttl: Duration,
+    heartbeat_interval: ConfigDuration,
+    lease_ttl: ConfigDuration,
 ) -> Vec<(String, ViolationKind)> {
     violation(
         "responders.heartbeat_interval",
@@ -25,14 +25,14 @@ fn heartbeat_too_long(
 
 #[test]
 fn heartbeat_of_exactly_a_third_of_lease_ttl_passes() {
-    let config = responders(Duration::from_secs(30), Duration::from_secs(10));
+    let config = responders(ConfigDuration::from_secs(30), ConfigDuration::from_secs(10));
     assert_eq!(violations(&config), []);
 }
 
 #[test]
 fn rejects_heartbeat_longer_than_a_third_of_lease_ttl() {
-    let lease_ttl = Duration::from_secs(30);
-    let heartbeat = Duration::from_secs(11);
+    let lease_ttl = ConfigDuration::from_secs(30);
+    let heartbeat = ConfigDuration::from_secs(11);
     assert_eq!(
         violations(&responders(lease_ttl, heartbeat)),
         heartbeat_too_long(heartbeat, lease_ttl)
@@ -41,12 +41,12 @@ fn rejects_heartbeat_longer_than_a_third_of_lease_ttl() {
 
 #[test]
 fn heartbeat_bound_is_exact_when_lease_ttl_is_not_divisible_by_three() {
-    let lease_ttl = Duration::from_secs(10);
+    let lease_ttl = ConfigDuration::from_secs(10);
     assert_eq!(
-        violations(&responders(lease_ttl, Duration::from_nanos(3_333_333_333))),
+        violations(&responders(lease_ttl, ConfigDuration::from_millis(3_333))),
         []
     );
-    let just_over = Duration::from_nanos(3_333_333_334);
+    let just_over = ConfigDuration::from_millis(3_334);
     assert_eq!(
         violations(&responders(lease_ttl, just_over)),
         heartbeat_too_long(just_over, lease_ttl)
@@ -55,17 +55,17 @@ fn heartbeat_bound_is_exact_when_lease_ttl_is_not_divisible_by_three() {
 
 #[test]
 fn heartbeat_too_large_to_triple_is_rejected_without_overflow() {
-    let lease_ttl = Duration::from_secs(30);
+    let lease_ttl = ConfigDuration::from_secs(30);
     assert_eq!(
-        violations(&responders(lease_ttl, Duration::MAX)),
-        heartbeat_too_long(Duration::MAX, lease_ttl)
+        violations(&responders(lease_ttl, ConfigDuration::MAX)),
+        heartbeat_too_long(ConfigDuration::MAX, lease_ttl)
     );
 }
 
 #[test]
 fn rejects_zero_lease_ttl_and_heartbeat() {
     assert_eq!(
-        violations(&responders(Duration::ZERO, Duration::ZERO)),
+        violations(&responders(ConfigDuration::ZERO, ConfigDuration::ZERO)),
         [
             ("responders.lease_ttl", ViolationKind::NotPositive),
             ("responders.heartbeat_interval", ViolationKind::NotPositive),
@@ -91,19 +91,23 @@ fn rejects_zero_max_registrations_per_session() {
 fn rejects_each_zero_housekeeping_interval_and_batch() {
     type SetZero = fn(&mut HousekeepingConfig);
     let cases: [(&str, SetZero); 8] = [
-        ("reaper_interval", |h| h.reaper_interval = Duration::ZERO),
+        ("reaper_interval", |h| {
+            h.reaper_interval = ConfigDuration::ZERO
+        }),
         ("reaper_batch", |h| h.reaper_batch = 0),
-        ("sweep_interval", |h| h.sweep_interval = Duration::ZERO),
+        ("sweep_interval", |h| {
+            h.sweep_interval = ConfigDuration::ZERO
+        }),
         ("sweep_batch", |h| h.sweep_batch = 0),
-        ("poll_interval", |h| h.poll_interval = Duration::ZERO),
+        ("poll_interval", |h| h.poll_interval = ConfigDuration::ZERO),
         ("contracts_poll_interval", |h| {
-            h.contracts_poll_interval = Duration::ZERO;
+            h.contracts_poll_interval = ConfigDuration::ZERO;
         }),
         ("wait_recheck_interval", |h| {
-            h.wait_recheck_interval = Duration::ZERO;
+            h.wait_recheck_interval = ConfigDuration::ZERO;
         }),
         ("invoke_keepalive_interval", |h| {
-            h.invoke_keepalive_interval = Duration::ZERO;
+            h.invoke_keepalive_interval = ConfigDuration::ZERO;
         }),
     ];
     for (key, set_zero) in cases {
@@ -120,8 +124,8 @@ fn rejects_each_zero_housekeeping_interval_and_batch() {
 #[test]
 fn zero_graces_are_allowed() {
     let mut config = valid_config();
-    config.housekeeping.dispatch_grace = Duration::ZERO;
-    config.housekeeping.claim_grace = Duration::ZERO;
-    config.housekeeping.stop_grace = Some(Duration::ZERO);
+    config.housekeeping.dispatch_grace = ConfigDuration::ZERO;
+    config.housekeeping.claim_grace = ConfigDuration::ZERO;
+    config.housekeeping.stop_grace = Some(ConfigDuration::ZERO);
     assert_eq!(violations(&config), []);
 }

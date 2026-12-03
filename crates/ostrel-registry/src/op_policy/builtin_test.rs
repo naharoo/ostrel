@@ -1,5 +1,5 @@
+use ostrel_config::ConfigDuration;
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use ostrel_config::{AuthzDefaults, ByteSize, CelExpression};
 use ostrel_proto::ostrel::collect::Policy as CollectPolicy;
@@ -31,9 +31,9 @@ fn builtin_dispatch_is_unicast_and_delivery_at_most_once() {
 fn builtin_timeouts_are_30s_no_attempt_timeout_and_no_wait_for_responder() {
     let policy = builtin_policy();
 
-    assert_eq!(policy.timeout.value, Duration::from_secs(30));
+    assert_eq!(policy.timeout.value, ConfigDuration::from_secs(30));
     assert_eq!(policy.attempt_timeout.value, None);
-    assert_eq!(policy.wait_for_responder.value, Duration::ZERO);
+    assert_eq!(policy.wait_for_responder.value, ConfigDuration::ZERO);
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn builtin_idempotency_has_no_key_a_1h_window_the_default_scope_and_256kib_cache
     let idempotency = builtin_policy().idempotency;
 
     assert_eq!(idempotency.key_source.value, None);
-    assert_eq!(idempotency.window.value, Duration::from_hours(1));
+    assert_eq!(idempotency.window.value, ConfigDuration::from_hours(1));
     assert_eq!(
         idempotency.scope.value,
         CelExpression::new(DEFAULT_SCOPE_EXPRESSION)
@@ -57,9 +57,12 @@ fn builtin_retry_makes_one_attempt_with_full_jitter_exponential_backoff() {
     let retry = builtin_policy().retry;
 
     assert_eq!(retry.max_attempts.value, 1);
-    assert_eq!(retry.backoff.initial.value, Duration::from_millis(200));
+    assert_eq!(
+        retry.backoff.initial.value,
+        ConfigDuration::from_millis(200)
+    );
     assert!((retry.backoff.multiplier.value - 2.0).abs() < f64::EPSILON);
-    assert_eq!(retry.backoff.max.value, Duration::from_secs(10));
+    assert_eq!(retry.backoff.max.value, ConfigDuration::from_secs(10));
     assert_eq!(retry.backoff.jitter.value, Jitter::Full);
     assert_eq!(retry.retry_on.value, []);
     assert!(retry.prefer_different_responder.value);
@@ -118,7 +121,7 @@ fn builtin_stream_limits() {
     assert_eq!(stream.window_bytes.value, ByteSize::from_mib(1));
     assert_eq!(stream.max_item_bytes.value, ByteSize::from_mib(1));
     assert_eq!(stream.max_items.value, None);
-    assert_eq!(stream.idle_timeout.value, Duration::from_mins(5));
+    assert_eq!(stream.idle_timeout.value, ConfigDuration::from_mins(5));
     assert!(stream.validate_items.value);
 }
 
@@ -147,7 +150,7 @@ fn builtin_group_max_in_flight_is_unlimited_without_group_overrides() {
 fn builtin_result_retention_is_15m() {
     assert_eq!(
         builtin_policy().result_retention.value,
-        Duration::from_mins(15)
+        ConfigDuration::from_mins(15)
     );
 }
 

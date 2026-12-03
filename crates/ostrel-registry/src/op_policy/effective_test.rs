@@ -1,5 +1,5 @@
+use ostrel_config::ConfigDuration;
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use ostrel_config::{ByteSize, CelExpression};
 use ostrel_proto::ostrel::Quota;
@@ -20,17 +20,17 @@ fn layer_setting_every_field(source: SourceLayer) -> PolicyLayer {
         source,
         dispatch: Some(Dispatch::Broadcast),
         delivery: Some(Delivery::AtLeastOnce),
-        timeout: Some(Duration::from_mins(1)),
-        attempt_timeout: Some(Duration::from_secs(20)),
-        wait_for_responder: Some(Duration::from_secs(5)),
+        timeout: Some(ConfigDuration::from_mins(1)),
+        attempt_timeout: Some(ConfigDuration::from_secs(20)),
+        wait_for_responder: Some(ConfigDuration::from_secs(5)),
         idempotency_key_source: Some(IdempotencyKeySource::Header),
-        idempotency_window: Some(Duration::from_hours(2)),
+        idempotency_window: Some(ConfigDuration::from_hours(2)),
         idempotency_scope: Some(CelExpression::new("tenant")),
         idempotency_max_cached_result_bytes: Some(ByteSize::from_kib(8)),
         retry_max_attempts: Some(3),
-        retry_backoff_initial: Some(Duration::from_millis(100)),
+        retry_backoff_initial: Some(ConfigDuration::from_millis(100)),
         retry_backoff_multiplier: Some(1.5),
-        retry_backoff_max: Some(Duration::from_secs(5)),
+        retry_backoff_max: Some(ConfigDuration::from_secs(5)),
         retry_backoff_jitter: Some(Jitter::Equal),
         retry_on: vec![RetryOn::Overloaded],
         retry_prefer_different_responder: Some(false),
@@ -49,14 +49,14 @@ fn layer_setting_every_field(source: SourceLayer) -> PolicyLayer {
         stream_window_bytes: Some(ByteSize::from_kib(4)),
         stream_max_item_bytes: Some(ByteSize::from_kib(1)),
         stream_max_items: Some(100),
-        stream_idle_timeout: Some(Duration::from_secs(30)),
+        stream_idle_timeout: Some(ConfigDuration::from_secs(30)),
         stream_validate_items: Some(false),
-        progress_interval: Some(Duration::from_secs(10)),
+        progress_interval: Some(ConfigDuration::from_secs(10)),
         quotas: vec![Quota::default()],
         max_request_bytes: Some(ByteSize::from_kib(2)),
         max_response_bytes: Some(ByteSize::from_kib(4)),
         group_max_in_flight: Some(50),
-        result_retention: Some(Duration::from_hours(1)),
+        result_retention: Some(ConfigDuration::from_hours(1)),
         encrypt_payloads: Some(true),
         inspectable: Some(true),
         log_payloads: Some(true),
@@ -95,7 +95,7 @@ fn every_set_field_replaces_its_value() {
     assert_eq!(policy.dispatch, service(Dispatch::Broadcast));
     assert_eq!(
         policy.attempt_timeout,
-        Sourced::new(Some(Duration::from_secs(20)), SourceLayer::Service)
+        Sourced::new(Some(ConfigDuration::from_secs(20)), SourceLayer::Service)
     );
     assert_eq!(
         policy.idempotency.key_source,
@@ -123,14 +123,14 @@ fn every_set_field_replaces_its_value() {
 fn a_later_layer_wins_over_an_earlier_one() {
     let mut policy = builtin_policy();
     let mut op = PolicyLayer::empty(SourceLayer::Op);
-    op.timeout = Some(Duration::from_mins(3));
+    op.timeout = Some(ConfigDuration::from_mins(3));
 
     policy.overlay(layer_setting_every_field(SourceLayer::Service));
     policy.overlay(op);
 
     assert_eq!(
         policy.timeout,
-        Sourced::new(Duration::from_mins(3), SourceLayer::Op)
+        Sourced::new(ConfigDuration::from_mins(3), SourceLayer::Op)
     );
     assert_eq!(policy.delivery.source, SourceLayer::Service);
 }
