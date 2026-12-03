@@ -69,7 +69,7 @@ fn a_json_body_that_is_not_json_is_refused() {
     assert_eq!(
         from_json(&json("not json")).err(),
         Some(UploadError::InvalidJson {
-            detail: "expected value at line 1 column 1".to_owned()
+            detail: "expected ident at line 1 column 2".to_owned()
         })
     );
 }
