@@ -23,7 +23,7 @@ impl BreakingChange {
 pub enum BreakingChangeKind {
     #[error("the message was deleted")]
     MessageDeleted,
-    #[error("field {number} was deleted without reserving its number or its name")]
+    #[error("field {number} was deleted without reserving both its number and its name")]
     FieldDeleted { number: u32 },
     #[error("field number {number} was reserved and is used again")]
     FieldNumberReused { number: u32 },
