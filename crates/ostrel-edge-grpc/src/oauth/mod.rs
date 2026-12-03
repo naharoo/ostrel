@@ -1,7 +1,109 @@
+//! The OAuth routes a listener with `serve_oauth` serves next to the gateway service: the token endpoint, the
+//! authorization server metadata under both well-known paths, and the JWKS of the signing keys.
+
 mod response;
 #[cfg(test)]
 mod test_support;
 mod token_form;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use axum::Json;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use ostrel_auth::client::{
+    AUTHORIZATION_SERVER_METADATA_PATH, AuthorizationServerMetadata, ClientAuth, JWKS_PATH,
+    OPENID_CONFIGURATION_PATH, TOKEN_ENDPOINT_PATH, TokenEndpointError, TokenEndpointLimits,
+};
+use serde_json::Value;
+
+use self::response::{OAuthErrorResponse, token_response};
+use self::token_form::{TOKEN_REQUEST_BODY_LIMIT, TokenFormError, parse_token_request};
+
+/// Reads the current time; `SystemTime::now` in production.
+pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+
+/// What the OAuth routes of one node share: the client auth, the node's token endpoint limits (one set for every
+/// listener and the control port) and the metadata document.
+#[derive(Clone)]
+pub struct OAuthRoutes {
+    client_auth: Arc<ClientAuth>,
+    limits: Arc<TokenEndpointLimits>,
+    metadata: Arc<Value>,
+    now: WallClock,
+}
+
+impl OAuthRoutes {
+    pub fn new(
+        client_auth: Arc<ClientAuth>,
+        limits: Arc<TokenEndpointLimits>,
+        metadata: &AuthorizationServerMetadata,
+        now: WallClock,
+    ) -> Self {
+        Self {
+            client_auth,
+            limits,
+            metadata: Arc::new(metadata.document()),
+            now,
+        }
+    }
+
+    /// The token endpoint limits requests by the peer's address, so the router must be served with
+    /// `into_make_service_with_connect_info::<SocketAddr>()`; without it every token request is a 500.
+    pub fn into_router(self) -> Router {
+        Router::new()
+            .route(
+                TOKEN_ENDPOINT_PATH,
+                post(token).layer(DefaultBodyLimit::max(TOKEN_REQUEST_BODY_LIMIT)),
+            )
+            .route(AUTHORIZATION_SERVER_METADATA_PATH, get(metadata))
+            .route(OPENID_CONFIGURATION_PATH, get(metadata))
+            .route(JWKS_PATH, get(jwks))
+            .with_state(self)
+    }
+}
+
+async fn token(
+    State(routes): State<OAuthRoutes>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let now = (routes.now)();
+    if let Err(limited) = routes.limits.admit_source(peer.ip(), now) {
+        return OAuthErrorResponse::from(&TokenEndpointError::from(limited)).into_response();
+    }
+    let request = body
+        .map_err(|_unreadable| TokenFormError::UnreadableBody)
+        .and_then(|body| parse_token_request(&headers, &body));
+    let request = match request {
+        Ok(request) => request,
+        Err(malformed) => return OAuthErrorResponse::from(&malformed).into_response(),
+    };
+    match routes
+        .client_auth
+        .issue_token(&request, &routes.limits, now)
+        .await
+    {
+        Ok(issued) => token_response(&issued),
+        Err(refusal) => OAuthErrorResponse::from(&refusal).into_response(),
+    }
+}
+
+async fn metadata(State(routes): State<OAuthRoutes>) -> Response {
+    Json(routes.metadata.as_ref()).into_response()
+}
+
+async fn jwks(State(routes): State<OAuthRoutes>) -> Response {
+    Json(routes.client_auth.jwks()).into_response()
+}
 
 #[cfg(test)]
 #[path = "mod_test.rs"]
