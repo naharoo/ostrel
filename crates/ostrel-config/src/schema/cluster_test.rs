@@ -243,11 +243,24 @@ fn unknown_keys_are_rejected_at_every_nesting_level() {
 }
 
 #[test]
-fn humantime_durations_are_accepted() {
+fn compound_durations_are_accepted() {
     let config =
-        parse_with("node:\n  drain_timeout: 1h 30m\n  stream_drain_grace: 250ms\n").unwrap();
+        parse_with("node:\n  drain_timeout: 1h30m\n  stream_drain_grace: 250ms\n").unwrap();
     assert_eq!(config.node.drain_timeout, Duration::from_mins(90));
     assert_eq!(config.node.stream_drain_grace, Duration::from_millis(250));
+}
+
+#[test]
+fn duration_with_space_between_components_is_rejected() {
+    let error = parse_with("node:\n  drain_timeout: 1h 30m\n").unwrap_err();
+    assert!(error.message().contains("expected a duration"), "{error}");
+    assert!(
+        error
+            .message()
+            .contains("unexpected character ' ' in duration `1h 30m`"),
+        "{error}"
+    );
+    assert_eq!(error.location().map(|l| l.line), Some(10), "{error}");
 }
 
 #[test]
