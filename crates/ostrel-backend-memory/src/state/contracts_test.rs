@@ -79,16 +79,16 @@ fn revision_numbers_count_per_contract_and_the_sequence_counts_globally() {
         results,
         [
             PutRevision::Written {
-                seq: 1,
-                revision: 1
+                seq: seq(1),
+                revision: rev(1)
             },
             PutRevision::Written {
-                seq: 2,
-                revision: 1
+                seq: seq(2),
+                revision: rev(1)
             },
             PutRevision::Written {
-                seq: 3,
-                revision: 2
+                seq: seq(3),
+                revision: rev(2)
             },
         ]
     );
@@ -264,16 +264,16 @@ fn deleting_keeps_the_last_revision_number_for_the_next_push() {
     assert_eq!(
         deleted,
         PutRevision::Written {
-            seq: 3,
-            revision: 2
+            seq: seq(3),
+            revision: rev(2)
         }
     );
     assert_eq!(again, PutRevision::Unchanged { revision: rev(2) });
     assert_eq!(
         pushed,
         PutRevision::Written {
-            seq: 4,
-            revision: 3
+            seq: seq(4),
+            revision: rev(3)
         }
     );
 }

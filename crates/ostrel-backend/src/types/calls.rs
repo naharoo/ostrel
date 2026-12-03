@@ -11,6 +11,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
+use super::contracts::RevisionNumber;
 use super::opaque_id::{ClaimId, SessionId};
 
 /// Everything `admit` needs to create a call atomically.
@@ -145,7 +146,7 @@ pub struct ClaimRequest {
 pub struct Invocation {
     pub attempt_ref: AttemptRef,
     pub op: OpId,
-    pub revision: u32,
+    pub revision: RevisionNumber,
     pub exchange_pattern: ExchangePattern,
     pub deadline: Ts,
     pub idempotency_key: Option<String>,

@@ -1,15 +1,94 @@
+use std::fmt;
+use std::num::NonZeroU32;
+
 use bytes::Bytes;
+use ostrel_proto::canonical_descriptor_set::ContentHash;
 use ostrel_proto::identifiers::{ContractPackage, Ts};
 
-/// The global contracts change sequence, advanced by every revision write and contract deletion.
-pub type Seq = u64;
+/// The global contracts change sequence: 0 before the first change, advanced by one by every revision write
+/// and contract deletion.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Seq(u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SeqError {
+    #[error("the contracts change sequence is exhausted")]
+    Exhausted,
+}
+
+impl Seq {
+    pub const ZERO: Self = Self(0);
+
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
+    pub fn next(self) -> Result<Self, SeqError> {
+        self.0.checked_add(1).map(Self).ok_or(SeqError::Exhausted)
+    }
+}
+
+impl From<u64> for Seq {
+    fn from(number: u64) -> Self {
+        Self(number)
+    }
+}
+
+impl fmt::Display for Seq {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// The number of a revision within its contract: 1 for the first, one more for each later one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RevisionNumber(NonZeroU32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RevisionNumberError {
+    #[error("revision numbers start at 1")]
+    Zero,
+    #[error("the revision numbers of the contract are exhausted")]
+    Exhausted,
+}
+
+impl RevisionNumber {
+    pub const FIRST: Self = Self(NonZeroU32::MIN);
+
+    pub fn get(self) -> u32 {
+        self.0.get()
+    }
+
+    pub fn next(self) -> Result<Self, RevisionNumberError> {
+        self.0
+            .checked_add(1)
+            .map(Self)
+            .ok_or(RevisionNumberError::Exhausted)
+    }
+}
+
+impl TryFrom<u32> for RevisionNumber {
+    type Error = RevisionNumberError;
+
+    fn try_from(number: u32) -> Result<Self, Self::Error> {
+        NonZeroU32::new(number)
+            .map(Self)
+            .ok_or(RevisionNumberError::Zero)
+    }
+}
+
+impl fmt::Display for RevisionNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// A revision to store: the canonical descriptor set of a contract with its content hash and push metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevisionWrite {
     pub package: ContractPackage,
-    /// `"sha256:"` + hex of `descriptor_set`.
-    pub content_hash: String,
+    /// The content hash of `descriptor_set`.
+    pub content_hash: ContentHash,
     pub descriptor_set: Bytes,
     /// The control-plane principal that pushed it.
     pub pushed_by: String,
@@ -20,9 +99,8 @@ pub struct RevisionWrite {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevisionMeta {
     pub package: ContractPackage,
-    /// Starts at 1 per contract.
-    pub revision: u32,
-    pub content_hash: String,
+    pub revision: RevisionNumber,
+    pub content_hash: ContentHash,
     pub pushed_by: String,
     pub pushed_at: Ts,
     pub forced: bool,
@@ -39,11 +117,11 @@ pub struct Revision {
 pub enum PutRevision {
     Written {
         seq: Seq,
-        revision: u32,
+        revision: RevisionNumber,
     },
     /// The content hash equals the latest revision's: nothing was written.
     Unchanged {
-        revision: u32,
+        revision: RevisionNumber,
     },
     /// Another write advanced the sequence since the caller read it.
     SeqMismatch {

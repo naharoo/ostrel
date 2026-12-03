@@ -21,8 +21,8 @@ use crate::types::{
     Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
     EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
     NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionWrite, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Clock, ManualClock, Result};
 
@@ -77,7 +77,7 @@ impl RecordingBackend {
         Invocation {
             attempt_ref,
             op: "acme.orders.v1.Orders/Create".parse().unwrap(),
-            revision: 1,
+            revision: RevisionNumber::FIRST,
             exchange_pattern: ExchangePattern::RequestResponse,
             deadline: Ts::UNIX_EPOCH,
             idempotency_key: None,
@@ -146,7 +146,11 @@ impl Backend for RecordingBackend {
         self.refuse("contracts")
     }
 
-    async fn revision(&self, _package: &ContractPackage, _rev: u32) -> Result<Option<Revision>> {
+    async fn revision(
+        &self,
+        _package: &ContractPackage,
+        _rev: RevisionNumber,
+    ) -> Result<Option<Revision>> {
         self.refuse("revision")
     }
 

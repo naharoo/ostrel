@@ -8,8 +8,8 @@ use ostrel_backend::types::{
     Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
     EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
     NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionWrite, Seq, SessionId, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
+    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_proto::identifiers::{
@@ -37,7 +37,7 @@ pub struct MemoryBackend {
 
 impl MemoryBackend {
     /// A Backend without state whose time comes from `clock`.
-    pub fn new<C: Clock + 'static>(clock: Arc<C>) -> Self {
+    pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
             clock,
             state: Mutex::new(State::default()),
@@ -103,7 +103,7 @@ impl Backend for MemoryBackend {
 
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
         let (mut state, now) = self.lock_at_now()?;
-        let put = state.contracts.put_revision(w, expect_seq, now);
+        let put = state.contracts.put_revision(w, expect_seq, now)?;
         publish_contract_change(&mut state, put);
         Ok(put)
     }
@@ -123,7 +123,11 @@ impl Backend for MemoryBackend {
         Ok(self.lock()?.contracts.changes(since))
     }
 
-    async fn revision(&self, package: &ContractPackage, rev: u32) -> Result<Option<Revision>> {
+    async fn revision(
+        &self,
+        package: &ContractPackage,
+        rev: RevisionNumber,
+    ) -> Result<Option<Revision>> {
         Ok(self.lock()?.contracts.revision(package, rev))
     }
 

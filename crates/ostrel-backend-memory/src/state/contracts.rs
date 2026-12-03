@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    ContractChange, ContractChanges, PutRevision, Revision, RevisionMeta, RevisionWrite, Seq,
+    ContractChange, ContractChanges, PutRevision, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, Seq,
 };
 use ostrel_proto::identifiers::{ContractPackage, Ts};
 
@@ -15,10 +16,10 @@ pub(crate) struct ContractsState {
 
 /// A contract that has had at least one revision. Deleting it removes its revisions but keeps its last
 /// revision number, so a revision number is never reused for other content.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Contract {
-    revisions: BTreeMap<u32, Revision>,
-    last_revision: u32,
+    revisions: BTreeMap<RevisionNumber, Revision>,
+    last_revision: RevisionNumber,
     changed_at: Seq,
 }
 
@@ -39,12 +40,23 @@ impl Contract {
 pub(crate) enum ContractsError {
     #[error("contract {package} has never had a revision")]
     Unknown { package: ContractPackage },
+    #[error("the contracts change sequence is exhausted")]
+    SeqExhausted,
+    #[error("the revision numbers of contract {package} are exhausted")]
+    RevisionsExhausted { package: ContractPackage },
 }
 
 impl From<ContractsError> for BackendError {
     fn from(error: ContractsError) -> Self {
-        Self::Invalid {
-            detail: error.to_string(),
+        match error {
+            ContractsError::Unknown { .. } => Self::Invalid {
+                detail: error.to_string(),
+            },
+            ContractsError::SeqExhausted | ContractsError::RevisionsExhausted { .. } => {
+                Self::Internal {
+                    source: Box::new(error),
+                }
+            }
         }
     }
 }
@@ -57,26 +69,43 @@ impl ContractsState {
         w: RevisionWrite,
         expect_seq: Seq,
         now: Ts,
-    ) -> PutRevision {
-        let latest = self.contracts.get(&w.package).and_then(Contract::latest);
-        if let Some(latest) = latest.filter(|latest| latest.meta.content_hash == w.content_hash) {
-            return PutRevision::Unchanged {
+    ) -> Result<PutRevision, ContractsError> {
+        let contract = self.contracts.get(&w.package);
+        if let Some(latest) = contract
+            .and_then(Contract::latest)
+            .filter(|latest| latest.meta.content_hash == w.content_hash)
+        {
+            return Ok(PutRevision::Unchanged {
                 revision: latest.meta.revision,
-            };
+            });
         }
         if expect_seq != self.seq {
-            return PutRevision::SeqMismatch { current: self.seq };
+            return Ok(PutRevision::SeqMismatch { current: self.seq });
         }
-        self.seq += 1;
-        let seq = self.seq;
-        let contract = self.contracts.entry(w.package.clone()).or_default();
-        contract.last_revision += 1;
+        let seq = next_seq(self.seq)?;
+        let revision = match contract {
+            Some(contract) => contract.last_revision.next().map_err(|_exhausted| {
+                ContractsError::RevisionsExhausted {
+                    package: w.package.clone(),
+                }
+            })?,
+            None => RevisionNumber::FIRST,
+        };
+        self.seq = seq;
+        let contract = self
+            .contracts
+            .entry(w.package.clone())
+            .or_insert_with(|| Contract {
+                revisions: BTreeMap::new(),
+                last_revision: revision,
+                changed_at: seq,
+            });
+        contract.last_revision = revision;
         contract.changed_at = seq;
-        let revision = contract.last_revision;
         contract
             .revisions
             .insert(revision, stored(w, revision, now));
-        PutRevision::Written { seq, revision }
+        Ok(PutRevision::Written { seq, revision })
     }
 
     /// A deleted contract is checked before the sequence, so a replayed deletion is unchanged rather than a
@@ -101,19 +130,18 @@ impl ContractsState {
         if expect_seq != current {
             return Ok(PutRevision::SeqMismatch { current });
         }
-        self.seq += 1;
+        let seq = next_seq(current)?;
         contract.revisions.clear();
-        contract.changed_at = self.seq;
-        Ok(PutRevision::Written {
-            seq: self.seq,
-            revision: contract.last_revision,
-        })
+        contract.changed_at = seq;
+        let revision = contract.last_revision;
+        self.seq = seq;
+        Ok(PutRevision::Written { seq, revision })
     }
 
     /// A `since` ahead of the sequence means the caller saw changes this Backend no longer has, so it gets
     /// every contract rather than nothing.
     pub(crate) fn changes(&self, since: Seq) -> ContractChanges {
-        let since = if since > self.seq { 0 } else { since };
+        let since = if since > self.seq { Seq::ZERO } else { since };
         let mut changed: Vec<(Seq, ContractChange)> = self
             .contracts
             .iter()
@@ -127,7 +155,11 @@ impl ContractsState {
         }
     }
 
-    pub(crate) fn revision(&self, package: &ContractPackage, revision: u32) -> Option<Revision> {
+    pub(crate) fn revision(
+        &self,
+        package: &ContractPackage,
+        revision: RevisionNumber,
+    ) -> Option<Revision> {
         self.contracts
             .get(package)
             .and_then(|contract| contract.revisions.get(&revision))
@@ -146,7 +178,13 @@ impl ContractsState {
     }
 }
 
-fn stored(w: RevisionWrite, revision: u32, pushed_at: Ts) -> Revision {
+fn next_seq(current: Seq) -> Result<Seq, ContractsError> {
+    current
+        .next()
+        .map_err(|_exhausted| ContractsError::SeqExhausted)
+}
+
+fn stored(w: RevisionWrite, revision: RevisionNumber, pushed_at: Ts) -> Revision {
     Revision {
         meta: RevisionMeta {
             package: w.package,
