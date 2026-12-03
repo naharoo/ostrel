@@ -95,8 +95,9 @@ pub trait Backend: Send + Sync + 'static {
         // Every attempt-ending effect removes the attempt from the group in-flight set and its expiry entries.
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
         // node/reaper-produced outcomes, each with core-computed Next:
-        // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired, WaitExpired, Deadline,
+        // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, WaitExpired, Deadline,
         //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, Fail{outcome}}
+        //   QueueExpired carries the core's OVERLOADED or NO_RESPONDERS (§11.5 step 4), so `next` can depend on it
         //   + target (attempt ref or call/branch)
         //   + Next::{Final, RetryAt, Redeliver{queue_expires_at}, Stop{pending_outcome}, StopAndRetryAt}
         // Next::Stop / StopAndRetryAt put a running attempt into stopping (§11.10); a StopGrace entry is added

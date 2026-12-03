@@ -215,7 +215,12 @@ fn an_attempt_of_a_branch_is_sent_with_its_branch() {
 
 #[test]
 fn a_queue_expiry_is_not_implemented_yet() {
-    let resolve = of_attempt(ResolveReason::QueueExpired, Next::Final);
+    let resolve = of_attempt(
+        ResolveReason::QueueExpired {
+            outcome: Outcome::default(),
+        },
+        Next::Final,
+    );
 
     let error = Resolving::new(&resolve).unwrap_err();
 

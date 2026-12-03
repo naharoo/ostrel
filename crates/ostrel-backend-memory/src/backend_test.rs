@@ -9,6 +9,7 @@ use ostrel_backend::types::{DedupSpec, QuotaCheck, ResolveReason, ResolveTarget,
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 
 use super::*;
@@ -339,7 +340,12 @@ async fn a_queue_expiry_resolution_is_not_implemented_yet() {
 
     let error = backend
         .resolve(Resolve {
-            reason: ResolveReason::QueueExpired,
+            reason: ResolveReason::QueueExpired {
+                outcome: Outcome {
+                    code: OutcomeCode::Overloaded.into(),
+                    ..Outcome::default()
+                },
+            },
             target: ResolveTarget::Call(CallId::generate()),
             next: Next::Final,
         })

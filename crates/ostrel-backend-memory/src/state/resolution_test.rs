@@ -3,7 +3,7 @@ use ostrel_proto::identifiers::{Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::*;
-use crate::state::outcomes::DecidedOutcomeError;
+use crate::state::outcomes::{DecidedOutcomeError, of_code};
 use crate::state::test_support::{
     CLAIMED_AT, LEASE_ENDS, attempt, create, drain, due, group, new_call, run, ts,
 };
@@ -63,7 +63,9 @@ fn timed_call() -> NewCall {
 fn a_queue_expiry_is_not_implemented_yet() {
     let mut state = State::default();
     let resolve = of_attempt(
-        ResolveReason::QueueExpired,
+        ResolveReason::QueueExpired {
+            outcome: of_code(OutcomeCode::Overloaded),
+        },
         attempt(CallId::generate(), 1),
         Next::Final,
     );
