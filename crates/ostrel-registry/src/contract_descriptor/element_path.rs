@@ -2,13 +2,18 @@ use std::fmt;
 
 use ostrel_proto::identifiers::OpId;
 use prost_reflect::{
-    EnumDescriptor, EnumValueDescriptor, FieldDescriptor, MessageDescriptor, ServiceDescriptor,
+    EnumDescriptor, EnumValueDescriptor, FieldDescriptor, MessageDescriptor, MethodDescriptor,
+    ServiceDescriptor,
 };
+
+use super::{OP_OPTION, SERVICE_DEFAULTS_OPTION};
+use crate::op_policy::SourceLayer;
 
 /// Where in a contract a problem is, written with descriptor element names: a message, enum or service by
 /// its full name (`acme.orders.v1.Order`), a field by its message and name (`acme.orders.v1.Order.id`), an
 /// enum value by its enum and name (`acme.orders.v1.State.STATE_OPEN`, unlike protobuf, which scopes enum
-/// values next to their enum), an op by its `OpId` (`acme.orders.v1.Orders/Create`).
+/// values next to their enum), an op by its `OpId` (`acme.orders.v1.Orders/Create`), an option field by its op or
+/// service, `#` and the option (`acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ElementPath(String);
 
@@ -39,6 +44,24 @@ impl ElementPath {
 
     pub(crate) fn op(op: &OpId) -> Self {
         Self(op.to_string())
+    }
+
+    /// The option `field` (e.g. `retry.retry_on`) in the layer that supplied its value, after `#`: the service's
+    /// `(ostrel.service_defaults)` for a service value, otherwise the rpc's `(ostrel.op)`, where an inherited
+    /// value is overridden.
+    pub fn option(method: &MethodDescriptor, field: &str, source: SourceLayer) -> Self {
+        let service = method.parent_service().full_name();
+        match source {
+            SourceLayer::Service => Self(format!("{service}#{SERVICE_DEFAULTS_OPTION}.{field}")),
+            SourceLayer::Builtin
+            | SourceLayer::Cluster
+            | SourceLayer::Op
+            | SourceLayer::GroupOverride
+            | SourceLayer::Caller => Self(format!(
+                "{service}/{method}#{OP_OPTION}.{field}",
+                method = method.name()
+            )),
+        }
     }
 
     #[cfg(test)]

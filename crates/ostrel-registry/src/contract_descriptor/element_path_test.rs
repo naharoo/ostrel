@@ -1,3 +1,5 @@
+use prost_reflect::MethodDescriptor;
+
 use super::*;
 use crate::contract_descriptor::test_support::{op, orders_pool};
 use crate::op_policy::SourceLayer;
@@ -83,7 +85,7 @@ fn path_displays_as_its_text() {
     );
 }
 
-fn create_method() -> prost_reflect::MethodDescriptor {
+fn create_method() -> MethodDescriptor {
     orders_pool(BODY)
         .get_service_by_name("acme.orders.v1.Orders")
         .unwrap()
