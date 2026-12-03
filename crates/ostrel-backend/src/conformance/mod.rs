@@ -15,17 +15,21 @@ mod contracts;
 mod dispatch;
 mod events;
 mod every_method;
+mod expiry;
 mod factory;
+mod fault_tolerance;
 mod faults;
 mod faulty_backend;
 mod fixture;
 mod membership;
 mod meta;
 mod nodes;
+mod notifications;
 mod progress;
 #[cfg(test)]
 mod recording_backend;
 mod resolution;
+mod results;
 mod samples;
 mod scenarios;
 
@@ -80,7 +84,23 @@ pub use dispatch::{
     f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_cannot_take,
 };
 pub use every_method::{MethodCall, call_every_method};
+pub use expiry::{
+    f59_a_claimed_expiry_entry_is_hidden_for_its_claim_ttl_and_reappears_unless_acked,
+    f60_parallel_reapers_never_both_transition_an_expired_entry,
+    f61_ack_expired_removes_entries_without_acting_on_their_subjects,
+    f62_sweep_removes_only_expired_records_of_its_kind,
+    f63_every_record_is_absent_once_expired_without_a_sweep,
+    f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left_admitted,
+    f99_a_queue_expiry_at_the_deadline_defers_to_deadline_handling,
+    f103_a_queue_expiry_handled_after_the_deadline_defers_to_deadline_handling,
+    f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcome,
+};
 pub use factory::BackendFactory;
+pub use fault_tolerance::{
+    f66_methods_retried_after_the_backend_was_unavailable_take_effect_once,
+    f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_lease,
+    f68_duplicated_method_invocations_have_no_double_effect,
+};
 pub use faults::{Faults, InjectedFault};
 pub use faulty_backend::FaultyBackend;
 pub use fixture::{ConformanceFixture, conformance_start};
@@ -104,6 +124,11 @@ pub use nodes::{
     f108_node_leave_removes_the_node_and_makes_its_node_lease_due_now,
     f109_leases_a_backend_cannot_represent_are_rejected,
 };
+pub use notifications::{
+    f64_every_documented_event_is_published,
+    f65_a_call_completes_end_to_end_by_polling_with_notifications_dropped,
+    f128_notify_publishes_on_its_channel_and_unsubscribe_stops_delivery,
+};
 pub use progress::{
     f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
     f44_progress_of_an_ended_attempt_is_gone, f105_only_progress_reports_rearm_the_progress_entry,
@@ -116,6 +141,7 @@ pub use resolution::{
     f121_the_deadline_of_a_running_call_stops_its_attempt_with_deadline_exceeded_pending,
     f122_a_failure_the_core_decides_completes_the_call_or_ends_the_attempt,
 };
+pub use results::f127_a_completed_call_keeps_its_result_for_its_result_retention;
 
 use crate::{BackendError, BoxError, ManualClockError};
 
@@ -186,14 +212,27 @@ macro_rules! run_conformance {
             f45_cancelling_an_unclaimed_call_completes_it_cancelled_without_executing,
             f46_cancelling_a_running_call_stops_its_attempt_and_tells_the_attempts_node,
             f47_cancelling_a_finished_call_changes_nothing_and_returns_its_outcome,
+            f59_a_claimed_expiry_entry_is_hidden_for_its_claim_ttl_and_reappears_unless_acked,
+            f60_parallel_reapers_never_both_transition_an_expired_entry,
+            f61_ack_expired_removes_entries_without_acting_on_their_subjects,
+            f62_sweep_removes_only_expired_records_of_its_kind,
+            f63_every_record_is_absent_once_expired_without_a_sweep,
+            f64_every_documented_event_is_published,
+            f65_a_call_completes_end_to_end_by_polling_with_notifications_dropped,
+            f66_methods_retried_after_the_backend_was_unavailable_take_effect_once,
+            f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_lease,
+            f68_duplicated_method_invocations_have_no_double_effect,
             f72_admit_replayed_by_call_id_returns_the_same_admission,
+            f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left_admitted,
             f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
             f76_claim_never_hands_out_an_invocation_of_a_terminal_call,
             f78_a_stopping_attempt_ends_by_its_result_a_cancel_ack_its_lease_or_its_stop_grace,
             f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocations,
             f81_complete_replayed_exactly_returns_the_original_completion,
             f89_an_ignored_cancel_ends_at_the_stop_grace_when_configured_and_never_otherwise,
+            f99_a_queue_expiry_at_the_deadline_defers_to_deadline_handling,
             f102_the_first_pending_outcome_wins_except_that_a_cancel_replaces_a_timeout,
+            f103_a_queue_expiry_handled_after_the_deadline_defers_to_deadline_handling,
             f105_only_progress_reports_rearm_the_progress_entry,
             f106_deleting_a_deleted_contract_is_unchanged_and_an_unknown_one_is_invalid,
             f107_a_contract_pushed_after_its_deletion_continues_its_revision_numbers,
@@ -215,6 +254,9 @@ macro_rules! run_conformance {
             f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
             f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_running_call,
             f125_a_declared_error_is_returned_readable_and_a_malformed_one_is_refused,
+            f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcome,
+            f127_a_completed_call_keeps_its_result_for_its_result_retention,
+            f128_notify_publishes_on_its_channel_and_unsubscribe_stops_delivery,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

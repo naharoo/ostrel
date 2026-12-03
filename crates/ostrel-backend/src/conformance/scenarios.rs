@@ -6,7 +6,8 @@ use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, Outcome, OutcomeCode
 use prost::Message as _;
 
 use super::samples::{
-    claim_request, dispatch_to, group, later, new_call, registration, session, unicast_attempt,
+    RESULT_RETENTION, claim_request, dispatch_to, group, later, new_call, registration, session,
+    unicast_attempt,
 };
 use super::{ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::Backend;
@@ -201,7 +202,8 @@ pub(crate) fn with_declared_error(outcome: Outcome, retryable: bool) -> Outcome 
 pub(crate) type CallOutcome = fn(CallId) -> Outcome;
 
 /// `running` once its last live attempt ended at `ended_at` with `attempt_ended` and the call completed with
-/// `outcome`: no pending outcome is left, and the attempts keep their stopping marks.
+/// `outcome`: no pending outcome is left, the attempts keep their stopping marks, and the call expires once it
+/// has kept its result for [`RESULT_RETENTION`].
 pub(crate) fn completed_record(
     running: &CallRecord,
     outcome: &Outcome,
@@ -230,6 +232,7 @@ pub(crate) fn completed_record(
                 ..branch.clone()
             })
             .collect(),
+        expires_at: Some(later(ended_at, RESULT_RETENTION)),
         ..running.clone()
     }
 }
