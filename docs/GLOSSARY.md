@@ -72,6 +72,7 @@ Rules:
 | **Branch** | In a broadcast, the part of the call delivered to one group. |
 | **Collect Policy** | How broadcast branch results determine call completion: `ALL`, `FIRST_OK`, `QUORUM(n)`. |
 | **Membership snapshot** | The set of groups with ≥1 live registration for an op at dispatch time. |
+| **Unassigned queue** | The queue of an op not tied to a group, used while waiting for a responder; any group's registrations (or only `allowed_groups`) may claim from it. Its group text is `*`. |
 
 ## Execution
 
@@ -127,6 +128,8 @@ Rules:
 | **Sweeper** | Node task that deletes records past their `expires_at` (passive expiry; an optimization, never needed for correctness, §22.3). |
 | **Dispatch watchdog** | The `Dispatch` expiry entry created at admission so a call can never stay `ADMITTED` if its node dies (§11.5). |
 | **Notification** | A hint published by the Backend on a channel when state changes. Never the source of truth; every consumer also polls (§22.4). |
+| **Notification channel** | Where the Backend publishes notifications: `Contracts`, `Membership`, `Queue{op, group}`, `Call(call_id)` or `Node(node_id)`; `Channel` in code. Not to be confused with a stream channel or the `CHANNEL` exchange pattern. |
+| **Clock** | The port that gives Backend time to adapters without a clock of their own (the in-memory Backend): `SystemClock` in production, `ManualClock` in tests, which only moves forward. |
 | **Capabilities** | Flags a Backend adapter declares (`native_expiry`, `notifications`, `durable`, `multi_node`, `max_value_bytes`); they degrade behaviour gracefully, never change semantics (§19.2). |
 | **Conformance suite** | The executable specification of Backend behaviour; an adapter is correct iff it passes it (§19.6, Appendix F). |
 | **Layout version** | Version of the Backend's data layout, written by `ostrel migrate` and checked at node startup (§6.4). |

@@ -70,3 +70,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted |
 | [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted |
 | [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Proposed |
+| [0046](0046-backend-port-types.md) | Backend port types | Proposed |

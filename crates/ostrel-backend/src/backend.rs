@@ -1,0 +1,118 @@
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{
+    AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
+};
+
+#[cfg(doc)]
+use crate::BackendError;
+use crate::Result;
+use crate::types::{
+    Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
+    CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
+    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
+    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
+    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Resolve, Revision, RevisionMeta, RevisionWrite, Seq, SessionId, StoredResult, StreamItem,
+    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+};
+
+/// The port to the Backend, which holds all state shared by the nodes of a cluster.
+///
+/// Every method is one atomic state transition. The core owns policy and passes its decisions in (`Next`);
+/// the Backend owns state and applies a decision only while its preconditions still hold. Methods a node may
+/// retry after a timeout are idempotent. Every comparison against an expiry, deadline, lease or quota window
+/// uses Backend time, and every read treats a record whose `expires_at` has passed as absent.
+///
+/// A failed call returns a [`BackendError`]; results the spec defines, such as `SeqMismatch` or `Stale`, are
+/// values, not errors.
+#[async_trait::async_trait]
+pub trait Backend: Send + Sync + 'static {
+    fn capabilities(&self) -> &Capabilities;
+    /// Backend time; non-decreasing.
+    async fn now(&self) -> Result<Ts>;
+    /// `None` before the first `migrate`.
+    async fn layout_version(&self) -> Result<Option<u32>>;
+    /// Idempotent.
+    async fn migrate(&self, to: u32) -> Result<()>;
+
+    async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision>;
+    async fn delete_contract(
+        &self,
+        package: &ContractPackage,
+        expect_seq: Seq,
+    ) -> Result<PutRevision>;
+    /// The latest state of every contract changed after `since`.
+    async fn contracts(&self, since: Seq) -> Result<ContractChanges>;
+    async fn revision(&self, package: &ContractPackage, rev: u32) -> Result<Option<Revision>>;
+    async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>>;
+
+    /// Upserts the node and its `NodeLease` expiry entry.
+    async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()>;
+    async fn node_leave(&self, node_id: &NodeId) -> Result<()>;
+    async fn nodes(&self) -> Result<Vec<NodeInfo>>;
+
+    /// Idempotent by `r.reg_id`; registering again re-binds the registration to its new Session and node.
+    async fn register(&self, r: Registration) -> Result<RegId>;
+    /// One lease state per renewal, in order.
+    async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;
+    async fn deregister(&self, reg_id: &RegId) -> Result<()>;
+    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>>;
+
+    /// Atomically: EXACT quotas, dedup claim, call record (`ADMITTED`), `CallDeadline` and `Dispatch` expiry
+    /// entries. Idempotent by `c.call_id`.
+    async fn admit(&self, c: NewCall) -> Result<Admission>;
+    /// `ADMITTED` → `WAITING`, or re-schedules a `WAITING` call; its `Wait` expiry is at
+    /// `recheck_at.unwrap_or(until)`.
+    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition>;
+    /// Enqueues the invocation(s) of the target branch(es) → `QUEUED`; precondition-checked per branch.
+    async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
+    /// Claims eligible queued invocations for a registration → `RUNNING`. Idempotent by `c.claim_id`.
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>>;
+    /// Records a responder's result under the first-wins and attempt-currency rules; `next` applies when the
+    /// result is a non-final outcome of the current attempt. An exact replay returns the original completion.
+    async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
+    /// Applies a node- or reaper-produced outcome; `Stale` when its target has moved on.
+    async fn resolve(&self, r: Resolve) -> Result<Transition>;
+    /// Renews attempt leases, records progress reports and re-homes attempts; one state per entry, in order.
+    async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
+    async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
+    async fn call(&self, id: &CallId) -> Result<Option<CallRecord>>;
+    async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>>;
+    async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
+    async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>>;
+
+    /// Raises the grant to the given cumulative values; never lowers it.
+    async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()>;
+    async fn stream_state(&self, s: &StreamRef) -> Result<StreamState>;
+    async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult>;
+    /// May trim items before `from_seq`.
+    async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>>;
+
+    /// Returns up to `batch` due entries of `kind`, hiding each for `claim_ttl` while a reaper handles it.
+    async fn claim_expired(
+        &self,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>>;
+    /// Removes entries whose subject needs no action any more.
+    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()>;
+    /// Deletes up to `batch` expired records of `kind`; returns how many.
+    async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
+
+    async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream>;
+    async fn unsubscribe(&self, channels: &[Channel]) -> Result<()>;
+    async fn notify(&self, channel: Channel, event: Event) -> Result<()>;
+
+    /// Idempotent by `dek.dek_id`.
+    async fn put_dek(&self, dek: WrappedDek) -> Result<()>;
+    async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>>;
+    async fn append_audit(&self, e: AuditEvent) -> Result<()>;
+    async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>>;
+}
+
+#[cfg(test)]
+#[path = "backend_test.rs"]
+mod backend_test;
