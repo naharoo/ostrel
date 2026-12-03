@@ -20,6 +20,8 @@ pub(crate) struct CallSnapshot {
     /// How long a stopping attempt may run before it counts as gone (`housekeeping.stop_grace`); none when
     /// unset.
     pub(crate) stop_grace: Option<Duration>,
+    /// How long the call keeps its result once completed (`result_retention`); zero keeps none.
+    pub(crate) result_retention: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -115,6 +117,7 @@ impl CallSnapshot {
                 .map_err(|ZeroTimer| CallSnapshotError::ZeroProgressInterval { call_id })?,
             stop_grace: Some(Duration::from_millis(record.stop_grace_ms))
                 .filter(|stop_grace| !stop_grace.is_zero()),
+            result_retention: Duration::from_millis(policy.result_retention_ms),
         })
     }
 }

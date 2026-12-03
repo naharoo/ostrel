@@ -51,7 +51,7 @@ impl State {
         if characters > MAX_REASON_CHARACTERS {
             return Err(CancelError::ReasonTooLong { characters });
         }
-        let Some(stored) = self.calls.get_mut(&call_id) else {
+        let Some(stored) = self.calls.get_mut(&call_id, now) else {
             return Ok(CancelResult::NotFound);
         };
         let mark = CancelMark {

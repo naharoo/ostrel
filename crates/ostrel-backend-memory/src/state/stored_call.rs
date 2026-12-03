@@ -1,6 +1,7 @@
+use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallRecord, CallState, CancelMark,
-    CancelResult, Completion, NewCall, SessionId, StoppingMark,
+    CancelResult, Completion, NewCall, SessionId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -12,7 +13,7 @@ use super::outcomes::{
     ReportedResult, ResultOutcome, call_executed, for_attempt, for_call, of_code, of_result,
 };
 use super::queues::QueuedInvocation;
-use super::time::due_after;
+use super::time::{due_after, retained_until};
 
 /// The stop reasons the Backend gives an attempt it stops by itself; a cancel's reason is the caller's.
 const DEADLINE: &str = "DEADLINE";
@@ -34,8 +35,17 @@ pub(crate) struct StoredCall {
     /// The pending outcome came from an attempt or progress timeout, so an explicit cancel replaces it.
     pending_yields_to_cancel: bool,
     deadline_applied: bool,
-    /// The group whose queue holds the call's invocation while it is queued.
-    queued_in: Option<GroupName>,
+    /// Where the call's invocation waits while it is queued.
+    queued_in: Option<QueuePlace>,
+    /// What the call keeps for attachments once completed, until its results are swept.
+    result: Option<StoredResult>,
+}
+
+/// The queue of the group a queued invocation waits in, and when its queue expiry comes.
+#[derive(Debug, Clone)]
+struct QueuePlace {
+    group: GroupName,
+    expires_at: Ts,
 }
 
 #[derive(Debug)]
@@ -162,6 +172,7 @@ impl StoredCall {
             pending_yields_to_cancel: false,
             deadline_applied: false,
             queued_in: None,
+            result: None,
         }
     }
 
@@ -205,11 +216,37 @@ impl StoredCall {
         }
     }
 
-    /// Queues the call's invocation at `attempt` in `group`'s queue.
-    pub(crate) fn queue(&mut self, attempt: AttemptNumber, group: GroupName) -> QueuedInvocation {
+    /// Whether the call is past its `expires_at`, after which every read treats it as absent.
+    pub(crate) fn is_expired(&self, now: Ts) -> bool {
+        self.record
+            .expires_at
+            .is_some_and(|expires_at| expires_at <= now)
+    }
+
+    /// The result kept for attachments: the final outcome, with the response of an `OK`. None until the call
+    /// completes, and once its result was dropped.
+    pub(crate) fn result(&self) -> Option<StoredResult> {
+        self.result.clone()
+    }
+
+    /// Drops the kept result; whether there was one.
+    pub(crate) fn drop_result(&mut self) -> bool {
+        self.result.take().is_some()
+    }
+
+    /// Queues the call's invocation at `attempt` in `group`'s queue until `expires_at`.
+    pub(crate) fn queue(
+        &mut self,
+        attempt: AttemptNumber,
+        group: GroupName,
+        expires_at: Ts,
+    ) -> QueuedInvocation {
         self.branch.current_attempt = attempt;
         self.branch.state = CallState::Queued;
-        self.queued_in = Some(group.clone());
+        self.queued_in = Some(QueuePlace {
+            group: group.clone(),
+            expires_at,
+        });
         QueuedInvocation {
             op: self.admitted.op.clone(),
             group,
@@ -229,13 +266,17 @@ impl StoredCall {
     }
 
     /// Completes a call none of whose attempts was claimed with `source`, deleting the invocation it queued.
-    pub(crate) fn complete_unclaimed(&mut self, source: &Outcome) -> (Outcome, CallEffects) {
-        let dequeued = self.queued_in.take().map(|group| QueuedInvocation {
+    pub(crate) fn complete_unclaimed(
+        &mut self,
+        source: &Outcome,
+        now: Ts,
+    ) -> (Outcome, CallEffects) {
+        let dequeued = self.queued_in.take().map(|place| QueuedInvocation {
             op: self.admitted.op.clone(),
-            group,
+            group: place.group,
             attempt_ref: self.current_attempt(),
         });
-        let outcome = self.complete(source, false);
+        let outcome = self.complete(source, Decider::Other, now);
         let effects = CallEffects {
             dequeued,
             changed: Some(CallState::Completed),
@@ -244,12 +285,41 @@ impl StoredCall {
         (outcome, effects)
     }
 
-    /// Makes `source` the call's final outcome, with what only the Backend knows filled in.
-    fn complete(&mut self, source: &Outcome, won: bool) -> Outcome {
+    /// Completes the call queued at `attempt_ref` with the core's `OVERLOADED` or `NO_RESPONDERS` once its queue
+    /// expiry has come, unless the deadline has, which then decides; `None` if the attempt is not the queued one
+    /// or either time says otherwise.
+    pub(crate) fn expire_queued(
+        &mut self,
+        attempt_ref: &AttemptRef,
+        source: &Outcome,
+        now: Ts,
+    ) -> Option<CallEffects> {
+        let place = self
+            .queued_in
+            .as_ref()
+            .filter(|_| self.branch.state == CallState::Queued)
+            .filter(|_| *attempt_ref == self.current_attempt())?;
+        (place.expires_at <= now && now < self.admitted.deadline).then_some(())?;
+        Some(self.complete_unclaimed(source, now).1)
+    }
+
+    /// Makes `source` the call's final outcome, with what only the Backend knows filled in, keeps it as the
+    /// call's result with the winning response, if any, and starts the call's result retention.
+    fn complete(&mut self, source: &Outcome, decider: Decider, now: Ts) -> Outcome {
+        let (won, response) = match decider {
+            Decider::WinningResult { response } => (true, response),
+            Decider::Other => (false, Bytes::new()),
+        };
         let outcome = self.call_outcome(source, won);
         self.branch.state = CallState::Completed;
         self.branch.pending_outcome = None;
         self.branch.outcome = Some(outcome.clone());
+        self.record.expires_at = retained_until(now, self.snapshot.result_retention);
+        self.result = Some(StoredResult {
+            outcome: Some(outcome.clone()),
+            payload: response.to_vec(),
+            branches: Vec::new(),
+        });
         outcome
     }
 
@@ -293,13 +363,21 @@ impl StoredCall {
         let ResultOutcome { outcome, wins } =
             of_result(&reported, attempt.record.stopping.is_some());
         let completion = Completion::Accepted { is_final: true };
-        attempt.accepted = Some((reported.into_result(), completion));
+        let result = reported.into_result();
+        let decider = if wins {
+            Decider::WinningResult {
+                response: response_of(&result),
+            }
+        } else {
+            Decider::Other
+        };
+        attempt.accepted = Some((result, completion));
         attempt.end(outcome.clone(), now);
         let decisive = match (&self.branch.pending_outcome, wins) {
             (Some(pending), false) => pending.clone(),
             (Some(_) | None, true) | (None, false) => outcome,
         };
-        self.complete(&decisive, wins);
+        self.complete(&decisive, decider, now);
         (completion, ended(attempt_ref))
     }
 
@@ -343,7 +421,7 @@ impl StoredCall {
             AttemptEnd::Failed(outcome) => outcome.clone(),
         };
         attempt.end(for_attempt(&outcome, Executed::Unknown), now);
-        self.complete(&pending.unwrap_or(outcome), false);
+        self.complete(&pending.unwrap_or(outcome), Decider::Other, now);
         Some(ended(attempt_ref))
     }
 
@@ -405,7 +483,7 @@ impl StoredCall {
             | CallState::Waiting
             | CallState::Queued
             | CallState::Backoff
-            | CallState::Completed => Some(self.complete_unclaimed(source).1),
+            | CallState::Completed => Some(self.complete_unclaimed(source, now).1),
         }
     }
 
@@ -440,7 +518,8 @@ impl StoredCall {
             | CallState::Backoff
             | CallState::Completed => {
                 self.record.cancel = Some(mark);
-                let (outcome, effects) = self.complete_unclaimed(&of_code(OutcomeCode::Cancelled));
+                let (outcome, effects) =
+                    self.complete_unclaimed(&of_code(OutcomeCode::Cancelled), now);
                 (CancelResult::Finished { call_id, outcome }, effects)
             }
         }
@@ -528,6 +607,22 @@ impl StoredCall {
             progress_due,
             reported,
         }
+    }
+}
+
+/// What decided a call's final outcome: a responder's winning result, with its response (none for a declared
+/// error), or anything else.
+enum Decider {
+    WinningResult { response: Bytes },
+    Other,
+}
+
+fn response_of(result: &AttemptResult) -> Bytes {
+    match result {
+        AttemptResult::Ok { result } => result.clone(),
+        AttemptResult::AppError { .. }
+        | AttemptResult::Failed { .. }
+        | AttemptResult::Cancelled => Bytes::new(),
     }
 }
 

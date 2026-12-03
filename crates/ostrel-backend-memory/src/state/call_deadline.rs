@@ -13,7 +13,7 @@ impl State {
             DeadlineCompletion::Stale => None,
             DeadlineCompletion::AttemptRunning => self
                 .calls
-                .get_mut(&call_id)
+                .get_mut(&call_id, now)
                 .and_then(|stored| stored.stop_at_deadline(now)),
             DeadlineCompletion::Completed { queued } => Some(CallEffects {
                 dequeued: queued,

@@ -35,7 +35,7 @@ impl State {
         };
         let renewed = self
             .calls
-            .get_mut(&attempt_ref.call_id)
+            .get_mut(&attempt_ref.call_id, now)
             .map_or(Renewed::Gone, |stored| {
                 stored.renew(attempt_ref, &renewal, now)
             });

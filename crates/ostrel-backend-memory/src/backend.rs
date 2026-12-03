@@ -78,6 +78,13 @@ fn publish_membership_change(state: &mut State, ops: Vec<OpId>) {
     }
 }
 
+/// A batch of claimed entries or swept records holds at least one.
+fn positive_batch(batch: u32, what: &str) -> Result<NonZeroU32> {
+    NonZeroU32::new(batch).ok_or_else(|| BackendError::Invalid {
+        detail: format!("{what} needs a batch of at least one"),
+    })
+}
+
 fn not_implemented<T>(method: &'static str) -> Result<T> {
     Err(MemoryBackendError::NotImplemented { method }.into())
 }
@@ -202,7 +209,8 @@ impl Backend for MemoryBackend {
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
-        Ok(self.lock()?.dispatch(call, &d)?)
+        let (mut state, _now) = self.lock_at_now()?;
+        Ok(state.dispatch(call, &d)?)
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
@@ -231,15 +239,17 @@ impl Backend for MemoryBackend {
     }
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
-        Ok(self.lock()?.calls.record(id))
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.calls.record(id, now))
     }
 
     async fn calls(&self, _f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {
         not_implemented("calls")
     }
 
-    async fn result(&self, _id: &CallId) -> Result<Option<StoredResult>> {
-        not_implemented("result")
+    async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.calls.result(id, now))
     }
 
     async fn dedup_record(
@@ -273,32 +283,33 @@ impl Backend for MemoryBackend {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        let batch = NonZeroU32::new(batch).ok_or_else(|| BackendError::Invalid {
-            detail: "a claim of expired entries needs a batch of at least one".to_owned(),
-        })?;
+        let batch = positive_batch(batch, "a claim of expired entries")?;
         let (mut state, now) = self.lock_at_now()?;
         let hidden_until = expires_at(now, claim_ttl)?;
         Ok(state.expiry.claim(kind, now, batch, hidden_until))
     }
 
-    async fn ack_expired(&self, _kind: ExpiryKind, _ids: &[ExpiryId]) -> Result<()> {
-        not_implemented("ack_expired")
+    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
+        self.lock()?.expiry.ack(kind, ids);
+        Ok(())
     }
 
-    async fn sweep(&self, _kind: SweepKind, _batch: u32) -> Result<u64> {
-        not_implemented("sweep")
+    async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        let batch = positive_batch(batch, "a sweep")?;
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.sweep(kind, batch, now)?)
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
         Ok(self.lock()?.notifications.subscribe(channels)?)
     }
 
-    async fn unsubscribe(&self, _channels: &[Channel]) -> Result<()> {
-        not_implemented("unsubscribe")
+    async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {
+        Ok(self.lock()?.notifications.unsubscribe(channels)?)
     }
 
-    async fn notify(&self, _channel: Channel, _event: Event) -> Result<()> {
-        not_implemented("notify")
+    async fn notify(&self, channel: Channel, event: Event) -> Result<()> {
+        Ok(self.lock()?.notifications.notify(&channel, &event)?)
     }
 
     async fn put_dek(&self, _dek: WrappedDek) -> Result<()> {
