@@ -83,7 +83,7 @@ impl RedisSettings {
     /// Settings from the `backend.redis` config section, reading its secrets from `secrets`.
     pub fn from_config(
         config: &RedisConfig,
-        secrets: &impl SecretSource,
+        secrets: &SecretSource<'_>,
     ) -> Result<Self, SettingsError> {
         if config.tls.enabled {
             return Err(SettingsError::TlsNotSupported);
@@ -159,7 +159,7 @@ fn sentinel_client(
 fn sentinel_target(
     sentinel: &SentinelConfig,
     primary_url: &str,
-    secrets: &impl SecretSource,
+    secrets: &SecretSource<'_>,
 ) -> Result<RedisTarget, SettingsError> {
     let password = sentinel
         .password

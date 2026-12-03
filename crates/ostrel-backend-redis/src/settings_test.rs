@@ -17,14 +17,25 @@ impl FakeSecrets {
     }
 }
 
-impl SecretSource for FakeSecrets {
+impl FakeSecrets {
     fn env_var(&self, name: &str) -> Option<OsString> {
         self.0.get(name).map(OsString::from)
     }
 
-    fn read_file(&self, _path: &Path) -> io::Result<Vec<u8>> {
-        Err(io::Error::from(io::ErrorKind::NotFound))
+    /// Lends a [`SecretSource`] that reads this fake.
+    fn as_source<R>(&self, use_source: impl FnOnce(&SecretSource<'_>) -> R) -> R {
+        use_source(&SecretSource {
+            env_var: &|name| self.env_var(name),
+            read_file: &|_: &Path| Err(io::Error::from(io::ErrorKind::NotFound)),
+        })
     }
+}
+
+fn from_config(
+    config: &RedisConfig,
+    secrets: &FakeSecrets,
+) -> Result<RedisSettings, SettingsError> {
+    secrets.as_source(|source| RedisSettings::from_config(config, source))
 }
 
 fn standalone_config() -> RedisConfig {
@@ -68,7 +79,7 @@ fn standalone_info(settings: &RedisSettings) -> &ConnectionInfo {
 
 #[test]
 fn a_standalone_config_connects_to_the_url_over_resp3() {
-    let settings = RedisSettings::from_config(
+    let settings = from_config(
         &standalone_config(),
         &redis_url("redis://ostrel:s3cret@redis-0:6380/2"),
     )
@@ -94,7 +105,7 @@ fn the_config_sets_key_prefix_pool_size_and_command_timeout() {
         ..standalone_config()
     };
 
-    let settings = RedisSettings::from_config(&config, &redis_url("redis://redis-0")).unwrap();
+    let settings = from_config(&config, &redis_url("redis://redis-0")).unwrap();
 
     assert_eq!(settings.key_prefix, KeyPrefix::new("tenant-a:").unwrap());
     assert_eq!(settings.pool_size, NonZeroU32::new(4).unwrap());
@@ -103,8 +114,7 @@ fn the_config_sets_key_prefix_pool_size_and_command_timeout() {
 
 #[test]
 fn an_unresolvable_url_secret_is_reported() {
-    let error =
-        RedisSettings::from_config(&standalone_config(), &FakeSecrets::new(&[])).unwrap_err();
+    let error = from_config(&standalone_config(), &FakeSecrets::new(&[])).unwrap_err();
 
     assert_eq!(
         error,
@@ -116,8 +126,7 @@ fn an_unresolvable_url_secret_is_reported() {
 
 #[test]
 fn a_url_redis_cannot_parse_is_invalid() {
-    let error =
-        RedisSettings::from_config(&standalone_config(), &redis_url("http://redis-0")).unwrap_err();
+    let error = from_config(&standalone_config(), &redis_url("http://redis-0")).unwrap_err();
     let SettingsError::InvalidUrl { source } = &error else {
         panic!("expected an invalid URL, got {error:?}");
     };
@@ -129,8 +138,7 @@ fn a_url_redis_cannot_parse_is_invalid() {
 
 #[test]
 fn a_tls_url_is_not_supported_yet() {
-    let error = RedisSettings::from_config(&standalone_config(), &redis_url("rediss://redis-0"))
-        .unwrap_err();
+    let error = from_config(&standalone_config(), &redis_url("rediss://redis-0")).unwrap_err();
 
     assert_eq!(error, SettingsError::TlsNotSupported);
 }
@@ -145,7 +153,7 @@ fn enabling_tls_is_not_supported_yet() {
         ..standalone_config()
     };
 
-    let error = RedisSettings::from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
+    let error = from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
 
     assert_eq!(error, SettingsError::TlsNotSupported);
 }
@@ -157,7 +165,7 @@ fn an_empty_key_prefix_is_rejected() {
         ..standalone_config()
     };
 
-    let error = RedisSettings::from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
+    let error = from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
 
     assert_eq!(error, SettingsError::KeyPrefix(KeyPrefixError::Empty));
 }
@@ -169,7 +177,7 @@ fn a_pool_without_connections_is_rejected() {
         ..standalone_config()
     };
 
-    let error = RedisSettings::from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
+    let error = from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
 
     assert_eq!(error, SettingsError::ZeroPoolSize);
 }
@@ -189,7 +197,7 @@ fn a_zero_command_timeout_is_rejected() {
 
 #[test]
 fn a_sentinel_config_finds_the_primary_through_the_sentinels() {
-    let settings = RedisSettings::from_config(
+    let settings = from_config(
         &sentinel_config(),
         &redis_url("redis://ostrel:s3cret@ignored:6379/1"),
     )
@@ -208,7 +216,7 @@ fn sentinel_mode_needs_the_sentinel_section() {
         ..sentinel_config()
     };
 
-    let error = RedisSettings::from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
+    let error = from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
 
     assert_eq!(error, SettingsError::SentinelSectionMissing);
 }
@@ -220,14 +228,14 @@ fn standalone_mode_refuses_a_sentinel_section() {
         ..sentinel_config()
     };
 
-    let error = RedisSettings::from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
+    let error = from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
 
     assert_eq!(error, SettingsError::SentinelSectionUnused);
 }
 
 #[test]
 fn an_unresolvable_sentinel_password_is_reported() {
-    let error = RedisSettings::from_config(
+    let error = from_config(
         &sentinel_config(),
         &FakeSecrets::new(&[("REDIS_URL", "redis://redis-0")]),
     )
@@ -263,12 +271,12 @@ fn a_sentinel_target_with_a_tls_url_is_not_supported_yet() {
 
 #[test]
 fn settings_never_show_a_password() {
-    let standalone = RedisSettings::from_config(
+    let standalone = from_config(
         &standalone_config(),
         &redis_url("redis://ostrel:s3cret@redis-0"),
     )
     .unwrap();
-    let sentinel = RedisSettings::from_config(
+    let sentinel = from_config(
         &sentinel_config(),
         &redis_url("redis://ostrel:s3cret@redis-0"),
     )

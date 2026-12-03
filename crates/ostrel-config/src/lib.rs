@@ -28,8 +28,7 @@ pub use load::{LoadError, load_cluster_config};
 pub use op_glob::{OpGlob, OpGlobError};
 pub use schema::*;
 pub use secret::{
-    ProcessSecretSource, SecretRef, SecretReferenceError, SecretResolutionError, SecretSource,
-    SecretValue,
+    SecretRef, SecretReferenceError, SecretResolutionError, SecretSource, SecretValue,
 };
 pub use validation::{Condition, ConfigViolations, Violation, ViolationKind};
 pub use yaml::{Location, ParseError};

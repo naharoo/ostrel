@@ -2,7 +2,6 @@
 
 mod support;
 
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
@@ -15,18 +14,6 @@ use ostrel_config::{
     ConfigDuration, RedisConfig, RedisMode, RedisTlsConfig, SecretRef, SecretSource,
 };
 use support::Server;
-
-struct Env(HashMap<&'static str, String>);
-
-impl SecretSource for Env {
-    fn env_var(&self, name: &str) -> Option<OsString> {
-        self.0.get(name).map(OsString::from)
-    }
-
-    fn read_file(&self, _path: &Path) -> io::Result<Vec<u8>> {
-        Err(io::Error::from(io::ErrorKind::NotFound))
-    }
-}
 
 fn config() -> RedisConfig {
     RedisConfig {
@@ -45,8 +32,15 @@ async fn a_node_connects_migrates_and_passes_the_layout_check(
     server: Server,
 ) -> Result<(), BoxError> {
     let running = server.start().await?;
-    let env = Env(HashMap::from([("OSTREL_REDIS_URL", running.url.clone())]));
-    let settings = RedisSettings::from_config(&config(), &env)?;
+    let env_var = |name: &str| (name == "OSTREL_REDIS_URL").then(|| OsString::from(&running.url));
+    let read_file = |_: &Path| Err(io::Error::from(io::ErrorKind::NotFound));
+    let settings = RedisSettings::from_config(
+        &config(),
+        &SecretSource {
+            env_var: &env_var,
+            read_file: &read_file,
+        },
+    )?;
 
     let backend = RedisBackend::connect(settings).await?;
     let before_migrate = check_layout(backend.layout_version().await?);

@@ -22,12 +22,14 @@ fn load_with_secrets(
     secrets: &FakeSecrets,
 ) -> Result<ClientRegistry, ClientRegistryError> {
     let files = FakeRegistryFiles::default();
-    ClientRegistry::load(
-        &client_auth_config(clients),
-        |pattern| files.expand(pattern),
-        |path| files.read(path),
-        secrets,
-    )
+    secrets.as_source(|secrets| {
+        ClientRegistry::load(
+            &client_auth_config(clients),
+            |pattern| files.expand(pattern),
+            |path| files.read(path),
+            secrets,
+        )
+    })
 }
 
 fn with_files(patterns: &[(&str, &[&str])], files: &[(&str, &str)]) -> FakeRegistryFiles {
@@ -58,12 +60,14 @@ fn load_with_files(
         .iter()
         .map(|pattern| (*pattern).to_owned())
         .collect();
-    ClientRegistry::load(
-        &config,
-        |pattern| files.expand(pattern),
-        |path| files.read(path),
-        &FakeSecrets::default(),
-    )
+    FakeSecrets::default().as_source(|secrets| {
+        ClientRegistry::load(
+            &config,
+            |pattern| files.expand(pattern),
+            |path| files.read(path),
+            secrets,
+        )
+    })
 }
 
 fn secret(text: &str) -> ClientSecret {
