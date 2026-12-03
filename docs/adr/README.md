@@ -84,8 +84,10 @@ File names are `NNNN-kebab-case-title.md`.
 | [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Proposed; amended by 0058 |
 | [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |
 | [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed |
+| [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed; amended by 0059 |
 | [0056](0056-config-value-types-after-the-config-audit.md) | Config value types after the config audit | Proposed |
 | [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems, never-empty error lists and caps on unlimited values | Proposed |
 | [0058](0058-redis-contracts-nodes-and-membership.md) | Redis contracts, nodes and membership | Proposed |
+| [0059](0059-completion-resolution-progress-and-cancel-in-the-backend.md) | Completion, resolution, progress and cancel in the Backend | Proposed |
 | [0061](0061-breaking-change-check-and-responder-compatibility.md) | Breaking-change check and responder compatibility | Proposed |
 | [0062](0062-authorization-decisions-and-tenant-resolution.md) | Authorization decisions and tenant resolution | Proposed |
