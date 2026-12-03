@@ -1,7 +1,7 @@
 use std::collections::btree_map::Entry;
 
 use ostrel_config::{AuthzDefaults, CapsConfig, ClusterConfig, GroupOverride, OpPolicyDefaults};
-use ostrel_proto::identifiers::OpId;
+use ostrel_proto::identifiers::{GroupName, OpId};
 use ostrel_proto::ostrel as proto;
 
 use super::caps::{cap_violations, group_limit_violation};
@@ -22,20 +22,32 @@ pub struct ClusterPolicy {
     caps: CapsConfig,
 }
 
-/// The cluster defaults or group overrides set a value above its cap, so every op inheriting it would
-/// exceed the cap.
+/// The cluster defaults or group overrides cannot serve any op.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("the cluster Op Policy defaults exceed their caps: {violations}")]
+#[error("invalid cluster Op Policy: {problems}")]
 pub struct ClusterPolicyError {
-    violations: NonEmpty<CapViolation>,
+    problems: NonEmpty<ClusterPolicyProblem>,
 }
 
 impl ClusterPolicyError {
-    /// Never empty: the defaults' violations in [`super::Cap::ALL`] order, then each override's in file
-    /// order.
-    pub fn violations(&self) -> &[CapViolation] {
-        self.violations.as_slice()
+    /// Never empty: the defaults' cap violations in [`super::Cap::ALL`] order, then each override's problems
+    /// in file order.
+    pub fn problems(&self) -> &[ClusterPolicyProblem] {
+        self.problems.as_slice()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ClusterPolicyProblem {
+    /// A default or override value above its cap, which every op inheriting it would exceed.
+    #[error("{0}")]
+    CapExceeded(CapViolation),
+    /// An override whose `ops` list is empty. Structural validation rejects it too, but a config that skipped
+    /// validation must not get an override that silently applies to no op.
+    #[error(
+        "groups.overrides[{index}].ops is empty, so the override of group {group} applies to no op"
+    )]
+    OverrideWithoutOps { index: usize, group: GroupName },
 }
 
 impl ClusterPolicy {
@@ -56,21 +68,20 @@ impl ClusterPolicy {
     ) -> Result<Self, ClusterPolicyError> {
         let mut cluster_defaults = builtin_policy();
         cluster_defaults.overlay(PolicyLayer::from_cluster_defaults(defaults, authz));
-        let violations = cap_violations(&cluster_defaults, caps)
+        let problems: Vec<ClusterPolicyProblem> = cap_violations(&cluster_defaults, caps)
             .into_iter()
-            .chain(overrides.iter().filter_map(|group_override| {
-                group_limit_violation(
-                    &group_override.group,
-                    &Sourced::new(
-                        group_override.group_max_in_flight,
-                        SourceLayer::GroupOverride,
-                    ),
-                    caps,
-                )
-            }))
+            .map(ClusterPolicyProblem::CapExceeded)
+            .chain(
+                overrides
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(index, group_override)| {
+                        override_problems(index, group_override, caps)
+                    }),
+            )
             .collect();
-        if let Some(violations) = NonEmpty::new(violations) {
-            return Err(ClusterPolicyError { violations });
+        if let Some(problems) = NonEmpty::new(problems) {
+            return Err(ClusterPolicyError { problems });
         }
         Ok(Self {
             defaults: cluster_defaults,
@@ -141,6 +152,31 @@ impl ClusterPolicy {
             }
         }
     }
+}
+
+fn override_problems(
+    index: usize,
+    group_override: &GroupOverride,
+    caps: &CapsConfig,
+) -> impl Iterator<Item = ClusterPolicyProblem> {
+    let without_ops =
+        group_override
+            .ops
+            .is_empty()
+            .then(|| ClusterPolicyProblem::OverrideWithoutOps {
+                index,
+                group: group_override.group.clone(),
+            });
+    let cap_exceeded = group_limit_violation(
+        &group_override.group,
+        &Sourced::new(
+            group_override.group_max_in_flight,
+            SourceLayer::GroupOverride,
+        ),
+        caps,
+    )
+    .map(ClusterPolicyProblem::CapExceeded);
+    without_ops.into_iter().chain(cap_exceeded)
 }
 
 fn read_layer(
