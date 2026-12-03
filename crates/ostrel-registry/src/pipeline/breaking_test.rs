@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use ostrel_backend::types::CallState;
+use std::num::NonZeroU32;
+
+use ostrel_backend::types::{CallFilter, CallState, Page, StateFilter};
 
 use super::*;
 use crate::breaking_changes::{BreakingChangeKind, BreakingRule, ContractDescriptors};
@@ -51,6 +53,38 @@ async fn an_op_with_a_non_terminal_call_in_any_state_is_in_use() {
             "a {state:?} call keeps its op in use"
         );
     }
+}
+
+#[tokio::test]
+async fn an_op_without_registrations_is_looked_up_with_one_listing_of_its_non_terminal_calls() {
+    let backend = FakeBackend::new();
+
+    ops_in_use(&backend, &[op(CANCEL)]).await.unwrap();
+
+    assert_eq!(
+        backend.calls_queries(),
+        [(
+            CallFilter {
+                op: Some(op(CANCEL)),
+                state: Some(StateFilter::NonTerminal),
+                ..CallFilter::default()
+            },
+            Page {
+                after: None,
+                limit: NonZeroU32::MIN,
+            }
+        )]
+    );
+}
+
+#[tokio::test]
+async fn an_op_with_a_live_registration_lists_no_calls() {
+    let backend = FakeBackend::new();
+    backend.add_member(&op(CANCEL), "eu");
+
+    ops_in_use(&backend, &[op(CANCEL)]).await.unwrap();
+
+    assert_eq!(backend.calls_queries(), []);
 }
 
 #[tokio::test]

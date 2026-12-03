@@ -61,6 +61,7 @@ struct FakeState {
     /// Revisions another node writes just before each of the next `put_revision` calls.
     interleaved_writes: Vec<RevisionWrite>,
     put_revision_calls: u32,
+    calls_queries: Vec<(CallFilter, Page)>,
     contracts_calls: u32,
 }
 
@@ -165,6 +166,11 @@ impl FakeBackend {
 
     pub(crate) fn put_revision_calls(&self) -> u32 {
         self.state.lock().unwrap().put_revision_calls
+    }
+
+    /// Every `calls` listing asked for, in order.
+    pub(crate) fn calls_queries(&self) -> Vec<(CallFilter, Page)> {
+        self.state.lock().unwrap().calls_queries.clone()
     }
 
     pub(crate) fn contracts_calls(&self) -> u32 {
@@ -474,7 +480,8 @@ impl Backend for FakeBackend {
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.calls_queries.push((f.clone(), page.clone()));
         let op = f.op.expect("the registry lists calls of one op");
         let items: Vec<CallSummary> = state
             .calls
