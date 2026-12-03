@@ -9,12 +9,12 @@ fn a_method_not_implemented_yet_is_an_internal_backend_error() {
     let BackendError::Internal { source } = &error else {
         panic!("expected an internal error, got {error:?}");
     };
-    assert!(matches!(
+    assert_eq!(
         source.downcast_ref::<MemoryBackendError>(),
-        Some(MemoryBackendError::NotImplemented {
+        Some(&MemoryBackendError::NotImplemented {
             method: "put_revision"
         })
-    ));
+    );
 }
 
 #[test]

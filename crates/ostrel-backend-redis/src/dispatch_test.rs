@@ -130,7 +130,15 @@ fn a_queue_expiry_beyond_the_backend_time_range_is_rejected() {
         queue_expires_at: ts(MAX_EXACT_INTEGER),
         ..to_default()
     };
-    assert!(Dispatching::new(call_id(), &at_limit).is_ok());
+    assert_eq!(
+        Dispatching::new(call_id(), &at_limit).map(|dispatching| dispatching.args()),
+        Ok(ScriptArgs::new()
+            .text(call_id())
+            .text(Branch::Unicast)
+            .text("default")
+            .text(2)
+            .text(at_limit.queue_expires_at))
+    );
 
     let beyond = DispatchSpec {
         queue_expires_at: ts(MAX_EXACT_INTEGER + 1),

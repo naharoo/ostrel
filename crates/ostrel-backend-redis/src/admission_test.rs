@@ -330,7 +330,22 @@ fn a_call_needing_a_feature_beyond_the_core_loop_is_refused_naming_it() {
 fn group_limits_without_a_limit_are_no_limit() {
     let call = with_policy(|policy| policy.group_max_in_flight = Some(GroupLimits::default()));
 
-    assert!(Admitting::new(&call).is_ok());
+    assert_eq!(
+        Admitting::new(&call).map(|admitting| admitting.args()),
+        Ok(ScriptArgs::new()
+            .text(call.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&call.record.encode_to_vec())
+            .text(call.deadline)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text("")
+            .text(0)
+            .text("")
+            .text("")
+            .text(""))
+    );
 }
 
 #[test]
@@ -365,7 +380,22 @@ fn a_deadline_beyond_the_backend_time_range_is_rejected() {
         deadline: ts(MAX_EXACT_INTEGER),
         ..sample_call()
     };
-    assert!(Admitting::new(&at_limit).is_ok());
+    assert_eq!(
+        Admitting::new(&at_limit).map(|admitting| admitting.args()),
+        Ok(ScriptArgs::new()
+            .text(at_limit.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&at_limit.record.encode_to_vec())
+            .text(at_limit.deadline)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text("")
+            .text(0)
+            .text("")
+            .text("")
+            .text(""))
+    );
 
     let beyond = NewCall {
         deadline: ts(MAX_EXACT_INTEGER + 1),

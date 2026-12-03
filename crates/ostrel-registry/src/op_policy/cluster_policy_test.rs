@@ -834,7 +834,7 @@ fn cluster_default_lowered_below_a_lowered_cap_is_accepted() {
 
     let built = ClusterPolicy::new(&defaults, &AuthzDefaults::default(), &[], &caps);
 
-    assert!(built.is_ok(), "{built:?}");
+    assert_eq!(built.map(|policy| policy.caps().clone()), Ok(caps));
 }
 
 #[test]
