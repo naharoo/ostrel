@@ -125,3 +125,14 @@ fn inherited_option_values_point_at_the_rpc_option_that_overrides_them() {
 
     assert_eq!(paths, ["acme.orders.v1.Orders/Create#ostrel.op.timeout"; 4]);
 }
+
+#[test]
+fn service_option_path_is_the_service_and_its_service_defaults_field() {
+    let pool = orders_pool(BODY);
+    let service = pool.get_service_by_name("acme.orders.v1.Orders").unwrap();
+
+    assert_eq!(
+        ElementPath::service_option(&service, "retry.retry_on").as_str(),
+        "acme.orders.v1.Orders#ostrel.service_defaults.retry.retry_on"
+    );
+}

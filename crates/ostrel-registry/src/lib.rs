@@ -2,5 +2,13 @@
 
 pub mod breaking_changes;
 pub mod contract_descriptor;
+pub mod contract_ops;
+mod contract_rules;
+pub mod latest_revisions;
 pub mod op_policy;
+pub mod pipeline;
+pub mod schema_validation;
 pub mod semantic_rules;
+pub mod servability;
+#[cfg(test)]
+mod test_backend;

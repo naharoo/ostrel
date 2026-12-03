@@ -1,0 +1,828 @@
+use bytes::Bytes;
+use ostrel_backend::BackendError;
+use ostrel_backend::types::{CallState, RevisionMeta, RevisionNumber, RevisionWrite, Seq};
+use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
+use ostrel_proto::identifiers::ContractPackage;
+use ostrel_proto::identifiers::Ts;
+
+use super::*;
+use crate::breaking_changes::{
+    BreakingChange, BreakingChangeKind, BreakingRule, FieldType, ScalarType,
+};
+use crate::contract_descriptor::ElementPath;
+use crate::contract_descriptor::test_support::{ORDERS_FILE, op, orders_pool, package, pool_of};
+use crate::contract_ops::{OptionsError, read_contract_ops};
+use crate::latest_revisions::LatestRevisions;
+use crate::pipeline::test_support::{
+    V1, V1_ADDITIVE, V1_BREAKING, V1_WITHOUT_CANCEL, acme_team, admin, forced, orders_set,
+    orders_team, pipeline, request, rules, stranger,
+};
+use crate::schema_validation::IgnoredValidateRule;
+use crate::schema_validation::test_support::{VALIDATE_FILE, VALIDATE_PROTO};
+use crate::servability::{Unservable, UnservableLabel};
+use crate::test_backend::{FakeBackend, revision_write};
+
+struct Cluster {
+    backend: FakeBackend,
+    revisions: LatestRevisions,
+    pipeline: ContractPipeline,
+}
+
+impl Cluster {
+    fn new() -> Self {
+        Self {
+            backend: FakeBackend::new(),
+            revisions: LatestRevisions::new(rules()),
+            pipeline: pipeline(),
+        }
+    }
+
+    async fn push(
+        &self,
+        principal: &ControlPrincipal,
+        request: &PushRequest,
+    ) -> Result<PushReport, PipelineError> {
+        self.pipeline
+            .push(&self.backend, &self.revisions, principal, request)
+            .await
+    }
+
+    async fn check(
+        &self,
+        principal: &ControlPrincipal,
+        request: &PushRequest,
+    ) -> Result<CheckReport, PipelineError> {
+        self.pipeline
+            .check(&self.backend, &self.revisions, principal, request)
+            .await
+    }
+
+    /// Pushes `body` as an admin, which must succeed.
+    async fn pushed(&self, body: &str) -> PushReport {
+        self.push(&admin(), &request(body))
+            .await
+            .expect("the setup push succeeds")
+    }
+}
+
+fn content_hash(body: &str) -> ContentHash {
+    canonicalize(&orders_set(body))
+        .unwrap()
+        .content_hash()
+        .clone()
+}
+
+fn first() -> RevisionNumber {
+    RevisionNumber::FIRST
+}
+
+fn revision(number: u32) -> RevisionNumber {
+    RevisionNumber::try_from(number).unwrap()
+}
+
+fn billing_package() -> ContractPackage {
+    "acme.billing.v1".parse().unwrap()
+}
+
+/// A write of an `acme.billing.v1` contract with `messages` as its body, as another node pushes it.
+fn billing_write(messages: &str) -> RevisionWrite {
+    let set = pool_of(&[(
+        "acme/billing/v1/billing.proto",
+        &format!("syntax = \"proto3\";\npackage acme.billing.v1;\n{messages}"),
+    )])
+    .encode_to_vec();
+    revision_write(&billing_package(), &set)
+}
+
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+const CANCEL: &str = "acme.orders.v1.Orders/Cancel";
+
+fn type_change() -> BreakingChange {
+    BreakingChange {
+        path: ElementPath::literal("acme.orders.v1.Order.id"),
+        kind: BreakingChangeKind::FieldTypeChanged {
+            old: FieldType::Scalar(ScalarType::String),
+            new: FieldType::Scalar(ScalarType::Int64),
+        },
+    }
+}
+
+// The write and its report.
+
+#[tokio::test]
+async fn the_first_push_writes_revision_1_with_its_push_metadata() {
+    let cluster = Cluster::new();
+
+    let report = cluster.push(&orders_team(), &request(V1)).await.unwrap();
+
+    assert_eq!(
+        (report, cluster.backend.stored_revisions(&package())),
+        (
+            PushReport {
+                revision: first(),
+                change: RevisionChange::Written { seq: Seq::from(1) },
+                checked: CheckReport {
+                    content_hash: content_hash(V1),
+                    previous: None,
+                    warnings: vec![],
+                    removed_ops: vec![],
+                    forced_changes: vec![],
+                },
+            },
+            vec![RevisionMeta {
+                package: package(),
+                revision: first(),
+                content_hash: content_hash(V1),
+                pushed_by: "olga".to_owned(),
+                pushed_at: Ts::UNIX_EPOCH,
+                forced: false,
+                change_summary: "first revision".to_owned(),
+            }]
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_stored_descriptor_set_is_the_canonical_one() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1).await;
+
+    let stored = cluster
+        .backend
+        .revision(&package(), first())
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        stored.descriptor_set,
+        Bytes::from(canonicalize(&orders_set(V1)).unwrap().into_bytes())
+    );
+}
+
+#[tokio::test]
+async fn a_compatible_push_writes_the_next_revision_checked_against_the_latest() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1).await;
+
+    let report = cluster
+        .push(&orders_team(), &request(V1_ADDITIVE))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            report.revision,
+            report.checked.previous,
+            cluster.backend.stored_revisions(&package())[1]
+                .change_summary
+                .clone()
+        ),
+        (
+            revision(2),
+            Some(first()),
+            "compatible with revision 1".to_owned()
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_identical_push_is_a_no_op_returning_the_existing_revision() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1).await;
+
+    let report = cluster.push(&orders_team(), &request(V1)).await.unwrap();
+
+    assert_eq!(
+        (
+            report.revision,
+            report.change,
+            cluster.backend.stored_revisions(&package()).len(),
+            cluster.backend.seq()
+        ),
+        (first(), RevisionChange::Unchanged, 1, Seq::from(1))
+    );
+}
+
+#[tokio::test]
+async fn a_check_runs_the_pipeline_without_writing() {
+    let cluster = Cluster::new();
+
+    let report = cluster
+        .check(
+            &acme_team(),
+            &PushRequest {
+                package: "acme.billing.v1".to_owned(),
+                descriptor_set: Bytes::from(
+                    pool_of(&[(
+                        "acme/billing/v1/billing.proto",
+                        "syntax = \"proto3\";\npackage acme.billing.v1;\nmessage M {}",
+                    )])
+                    .encode_to_vec(),
+                ),
+                mode: PushMode::Normal,
+            },
+        )
+        .await;
+
+    assert_eq!(
+        (
+            report.expect("the check passes").previous,
+            cluster.backend.put_revision_calls()
+        ),
+        (None, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_check_compares_with_the_latest_revision_in_the_backend() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1).await;
+
+    let result = cluster.check(&orders_team(), &request(V1_BREAKING)).await;
+
+    let Err(PipelineError::Breaking(changes)) = result else {
+        panic!("expected breaking changes, got {result:?}");
+    };
+    assert_eq!(changes.as_slice(), [type_change()]);
+}
+
+// Each step's failure, in order.
+
+#[tokio::test]
+async fn parse_and_link_comes_before_ownership() {
+    let cluster = Cluster::new();
+    let garbage = PushRequest {
+        package: "globex.v1".to_owned(),
+        descriptor_set: Bytes::from_static(b"not a descriptor set"),
+        mode: PushMode::Normal,
+    };
+
+    let result = cluster.check(&stranger(), &garbage).await;
+
+    let Err(PipelineError::Link(error)) = result else {
+        panic!("expected a link error, got {result:?}");
+    };
+    assert_eq!(
+        error,
+        LinkError::Canonical(canonicalize(b"not a descriptor set").unwrap_err())
+    );
+}
+
+const UNVERSIONED: &str = r#"
+syntax = "proto3";
+package acme.orders;
+import "ostrel/options.proto";
+message M {}
+service Orders { rpc Create(M) returns (M) { option (ostrel.op) = { timeout: "soon" }; } }
+"#;
+
+fn unversioned_request() -> PushRequest {
+    PushRequest {
+        package: "acme.orders".to_owned(),
+        descriptor_set: Bytes::from(pool_of(&[(ORDERS_FILE, UNVERSIONED)]).encode_to_vec()),
+        mode: PushMode::Normal,
+    }
+}
+
+#[tokio::test]
+async fn ownership_comes_before_naming() {
+    let result = Cluster::new()
+        .check(&stranger(), &unversioned_request())
+        .await;
+
+    let Err(PipelineError::Ownership(error)) = result else {
+        panic!("expected an ownership error, got {result:?}");
+    };
+    assert_eq!(
+        error,
+        OwnershipError::NotOwner {
+            package: "acme.orders".to_owned(),
+            prefix: "acme.".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn naming_comes_before_options() {
+    let result = Cluster::new()
+        .check(&acme_team(), &unversioned_request())
+        .await;
+
+    let Err(PipelineError::Naming(errors)) = result else {
+        panic!("expected naming errors, got {result:?}");
+    };
+    assert_eq!(
+        errors.as_slice(),
+        [NamingError::PackageVersion {
+            package: "acme.orders".to_owned(),
+            source: "acme.orders".parse::<ContractPackage>().unwrap_err(),
+        }]
+    );
+}
+
+const BAD_TIMEOUT_ON_BROADCAST_STREAM: &str = r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (stream M) { option (ostrel.op) = { dispatch: BROADCAST timeout: "soon" }; }
+}
+"#;
+
+#[tokio::test]
+async fn options_come_before_the_semantic_rules() {
+    let cluster = Cluster::new();
+    let expected = read_contract_ops(
+        &orders_pool(BAD_TIMEOUT_ON_BROADCAST_STREAM),
+        &package(),
+        rules().policy(),
+    )
+    .errors;
+
+    let result = cluster
+        .check(&orders_team(), &request(BAD_TIMEOUT_ON_BROADCAST_STREAM))
+        .await;
+
+    let Err(PipelineError::Options(errors)) = result else {
+        panic!("expected options errors, got {result:?}");
+    };
+    assert_eq!(
+        (
+            errors.as_slice(),
+            matches!(expected.as_slice(), [OptionsError::Invalid { .. }])
+        ),
+        (expected.as_slice(), true)
+    );
+}
+
+const BROADCAST_STREAM_WITH_BAD_CEL: &str = r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (stream M) { option (ostrel.op) = { dispatch: BROADCAST authz: { call: "nope" } }; }
+}
+"#;
+
+#[tokio::test]
+async fn the_semantic_rules_come_before_cel() {
+    let rules = rules();
+    let ops = read_contract_ops(
+        &orders_pool(BROADCAST_STREAM_WITH_BAD_CEL),
+        &package(),
+        rules.policy(),
+    );
+    let expected = rules.check_semantics(&ops.ops).unwrap_err();
+
+    let result = Cluster::new()
+        .check(&orders_team(), &request(BROADCAST_STREAM_WITH_BAD_CEL))
+        .await;
+
+    let Err(PipelineError::Semantic(errors)) = result else {
+        panic!("expected semantic rule errors, got {result:?}");
+    };
+    assert_eq!(
+        (errors.errors()[0].rule, errors),
+        (
+            crate::semantic_rules::SemanticRule::BroadcastRequiresUnary,
+            expected
+        )
+    );
+}
+
+const BAD_CEL_OVER_CAP: &str = r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) { option (ostrel.op) = { authz: { call: "nope" } timeout: "5h" }; }
+}
+"#;
+
+#[tokio::test]
+async fn cel_comes_before_caps() {
+    let result = Cluster::new()
+        .check(&orders_team(), &request(BAD_CEL_OVER_CAP))
+        .await;
+
+    let Err(PipelineError::Cel(errors)) = result else {
+        panic!("expected CEL errors, got {result:?}");
+    };
+    assert_eq!(
+        errors.as_slice(),
+        [CelError {
+            path: ElementPath::literal("acme.orders.v1.Orders/Create#ostrel.op.authz.call"),
+            source: ostrel_auth::cel::CompileError::UnknownVariable {
+                name: "nope".to_owned(),
+            },
+        }]
+    );
+}
+
+const OVER_CAP_EXPOSED_NOWHERE: &str = r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) { option (ostrel.op) = { timeout: "5h" expose: ["nowhere"] }; }
+}
+"#;
+
+#[tokio::test]
+async fn caps_come_before_servability() {
+    let rules = rules();
+    let ops = read_contract_ops(
+        &orders_pool(OVER_CAP_EXPOSED_NOWHERE),
+        &package(),
+        rules.policy(),
+    );
+    let caps = rules.policy().check_caps(ops.ops[0].policy()).unwrap_err();
+
+    let result = Cluster::new()
+        .check(&orders_team(), &request(OVER_CAP_EXPOSED_NOWHERE))
+        .await;
+
+    let Err(PipelineError::Caps(errors)) = result else {
+        panic!("expected caps errors, got {result:?}");
+    };
+    assert_eq!(
+        errors.as_slice(),
+        [OpCapsExceeded {
+            op: op(CREATE),
+            caps,
+        }]
+    );
+}
+
+const V1_BREAKING_EXPOSED_NOWHERE: &str = r#"
+message Order { int64 id = 1; }
+message Created { string id = 1; }
+service Orders { rpc Create(Order) returns (Created) { option (ostrel.op) = { expose: ["internal", "nowhere"] }; } }
+"#;
+
+#[tokio::test]
+async fn servability_comes_before_the_breaking_change_check() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1).await;
+
+    let result = cluster
+        .check(&orders_team(), &request(V1_BREAKING_EXPOSED_NOWHERE))
+        .await;
+
+    let Err(PipelineError::NotServable(errors)) = result else {
+        panic!("expected servability errors, got {result:?}");
+    };
+    assert_eq!(
+        errors.as_slice(),
+        [UnservableOp {
+            op: op(CREATE),
+            path: ElementPath::literal("acme.orders.v1.Orders/Create#ostrel.op.expose"),
+            unservable: UnservableLabel {
+                label: "nowhere".to_owned(),
+                reason: Unservable::NoListener,
+            },
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_label_inherited_from_the_service_points_at_the_service_defaults() {
+    let body = r#"
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { expose: ["public"] };
+  rpc Chat(stream M) returns (stream M);
+}
+"#;
+
+    let result = Cluster::new().check(&orders_team(), &request(body)).await;
+
+    let Err(PipelineError::NotServable(errors)) = result else {
+        panic!("expected servability errors, got {result:?}");
+    };
+    assert_eq!(
+        errors.as_slice(),
+        [UnservableOp {
+            op: op("acme.orders.v1.Orders/Chat"),
+            path: ElementPath::literal("acme.orders.v1.Orders#ostrel.service_defaults.expose"),
+            unservable: UnservableLabel {
+                label: "public".to_owned(),
+                reason: Unservable::ExchangePatternUnsupported {
+                    exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::Channel,
+                    dispatch: ostrel_proto::ostrel::Dispatch::Unicast,
+                },
+            },
+        }]
+    );
+}
+
+#[tokio::test]
+async fn the_breaking_change_check_fails_a_breaking_push() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1).await;
+
+    let result = cluster.push(&orders_team(), &request(V1_BREAKING)).await;
+
+    let Err(PipelineError::Breaking(changes)) = result else {
+        panic!("expected breaking changes, got {result:?}");
+    };
+    assert_eq!(
+        (
+            changes.as_slice(),
+            cluster.backend.stored_revisions(&package()).len()
+        ),
+        ([type_change()].as_slice(), 1)
+    );
+}
+
+// Force.
+
+#[tokio::test]
+async fn an_admin_forces_a_breaking_push_and_it_is_recorded_as_forced() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1).await;
+
+    let report = cluster.push(&admin(), &forced(V1_BREAKING)).await.unwrap();
+    let stored = &cluster.backend.stored_revisions(&package())[1];
+
+    assert_eq!(
+        (
+            report.revision,
+            report.checked.forced_changes,
+            stored.forced,
+            stored.change_summary.clone()
+        ),
+        (
+            revision(2),
+            vec![type_change()],
+            true,
+            format!(
+                "forced over 1 breaking changes from revision 1: {}",
+                type_change()
+            )
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_forced_push_without_breaking_changes_is_not_recorded_as_forced() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1).await;
+
+    cluster.push(&admin(), &forced(V1_ADDITIVE)).await.unwrap();
+
+    assert!(!cluster.backend.stored_revisions(&package())[1].forced);
+}
+
+#[tokio::test]
+async fn force_by_a_non_admin_is_rejected() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1).await;
+
+    let result = cluster.push(&orders_team(), &forced(V1_BREAKING)).await;
+
+    let Err(PipelineError::Ownership(error)) = result else {
+        panic!("expected an ownership error, got {result:?}");
+    };
+    assert_eq!(
+        error,
+        OwnershipError::ForceRequiresAdmin {
+            subject: "olga".to_owned(),
+        }
+    );
+}
+
+// Rpc removal.
+
+#[tokio::test]
+async fn removing_an_rpc_without_registrations_or_calls_is_allowed_and_recorded() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1_ADDITIVE).await;
+
+    let report = cluster
+        .push(&orders_team(), &request(V1_WITHOUT_CANCEL))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            report.checked.removed_ops,
+            cluster.backend.stored_revisions(&package())[1]
+                .change_summary
+                .clone()
+        ),
+        (
+            vec![op(CANCEL)],
+            format!("compatible with revision 1; removed ops: {CANCEL}")
+        )
+    );
+}
+
+#[tokio::test]
+async fn removing_an_rpc_with_a_live_registration_is_rpc_deleted() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1_ADDITIVE).await;
+    cluster.backend.add_member(&op(CANCEL), "eu");
+
+    let result = cluster.push(&admin(), &forced(V1_WITHOUT_CANCEL)).await;
+
+    let Err(PipelineError::Breaking(changes)) = result else {
+        panic!("expected breaking changes, got {result:?}");
+    };
+    assert_eq!(
+        changes.as_slice(),
+        [BreakingChange {
+            path: ElementPath::literal(CANCEL),
+            kind: BreakingChangeKind::RpcDeleted,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn removing_an_rpc_with_a_non_terminal_call_is_rpc_deleted() {
+    let cluster = Cluster::new();
+    cluster.pushed(V1_ADDITIVE).await;
+    cluster.backend.add_call(&op(CANCEL), CallState::Running);
+
+    let result = cluster
+        .push(&orders_team(), &request(V1_WITHOUT_CANCEL))
+        .await;
+
+    let Err(PipelineError::Breaking(changes)) = result else {
+        panic!("expected breaking changes, got {result:?}");
+    };
+    assert_eq!(
+        changes
+            .as_slice()
+            .iter()
+            .map(BreakingChange::rule)
+            .collect::<Vec<_>>(),
+        [BreakingRule::RpcDeleted]
+    );
+}
+
+// Optimistic concurrency.
+
+#[tokio::test]
+async fn a_seq_mismatch_reruns_the_breaking_check_once_and_then_writes() {
+    let cluster = Cluster::new();
+    cluster
+        .backend
+        .interleave_before_put(billing_write("message A {}"));
+
+    let report = cluster.push(&orders_team(), &request(V1)).await.unwrap();
+
+    assert_eq!(
+        (
+            report.revision,
+            report.change,
+            cluster.backend.put_revision_calls()
+        ),
+        (first(), RevisionChange::Written { seq: Seq::from(2) }, 2)
+    );
+}
+
+#[tokio::test]
+async fn a_second_seq_mismatch_is_a_conflict() {
+    let cluster = Cluster::new();
+    cluster
+        .backend
+        .interleave_before_put(billing_write("message A {}"));
+    cluster
+        .backend
+        .interleave_before_put(billing_write("message B {}"));
+
+    let result = cluster.push(&orders_team(), &request(V1)).await;
+
+    let Err(PipelineError::Conflict { current }) = result else {
+        panic!("expected a conflict, got {result:?}");
+    };
+    assert_eq!(
+        (
+            current,
+            cluster.backend.put_revision_calls(),
+            cluster.backend.stored_revisions(&package()).len()
+        ),
+        (Seq::from(2), 2, 0)
+    );
+}
+
+#[tokio::test]
+async fn the_rerun_checks_against_a_revision_pushed_concurrently() {
+    let cluster = Cluster::new();
+    cluster
+        .backend
+        .interleave_before_put(revision_write(&package(), &orders_set(V1)));
+
+    let result = cluster.push(&orders_team(), &request(V1_BREAKING)).await;
+
+    let Err(PipelineError::Breaking(changes)) = result else {
+        panic!("expected breaking changes, got {result:?}");
+    };
+    assert_eq!(changes.as_slice(), [type_change()]);
+}
+
+#[tokio::test]
+async fn a_backend_failure_is_reported_as_such() {
+    let cluster = Cluster::new();
+    cluster.backend.fail_contracts_reads(1);
+
+    let result = cluster.push(&orders_team(), &request(V1)).await;
+
+    assert!(
+        matches!(
+            result,
+            Err(PipelineError::Backend(BackendError::NotExecuted { .. }))
+        ),
+        "expected a Backend error, got {result:?}"
+    );
+}
+
+// Warnings.
+
+#[tokio::test]
+async fn an_accepted_push_returns_its_warnings() {
+    let body = format!(
+        "syntax = \"proto3\";\npackage acme.orders.v1;\nimport \"ostrel/options.proto\";\nimport \"{VALIDATE_FILE}\";\n\
+         message M {{ string id = 1 [(buf.validate.field).string.prefix = \"o-\"]; }}\n\
+         service Orders {{ rpc Create(M) returns (M) {{ option (ostrel.op) = {{ max_redeliveries: 2 }}; }} }}"
+    );
+    let set = pool_of(&[(VALIDATE_FILE, VALIDATE_PROTO), (ORDERS_FILE, &body)]).encode_to_vec();
+    let cluster = Cluster::new();
+
+    let report = cluster
+        .push(
+            &orders_team(),
+            &PushRequest {
+                package: "acme.orders.v1".to_owned(),
+                descriptor_set: Bytes::from(set),
+                mode: PushMode::Normal,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report
+            .checked
+            .warnings
+            .iter()
+            .map(|warning| match warning {
+                PushWarning::Semantic(violation) =>
+                    (violation.rule.code().to_owned(), violation.path.to_string()),
+                PushWarning::ValidateRuleIgnored(ignored) =>
+                    (ignored.rule.clone(), ignored.path.to_string()),
+            })
+            .collect::<Vec<_>>(),
+        [
+            (
+                "REDELIVERIES_ALO_ONLY".to_owned(),
+                "acme.orders.v1.Orders/Create#ostrel.op.max_redeliveries".to_owned()
+            ),
+            ("string.prefix".to_owned(), "acme.orders.v1.M.id".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_ignored_validate_rule_of_a_message_two_ops_share_is_warned_once() {
+    let body = format!(
+        "syntax = \"proto3\";\npackage acme.orders.v1;\nimport \"{VALIDATE_FILE}\";\n\
+         message M {{ string id = 1 [(buf.validate.field).string.prefix = \"o-\"]; }}\n\
+         service Orders {{ rpc Create(M) returns (M); rpc Update(M) returns (M); }}"
+    );
+    let set = pool_of(&[(VALIDATE_FILE, VALIDATE_PROTO), (ORDERS_FILE, &body)]).encode_to_vec();
+
+    let report = Cluster::new()
+        .check(
+            &orders_team(),
+            &PushRequest {
+                package: "acme.orders.v1".to_owned(),
+                descriptor_set: Bytes::from(set),
+                mode: PushMode::Normal,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report.warnings,
+        [PushWarning::ValidateRuleIgnored(IgnoredValidateRule {
+            path: ElementPath::literal("acme.orders.v1.M.id"),
+            rule: "string.prefix".to_owned(),
+        })]
+    );
+}
+
+#[test]
+fn pipeline_error_messages_name_the_step_that_failed() {
+    assert_eq!(
+        [
+            PipelineError::Conflict {
+                current: Seq::from(4),
+            }
+            .to_string(),
+            PipelineError::Ownership(OwnershipError::AdminOnly {
+                package: "globex.v1".to_owned(),
+            })
+            .to_string(),
+        ],
+        [
+            "another push changed the contracts twice while this one ran (change sequence 4); push again",
+            "ownership: no registry.ownership prefix matches globex.v1, so only an admin may push it",
+        ]
+    );
+}
