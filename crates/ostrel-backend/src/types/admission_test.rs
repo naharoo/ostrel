@@ -56,7 +56,6 @@ fn a_valid_call_is_parsed_into_the_values_the_backend_uses() {
             progress_interval: Some(Duration::from_millis(10)),
             stop_grace: None,
             result_retention: Duration::from_mins(15),
-            unsupported_feature: None,
         }
     );
 }

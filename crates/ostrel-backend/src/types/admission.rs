@@ -49,7 +49,6 @@ pub struct ValidatedCall {
     pub progress_interval: Option<Duration>,
     pub stop_grace: Option<Duration>,
     pub result_retention: Duration,
-    pub unsupported_feature: Option<UnsupportedFeature>,
 }
 
 /// Why a call's record does not describe the call it is admitted as.
@@ -75,6 +74,11 @@ pub enum CallRecordError {
     ZeroAttemptTimeout { call_id: CallId },
     #[error("the policy snapshot of call {call_id} has a zero progress interval")]
     ZeroProgressInterval { call_id: CallId },
+    #[error("call {call_id} needs {feature}, which the Backend does not support yet")]
+    Unsupported {
+        call_id: CallId,
+        feature: UnsupportedFeature,
+    },
 }
 
 impl TryFrom<&NewCall> for ValidatedCall {
@@ -120,6 +124,7 @@ impl TryFrom<&NewCall> for ValidatedCall {
             }
             Ok(_) => {}
         };
+        check_supported(call, policy)?;
         let attempt_timeout = timer(policy.attempt_timeout_ms)
             .map_err(|_zero| CallRecordError::ZeroAttemptTimeout { call_id })?;
         let progress_interval = timer(policy.progress_interval_ms)
@@ -133,30 +138,33 @@ impl TryFrom<&NewCall> for ValidatedCall {
             stop_grace: Some(Duration::from_millis(record.stop_grace_ms))
                 .filter(|stop_grace| !stop_grace.is_zero()),
             result_retention: Duration::from_millis(policy.result_retention_ms),
-            unsupported_feature: unsupported_feature(call, policy),
         })
     }
 }
 
-fn unsupported_feature(
+fn check_supported(
     call: &NewCall,
     policy: &ostrel_proto::ostrel::internal::v1::PolicySnapshot,
-) -> Option<UnsupportedFeature> {
+) -> Result<(), CallRecordError> {
+    let call_id = call.call_id;
+    let unsupported = |feature| CallRecordError::Unsupported { call_id, feature };
     if policy.dispatch == i32::from(Dispatch::Broadcast) {
-        Some(UnsupportedFeature::Broadcast)
-    } else if call.dedup.is_some() {
-        Some(UnsupportedFeature::Dedup)
-    } else if !call.quotas.is_empty() {
-        Some(UnsupportedFeature::ExactQuotas)
-    } else if policy
+        return Err(unsupported(UnsupportedFeature::Broadcast));
+    }
+    if call.dedup.is_some() {
+        return Err(unsupported(UnsupportedFeature::Dedup));
+    }
+    if !call.quotas.is_empty() {
+        return Err(unsupported(UnsupportedFeature::ExactQuotas));
+    }
+    let limits_groups = policy
         .group_max_in_flight
         .as_ref()
-        .is_some_and(|limits| limits.default_limit.is_some() || !limits.per_group.is_empty())
-    {
-        Some(UnsupportedFeature::GroupMaxInFlight)
-    } else {
-        None
+        .is_some_and(|limits| limits.default_limit.is_some() || !limits.per_group.is_empty());
+    if limits_groups {
+        return Err(unsupported(UnsupportedFeature::GroupMaxInFlight));
     }
+    Ok(())
 }
 
 fn timer(milliseconds: Option<u64>) -> Result<Option<Duration>, ZeroTimer> {
