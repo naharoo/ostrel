@@ -25,7 +25,8 @@ A milestone is split into **work packages** (WPs): units of work small enough to
 
 ### Definition of done (every WP)
 
-- Built test-first ([`TESTING.md`](../TESTING.md)); the PR description summarises the red observed before the code existed.
+- Built test-first ([`TESTING.md`](../TESTING.md)): the branch's first commit is the failing tests (`test(<crate>): …`, red output in the body), the code follows in separate commits, and the PR description summarises the red.
+- Every module with logic has a sibling `_test.rs`; the PR lists per-file line coverage of the changed crates, and every uncovered line is either tested or removed as dead code.
 - `just ready` passes.
 - Glossary terms used throughout; new terms added to [`GLOSSARY.md`](../GLOSSARY.md) in the same change.
 - Every spec default the WP had to interpret, and every choice where the spec is silent, is recorded as an ADR.

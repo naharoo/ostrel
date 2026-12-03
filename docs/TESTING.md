@@ -12,7 +12,14 @@ For every change to behaviour:
 4. **Run them again.** If they fail, change the code under test, never the test, and repeat until green. Changing a test is allowed only when the test itself is wrong about the specified behaviour, and must be said explicitly in the PR.
 5. **Observe green**, then refactor with the tests as a safety net, re-running them after every step.
 
-Do not commit after each step; commit when a coherent unit of work is green. Summarise the red you observed (the failing test names and why they failed) in the PR description.
+Do not commit after each step. A work package is committed in this order, so a reviewer can check out the first commit and see it fail:
+
+1. **The failing tests**, as `test(<crate>): …`, with the red output (failing test names and why they fail, or the compile errors) in the commit body. The tests may reference types and functions that do not exist yet; no production code is in this commit beyond empty module declarations.
+2. **The code** that makes them green, as `feat(<crate>): …` or `fix(<crate>): …`, plus any later refactoring commits. A test changed in these commits is called out in the PR as a test that was wrong.
+
+Summarise the red in the PR description as well.
+
+Every module with logic has its own sibling unit test file (`foo_test.rs`, see below) that specifies its rules and error paths directly; integration tests through the public API do not replace it. Plain data declarations with no behaviour are exempt. Reviews check the per-file line coverage (`cargo llvm-cov nextest -p <crate> --summary-only`): an uncovered line is either a missing test or dead code, and is resolved as one or the other. There is still no coverage percentage target.
 
 TDD is mandatory for all library code. For the composition root (`main.rs` wiring), askama templates and generated code, tests are still required, but they may be written at integration level after a spike. For Backend adapters, the conformance suite is the test-first artifact: write the conformance tests for a Backend method before implementing it in any adapter.
 
