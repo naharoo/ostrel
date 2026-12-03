@@ -18,6 +18,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+futures-core = { workspace = true }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-proto = { path = "../ostrel-proto" }
 ring = { workspace = true }

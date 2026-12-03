@@ -1,11 +1,14 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
-use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHENTICATE};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
+use bytes::Bytes;
 use ostrel_registry::pipeline::{
     ControlRole, LinkError, OwnershipError, PipelineError, PushMode, Seq,
 };
@@ -13,6 +16,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;
+use crate::admin_api::request::MAX_BODY_BYTES;
 use crate::admin_api::test_support::{
     CONTENT_HASH, CapturedLog, admin_token, check_report, control_auth, forged_token, now,
     push_report, roleless_token, scripted_check, scripted_push, viewer_token,
@@ -21,6 +25,17 @@ use crate::admin_api::test_support::{
 const CHECK_PATH: &str = "/api/v1/contracts:check";
 const PUSH_PATH: &str = "/api/v1/contracts:push";
 const PACKAGE: &str = "acme.orders.v1";
+
+/// A body that fails while it is read.
+struct FailingBody;
+
+impl futures_core::Stream for FailingBody {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Ready(Some(Err(std::io::Error::other("the body broke"))))
+    }
+}
 
 struct Answer {
     status: StatusCode,
@@ -438,4 +453,220 @@ async fn a_contract_path_with_another_method_is_not_allowed() {
 
     assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(answer.body["type"], "urn:ostrel:control:method-not-allowed");
+}
+
+#[tokio::test]
+async fn a_check_with_an_authorization_header_that_is_not_text_is_unauthorized() {
+    let (check, calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(CHECK_PATH)
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, HeaderValue::from_bytes(&[0xff]).unwrap())
+        .body(Body::from(json_body()))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        answer.body["detail"],
+        "the Authorization header is not text"
+    );
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_check_with_an_authorization_header_without_a_token_is_unauthorized() {
+    let (check, calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(CHECK_PATH)
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer")
+        .body(Body::from(json_body()))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        answer.body["detail"],
+        "the Authorization header carries no bearer token"
+    );
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_check_with_another_authorization_scheme_is_unauthorized() {
+    let (check, calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(CHECK_PATH)
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Basic dXNlcjpwYXNz")
+        .body(Body::from(json_body()))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        answer.body["detail"],
+        "the Authorization header does not carry a bearer token"
+    );
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_check_with_an_empty_bearer_token_is_unauthorized() {
+    let (check, calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(CHECK_PATH)
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer ")
+        .body(Body::from(json_body()))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        answer.body["detail"],
+        "the Authorization header carries no bearer token"
+    );
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_push_with_a_body_larger_than_the_limit_is_refused() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(PUSH_PATH)
+        .header(CONTENT_TYPE, "application/json")
+        .header(CONTENT_LENGTH, (MAX_BODY_BYTES + 1).to_string())
+        .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
+        .body(Body::from(json_body()))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:payload-too-large");
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_push_with_a_multipart_body_larger_than_the_limit_is_refused() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+    let descriptor_set = vec![0_u8; MAX_BODY_BYTES + 1];
+    let (content_type, body) = multipart(&[
+        ("package", PACKAGE.as_bytes()),
+        ("descriptor_set", &descriptor_set),
+    ]);
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(PUSH_PATH)
+        .header(CONTENT_TYPE, content_type)
+        .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
+        .body(Body::from(body))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_push_with_a_multipart_body_whose_part_breaks_is_refused() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+    let body = "--ostrel-boundary\r\nContent-Disposition: form-data; name=\"package\"\r\n\r\nacme.orders.v1";
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(PUSH_PATH)
+        .header(
+            CONTENT_TYPE,
+            "multipart/form-data; boundary=ostrel-boundary",
+        )
+        .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:bad-request");
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_push_with_a_multipart_body_without_a_boundary_is_refused() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(PUSH_PATH)
+        .header(CONTENT_TYPE, "multipart/form-data")
+        .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
+        .body(Body::from("--ostrel-boundary--\r\n"))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_push_with_a_body_that_cannot_be_read_is_refused() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(PUSH_PATH)
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
+        .body(Body::from_stream(FailingBody))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.body["detail"], "the request body could not be read");
+    assert_eq!(calls.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_push_with_a_content_length_that_is_not_text_is_read_without_one() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(PUSH_PATH)
+        .header(CONTENT_TYPE, "application/json")
+        .header(CONTENT_LENGTH, HeaderValue::from_bytes(&[0xff]).unwrap())
+        .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
+        .body(Body::from(json_body()))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(calls.calls().len(), 1);
 }

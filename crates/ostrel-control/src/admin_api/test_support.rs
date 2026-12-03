@@ -1,6 +1,6 @@
 //! Tokens, principals and scripted pipeline calls shared by the Admin API tests.
 
-use std::io;
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -145,7 +145,7 @@ pub(crate) fn viewer_token() -> BearerToken {
 
 /// A token whose subject holds no role at all.
 pub(crate) fn roleless_token() -> BearerToken {
-    token("sam", None, Some(&[]))
+    token("sam", None, None)
 }
 
 /// A token signed by another key, so its signature does not verify.
@@ -234,6 +234,7 @@ pub(crate) fn scripted_push(
 #[derive(Clone)]
 pub(crate) struct CapturedLog {
     buffer: Arc<Mutex<Vec<u8>>>,
+    writer: LogWriter,
     dispatch: Arc<Dispatch>,
 }
 
@@ -246,8 +247,10 @@ impl Default for CapturedLog {
             .with_ansi(false)
             .with_writer(move || writer.clone())
             .finish();
+        let writer = LogWriter(Arc::clone(&buffer));
         Self {
             buffer,
+            writer,
             dispatch: Arc::new(Dispatch::new(subscriber)),
         }
     }
@@ -256,6 +259,8 @@ impl Default for CapturedLog {
 impl CapturedLog {
     /// The log output written so far.
     pub(crate) fn text(&self) -> String {
+        let mut writer = self.writer.clone();
+        writer.flush().unwrap();
         String::from_utf8(self.buffer.lock().unwrap().clone()).unwrap()
     }
 
@@ -268,7 +273,7 @@ impl CapturedLog {
 #[derive(Clone)]
 struct LogWriter(Arc<Mutex<Vec<u8>>>);
 
-impl io::Write for LogWriter {
+impl Write for LogWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let mut buffer = self
             .0

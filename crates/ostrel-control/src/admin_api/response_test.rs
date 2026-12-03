@@ -1,4 +1,5 @@
-use ostrel_registry::pipeline::ContractProblem;
+use axum::http::StatusCode;
+use ostrel_registry::pipeline::{ContractProblem, PipelineErrorKind};
 use serde_json::json;
 
 use super::*;
@@ -109,4 +110,50 @@ fn a_problem_body_carries_the_path_the_code_and_the_message() {
             "message": "the registry.ownership rule does not allow pushing acme.orders.v1",
         })
     );
+}
+
+#[test]
+fn a_failure_of_every_kind_answers_with_its_own_problem() {
+    let cases = [
+        (
+            PipelineErrorKind::Rejected,
+            CONTRACT_REJECTED,
+            "Contract rejected",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            PipelineErrorKind::Denied,
+            FORBIDDEN,
+            "Forbidden",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            PipelineErrorKind::Conflict,
+            CONFLICT,
+            "Conflict",
+            StatusCode::CONFLICT,
+        ),
+        (
+            PipelineErrorKind::Unavailable,
+            UNAVAILABLE,
+            "Unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            PipelineErrorKind::Internal,
+            INTERNAL,
+            "Internal error",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ];
+
+    for (kind, problem_type, title, status) in cases {
+        let problem = problem_for_kind(kind, "the detail".to_owned());
+
+        assert_eq!(problem.kind, problem_type);
+        assert_eq!(problem.title, title);
+        assert_eq!(problem.status, status.as_u16());
+        assert_eq!(problem.detail, "the detail");
+        assert!(!problem.ok);
+    }
 }
