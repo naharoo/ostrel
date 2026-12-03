@@ -73,7 +73,7 @@ struct RedisKeys {
     key_prefix: String,
     pool_size: u32,
     pubsub_connections: u32,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     command_timeout: Duration,
 }
 

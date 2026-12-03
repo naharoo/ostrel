@@ -76,9 +76,9 @@ pub struct ListenerTls {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct KeepaliveConfig {
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub interval: Duration,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub timeout: Duration,
 }
 
@@ -94,10 +94,10 @@ impl Default for KeepaliveConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HttpListenerConfig {
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub sse_keepalive_interval: Duration,
     /// Sync requests waiting longer are converted to async.
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub max_sync_wait: Duration,
     /// Unset means `caps.max_request_bytes`; read it through [`HttpListenerConfig::max_body_bytes`].
     pub max_body_bytes: Option<ByteSize>,
@@ -129,7 +129,7 @@ impl Default for HttpListenerConfig {
 #[serde(deny_unknown_fields)]
 pub struct CorsConfig {
     pub allowed_origins: Vec<String>,
-    #[serde(default, with = "humantime_serde::option")]
+    #[serde(default, with = "crate::duration::option")]
     pub max_age: Option<Duration>,
 }
 

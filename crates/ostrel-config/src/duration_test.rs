@@ -446,6 +446,13 @@ fn refuses_to_format_a_sub_millisecond_part() {
     );
 }
 
+#[test]
+fn deserialization_rejects_a_yaml_sequence() {
+    let error = crate::yaml::from_yaml_str::<Fields>("required: [30s]\n").unwrap_err();
+    assert_eq!(error.message(), "expected string scalar", "{error}");
+    assert_eq!(error.location().map(|l| l.line), Some(1), "{error}");
+}
+
 const UNITS: [(&str, Duration); 5] = [
     ("d", Duration::from_hours(24)),
     ("h", Duration::from_secs(3_600)),

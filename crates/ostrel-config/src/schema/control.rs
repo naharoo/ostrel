@@ -83,7 +83,7 @@ struct ControlSessionKeys {
     cookie_key: Option<IgnoredAny>,
     cookie_key_env: Option<String>,
     cookie_key_file: Option<PathBuf>,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     ttl: Duration,
 }
 

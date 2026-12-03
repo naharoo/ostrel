@@ -46,7 +46,7 @@ struct ClientAuthKeys {
     token_endpoint: Option<String>,
     #[serde(default)]
     audience: Option<String>,
-    #[serde(default = "default_token_ttl", with = "humantime_serde")]
+    #[serde(default = "default_token_ttl", with = "crate::duration")]
     token_ttl: Duration,
     #[serde(default)]
     signing_keys: Option<IgnoredAny>,
@@ -107,7 +107,7 @@ pub struct FederationEntry {
     pub condition: Option<CelExpression>,
     /// CEL string expression over `claims`.
     pub client_id: CelExpression,
-    #[serde(default = "default_clock_skew", with = "humantime_serde")]
+    #[serde(default = "default_clock_skew", with = "crate::duration")]
     pub clock_skew: Duration,
 }
 

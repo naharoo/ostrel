@@ -8,26 +8,26 @@ use crate::ByteSize;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CapsConfig {
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub max_timeout: Duration,
     /// Unset means `max_timeout`; read it through [`CapsConfig::max_attempt_timeout`].
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub max_attempt_timeout: Option<Duration>,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub max_wait_for_responder: Duration,
     pub max_retry_attempts: u32,
     pub max_redeliveries: u32,
     pub max_request_bytes: ByteSize,
     pub max_response_bytes: ByteSize,
     pub max_cached_result_bytes: ByteSize,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub max_dedup_window: Duration,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub max_result_retention: Duration,
     pub max_stream_window_items: u32,
     pub max_stream_window_bytes: ByteSize,
     pub max_item_bytes: ByteSize,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub max_idle_timeout: Duration,
     pub max_capacity_per_session: u32,
     pub max_group_max_in_flight: u32,
