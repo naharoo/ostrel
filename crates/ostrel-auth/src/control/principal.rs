@@ -17,3 +17,7 @@ pub enum ControlRole {
     Operator,
     Admin,
 }
+
+#[cfg(test)]
+#[path = "principal_test.rs"]
+mod principal_test;
