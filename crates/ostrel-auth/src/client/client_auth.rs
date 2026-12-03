@@ -47,6 +47,10 @@ impl ClientAuth {
     /// Answers a client credentials request: authenticates the Client by its secret or a federated assertion and
     /// issues an access token. The `client_id` the request claims is rate limited before any credential is
     /// checked; an assertion that claims none is limited by the Client it maps to, once authenticated.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the refusal names the CEL error that caused it"
+    )]
     pub async fn issue_token(
         &self,
         request: &TokenRequest,
@@ -65,6 +69,10 @@ impl ClientAuth {
         Ok(self.tokens.issue(client, now)?)
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "the refusal names the CEL error that caused it"
+    )]
     async fn authenticate(
         &self,
         authentication: ClientAuthentication<'_>,

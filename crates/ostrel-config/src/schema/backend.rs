@@ -85,6 +85,10 @@ struct RedisKeys {
 }
 
 impl Default for RedisKeys {
+    #[expect(
+        clippy::expect_used,
+        reason = "the default Redis key prefix is not empty"
+    )]
     fn default() -> Self {
         Self {
             url: None,
