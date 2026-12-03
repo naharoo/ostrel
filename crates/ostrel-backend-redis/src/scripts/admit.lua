@@ -1,5 +1,6 @@
 local call_id, op, init, deadline = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local dispatch_grace, attempt_timeout, progress_interval, stop_grace = ARGV[5], ARGV[6], ARGV[7], ARGV[8]
+local result_retention = ARGV[9]
 local call = keys.call(call_id)
 local admitted = redis.call('HMGET', call, 'init', 'deadline', 'dispatch_grace')
 if admitted[1] then
@@ -13,7 +14,7 @@ if not dispatch_due then
 end
 local unicast = ''
 redis.call('HSET', call, 'op', op, 'init', init, 'admitted_at', digits(now), 'deadline', deadline,
-  'dispatch_grace', dispatch_grace, 'state', 'ADMITTED',
+  'dispatch_grace', dispatch_grace, 'result_retention', result_retention, 'state', 'ADMITTED',
   branch_field(unicast, 'state'), 'ADMITTED', branch_field(unicast, 'current_attempt'), '1',
   branch_field(unicast, 'retries'), '0', branch_field(unicast, 'redeliveries'), '0')
 if attempt_timeout ~= '' then
