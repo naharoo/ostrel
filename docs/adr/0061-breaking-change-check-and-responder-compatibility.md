@@ -23,7 +23,7 @@
 ## Consequences
 
 - The push pipeline must resolve every op of the old revision against the current cluster policy; an old revision that no longer resolves (for example after a duration grammar change) fails the read with a typed error instead of passing unchecked.
-- The descriptor-element path type lives in the breaking-change module; the semantic-rule checks need the same format with an option suffix (`#ostrel.op.…`) and should share it.
+- Element paths (including the option form `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`), the exchange pattern of an rpc and the options reader live in the registry's `contract_descriptor` module, shared by the breaking-change check and the semantic rules.
 - The resolution of declared error names is decided by the semantic rules (`ERRORS_RESOLVE`); this check reaches both candidates, so it stays correct whichever rule is chosen.
 
 ## Alternatives considered
