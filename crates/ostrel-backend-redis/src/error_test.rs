@@ -4,6 +4,14 @@ use redis::{ErrorKind, ServerErrorKind};
 
 use super::*;
 
+/// What a [`BackendError`] says about execution, without its source.
+#[derive(Debug, PartialEq)]
+enum Execution {
+    NotExecuted,
+    Ambiguous,
+    Internal,
+}
+
 fn io_failure(kind: io::ErrorKind) -> RedisError {
     RedisError::from(io::Error::from(kind))
 }
@@ -12,25 +20,36 @@ fn server_failure(kind: ServerErrorKind) -> RedisError {
     RedisError::from((ErrorKind::Server(kind), "rejected by the server"))
 }
 
-fn redis_source(error: &BackendError) -> &RedisError {
-    let source = match error {
-        BackendError::NotExecuted { source }
-        | BackendError::Ambiguous { source }
-        | BackendError::Internal { source } => source,
+/// The execution class and the source's full message.
+fn classified(error: &BackendError) -> (Execution, String) {
+    let (execution, source) = match error {
+        BackendError::NotExecuted { source } => (Execution::NotExecuted, source),
+        BackendError::Ambiguous { source } => (Execution::Ambiguous, source),
+        BackendError::Internal { source } => (Execution::Internal, source),
         BackendError::Conflict { .. } | BackendError::Invalid { .. } => {
             panic!("expected an error with a source, got {error:?}")
         }
+    };
+    (execution, source.to_string())
+}
+
+fn redis_source(error: &BackendError) -> &RedisError {
+    let (BackendError::NotExecuted { source }
+    | BackendError::Ambiguous { source }
+    | BackendError::Internal { source }) = error
+    else {
+        panic!("expected an error with a source, got {error:?}")
     };
     source.downcast_ref::<RedisError>().unwrap()
 }
 
 #[test]
 fn a_refused_connection_proves_the_command_was_not_executed() {
-    let error = command_failed(io_failure(io::ErrorKind::ConnectionRefused));
+    let failure = io_failure(io::ErrorKind::ConnectionRefused);
 
-    assert!(
-        matches!(error, BackendError::NotExecuted { .. }),
-        "{error:?}"
+    assert_eq!(
+        classified(&command_failed(failure.clone())),
+        (Execution::NotExecuted, failure.to_string())
     );
 }
 
@@ -42,20 +61,24 @@ fn a_server_that_cannot_accept_writes_yet_did_not_execute_the_command() {
         ServerErrorKind::MasterDown,
         ServerErrorKind::TryAgain,
     ] {
-        let error = command_failed(server_failure(kind));
+        let failure = server_failure(kind);
 
-        assert!(
-            matches!(error, BackendError::NotExecuted { .. }),
-            "{kind:?}: {error:?}"
+        assert_eq!(
+            classified(&command_failed(failure.clone())),
+            (Execution::NotExecuted, failure.to_string()),
+            "{kind:?}"
         );
     }
 }
 
 #[test]
 fn a_timeout_after_sending_leaves_the_outcome_unknown() {
-    let error = command_failed(io_failure(io::ErrorKind::TimedOut));
+    let failure = io_failure(io::ErrorKind::TimedOut);
 
-    assert!(matches!(error, BackendError::Ambiguous { .. }), "{error:?}");
+    assert_eq!(
+        classified(&command_failed(failure.clone())),
+        (Execution::Ambiguous, failure.to_string())
+    );
 }
 
 #[test]
@@ -65,11 +88,12 @@ fn a_connection_lost_after_sending_leaves_the_outcome_unknown() {
         io::ErrorKind::ConnectionReset,
         io::ErrorKind::UnexpectedEof,
     ] {
-        let error = command_failed(io_failure(kind));
+        let failure = io_failure(kind);
 
-        assert!(
-            matches!(error, BackendError::Ambiguous { .. }),
-            "{kind:?}: {error:?}"
+        assert_eq!(
+            classified(&command_failed(failure.clone())),
+            (Execution::Ambiguous, failure.to_string()),
+            "{kind:?}"
         );
     }
 }
@@ -82,11 +106,12 @@ fn an_error_reply_is_an_internal_error() {
         ServerErrorKind::NoScript,
         ServerErrorKind::ExecAbort,
     ] {
-        let error = command_failed(server_failure(kind));
+        let failure = server_failure(kind);
 
-        assert!(
-            matches!(error, BackendError::Internal { .. }),
-            "{kind:?}: {error:?}"
+        assert_eq!(
+            classified(&command_failed(failure.clone())),
+            (Execution::Internal, failure.to_string()),
+            "{kind:?}"
         );
     }
 }
@@ -94,11 +119,12 @@ fn an_error_reply_is_an_internal_error() {
 #[test]
 fn an_unexpected_reply_is_an_internal_error() {
     for kind in [ErrorKind::UnexpectedReturnType, ErrorKind::Parse] {
-        let error = command_failed(RedisError::from((kind, "unexpected reply")));
+        let failure = RedisError::from((kind, "unexpected reply"));
 
-        assert!(
-            matches!(error, BackendError::Internal { .. }),
-            "{kind:?}: {error:?}"
+        assert_eq!(
+            classified(&command_failed(failure.clone())),
+            (Execution::Internal, failure.to_string()),
+            "{kind:?}"
         );
     }
 }
@@ -108,18 +134,20 @@ fn the_redis_error_is_kept_as_the_source() {
     let error = command_failed(server_failure(ServerErrorKind::NoPerm));
 
     assert_eq!(
-        redis_source(&error).kind(),
-        ErrorKind::Server(ServerErrorKind::NoPerm)
+        redis_source(&error),
+        &server_failure(ServerErrorKind::NoPerm)
     );
 }
 
 #[test]
 fn failing_to_get_a_connection_proves_the_command_was_not_executed() {
-    let error = connection_unavailable(io_failure(io::ErrorKind::TimedOut));
+    let failure = io_failure(io::ErrorKind::TimedOut);
 
-    assert!(
-        matches!(error, BackendError::NotExecuted { .. }),
-        "{error:?}"
+    let error = connection_unavailable(failure.clone());
+
+    assert_eq!(
+        classified(&error),
+        (Execution::NotExecuted, failure.to_string())
     );
     assert!(redis_source(&error).is_timeout());
 }
@@ -183,6 +211,13 @@ fn connect_failures_say_what_went_wrong() {
         }
         .to_string(),
         "cannot read Redis maxmemory-policy"
+    );
+    assert_eq!(
+        ConnectError::Command(connection_unavailable(io_failure(
+            io::ErrorKind::ConnectionRefused
+        )))
+        .to_string(),
+        "a startup command failed"
     );
     assert_eq!(
         ConnectError::ScriptLoad {

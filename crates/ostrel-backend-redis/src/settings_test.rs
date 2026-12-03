@@ -118,10 +118,12 @@ fn an_unresolvable_url_secret_is_reported() {
 fn a_url_redis_cannot_parse_is_invalid() {
     let error =
         RedisSettings::from_config(&standalone_config(), &redis_url("http://redis-0")).unwrap_err();
-
-    assert!(
-        matches!(error, SettingsError::InvalidUrl { .. }),
-        "{error:?}"
+    let SettingsError::InvalidUrl { source } = &error else {
+        panic!("expected an invalid URL, got {error:?}");
+    };
+    assert_eq!(
+        source.to_string(),
+        "Redis URL did not parse - InvalidClientConfig"
     );
 }
 

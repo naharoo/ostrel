@@ -32,21 +32,16 @@ impl RedisFactory {
 impl BackendFactory for RedisFactory {
     type Backend = RedisBackend;
 
-    fn create(
-        &self,
-        clock: Arc<ManualClock>,
-    ) -> impl Future<Output = Result<RedisBackend, BoxError>> + Send {
-        async move {
-            let mut running = self.running.lock().await;
-            if running.is_none() {
-                *running = Some(self.server.start().await?);
-            }
-            let server = running.as_ref().ok_or("the server did not start")?;
-            let key_prefix = format!("conformance-{}:", uuid::Uuid::now_v7());
-            let backend =
-                RedisBackend::connect_with_clock(server.settings(&key_prefix), clock).await?;
-            Ok(backend)
+    async fn create(&self, clock: Arc<ManualClock>) -> Result<RedisBackend, BoxError> {
+        let mut running = self.running.lock().await;
+        if running.is_none() {
+            *running = Some(self.server.start().await?);
         }
+        let server = running.as_ref().ok_or("the server did not start")?;
+        let key_prefix = format!("conformance-{}:", uuid::Uuid::now_v7());
+        let backend =
+            RedisBackend::connect_with_clock(server.settings(&key_prefix)?, clock).await?;
+        Ok(backend)
     }
 }
 
