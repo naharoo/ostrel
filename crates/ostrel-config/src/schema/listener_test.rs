@@ -162,3 +162,8 @@ fn cors_requires_allowed_origins() {
         "{error}"
     );
 }
+
+#[test]
+fn listener_kinds_are_named_as_in_config() {
+    crate::test_support::assert_named(ListenerKind::ALL, ListenerKind::name, &["grpc", "http"]);
+}

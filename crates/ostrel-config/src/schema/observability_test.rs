@@ -86,3 +86,8 @@ fn user_attribute_lists_are_read() {
     assert_eq!(observability.trace_user_attributes, ["subject"]);
     assert_eq!(observability.log_user_attributes, ["subject", "tenant"]);
 }
+
+#[test]
+fn otlp_protocols_are_named_as_in_config() {
+    crate::test_support::assert_named(OtlpProtocol::ALL, OtlpProtocol::name, &["grpc", "http"]);
+}

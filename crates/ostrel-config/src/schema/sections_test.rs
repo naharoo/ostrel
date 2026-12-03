@@ -255,3 +255,13 @@ fn quota_with_an_invalid_op_glob_is_a_parse_error_at_its_entry() {
         })
     );
 }
+
+#[test]
+fn quota_kinds_are_named_as_in_config() {
+    crate::test_support::assert_named(QuotaKind::ALL, QuotaKind::name, &["rate", "concurrency"]);
+}
+
+#[test]
+fn quota_modes_are_named_as_in_config() {
+    crate::test_support::assert_named(QuotaMode::ALL, QuotaMode::name, &["exact", "local"]);
+}

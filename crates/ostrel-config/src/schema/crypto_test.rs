@@ -124,3 +124,21 @@ fn aws_kms_requires_key_id() {
         "{error}"
     );
 }
+
+#[test]
+fn key_providers_are_named_as_in_config() {
+    crate::test_support::assert_named(
+        KeyProviderKind::ALL,
+        KeyProviderKind::name,
+        &["none", "static", "aws-kms"],
+    );
+}
+
+#[test]
+fn dek_scopes_are_named_as_in_config() {
+    crate::test_support::assert_named(
+        DekScope::ALL,
+        DekScope::name,
+        &["cluster", "tenant", "tenant_op"],
+    );
+}
