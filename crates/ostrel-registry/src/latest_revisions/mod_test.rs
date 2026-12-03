@@ -345,6 +345,66 @@ async fn following_survives_a_backend_that_fails_for_a_while() {
     follower.abort();
 }
 
+#[tokio::test(start_paused = true)]
+async fn following_without_a_subscription_relies_on_polling() {
+    let backend = Arc::new(FakeBackend::new());
+    backend.refuse_subscriptions();
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let follower = tokio::spawn({
+        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
+        async move { revisions.follow(backend.as_ref(), POLL).await }
+    });
+    until(|| backend.contracts_calls() == 1).await;
+
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    tokio::time::advance(POLL).await;
+
+    until(|| revisions.contract(&package()).is_some()).await;
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn when_notifications_end_polling_keeps_the_node_up_to_date() {
+    let backend = Arc::new(FakeBackend::new());
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let follower = tokio::spawn({
+        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
+        async move { revisions.follow(backend.as_ref(), POLL).await }
+    });
+    until(|| backend.contracts_calls() == 1).await;
+    backend.end_subscriptions();
+    until(|| backend.dropped_subscriptions() == 1).await;
+
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    tokio::time::advance(POLL).await;
+
+    until(|| revisions.contract(&package()).is_some()).await;
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_notification_the_node_has_already_seen_is_ignored() {
+    let backend = Arc::new(FakeBackend::new());
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let follower = tokio::spawn({
+        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
+        async move { revisions.follow(backend.as_ref(), POLL).await }
+    });
+    until(|| backend.contracts_calls() == 1).await;
+
+    backend.drop_notifications();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    revisions.sync(backend.as_ref()).await.unwrap();
+    let calls_after_sync = backend.contracts_calls();
+    backend.republish_latest_change();
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+
+    assert_eq!(backend.contracts_calls(), calls_after_sync);
+    follower.abort();
+}
+
 // The revision a call snapshotted.
 
 #[tokio::test]
@@ -425,6 +485,24 @@ async fn a_call_on_a_revision_that_is_gone_gets_the_latest_revision_of_its_contr
         .unwrap();
 
     assert_eq!(for_call.meta().revision, revision(1));
+}
+
+#[tokio::test]
+async fn a_call_on_an_older_revision_that_does_not_load_gets_the_latest_revision() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    backend.corrupt(&package(), revision(1));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    let for_call = revisions
+        .revision_for_call(&backend, &package(), revision(1))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(for_call.meta().revision, revision(2));
 }
 
 #[tokio::test]

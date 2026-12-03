@@ -5,7 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -39,6 +40,7 @@ const CAPABILITIES: Capabilities = Capabilities {
 #[derive(Default)]
 pub(crate) struct FakeBackend {
     state: Mutex<FakeState>,
+    dropped_subscriptions: Arc<AtomicU32>,
 }
 
 #[derive(Default)]
@@ -54,6 +56,7 @@ struct FakeState {
     calls: BTreeMap<OpId, Vec<CallState>>,
     subscribers: Vec<UnboundedSender<Event>>,
     drop_notifications: bool,
+    refuse_subscriptions: bool,
     unavailable_contracts_reads: u32,
     /// Revisions another node writes just before each of the next `put_revision` calls.
     interleaved_writes: Vec<RevisionWrite>,
@@ -112,9 +115,48 @@ impl FakeBackend {
         self.state.lock().unwrap().drop_notifications = true;
     }
 
+    /// `subscribe` fails, as with a Backend without notifications.
+    pub(crate) fn refuse_subscriptions(&self) {
+        self.state.lock().unwrap().refuse_subscriptions = true;
+    }
+
+    /// Publishes `ContractsChanged` at the current sequence again, as a late duplicate notification would.
+    pub(crate) fn republish_latest_change(&self) {
+        let mut state = self.state.lock().unwrap();
+        let seq = state.seq;
+        state
+            .subscribers
+            .retain(|subscriber| subscriber.send(Event::ContractsChanged { seq }).is_ok());
+    }
+
+    /// Ends every open subscription, as a lost Backend connection does.
+    pub(crate) fn end_subscriptions(&self) {
+        self.state.lock().unwrap().subscribers.clear();
+    }
+
+    /// Replaces the descriptor set of a stored revision with bytes that do not decode.
+    pub(crate) fn corrupt(&self, package: &ContractPackage, revision: RevisionNumber) {
+        let mut state = self.state.lock().unwrap();
+        let stored = state
+            .revisions
+            .get_mut(package)
+            .and_then(|revisions| {
+                revisions
+                    .iter_mut()
+                    .find(|stored| stored.meta.revision == revision)
+            })
+            .expect("the fake corrupts only stored revisions");
+        stored.descriptor_set = Bytes::from_static(b"garbage");
+    }
+
     /// The next `count` reads of `contracts` fail as a Backend outage would.
     pub(crate) fn fail_contracts_reads(&self, count: u32) {
         self.state.lock().unwrap().unavailable_contracts_reads = count;
+    }
+
+    /// How many subscriptions their subscriber has dropped.
+    pub(crate) fn dropped_subscriptions(&self) -> u32 {
+        self.dropped_subscriptions.load(Ordering::SeqCst)
     }
 
     pub(crate) fn seq(&self) -> Seq {
@@ -249,13 +291,22 @@ impl FakeState {
     }
 }
 
-struct Notifications(UnboundedReceiver<Event>);
+struct Notifications {
+    events: UnboundedReceiver<Event>,
+    dropped: Arc<AtomicU32>,
+}
+
+impl Drop for Notifications {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
 impl Stream for Notifications {
     type Item = Event;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Event>> {
-        self.0.poll_recv(cx)
+        self.events.poll_recv(cx)
     }
 }
 
@@ -499,9 +550,16 @@ impl Backend for FakeBackend {
             [Channel::Contracts],
             "the registry subscribes to contracts only"
         );
+        let mut state = self.state.lock().unwrap();
+        if state.refuse_subscriptions {
+            return refused("subscribe");
+        }
         let (sender, receiver) = unbounded_channel();
-        self.state.lock().unwrap().subscribers.push(sender);
-        Ok(Box::pin(Notifications(receiver)))
+        state.subscribers.push(sender);
+        Ok(Box::pin(Notifications {
+            events: receiver,
+            dropped: Arc::clone(&self.dropped_subscriptions),
+        }))
     }
 
     async fn unsubscribe(&self, _channels: &[Channel]) -> Result<()> {

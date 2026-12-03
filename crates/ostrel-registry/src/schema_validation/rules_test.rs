@@ -222,3 +222,50 @@ fn rule_error_messages_name_the_field_and_the_problem() {
         ]
     );
 }
+
+#[test]
+fn unenforced_bytes_and_enum_rules_are_ignored() {
+    assert_eq!(
+        ignored(
+            r#"
+enum Color { COLOR_UNSPECIFIED = 0; }
+message Subject {
+  bytes token = 1 [(buf.validate.field).bytes.const = "x"];
+  Color color = 2 [(buf.validate.field).enum.const = 0];
+}
+"#
+        ),
+        [
+            pair("acme.orders.v1.Subject.color", "enum.const"),
+            pair("acme.orders.v1.Subject.token", "bytes.const"),
+        ]
+    );
+}
+
+#[test]
+fn rules_on_a_bool_or_map_field_of_another_type_are_an_error() {
+    assert_eq!(
+        errors(
+            "message Subject {\n\
+               bool flag = 1 [(buf.validate.field).string.min_len = 1];\n\
+               map<string, string> labels = 2 [(buf.validate.field).string.min_len = 1];\n\
+             }"
+        ),
+        [
+            ValidateRuleError {
+                path: ElementPath::literal("acme.orders.v1.Subject.flag"),
+                kind: ValidateRuleErrorKind::RulesForAnotherType {
+                    rules: "string".to_owned(),
+                    field_type: "bool".to_owned(),
+                },
+            },
+            ValidateRuleError {
+                path: ElementPath::literal("acme.orders.v1.Subject.labels"),
+                kind: ValidateRuleErrorKind::RulesForAnotherType {
+                    rules: "string".to_owned(),
+                    field_type: "map".to_owned(),
+                },
+            },
+        ]
+    );
+}

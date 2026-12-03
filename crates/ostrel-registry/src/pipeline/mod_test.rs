@@ -7,7 +7,7 @@ use ostrel_proto::identifiers::Ts;
 
 use super::*;
 use crate::breaking_changes::{
-    BreakingChange, BreakingChangeKind, BreakingRule, FieldType, ScalarType,
+    BreakingChange, BreakingChangeKind, BreakingRule, FieldType, ReadContractError, ScalarType,
 };
 use crate::contract_descriptor::ElementPath;
 use crate::contract_descriptor::test_support::{ORDERS_FILE, op, orders_pool, package, pool_of};
@@ -525,6 +525,33 @@ async fn the_breaking_change_check_fails_a_breaking_push() {
             cluster.backend.stored_revisions(&package()).len()
         ),
         ([type_change()].as_slice(), 1)
+    );
+}
+
+#[tokio::test]
+async fn a_latest_revision_that_cannot_be_read_blocks_the_breaking_change_check() {
+    let unreadable = r#"
+message Order { string id = 1; }
+message Created { string id = 1; }
+service Orders { rpc Create(Order) returns (Created) { option (ostrel.op) = { timeout: "soon" }; } }
+"#;
+    let cluster = Cluster::new();
+    cluster
+        .backend
+        .store(revision_write(&package(), &orders_set(unreadable)));
+
+    let result = cluster.push(&orders_team(), &request(V1)).await;
+
+    let Err(PipelineError::UnreadableLatest(error)) = result else {
+        panic!("expected an unreadable latest revision, got {result:?}");
+    };
+    assert!(
+        matches!(
+            &error,
+            ReadContractError::InvalidOptions { op: unreadable_op, .. }
+                if *unreadable_op == op(CREATE)
+        ),
+        "unexpected error {error:?}"
     );
 }
 
