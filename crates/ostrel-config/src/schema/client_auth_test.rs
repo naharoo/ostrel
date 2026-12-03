@@ -230,6 +230,26 @@ fn client_secret_hash_sources_are_exclusive() {
 }
 
 #[test]
+fn client_secret_hash_reference_must_not_be_empty() {
+    for (yaml, expected) in [
+        (
+            "hash_env: \"\"\n",
+            SecretReferenceError::EmptyEnvName { secret: "hash" },
+        ),
+        (
+            "hash_file: \"\"\n",
+            SecretReferenceError::EmptyFilePath { secret: "hash" },
+        ),
+    ] {
+        let error = section_error::<ClientSecretMethod>(yaml);
+        assert!(
+            error.message().contains(&expected.to_string()),
+            "{yaml}: {error}"
+        );
+    }
+}
+
+#[test]
 fn client_secret_hash_is_required() {
     let error = section_error::<ClientSecretMethod>("{}");
     assert!(
