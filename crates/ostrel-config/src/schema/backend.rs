@@ -4,7 +4,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
 use crate::secret::{SecretKeys, deserialize_checked};
-use crate::{ConfigDuration, HostPort, SecretRef, SecretReferenceError};
+use crate::{ConfigDuration, HostPort, KeyPrefix, SecretRef, SecretReferenceError};
 
 /// `backend`: which Backend adapter holds the cluster's shared state.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -29,7 +29,7 @@ pub struct RedisConfig {
     pub mode: RedisMode,
     pub sentinel: Option<SentinelConfig>,
     pub tls: RedisTlsConfig,
-    pub key_prefix: String,
+    pub key_prefix: KeyPrefix,
     pub pool_size: u32,
     pub pubsub_connections: u32,
     pub command_timeout: ConfigDuration,
@@ -78,7 +78,7 @@ struct RedisKeys {
     mode: RedisMode,
     sentinel: Option<SentinelConfig>,
     tls: RedisTlsConfig,
-    key_prefix: String,
+    key_prefix: KeyPrefix,
     pool_size: u32,
     pubsub_connections: u32,
     command_timeout: ConfigDuration,
@@ -93,7 +93,8 @@ impl Default for RedisKeys {
             mode: RedisMode::default(),
             sentinel: None,
             tls: RedisTlsConfig::default(),
-            key_prefix: "ostrel:".to_owned(),
+            key_prefix: KeyPrefix::new("ostrel:")
+                .expect("the default Redis key prefix is not empty"),
             pool_size: 16,
             pubsub_connections: 1,
             command_timeout: ConfigDuration::from_secs(2),

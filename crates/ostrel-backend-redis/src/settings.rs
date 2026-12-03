@@ -150,7 +150,7 @@ impl RedisSettings {
             .ok_or(SettingsError::ZeroPubsubConnections)?;
         Ok(Self::new(
             target,
-            KeyPrefix::new(config.key_prefix.clone())?,
+            config.key_prefix.clone(),
             NonZeroU32::new(config.pool_size).ok_or(SettingsError::ZeroPoolSize)?,
             config.command_timeout.into(),
         )?

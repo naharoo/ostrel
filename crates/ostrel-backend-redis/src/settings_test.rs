@@ -22,7 +22,7 @@ fn standalone_config() -> RedisConfig {
         mode: RedisMode::Standalone,
         sentinel: None,
         tls: RedisTlsConfig::default(),
-        key_prefix: "ostrel:".to_owned(),
+        key_prefix: KeyPrefix::new("ostrel:").unwrap(),
         pool_size: 16,
         pubsub_connections: 1,
         command_timeout: ConfigDuration::from_secs(2),
@@ -100,7 +100,7 @@ fn a_standalone_config_connects_to_the_url_over_resp3() {
 #[test]
 fn the_config_sets_key_prefix_pool_size_and_command_timeout() {
     let config = RedisConfig {
-        key_prefix: "tenant-a:".to_owned(),
+        key_prefix: KeyPrefix::new("tenant-a:").unwrap(),
         pool_size: 4,
         command_timeout: ConfigDuration::from_millis(500),
         ..standalone_config()
@@ -139,14 +139,7 @@ fn a_url_redis_cannot_parse_is_invalid() {
 
 #[test]
 fn an_empty_key_prefix_is_rejected() {
-    let config = RedisConfig {
-        key_prefix: String::new(),
-        ..standalone_config()
-    };
-
-    let error = from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
-
-    assert_eq!(error, SettingsError::KeyPrefix(KeyPrefixError::Empty));
+    assert_eq!(KeyPrefix::new(""), Err(KeyPrefixError::Empty));
 }
 
 #[test]

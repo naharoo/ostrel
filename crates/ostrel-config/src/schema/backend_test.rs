@@ -244,7 +244,7 @@ fn an_empty_redis_key_prefix_is_rejected() {
 
     assert_eq!(
         error.message(),
-        "invalid value: string \"\", expected a non-empty key prefix"
+        "invalid value: string \"\", expected a non-empty key prefix (the Redis key prefix must not be empty)"
     );
 }
 
