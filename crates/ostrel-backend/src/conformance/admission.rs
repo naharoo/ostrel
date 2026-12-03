@@ -316,9 +316,12 @@ pub async fn f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_i
     };
     let with_policy = |change: fn(&mut PolicySnapshot)| {
         let mut call = new_call(&create, conformance_start());
-        if let Some(policy) = call.record.policy.as_mut() {
-            change(policy);
-        }
+        change(
+            call.record
+                .policy
+                .as_mut()
+                .expect("a sample call always has a policy snapshot"),
+        );
         call
     };
     let invalid = [

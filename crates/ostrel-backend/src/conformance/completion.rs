@@ -257,10 +257,13 @@ async fn call_with_every_attempt_entry<B: Backend>(
 ) -> Result<NewCall, ConformanceError> {
     let mut call =
         call_with_stop_grace(backend, &op("acme.orders.v1.Orders/Create"), STOP_GRACE).await?;
-    if let Some(policy) = call.record.policy.as_mut() {
-        policy.attempt_timeout_ms = Some(20_000);
-        policy.progress_interval_ms = Some(10_000);
-    }
+    let policy = call
+        .record
+        .policy
+        .as_mut()
+        .expect("a sample call always has a policy snapshot");
+    policy.attempt_timeout_ms = Some(20_000);
+    policy.progress_interval_ms = Some(10_000);
     Ok(call)
 }
 

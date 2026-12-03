@@ -115,10 +115,13 @@ pub(crate) async fn call_with_timers<B: Backend>(
     progress_interval_ms: Option<u64>,
 ) -> Result<NewCall, ConformanceError> {
     let mut call = new_call(op, backend.now().await?);
-    if let Some(policy) = call.record.policy.as_mut() {
-        policy.attempt_timeout_ms = attempt_timeout_ms;
-        policy.progress_interval_ms = progress_interval_ms;
-    }
+    let policy = call
+        .record
+        .policy
+        .as_mut()
+        .expect("a sample call always has a policy snapshot");
+    policy.attempt_timeout_ms = attempt_timeout_ms;
+    policy.progress_interval_ms = progress_interval_ms;
     Ok(call)
 }
 
