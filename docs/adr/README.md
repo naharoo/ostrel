@@ -65,3 +65,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0038](0038-attach-and-cancel-by-creating-client.md) | Attach and cancel by the creating client | Accepted |
 | [0039](0039-cancelled-broadcast-outcome.md) | Outcome of a cancelled Broadcast call | Accepted |
 | [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted |
+| [0042](0042-identifier-and-value-formats.md) | Identifier and value formats | Proposed |
