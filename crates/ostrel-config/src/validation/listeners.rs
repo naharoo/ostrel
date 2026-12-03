@@ -1,5 +1,3 @@
-use std::net::IpAddr;
-
 use super::{Condition, Report, UniqueNames, ViolationKind};
 use crate::{ClusterConfig, HostPort, HttpListenerConfig, ListenerConfig, ListenerKind};
 
@@ -56,37 +54,11 @@ fn check_http(key: &str, http: &HttpListenerConfig, report: &mut Report) {
     if let Some(max_body_bytes) = http.max_body_bytes {
         report.positive(format!("{key}.max_body_bytes"), max_body_bytes.bytes());
     }
-    for (index, cidr) in http.trusted_proxies.iter().enumerate() {
-        if !is_cidr(cidr) {
-            report.push(
-                format!("{key}.trusted_proxies[{index}]"),
-                ViolationKind::InvalidCidr,
-            );
-        }
-    }
     if let Some(cors) = &http.cors
         && cors.allowed_origins.is_empty()
     {
         report.push(format!("{key}.cors.allowed_origins"), ViolationKind::Empty);
     }
-}
-
-fn is_cidr(value: &str) -> bool {
-    let Some((address, prefix_length)) = value.split_once('/') else {
-        return false;
-    };
-    let Ok(address) = address.parse::<IpAddr>() else {
-        return false;
-    };
-    let max_prefix_length = match address {
-        IpAddr::V4(_) => 32,
-        IpAddr::V6(_) => 128,
-    };
-    !prefix_length.is_empty()
-        && prefix_length.bytes().all(|byte| byte.is_ascii_digit())
-        && prefix_length
-            .parse::<u8>()
-            .is_ok_and(|length| length <= max_prefix_length)
 }
 
 /// Every address the node binds — listeners, then `control`, then `ops` — must be distinct. A later

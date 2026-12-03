@@ -77,8 +77,6 @@ pub enum ViolationKind {
     NotLowercase,
     #[error("must be an absolute http:// or https:// URL")]
     InvalidUrl,
-    #[error("must be an IP network in CIDR notation, e.g. 10.0.0.0/8")]
-    InvalidCidr,
     #[error("duplicates `{first_key}`")]
     Duplicate { first_key: String },
     #[error("overlaps the address of `{other_key}`")]
