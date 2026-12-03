@@ -56,7 +56,7 @@ backend:
     url_env | url_file: string       # redis[s]://user:pass@host:port/db  (secret)
     mode: standalone | sentinel      # [SD] standalone
     sentinel: { master_name: string, nodes: [host:port], password_env|password_file }
-    tls: { enabled: bool, ca_file: path, insecure_skip_verify: false }
+    tls: { enabled: bool, ca_file: path, client_cert: { cert_file: path, key_env|key_file }, insecure_skip_verify: false }   # [SD] client_cert; TLS when enabled or the URL is rediss:// / valkeys:// (ADR 0065)
     key_prefix: string               # [SD] "ostrel:"
     pool_size: int                   # [SD] 16 command connections per node
     pubsub_connections: int          # [SD] 1
