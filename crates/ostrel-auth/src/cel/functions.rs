@@ -88,3 +88,7 @@ fn shape_of(declared: &Type) -> Shape {
         Shape::Dyn
     }
 }
+
+#[cfg(test)]
+#[path = "functions_test.rs"]
+mod functions_test;

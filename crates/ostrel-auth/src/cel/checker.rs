@@ -404,3 +404,7 @@ fn optional_syntax() -> CompileError {
         message: "optional values are not supported".to_owned(),
     }
 }
+
+#[cfg(test)]
+#[path = "checker_test.rs"]
+mod checker_test;

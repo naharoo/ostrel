@@ -99,3 +99,14 @@ fn allowance_is_unbounded_without_comprehensions() {
     };
     assert_eq!(estimate.iteration_allowance(10), Some(u64::MAX));
 }
+
+#[test]
+fn a_message_construction_costs_its_field_values() {
+    assert_eq!(
+        estimate("acme.Item{sku: 'a', count: n}"),
+        CostEstimate {
+            single_pass: 3,
+            per_iteration: 0
+        }
+    );
+}

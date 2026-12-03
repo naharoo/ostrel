@@ -61,3 +61,7 @@ impl Variables<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "variables_test.rs"]
+mod variables_test;
