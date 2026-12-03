@@ -91,4 +91,5 @@ File names are `NNNN-kebab-case-title.md`.
 | [0059](0059-completion-resolution-progress-and-cancel-in-the-backend.md) | Completion, resolution, progress and cancel in the Backend | Proposed |
 | [0061](0061-breaking-change-check-and-responder-compatibility.md) | Breaking-change check and responder compatibility | Proposed |
 | [0062](0062-authorization-decisions-and-tenant-resolution.md) | Authorization decisions and tenant resolution | Proposed |
+| [0063](0063-oauth-routes-on-data-listeners.md) | OAuth routes on data listeners | Proposed |
 | [0064](0064-redis-admission-dispatch-and-claim.md) | Redis admission, dispatch and claim | Proposed |

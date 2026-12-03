@@ -60,7 +60,7 @@ These three ports are the only abstraction seams. A test that must replace I/O p
 | §22 Clustering, reapers, notifications | `ostrel-core` (reapers, sweepers, polling); backends (expiry index, notifications) |
 | §23 gRPC edge, Appendix A.2 | `ostrel-edge-grpc`; protos in `ostrel-proto` |
 | §24 HTTP + SSE edge | `ostrel-edge-http` |
-| §25 Authentication & authorization | `ostrel-auth`; UI/CLI login flows of §25.4 in `ostrel-control` and `ostrel` |
+| §25 Authentication & authorization | `ostrel-auth`; the §25.2.1 OAuth routes of data listeners in `ostrel-edge-grpc` (`oauth`); UI/CLI login flows of §25.4 in `ostrel-control` and `ostrel` |
 | §26 Quotas & capacity | `ostrel-core` (local mode, decisions); backends (exact mode, inside `admit` and `claim_invocations`) |
 | §27 Payload encryption | `ostrel-crypto`; applied by `ostrel-core` before data reaches the Backend |
 | §28 Observability | `ostrel` (telemetry setup); spans, logs and metrics emitted where the work happens |

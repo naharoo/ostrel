@@ -127,6 +127,7 @@ Rules:
 | **Client registry** | The Clients allowed to obtain access tokens, with their labels and authentication methods, loaded at startup from `auth.client.clients` and `auth.client.clients_files`. |
 | **Federation entry** | A trusted external issuer of client assertions (`auth.client.federation`), whose CEL `condition` and `client_id` map an assertion's verified claims to a registered Client. |
 | **Client assertion** | An external JWT a Client presents at the token endpoint instead of a secret (RFC 7523 JWT bearer), verified against its federation entry. |
+| **Token endpoint** | `POST /oauth2/token`, where a Client obtains an access token with the client credentials grant. Served with the authorization server metadata and the JWKS on listeners with `serve_oauth` and on the control port; rate limited node-locally per source IP and per `client_id`. |
 | **Access token** | The short-lived JWT Ostrel issues to a Client (RFC 9068, `typ: at+jwt`) and validates on every data-plane request. |
 | **Signing key** | A key Ostrel signs access tokens with: exactly one is `active` (signs), any number are `verify_only` (still validate, and are published in the JWKS during a rotation). |
 | **Attributes** | Normalized identity values extracted from tokens via CEL mappings (`user.subject`, `user.tenant`, …). |
