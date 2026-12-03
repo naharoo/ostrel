@@ -563,10 +563,13 @@ pub async fn f121_the_deadline_of_a_running_call_stops_its_attempt_with_deadline
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let mut call = short_call(backend, Duration::ZERO).await?;
-    if let Some(policy) = call.record.policy.as_mut() {
-        policy.attempt_timeout_ms = Some(20_000);
-        policy.progress_interval_ms = Some(15_000);
-    }
+    let policy = call
+        .record
+        .policy
+        .as_mut()
+        .expect("a sample call always has a policy snapshot");
+    policy.attempt_timeout_ms = Some(20_000);
+    policy.progress_interval_ms = Some(15_000);
     let running = run(&fixture, call).await?;
     let attempt = running.attempt();
     let before = record_of(backend, &running.call_id()).await?;

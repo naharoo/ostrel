@@ -215,10 +215,13 @@ pub async fn f33_claim_creates_the_attempt_lease_attempt_timeout_and_progress_en
     let r = responder("default", std::slice::from_ref(&create));
     backend.register(r.clone()).await?;
     let mut timed = new_call(&create, conformance_start());
-    if let Some(policy) = timed.record.policy.as_mut() {
-        policy.attempt_timeout_ms = Some(20_000);
-        policy.progress_interval_ms = Some(10_000);
-    }
+    let policy = timed
+        .record
+        .policy
+        .as_mut()
+        .expect("a sample call always has a policy snapshot");
+    policy.attempt_timeout_ms = Some(20_000);
+    policy.progress_interval_ms = Some(10_000);
     let untimed = new_call(&create, conformance_start());
     for call in [&timed, &untimed] {
         backend.admit(call.clone()).await?;
