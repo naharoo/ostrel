@@ -11,7 +11,7 @@ use super::State;
 use super::claim_replays::ClaimReplayError;
 use super::expiry::attempt_entry;
 use super::queues::QueuedInvocation;
-use super::time::{TtlError, expires_at};
+use super::time::{TtlError, due_after, expires_at};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ClaimError {
@@ -142,11 +142,6 @@ impl State {
                 .schedule(attempt_entry(kind, attempt_ref), due_at);
         }
     }
-}
-
-/// When an attempt timer started at `now` comes due; never, if that is beyond Backend time.
-fn due_after(now: Ts, timer: Duration) -> Option<Ts> {
-    expires_at(now, timer).ok()
 }
 
 #[cfg(test)]

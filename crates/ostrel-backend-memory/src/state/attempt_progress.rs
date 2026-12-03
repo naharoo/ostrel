@@ -1,3 +1,68 @@
+use ostrel_backend::types::{AttemptProgress, AttemptState, CallState, ExpiryKind};
+use ostrel_proto::identifiers::Ts;
+
+use super::State;
+use super::expiry::attempt_entry;
+use super::stored_call::{Renewal, Renewed};
+use super::time::{TtlError, expires_at};
+
+impl State {
+    /// Renews the attempts of a heartbeat, one state per entry in order. A lease ttl that cannot become a lease
+    /// end rejects the whole heartbeat before anything is renewed.
+    pub(crate) fn progress(
+        &mut self,
+        entries: &[AttemptProgress],
+        now: Ts,
+    ) -> Result<Vec<AttemptState>, TtlError> {
+        let lease_ends = entries
+            .iter()
+            .map(|entry| expires_at(now, entry.lease_ttl))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(entries
+            .iter()
+            .zip(lease_ends)
+            .map(|(entry, lease_expires_at)| self.renew(entry, lease_expires_at, now))
+            .collect())
+    }
+
+    fn renew(&mut self, entry: &AttemptProgress, lease_expires_at: Ts, now: Ts) -> AttemptState {
+        let attempt_ref = &entry.attempt_ref;
+        let renewal = Renewal {
+            session_id: entry.session_id.clone(),
+            node_id: entry.node_id,
+            lease_expires_at,
+            report: entry.progress.clone(),
+        };
+        let renewed = self
+            .calls
+            .get_mut(&attempt_ref.call_id)
+            .map_or(Renewed::Gone, |stored| {
+                stored.renew(attempt_ref, &renewal, now)
+            });
+        match renewed {
+            Renewed::Gone => AttemptState::Gone,
+            Renewed::Live {
+                state,
+                progress_due,
+                reported,
+            } => {
+                self.expiry.schedule(
+                    attempt_entry(ExpiryKind::AttemptLease, attempt_ref),
+                    lease_expires_at,
+                );
+                if let Some(due) = progress_due {
+                    self.expiry
+                        .schedule(attempt_entry(ExpiryKind::Progress, attempt_ref), due);
+                }
+                if reported {
+                    self.publish_call_changed(attempt_ref.call_id, CallState::Running);
+                }
+                state
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "attempt_progress_test.rs"]
 mod attempt_progress_test;
