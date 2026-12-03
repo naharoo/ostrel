@@ -53,6 +53,7 @@
 - `run_conformance!(factory; f1_…, f2_…)` expands to the named tests only; `run_conformance!(factory)` still expands to the whole catalogue. The harness's own test runs F1 against its recording Backend, which cannot pass the rest.
 - The suite waits up to 5 s of real time for a notification (`ConformanceError::NoEvent`), since a Backend may publish after the transition returns. For that and for racing calls (`tokio::join!`), the `conformance` feature now enables an optional `tokio` dependency with `time` and `macros`; product builds are unaffected.
 - Catalogue codes F106–F114 specify the behaviours above that F2–F16 do not cover.
+- Conformance tests assert the `BackendError` variant of a rejection (`Invalid`, `Conflict`) but not its `detail`, which each adapter words itself; each adapter's own unit tests assert its exact details.
 
 ## Consequences
 
