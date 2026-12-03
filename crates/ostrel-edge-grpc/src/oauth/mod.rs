@@ -1,6 +1,7 @@
 //! The OAuth routes a listener with `serve_oauth` serves next to the gateway service: the token endpoint, the
 //! authorization server metadata under both well-known paths, and the JWKS of the signing keys.
 
+mod forwarded_for;
 mod response;
 #[cfg(test)]
 mod test_support;
