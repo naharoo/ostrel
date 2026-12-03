@@ -414,7 +414,7 @@ fn probe_tolerates_missing_values() {
 fn probe_rejects_any_other_evaluation_error_with_its_message() {
     let source = "10 / size(request.labels) > 1";
     let request = empty(order());
-    let Err(EvaluationError::Failed { message }) = config::<bool>(order_call(), source)
+    let Err(EvaluationError::Failed { message, .. }) = config::<bool>(order_call(), source)
         .unwrap()
         .evaluate(&Identities::new().call_with(&request))
     else {
@@ -423,7 +423,13 @@ fn probe_rejects_any_other_evaluation_error_with_its_message() {
 
     assert_eq!(
         compile_error(contract::<bool>(order_call(), source)),
-        Some(CompileError::ProbeFailed { message })
+        Some(CompileError::ProbeFailed {
+            message: message.clone(),
+            source: EvaluationError::Failed {
+                message: message.clone(),
+                source: EvaluationFailure::invalid_value(message),
+            },
+        })
     );
 }
 
@@ -432,7 +438,11 @@ fn probe_rejects_a_result_of_the_wrong_type() {
     assert_eq!(
         compile_error(contract::<bool>(CelEnvironment::AuthzServe, "dyn(group)")),
         Some(CompileError::ProbeFailed {
-            message: "expected a bool result, found string".to_owned()
+            message: "expected a bool result, found string".to_owned(),
+            source: EvaluationError::UnexpectedResultType {
+                expected: ResultType::Bool,
+                found: "string".to_owned(),
+            },
         })
     );
 }
@@ -455,7 +465,10 @@ fn probe_rejects_an_expression_whose_iterations_exceed_the_cost_limit() {
             message: format!(
                 "evaluation cost went over auth.cel.max_cost {}",
                 single_pass_cost(source)
-            )
+            ),
+            source: EvaluationError::CostLimitExceeded {
+                limit: compiler.limits.max_cost(),
+            },
         })
     );
 }

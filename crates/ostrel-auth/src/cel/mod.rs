@@ -25,7 +25,7 @@ pub use defaults::DEFAULT_SCOPE_EXPRESSION;
 pub use environment::{
     CelEnvironment, EvaluationFailureEffect, RequestSchema, ResultType, Variable, VariableSet,
 };
-pub use error::{CompileError, EvaluationError};
+pub use error::{CompileError, EvaluationError, EvaluationFailure};
 pub use identity::{
     AttributeValue, Attributes, CallIdentity, CallerIdentity, Claims, ClientIdentity,
 };

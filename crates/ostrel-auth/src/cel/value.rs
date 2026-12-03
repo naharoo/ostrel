@@ -8,7 +8,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use ostrel_proto::identifiers::{GroupName, OpId};
 use prost_reflect::{DynamicMessage, MapKey, ReflectMessage, Value as FieldValue};
 
-use super::error::EvaluationError;
+use super::error::{EvaluationError, EvaluationFailure};
 use super::identity::{
     AttributeValue, Attributes, CallIdentity, CallerIdentity, Claims, ClientIdentity,
 };
@@ -101,6 +101,9 @@ fn timestamp_value(message: &DynamicMessage) -> Result<Value, EvaluationError> {
         .map(|timestamp| Value::Timestamp(timestamp.fixed_offset()))
         .ok_or_else(|| EvaluationError::Failed {
             message: format!("timestamp {seconds}s {nanos}ns is out of range"),
+            source: EvaluationFailure::invalid_value(format!(
+                "timestamp {seconds}s {nanos}ns is out of range"
+            )),
         })
 }
 
@@ -111,6 +114,9 @@ fn duration_value(message: &DynamicMessage) -> Result<Value, EvaluationError> {
         .map(Value::Duration)
         .ok_or_else(|| EvaluationError::Failed {
             message: format!("duration {seconds}s {nanos}ns is out of range"),
+            source: EvaluationFailure::invalid_value(format!(
+                "duration {seconds}s {nanos}ns is out of range"
+            )),
         })
 }
 

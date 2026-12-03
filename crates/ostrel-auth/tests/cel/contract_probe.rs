@@ -1,4 +1,4 @@
-use ostrel_auth::cel::{CelEnvironment, CompileError, ResultType};
+use ostrel_auth::cel::{CelEnvironment, CompileError, EvaluationError, ResultType};
 
 use crate::support::{compiler, place_order_schema};
 
@@ -56,7 +56,11 @@ fn probe_rejects_a_result_of_the_wrong_type() {
             )
             .map(drop),
         Err(CompileError::ProbeFailed {
-            message: "expected a string result, found int".to_owned()
+            message: "expected a string result, found int".to_owned(),
+            source: EvaluationError::UnexpectedResultType {
+                expected: ResultType::String,
+                found: "int".to_owned(),
+            },
         })
     );
 }

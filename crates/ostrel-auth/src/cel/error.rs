@@ -1,4 +1,7 @@
+use std::fmt;
 use std::time::Duration;
+
+use cel::ExecutionError;
 
 use super::environment::{CelEnvironment, ResultType, VariableSet};
 
@@ -47,9 +50,56 @@ pub enum CompileError {
     #[error("estimated cost {estimated} is over auth.cel.max_cost {limit}")]
     CostLimitExceeded { estimated: u64, limit: u64 },
     #[error("evaluation against the default request failed: {message}")]
-    ProbeFailed { message: String },
+    ProbeFailed {
+        message: String,
+        #[source]
+        source: EvaluationError,
+    },
     #[error("{environment:?} expressions cannot come from a contract")]
     NotAContractEnvironment { environment: CelEnvironment },
+}
+
+/// The cause of a failed CEL evaluation.
+#[derive(Debug, Clone)]
+pub enum EvaluationFailure {
+    Execution(ExecutionError),
+    InvalidValue(String),
+}
+
+impl EvaluationFailure {
+    pub(crate) fn execution(error: ExecutionError) -> Self {
+        Self::Execution(error)
+    }
+
+    pub(crate) fn invalid_value(message: impl Into<String>) -> Self {
+        Self::InvalidValue(message.into())
+    }
+}
+
+impl PartialEq for EvaluationFailure {
+    fn eq(&self, other: &Self) -> bool {
+        self.to_string() == other.to_string()
+    }
+}
+
+impl Eq for EvaluationFailure {}
+
+impl fmt::Display for EvaluationFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Execution(error) => error.fmt(f),
+            Self::InvalidValue(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for EvaluationFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Execution(error) => Some(error),
+            Self::InvalidValue(_) => None,
+        }
+    }
 }
 
 /// Why an evaluation produced no result; what that means for the caller is the environment's
@@ -73,5 +123,9 @@ pub enum EvaluationError {
     #[error("missing value: {message}")]
     MissingValue { message: String },
     #[error("evaluation failed: {message}")]
-    Failed { message: String },
+    Failed {
+        message: String,
+        #[source]
+        source: EvaluationFailure,
+    },
 }
