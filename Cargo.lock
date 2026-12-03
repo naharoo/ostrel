@@ -781,6 +781,12 @@ dependencies = [
 [[package]]
 name = "ostrel-registry"
 version = "0.1.0"
+dependencies = [
+ "ostrel-auth",
+ "ostrel-config",
+ "ostrel-proto",
+ "thiserror",
+]
 
 [[package]]
 name = "ostrel-sdk"
