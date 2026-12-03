@@ -10,7 +10,12 @@ publish.workspace = true
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-proto = { path = "../ostrel-proto" }
+prost-reflect = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+protox = { workspace = true }
 
 [lints]
 workspace = true

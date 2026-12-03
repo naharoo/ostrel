@@ -1779,6 +1779,9 @@ dependencies = [
  "ostrel-auth",
  "ostrel-config",
  "ostrel-proto",
+ "proptest",
+ "prost-reflect",
+ "protox",
  "thiserror",
 ]
 
