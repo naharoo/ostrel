@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::cheap_hash;
+use crate::test_support::{FAILING_RANDOM, cheap_hash};
 
 fn secret(text: &str) -> ClientSecret {
     ClientSecret::new(text.to_owned())
@@ -28,6 +28,14 @@ fn hash_client_secret_rejects_an_empty_secret() {
     assert_eq!(
         hash_client_secret(&secret("")).unwrap_err(),
         ClientSecretHashError::EmptySecret
+    );
+}
+
+#[test]
+fn hash_client_secret_reports_a_random_source_that_fails() {
+    assert_eq!(
+        hash_client_secret_with(&secret("s3cr3t"), &FAILING_RANDOM),
+        Err(ClientSecretHashError::Hashing)
     );
 }
 

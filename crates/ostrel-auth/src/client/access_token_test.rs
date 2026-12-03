@@ -10,7 +10,8 @@ use crate::jwt::{
     AlgorithmError, ClaimError, JwsAlgorithm, JwsError, JwsMalformation, KeySelectionError,
 };
 use crate::test_support::{
-    TestKey, at, client, client_auth_config, decode_part, object, registry, unsigned_token,
+    FAILING_RANDOM, TestKey, at, client, client_auth_config, decode_part, object, registry,
+    unsigned_token,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -67,6 +68,22 @@ fn claims() -> Value {
         "iss": ISSUER, "sub": "billing-worker", "client_id": "billing-worker", "aud": AUDIENCE,
         "iat": NOW, "nbf": NOW, "exp": NOW + 900, "jti": "j1", "ostrel_labels": {}
     })
+}
+
+#[test]
+fn a_random_source_that_fails_is_reported() {
+    let registry = billing_registry();
+
+    assert_eq!(
+        tokens()
+            .issue_with(
+                &FAILING_RANDOM,
+                registry.get("billing-worker").unwrap(),
+                at(NOW)
+            )
+            .unwrap_err(),
+        IssueError::Signing
+    );
 }
 
 fn signed(token_type: Option<&str>, claims: &Value) -> String {
