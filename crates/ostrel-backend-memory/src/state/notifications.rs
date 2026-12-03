@@ -5,11 +5,7 @@ use std::task::{Context, Poll, Waker};
 
 use futures_core::Stream;
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Channel, Event, EventStream};
-
-/// How many undelivered notifications a subscription holds before it drops the oldest. Notifications are hints,
-/// so a subscriber that falls behind loses some and converges by polling.
-const INBOX_CAPACITY: usize = 1024;
+use ostrel_backend::types::{Channel, Event, EventStream, INBOX_CAPACITY};
 
 /// The open subscriptions. A subscription closes when its stream is dropped.
 #[derive(Debug, Default)]
