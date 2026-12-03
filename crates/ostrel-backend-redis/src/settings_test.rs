@@ -1,35 +1,13 @@
-use std::collections::HashMap;
-use std::ffi::OsString;
-use std::io;
-use std::path::Path;
+use std::path::PathBuf;
 
-use ostrel_config::{ConfigDuration, RedisMode, RedisTlsConfig, SecretRef, SentinelConfig};
+use ostrel_config::{
+    ConfigDuration, RedisClientCertConfig, RedisMode, RedisTlsConfig, SecretRef, SentinelConfig,
+};
 use redis::{ConnectionAddr, ErrorKind, ProtocolVersion};
 
 use super::*;
-
-/// Environment variables only; no file exists.
-struct FakeSecrets(HashMap<&'static str, &'static str>);
-
-impl FakeSecrets {
-    fn new(vars: &[(&'static str, &'static str)]) -> Self {
-        Self(vars.iter().copied().collect())
-    }
-}
-
-impl FakeSecrets {
-    fn env_var(&self, name: &str) -> Option<OsString> {
-        self.0.get(name).map(OsString::from)
-    }
-
-    /// Lends a [`SecretSource`] that reads this fake.
-    fn as_source<R>(&self, use_source: impl FnOnce(&SecretSource<'_>) -> R) -> R {
-        use_source(&SecretSource {
-            env_var: &|name| self.env_var(name),
-            read_file: &|_: &Path| Err(io::Error::from(io::ErrorKind::NotFound)),
-        })
-    }
-}
+use crate::test_support::{FakeSecrets, TestPki};
+use crate::tls::{ServerCheck, Transport};
 
 fn from_config(
     config: &RedisConfig,
@@ -66,8 +44,31 @@ fn sentinel_config() -> RedisConfig {
     }
 }
 
-fn redis_url(url: &'static str) -> FakeSecrets {
-    FakeSecrets::new(&[("REDIS_URL", url), ("SENTINEL_PASSWORD", "sentinel-secret")])
+fn redis_url(url: &str) -> FakeSecrets {
+    FakeSecrets::default()
+        .with_env("REDIS_URL", url)
+        .with_env("SENTINEL_PASSWORD", "sentinel-secret")
+}
+
+fn tls_enabled(config: RedisConfig) -> RedisConfig {
+    RedisConfig {
+        tls: RedisTlsConfig {
+            enabled: true,
+            ..RedisTlsConfig::default()
+        },
+        ..config
+    }
+}
+
+fn tls_skipping_the_server_check(config: RedisConfig) -> RedisConfig {
+    RedisConfig {
+        tls: RedisTlsConfig {
+            enabled: true,
+            insecure_skip_verify: true,
+            ..RedisTlsConfig::default()
+        },
+        ..config
+    }
 }
 
 fn standalone_info(settings: &RedisSettings) -> &ConnectionInfo {
@@ -114,7 +115,7 @@ fn the_config_sets_key_prefix_pool_size_and_command_timeout() {
 
 #[test]
 fn an_unresolvable_url_secret_is_reported() {
-    let error = from_config(&standalone_config(), &FakeSecrets::new(&[])).unwrap_err();
+    let error = from_config(&standalone_config(), &FakeSecrets::default()).unwrap_err();
 
     assert_eq!(
         error,
@@ -134,28 +135,6 @@ fn a_url_redis_cannot_parse_is_invalid() {
         source.to_string(),
         "Redis URL did not parse - InvalidClientConfig"
     );
-}
-
-#[test]
-fn a_tls_url_is_not_supported_yet() {
-    let error = from_config(&standalone_config(), &redis_url("rediss://redis-0")).unwrap_err();
-
-    assert_eq!(error, SettingsError::TlsNotSupported);
-}
-
-#[test]
-fn enabling_tls_is_not_supported_yet() {
-    let config = RedisConfig {
-        tls: RedisTlsConfig {
-            enabled: true,
-            ..RedisTlsConfig::default()
-        },
-        ..standalone_config()
-    };
-
-    let error = from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
-
-    assert_eq!(error, SettingsError::TlsNotSupported);
 }
 
 #[test]
@@ -237,7 +216,7 @@ fn standalone_mode_refuses_a_sentinel_section() {
 fn an_unresolvable_sentinel_password_is_reported() {
     let error = from_config(
         &sentinel_config(),
-        &FakeSecrets::new(&[("REDIS_URL", "redis://redis-0")]),
+        &FakeSecrets::default().with_env("REDIS_URL", "redis://redis-0"),
     )
     .unwrap_err();
 
@@ -251,22 +230,13 @@ fn an_unresolvable_sentinel_password_is_reported() {
 
 #[test]
 fn a_sentinel_target_needs_at_least_one_sentinel() {
-    let error = RedisTarget::sentinel("ostrel-master", &[], None, "redis://redis-0").unwrap_err();
+    let error =
+        RedisTarget::sentinel("ostrel-master", &[], None, "redis://redis-0", None).unwrap_err();
 
     let SettingsError::Sentinel { source } = &error else {
         panic!("expected a sentinel error, got {error:?}");
     };
     assert_eq!(source.kind(), ErrorKind::EmptySentinelList);
-}
-
-#[test]
-fn a_sentinel_target_with_a_tls_url_is_not_supported_yet() {
-    let sentinels = ["sentinel-0:26379".parse().unwrap()];
-
-    let error =
-        RedisTarget::sentinel("ostrel-master", &sentinels, None, "rediss://redis-0").unwrap_err();
-
-    assert_eq!(error, SettingsError::TlsNotSupported);
 }
 
 #[test]
@@ -291,8 +261,12 @@ fn settings_never_show_a_password() {
 #[test]
 fn settings_failures_say_what_went_wrong() {
     assert_eq!(
-        SettingsError::TlsNotSupported.to_string(),
-        "TLS connections to Redis are not supported yet"
+        SettingsError::InsecureUrlFragment.to_string(),
+        "backend.redis.url must not turn off certificate checks with #insecure; set backend.redis.tls.insecure_skip_verify instead"
+    );
+    assert_eq!(
+        SettingsError::TlsOverUnixSocket.to_string(),
+        "TLS cannot secure the Unix socket that backend.redis.url names"
     );
     assert_eq!(
         SettingsError::ZeroPoolSize.to_string(),
@@ -310,4 +284,205 @@ fn settings_failures_say_what_went_wrong() {
         SettingsError::SentinelSectionUnused.to_string(),
         "backend.redis.sentinel is set but backend.redis.mode is standalone"
     );
+}
+
+#[test]
+fn a_redis_url_without_tls_connects_in_plain_text() {
+    let settings = from_config(&standalone_config(), &redis_url("redis://redis-0:6380")).unwrap();
+
+    assert_eq!(
+        standalone_info(&settings).addr(),
+        &ConnectionAddr::Tcp("redis-0".to_owned(), 6380)
+    );
+    assert_eq!(settings.transport(), Transport::Plaintext);
+}
+
+#[test]
+fn a_rediss_url_connects_over_tls_verified_by_the_system_roots() {
+    for url in ["rediss://redis-0:6380", "valkeys://redis-0:6380"] {
+        let settings = from_config(&standalone_config(), &redis_url(url)).unwrap();
+
+        assert_eq!(
+            standalone_info(&settings).addr(),
+            &ConnectionAddr::TcpTls {
+                host: "redis-0".to_owned(),
+                port: 6380,
+                insecure: false,
+                tls_params: None,
+            },
+            "{url}"
+        );
+        assert_eq!(settings.transport(), Transport::Tls(ServerCheck::Verify));
+    }
+}
+
+#[test]
+fn enabled_tls_secures_a_redis_url() {
+    let settings = from_config(
+        &tls_enabled(standalone_config()),
+        &redis_url("redis://ostrel:s3cret@redis-0:6380/2"),
+    )
+    .unwrap();
+
+    let info = standalone_info(&settings);
+    assert_eq!(
+        info.addr(),
+        &ConnectionAddr::TcpTls {
+            host: "redis-0".to_owned(),
+            port: 6380,
+            insecure: false,
+            tls_params: None,
+        }
+    );
+    assert_eq!(info.redis_settings().db(), 2);
+    assert_eq!(info.redis_settings().username(), Some("ostrel"));
+    assert_eq!(info.redis_settings().protocol(), ProtocolVersion::RESP3);
+    assert_eq!(settings.transport(), Transport::Tls(ServerCheck::Verify));
+}
+
+#[test]
+fn insecure_skip_verify_connects_without_checking_the_server() {
+    let settings = from_config(
+        &tls_skipping_the_server_check(standalone_config()),
+        &redis_url("rediss://redis-0:6380"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        standalone_info(&settings).addr(),
+        &ConnectionAddr::TcpTls {
+            host: "redis-0".to_owned(),
+            port: 6380,
+            insecure: true,
+            tls_params: None,
+        }
+    );
+    assert_eq!(settings.transport(), Transport::Tls(ServerCheck::Skip));
+}
+
+#[test]
+fn an_insecure_url_fragment_is_rejected() {
+    for config in [standalone_config(), sentinel_config()] {
+        let error = from_config(&config, &redis_url("rediss://redis-0#insecure")).unwrap_err();
+
+        assert_eq!(error, SettingsError::InsecureUrlFragment);
+    }
+}
+
+#[test]
+fn tls_cannot_secure_a_unix_socket() {
+    let error = from_config(
+        &tls_enabled(standalone_config()),
+        &redis_url("redis+unix:///run/redis.sock"),
+    )
+    .unwrap_err();
+
+    assert_eq!(error, SettingsError::TlsOverUnixSocket);
+}
+
+#[test]
+fn a_unix_socket_without_tls_connects_in_plain_text() {
+    let settings = from_config(
+        &standalone_config(),
+        &redis_url("redis+unix:///run/redis.sock"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        standalone_info(&settings).addr(),
+        &ConnectionAddr::Unix(PathBuf::from("/run/redis.sock"))
+    );
+    assert_eq!(settings.transport(), Transport::Plaintext);
+}
+
+#[test]
+fn tls_settings_are_checked_when_the_settings_are_read() {
+    let config = RedisConfig {
+        tls: RedisTlsConfig {
+            enabled: true,
+            ca_file: Some(PathBuf::from("/etc/ostrel/redis-ca.pem")),
+            ..RedisTlsConfig::default()
+        },
+        ..standalone_config()
+    };
+
+    let error = from_config(&config, &redis_url("rediss://redis-0")).unwrap_err();
+
+    assert_eq!(
+        error,
+        SettingsError::CaFile(SecretResolutionError::FileUnreadable {
+            path: PathBuf::from("/etc/ostrel/redis-ca.pem"),
+            source: std::io::Error::from(std::io::ErrorKind::NotFound),
+        })
+    );
+}
+
+#[test]
+fn a_sentinel_target_without_tls_reaches_sentinels_and_primary_in_plain_text() {
+    let settings = from_config(&sentinel_config(), &redis_url("redis://redis-0")).unwrap();
+
+    assert_eq!(settings.transport(), Transport::Plaintext);
+}
+
+#[test]
+fn a_sentinel_target_with_tls_reaches_sentinels_and_primary_over_tls() {
+    let secured = from_config(
+        &tls_enabled(sentinel_config()),
+        &redis_url("redis://redis-0"),
+    )
+    .unwrap();
+    let by_url = from_config(&sentinel_config(), &redis_url("rediss://redis-0")).unwrap();
+    let unverified = from_config(
+        &tls_skipping_the_server_check(sentinel_config()),
+        &redis_url("rediss://redis-0"),
+    )
+    .unwrap();
+
+    assert_eq!(secured.transport(), Transport::Tls(ServerCheck::Verify));
+    assert_eq!(by_url.transport(), Transport::Tls(ServerCheck::Verify));
+    assert_eq!(unverified.transport(), Transport::Tls(ServerCheck::Skip));
+}
+
+#[test]
+fn tls_secrets_are_read_once_and_never_shown() {
+    let pki = TestPki::new();
+    let client = pki.issue(&["ostrel-node"]);
+    let secrets = redis_url("rediss://ostrel:s3cret@redis-0")
+        .with_file("/etc/ostrel/redis-ca.pem", pki.ca_pem())
+        .with_file("/etc/ostrel/redis-client.pem", client.cert_pem)
+        .with_file("/run/secrets/redis-client.key", client.key_pem.clone());
+    let tls = RedisTlsConfig {
+        enabled: true,
+        ca_file: Some(PathBuf::from("/etc/ostrel/redis-ca.pem")),
+        client_cert: Some(RedisClientCertConfig {
+            cert_file: PathBuf::from("/etc/ostrel/redis-client.pem"),
+            key: SecretRef::File(PathBuf::from("/run/secrets/redis-client.key")),
+        }),
+        insecure_skip_verify: false,
+    };
+    let standalone = RedisConfig {
+        tls: tls.clone(),
+        ..standalone_config()
+    };
+    let sentinel = RedisConfig {
+        tls,
+        ..sentinel_config()
+    };
+
+    let shown = [
+        format!("{:?}", from_config(&standalone, &secrets).unwrap()),
+        format!("{:?}", from_config(&sentinel, &secrets).unwrap()),
+    ];
+
+    assert_eq!(secrets.reads_of("/run/secrets/redis-client.key"), 2);
+    for shown in shown {
+        assert!(!shown.contains("s3cret"), "{shown}");
+        for line in client
+            .key_pem
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+        {
+            assert!(!shown.contains(line), "{shown}");
+        }
+    }
 }
