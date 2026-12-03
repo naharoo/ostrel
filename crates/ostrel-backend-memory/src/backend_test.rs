@@ -113,7 +113,6 @@ async fn only_the_methods_beyond_the_core_loop_fail_as_not_implemented_naming_th
     let (backend, _clock) = manual_clock_backend();
     let beyond_the_core_loop = [
         "wait",
-        "calls",
         "dedup_record",
         "grant",
         "stream_state",
