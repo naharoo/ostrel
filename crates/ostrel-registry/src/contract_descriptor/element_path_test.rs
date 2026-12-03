@@ -1,5 +1,6 @@
 use super::*;
 use crate::contract_descriptor::test_support::{op, orders_pool};
+use crate::op_policy::SourceLayer;
 
 const BODY: &str = r"
 message Order {
@@ -80,4 +81,45 @@ fn path_displays_as_its_text() {
         ElementPath::op(&op("acme.orders.v1.Orders/Create")).to_string(),
         "acme.orders.v1.Orders/Create"
     );
+}
+
+fn create_method() -> prost_reflect::MethodDescriptor {
+    orders_pool(BODY)
+        .get_service_by_name("acme.orders.v1.Orders")
+        .unwrap()
+        .methods()
+        .find(|method| method.name() == "Create")
+        .unwrap()
+}
+
+#[test]
+fn op_layer_option_points_at_the_rpc_option() {
+    assert_eq!(
+        ElementPath::option(&create_method(), "retry.retry_on", SourceLayer::Op).as_str(),
+        "acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on"
+    );
+}
+
+#[test]
+fn service_layer_option_points_at_the_service_defaults() {
+    assert_eq!(
+        ElementPath::option(&create_method(), "delivery", SourceLayer::Service).as_str(),
+        "acme.orders.v1.Orders#ostrel.service_defaults.delivery"
+    );
+}
+
+#[test]
+fn inherited_option_values_point_at_the_rpc_option_that_overrides_them() {
+    let method = create_method();
+    let paths: Vec<String> = [
+        SourceLayer::Builtin,
+        SourceLayer::Cluster,
+        SourceLayer::GroupOverride,
+        SourceLayer::Caller,
+    ]
+    .into_iter()
+    .map(|source| ElementPath::option(&method, "timeout", source).to_string())
+    .collect();
+
+    assert_eq!(paths, ["acme.orders.v1.Orders/Create#ostrel.op.timeout"; 4]);
 }
