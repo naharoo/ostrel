@@ -1,0 +1,324 @@
+use std::future::poll_fn;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{NodeId, RegId, Ts};
+
+use super::*;
+use crate::conformance::call_every_method;
+use crate::conformance::recording_backend::{RECORDING_CAPABILITIES, RecordingBackend};
+use crate::types::{ClaimId, ClaimRequest, ExpiryKind, SessionId};
+use crate::{Clock, ManualClock};
+
+fn faulty() -> FaultyBackend<RecordingBackend> {
+    let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+    FaultyBackend::new(RecordingBackend::new(clock))
+}
+
+fn contracts_changed(seq: u64) -> Event {
+    Event::ContractsChanged { seq }
+}
+
+async fn next_event(events: &mut EventStream) -> Option<Event> {
+    poll_fn(|cx| events.as_mut().poll_next(cx)).await
+}
+
+async fn claim_expired(backend: &FaultyBackend<RecordingBackend>) -> Result<Vec<Expired>> {
+    backend
+        .claim_expired(ExpiryKind::CallDeadline, 1, Duration::from_secs(30))
+        .await
+}
+
+fn claim_request() -> ClaimRequest {
+    ClaimRequest {
+        claim_id: ClaimId::try_from("claim-1").unwrap(),
+        reg_id: RegId::generate(),
+        session_id: SessionId::try_from("session-1").unwrap(),
+        node_id: NodeId::generate(),
+        max: 1,
+        lease_ttl: Duration::from_secs(30),
+    }
+}
+
+fn is_injected_unavailability(error: &BackendError) -> bool {
+    match error {
+        BackendError::NotExecuted { source } => {
+            source.downcast_ref::<InjectedFault>() == Some(&InjectedFault::Unavailable)
+        }
+        BackendError::Ambiguous { .. }
+        | BackendError::Conflict { .. }
+        | BackendError::Invalid { .. }
+        | BackendError::Internal { .. } => false,
+    }
+}
+
+#[tokio::test]
+async fn forwards_every_method_to_the_wrapped_backend_once() {
+    let backend = faulty();
+
+    let called = call_every_method(&backend).await;
+
+    let methods: Vec<&str> = called.iter().map(|call| call.method).collect();
+    assert_eq!(backend.inner().calls(), methods);
+}
+
+#[tokio::test]
+async fn returns_the_wrapped_backends_results_without_faults() {
+    let backend = faulty();
+    backend
+        .inner()
+        .clock()
+        .advance(Duration::from_secs(7))
+        .unwrap();
+
+    let now = backend.now().await.unwrap();
+
+    assert_eq!(now, backend.inner().clock().now());
+}
+
+#[tokio::test]
+async fn returns_the_wrapped_backends_errors_without_faults() {
+    let backend = faulty();
+
+    let error = backend.nodes().await.unwrap_err();
+
+    assert!(
+        matches!(&error, BackendError::Invalid { detail } if detail == "nodes is not scripted"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn reports_the_wrapped_backends_capabilities() {
+    let backend = faulty();
+
+    assert_eq!(backend.capabilities(), &RECORDING_CAPABILITIES);
+}
+
+#[tokio::test]
+async fn an_unavailable_backend_fails_the_next_n_calls_without_executing_them() {
+    let backend = faulty();
+    backend.faults().make_unavailable(2);
+
+    let first = backend.now().await.unwrap_err();
+    let second = backend.now().await.unwrap_err();
+
+    assert!(is_injected_unavailability(&first), "{first:?}");
+    assert!(is_injected_unavailability(&second), "{second:?}");
+    assert!(backend.inner().calls().is_empty());
+}
+
+#[tokio::test]
+async fn an_unavailable_backend_recovers_after_n_calls() {
+    let backend = faulty();
+    backend.faults().make_unavailable(1);
+    backend.now().await.unwrap_err();
+
+    let recovered = backend.now().await;
+
+    assert!(recovered.is_ok());
+    assert_eq!(backend.inner().calls(), vec!["now"]);
+}
+
+#[tokio::test]
+async fn injected_unavailability_is_retryable_and_proves_nothing_executed() {
+    let backend = faulty();
+    backend.faults().make_unavailable(1);
+
+    let error = backend.now().await.unwrap_err();
+
+    assert!(error.is_retryable());
+    assert!(error.proves_not_executed());
+}
+
+#[tokio::test]
+async fn unavailability_applies_to_every_method() {
+    let backend = faulty();
+    backend.faults().make_unavailable(u32::MAX);
+
+    let called = call_every_method(&backend).await;
+
+    for call in &called {
+        let error = call.result.as_ref().unwrap_err();
+        assert!(
+            is_injected_unavailability(error),
+            "{}: {error:?}",
+            call.method
+        );
+    }
+    assert!(backend.inner().calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_duplicated_call_executes_twice() {
+    let backend = faulty();
+    backend.faults().duplicate(1);
+
+    backend
+        .notify(Channel::Contracts, contracts_changed(1))
+        .await
+        .unwrap();
+
+    assert_eq!(backend.inner().calls(), vec!["notify", "notify"]);
+}
+
+#[tokio::test]
+async fn a_duplicated_call_returns_the_result_of_its_second_execution() {
+    let backend = faulty();
+    backend.faults().duplicate(1);
+
+    let claimed = claim_expired(&backend).await.unwrap();
+
+    let ids: Vec<&str> = claimed
+        .iter()
+        .map(|expired| expired.id().as_str())
+        .collect();
+    assert_eq!(ids, vec!["expiry-2"]);
+}
+
+#[tokio::test]
+async fn duplication_ends_after_n_calls() {
+    let backend = faulty();
+    backend.faults().duplicate(1);
+    backend.now().await.unwrap();
+
+    backend.now().await.unwrap();
+
+    assert_eq!(backend.inner().calls(), vec!["now", "now", "now"]);
+}
+
+#[tokio::test]
+async fn a_dropped_expiry_claim_executes_and_returns_nothing() {
+    let backend = faulty();
+    backend.faults().drop_claims(1);
+
+    let claimed = claim_expired(&backend).await.unwrap();
+
+    assert!(claimed.is_empty());
+    assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
+}
+
+#[tokio::test]
+async fn a_dropped_invocation_claim_executes_and_returns_nothing() {
+    let backend = faulty();
+    backend.faults().drop_claims(1);
+
+    let claimed = backend.claim_invocations(claim_request()).await.unwrap();
+
+    assert!(claimed.is_empty());
+    assert_eq!(backend.inner().calls(), vec!["claim_invocations"]);
+}
+
+#[tokio::test]
+async fn claims_are_returned_again_after_n_dropped_claims() {
+    let backend = faulty();
+    backend.faults().drop_claims(1);
+    claim_expired(&backend).await.unwrap();
+
+    let claimed = claim_expired(&backend).await.unwrap();
+
+    let ids: Vec<&str> = claimed
+        .iter()
+        .map(|expired| expired.id().as_str())
+        .collect();
+    assert_eq!(ids, vec!["expiry-2"]);
+}
+
+#[tokio::test]
+async fn methods_other_than_claims_do_not_use_up_dropped_claims() {
+    let backend = faulty();
+    backend.faults().drop_claims(1);
+    backend.now().await.unwrap();
+
+    let claimed = claim_expired(&backend).await.unwrap();
+
+    assert!(claimed.is_empty());
+}
+
+#[tokio::test]
+async fn an_unavailable_claim_does_not_use_up_a_dropped_claim() {
+    let backend = faulty();
+    backend.faults().make_unavailable(1);
+    backend.faults().drop_claims(1);
+    claim_expired(&backend).await.unwrap_err();
+
+    let claimed = claim_expired(&backend).await.unwrap();
+
+    assert!(claimed.is_empty());
+    assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
+}
+
+#[tokio::test]
+async fn a_subscription_delivers_notifications_without_faults() {
+    let backend = faulty();
+    backend
+        .notify(Channel::Contracts, contracts_changed(1))
+        .await
+        .unwrap();
+
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    assert_eq!(next_event(&mut events).await, Some(contracts_changed(1)));
+    assert_eq!(next_event(&mut events).await, None);
+}
+
+#[tokio::test]
+async fn dropped_notifications_never_reach_a_subscriber() {
+    let backend = faulty();
+    backend
+        .notify(Channel::Contracts, contracts_changed(1))
+        .await
+        .unwrap();
+    backend.faults().drop_notifications();
+
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    assert_eq!(next_event(&mut events).await, None);
+    assert_eq!(backend.inner().calls(), vec!["notify", "subscribe"]);
+}
+
+#[tokio::test]
+async fn notifications_dropped_after_subscribing_do_not_reach_the_subscriber() {
+    let backend = faulty();
+    for seq in 1..=2 {
+        backend
+            .notify(Channel::Contracts, contracts_changed(seq))
+            .await
+            .unwrap();
+    }
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    backend.faults().drop_notifications();
+
+    assert_eq!(next_event(&mut events).await, None);
+}
+
+#[tokio::test]
+async fn notifications_reach_the_subscriber_again_once_delivered() {
+    let backend = faulty();
+    for seq in 1..=2 {
+        backend
+            .notify(Channel::Contracts, contracts_changed(seq))
+            .await
+            .unwrap();
+    }
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+    backend.faults().drop_notifications();
+    let while_dropped = backend.faults().notification_delivery();
+
+    backend.faults().deliver_notifications();
+
+    assert_eq!(while_dropped, NotificationDelivery::Dropped);
+    assert_eq!(next_event(&mut events).await, Some(contracts_changed(1)));
+}
+
+#[tokio::test]
+async fn an_unavailable_subscribe_fails_without_subscribing() {
+    let backend = faulty();
+    backend.faults().make_unavailable(1);
+
+    let subscribed = backend.subscribe(&[Channel::Contracts]).await;
+
+    assert!(subscribed.is_err());
+    assert!(backend.inner().calls().is_empty());
+}

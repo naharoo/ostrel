@@ -13,5 +13,12 @@ futures-core = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }
 thiserror = { workspace = true }
 
+[features]
+# The conformance suite and its fault injection: test support for Backend adapters, never built into a product.
+conformance = []
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+
 [lints]
 workspace = true
