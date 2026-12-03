@@ -1,8 +1,7 @@
-use ostrel_config::ConfigDuration;
-
 use ostrel_config::{
-    AuthzDefaults, BackoffDefaults, ByteSize, CelExpression, CollectDefaults, DurationError,
-    GroupSelectionDefaults, IdempotencyDefaults, OpPolicyDefaults, RetryDefaults, StreamDefaults,
+    AuthzDefaults, BackoffDefaults, ByteSize, CelExpression, CollectDefaults, ConfigDuration,
+    DurationError, GroupSelectionDefaults, IdempotencyDefaults, OpPolicyDefaults, RetryDefaults,
+    StreamDefaults,
 };
 use ostrel_proto::ostrel as proto;
 use ostrel_proto::ostrel::collect::Policy as CollectPolicy;

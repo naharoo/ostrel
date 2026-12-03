@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
 use super::client_auth::ClientAuthConfig;
 use crate::secret::{SecretKeys, deserialize_checked};
-use crate::{CelExpression, SecretRef, SecretReferenceError};
+use crate::{CelExpression, ConfigDuration, SecretRef, SecretReferenceError};
 
 /// `auth`. Absent Client, User or Control auth sections leave that surface unconfigured.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -48,8 +47,7 @@ pub struct CelLimits {
     pub max_expression_length: u32,
     /// Evaluation cost units.
     pub max_cost: u64,
-    #[serde(with = "crate::duration")]
-    pub eval_timeout: Duration,
+    pub eval_timeout: ConfigDuration,
 }
 
 impl Default for CelLimits {
@@ -57,7 +55,7 @@ impl Default for CelLimits {
         Self {
             max_expression_length: 4096,
             max_cost: 100_000,
-            eval_timeout: Duration::from_millis(10),
+            eval_timeout: ConfigDuration::from_millis(10),
         }
     }
 }
@@ -82,8 +80,8 @@ pub struct TokenIssuer {
     pub audiences: Vec<String>,
     #[serde(default = "default_algorithms")]
     pub algorithms: Vec<SigningAlgorithm>,
-    #[serde(default = "default_clock_skew", with = "crate::duration")]
-    pub clock_skew: Duration,
+    #[serde(default = "default_clock_skew")]
+    pub clock_skew: ConfigDuration,
     /// Attribute name to CEL expression over `claims`.
     #[serde(default)]
     pub attributes: BTreeMap<String, CelExpression>,
@@ -100,8 +98,8 @@ fn default_algorithms() -> Vec<SigningAlgorithm> {
     ]
 }
 
-pub(super) const fn default_clock_skew() -> Duration {
-    Duration::from_secs(30)
+pub(super) const fn default_clock_skew() -> ConfigDuration {
+    ConfigDuration::from_secs(30)
 }
 
 /// JWS algorithms accepted for externally issued tokens. `none` and HMAC algorithms do not exist here
@@ -132,21 +130,18 @@ pub enum SigningAlgorithm {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct JwksConfig {
-    #[serde(with = "crate::duration")]
-    pub refresh_interval: Duration,
+    pub refresh_interval: ConfigDuration,
     /// Minimum time between refetches on an unknown `kid`, per issuer.
-    #[serde(with = "crate::duration")]
-    pub min_refetch_interval: Duration,
-    #[serde(with = "crate::duration")]
-    pub fetch_timeout: Duration,
+    pub min_refetch_interval: ConfigDuration,
+    pub fetch_timeout: ConfigDuration,
 }
 
 impl Default for JwksConfig {
     fn default() -> Self {
         Self {
-            refresh_interval: Duration::from_mins(10),
-            min_refetch_interval: Duration::from_secs(30),
-            fetch_timeout: Duration::from_secs(5),
+            refresh_interval: ConfigDuration::from_mins(10),
+            min_refetch_interval: ConfigDuration::from_secs(30),
+            fetch_timeout: ConfigDuration::from_secs(5),
         }
     }
 }

@@ -1,28 +1,24 @@
 //! Small top-level sections that each hold a handful of plain settings.
 
-use std::time::Duration;
-
 use ostrel_proto::identifiers::GroupName;
 use serde::Deserialize;
 
-use crate::{ByteSize, CelExpression, OpGlob};
+use crate::{ByteSize, CelExpression, ConfigDuration, OpGlob};
 
 /// `responders`: Registration leases and limits.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RespondersConfig {
-    #[serde(with = "crate::duration")]
-    pub lease_ttl: Duration,
-    #[serde(with = "crate::duration")]
-    pub heartbeat_interval: Duration,
+    pub lease_ttl: ConfigDuration,
+    pub heartbeat_interval: ConfigDuration,
     pub max_registrations_per_session: u32,
 }
 
 impl Default for RespondersConfig {
     fn default() -> Self {
         Self {
-            lease_ttl: Duration::from_secs(30),
-            heartbeat_interval: Duration::from_secs(10),
+            lease_ttl: ConfigDuration::from_secs(30),
+            heartbeat_interval: ConfigDuration::from_secs(10),
             max_registrations_per_session: 64,
         }
     }
@@ -147,15 +143,14 @@ pub enum QuotaMode {
 #[serde(default, deny_unknown_fields)]
 pub struct AuditConfig {
     pub store_in_backend: bool,
-    #[serde(with = "crate::duration")]
-    pub retention: Duration,
+    pub retention: ConfigDuration,
 }
 
 impl Default for AuditConfig {
     fn default() -> Self {
         Self {
             store_in_backend: true,
-            retention: Duration::from_hours(168),
+            retention: ConfigDuration::from_hours(168),
         }
     }
 }

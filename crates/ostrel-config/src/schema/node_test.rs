@@ -1,7 +1,7 @@
-use crate::ConfigDuration;
-
 use super::*;
 use crate::test_support::parse_section;
+
+use crate::ConfigDuration;
 
 #[test]
 fn node_defaults_match_the_spec() {

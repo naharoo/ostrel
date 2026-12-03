@@ -113,7 +113,7 @@ impl AccessTokenSettings {
         Self::new(
             config.issuer.clone(),
             config.audience(cluster_name).to_owned(),
-            config.token_ttl,
+            config.token_ttl.into(),
         )
     }
 }

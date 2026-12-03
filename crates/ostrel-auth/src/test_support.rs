@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ostrel_config::{
     CelExpression, ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash,
-    ClientSecretMethod, FederationEntry, SecretRef, SecretSource,
+    ClientSecretMethod, ConfigDuration, FederationEntry, SecretRef, SecretSource,
 };
 use ring::rand::SystemRandom;
 use ring::signature::{
@@ -227,7 +227,7 @@ pub(crate) fn k8s_federation_entry() -> FederationEntry {
             "claims.sub.startsWith('system:serviceaccount:')",
         )),
         client_id: CelExpression::new("claims.sub"),
-        clock_skew: Duration::from_secs(30),
+        clock_skew: ConfigDuration::from_secs(30),
     }
 }
 
@@ -236,7 +236,7 @@ pub(crate) fn client_auth_config(clients: Vec<ClientEntry>) -> ClientAuthConfig 
         issuer: "https://ostrel.internal.acme.com".to_owned(),
         token_endpoint: None,
         audience: Some("ostrel-prod".to_owned()),
-        token_ttl: Duration::from_mins(15),
+        token_ttl: ConfigDuration::from_mins(15),
         signing_keys: SecretRef::Env("OSTREL_SIGNING_KEYS".to_owned()),
         federation: vec![k8s_federation_entry()],
         clients,

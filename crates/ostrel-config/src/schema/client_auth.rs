@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
 use super::auth::default_clock_skew;
 use crate::secret::{SecretKeys, deserialize_checked};
-use crate::{CelExpression, ParseError, SecretRef, SecretReferenceError};
+use crate::{CelExpression, ConfigDuration, ParseError, SecretRef, SecretReferenceError};
 
 /// `auth.client`: Ostrel as the OAuth authorization server for Clients, and the client registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +17,7 @@ pub struct ClientAuthConfig {
     pub token_endpoint: Option<String>,
     /// Unset means the cluster name; read it through [`ClientAuthConfig::audience`].
     pub audience: Option<String>,
-    pub token_ttl: Duration,
+    pub token_ttl: ConfigDuration,
     pub signing_keys: SecretRef,
     pub federation: Vec<FederationEntry>,
     pub clients: Vec<ClientEntry>,
@@ -46,8 +45,8 @@ struct ClientAuthKeys {
     token_endpoint: Option<String>,
     #[serde(default)]
     audience: Option<String>,
-    #[serde(default = "default_token_ttl", with = "crate::duration")]
-    token_ttl: Duration,
+    #[serde(default = "default_token_ttl")]
+    token_ttl: ConfigDuration,
     #[serde(default)]
     signing_keys: Option<IgnoredAny>,
     #[serde(default)]
@@ -62,8 +61,8 @@ struct ClientAuthKeys {
     clients_files: Vec<String>,
 }
 
-const fn default_token_ttl() -> Duration {
-    Duration::from_mins(15)
+const fn default_token_ttl() -> ConfigDuration {
+    ConfigDuration::from_mins(15)
 }
 
 impl TryFrom<ClientAuthKeys> for ClientAuthConfig {
@@ -107,8 +106,8 @@ pub struct FederationEntry {
     pub condition: Option<CelExpression>,
     /// CEL string expression over `claims`.
     pub client_id: CelExpression,
-    #[serde(default = "default_clock_skew", with = "crate::duration")]
-    pub clock_skew: Duration,
+    #[serde(default = "default_clock_skew")]
+    pub clock_skew: ConfigDuration,
 }
 
 /// One Client of the client registry.

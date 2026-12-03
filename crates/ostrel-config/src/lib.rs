@@ -22,7 +22,7 @@ mod yaml;
 
 pub use byte_size::{ByteSize, ByteSizeError};
 pub use cel_expression::CelExpression;
-pub use duration::{DurationError, DurationFormatError, format_duration, parse_duration};
+pub use duration::{ConfigDuration, DurationError, format_duration, parse_duration};
 pub use host_port::{HostPort, HostPortError};
 pub use load::{LoadError, load_cluster_config};
 pub use op_glob::{OpGlob, OpGlobError};

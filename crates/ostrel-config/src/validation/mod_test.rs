@@ -1,8 +1,6 @@
-use crate::ConfigDuration;
-
 use super::*;
 use crate::test_support::{valid_config, violation, violations};
-use crate::{DekScope, KeyProviderKind};
+use crate::{ConfigDuration, DekScope, KeyProviderKind};
 
 #[test]
 fn valid_config_has_no_violations() {

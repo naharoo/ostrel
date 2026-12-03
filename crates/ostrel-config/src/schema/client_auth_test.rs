@@ -1,10 +1,9 @@
-use crate::ConfigDuration;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
-use crate::{CelExpression, SecretRef, SecretReferenceError};
+use crate::{CelExpression, ConfigDuration, SecretRef, SecretReferenceError};
 
 #[test]
 fn client_auth_defaults_match_the_spec() {

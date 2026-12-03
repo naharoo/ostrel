@@ -1,8 +1,6 @@
-use crate::ConfigDuration;
-
 use super::*;
-use crate::ByteSize;
 use crate::test_support::{parse_section, section_error};
+use crate::{ByteSize, ConfigDuration};
 
 #[test]
 fn caps_defaults_match_the_spec() {

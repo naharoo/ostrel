@@ -100,7 +100,7 @@ impl RedisSettings {
             target,
             KeyPrefix::new(config.key_prefix.clone())?,
             NonZeroU32::new(config.pool_size).ok_or(SettingsError::ZeroPoolSize)?,
-            config.command_timeout,
+            config.command_timeout.into(),
         )
     }
 }

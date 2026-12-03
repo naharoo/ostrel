@@ -1,9 +1,7 @@
-use crate::ConfigDuration;
-
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
-    ByteSize, ClusterConfig, Condition, CorsConfig, HostPort, HttpListenerConfig, ListenerConfig,
-    ListenerKind, ViolationKind,
+    ByteSize, ClusterConfig, Condition, ConfigDuration, CorsConfig, HostPort, HttpListenerConfig,
+    ListenerConfig, ListenerKind, ViolationKind,
 };
 
 fn listener(name: &str, kind: &str, bind: &str) -> ListenerConfig {

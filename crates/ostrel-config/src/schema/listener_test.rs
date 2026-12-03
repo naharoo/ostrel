@@ -1,9 +1,8 @@
-use crate::ConfigDuration;
 use std::path::PathBuf;
 
 use super::*;
-use crate::ByteSize;
 use crate::test_support::{parse_section, section_error};
+use crate::{ByteSize, ConfigDuration};
 
 #[test]
 fn default_expose_label_is_internal() {

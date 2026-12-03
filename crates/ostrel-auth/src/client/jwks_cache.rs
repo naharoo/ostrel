@@ -77,7 +77,10 @@ impl TryFrom<&JwksConfig> for JwksRefreshPolicy {
     type Error = JwksRefreshPolicyError;
 
     fn try_from(config: &JwksConfig) -> Result<Self, Self::Error> {
-        Self::new(config.refresh_interval, config.min_refetch_interval)
+        Self::new(
+            config.refresh_interval.into(),
+            config.min_refetch_interval.into(),
+        )
     }
 }
 

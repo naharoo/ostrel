@@ -1,9 +1,7 @@
-use crate::ConfigDuration;
-
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
-    AwsKmsConfig, ClusterConfig, Condition, DekScope, KeyProviderKind, StaticKeysConfig,
-    ViolationKind,
+    AwsKmsConfig, ClusterConfig, Condition, ConfigDuration, DekScope, KeyProviderKind,
+    StaticKeysConfig, ViolationKind,
 };
 
 fn static_keys() -> StaticKeysConfig {

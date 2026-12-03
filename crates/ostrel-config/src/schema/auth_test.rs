@@ -1,9 +1,8 @@
-use crate::ConfigDuration;
 use std::collections::BTreeMap;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
-use crate::{CelExpression, SecretRef, SecretReferenceError};
+use crate::{CelExpression, ConfigDuration, SecretRef, SecretReferenceError};
 
 #[test]
 fn auth_sections_are_absent_by_default() {
