@@ -126,11 +126,17 @@ pub(crate) const CALL_TIMEOUT: Duration = Duration::from_millis(CALL_TIMEOUT_MS)
 
 const CALL_TIMEOUT_MS: u64 = 60_000;
 
+/// How long every sample call keeps its result once completed: a day, longer than any test runs past a deadline.
+pub(crate) const RESULT_RETENTION: Duration = Duration::from_millis(RESULT_RETENTION_MS);
+
+const RESULT_RETENTION_MS: u64 = 86_400_000;
+
 /// The attempt lease every sample claim asks for.
 pub(crate) const ATTEMPT_LEASE_TTL: Duration = Duration::from_secs(30);
 
 /// A new unicast, at-most-once request-response call of `op`, admitted at `admitted_at`: its deadline is
-/// [`CALL_TIMEOUT`] later, it has no attempt timeout, progress interval or idempotency key, and its request,
+/// [`CALL_TIMEOUT`] later, it keeps its result for [`RESULT_RETENTION`], it has no attempt timeout, progress
+/// interval or idempotency key, and its request,
 /// metadata, forward blob and trace name the call, so every call's are its own.
 pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
     let call_id = CallId::generate();
@@ -148,6 +154,7 @@ pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
                 dispatch: Dispatch::Unicast.into(),
                 delivery: Delivery::AtMostOnce.into(),
                 timeout_ms: CALL_TIMEOUT_MS,
+                result_retention_ms: RESULT_RETENTION_MS,
                 ..PolicySnapshot::default()
             }),
             tenant: "tenant-a".to_owned(),

@@ -6,7 +6,8 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::events::next_event;
 use super::samples::{
-    CALL_TIMEOUT, DISPATCH_GRACE, dispatch_to, earlier, group, later, new_call, op, subjects,
+    CALL_TIMEOUT, DISPATCH_GRACE, RESULT_RETENTION, dispatch_to, earlier, group, later, new_call,
+    op, subjects,
 };
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
@@ -251,6 +252,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
                 outcome: Some(deadline_exceeded),
                 attempts: Vec::new(),
             }],
+            expires_at: Some(later(call.deadline, RESULT_RETENTION)),
             ..admitted_record(&call, conformance_start())
         }),
         "an admitted call completes DEADLINE_EXCEEDED, executed NO, after no attempt"
