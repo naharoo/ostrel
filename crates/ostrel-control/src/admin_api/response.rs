@@ -226,9 +226,7 @@ pub(super) fn pipeline_failure(error: &PipelineError, package: &str) -> Pipeline
         .map(ProblemBody::from)
         .collect();
     let warnings: Vec<ProblemBody> = error.warnings().iter().map(ProblemBody::from).collect();
-    let detail = errors
-        .first()
-        .map_or_else(|| error.to_string(), |error| error.message.clone());
+    let detail = error.to_string();
     let problem = problem_for_kind(error.kind(), detail.clone());
     PipelineFailure {
         problem: problem.with_problems(errors, warnings),
