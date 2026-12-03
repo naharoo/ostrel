@@ -424,7 +424,7 @@ fn invalid_options_of_both_contract_layers_are_reported_together() {
         .expect_err("options are invalid");
 
     let located: Vec<(SourceLayer, PolicyField)> = invalid
-        .problems
+        .problems()
         .iter()
         .map(|problem| (problem.layer, problem.field))
         .collect();
@@ -435,6 +435,24 @@ fn invalid_options_of_both_contract_layers_are_reported_together() {
             (SourceLayer::Op, PolicyField::Dispatch),
         ]
     );
+}
+
+#[test]
+fn invalid_options_of_one_contract_layer_are_reported_alone() {
+    let invalid = cluster(&OpPolicyDefaults::default())
+        .resolve(
+            &op(CREATE),
+            Some(&timeout_options("1s")),
+            Some(&timeout_options("never")),
+        )
+        .expect_err("op options are invalid");
+
+    let located: Vec<(SourceLayer, PolicyField)> = invalid
+        .problems()
+        .iter()
+        .map(|problem| (problem.layer, problem.field))
+        .collect();
+    assert_eq!(located, [(SourceLayer::Op, PolicyField::Timeout)]);
 }
 
 #[test]
@@ -595,7 +613,7 @@ fn cluster_default_exceeding_a_cap_is_rejected() {
     .expect_err("default exceeds max_timeout");
 
     assert_eq!(
-        error.violations,
+        error.violations(),
         [CapViolation {
             field: PolicyField::Timeout,
             group: None,
@@ -623,7 +641,7 @@ fn builtin_default_exceeding_a_lowered_cap_is_rejected() {
     .expect_err("builtin timeout exceeds max_timeout");
 
     assert_eq!(
-        error.violations,
+        error.violations(),
         [CapViolation {
             field: PolicyField::Timeout,
             group: None,
@@ -670,7 +688,7 @@ fn group_override_exceeding_max_group_max_in_flight_is_rejected() {
     .expect_err("override exceeds the cap");
 
     assert_eq!(
-        error.violations,
+        error.violations(),
         [CapViolation {
             field: PolicyField::GroupMaxInFlight,
             group: Some(group("shipping")),
@@ -702,27 +720,25 @@ fn every_exceeded_cap_is_reported_together() {
     .expect_err("defaults and override exceed their caps");
 
     assert_eq!(
-        error,
-        ClusterPolicyError {
-            violations: vec![
-                CapViolation {
-                    field: PolicyField::Timeout,
-                    group: None,
-                    value: LimitValue::Duration(Duration::from_hours(5)),
-                    cap: Cap::MaxTimeout,
-                    cap_value: LimitValue::Duration(Duration::from_hours(4)),
-                    source: SourceLayer::Cluster,
-                },
-                CapViolation {
-                    field: PolicyField::GroupMaxInFlight,
-                    group: Some(group("shipping")),
-                    value: LimitValue::Count(51),
-                    cap: Cap::MaxGroupMaxInFlight,
-                    cap_value: LimitValue::Count(50),
-                    source: SourceLayer::GroupOverride,
-                },
-            ]
-        }
+        error.violations(),
+        [
+            CapViolation {
+                field: PolicyField::Timeout,
+                group: None,
+                value: LimitValue::Duration(Duration::from_hours(5)),
+                cap: Cap::MaxTimeout,
+                cap_value: LimitValue::Duration(Duration::from_hours(4)),
+                source: SourceLayer::Cluster,
+            },
+            CapViolation {
+                field: PolicyField::GroupMaxInFlight,
+                group: Some(group("shipping")),
+                value: LimitValue::Count(51),
+                cap: Cap::MaxGroupMaxInFlight,
+                cap_value: LimitValue::Count(50),
+                source: SourceLayer::GroupOverride,
+            },
+        ]
     );
     assert_eq!(
         error.to_string(),

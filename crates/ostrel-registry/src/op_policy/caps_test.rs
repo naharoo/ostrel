@@ -35,7 +35,7 @@ fn violations_with(caps: &CapsConfig, op_options: &proto::OpOptions) -> Vec<CapV
     let policy = resolve_with(caps, op_options);
     match cluster(caps).check_caps(&policy) {
         Ok(()) => Vec::new(),
-        Err(exceeded) => exceeded.violations,
+        Err(exceeded) => exceeded.violations().to_vec(),
     }
 }
 
@@ -427,7 +427,7 @@ fn per_group_limit_is_capped_by_max_group_max_in_flight() {
         .expect_err("per-group limit exceeds the cap");
 
     assert_eq!(
-        exceeded.violations,
+        exceeded.violations(),
         [CapViolation {
             field: PolicyField::GroupMaxInFlight,
             group: Some(billing),
@@ -471,7 +471,7 @@ fn every_exceeded_cap_is_reported_together_and_nothing_is_clamped() {
         .check_caps(&policy)
         .expect_err("caps are exceeded");
 
-    let caps: Vec<Cap> = exceeded.violations.iter().map(|found| found.cap).collect();
+    let caps: Vec<Cap> = exceeded.violations().iter().map(|found| found.cap).collect();
     assert_eq!(
         caps,
         [

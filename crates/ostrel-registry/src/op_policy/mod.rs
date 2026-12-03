@@ -7,6 +7,7 @@ mod caps;
 mod cluster_policy;
 mod effective;
 mod layer;
+mod non_empty;
 mod policy_field;
 mod source_layer;
 
