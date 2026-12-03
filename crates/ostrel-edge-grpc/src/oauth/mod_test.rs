@@ -10,7 +10,9 @@ use axum::http::header::{
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use ostrel_auth::client::{AuthorizationServerMetadata, ClientAuth, TokenEndpointLimits};
+use ostrel_auth::client::{
+    AuthorizationServerMetadata, ClientAuth, TokenEndpointLimits, TrustedProxies,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -33,6 +35,10 @@ struct Answer {
 
 impl Node {
     fn new() -> Self {
+        Self::trusting(TrustedProxies::default())
+    }
+
+    fn trusting(trusted_proxies: TrustedProxies) -> Self {
         let client_auth = Arc::new(client_auth());
         let clock = Arc::new(Mutex::new(at(NOW)));
         let reading = Arc::clone(&clock);
@@ -40,6 +46,7 @@ impl Node {
             Arc::clone(&client_auth),
             Arc::new(TokenEndpointLimits::default()),
             &AuthorizationServerMetadata::from_config(&client_auth_config()),
+            trusted_proxies,
             Arc::new(move || *reading.lock().unwrap()),
         );
         Self {
@@ -477,4 +484,87 @@ async fn a_request_without_the_peer_address_is_refused_as_a_server_error() {
     let request = token_post().body(Body::from(CLIENT_CREDENTIALS)).unwrap();
     let response = node.router.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+fn behind_loopback() -> Node {
+    Node::trusting(TrustedProxies::new(vec!["127.0.0.0/8".parse().unwrap()]))
+}
+
+const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+fn forwarded(forwarded_for: &str) -> Request<Body> {
+    token_post()
+        .header("x-forwarded-for", forwarded_for)
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_spoofed_forwarded_address_from_an_untrusted_peer_is_ignored() {
+    let node = behind_loopback();
+    for hop in 0..40 {
+        let answer = node
+            .send(forwarded(&format!("203.0.113.{hop}")), source(1))
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "hop {hop}");
+    }
+    let refused = node.send(forwarded("203.0.113.200"), source(1)).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn a_trusted_peer_has_each_forwarded_client_limited_separately() {
+    let node = behind_loopback();
+    for attempt in 0..40 {
+        let answer = node.send(forwarded("10.0.0.7"), LOOPBACK).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "attempt {attempt}");
+    }
+    assert_eq!(
+        node.send(forwarded("10.0.0.7"), LOOPBACK).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        node.send(forwarded("10.0.0.8"), LOOPBACK).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        node.post_form("", LOOPBACK).await.status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn hops_left_of_the_right_most_untrusted_one_cannot_dodge_the_limit() {
+    let node = behind_loopback();
+    for hop in 0..40 {
+        let chain = format!("198.51.100.{hop}, 10.0.0.7");
+        assert_eq!(
+            node.send(forwarded(&chain), LOOPBACK).await.status,
+            StatusCode::BAD_REQUEST,
+            "hop {hop}"
+        );
+    }
+    assert_eq!(
+        node.send(forwarded("198.51.100.250, 10.0.0.7"), LOOPBACK)
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_forwarded_header_from_a_trusted_peer_counts_against_the_peer() {
+    let node = behind_loopback();
+    for attempt in 0..40 {
+        let answer = node.send(forwarded("unknown"), LOOPBACK).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "attempt {attempt}");
+    }
+    assert_eq!(
+        node.post_form("", LOOPBACK).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        node.send(forwarded("10.0.0.7"), LOOPBACK).await.status,
+        StatusCode::BAD_REQUEST
+    );
 }
