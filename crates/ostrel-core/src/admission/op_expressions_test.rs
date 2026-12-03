@@ -70,10 +70,7 @@ fn context<'a>(op: &'a OpId, caller: &'a Caller, request: &'a DynamicMessage) ->
 /// The test cluster's policy for an op without options: `authz.call` is the cluster default.
 fn cluster_policy() -> EffectiveOpPolicy {
     let mut policy = builtin_policy();
-    policy.authz.call = Sourced::new(
-        config().auth.authz.default_call,
-        SourceLayer::Cluster,
-    );
+    policy.authz.call = Sourced::new(config().auth.authz.default_call, SourceLayer::Cluster);
     policy
 }
 

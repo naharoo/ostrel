@@ -87,11 +87,9 @@ fn a_longer_timeout_is_clamped_to_the_policy() {
 fn a_timeout_of_zero_or_less_is_rejected() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));
 
-    let rejected = [
-        duration(0),
-        duration(-1),
-    ]
-    .map(|timeout| tighten(&policy, &options(Some(timeout))).map(|tightened| tightened.timeout));
+    let rejected = [duration(0), duration(-1)].map(|timeout| {
+        tighten(&policy, &options(Some(timeout))).map(|tightened| tightened.timeout)
+    });
 
     assert_eq!(
         rejected,

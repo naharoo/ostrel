@@ -234,7 +234,12 @@ async fn a_listener_that_carries_the_exchange_pattern_and_dispatch_supports_the_
 #[tokio::test]
 async fn a_listener_that_cannot_carry_the_exchange_pattern_is_unsupported() {
     let latest = orders().await;
-    let upload = resolve_op(&latest, "acme.orders.v1.Orders/Upload", &listener("internal-http")).unwrap();
+    let upload = resolve_op(
+        &latest,
+        "acme.orders.v1.Orders/Upload",
+        &listener("internal-http"),
+    )
+    .unwrap();
 
     assert_eq!(
         check_listener_support(&upload, &listener("internal-http")),
