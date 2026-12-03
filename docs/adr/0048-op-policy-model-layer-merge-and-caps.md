@@ -1,6 +1,6 @@
 # 0048. Op Policy model, layer merge and caps
 
-- Status: Proposed. Amended by [0054](0054-typed-config-values-and-config-on-proto.md): protobuf enums and typed overrides. Amended by [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md): an override without ops is rejected
+- Status: Proposed. Amended by [0054](0054-typed-config-values-and-config-on-proto.md): protobuf enums and typed overrides. Amended by [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md): an override without ops is rejected, and caps bound unset and unlimited values
 - Date: 2026-12-03
 
 ## Context
@@ -45,7 +45,7 @@ The spec does not say how contract option strings are parsed, how `auth.authz` t
 - Caps apply to resolved values: `timeout`, `attempt_timeout` (`caps.max_attempt_timeout`, which defaults to `max_timeout`), `wait_for_responder`, `idempotency.window`, `idempotency.max_cached_result_bytes`, `retry.max_attempts`, `max_redeliveries`, `stream.window_items`, `stream.window_bytes`, `stream.max_item_bytes`, `stream.idle_timeout`, `max_request_bytes`, `max_response_bytes`, `group_max_in_flight` (the default limit and every per-group limit) and `result_retention`. `max_capacity_per_session` bounds a Responder setting and is not checked here.
 - Cap messages render durations with `ostrel_config::format_duration` in the canonical form (`4h1ms`). A duration with a sub-millisecond remainder cannot come from a parsed value; if one is constructed directly it renders exactly (`1.500000001s`) instead of failing or rounding, so a message never shows an exceeding value equal to its cap.
 - A value equal to its cap passes. Every value above its cap is reported as a `CapViolation` naming the field, the group if any, the value, its source layer, the cap's config key and the cap value. Nothing is clamped.
-- "None" and "unlimited" are bounded by no cap. An absent `attempt_timeout` and an unlimited `group_max_in_flight` pass any cap. Otherwise the built-in unlimited `group_max_in_flight` would exceed the default `max_group_max_in_flight` of 100000, and every op that does not set it would be rejected.
+- Superseded by [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md): ~~"None" and "unlimited" are bounded by no cap.~~ An unset `attempt_timeout` is bounded by `timeout`, and `max_group_max_in_flight` is optional; once set, an unlimited `group_max_in_flight` exceeds it.
 - `ClusterPolicy::new` implements "`defaults.op_policy` within caps". It checks built-in defaults merged with the cluster layer, and every override limit, against `caps`. A built-in value above a lowered cap is rejected with source `builtin`, because every op that does not set the field would inherit it. For example, `caps.max_timeout: 10s` needs `defaults.op_policy.timeout` of 10s or less. Caps are checked only when the defaults and overrides could be read. The same `check_caps` serves contract push and check, and the startup re-validation that marks ops INVALID.
 
 ## Consequences

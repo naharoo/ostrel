@@ -85,3 +85,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |
 | [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed |
 | [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems and never-empty error lists | Proposed |
+| [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems, never-empty error lists and caps on unlimited values | Proposed |

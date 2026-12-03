@@ -36,6 +36,8 @@ Merge rules (`⊕`):
 
 `config check` also fails if `defaults.op_policy` itself exceeds a cap.
 
+Caps also bound values that are unset or unlimited ([ADR 0057](../adr/0057-cluster-policy-problems-and-never-empty-error-lists.md)). An unset `attempt_timeout` is bounded by the op's `timeout`, because an attempt cannot outlive its call, and that bound is checked against `max_attempt_timeout`. While `max_group_max_in_flight` is unset nothing bounds `group_max_in_flight`. Once an operator sets it, an unlimited `group_max_in_flight` exceeds it like a value above it. [SD]
+
 ## 7.4 Config file reference
 
 All durations are strings of one or more `<digits><unit>` components with nothing between them, units `d`, `h`, `m`, `s` or `ms` from largest to smallest and each at most once (`"30s"`, `"15m"`, `"4h"`, `"1h30m"`, `"250ms"`); signs, fractions, spaces and a number without a unit are rejected ([ADR 0049](../adr/0049-ostrel-duration-grammar.md)). Contract option durations and duration headers use the same grammar. All sizes are strings with IEC units (`"1MiB"`) or integers (bytes). Unknown keys are an error. The full annotated example is Appendix B; the schema:
@@ -115,7 +117,7 @@ caps:
   max_item_bytes: size               # [SD] 16MiB
   max_idle_timeout: duration         # [SD] 24h
   max_capacity_per_session: int      # [SD] 1024
-  max_group_max_in_flight: int       # [SD] 100000
+  max_group_max_in_flight: int       # [SD] unset = no cap (was 100000; changed by ADR 0057)
 
 groups:
   overrides:                         # per-group values that are deployment facts
