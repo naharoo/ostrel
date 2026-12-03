@@ -37,14 +37,20 @@ pub(crate) fn expiry_id(subject: &ExpirySubject) -> ExpiryId {
 }
 
 /// The entry with id `id` in the `kind` index, its subject read back from the id.
+#[expect(
+    clippy::expect_used,
+    clippy::unwrap_in_result,
+    reason = "the subject is read as the subject kind of `kind`, so it always matches"
+)]
 pub(crate) fn expired(kind: ExpiryKind, id: &str) -> Result<Expired, RedisBackendError> {
     let unreadable = || RedisBackendError::ExpiryIdUnreadable {
         kind,
         id: id.to_owned(),
     };
+    let expiry_id = ExpiryId::try_from(id).map_err(|_empty| unreadable())?;
     let subject = subject(kind.subject_kind(), id).ok_or_else(unreadable)?;
-    let id = ExpiryId::try_from(id).map_err(|_empty| unreadable())?;
-    Expired::new(id, kind, subject).map_err(|_mismatch| unreadable())
+    Ok(Expired::new(expiry_id, kind, subject)
+        .expect("a subject read for its kind matches the kind"))
 }
 
 fn subject(kind: ExpirySubjectKind, id: &str) -> Option<ExpirySubject> {
