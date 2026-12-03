@@ -201,11 +201,9 @@ impl<'a> AdmissionPipeline<'a> {
             .clock
             .backend_now()
             .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
-        let timeout_micros = i64::try_from(timeout.as_micros())
-            .map_err(|_too_large| Rejection::DeadlineUnrepresentable)?;
-        let deadline = backend_now
-            .unix_micros()
-            .checked_add(timeout_micros)
+        let deadline = i128::from(backend_now.unix_micros())
+            .checked_add(i128::try_from(timeout.as_micros()).unwrap_or(i128::MAX))
+            .and_then(|micros| i64::try_from(micros).ok())
             .and_then(|micros| Ts::try_from(micros).ok())
             .ok_or(Rejection::DeadlineUnrepresentable)?;
         Ok(deadline)

@@ -28,7 +28,7 @@ impl NodeClock {
     /// Reads Backend time once and keeps the offset it implies.
     pub async fn sync(local: Arc<dyn Clock>, backend: &dyn Backend) -> Result<Self, BackendError> {
         let backend_now = backend.now().await?;
-        let offset = offset(backend_now, local.now())?;
+        let offset = offset(backend_now, local.now());
         Ok(Self {
             local,
             offset_micros: Mutex::new(offset),
@@ -59,7 +59,7 @@ impl NodeClock {
     /// fails.
     pub async fn refresh(&self, backend: &dyn Backend) -> Result<(), BackendError> {
         let backend_now = backend.now().await?;
-        let offset = offset(backend_now, self.local_now())?;
+        let offset = offset(backend_now, self.local_now());
         *self
             .offset_micros
             .lock()
@@ -87,17 +87,10 @@ impl NodeClock {
     }
 }
 
-/// The offset between Backend time and the node's local time, in microseconds.
-fn offset(backend_now: Ts, local_now: Ts) -> Result<i64, BackendError> {
-    backend_now
-        .unix_micros()
-        .checked_sub(local_now.unix_micros())
-        .ok_or_else(|| BackendError::Internal {
-            source: Box::new(BackendTimeOutOfRange {
-                local: local_now,
-                offset_micros: 0,
-            }),
-        })
+/// The offset between Backend time and the node's local time, in microseconds. Both instants are not
+/// before the Unix epoch, so their difference always fits.
+fn offset(backend_now: Ts, local_now: Ts) -> i64 {
+    backend_now.unix_micros() - local_now.unix_micros()
 }
 
 #[cfg(test)]
