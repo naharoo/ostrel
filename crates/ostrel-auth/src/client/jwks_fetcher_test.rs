@@ -262,23 +262,22 @@ fn for_federation_entry_reads_the_ca_file() {
 fn new_rejects_a_ca_certificate_that_is_not_pem() {
     let mut jwks_source = source("https://issuer.example", None);
     jwks_source.ca_certificate_pem = Some(b"not a certificate".to_vec());
-    assert_eq!(
-        HttpJwksFetcher::new(jwks_source, Duration::from_secs(5)).unwrap_err(),
-        JwksFetcherBuildError::InvalidCaCertificate
-    );
+    let error = HttpJwksFetcher::new(jwks_source, Duration::from_secs(5)).unwrap_err();
+    assert!(matches!(error, JwksFetcherBuildError::InvalidCaCertificate));
 }
 
 #[test]
 fn for_federation_entry_reports_an_unreadable_ca_file() {
     let mut entry = k8s_federation_entry();
     entry.jwks_ca_file = Some(PathBuf::from("/nonexistent/ca.crt"));
-    assert_eq!(
-        HttpJwksFetcher::for_federation_entry(&entry, Duration::from_secs(5)).unwrap_err(),
+    let error = HttpJwksFetcher::for_federation_entry(&entry, Duration::from_secs(5)).unwrap_err();
+    assert!(matches!(
+        error,
         JwksFetcherBuildError::CaCertificateUnreadable {
-            path: PathBuf::from("/nonexistent/ca.crt"),
-            kind: io::ErrorKind::NotFound
-        }
-    );
+            path,
+            kind: io::ErrorKind::NotFound,
+        } if path == PathBuf::from("/nonexistent/ca.crt")
+    ));
 }
 
 #[test]
@@ -371,9 +370,9 @@ fn new_rejects_pem_blocks_that_do_not_hold_certificates() {
     ] {
         let mut jwks_source = source("https://issuer.example", None);
         jwks_source.ca_certificate_pem = Some(pem.as_bytes().to_vec());
-        assert_eq!(
-            HttpJwksFetcher::new(jwks_source, Duration::from_secs(5)).unwrap_err(),
-            JwksFetcherBuildError::InvalidCaCertificate,
+        let error = HttpJwksFetcher::new(jwks_source, Duration::from_secs(5)).unwrap_err();
+        assert!(
+            matches!(error, JwksFetcherBuildError::InvalidCaCertificate),
             "{pem}"
         );
     }
