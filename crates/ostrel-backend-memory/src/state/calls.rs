@@ -4,88 +4,21 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CallRecord, CallState, DispatchSpec, Invocation, NewCall, Target,
+    AttemptRecord, CallRecord, CallState, DispatchSpec, Invocation, NewCall, Target,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::call_snapshot::{CallSnapshot, CallSnapshotError};
+use super::outcomes::of_code;
 use super::queues::QueuedInvocation;
+use super::stored_call::StoredCall;
 use crate::error::{MemoryBackendError, UnsupportedFeature};
 
 /// Call records with their branches and attempts. Every call is unicast: Broadcast is refused at admission.
 #[derive(Debug, Default)]
 pub(crate) struct CallsState {
     calls: BTreeMap<CallId, StoredCall>,
-}
-
-#[derive(Debug)]
-struct StoredCall {
-    /// What the call was admitted with, which a replayed `admit` must repeat exactly.
-    admitted: NewCall,
-    snapshot: CallSnapshot,
-    /// The call's record without its branches: a unicast call's one branch is `branch`.
-    record: CallRecord,
-    branch: BranchRecord,
-    /// The group whose queue holds the call's invocation while it is queued.
-    queued_in: Option<GroupName>,
-}
-
-impl StoredCall {
-    fn new(admitted: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
-        let record = CallRecord {
-            init: admitted.record.clone(),
-            dedup: None,
-            admitted_at: now,
-            deadline: admitted.deadline,
-            wait_until: None,
-            state: CallState::Admitted,
-            cancel: None,
-            collect: None,
-            branches: Vec::new(),
-            decided_outcome: None,
-            progress: None,
-            outcome: None,
-            expires_at: None,
-        };
-        let branch = BranchRecord {
-            branch: Branch::Unicast,
-            state: CallState::Admitted,
-            current_attempt: AttemptNumber::FIRST,
-            retries: 0,
-            redeliveries: 0,
-            pending_outcome: None,
-            outcome: None,
-            attempts: Vec::new(),
-        };
-        Self {
-            admitted,
-            snapshot,
-            record,
-            branch,
-            queued_in: None,
-        }
-    }
-
-    fn record(&self) -> CallRecord {
-        CallRecord {
-            branches: vec![self.branch.clone()],
-            ..self.record.clone()
-        }
-    }
-
-    fn set_state(&mut self, state: CallState) {
-        self.record.state = state;
-        self.branch.state = state;
-    }
-
-    fn current_attempt(&self) -> AttemptRef {
-        AttemptRef {
-            call_id: self.admitted.call_id,
-            branch: Branch::Unicast,
-            attempt: self.branch.current_attempt,
-        }
-    }
 }
 
 /// Whether `admit` created the call or found it admitted already with the same request.
@@ -166,7 +99,7 @@ pub(crate) enum DeadlineCompletion {
 impl CallsState {
     pub(crate) fn admit(&mut self, call: NewCall, now: Ts) -> Result<Admitted, AdmitCallError> {
         if let Some(stored) = self.calls.get(&call.call_id) {
-            return if stored.admitted == call {
+            return if *stored.admitted() == call {
                 Ok(Admitted::Replayed)
             } else {
                 Err(AdmitCallError::Reused {
@@ -184,6 +117,10 @@ impl CallsState {
         self.calls.get(call_id).map(StoredCall::record)
     }
 
+    pub(crate) fn get_mut(&mut self, call_id: &CallId) -> Option<&mut StoredCall> {
+        self.calls.get_mut(call_id)
+    }
+
     /// Moves an `ADMITTED` call to `QUEUED` at the dispatched attempt and returns the invocation to enqueue; any
     /// other call is stale. Calls reach `WAITING` and `BACKOFF` only by waiting and retrying, which this Backend
     /// does not support, so only `ADMITTED` calls are dispatchable.
@@ -193,21 +130,11 @@ impl CallsState {
         spec: &DispatchSpec,
     ) -> Result<Option<QueuedInvocation>, QueueCallError> {
         let group = unicast_group(*call_id, spec)?;
-        let Some(stored) = self
+        Ok(self
             .calls
             .get_mut(call_id)
-            .filter(|stored| stored.record.state == CallState::Admitted)
-        else {
-            return Ok(None);
-        };
-        stored.branch.current_attempt = spec.attempt;
-        stored.set_state(CallState::Queued);
-        stored.queued_in = Some(group.clone());
-        Ok(Some(QueuedInvocation {
-            op: stored.admitted.op.clone(),
-            group,
-            attempt_ref: stored.current_attempt(),
-        }))
+            .filter(|stored| stored.state() == CallState::Admitted)
+            .map(|stored| stored.queue(spec.attempt, group)))
     }
 
     /// Records the claimed attempt and moves its call to `RUNNING`; `None` unless the attempt is the current one
@@ -220,16 +147,14 @@ impl CallsState {
         let stored = self
             .calls
             .get_mut(&attempt_ref.call_id)
-            .filter(|stored| stored.record.state == CallState::Queued)
+            .filter(|stored| stored.state() == CallState::Queued)
             .filter(|stored| stored.current_attempt() == *attempt_ref)?;
         let invocation = invocation(stored, attempt_ref, attempt.lease_expires_at);
-        stored.queued_in = None;
-        stored.set_state(CallState::Running);
-        stored.branch.attempts.push(attempt);
+        stored.start(attempt);
         Some(StartedAttempt {
             invocation,
-            attempt_timeout: stored.snapshot.attempt_timeout,
-            progress_interval: stored.snapshot.progress_interval,
+            attempt_timeout: stored.snapshot().attempt_timeout,
+            progress_interval: stored.snapshot().progress_interval,
         })
     }
 
@@ -238,24 +163,19 @@ impl CallsState {
         let Some(stored) = self
             .calls
             .get_mut(call_id)
-            .filter(|stored| now >= stored.record.deadline)
+            .filter(|stored| now >= stored.admitted().deadline)
         else {
             return DeadlineCompletion::Stale;
         };
-        match stored.record.state {
+        match stored.state() {
             CallState::Completed => DeadlineCompletion::Stale,
             CallState::Running => DeadlineCompletion::AttemptRunning,
             CallState::Admitted | CallState::Waiting | CallState::Queued | CallState::Backoff => {
-                let queued = stored.queued_in.take().map(|group| QueuedInvocation {
-                    op: stored.admitted.op.clone(),
-                    group,
-                    attempt_ref: stored.current_attempt(),
-                });
-                let outcome = deadline_exceeded(stored);
-                stored.set_state(CallState::Completed);
-                stored.branch.outcome = Some(outcome.clone());
-                stored.record.outcome = Some(outcome);
-                DeadlineCompletion::Completed { queued }
+                let (_outcome, effects) =
+                    stored.complete_unclaimed(&of_code(OutcomeCode::DeadlineExceeded));
+                DeadlineCompletion::Completed {
+                    queued: effects.dequeued,
+                }
             }
         }
     }
@@ -285,14 +205,16 @@ fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<GroupName, Queu
 }
 
 fn invocation(stored: &StoredCall, attempt_ref: &AttemptRef, lease_expires_at: Ts) -> Invocation {
-    let record = &stored.admitted.record;
+    let admitted = stored.admitted();
+    let snapshot = stored.snapshot();
+    let record = &admitted.record;
     Invocation {
         attempt_ref: attempt_ref.clone(),
-        op: stored.admitted.op.clone(),
-        revision: stored.snapshot.revision,
-        exchange_pattern: stored.snapshot.exchange_pattern,
-        deadline: stored.admitted.deadline,
-        idempotency_key: stored.snapshot.idempotency_key.clone(),
+        op: admitted.op.clone(),
+        revision: snapshot.revision,
+        exchange_pattern: snapshot.exchange_pattern,
+        deadline: admitted.deadline,
+        idempotency_key: snapshot.idempotency_key.clone(),
         payload: Bytes::from(record.request.clone()),
         metadata: Bytes::from(record.metadata.clone()),
         forward: Bytes::from(record.forward.clone()),
@@ -301,21 +223,9 @@ fn invocation(stored: &StoredCall, attempt_ref: &AttemptRef, lease_expires_at: T
     }
 }
 
-/// `DEADLINE_EXCEEDED` for a call no attempt of which was claimed, so nothing of it ran.
-fn deadline_exceeded(stored: &StoredCall) -> Outcome {
-    let branch = &stored.branch;
-    Outcome {
-        code: OutcomeCode::DeadlineExceeded.into(),
-        executed: Executed::No.into(),
-        attempts: attempts_made(branch.state, branch.current_attempt),
-        call_id: stored.admitted.call_id.to_string(),
-        ..Outcome::default()
-    }
-}
-
 /// How many attempts a branch has made: none before its first dispatch, else up to its current attempt, as an
 /// attempt that was dispatched but never claimed still ended with an outcome of its own.
-fn attempts_made(state: CallState, current_attempt: AttemptNumber) -> u32 {
+pub(super) fn attempts_made(state: CallState, current_attempt: AttemptNumber) -> u32 {
     match state {
         CallState::Admitted | CallState::Waiting => 0,
         CallState::Queued | CallState::Running | CallState::Backoff | CallState::Completed => {

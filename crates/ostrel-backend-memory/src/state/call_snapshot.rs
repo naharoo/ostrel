@@ -17,6 +17,9 @@ pub(crate) struct CallSnapshot {
     pub(crate) idempotency_key: Option<String>,
     pub(crate) attempt_timeout: Option<Duration>,
     pub(crate) progress_interval: Option<Duration>,
+    /// How long a stopping attempt may run before it counts as gone (`housekeeping.stop_grace`); none when
+    /// unset.
+    pub(crate) stop_grace: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -110,6 +113,8 @@ impl CallSnapshot {
                 .map_err(|ZeroTimer| CallSnapshotError::ZeroAttemptTimeout { call_id })?,
             progress_interval: timer(policy.progress_interval_ms)
                 .map_err(|ZeroTimer| CallSnapshotError::ZeroProgressInterval { call_id })?,
+            stop_grace: Some(Duration::from_millis(record.stop_grace_ms))
+                .filter(|stop_grace| !stop_grace.is_zero()),
         })
     }
 }

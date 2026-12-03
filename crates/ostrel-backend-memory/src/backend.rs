@@ -210,13 +210,9 @@ impl Backend for MemoryBackend {
         Ok(state.claim(c, now)?)
     }
 
-    async fn complete(
-        &self,
-        _a: &AttemptRef,
-        _r: AttemptResult,
-        _next: Next,
-    ) -> Result<Completion> {
-        not_implemented("complete")
+    async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.complete(a, r, &next, now)?)
     }
 
     async fn resolve(&self, r: Resolve) -> Result<Transition> {
@@ -224,12 +220,14 @@ impl Backend for MemoryBackend {
         Ok(state.resolve(&r, now)?)
     }
 
-    async fn progress(&self, _p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
-        not_implemented("progress")
+    async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.progress(p, now)?)
     }
 
-    async fn cancel(&self, _s: CallSelector, _c: CancelRequest) -> Result<CancelResult> {
-        not_implemented("cancel")
+    async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.cancel(&s, c, now)?)
     }
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {

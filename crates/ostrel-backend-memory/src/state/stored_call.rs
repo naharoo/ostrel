@@ -1,3 +1,542 @@
+use ostrel_backend::types::{
+    AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallRecord, CallState, CancelMark,
+    CancelResult, Completion, NewCall, SessionId, StoppingMark,
+};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
+
+use super::call_effects::{CallEffects, CancelNotice, StoppedAttempt};
+use super::call_snapshot::CallSnapshot;
+use super::calls::attempts_made;
+use super::outcomes::{ResultOutcome, call_executed, for_attempt, for_call, of_code, of_result};
+use super::queues::QueuedInvocation;
+use super::time::due_after;
+
+/// The stop reasons the Backend gives an attempt it stops by itself; a cancel's reason is the caller's.
+const DEADLINE: &str = "DEADLINE";
+const ATTEMPT_TIMEOUT: &str = "ATTEMPT_TIMEOUT";
+const PROGRESS_TIMEOUT: &str = "PROGRESS_TIMEOUT";
+
+/// A unicast call with its one branch and the attempts claimed of it, and the rules of first-wins, attempt
+/// currency, stopping and pending outcomes applied to them. Without retries and redelivery a call has at most
+/// one live attempt, so whenever an attempt ends, the call completes.
+#[derive(Debug)]
+pub(crate) struct StoredCall {
+    admitted: NewCall,
+    snapshot: CallSnapshot,
+    /// The call's record without its state, outcome and branches, which `branch` holds.
+    record: CallRecord,
+    /// The branch's record without its attempts.
+    branch: BranchRecord,
+    attempts: Vec<StoredAttempt>,
+    /// The pending outcome came from an attempt or progress timeout, so an explicit cancel replaces it.
+    pending_yields_to_cancel: bool,
+    deadline_applied: bool,
+    /// The group whose queue holds the call's invocation while it is queued.
+    queued_in: Option<GroupName>,
+}
+
+#[derive(Debug)]
+struct StoredAttempt {
+    record: AttemptRecord,
+    /// When the progress interval runs from: the claim, or the latest progress report.
+    progress_from: Ts,
+    /// The result accepted from the attempt and the answer given, for an exact replay.
+    accepted: Option<(AttemptResult, Completion)>,
+}
+
+impl StoredAttempt {
+    fn is_live(&self) -> bool {
+        self.record.ended_at.is_none()
+    }
+
+    /// A live attempt may be running its handler, so whether it executed is unknown until it ends.
+    fn executed(&self) -> Executed {
+        self.record
+            .outcome
+            .as_ref()
+            .map_or(Executed::Unknown, Outcome::executed)
+    }
+
+    fn end(&mut self, outcome: Outcome, now: Ts) {
+        self.record.outcome = Some(outcome);
+        self.record.ended_at = Some(now);
+    }
+
+    /// Marks the attempt stopping for `reason`; an attempt already stopping keeps its start and takes the later
+    /// reason. Whether the attempt started stopping now.
+    fn stop(&mut self, reason: &str, now: Ts) -> bool {
+        if let Some(stopping) = &mut self.record.stopping {
+            reason.clone_into(&mut stopping.reason);
+            return false;
+        }
+        self.record.stopping = Some(StoppingMark {
+            reason: reason.to_owned(),
+            since: now,
+        });
+        true
+    }
+}
+
+/// Whether an explicit cancel replaces a pending outcome: only one of an attempt or progress timeout, which no
+/// party has been told yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingKind {
+    Firm,
+    YieldsToCancel,
+}
+
+/// A way a live attempt ends other than by its responder's result.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum AttemptEnd {
+    /// Its lease ended.
+    Lost,
+    /// It was stopping for its call's stop grace.
+    StopGraceEnded,
+    /// A node decided the outcome.
+    Failed(Outcome),
+}
+
+/// A timer of a running attempt that ran out, with the pending outcome the core decided for it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum AttemptStop {
+    TimedOut(Outcome),
+    ProgressMissed(Outcome),
+}
+
+/// A heartbeat of an attempt, with the progress report it carries.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Renewal {
+    pub(crate) session_id: SessionId,
+    pub(crate) node_id: NodeId,
+    pub(crate) lease_expires_at: Ts,
+    pub(crate) report: Option<Progress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Renewed {
+    Gone,
+    Live {
+        state: AttemptState,
+        /// When a missed progress report comes due again, if the report re-armed it.
+        progress_due: Option<Ts>,
+        reported: bool,
+    },
+}
+
+impl StoredCall {
+    pub(crate) fn new(admitted: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
+        let record = CallRecord {
+            init: admitted.record.clone(),
+            dedup: None,
+            admitted_at: now,
+            deadline: admitted.deadline,
+            wait_until: None,
+            state: CallState::Admitted,
+            cancel: None,
+            collect: None,
+            branches: Vec::new(),
+            decided_outcome: None,
+            progress: None,
+            outcome: None,
+            expires_at: None,
+        };
+        let branch = BranchRecord {
+            branch: Branch::Unicast,
+            state: CallState::Admitted,
+            current_attempt: AttemptNumber::FIRST,
+            retries: 0,
+            redeliveries: 0,
+            pending_outcome: None,
+            outcome: None,
+            attempts: Vec::new(),
+        };
+        Self {
+            admitted,
+            snapshot,
+            record,
+            branch,
+            attempts: Vec::new(),
+            pending_yields_to_cancel: false,
+            deadline_applied: false,
+            queued_in: None,
+        }
+    }
+
+    pub(crate) fn admitted(&self) -> &NewCall {
+        &self.admitted
+    }
+
+    pub(crate) fn snapshot(&self) -> &CallSnapshot {
+        &self.snapshot
+    }
+
+    pub(crate) fn state(&self) -> CallState {
+        self.branch.state
+    }
+
+    pub(crate) fn record(&self) -> CallRecord {
+        CallRecord {
+            state: self.branch.state,
+            outcome: self.branch.outcome.clone(),
+            branches: vec![BranchRecord {
+                attempts: self
+                    .attempts
+                    .iter()
+                    .map(|attempt| attempt.record.clone())
+                    .collect(),
+                ..self.branch.clone()
+            }],
+            ..self.record.clone()
+        }
+    }
+
+    pub(crate) fn current_attempt(&self) -> AttemptRef {
+        self.attempt_ref(self.branch.current_attempt)
+    }
+
+    fn attempt_ref(&self, attempt: AttemptNumber) -> AttemptRef {
+        AttemptRef {
+            call_id: self.admitted.call_id,
+            branch: Branch::Unicast,
+            attempt,
+        }
+    }
+
+    /// Queues the call's invocation at `attempt` in `group`'s queue.
+    pub(crate) fn queue(&mut self, attempt: AttemptNumber, group: GroupName) -> QueuedInvocation {
+        self.branch.current_attempt = attempt;
+        self.branch.state = CallState::Queued;
+        self.queued_in = Some(group.clone());
+        QueuedInvocation {
+            op: self.admitted.op.clone(),
+            group,
+            attempt_ref: self.current_attempt(),
+        }
+    }
+
+    /// Runs the claimed attempt.
+    pub(crate) fn start(&mut self, attempt: AttemptRecord) {
+        self.queued_in = None;
+        self.branch.state = CallState::Running;
+        self.attempts.push(StoredAttempt {
+            progress_from: attempt.claimed_at,
+            record: attempt,
+            accepted: None,
+        });
+    }
+
+    /// Completes a call none of whose attempts was claimed with `source`, deleting the invocation it queued.
+    pub(crate) fn complete_unclaimed(&mut self, source: &Outcome) -> (Outcome, CallEffects) {
+        let dequeued = self.queued_in.take().map(|group| QueuedInvocation {
+            op: self.admitted.op.clone(),
+            group,
+            attempt_ref: self.current_attempt(),
+        });
+        let outcome = self.complete(source, false);
+        let effects = CallEffects {
+            dequeued,
+            changed: Some(CallState::Completed),
+            ..CallEffects::default()
+        };
+        (outcome, effects)
+    }
+
+    /// Makes `source` the call's final outcome, with what only the Backend knows filled in.
+    fn complete(&mut self, source: &Outcome, won: bool) -> Outcome {
+        let outcome = self.call_outcome(source, won);
+        self.branch.state = CallState::Completed;
+        self.branch.pending_outcome = None;
+        self.branch.outcome = Some(outcome.clone());
+        outcome
+    }
+
+    fn call_outcome(&self, source: &Outcome, won: bool) -> Outcome {
+        let executed = call_executed(won, self.attempts.iter().map(StoredAttempt::executed));
+        let attempts = attempts_made(self.branch.state, self.branch.current_attempt);
+        for_call(source, self.admitted.call_id, attempts, executed)
+    }
+
+    /// Records a responder's result under first-wins. A result that does not win ends its attempt, and the call
+    /// with the pending outcome if it has one, else with the result's.
+    pub(crate) fn complete_result(
+        &mut self,
+        attempt_ref: &AttemptRef,
+        result: AttemptResult,
+        now: Ts,
+    ) -> (Completion, CallEffects) {
+        let unchanged = |completion| (completion, CallEffects::default());
+        let Some(index) = self.attempt_index(attempt_ref) else {
+            return unchanged(Completion::Gone);
+        };
+        let replayed = self
+            .attempts
+            .get(index)
+            .and_then(|attempt| attempt.accepted.as_ref())
+            .filter(|(accepted, _)| *accepted == result)
+            .map(|(_, completion)| *completion);
+        if let Some(completion) = replayed {
+            return unchanged(completion);
+        }
+        if self.branch.outcome.is_some() {
+            return unchanged(Completion::AlreadyCompleted);
+        }
+        let Some(attempt) = self
+            .attempts
+            .get_mut(index)
+            .filter(|attempt| attempt.is_live())
+        else {
+            return unchanged(Completion::Gone);
+        };
+        let ResultOutcome { outcome, wins } = of_result(&result, attempt.record.stopping.is_some());
+        let completion = Completion::Accepted { is_final: true };
+        attempt.accepted = Some((result, completion));
+        attempt.end(outcome.clone(), now);
+        let decisive = match (&self.branch.pending_outcome, wins) {
+            (Some(pending), false) => pending.clone(),
+            (Some(_) | None, true) | (None, false) => outcome,
+        };
+        self.complete(&decisive, wins);
+        (completion, ended(attempt_ref))
+    }
+
+    fn attempt_index(&self, attempt_ref: &AttemptRef) -> Option<usize> {
+        if attempt_ref.branch != Branch::Unicast {
+            return None;
+        }
+        self.attempts
+            .iter()
+            .position(|attempt| attempt.record.attempt == attempt_ref.attempt)
+    }
+
+    fn live_attempt_mut(&mut self, attempt_ref: &AttemptRef) -> Option<&mut StoredAttempt> {
+        let index = self.attempt_index(attempt_ref)?;
+        self.attempts
+            .get_mut(index)
+            .filter(|attempt| attempt.is_live())
+    }
+
+    /// Ends a live attempt without its responder's result, completing the call with the pending outcome if it
+    /// has one; `None` while Backend time says the end has not come.
+    pub(crate) fn end_attempt(
+        &mut self,
+        attempt_ref: &AttemptRef,
+        end: &AttemptEnd,
+        now: Ts,
+    ) -> Option<CallEffects> {
+        let stop_grace = self.snapshot.stop_grace;
+        let pending = self.branch.pending_outcome.clone();
+        let attempt = self.live_attempt_mut(attempt_ref)?;
+        let outcome = match end {
+            AttemptEnd::Lost => {
+                (now >= attempt.record.lease_expires_at).then_some(())?;
+                of_code(OutcomeCode::ResponderLost)
+            }
+            AttemptEnd::StopGraceEnded => {
+                let since = attempt.record.stopping.as_ref()?.since;
+                (now >= due_after(since, stop_grace?)?).then_some(())?;
+                pending.clone()?
+            }
+            AttemptEnd::Failed(outcome) => outcome.clone(),
+        };
+        attempt.end(for_attempt(&outcome, Executed::Unknown), now);
+        self.complete(&pending.unwrap_or(outcome), false);
+        Some(ended(attempt_ref))
+    }
+
+    /// Stops a live attempt whose timer ran out, giving the call the core's pending outcome unless it has one;
+    /// `None` while Backend time says the timer has not run out, or if the attempt is already stopping.
+    pub(crate) fn stop_attempt(
+        &mut self,
+        attempt_ref: &AttemptRef,
+        stop: &AttemptStop,
+        now: Ts,
+    ) -> Option<CallEffects> {
+        let attempt = self
+            .live_attempt_mut(attempt_ref)
+            .filter(|attempt| attempt.record.stopping.is_none())?;
+        let (runs_from, timer, reason, pending) = match stop {
+            AttemptStop::TimedOut(pending) => (
+                attempt.record.claimed_at,
+                self.snapshot.attempt_timeout,
+                ATTEMPT_TIMEOUT,
+                pending,
+            ),
+            AttemptStop::ProgressMissed(pending) => (
+                attempt.progress_from,
+                self.snapshot.progress_interval,
+                PROGRESS_TIMEOUT,
+                pending,
+            ),
+        };
+        (now >= due_after(runs_from, timer?)?).then_some(())?;
+        self.offer_pending(pending, PendingKind::YieldsToCancel);
+        Some(self.stop_live_attempts(reason, now))
+    }
+
+    /// Stops the running call at its deadline; `None` once it was applied.
+    pub(crate) fn stop_at_deadline(&mut self, now: Ts) -> Option<CallEffects> {
+        if self.deadline_applied {
+            return None;
+        }
+        self.deadline_applied = true;
+        self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
+        Some(CallEffects {
+            deadline_handled: true,
+            ..self.stop_live_attempts(DEADLINE, now)
+        })
+    }
+
+    /// Ends the call with the core's outcome: at once if no attempt is live, else as its pending outcome while
+    /// its attempts stop. `None` for a completed call.
+    pub(crate) fn fail(&mut self, source: &Outcome, now: Ts) -> Option<CallEffects> {
+        if self.branch.outcome.is_some() {
+            return None;
+        }
+        match self.branch.state {
+            CallState::Running => {
+                self.offer_pending(source, PendingKind::Firm);
+                Some(self.stop_live_attempts(source.code().as_str_name(), now))
+            }
+            CallState::Admitted
+            | CallState::Waiting
+            | CallState::Queued
+            | CallState::Backoff
+            | CallState::Completed => Some(self.complete_unclaimed(source).1),
+        }
+    }
+
+    /// A call none of whose attempts was claimed completes `CANCELLED`; a running call keeps running with
+    /// `CANCELLED` pending while its attempts stop. Cancelling a finished call, or a running one again, changes
+    /// nothing.
+    pub(crate) fn cancel(&mut self, mark: CancelMark, now: Ts) -> (CancelResult, CallEffects) {
+        let call_id = self.admitted.call_id;
+        if let Some(outcome) = self.branch.outcome.clone() {
+            return (
+                CancelResult::Finished { call_id, outcome },
+                CallEffects::default(),
+            );
+        }
+        match self.branch.state {
+            CallState::Running => {
+                let stopping = CancelResult::Stopping { call_id };
+                if self.record.cancel.is_some() {
+                    return (stopping, CallEffects::default());
+                }
+                let reason = mark.reason.clone();
+                self.record.cancel = Some(mark);
+                if self.pending_yields_to_cancel {
+                    self.branch.pending_outcome = None;
+                }
+                self.offer_pending(&of_code(OutcomeCode::Cancelled), PendingKind::Firm);
+                (stopping, self.stop_live_attempts(&reason, now))
+            }
+            CallState::Admitted
+            | CallState::Waiting
+            | CallState::Queued
+            | CallState::Backoff
+            | CallState::Completed => {
+                self.record.cancel = Some(mark);
+                let (outcome, effects) = self.complete_unclaimed(&of_code(OutcomeCode::Cancelled));
+                (CancelResult::Finished { call_id, outcome }, effects)
+            }
+        }
+    }
+
+    /// The first pending outcome wins: `source` becomes the pending outcome only if there is none.
+    fn offer_pending(&mut self, source: &Outcome, kind: PendingKind) {
+        if self.branch.pending_outcome.is_none() {
+            self.branch.pending_outcome = Some(self.call_outcome(source, false));
+            self.pending_yields_to_cancel = kind == PendingKind::YieldsToCancel;
+        }
+    }
+
+    /// Marks every live attempt stopping for `reason`, or gives an attempt already stopping the later reason,
+    /// and sends each a cancel.
+    fn stop_live_attempts(&mut self, reason: &str, now: Ts) -> CallEffects {
+        let call_id = self.admitted.call_id;
+        let stop_grace_due = self
+            .snapshot
+            .stop_grace
+            .and_then(|stop_grace| due_after(now, stop_grace));
+        let mut effects = CallEffects {
+            changed: Some(CallState::Running),
+            ..CallEffects::default()
+        };
+        for attempt in self.attempts.iter_mut().filter(|attempt| attempt.is_live()) {
+            let attempt_ref = AttemptRef {
+                call_id,
+                branch: Branch::Unicast,
+                attempt: attempt.record.attempt,
+            };
+            if attempt.stop(reason, now) {
+                effects.stopped.push(StoppedAttempt {
+                    attempt_ref: attempt_ref.clone(),
+                    stop_grace_due,
+                });
+            }
+            effects.cancels.push(CancelNotice {
+                attempt_ref,
+                node_id: attempt.record.node_id,
+                reason: reason.to_owned(),
+            });
+        }
+        effects
+    }
+
+    /// Renews a live attempt's lease and moves it to the reporting Session and node, recording the progress
+    /// report it carries. An attempt whose lease has ended by Backend time is gone, though nothing ended it yet.
+    pub(crate) fn renew(
+        &mut self,
+        attempt_ref: &AttemptRef,
+        renewal: &Renewal,
+        now: Ts,
+    ) -> Renewed {
+        let progress_interval = self.snapshot.progress_interval;
+        let Some(attempt) = self
+            .live_attempt_mut(attempt_ref)
+            .filter(|attempt| attempt.record.lease_expires_at > now)
+        else {
+            return Renewed::Gone;
+        };
+        attempt.record.session_id = renewal.session_id.clone();
+        attempt.record.node_id = renewal.node_id;
+        attempt.record.lease_expires_at = renewal.lease_expires_at;
+        let stop_reason = attempt
+            .record
+            .stopping
+            .as_ref()
+            .map(|stopping| stopping.reason.clone());
+        let reported = renewal.report.is_some();
+        if reported {
+            attempt.progress_from = now;
+        }
+        let progress_due = progress_interval
+            .filter(|_| reported && stop_reason.is_none())
+            .and_then(|interval| due_after(now, interval));
+        if let Some(report) = &renewal.report {
+            self.record.progress = Some(report.clone());
+        }
+        let state = stop_reason.map_or(AttemptState::Running, |reason| {
+            AttemptState::CancelRequested { reason }
+        });
+        Renewed::Live {
+            state,
+            progress_due,
+            reported,
+        }
+    }
+}
+
+/// The effects of ending an attempt, which completes its call.
+fn ended(attempt_ref: &AttemptRef) -> CallEffects {
+    CallEffects {
+        ended: vec![attempt_ref.clone()],
+        changed: Some(CallState::Completed),
+        ..CallEffects::default()
+    }
+}
+
 #[cfg(test)]
 #[path = "stored_call_test.rs"]
 mod stored_call_test;

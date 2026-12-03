@@ -1,3 +1,240 @@
+use ostrel_backend::BackendError;
+use ostrel_backend::types::{Next, Resolve, ResolveReason, ResolveTarget, Transition};
+use ostrel_proto::identifiers::{AttemptRef, CallId, Ts};
+use ostrel_proto::ostrel::gateway::v1::Outcome;
+
+use super::State;
+use super::outcomes::{DecidedOutcomeError, decided};
+use super::stored_call::{AttemptEnd, AttemptStop};
+use crate::error::{MemoryBackendError, UnsupportedFeature};
+
+/// Why the in-memory Backend refuses a resolution before looking at its target.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ResolveError {
+    #[error("the memory backend does not resolve {reason} yet")]
+    NotImplemented { reason: &'static str },
+    #[error("resolving needs {feature}, which the memory backend does not support yet")]
+    Unsupported { feature: UnsupportedFeature },
+    #[error("{reason} resolutions apply to {expected}")]
+    WrongTarget {
+        reason: &'static str,
+        expected: &'static str,
+    },
+    #[error("{reason} resolutions take {expected}")]
+    WrongContinuation {
+        reason: &'static str,
+        expected: &'static str,
+    },
+    #[error(transparent)]
+    Outcome(#[from] DecidedOutcomeError),
+}
+
+impl From<ResolveError> for BackendError {
+    fn from(error: ResolveError) -> Self {
+        match error {
+            ResolveError::NotImplemented { .. } => {
+                MemoryBackendError::NotImplemented { method: "resolve" }.into()
+            }
+            ResolveError::Unsupported { feature } => {
+                MemoryBackendError::Unsupported { feature }.into()
+            }
+            ResolveError::WrongTarget { .. }
+            | ResolveError::WrongContinuation { .. }
+            | ResolveError::Outcome(_) => Self::Invalid {
+                detail: error.to_string(),
+            },
+        }
+    }
+}
+
+/// A resolution the in-memory Backend applies, with its target and decided outcome parsed.
+enum Resolution {
+    Deadline(CallId),
+    FailCall(CallId, Outcome),
+    EndAttempt(AttemptRef, AttemptEnd),
+    StopAttempt(AttemptRef, AttemptStop),
+}
+
+const A_CALL: &str = "a call";
+const AN_ATTEMPT: &str = "an attempt";
+const FINAL: &str = "Next::Final";
+const STOP: &str = "Next::Stop";
+
+impl State {
+    pub(crate) fn resolve(
+        &mut self,
+        resolve: &Resolve,
+        now: Ts,
+    ) -> Result<Transition, ResolveError> {
+        let effects = match parse(resolve)? {
+            Resolution::Deadline(call_id) => return Ok(self.resolve_deadline(call_id, now)),
+            Resolution::FailCall(call_id, outcome) => self
+                .calls
+                .get_mut(&call_id)
+                .and_then(|stored| stored.fail(&outcome, now)),
+            Resolution::EndAttempt(attempt_ref, end) => self
+                .calls
+                .get_mut(&attempt_ref.call_id)
+                .and_then(|stored| stored.end_attempt(&attempt_ref, &end, now)),
+            Resolution::StopAttempt(attempt_ref, stop) => self
+                .calls
+                .get_mut(&attempt_ref.call_id)
+                .and_then(|stored| stored.stop_attempt(&attempt_ref, &stop, now)),
+        };
+        let call_id = call_of(&resolve.target);
+        Ok(self.apply_transition(call_id, effects))
+    }
+}
+
+fn call_of(target: &ResolveTarget) -> CallId {
+    match target {
+        ResolveTarget::Attempt(attempt_ref) => attempt_ref.call_id,
+        ResolveTarget::Branch { call_id, .. } | ResolveTarget::Call(call_id) => *call_id,
+    }
+}
+
+/// Checks, in order, that the in-memory Backend supports the reason, the continuation and the target, then that
+/// the reason takes this target and continuation.
+fn parse(resolve: &Resolve) -> Result<Resolution, ResolveError> {
+    let reason = applied_reason(&resolve.reason)?;
+    check_supported_next(&resolve.next)?;
+    let target = match &resolve.target {
+        ResolveTarget::Branch { .. } => {
+            return Err(ResolveError::Unsupported {
+                feature: UnsupportedFeature::Broadcast,
+            });
+        }
+        ResolveTarget::Attempt(attempt_ref) => Target::Attempt(attempt_ref.clone()),
+        ResolveTarget::Call(call_id) => Target::Call(*call_id),
+    };
+    reason.resolution(target, &resolve.next)
+}
+
+/// The reasons the in-memory Backend applies.
+enum Reason {
+    AttemptLost,
+    AttemptTimedOut,
+    ProgressMissed,
+    Deadline,
+    StopGraceExpired,
+    Fail(Outcome),
+}
+
+enum Target {
+    Attempt(AttemptRef),
+    Call(CallId),
+}
+
+fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
+    let unsupported = |feature| Err(ResolveError::Unsupported { feature });
+    match reason {
+        ResolveReason::AttemptLost => Ok(Reason::AttemptLost),
+        ResolveReason::AttemptTimedOut => Ok(Reason::AttemptTimedOut),
+        ResolveReason::ProgressMissed => Ok(Reason::ProgressMissed),
+        ResolveReason::Deadline => Ok(Reason::Deadline),
+        ResolveReason::StopGraceExpired => Ok(Reason::StopGraceExpired),
+        ResolveReason::Fail { outcome } => Ok(Reason::Fail(outcome.clone())),
+        ResolveReason::QueueExpired => Err(ResolveError::NotImplemented {
+            reason: "QueueExpired",
+        }),
+        ResolveReason::WaitExpired => unsupported(UnsupportedFeature::Waiting),
+        ResolveReason::CollectSatisfied => unsupported(UnsupportedFeature::Broadcast),
+        ResolveReason::StreamInterrupted | ResolveReason::StreamIdle => {
+            unsupported(UnsupportedFeature::Streams)
+        }
+    }
+}
+
+fn check_supported_next(next: &Next) -> Result<(), ResolveError> {
+    match next {
+        Next::Final | Next::Stop { .. } => Ok(()),
+        Next::RetryAt(_) | Next::Redeliver { .. } | Next::StopAndRetryAt(_) => {
+            Err(ResolveError::Unsupported {
+                feature: UnsupportedFeature::Retries,
+            })
+        }
+    }
+}
+
+impl Reason {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::AttemptLost => "AttemptLost",
+            Self::AttemptTimedOut => "AttemptTimedOut",
+            Self::ProgressMissed => "ProgressMissed",
+            Self::Deadline => "Deadline",
+            Self::StopGraceExpired => "StopGraceExpired",
+            Self::Fail(_) => "Fail",
+        }
+    }
+
+    fn resolution(self, target: Target, next: &Next) -> Result<Resolution, ResolveError> {
+        let reason = self.name();
+        let wrong_target = |expected| ResolveError::WrongTarget { reason, expected };
+        let wrong_next = |expected| ResolveError::WrongContinuation { reason, expected };
+        match (self, target) {
+            (Self::Deadline, Target::Call(call_id)) => {
+                final_only(next).ok_or_else(|| wrong_next(FINAL))?;
+                Ok(Resolution::Deadline(call_id))
+            }
+            (Self::Fail(outcome), target) => {
+                final_only(next).ok_or_else(|| wrong_next(FINAL))?;
+                let outcome = decided(&outcome)?;
+                Ok(match target {
+                    Target::Call(call_id) => Resolution::FailCall(call_id, outcome),
+                    Target::Attempt(attempt_ref) => {
+                        Resolution::EndAttempt(attempt_ref, AttemptEnd::Failed(outcome))
+                    }
+                })
+            }
+            (Self::AttemptLost, Target::Attempt(attempt_ref)) => {
+                final_only(next).ok_or_else(|| wrong_next(FINAL))?;
+                Ok(Resolution::EndAttempt(attempt_ref, AttemptEnd::Lost))
+            }
+            (Self::StopGraceExpired, Target::Attempt(attempt_ref)) => {
+                final_only(next).ok_or_else(|| wrong_next(FINAL))?;
+                Ok(Resolution::EndAttempt(
+                    attempt_ref,
+                    AttemptEnd::StopGraceEnded,
+                ))
+            }
+            (Self::AttemptTimedOut, Target::Attempt(attempt_ref)) => {
+                let pending = stop_only(next).ok_or_else(|| wrong_next(STOP))?;
+                Ok(Resolution::StopAttempt(
+                    attempt_ref,
+                    AttemptStop::TimedOut(decided(pending)?),
+                ))
+            }
+            (Self::ProgressMissed, Target::Attempt(attempt_ref)) => {
+                let pending = stop_only(next).ok_or_else(|| wrong_next(STOP))?;
+                Ok(Resolution::StopAttempt(
+                    attempt_ref,
+                    AttemptStop::ProgressMissed(decided(pending)?),
+                ))
+            }
+            (Self::Deadline, Target::Attempt(_)) => Err(wrong_target(A_CALL)),
+            (
+                Self::AttemptLost
+                | Self::StopGraceExpired
+                | Self::AttemptTimedOut
+                | Self::ProgressMissed,
+                Target::Call(_),
+            ) => Err(wrong_target(AN_ATTEMPT)),
+        }
+    }
+}
+
+fn final_only(next: &Next) -> Option<()> {
+    matches!(next, Next::Final).then_some(())
+}
+
+fn stop_only(next: &Next) -> Option<&Outcome> {
+    match next {
+        Next::Stop { pending_outcome } => Some(pending_outcome),
+        Next::Final | Next::RetryAt(_) | Next::Redeliver { .. } | Next::StopAndRetryAt(_) => None,
+    }
+}
+
 #[cfg(test)]
 #[path = "resolution_test.rs"]
 mod resolution_test;

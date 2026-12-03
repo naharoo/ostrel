@@ -55,6 +55,11 @@ pub(crate) fn expires_at(now: Ts, ttl: Duration) -> Result<Ts, TtlError> {
         .ok_or(TtlError::OutOfRange { from: now, ttl })
 }
 
+/// When a timer started at `now` comes due; never, if that is beyond Backend time.
+pub(crate) fn due_after(now: Ts, timer: Duration) -> Option<Ts> {
+    expires_at(now, timer).ok()
+}
+
 #[cfg(test)]
 #[path = "time_test.rs"]
 mod time_test;
