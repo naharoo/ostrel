@@ -7,10 +7,13 @@ mod federation;
 mod jwks_cache;
 mod jwks_fetcher;
 mod keygen;
+mod metadata;
+mod rate_limit;
 mod registry;
 mod registry_files;
 mod secret;
 mod signing_keys;
+mod token_endpoint_limits;
 mod token_request;
 
 pub use access_token::{
