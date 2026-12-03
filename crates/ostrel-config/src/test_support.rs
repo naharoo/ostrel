@@ -1,4 +1,4 @@
-use crate::{ClusterConfig, ParseError};
+use crate::{ClusterConfig, ParseError, ViolationKind};
 
 pub(crate) const MINIMAL_CONFIG: &str = "\
 cluster:
@@ -10,6 +10,28 @@ listeners:
     kind: grpc
     bind: 0.0.0.0:7700
 ";
+
+/// A config with no structural violations; tests change one thing in it.
+pub(crate) fn valid_config() -> ClusterConfig {
+    parse_with("control:\n  public_url: https://ostrel.example.com\n")
+        .unwrap_or_else(|error| panic!("valid config must parse: {error}"))
+}
+
+/// The violations of `config` as `(key, kind)` pairs, in reporting order; empty when it is valid.
+pub(crate) fn violations(config: &ClusterConfig) -> Vec<(String, ViolationKind)> {
+    match config.validate() {
+        Ok(()) => Vec::new(),
+        Err(violations) => violations
+            .violations()
+            .iter()
+            .map(|violation| (violation.key().to_owned(), violation.kind().clone()))
+            .collect(),
+    }
+}
+
+pub(crate) fn violation(key: &str, kind: ViolationKind) -> Vec<(String, ViolationKind)> {
+    vec![(key.to_owned(), kind)]
+}
 
 pub(crate) fn parse_with(extra_sections: &str) -> Result<ClusterConfig, ParseError> {
     ClusterConfig::from_yaml(&format!("{MINIMAL_CONFIG}{extra_sections}"))

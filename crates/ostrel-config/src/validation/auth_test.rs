@@ -1,0 +1,163 @@
+use crate::test_support::{parse_section, valid_config, violation, violations};
+use crate::{AuthConfig, ClusterConfig, ViolationKind};
+
+fn with_auth(yaml: &str) -> ClusterConfig {
+    let mut config = valid_config();
+    config.auth = parse_section::<AuthConfig>(yaml);
+    config
+}
+
+fn duplicate_of(first_key: &str) -> ViolationKind {
+    ViolationKind::Duplicate {
+        first_key: first_key.to_owned(),
+    }
+}
+
+const CLIENT_AUTH: &str = "\
+client:
+  issuer: https://ostrel.example.com
+  signing_keys_env: OSTREL_SIGNING_KEYS
+";
+
+#[test]
+fn accepts_consistent_auth_sections() {
+    let config = with_auth(&format!(
+        "{CLIENT_AUTH}  federation:
+    - {{ name: k8s, issuer: https://k8s, audience: ostrel, client_id: claims.sub }}
+  clients:
+    - {{ id: billing, methods: {{ federation: [k8s] }} }}
+    - {{ id: reports }}
+user:
+  issuers:
+    - {{ name: keycloak, issuer: https://kc, audiences: [ostrel] }}
+control:
+  issuers:
+    - {{ name: corp, issuer: https://login, audiences: [ostrel-control] }}
+  ui: {{ issuer: corp, client_id: ostrel-ui }}
+  cli: {{ issuer: corp, client_id: ostrel-cli }}
+"
+    ));
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
+fn rejects_empty_and_duplicate_federation_names() {
+    let config = with_auth(&format!(
+        "{CLIENT_AUTH}  federation:
+    - {{ name: k8s, issuer: https://a, audience: ostrel, client_id: claims.sub }}
+    - {{ name: \"\", issuer: https://b, audience: ostrel, client_id: claims.sub }}
+    - {{ name: k8s, issuer: https://c, audience: ostrel, client_id: claims.sub }}
+"
+    ));
+    assert_eq!(
+        violations(&config),
+        [
+            ("auth.client.federation[1].name", ViolationKind::Empty),
+            (
+                "auth.client.federation[2].name",
+                duplicate_of("auth.client.federation[0].name")
+            ),
+        ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}
+
+#[test]
+fn rejects_empty_and_duplicate_client_ids() {
+    let config = with_auth(&format!(
+        "{CLIENT_AUTH}  clients:
+    - {{ id: billing }}
+    - {{ id: \"\" }}
+    - {{ id: billing }}
+"
+    ));
+    assert_eq!(
+        violations(&config),
+        [
+            ("auth.client.clients[1].id", ViolationKind::Empty),
+            (
+                "auth.client.clients[2].id",
+                duplicate_of("auth.client.clients[0].id")
+            ),
+        ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}
+
+#[test]
+fn rejects_client_federation_method_naming_no_federation_entry() {
+    let config = with_auth(&format!(
+        "{CLIENT_AUTH}  clients:
+    - {{ id: billing, methods: {{ federation: [k8s] }} }}
+"
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "auth.client.clients[0].methods.federation[0]",
+            ViolationKind::UnknownReference {
+                name: "k8s".to_owned(),
+                target: "auth.client.federation",
+            }
+        )
+    );
+}
+
+#[test]
+fn rejects_duplicate_user_and_control_issuer_names() {
+    let config = with_auth(
+        "\
+user:
+  issuers:
+    - { name: kc, issuer: https://a, audiences: [ostrel] }
+    - { name: kc, issuer: https://b, audiences: [ostrel] }
+control:
+  issuers:
+    - { name: \"\", issuer: https://c, audiences: [ostrel] }
+",
+    );
+    assert_eq!(
+        violations(&config),
+        [
+            (
+                "auth.user.issuers[1].name",
+                duplicate_of("auth.user.issuers[0].name")
+            ),
+            ("auth.control.issuers[0].name", ViolationKind::Empty),
+        ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}
+
+#[test]
+fn rejects_ui_and_cli_logins_naming_no_control_issuer() {
+    let config = with_auth(
+        "\
+control:
+  issuers:
+    - { name: corp, issuer: https://login, audiences: [ostrel-control] }
+  ui: { issuer: github, client_id: ostrel-ui }
+  cli: { issuer: okta, client_id: ostrel-cli }
+",
+    );
+    assert_eq!(
+        violations(&config),
+        [
+            (
+                "auth.control.ui.issuer",
+                ViolationKind::UnknownReference {
+                    name: "github".to_owned(),
+                    target: "auth.control.issuers",
+                }
+            ),
+            (
+                "auth.control.cli.issuer",
+                ViolationKind::UnknownReference {
+                    name: "okta".to_owned(),
+                    target: "auth.control.issuers",
+                }
+            ),
+        ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}

@@ -29,6 +29,11 @@ fn appendix_b_parses() {
 }
 
 #[test]
+fn appendix_b_passes_structural_validation() {
+    assert_eq!(appendix_b().unwrap().validate(), Ok(()));
+}
+
+#[test]
 fn appendix_b_backend_is_sentinel_redis_with_tls() {
     let config = appendix_b().unwrap();
     assert_eq!(config.backend.kind, BackendKind::Redis);
@@ -195,4 +200,25 @@ fn load_reports_invalid_file_with_its_path_and_location() {
     assert_eq!(path, &fixture);
     assert_eq!(source.location().map(|location| location.line), Some(4));
     assert!(error.to_string().contains("unknown-key.yaml"), "{error}");
+}
+
+#[test]
+fn load_reports_every_structural_violation_with_the_path() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/structural-violations.yaml");
+    let error = load_cluster_config(&fixture).unwrap_err();
+    let LoadError::Violations { path, violations } = &error else {
+        panic!("expected Violations, got {error:?}")
+    };
+    assert_eq!(path, &fixture);
+    let keys: Vec<&str> = violations
+        .violations()
+        .iter()
+        .map(ostrel_config::Violation::key)
+        .collect();
+    assert_eq!(keys, ["backend.redis", "listeners"]);
+    assert!(
+        error.to_string().contains("structural-violations.yaml"),
+        "{error}"
+    );
 }

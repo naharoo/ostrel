@@ -6,3 +6,5 @@ listeners:
   - name: internal
     kind: grpc
     bind: 0.0.0.0:7700
+control:
+  public_url: https://ostrel.example.com

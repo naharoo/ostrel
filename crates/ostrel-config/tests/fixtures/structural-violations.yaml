@@ -1,0 +1,7 @@
+cluster:
+  name: fixture
+backend:
+  kind: redis
+listeners: []
+control:
+  public_url: https://ostrel.example.com
