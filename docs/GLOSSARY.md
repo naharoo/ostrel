@@ -37,7 +37,7 @@ Rules:
 | Term | Definition |
 |---|---|
 | **Structural validation** | The checks of a parsed cluster config that span fields or sections (required-if rules, uniqueness, cross-references, value ranges), run without I/O; each broken rule is a **violation** reported at its config key, all of them together. |
-| **Op glob** | A pattern over OpIds in config (`groups.overrides[].ops`, `quotas[].ops`) in which `*` matches any run of characters, including `.` and `/`. |
+| **Op glob** | A pattern over OpIds in config (`groups.overrides[].ops`, `quotas[].ops`) in which `*` matches any run of characters, including `.` and `/`, e.g. `acme.orders.v1.*`. |
 
 ## Participants
 
@@ -63,6 +63,10 @@ Rules:
 | **Operation (op)** | One `rpc` in a service. Identified by **OpId** `<package>.<Service>/<Method>`. |
 | **Exchange Pattern** | `REQUEST_RESPONSE` (unary), `REQUEST_STREAM` (server-stream), `STREAM_REQUEST` (client-stream), `CHANNEL` (bidi). Derived from the `stream` keywords. Prose form: request-response, request-stream, stream-request, channel. |
 | **Op Policy** | The effective settings of an op, resolved from layers (§7.2). |
+| **Policy layer** | One source of Op Policy values: built-in defaults, cluster defaults, service defaults, op options, group overrides or caller options, merged in that order; a higher layer wins for every field it sets. |
+| **Source layer** | The policy layer that supplied a field of an effective Op Policy (`builtin`, `cluster`, `service`, `op`, `group_override`, `caller`), shown in the UI and Admin API. |
+| **Cap** | A hard upper bound in `config.caps` on an Op Policy field or Responder setting; a value above it is rejected, never clamped. |
+| **Group override** | An entry of `groups.overrides` that sets `group_max_in_flight` for one group of the ops its op globs match. |
 | **Declared error** | An application error message type listed in an op's `errors` option. |
 
 ## Routing

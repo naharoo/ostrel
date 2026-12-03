@@ -73,4 +73,5 @@ File names are `NNNN-kebab-case-title.md`.
 | [0046](0046-backend-port-types.md) | Backend port types | Proposed |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted |
 | [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Proposed |
+| [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed |
 | [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed |
