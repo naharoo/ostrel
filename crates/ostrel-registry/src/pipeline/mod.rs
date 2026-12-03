@@ -31,6 +31,7 @@ mod expressions;
 mod linked;
 mod naming;
 mod ownership;
+mod problem;
 mod report;
 mod request;
 
