@@ -178,25 +178,23 @@ impl<'a> Checker<'a> {
 
     fn function(&mut self, call: &CallExpr) -> Result<Shape, CompileError> {
         let arguments = call.args.len();
-        let Some(target) = call.target.as_deref() else {
-            let result = self
-                .functions
-                .resolve(&call.func_name, CallStyle::Global, arguments)?;
-            self.check_all(&call.args)?;
-            return Ok(result);
+        let global_name = match call.target.as_deref() {
+            None => call.func_name.clone(),
+            Some(target) => {
+                let Some(namespace) = self.namespace_of(target) else {
+                    let result =
+                        self.functions
+                            .resolve(&call.func_name, CallStyle::Receiver, arguments)?;
+                    self.check(target)?;
+                    self.check_all(&call.args)?;
+                    return Ok(result);
+                };
+                format!("{namespace}.{}", call.func_name)
+            }
         };
-        if let Some(namespace) = self.namespace_of(target) {
-            let qualified = format!("{namespace}.{}", call.func_name);
-            let result = self
-                .functions
-                .resolve(&qualified, CallStyle::Global, arguments)?;
-            self.check_all(&call.args)?;
-            return Ok(result);
-        }
         let result = self
             .functions
-            .resolve(&call.func_name, CallStyle::Receiver, arguments)?;
-        self.check(target)?;
+            .resolve(&global_name, CallStyle::Global, arguments)?;
         self.check_all(&call.args)?;
         Ok(result)
     }
