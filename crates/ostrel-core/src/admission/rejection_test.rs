@@ -324,3 +324,224 @@ fn a_contradicted_admission_ends_the_call_internal_with_its_call_id() {
         }
     );
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one case per rejection, each with the text the caller gets"
+)]
+fn every_rejection_tells_the_caller_what_it_is() {
+    let rejections = [
+        (
+            Rejection::ClientTokenMissing,
+            "the client access token is missing",
+        ),
+        (
+            Rejection::ClientTokenInvalid(AccessTokenError::MissingClientId),
+            "the client access token is not valid",
+        ),
+        (Rejection::UserTokenRequired, "a user token is required"),
+        (
+            Rejection::UserTokenUnsupported,
+            "user tokens are not supported yet",
+        ),
+        (
+            Rejection::TenantUnresolved(TenantUnresolved(missing_value())),
+            "the caller's tenant could not be resolved",
+        ),
+        (Rejection::UnknownOp, "unknown op"),
+        (Rejection::OpNotExposed, "unknown op"),
+        (
+            Rejection::OpInvalid,
+            "the op is invalid under the current configuration",
+        ),
+        (
+            Rejection::ExpressionUncompilable {
+                field: PolicyField::AuthzCall,
+                error: CompileError::Syntax {
+                    message: "unexpected end".to_owned(),
+                },
+            },
+            "the op's authz.call does not compile under the current configuration",
+        ),
+        (
+            Rejection::PolicyUnrepresentable(UnrepresentableDuration {
+                field: PolicyField::ResultRetention,
+                duration: ConfigDuration::MAX,
+            }),
+            "the op's result_retention is out of range",
+        ),
+        (
+            Rejection::ListenerUnsupported {
+                exchange_pattern: ExchangePattern::StreamRequest,
+                dispatch: Dispatch::Unicast,
+            },
+            "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
+        ),
+        (
+            Rejection::NotYetSupported(UnsupportedFeature::Retries),
+            "retries are not supported yet",
+        ),
+        (Rejection::PayloadMissing, "the call has no request payload"),
+        (
+            Rejection::Payload(PayloadError::TooLarge {
+                size: 11,
+                limit: ByteSize::from_bytes(10),
+            }),
+            "payload is 11 bytes, over the limit of 10 bytes",
+        ),
+        (
+            Rejection::Metadata(MetadataViolation::EmptyKey),
+            "a metadata key is empty",
+        ),
+        (
+            Rejection::PermissionDenied(Denial::RuleNotSatisfied),
+            "permission denied",
+        ),
+        (
+            Rejection::TimeoutNotPositive,
+            "the caller's timeout is not positive",
+        ),
+        (
+            Rejection::WaitForResponderNegative,
+            "the caller's wait_for_responder is negative",
+        ),
+        (
+            Rejection::IdempotencyKeyNotAccepted,
+            "the op does not take an idempotency key",
+        ),
+        (
+            Rejection::TargetGroupNotTargeted,
+            "the op does not select target groups",
+        ),
+        (
+            Rejection::TargetGroupMissing,
+            "the op requires a target group",
+        ),
+        (
+            Rejection::TargetGroupInvalid(GroupNameError::Empty),
+            "group name is empty",
+        ),
+        (
+            Rejection::TargetUnresolved(missing_value()),
+            "the op's target group could not be resolved",
+        ),
+        (
+            Rejection::TargetNotAGroup(GroupNameError::Empty),
+            "group name is empty",
+        ),
+        (
+            Rejection::TargetGroupMismatch {
+                requested: "tenant-acme".parse().unwrap(),
+            },
+            "target_group tenant-acme is not the op's target group",
+        ),
+        (
+            Rejection::ScopeUnresolved(missing_value()),
+            "the call's dedup scope could not be resolved",
+        ),
+        (
+            Rejection::DeadlineUnrepresentable,
+            "the call's deadline is out of range",
+        ),
+    ];
+
+    let details = rejections
+        .iter()
+        .map(|(rejection, _)| rejection.detail())
+        .collect::<Vec<_>>();
+    let expected = rejections
+        .iter()
+        .map(|(_, text)| (*text).to_owned())
+        .collect::<Vec<_>>();
+
+    assert_eq!(details, expected);
+}
+
+#[test]
+fn a_rejection_names_itself_in_the_log() {
+    let rejections = [
+        Rejection::ClientTokenMissing,
+        Rejection::ClientTokenInvalid(AccessTokenError::MissingClientId),
+        Rejection::UserTokenRequired,
+        Rejection::UserTokenUnsupported,
+        Rejection::TenantUnresolved(TenantUnresolved(missing_value())),
+        Rejection::UnknownOp,
+        Rejection::OpNotExposed,
+        Rejection::OpInvalid,
+        Rejection::ExpressionUncompilable {
+            field: PolicyField::AuthzCall,
+            error: CompileError::Syntax {
+                message: "unexpected end".to_owned(),
+            },
+        },
+        Rejection::PolicyUnrepresentable(UnrepresentableDuration {
+            field: PolicyField::ResultRetention,
+            duration: ConfigDuration::MAX,
+        }),
+        Rejection::ListenerUnsupported {
+            exchange_pattern: ExchangePattern::StreamRequest,
+            dispatch: Dispatch::Unicast,
+        },
+        Rejection::NotYetSupported(UnsupportedFeature::Retries),
+        Rejection::PayloadMissing,
+        Rejection::Payload(PayloadError::TooLarge {
+            size: 11,
+            limit: ByteSize::from_bytes(10),
+        }),
+        Rejection::Metadata(MetadataViolation::EmptyKey),
+        Rejection::PermissionDenied(Denial::RuleNotSatisfied),
+        Rejection::TimeoutNotPositive,
+        Rejection::WaitForResponderNegative,
+        Rejection::IdempotencyKeyNotAccepted,
+        Rejection::TargetGroupNotTargeted,
+        Rejection::TargetGroupMissing,
+        Rejection::TargetGroupInvalid(GroupNameError::Empty),
+        Rejection::TargetUnresolved(missing_value()),
+        Rejection::TargetNotAGroup(GroupNameError::Empty),
+        Rejection::TargetGroupMismatch {
+            requested: "tenant-acme".parse().unwrap(),
+        },
+        Rejection::ScopeUnresolved(missing_value()),
+        Rejection::DeadlineUnrepresentable,
+    ];
+
+    let displays = rejections
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let expected = vec![
+        "the client access token is missing",
+        "the client access token is not valid",
+        "a user token is required",
+        "user tokens are not supported yet",
+        "the caller's tenant could not be resolved",
+        "unknown op",
+        "unknown op",
+        "the op is invalid under the current configuration",
+        "the op's authz.call does not compile under the current configuration",
+        "the op's result_retention is out of range",
+        "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
+        "retries are not supported yet",
+        "the call has no request payload",
+        "payload is 11 bytes, over the limit of 10 bytes",
+        "a metadata key is empty",
+        "permission denied",
+        "the caller's timeout is not positive",
+        "the caller's wait_for_responder is negative",
+        "the op does not take an idempotency key",
+        "the op does not select target groups",
+        "the op requires a target group",
+        "group name is empty",
+        "the op's target group could not be resolved",
+        "the op's target group is not a group name: group name is empty",
+        "target_group tenant-acme is not the op's target group",
+        "the call's dedup scope could not be resolved",
+        "the call's deadline is out of range",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+
+    assert_eq!(displays, expected);
+}

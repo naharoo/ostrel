@@ -302,3 +302,31 @@ fn the_largest_duration_in_whole_milliseconds_is_representable() {
         Ok(u64::MAX)
     );
 }
+
+#[test]
+fn an_attempt_timeout_beyond_whole_milliseconds_in_64_bits_is_unrepresentable() {
+    let mut policy = builtin_policy();
+    policy.attempt_timeout = op_layer(Some(ConfigDuration::MAX));
+
+    assert_eq!(
+        policy_snapshot(&policy, ExchangePattern::RequestResponse),
+        Err(UnrepresentableDuration {
+            field: PolicyField::AttemptTimeout,
+            duration: ConfigDuration::MAX,
+        })
+    );
+}
+
+#[test]
+fn a_progress_interval_beyond_whole_milliseconds_in_64_bits_is_unrepresentable() {
+    let mut policy = builtin_policy();
+    policy.progress_interval = op_layer(Some(ConfigDuration::MAX));
+
+    assert_eq!(
+        policy_snapshot(&policy, ExchangePattern::RequestResponse),
+        Err(UnrepresentableDuration {
+            field: PolicyField::ProgressInterval,
+            duration: ConfigDuration::MAX,
+        })
+    );
+}

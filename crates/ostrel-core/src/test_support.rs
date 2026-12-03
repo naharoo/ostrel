@@ -1,7 +1,7 @@
 //! A cluster, a contract, Clients and clocks shared by the core's unit tests.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -16,8 +16,8 @@ use ostrel_auth::tenancy::TenantExpression;
 use ostrel_backend::ManualClock;
 use ostrel_backend::types::{Revision, RevisionMeta, RevisionNumber};
 use ostrel_config::{
-    ClientAuthConfig, ClientEntry, ClientMethods, ClusterConfig, ConfigDuration, ListenerConfig,
-    SecretRef, SecretSource,
+    ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
+    ClusterConfig, ConfigDuration, ListenerConfig, SecretRef, SecretSource,
 };
 use ostrel_proto::canonical_descriptor_set::canonicalize;
 use ostrel_proto::identifiers::{OpId, Ts};
@@ -78,6 +78,8 @@ metadata:
   allowed_prefixes: ["x-acme-"]
   max_entries: 3
   max_total_bytes: 64
+housekeeping:
+  stop_grace: 5s
 "#;
 
 /// The `acme.orders.v1` contract the admission tests call. `Slow` and `SlowPublic` exceed the timeout cap and
@@ -101,6 +103,9 @@ service Orders {
     option (ostrel.op) = { group_selection: { mode: TARGETED, target: "'tenant-' + tenant" } };
   }
   rpc Routed(CreateOrder) returns (Order) { option (ostrel.op) = { group_selection: { mode: TARGETED } }; }
+  rpc Unpinned(CreateOrder) returns (Order) {
+    option (ostrel.op) = { group_selection: { mode: TARGETED, target: "'not a group'" } };
+  }
   rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
 }
 "#;
@@ -246,6 +251,40 @@ fn client(id: &str, enabled: bool, labels: &[(&str, &str)]) -> ClientEntry {
     }
 }
 
+/// A Client whose secret hash comes from the environment.
+fn client_with_a_secret(id: &str) -> ClientEntry {
+    ClientEntry {
+        id: id.to_owned(),
+        enabled: true,
+        labels: BTreeMap::new(),
+        methods: ClientMethods {
+            client_secret: Some(ClientSecretMethod {
+                hash: ClientSecretHash::Reference(SecretRef::Env(
+                    "OSTREL_TEST_CLIENT_HASH".to_owned(),
+                )),
+            }),
+            ..ClientMethods::default()
+        },
+    }
+}
+
+/// A Client whose secret hash comes from a file.
+fn client_with_a_secret_file(id: &str) -> ClientEntry {
+    ClientEntry {
+        id: id.to_owned(),
+        enabled: true,
+        labels: BTreeMap::new(),
+        methods: ClientMethods {
+            client_secret: Some(ClientSecretMethod {
+                hash: ClientSecretHash::Reference(SecretRef::File(PathBuf::from(
+                    "clients/secret.hash",
+                ))),
+            }),
+            ..ClientMethods::default()
+        },
+    }
+}
+
 /// `orders-app` (label `tenant: acme`), `billing-app` (no labels) and the disabled `retired-app`.
 fn client_auth_config() -> ClientAuthConfig {
     ClientAuthConfig {
@@ -259,21 +298,32 @@ fn client_auth_config() -> ClientAuthConfig {
             client("orders-app", true, &[("tenant", "acme")]),
             client("billing-app", true, &[]),
             client("retired-app", false, &[]),
+            client_with_a_secret("secret-app"),
+            client_with_a_secret_file("file-secret-app"),
         ],
-        clients_files: Vec::new(),
+        clients_files: vec!["clients/*.yaml".to_owned()],
     }
 }
 
+/// The argon2id hash of a client secret, with the smallest parameters, so the tests stay fast.
+const CLIENT_SECRET_HASH: &str =
+    "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHRzYWx0c2FsdA$PNTacFLFmgjMvvaV17Xp6rKPr7/EbMPkJtZBCt/QVKQ";
+
+/// The secrets of the test cluster: the client hash comes from the environment, no file holds a secret.
+fn secrets() -> SecretSource<'static> {
+    SecretSource {
+        env_var: &|_| Some(std::ffi::OsString::from(CLIENT_SECRET_HASH)),
+        read_file: &|_| Ok(CLIENT_SECRET_HASH.as_bytes().to_vec()),
+    }
+}
+
+/// The client registry of the test cluster: the inline clients and one registry file with no client.
 fn client_registry() -> ClientRegistry {
-    let no_secrets = SecretSource {
-        env_var: &|_| None,
-        read_file: &|_| Err(io::Error::other("no secret files in tests")),
-    };
     ClientRegistry::load(
         &client_auth_config(),
-        |_| Ok(Vec::new()),
-        |_| Err(io::Error::other("no registry files in tests")),
-        &no_secrets,
+        |pattern| Ok(vec![PathBuf::from(pattern)]),
+        |_| Ok("[]".to_owned()),
+        &secrets(),
     )
     .expect("test client registry loads")
 }
@@ -307,15 +357,11 @@ pub(crate) fn access_token(client_id: &str, at: SystemTime) -> String {
     for entry in &mut config.clients {
         entry.enabled = true;
     }
-    let no_secrets = SecretSource {
-        env_var: &|_| None,
-        read_file: &|_| Err(io::Error::other("no secret files in tests")),
-    };
     let registry = ClientRegistry::load(
         &config,
-        |_| Ok(Vec::new()),
-        |_| Err(io::Error::other("no registry files in tests")),
-        &no_secrets,
+        |pattern| Ok(vec![PathBuf::from(pattern)]),
+        |_| Ok("[]".to_owned()),
+        &secrets(),
     )
     .expect("test client registry loads");
     let client = registry.get(client_id).expect("the test Client exists");
