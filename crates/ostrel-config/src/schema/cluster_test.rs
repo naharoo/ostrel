@@ -525,6 +525,7 @@ backend:
   redis:
     url_env: OSTREL_REDIS_URL
     sentinel: { master_name: m, nodes: [\"s:1\"], password_file: /run/sentinel }
+    tls: { enabled: true, client_cert: { cert_file: /etc/client.pem, key_file: /run/client-key } }
 listeners: []
 control:
   session: { cookie_key_env: OSTREL_COOKIE_KEY }
@@ -562,6 +563,10 @@ observability:
             (
                 "backend.redis.sentinel.password".to_owned(),
                 SecretRef::File(PathBuf::from("/run/sentinel"))
+            ),
+            (
+                "backend.redis.tls.client_cert.key".to_owned(),
+                SecretRef::File(PathBuf::from("/run/client-key"))
             ),
             (
                 "control.session.cookie_key".to_owned(),
