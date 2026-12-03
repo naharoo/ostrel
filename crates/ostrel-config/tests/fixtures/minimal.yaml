@@ -1,0 +1,8 @@
+cluster:
+  name: fixture
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700

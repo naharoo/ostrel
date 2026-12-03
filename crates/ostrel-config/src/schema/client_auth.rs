@@ -1,0 +1,214 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer};
+
+use super::auth::default_clock_skew;
+use crate::secret::{SecretKeys, deserialize_checked};
+use crate::{CelExpression, ParseError, SecretRef, SecretReferenceError};
+
+/// `auth.client`: Ostrel as the OAuth authorization server for Clients, and the client registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientAuthConfig {
+    /// `iss` of issued tokens.
+    pub issuer: String,
+    /// Unset means `issuer` + `/oauth2/token`; read it through [`ClientAuthConfig::token_endpoint`].
+    pub token_endpoint: Option<String>,
+    /// Unset means the cluster name; read it through [`ClientAuthConfig::audience`].
+    pub audience: Option<String>,
+    pub token_ttl: Duration,
+    pub signing_keys: SecretRef,
+    pub federation: Vec<FederationEntry>,
+    pub clients: Vec<ClientEntry>,
+    /// Glob patterns of extra client registry files, each a YAML list of clients.
+    pub clients_files: Vec<String>,
+}
+
+impl ClientAuthConfig {
+    pub fn audience<'a>(&'a self, cluster_name: &'a str) -> &'a str {
+        self.audience.as_deref().unwrap_or(cluster_name)
+    }
+
+    pub fn token_endpoint(&self) -> String {
+        self.token_endpoint
+            .clone()
+            .unwrap_or_else(|| format!("{}/oauth2/token", self.issuer.trim_end_matches('/')))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientAuthKeys {
+    issuer: String,
+    #[serde(default)]
+    token_endpoint: Option<String>,
+    #[serde(default)]
+    audience: Option<String>,
+    #[serde(default = "default_token_ttl", with = "humantime_serde")]
+    token_ttl: Duration,
+    #[serde(default)]
+    signing_keys: Option<IgnoredAny>,
+    #[serde(default)]
+    signing_keys_env: Option<String>,
+    #[serde(default)]
+    signing_keys_file: Option<PathBuf>,
+    #[serde(default)]
+    federation: Vec<FederationEntry>,
+    #[serde(default)]
+    clients: Vec<ClientEntry>,
+    #[serde(default)]
+    clients_files: Vec<String>,
+}
+
+const fn default_token_ttl() -> Duration {
+    Duration::from_mins(15)
+}
+
+impl TryFrom<ClientAuthKeys> for ClientAuthConfig {
+    type Error = SecretReferenceError;
+
+    fn try_from(keys: ClientAuthKeys) -> Result<Self, Self::Error> {
+        Ok(Self {
+            issuer: keys.issuer,
+            token_endpoint: keys.token_endpoint,
+            audience: keys.audience,
+            token_ttl: keys.token_ttl,
+            signing_keys: SecretKeys::new(
+                keys.signing_keys,
+                keys.signing_keys_env,
+                keys.signing_keys_file,
+            )
+            .required("signing_keys")?,
+            federation: keys.federation,
+            clients: keys.clients,
+            clients_files: keys.clients_files,
+        })
+    }
+}
+
+/// A trusted external issuer of client assertions, mapped to a client id by CEL.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FederationEntry {
+    pub name: String,
+    pub issuer: String,
+    #[serde(default)]
+    pub jwks_uri: Option<String>,
+    #[serde(default)]
+    pub jwks_ca_file: Option<PathBuf>,
+    /// Read on every JWKS fetch, so it is a file path rather than a secret reference.
+    #[serde(default)]
+    pub jwks_bearer_token_file: Option<PathBuf>,
+    pub audience: String,
+    /// CEL bool expression over `claims`.
+    #[serde(default)]
+    pub condition: Option<CelExpression>,
+    /// CEL string expression over `claims`.
+    pub client_id: CelExpression,
+    #[serde(default = "default_clock_skew", with = "humantime_serde")]
+    pub clock_skew: Duration,
+}
+
+/// One Client of the client registry.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientEntry {
+    pub id: String,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub methods: ClientMethods,
+}
+
+const fn enabled() -> bool {
+    true
+}
+
+/// How a Client may authenticate at the token endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClientMethods {
+    /// Names of federation entries.
+    pub federation: Vec<String>,
+    pub client_secret: Option<ClientSecretMethod>,
+    pub private_key_jwt: Option<PrivateKeyJwtMethod>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientSecretMethod {
+    pub hash: ClientSecretHash,
+}
+
+/// An argon2id PHC hash of a client secret. Hashes are not secrets, so they may be inline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientSecretHash {
+    Inline(String),
+    Reference(SecretRef),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientSecretKeys {
+    #[serde(default)]
+    hash: Option<String>,
+    #[serde(default)]
+    hash_env: Option<String>,
+    #[serde(default)]
+    hash_file: Option<PathBuf>,
+}
+
+impl TryFrom<ClientSecretKeys> for ClientSecretMethod {
+    type Error = SecretReferenceError;
+
+    fn try_from(keys: ClientSecretKeys) -> Result<Self, Self::Error> {
+        let reference = SecretKeys::new(None, keys.hash_env, keys.hash_file)
+            .optional("hash")
+            .map_err(|error| match error {
+                SecretReferenceError::BothSet { .. } => SecretReferenceError::HashAmbiguous,
+                other @ (SecretReferenceError::Inline { .. }
+                | SecretReferenceError::Missing { .. }
+                | SecretReferenceError::EmptyEnvName { .. }
+                | SecretReferenceError::EmptyFilePath { .. }
+                | SecretReferenceError::HashAmbiguous
+                | SecretReferenceError::HashMissing) => other,
+            })?;
+        let hash = match (keys.hash, reference) {
+            (Some(_), Some(_)) => return Err(SecretReferenceError::HashAmbiguous),
+            (Some(inline), None) => ClientSecretHash::Inline(inline),
+            (None, Some(reference)) => ClientSecretHash::Reference(reference),
+            (None, None) => return Err(SecretReferenceError::HashMissing),
+        };
+        Ok(Self { hash })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateKeyJwtMethod {
+    pub jwks_uri: String,
+}
+
+/// Parses one extra client registry file (a YAML list of clients, see `auth.client.clients_files`).
+pub fn parse_client_registry(yaml: &str) -> Result<Vec<ClientEntry>, ParseError> {
+    crate::yaml::from_yaml_str(yaml)
+}
+
+impl<'de> Deserialize<'de> for ClientAuthConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_checked::<D, ClientAuthKeys, Self>(deserializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ClientSecretMethod {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_checked::<D, ClientSecretKeys, Self>(deserializer)
+    }
+}
+
+#[cfg(test)]
+#[path = "client_auth_test.rs"]
+mod client_auth_test;

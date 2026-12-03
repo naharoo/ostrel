@@ -1,0 +1,56 @@
+use std::time::Duration;
+
+use super::*;
+use crate::test_support::parse_section;
+
+#[test]
+fn node_defaults_match_the_spec() {
+    let node: NodeConfig = parse_section("{}");
+    assert_eq!(node.drain_timeout, Duration::from_secs(30));
+    assert_eq!(node.stream_drain_grace, Duration::from_secs(5));
+}
+
+#[test]
+fn ops_bind_defaults_to_port_9090_on_all_interfaces() {
+    let ops: OpsConfig = parse_section("{}");
+    assert_eq!(ops.bind.to_string(), "0.0.0.0:9090");
+}
+
+#[test]
+fn ops_bind_rejects_address_without_port() {
+    let error = crate::test_support::section_error::<OpsConfig>("bind: localhost\n");
+    assert!(error.message().contains("has no port"), "{error}");
+}
+
+#[test]
+fn housekeeping_defaults_match_the_spec() {
+    let housekeeping: HousekeepingConfig = parse_section("{}");
+    assert_eq!(
+        housekeeping,
+        HousekeepingConfig {
+            reaper_interval: Duration::from_secs(1),
+            reaper_batch: 100,
+            sweep_interval: Duration::from_secs(30),
+            sweep_batch: 1000,
+            poll_interval: Duration::from_secs(1),
+            contracts_poll_interval: Duration::from_secs(10),
+            dispatch_grace: Duration::from_secs(5),
+            wait_recheck_interval: Duration::from_secs(2),
+            stop_grace: None,
+            claim_grace: Duration::from_secs(5),
+            invoke_keepalive_interval: Duration::from_secs(30),
+        }
+    );
+}
+
+#[test]
+fn housekeeping_stop_grace_is_set_when_configured() {
+    let housekeeping: HousekeepingConfig = parse_section("stop_grace: 5m\n");
+    assert_eq!(housekeeping.stop_grace, Some(Duration::from_mins(5)));
+}
+
+#[test]
+fn housekeeping_rejects_negative_batch() {
+    let error = crate::test_support::section_error::<HousekeepingConfig>("reaper_batch: -1\n");
+    assert_eq!(error.location().map(|l| l.line), Some(1), "{error}");
+}

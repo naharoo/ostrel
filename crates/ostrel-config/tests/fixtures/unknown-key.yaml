@@ -1,0 +1,5 @@
+cluster:
+  name: fixture
+backend:
+  knd: memory
+listeners: []
