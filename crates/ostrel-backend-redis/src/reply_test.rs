@@ -169,3 +169,37 @@ fn an_unexpected_reply_names_the_script_and_what_was_expected() {
         "the `members` script replied nil where the adapter expected an integer"
     );
 }
+
+#[test]
+fn decodes_a_stored_call_record() {
+    use prost::Message as _;
+    let record = crate::test_support::sample_call().record;
+    let mut reply = fields(vec![Value::BulkString(record.encode_to_vec())]);
+
+    assert_eq!(reply.call_record_init().unwrap(), record);
+}
+
+#[test]
+fn a_stored_call_record_that_does_not_decode_is_unexpected() {
+    let mut reply = fields(vec![Value::BulkString(vec![0xff])]);
+
+    let error = reply.call_record_init().unwrap_err();
+
+    assert_unexpected(
+        &error,
+        "an encoded ostrel.internal.v1.CallRecordInit",
+        "binary-data([255])",
+    );
+}
+
+#[test]
+fn an_attempt_number_is_positive() {
+    let mut reply = fields(vec![Value::Int(3), Value::Int(0)]);
+
+    assert_eq!(
+        reply.attempt_number().unwrap(),
+        ostrel_proto::identifiers::AttemptNumber::try_from(3).unwrap()
+    );
+    let error = reply.attempt_number().unwrap_err();
+    assert_unexpected(&error, "an attempt number", "int(0)");
+}

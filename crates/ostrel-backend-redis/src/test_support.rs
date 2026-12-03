@@ -5,6 +5,11 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ostrel_backend::types::NewCall;
+use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_proto::ostrel::{Delivery, Dispatch};
 use redis::aio::MultiplexedConnection;
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
@@ -113,5 +118,51 @@ impl io::Write for CapturedLog {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+pub(crate) const CREATE: &str = "acme.orders.v1.Orders/Create";
+
+pub(crate) fn create() -> OpId {
+    CREATE.parse().unwrap()
+}
+
+pub(crate) fn ts(unix_micros: i64) -> Ts {
+    Ts::try_from(unix_micros).unwrap()
+}
+
+/// A unicast, at-most-once request-response call of `Orders/Create` at revision 3, due at 61 s, with a 5 s
+/// dispatch grace and no attempt timers, idempotency key, deduplication or quotas.
+pub(crate) fn sample_call() -> NewCall {
+    let call_id = CallId::generate();
+    NewCall {
+        call_id,
+        op: create(),
+        record: CallRecordInit {
+            call_id: call_id.to_string(),
+            op_id: CREATE.to_owned(),
+            contract: "acme.orders.v1".to_owned(),
+            revision: 3,
+            exchange_pattern: ExchangePattern::RequestResponse.into(),
+            policy: Some(PolicySnapshot {
+                dispatch: Dispatch::Unicast.into(),
+                delivery: Delivery::AtMostOnce.into(),
+                timeout_ms: 60_000,
+                ..PolicySnapshot::default()
+            }),
+            request: b"request".to_vec(),
+            forward: b"forward".to_vec(),
+            metadata: b"metadata".to_vec(),
+            trace: Some(TraceContext {
+                traceparent: "traceparent".to_owned(),
+                tracestate: String::new(),
+                baggage: String::new(),
+            }),
+            ..CallRecordInit::default()
+        },
+        deadline: ts(61_000_000),
+        dispatch_grace: Duration::from_secs(5),
+        dedup: None,
+        quotas: Vec::new(),
     }
 }

@@ -11,7 +11,7 @@ use redis::AsyncCommands;
 use super::*;
 use crate::layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};
 use crate::scripts::ScriptName;
-use crate::test_support::{CapturedLog, TestRedis};
+use crate::test_support::{CapturedLog, TestRedis, sample_call};
 
 const PREFIX: &str = "test:";
 
@@ -327,6 +327,11 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "deregister",
         "members",
         "registrations",
+        "admit",
+        "dispatch",
+        "claim_invocations",
+        "resolve",
+        "call",
         "claim_expired",
         "subscribe",
     ];
@@ -345,7 +350,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 24);
+    assert_eq!(called.len() - implemented.len(), 19);
 }
 
 const ORDERS: &str = "acme.orders.v1";
@@ -808,6 +813,382 @@ async fn a_subscription_receives_what_the_scripts_publish() {
     );
 }
 
+fn to_default(queue_expires_at: Ts) -> DispatchSpec {
+    DispatchSpec {
+        target: ostrel_backend::types::Target::Group {
+            branch: ostrel_proto::identifiers::Branch::Unicast,
+            group: "default".parse().unwrap(),
+        },
+        attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+        queue_expires_at,
+        avoid_session: None,
+        collect: None,
+    }
+}
+
+fn claim_of(r: &Registration, claim_id: &str, max: u32) -> ClaimRequest {
+    ClaimRequest {
+        claim_id: ostrel_backend::types::ClaimId::try_from(claim_id).unwrap(),
+        reg_id: r.reg_id,
+        session_id: r.session_id.clone(),
+        node_id: r.node_id,
+        max,
+        lease_ttl: Duration::from_secs(30),
+    }
+}
+
+fn deadline_of(call_id: CallId) -> Resolve {
+    Resolve {
+        reason: ostrel_backend::types::ResolveReason::Deadline,
+        target: ostrel_backend::types::ResolveTarget::Call(call_id),
+        next: Next::Final,
+    }
+}
+
+async fn hash_fields(redis: &TestRedis, key: &str) -> Vec<String> {
+    let mut fields: Vec<String> = redis.admin().await.hkeys(key).await.unwrap();
+    fields.sort();
+    fields
+}
+
+async fn hash_field(redis: &TestRedis, key: &str, field: &str) -> Option<String> {
+    redis.admin().await.hget(key, field).await.unwrap()
+}
+
+async fn key_exists(redis: &TestRedis, key: &str) -> bool {
+    redis.admin().await.exists(key).await.unwrap()
+}
+
+const QUEUE: &str = "test:q:acme.orders.v1.Orders/Create:default";
+
+#[tokio::test]
+async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_active() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let call_key = format!("test:call:{}", call.call_id);
+    let id = call.call_id.to_string();
+
+    backend.admit(call.clone()).await.unwrap();
+
+    assert_eq!(
+        hash_fields(&redis, &call_key).await,
+        [
+            "admitted_at",
+            "br::current_attempt",
+            "br::redeliveries",
+            "br::retries",
+            "br::state",
+            "deadline",
+            "dispatch_grace",
+            "init",
+            "op",
+            "state",
+        ]
+    );
+    let stored_init: Vec<u8> = redis.admin().await.hget(&call_key, "init").await.unwrap();
+    assert_eq!(stored_init, prost::Message::encode_to_vec(&call.record));
+    let admitted_at: i64 = hash_field(&redis, &call_key, "admitted_at")
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    for (field, value) in [
+        ("op", CREATE.to_owned()),
+        ("state", "ADMITTED".to_owned()),
+        ("br::state", "ADMITTED".to_owned()),
+        ("br::current_attempt", "1".to_owned()),
+        ("deadline", "61000000".to_owned()),
+        ("dispatch_grace", "5000000".to_owned()),
+    ] {
+        assert_eq!(
+            hash_field(&redis, &call_key, field).await,
+            Some(value),
+            "{field}"
+        );
+    }
+    assert_eq!(
+        scored(&redis, "test:exp:Dispatch").await,
+        [(id.clone(), admitted_at + 5_000_000)]
+    );
+    assert_eq!(
+        scored(&redis, "test:exp:CallDeadline").await,
+        [(id.clone(), 61_000_000)]
+    );
+    assert_eq!(
+        scored(&redis, "test:calls:active").await,
+        [(id, admitted_at)]
+    );
+}
+
+#[tokio::test]
+async fn admit_stores_the_attempt_timers_of_the_policy_in_microseconds() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    let policy = call.record.policy.as_mut().unwrap();
+    policy.attempt_timeout_ms = Some(20);
+    policy.progress_interval_ms = Some(10);
+    let call_key = format!("test:call:{}", call.call_id);
+
+    backend.admit(call).await.unwrap();
+
+    assert_eq!(
+        hash_field(&redis, &call_key, "attempt_timeout").await,
+        Some("20000".to_owned())
+    );
+    assert_eq!(
+        hash_field(&redis, &call_key, "progress_interval").await,
+        Some("10000".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn admitting_a_call_beyond_the_core_loop_stores_nothing() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    call.record.policy.as_mut().unwrap().dispatch =
+        ostrel_proto::ostrel::Dispatch::Broadcast.into();
+
+    let error = backend.admit(call.clone()).await.unwrap_err();
+
+    assert_eq!(
+        internal_source(&error),
+        &RedisBackendError::Unsupported {
+            feature: crate::error::UnsupportedFeature::Broadcast
+        }
+    );
+    assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn dispatch_enqueues_the_invocation_in_its_group_queue_with_its_queue_entry() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let call_key = format!("test:call:{}", call.call_id);
+    backend.admit(call.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+
+    let queued = scored(&redis, QUEUE).await;
+    let [(inv_id, enqueued_at)] = queued.as_slice() else {
+        panic!("expected one queued invocation, got {queued:?}");
+    };
+    assert_eq!(inv_id, "0000000000000001");
+    assert_eq!(
+        text_hash(&redis, &format!("test:inv:{inv_id}")).await,
+        BTreeMap::from([
+            ("attempt".to_owned(), "1".to_owned()),
+            ("branch".to_owned(), String::new()),
+            ("call_id".to_owned(), call.call_id.to_string()),
+            ("enqueued_at".to_owned(), enqueued_at.to_string()),
+            ("expires_at".to_owned(), queue_expires_at.to_string()),
+        ])
+    );
+    assert_eq!(
+        scored(&redis, "test:exp:Queue").await,
+        [(
+            format!("{}||1", call.call_id),
+            queue_expires_at.unix_micros()
+        )]
+    );
+    assert_eq!(scored(&redis, "test:exp:Dispatch").await, []);
+    for (field, value) in [
+        ("state", "QUEUED"),
+        ("br::state", "QUEUED"),
+        ("br::current_attempt", "1"),
+        ("br::inv", inv_id.as_str()),
+        ("br::group", "default"),
+    ] {
+        assert_eq!(
+            hash_field(&redis, &call_key, field).await.as_deref(),
+            Some(value),
+            "{field}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn claim_takes_the_invocation_out_of_its_queue_and_keeps_the_claim_for_replay_for_60_seconds()
+{
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    let call = sample_call();
+    let call_key = format!("test:call:{}", call.call_id);
+    backend.admit(call.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+
+    let claimed = backend
+        .claim_invocations(claim_of(&r, "claim-1", 1))
+        .await
+        .unwrap();
+
+    let [invocation] = claimed.as_slice() else {
+        panic!("expected one invocation, got {claimed:?}");
+    };
+    let lease_expires_at = invocation.lease_expires_at.unix_micros();
+    let claimed_at = lease_expires_at - 30_000_000;
+    let attempt_id = format!("{}||1", call.call_id);
+    assert!(!key_exists(&redis, "test:inv:0000000000000001").await);
+    assert_eq!(scored(&redis, QUEUE).await, []);
+    assert_eq!(scored(&redis, "test:exp:Queue").await, []);
+    assert_eq!(
+        scored(&redis, "test:exp:AttemptLease").await,
+        [(attempt_id, lease_expires_at)]
+    );
+    for (field, value) in [("state", "RUNNING"), ("br::state", "RUNNING")] {
+        assert_eq!(
+            hash_field(&redis, &call_key, field).await.as_deref(),
+            Some(value),
+            "{field}"
+        );
+    }
+    assert!(hash_field(&redis, &call_key, "att::1").await.is_some());
+    assert_eq!(
+        expire_time_millis(&redis, "test:claim:claim-1").await,
+        (claimed_at + 60_000_000 + 999) / 1_000
+    );
+}
+
+#[tokio::test]
+async fn claim_drops_an_invocation_whose_call_has_moved_on() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    let moved_on = [("br::current_attempt", "2"), ("br::state", "COMPLETED")];
+
+    for (claim, (field, value)) in moved_on.into_iter().enumerate() {
+        let call = sample_call();
+        backend.admit(call.clone()).await.unwrap();
+        let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+        backend
+            .dispatch(&call.call_id, to_default(queue_expires_at))
+            .await
+            .unwrap();
+        let queued = scored(&redis, QUEUE).await;
+        let [(inv_id, _)] = queued.as_slice() else {
+            panic!("expected one queued invocation, got {queued:?}");
+        };
+        let _: () = redis
+            .admin()
+            .await
+            .hset(format!("test:call:{}", call.call_id), field, value)
+            .await
+            .unwrap();
+
+        let claimed = backend
+            .claim_invocations(claim_of(&r, &format!("claim-{claim}"), 1))
+            .await
+            .unwrap();
+
+        assert_eq!(claimed, Vec::new(), "{field}");
+        assert!(!key_exists(&redis, &format!("test:inv:{inv_id}")).await);
+        assert_eq!(scored(&redis, QUEUE).await, [], "{field}");
+        assert_eq!(scored(&redis, "test:exp:Queue").await, [], "{field}");
+    }
+}
+
+#[tokio::test]
+async fn the_deadline_of_a_queued_call_deletes_its_invocation_and_moves_it_to_the_completed_calls()
+{
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let id = call.call_id.to_string();
+    backend.admit(call.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+
+    let resolved = backend.resolve(deadline_of(call.call_id)).await.unwrap();
+
+    assert_eq!(resolved, Transition::Applied);
+    assert!(!key_exists(&redis, "test:inv:0000000000000001").await);
+    for index in [
+        QUEUE,
+        "test:exp:Queue",
+        "test:exp:Dispatch",
+        "test:exp:CallDeadline",
+        "test:calls:active",
+    ] {
+        assert_eq!(scored(&redis, index).await, [], "{index}");
+    }
+    let done: Vec<String> = redis
+        .admin()
+        .await
+        .zrange("test:calls:done", 0, -1)
+        .await
+        .unwrap();
+    assert_eq!(done, [id]);
+}
+
+#[tokio::test]
+async fn dispatch_and_claim_publish_on_the_channels_of_the_call_and_its_queue() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    let call = sample_call();
+    backend.admit(call.clone()).await.unwrap();
+    let default = ostrel_backend::types::QueueGroup::Group("default".parse().unwrap());
+    let mut queue_events = backend
+        .subscribe(&[Channel::Queue {
+            op: create(),
+            group: default.clone(),
+        }])
+        .await
+        .unwrap();
+    let mut call_events = backend
+        .subscribe(&[Channel::Call(call.call_id)])
+        .await
+        .unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    backend
+        .claim_invocations(claim_of(&r, "claim-1", 1))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        next_event(&mut queue_events).await,
+        Event::Enqueued {
+            op: create(),
+            group: default,
+        }
+    );
+    for state in [
+        ostrel_backend::types::CallState::Queued,
+        ostrel_backend::types::CallState::Running,
+    ] {
+        assert_eq!(
+            next_event(&mut call_events).await,
+            Event::CallChanged {
+                call_id: call.call_id,
+                state,
+            }
+        );
+    }
+}
+
 #[cfg(feature = "test-clock")]
 mod test_clock {
     use std::time::Duration;
@@ -1005,5 +1386,94 @@ mod test_clock {
 
         assert_eq!(first, Ts::try_from(1_000).unwrap());
         assert_eq!(advanced, Ts::try_from(1_005).unwrap());
+    }
+    #[tokio::test]
+    async fn an_attempt_timer_ending_beyond_the_limit_gets_no_entry() {
+        let redis = TestRedis::start().await;
+        let now = LIMIT - 40_000_000;
+        let (backend, _clock) = connect_at(&redis, now).await;
+        let r = registration("default");
+        backend.register(r.clone()).await.unwrap();
+        let mut call = sample_call();
+        call.deadline = Ts::try_from(LIMIT).unwrap();
+        let policy = call.record.policy.as_mut().unwrap();
+        policy.attempt_timeout_ms = Some(60_000);
+        policy.progress_interval_ms = Some(10_000);
+        backend.admit(call.clone()).await.unwrap();
+        backend
+            .dispatch(&call.call_id, to_default(call.deadline))
+            .await
+            .unwrap();
+
+        backend
+            .claim_invocations(claim_of(&r, "claim-1", 1))
+            .await
+            .unwrap();
+
+        let attempt_id = format!("{}||1", call.call_id);
+        assert_eq!(
+            scored(&redis, "test:exp:AttemptLease").await,
+            [(attempt_id.clone(), now + 30_000_000)]
+        );
+        assert_eq!(
+            scored(&redis, "test:exp:Progress").await,
+            [(attempt_id, now + 10_000_000)]
+        );
+        assert_eq!(scored(&redis, "test:exp:AttemptTimeout").await, []);
+    }
+
+    #[tokio::test]
+    async fn a_claim_whose_lease_ends_beyond_the_limit_is_invalid_and_claims_nothing() {
+        let redis = TestRedis::start().await;
+        let now = LIMIT - 10_000_000;
+        let (backend, _clock) = connect_at(&redis, now).await;
+        let r = Registration {
+            lease_ttl: Duration::from_secs(5),
+            ..registration("default")
+        };
+        backend.register(r.clone()).await.unwrap();
+        let mut call = sample_call();
+        call.deadline = Ts::try_from(LIMIT).unwrap();
+        backend.admit(call.clone()).await.unwrap();
+        backend
+            .dispatch(&call.call_id, to_default(call.deadline))
+            .await
+            .unwrap();
+
+        let error = backend
+            .claim_invocations(claim_of(&r, "claim-1", 1))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            invalid_detail(error),
+            format!("a ttl of 30s from {now} ends beyond the backend time range")
+        );
+        assert_eq!(
+            backend
+                .call(&call.call_id)
+                .await
+                .unwrap()
+                .map(|record| record.state),
+            Some(ostrel_backend::types::CallState::Queued)
+        );
+        assert!(!key_exists(&redis, "test:claim:claim-1").await);
+    }
+
+    #[tokio::test]
+    async fn a_dispatch_watchdog_ending_beyond_the_limit_is_invalid_and_admits_nothing() {
+        let redis = TestRedis::start().await;
+        let now = LIMIT - 1_000_000;
+        let (backend, _clock) = connect_at(&redis, now).await;
+        let mut call = sample_call();
+        call.deadline = Ts::try_from(LIMIT).unwrap();
+
+        let error = backend.admit(call.clone()).await.unwrap_err();
+
+        assert_eq!(
+            invalid_detail(error),
+            format!("a ttl of 5s from {now} ends beyond the backend time range")
+        );
+        assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
     }
 }

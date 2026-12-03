@@ -69,6 +69,11 @@ fn every_script_has_a_distinct_name() {
             "deregister",
             "members",
             "registrations",
+            "admit",
+            "dispatch",
+            "claim",
+            "call",
+            "resolve",
             "claim_expired",
         ]
     );
@@ -322,7 +327,7 @@ async fn a_failing_script_reports_the_redis_error() {
         error.detail(),
         Some(
             format!(
-                "Lua redis lib command arguments must be strings or integers script: {}, on @user_script:111.",
+                "Lua redis lib command arguments must be strings or integers script: {}, on @user_script:144.",
                 scripts.script(ScriptName::Migrate).sha
             )
             .as_str()

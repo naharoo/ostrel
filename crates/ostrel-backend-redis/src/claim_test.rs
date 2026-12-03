@@ -1,0 +1,300 @@
+use std::time::Duration;
+
+use bytes::Bytes;
+use ostrel_backend::types::{ClaimId, RevisionNumber, SessionId};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use prost::Message as _;
+
+use super::*;
+use crate::error::RedisBackendError;
+use crate::test_support::{create, sample_call, ts};
+
+const REG: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+const NODE: &str = "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+
+fn text(value: &str) -> Value {
+    Value::BulkString(value.as_bytes().to_vec())
+}
+
+fn request() -> ClaimRequest {
+    ClaimRequest {
+        claim_id: ClaimId::try_from("claim-1").unwrap(),
+        reg_id: REG.parse().unwrap(),
+        session_id: SessionId::try_from("s1").unwrap(),
+        node_id: NODE.parse().unwrap(),
+        max: 3,
+        lease_ttl: Duration::from_secs(30),
+    }
+}
+
+fn detail(error: BackendError) -> String {
+    match error {
+        BackendError::Invalid { detail } | BackendError::Conflict { detail } => detail,
+        BackendError::NotExecuted { .. }
+        | BackendError::Ambiguous { .. }
+        | BackendError::Internal { .. } => panic!("expected a detailed rejection, got {error:?}"),
+    }
+}
+
+fn internal(error: &BackendError) -> &RedisBackendError {
+    let BackendError::Internal { source } = error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    source.downcast_ref::<RedisBackendError>().unwrap()
+}
+
+/// A claimed invocation's row: its attempt, its call's deadline and the call's stored record.
+fn claimed_row(record: &CallRecordInit, attempt: i64) -> Value {
+    Value::Array(vec![
+        text(&record.call_id),
+        text(""),
+        Value::Int(attempt),
+        Value::Int(61_000_000),
+        Value::BulkString(record.encode_to_vec()),
+    ])
+}
+
+fn claimed(rows: Vec<Value>) -> Value {
+    Value::Array(vec![
+        text("claimed"),
+        Value::Int(31_000),
+        Value::Array(rows),
+    ])
+}
+
+fn invocations(reply: Value) -> Result<Vec<Invocation>> {
+    let request = request();
+    Claiming::new(&request)?.invocations(reply)
+}
+
+#[test]
+fn claim_sends_the_request_and_the_replay_window_in_microseconds() {
+    let request = request();
+
+    let args = Claiming::new(&request).unwrap().args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text("claim-1")
+            .text(REG)
+            .text("s1")
+            .text(NODE)
+            .text(3)
+            .text(30_000_000)
+            .text(60_000_000)
+    );
+}
+
+#[test]
+fn a_claim_of_no_invocation_is_invalid() {
+    let request = ClaimRequest {
+        max: 0,
+        ..request()
+    };
+
+    let error = Claiming::new(&request).unwrap_err();
+
+    assert_eq!(
+        detail(error),
+        "a claim needs a max of at least one invocation"
+    );
+}
+
+#[test]
+fn a_claim_with_a_lease_the_backend_cannot_represent_is_invalid() {
+    for (lease_ttl, expected) in [
+        (Duration::ZERO, "a ttl must be longer than zero"),
+        (
+            Duration::from_nanos(1),
+            "a ttl of 1ns is not a whole number of microseconds",
+        ),
+    ] {
+        let request = ClaimRequest {
+            lease_ttl,
+            ..request()
+        };
+
+        let error = Claiming::new(&request).unwrap_err();
+
+        assert_eq!(detail(error), expected);
+    }
+}
+
+#[test]
+fn a_claimed_invocation_carries_its_call_and_the_claims_lease() {
+    let call = sample_call();
+    let mut record = call.record.clone();
+    "order-42".clone_into(&mut record.idempotency_key);
+
+    let claimed = invocations(claimed(vec![claimed_row(&record, 2)])).unwrap();
+
+    assert_eq!(
+        claimed,
+        vec![Invocation {
+            attempt_ref: AttemptRef {
+                call_id: call.call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::try_from(2).unwrap(),
+            },
+            op: create(),
+            revision: RevisionNumber::try_from(3).unwrap(),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            deadline: ts(61_000_000),
+            idempotency_key: Some("order-42".to_owned()),
+            payload: Bytes::from_static(b"request"),
+            metadata: Bytes::from_static(b"metadata"),
+            forward: Bytes::from_static(b"forward"),
+            trace: TraceContext {
+                traceparent: "traceparent".to_owned(),
+                tracestate: String::new(),
+                baggage: String::new(),
+            },
+            lease_expires_at: ts(31_000),
+        }]
+    );
+}
+
+#[test]
+fn a_call_without_an_idempotency_key_or_trace_is_delivered_without_them() {
+    let mut record = sample_call().record;
+    record.trace = None;
+
+    let claimed = invocations(claimed(vec![claimed_row(&record, 1)])).unwrap();
+
+    assert_eq!(
+        claimed
+            .iter()
+            .map(|invocation| (invocation.idempotency_key.clone(), invocation.trace.clone()))
+            .collect::<Vec<_>>(),
+        vec![(None, TraceContext::default())]
+    );
+}
+
+#[test]
+fn invocations_are_returned_in_the_order_claimed() {
+    let first = sample_call().record;
+    let second = sample_call().record;
+
+    let claimed = invocations(claimed(vec![
+        claimed_row(&first, 1),
+        claimed_row(&second, 1),
+    ]))
+    .unwrap();
+
+    assert_eq!(
+        claimed
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id.to_string())
+            .collect::<Vec<_>>(),
+        vec![first.call_id, second.call_id]
+    );
+}
+
+#[test]
+fn a_claim_that_took_nothing_is_empty() {
+    assert_eq!(invocations(claimed(Vec::new())).unwrap(), Vec::new());
+}
+
+#[test]
+fn a_claim_id_reused_for_another_claim_is_a_conflict() {
+    let error = invocations(Value::Array(vec![text("reused")])).unwrap_err();
+
+    assert!(matches!(error, BackendError::Conflict { .. }), "{error:?}");
+    assert_eq!(detail(error), "claim claim-1 was made as another claim");
+}
+
+#[test]
+fn a_lease_ending_beyond_the_time_range_is_invalid() {
+    let error = invocations(Value::Array(vec![
+        text("beyond_time_range"),
+        Value::Int(42),
+    ]))
+    .unwrap_err();
+
+    assert_eq!(
+        detail(error),
+        "a ttl of 30s from 42 ends beyond the backend time range"
+    );
+}
+
+#[test]
+fn a_stored_record_that_does_not_describe_a_deliverable_call_is_unexpected() {
+    let undecodable = Value::Array(vec![
+        text("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f"),
+        text(""),
+        Value::Int(1),
+        Value::Int(61_000_000),
+        Value::BulkString(vec![0xff]),
+    ]);
+    let with_record = |change: fn(&mut CallRecordInit)| {
+        let mut record = sample_call().record;
+        change(&mut record);
+        claimed_row(&record, 1)
+    };
+    let cases = [
+        (
+            undecodable,
+            "an encoded ostrel.internal.v1.CallRecordInit",
+            "binary-data([255])".to_owned(),
+        ),
+        (
+            with_record(|record| "not an op".clone_into(&mut record.op_id)),
+            "an op id",
+            "bulk-string('\"not an op\"')".to_owned(),
+        ),
+        (
+            with_record(|record| record.revision = 0),
+            "a revision number",
+            "int(0)".to_owned(),
+        ),
+        (
+            with_record(|record| record.exchange_pattern = 0),
+            "an exchange pattern",
+            "int(0)".to_owned(),
+        ),
+    ];
+
+    for (row, expected, found) in cases {
+        let error = invocations(claimed(vec![row])).unwrap_err();
+
+        assert_eq!(
+            internal(&error),
+            &RedisBackendError::UnexpectedReply {
+                script: "claim",
+                expected,
+                found,
+            }
+        );
+    }
+}
+
+#[test]
+fn an_unknown_claim_outcome_is_unexpected() {
+    let error = invocations(Value::Array(vec![text("throttled")])).unwrap_err();
+
+    assert_eq!(
+        internal(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "claim",
+            expected: "a known reply tag",
+            found: "bulk-string('\"throttled\"')".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn an_invocation_that_is_not_a_row_is_unexpected() {
+    let error = invocations(claimed(vec![Value::Int(1)])).unwrap_err();
+
+    assert_eq!(
+        internal(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "claim",
+            expected: "an array",
+            found: "int(1)".to_owned(),
+        }
+    );
+}

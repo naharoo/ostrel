@@ -123,3 +123,23 @@ fn a_beyond_range_reply_without_a_time_is_unexpected() {
         })
     );
 }
+
+#[test]
+fn a_time_up_to_the_exact_integer_limit_is_within_the_time_range() {
+    for micros in [0, 1, MAX_EXACT_INTEGER] {
+        assert!(
+            is_within_time_range(Ts::try_from(micros).unwrap()),
+            "{micros}"
+        );
+    }
+}
+
+#[test]
+fn a_time_beyond_the_exact_integer_limit_is_outside_the_time_range() {
+    for micros in [MAX_EXACT_INTEGER + 1, i64::MAX] {
+        assert!(
+            !is_within_time_range(Ts::try_from(micros).unwrap()),
+            "{micros}"
+        );
+    }
+}
