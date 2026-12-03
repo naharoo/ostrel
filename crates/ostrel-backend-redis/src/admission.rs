@@ -83,6 +83,8 @@ pub(crate) struct Admitting<'c> {
     progress_interval: Option<Duration>,
     /// How long a stopping attempt may run before it counts as gone (`housekeeping.stop_grace`); none when unset.
     stop_grace: Option<Duration>,
+    /// How long the call keeps its result once completed (`result_retention`).
+    result_retention: Duration,
 }
 
 impl<'c> Admitting<'c> {
@@ -138,12 +140,13 @@ impl<'c> Admitting<'c> {
             progress_interval,
             stop_grace: Some(Duration::from_millis(record.stop_grace_ms))
                 .filter(|stop_grace| !stop_grace.is_zero()),
+            result_retention: Duration::from_millis(policy.result_retention_ms),
         })
     }
 
-    /// The call, its encoded record, its deadline, and its dispatch grace, attempt timers and stop grace in
-    /// microseconds, an absent timer as empty text. A stop grace of any length is kept: one that would end beyond the
-    /// time range never ends.
+    /// The call, its encoded record, its deadline, and its dispatch grace, attempt timers, stop grace and result
+    /// retention in microseconds, an absent timer as empty text. A stop grace or retention of any length is kept: one
+    /// that would end beyond the time range never ends.
     pub(crate) fn args(&self) -> ScriptArgs {
         let micros =
             |timer: Option<Duration>| timer.map_or_default(|timer| timer.as_micros().to_string());
@@ -156,6 +159,7 @@ impl<'c> Admitting<'c> {
             .text(micros(self.attempt_timeout))
             .text(micros(self.progress_interval))
             .text(micros(self.stop_grace))
+            .text(self.result_retention.as_micros())
     }
 
     /// A call id admitted already is a replay when it was admitted with the same record, deadline and dispatch

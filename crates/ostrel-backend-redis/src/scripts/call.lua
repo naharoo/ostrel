@@ -1,5 +1,6 @@
 local call = keys.call(ARGV[1])
-local stored = redis.call('HMGET', call, 'init', 'admitted_at', 'deadline', 'state', 'cancel', 'progress')
+local stored = redis.call('HMGET', call, 'init', 'admitted_at', 'deadline', 'state', 'cancel', 'progress',
+  'expires_at')
 if not stored[1] then
   return {'absent'}
 end
@@ -40,4 +41,6 @@ local branch_row = {UNICAST, branch[1], current_attempt, tonumber(branch[3]), to
   outcome_row(decoded(branch[6]))}
 local cancel = optional(decoded(stored[5]), function(mark) return {tonumber(mark.requested_at), mark.reason, mark.by} end)
 local progress = optional(stored[6], function(report) return {report} end)
-return {'call', stored[1], tonumber(stored[2]), tonumber(stored[3]), stored[4], outcome, {branch_row}, cancel, progress}
+local expires_at = optional(stored[7], function(at) return {tonumber(at)} end)
+return {'call', stored[1], tonumber(stored[2]), tonumber(stored[3]), stored[4], outcome, {branch_row}, cancel, progress,
+  expires_at}

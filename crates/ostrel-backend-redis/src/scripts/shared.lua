@@ -164,7 +164,7 @@ end
 local function load_call(call_id)
   local call = keys.call(call_id)
   local f = redis.call('HMGET', call, 'op', 'deadline', 'stop_grace', 'attempt_timeout', 'progress_interval',
-    'cancel', 'deadline_applied', branch_field(UNICAST, 'state'), branch_field(UNICAST, 'current_attempt'),
+    'cancel', 'deadline_applied', 'result_retention', branch_field(UNICAST, 'state'), branch_field(UNICAST, 'current_attempt'),
     branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'), branch_field(UNICAST, 'pending'),
     branch_field(UNICAST, 'outcome'))
   if not f[1] then
@@ -172,8 +172,8 @@ local function load_call(call_id)
   end
   return {id = call_id, key = call, op = f[1], deadline = tonumber(f[2]), stop_grace = tonumber(f[3]),
     attempt_timeout = tonumber(f[4]), progress_interval = tonumber(f[5]), cancelled = f[6] ~= false,
-    deadline_applied = f[7] ~= false, state = f[8], current_attempt = tonumber(f[9]), inv = f[10], group = f[11],
-    pending = decoded(f[12]), outcome = decoded(f[13])}
+    deadline_applied = f[7] ~= false, result_retention = tonumber(f[8]), state = f[9], current_attempt = tonumber(f[10]),
+    inv = f[11], group = f[12], pending = decoded(f[13]), outcome = decoded(f[14])}
 end
 
 -- The claimed attempts of the call, oldest first, each `{number, record}` with its record decoded.
@@ -250,8 +250,9 @@ local function outcome_row(outcome)
   return {outcome.code, outcome.executed, tonumber(outcome.attempts or '0'), outcome.details or ''}
 end
 
--- Ends the call with `source` as its outcome, deleting its queued invocation and every entry of the call.
--- Returns the outcome.
+-- Ends the call with `source` as its outcome, deleting its queued invocation and every entry of the call. The call
+-- expires once it has kept its result for its result retention; never, if that is beyond the times scripts hold
+-- exactly. Returns the outcome.
 local function complete_call(call, attempts, source, won, now)
   local outcome = call_outcome(call, attempts, source, won)
   local json = cjson.encode(outcome)
@@ -264,6 +265,10 @@ local function complete_call(call, attempts, source, won, now)
   redis.call('HSET', call.key, 'state', 'COMPLETED', 'outcome', json,
     branch_field(UNICAST, 'state'), 'COMPLETED', branch_field(UNICAST, 'outcome'), json)
   redis.call('HDEL', call.key, branch_field(UNICAST, 'pending'))
+  local expires_at = lease_end(now, call.result_retention)
+  if expires_at then
+    redis.call('HSET', call.key, 'expires_at', digits(expires_at))
+  end
   remove_entries(CALL_ENTRIES, call.id)
   redis.call('ZREM', keys.calls_active(), call.id)
   redis.call('ZADD', keys.calls_done(), now, call.id)
