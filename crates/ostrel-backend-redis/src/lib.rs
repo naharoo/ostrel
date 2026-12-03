@@ -26,6 +26,7 @@ mod settings;
 #[cfg(test)]
 mod test_support;
 mod time;
+mod tls;
 mod ttl;
 
 pub use backend::RedisBackend;

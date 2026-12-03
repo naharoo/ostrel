@@ -126,7 +126,7 @@ async fn fails_to_open_when_redis_is_unreachable() {
 async fn fails_to_open_when_no_sentinel_is_reachable() {
     let sentinels = ["127.0.0.1:1".parse().unwrap()];
     let target =
-        RedisTarget::sentinel("ostrel-master", &sentinels, None, "redis://ignored").unwrap();
+        RedisTarget::sentinel("ostrel-master", &sentinels, None, "redis://ignored", None).unwrap();
     let error = CommandPool::open(target, size(1), TIMEOUT)
         .await
         .err()
