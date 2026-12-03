@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, Outcome, OutcomeCode};
+use prost::Message as _;
 
 use super::samples::{
     claim_request, dispatch_to, group, later, new_call, registration, session, unicast_attempt,
@@ -169,10 +170,30 @@ pub(crate) fn ok_result(text: &str) -> AttemptResult {
     }
 }
 
+/// The declared error every sample handler returns. Its payload stands for an enveloped one: the Backend never
+/// reads it.
+pub(crate) fn declared_error(retryable: bool) -> AppError {
+    AppError {
+        r#type: "acme.orders.v1.OutOfStock".to_owned(),
+        payload: b"enveloped out-of-stock details".to_vec(),
+        retryable,
+        message: "out of stock".to_owned(),
+    }
+}
+
+/// A result with [`declared_error`], encoded as the node passes it.
 pub(crate) fn app_error(retryable: bool) -> AttemptResult {
     AttemptResult::AppError {
-        err: AppErrorBlob(Bytes::from_static(b"declared error")),
+        err: AppErrorBlob(Bytes::from(declared_error(retryable).encode_to_vec())),
         retryable,
+    }
+}
+
+/// `outcome` carrying [`declared_error`].
+pub(crate) fn with_declared_error(outcome: Outcome, retryable: bool) -> Outcome {
+    Outcome {
+        app_error: Some(declared_error(retryable)),
+        ..outcome
     }
 }
 

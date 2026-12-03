@@ -11,6 +11,7 @@ async-trait = { workspace = true }
 bytes = { workspace = true }
 futures-core = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }
+prost = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, optional = true, features = ["macros", "time"] }
 
