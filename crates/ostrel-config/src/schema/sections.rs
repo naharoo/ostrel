@@ -10,9 +10,9 @@ use crate::{ByteSize, CelExpression};
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RespondersConfig {
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub lease_ttl: Duration,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub heartbeat_interval: Duration,
     pub max_registrations_per_session: u32,
 }
@@ -146,7 +146,7 @@ pub enum QuotaMode {
 #[serde(default, deny_unknown_fields)]
 pub struct AuditConfig {
     pub store_in_backend: bool,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub retention: Duration,
 }
 

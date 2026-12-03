@@ -48,7 +48,7 @@ pub struct CelLimits {
     pub max_expression_length: u32,
     /// Evaluation cost units.
     pub max_cost: u64,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub eval_timeout: Duration,
 }
 
@@ -82,7 +82,7 @@ pub struct TokenIssuer {
     pub audiences: Vec<String>,
     #[serde(default = "default_algorithms")]
     pub algorithms: Vec<SigningAlgorithm>,
-    #[serde(default = "default_clock_skew", with = "humantime_serde")]
+    #[serde(default = "default_clock_skew", with = "crate::duration")]
     pub clock_skew: Duration,
     /// Attribute name to CEL expression over `claims`.
     #[serde(default)]
@@ -132,12 +132,12 @@ pub enum SigningAlgorithm {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct JwksConfig {
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub refresh_interval: Duration,
     /// Minimum time between refetches on an unknown `kid`, per issuer.
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub min_refetch_interval: Duration,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub fetch_timeout: Duration,
 }
 

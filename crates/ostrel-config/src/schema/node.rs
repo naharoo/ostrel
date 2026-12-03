@@ -8,9 +8,9 @@ use crate::HostPort;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NodeConfig {
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub drain_timeout: Duration,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub stream_drain_grace: Duration,
 }
 
@@ -42,26 +42,26 @@ impl Default for OpsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HousekeepingConfig {
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub reaper_interval: Duration,
     pub reaper_batch: u32,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub sweep_interval: Duration,
     pub sweep_batch: u32,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub poll_interval: Duration,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub contracts_poll_interval: Duration,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub dispatch_grace: Duration,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub wait_recheck_interval: Duration,
     /// Unset means stopping attempts are held until their handler ends.
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub stop_grace: Option<Duration>,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub claim_grace: Duration,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub invoke_keepalive_interval: Duration,
 }
 

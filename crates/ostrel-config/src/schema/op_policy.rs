@@ -23,11 +23,11 @@ pub struct DefaultsConfig {
 pub struct OpPolicyDefaults {
     pub dispatch: Option<Dispatch>,
     pub delivery: Option<Delivery>,
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub timeout: Option<Duration>,
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub attempt_timeout: Option<Duration>,
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub wait_for_responder: Option<Duration>,
     pub idempotency: IdempotencyDefaults,
     pub retry: RetryDefaults,
@@ -37,12 +37,12 @@ pub struct OpPolicyDefaults {
     pub group_selection: GroupSelectionDefaults,
     pub collect: CollectDefaults,
     pub stream: StreamDefaults,
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub progress_interval: Option<Duration>,
     pub max_request_bytes: Option<ByteSize>,
     pub max_response_bytes: Option<ByteSize>,
     pub group_max_in_flight: Option<u32>,
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub result_retention: Option<Duration>,
     pub encrypt_payloads: Option<bool>,
     pub inspectable: Option<bool>,
@@ -54,7 +54,7 @@ pub struct OpPolicyDefaults {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct IdempotencyDefaults {
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub window: Option<Duration>,
     pub scope: Option<CelExpression>,
     pub max_cached_result_bytes: Option<ByteSize>,
@@ -73,10 +73,10 @@ pub struct RetryDefaults {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BackoffDefaults {
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub initial: Option<Duration>,
     pub multiplier: Option<f64>,
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub max: Option<Duration>,
     pub jitter: Option<Jitter>,
 }
@@ -104,7 +104,7 @@ pub struct StreamDefaults {
     pub window_bytes: Option<ByteSize>,
     pub max_item_bytes: Option<ByteSize>,
     pub max_items: Option<u64>,
-    #[serde(with = "humantime_serde::option")]
+    #[serde(with = "crate::duration::option")]
     pub idle_timeout: Option<Duration>,
     pub validate_items: Option<bool>,
 }

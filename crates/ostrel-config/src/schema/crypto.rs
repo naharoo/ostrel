@@ -91,7 +91,7 @@ pub enum DekScope {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DekRotationConfig {
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub max_age: Duration,
     pub max_uses: u64,
 }
@@ -109,7 +109,7 @@ impl Default for DekRotationConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct DekCacheConfig {
     pub max_entries: u32,
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "crate::duration")]
     pub ttl: Duration,
 }
 
