@@ -1,5 +1,6 @@
 //! Runs the Backend conformance suite against the in-memory Backend.
 
+use std::future::ready;
 use std::sync::Arc;
 
 use ostrel_backend::conformance::BackendFactory;
@@ -11,8 +12,11 @@ struct MemoryBackendFactory;
 impl BackendFactory for MemoryBackendFactory {
     type Backend = MemoryBackend;
 
-    async fn create(&self, clock: Arc<ManualClock>) -> Result<MemoryBackend, BoxError> {
-        Ok(MemoryBackend::new(clock))
+    fn create(
+        &self,
+        clock: Arc<ManualClock>,
+    ) -> impl Future<Output = Result<MemoryBackend, BoxError>> + Send {
+        ready(Ok(MemoryBackend::new(clock)))
     }
 }
 

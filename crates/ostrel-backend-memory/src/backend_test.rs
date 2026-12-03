@@ -98,7 +98,10 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
 
     let called = call_every_method(&backend).await;
 
-    for call in called.iter().filter(|call| !implemented.contains(&call.method)) {
+    for call in called
+        .iter()
+        .filter(|call| !implemented.contains(&call.method))
+    {
         let error = call.result.as_ref().unwrap_err();
         assert_eq!(
             not_implemented_method(error),

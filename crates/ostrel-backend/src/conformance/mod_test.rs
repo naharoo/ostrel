@@ -1,4 +1,5 @@
 use std::error::Error as _;
+use std::future::ready;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,8 +14,11 @@ struct RecordingFactory;
 impl BackendFactory for RecordingFactory {
     type Backend = RecordingBackend;
 
-    async fn create(&self, clock: Arc<ManualClock>) -> Result<RecordingBackend, BoxError> {
-        Ok(RecordingBackend::new(clock))
+    fn create(
+        &self,
+        clock: Arc<ManualClock>,
+    ) -> impl Future<Output = Result<RecordingBackend, BoxError>> + Send {
+        ready(Ok(RecordingBackend::new(clock)))
     }
 }
 

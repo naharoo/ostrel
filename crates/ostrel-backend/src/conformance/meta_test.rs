@@ -1,3 +1,6 @@
+use std::future::ready;
+use std::sync::Arc;
+
 use super::*;
 use crate::conformance::recording_backend::RecordingBackend;
 use crate::{BoxError, ManualClock};
@@ -7,8 +10,11 @@ struct InjectedClockFactory;
 impl BackendFactory for InjectedClockFactory {
     type Backend = RecordingBackend;
 
-    async fn create(&self, clock: Arc<ManualClock>) -> Result<RecordingBackend, BoxError> {
-        Ok(RecordingBackend::new(clock))
+    fn create(
+        &self,
+        clock: Arc<ManualClock>,
+    ) -> impl Future<Output = Result<RecordingBackend, BoxError>> + Send {
+        ready(Ok(RecordingBackend::new(clock)))
     }
 }
 
@@ -18,10 +24,13 @@ struct FrozenClockFactory;
 impl BackendFactory for FrozenClockFactory {
     type Backend = RecordingBackend;
 
-    async fn create(&self, _clock: Arc<ManualClock>) -> Result<RecordingBackend, BoxError> {
-        Ok(RecordingBackend::new(Arc::new(ManualClock::new(
+    fn create(
+        &self,
+        _clock: Arc<ManualClock>,
+    ) -> impl Future<Output = Result<RecordingBackend, BoxError>> + Send {
+        ready(Ok(RecordingBackend::new(Arc::new(ManualClock::new(
             conformance_start(),
-        ))))
+        )))))
     }
 }
 
