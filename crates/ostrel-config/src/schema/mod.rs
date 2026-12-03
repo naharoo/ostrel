@@ -21,7 +21,7 @@ pub use backend::{
 pub use caps::CapsConfig;
 pub use client_auth::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
-    FederationEntry, PrivateKeyJwtMethod, parse_client_registry,
+    FederationEntry, PrivateKeyJwtMethod, TOKEN_ENDPOINT_PATH, parse_client_registry,
 };
 pub use cluster::{ClusterConfig, ClusterIdentity, NamedSecretRef};
 pub use control::{ControlConfig, ControlSessionConfig, McpConfig, UiConfig};

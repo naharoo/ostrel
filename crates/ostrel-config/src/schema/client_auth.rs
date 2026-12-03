@@ -8,12 +8,15 @@ use super::auth::default_clock_skew;
 use crate::secret::{SecretKeys, deserialize_checked};
 use crate::{CelExpression, ConfigDuration, ParseError, SecretRef, SecretReferenceError};
 
+/// The path of the token endpoint, under the issuer unless `auth.client.token_endpoint` is set.
+pub const TOKEN_ENDPOINT_PATH: &str = "/oauth2/token";
+
 /// `auth.client`: Ostrel as the OAuth authorization server for Clients, and the client registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientAuthConfig {
     /// `iss` of issued tokens.
     pub issuer: String,
-    /// Unset means `issuer` + `/oauth2/token`; read it through [`ClientAuthConfig::token_endpoint`].
+    /// Unset means `issuer` + [`TOKEN_ENDPOINT_PATH`]; read it through [`ClientAuthConfig::token_endpoint`].
     pub token_endpoint: Option<String>,
     /// Unset means the cluster name; read it through [`ClientAuthConfig::audience`].
     pub audience: Option<String>,
@@ -31,9 +34,9 @@ impl ClientAuthConfig {
     }
 
     pub fn token_endpoint(&self) -> String {
-        self.token_endpoint
-            .clone()
-            .unwrap_or_else(|| format!("{}/oauth2/token", self.issuer.trim_end_matches('/')))
+        self.token_endpoint.clone().unwrap_or_else(|| {
+            format!("{}{TOKEN_ENDPOINT_PATH}", self.issuer.trim_end_matches('/'))
+        })
     }
 }
 
