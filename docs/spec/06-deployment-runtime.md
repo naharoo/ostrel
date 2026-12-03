@@ -1,0 +1,69 @@
+# 6. Deployment & runtime
+
+## 6.1 Kubernetes objects
+
+Ostrel v1 consists of exactly these Kubernetes objects (no Helm chart is shipped; example manifests live in `deploy/examples/` [SD]):
+
+| Object | Command | Notes |
+|---|---|---|
+| **Deployment** (+ HorizontalPodAutoscaler) | `ostrel serve` | Stateless nodes. All listeners, the control port and the ops port run in the same pod. |
+| **Job** (run before each rollout) | `ostrel migrate` | Idempotent backend layout init/upgrade. |
+| **ConfigMap** | — | Mounted at `/etc/ostrel/ostrel.yaml`. |
+| **Secret(s)** | — | Mounted as env vars or files: signing keys, payload keys, Redis URL/password, control cookie key, UI OIDC client secret, client secrets (if env refs used). |
+| **Service(s)** | — | One per exposure: internal data (gRPC), public data (HTTP; fronted by ingress), control (internal only), ops (cluster-internal, scraped by Prometheus). |
+
+There are **no** StatefulSets, DaemonSets or CronJobs. Housekeeping runs inside every node (§22).
+
+`ostrel config check` SHOULD run in CI before the ConfigMap is applied, and MAY additionally run as an initContainer.
+
+Redis is not deployed by Ostrel.
+
+## 6.2 Ports [SD]
+
+| Port | Purpose | Auth |
+|---|---|---|
+| 7700 | default internal gRPC listener (also serves `/oauth2/token`, `/.well-known/*`) | Client auth |
+| 7710 | default public HTTP+SSE listener | per listener config |
+| 7790 | control port: Admin API, UI, MCP | Control auth |
+| 9090 | ops port: `/livez`, `/readyz`, `/metrics` | none (cluster-internal) |
+
+Listener ports are fully configurable (§7.4); these are defaults used by `ostrel dev` and examples.
+
+## 6.3 Probes
+
+- `GET /livez` → 200 while the process event loop is responsive. Never depends on the backend.
+- `GET /readyz` → 200 only when ALL hold: backend reachable (a `now()` call succeeded within the last 5 s [SD]); contracts loaded at least once; signing keys loaded; config valid; node not draining. Otherwise 503 with a JSON body listing failing checks.
+- `GET /metrics` → Prometheus/OpenMetrics text.
+
+## 6.4 Startup sequence
+
+1. Parse CLI, load config file, validate (same code as `config check`). Abort on error.
+2. Load secrets from env/files (signing keys, payload keys, cookie key). Abort if required ones are missing.
+3. Initialize telemetry.
+4. Connect backend; verify layout version (written by `migrate`); abort if the layout is older than required (message: "run ostrel migrate") or newer than supported.
+5. Register node (`node_heartbeat`), start node heartbeat loop.
+6. Load all contracts (`contracts(since: 0)`), build descriptor pools, re-validate every op's policy against the current config (§9.9).
+7. Fetch JWKS of configured issuers (failures are logged; retried in background; they do not block readiness, but tokens from that issuer fail until fetched).
+8. Start reapers, sweepers, notification subscriptions.
+9. Start ops port, control port, data listeners.
+10. Mark ready.
+
+## 6.5 Graceful shutdown (drain)
+
+On SIGTERM (or SIGINT):
+
+1. Mark not-ready (`/readyz` → 503) immediately.
+2. Stop accepting new connections on data listeners.
+3. On every open gRPC connection send HTTP/2 GOAWAY; on every `Session` send a `GoAway{reason: DRAINING}` frame; on every open `Invoke`/`Attach` stream of a **request-response** call send a `Moved` frame [SD] telling the SDK to re-attach elsewhere, then close the stream; on SSE streams send an `event: reconnect` event with the call id, then close.
+4. Streaming calls (`REQUEST_STREAM`, `STREAM_REQUEST`, `CHANNEL`) on this node are terminated with `STREAM_INTERRUPTED` after `node.stream_drain_grace` [SD default 5 s] so that in-flight items can flush.
+5. Wait until all client connections are closed or `node.drain_timeout` [SD default 30 s] elapses.
+6. Stop reapers, deregister node (best-effort), exit 0.
+
+`terminationGracePeriodSeconds` MUST be ≥ `drain_timeout` + 5 s. In-flight unary calls are not affected by node shutdown: their state is in the backend, responders reconnect and deliver results to another node, and callers re-attach (§17.4).
+
+## 6.6 Linkerd and network notes
+
+- Linkerd balances HTTP/2 **per request (stream)**; each `Invoke` is its own stream and is balanced independently. A `Session` is pinned to one node for its lifetime; that is correct because invocations reach it through the backend.
+- Linkerd and any ingress/load balancer MUST NOT impose request timeouts shorter than the largest op timeout (`caps.max_timeout`), and idle timeouts MUST exceed the keepalive intervals. Document in deploy examples: Linkerd `timeout` policies unset (or ≥ `caps.max_timeout`) for Ostrel routes.
+- Keepalives: gRPC listeners send HTTP/2 PING every `keepalive.interval` [SD 20 s] and close if not acknowledged within `keepalive.timeout` [SD 10 s]; SSE sends a comment line `: ka` every `listeners[].http.sse_keepalive_interval` [SD 15 s]; SDKs send HTTP/2 PINGs at the same rate.
+- HTTP/2 PINGs are hop-by-hop: behind Linkerd they only reach the local proxy and cannot detect a dead node end-to-end. Therefore Ostrel also sends an **application-level `Keepalive` frame** on every open `Invoke`/`Attach` stream every `housekeeping.invoke_keepalive_interval` [SD 30 s]. If an SDK misses 3 consecutive keepalives it treats the stream as broken: request-response calls re-attach (§17.4), streams report `STREAM_INTERRUPTED`. Session liveness is covered by `HeartbeatAck`s (an SDK that gets no `HeartbeatAck` for 3 heartbeat intervals reconnects and resumes).

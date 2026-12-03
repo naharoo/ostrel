@@ -1,0 +1,68 @@
+# 28. Observability
+
+## 28.1 Tracing (OpenTelemetry, W3C Trace Context)
+
+- **Propagation**: SDKs inject `traceparent`, `tracestate` and `baggage` from the current OpenTelemetry context into `CallHeader.trace` (gRPC) / HTTP headers. Ostrel stores the call's trace context in the call record and passes the **attempt span** context to responders in `Invocation.trace`; the responder SDK starts the handler span as its child. Baggage is propagated unchanged.
+- **Spans** (names and kinds are normative):
+
+| Span | Emitted by | Kind | Parent |
+|---|---|---|---|
+| `ostrel.call {op}` (caller side) | caller SDK | CLIENT | caller's current span |
+| `ostrel.admit {op}` | node receiving the call | SERVER | caller SDK span |
+| `ostrel.call {op}` (Ostrel call span) | node performing the call's terminal transition | INTERNAL | caller SDK span |
+| `ostrel.attempt {op}` | node performing the attempt's end transition | PRODUCER | Ostrel call span |
+| `ostrel.handle {op}` | responder SDK | CONSUMER | attempt span |
+
+- Because a call can span many nodes and hours, Ostrel's call and attempt spans are **emitted at their end** by whichever node ends them, with span ids pre-allocated at admission/dispatch and stored in the call record, and with explicit start/end timestamps (backend time). Children can therefore reference parents before they are exported.
+- **Retries/redeliveries** are sibling attempt spans under the call span. **Attached duplicates** (dedup) get their own `ostrel.admit` span with a **span link** to the original call span. Re-attaches likewise link.
+- Span events on the call span: `cancel_requested{reason}`, `deadline_reached`, `retry_scheduled{delay}`, `redelivered`.
+- Attributes: `rpc.system = "ostrel"`, `rpc.service`, `rpc.method`, `ostrel.op`, `ostrel.call_id`, `ostrel.attempt`, `ostrel.group`, `ostrel.exchange_pattern`, `ostrel.outcome`, `ostrel.executed`, `ostrel.client_id`, `ostrel.tenant` (if `logs.include_tenant`), and user attributes listed in `observability.trace_user_attributes` as `ostrel.user.<name>`. Never payloads or tokens.
+- Sampling: parent-based; root spans sampled at `otlp.sample_ratio`. Export via OTLP (gRPC or HTTP).
+
+## 28.2 Logs
+
+- Structured JSON lines to stdout (`--log-format text` for dev).
+- Standard fields: `ts`, `level`, `target`, `msg`, `node_id`, and when in call context: `trace_id`, `span_id`, `call_id`, `op`, `group`, `attempt`, `client_id`, `tenant` (if `logs.include_tenant`), `outcome`; user attributes only those in `log_user_attributes`.
+- Payloads are never logged, except when the op sets `log_payloads: true` **and** the log level is DEBUG: then request/response payloads are logged as JSON, truncated to 4 KiB [SD], after decryption. Tokens are never logged.
+
+## 28.3 Metrics (Prometheus/OpenMetrics on the ops port)
+
+Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome`, `node` (subset as listed). A few auxiliary metrics additionally use small, fixed technical enums (`direction`, `result`, `quota` name from config/contracts) and infrastructure metrics use bounded technical labels (`listener`, `kind`, `method`, `surface`, `reason`) — these extend the label set named in L130 and are approved in [ADR 0035](../adr/0035-auxiliary-metric-labels.md). No metric ever carries `trace_id`, `span_id`, `call_id`, client ids, user attributes or tenants. Exemplars (trace ids attached to histogram samples) are optional and off by default (`observability.metrics.exemplars`).
+
+| Metric | Type | Labels |
+|---|---|---|
+| `ostrel_calls_total` | counter | op, exchange_pattern, outcome, node |
+| `ostrel_call_duration_seconds` | histogram | op, outcome, node |
+| `ostrel_admission_duration_seconds` | histogram | op, node |
+| `ostrel_attempts_total` | counter | op, group, outcome, node |
+| `ostrel_redeliveries_total` | counter | op, group, node |
+| `ostrel_retries_total` | counter | op, outcome, node |
+| `ostrel_calls_in_flight` | gauge (from backend, sampled by one node at a time [SD]) | op |
+| `ostrel_queue_depth` | gauge | op, group |
+| `ostrel_registrations` | gauge | op, group |
+| `ostrel_responder_free_credits` | gauge | op, group |
+| `ostrel_stream_items_total` | counter | op, direction (`up`/`down`), node |
+| `ostrel_dedup_total` | counter | op, result (`new`, `attached`, `conflict`, `cached`, `expired`), node |
+| `ostrel_throttled_total` | counter | op, quota, node |
+| `ostrel_deprecated_calls_total` | counter | op, node |
+| `ostrel_connections` | gauge | listener, node |
+| `ostrel_sessions` | gauge | node |
+| `ostrel_auth_failures_total` | counter | surface, reason, node |
+| `ostrel_backend_requests_seconds` | histogram | method, node |
+| `ostrel_backend_errors_total` | counter | method, kind, node |
+| `ostrel_reaper_claims_total` | counter | kind, node |
+| `ostrel_registry_invalid_ops` | gauge | node |
+| `ostrel_kms_requests_total` | counter | operation, outcome, node |
+| `ostrel_build_info` | gauge | version, protocol, node |
+
+`op` and `group` are bounded by registered contracts/groups; operators with very many groups can disable the `group` label via config `observability.metrics.group_label: false` [SD].
+
+## 28.4 Audit log
+
+- Events: `contract.pushed`, `contract.pushed_forced`, `contract.deleted`, `contract.ownership_denied`, `call.cancelled` (any surface; with actor, reason), `call.bulk_cancelled` (filter, count), `registration.force_removed`, `payload.viewed`, `control.login`, `control.denied` (role check failures), `node.started` (version, config hash), `crypto.dek_created` (dek_id, scope; no key material).
+- Record: `{id, ts, actor: {surface, subject, client_id, ip}, action, target, details, outcome, trace_id}`.
+- Sinks: a log line with `target = "ostrel::audit"` (always) and the backend (`append_audit`, if `audit.store_in_backend`) with `audit.retention`.
+
+## 28.5 Health
+
+§6.3.

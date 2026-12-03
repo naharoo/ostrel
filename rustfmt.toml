@@ -1,0 +1,4 @@
+# rustfmt run directly on a file (editor formatters, agent formatters) defaults to the 2015 edition and rejects
+# newer syntax; cargo fmt passes each crate's own edition and overrides these two keys.
+edition = "2024"
+style_edition = "2024"

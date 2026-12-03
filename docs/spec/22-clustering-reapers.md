@@ -1,0 +1,68 @@
+# 22. Clustering, reapers, notifications, failure handling
+
+## 22.1 Node model
+
+- Stateless; any node can perform any step for any call. Node identity `node_id` is fresh per process start.
+- Each node heartbeats (`node_heartbeat`) every 5 s with ttl 15 s [SD]; `nodes()` feeds the UI.
+
+## 22.2 Reapers (active expiry)
+
+Every node runs one reaper task per `ExpiryKind`, each looping every `housekeeping.reaper_interval` (with ±20% jitter) claiming `reaper_batch` entries. Handlers (core logic; all transitions stale-checked):
+
+| ExpiryKind | Subject | Handler |
+|---|---|---|
+| `NodeLease` | node | `ack`; for every streaming call in `calls:node:{node}` → `resolve(StreamInterrupted)`; publish membership refresh. Registrations of that node are left to their own leases (the responder may reconnect elsewhere). |
+| `Dispatch` | call still `ADMITTED` | run §11.5 in reaper-driven mode (`dispatch`, `wait` with recheck, or pre-claim outcome → retry decision) |
+| `AttemptLease` | attempt | non-current or stopping attempt → end that attempt (no retry decision, no redelivery), then apply the completion rule (pending outcome final if no live attempt remains, §11.10 step 5); otherwise ALO: `Redeliver{queue_expires_at: deadline}` if allowed (§13.6) else retry decision; AMO: `RESPONDER_LOST` → retry decision (not retryable for AMO, so final) |
+| `AttemptTimeout` | current, non-stopping attempt | `DEADLINE_EXCEEDED/ATTEMPT_TIMEOUT` → retry decision → `Next::StopAndRetryAt` or `Next::Stop` (§13.4) |
+| `Progress` | current, non-stopping attempt | `RESPONDER_FAILED/PROGRESS_TIMEOUT` → retry decision → `Next::StopAndRetryAt` or `Next::Stop` (§18.7) |
+| `StopGrace` | stopping attempt | attempt `GONE` (ended); completion rule (§11.10 step 5) |
+| `Queue` | invocation | if backend `now ≥ deadline` (`resolve` returns `Stale`) → `ack` only (deadline handling decides); else remove it; `OVERLOADED` (an allowed group has live regs) or `NO_RESPONDERS` → retry decision |
+| `Wait` | call | if `now ≥ deadline` → `ack` only (deadline handling decides); if still WAITING: members → dispatch; none and `now < wait_until` → reschedule at `min(wait_until, now + wait_recheck_interval)`; else `NO_RESPONDERS` → retry decision |
+| `RetryDue` | call/branch | run group selection (unicast; same group for branches) and `dispatch` attempt n+1; if no usable group → `NO_RESPONDERS`/`OVERLOADED` for attempt n+1 → retry decision (§11.5) |
+| `CallDeadline` | call | §11.9 (all non-terminal states incl. `ADMITTED`) |
+| `StreamIdle` | stream call | `DEADLINE_EXCEEDED/IDLE_TIMEOUT`, responder attempt stopping |
+
+"Retry decision" = §13.3 evaluated by the core from the call record's policy snapshot, producing `Next`.
+
+## 22.3 Sweepers (passive expiry)
+
+Every node runs sweepers every `housekeeping.sweep_interval` (backends with `native_expiry` MAY use a 10× longer interval) for: terminal calls past `expires_at`, results, dedup records, stream channels, expired registrations (also publishes `MembershipChanged`), dead node records, revisions beyond retention, DEKs past retention, audit beyond retention, idle quota keys. Sweeping is idempotent and safe to run concurrently on all nodes.
+
+## 22.4 Notifications and polling
+
+Node subscriptions:
+- `Contracts` (always), `Membership` (always);
+- `Node(self)` (always): cancel-attempt events for local sessions;
+- `Queue{op, group}` and `Queue{op, "*"}` for every `(op, group)` registered by a local session;
+- `Call(call_id)` for every call with a local attachment (unary waiters, stream parties), unsubscribed when done.
+
+Polling fallbacks (always active, independent of notifications):
+- attachments poll `call(call_id)` every `poll_interval` (1 s) [SD]; with notifications available a node MAY back off to 5 s for calls older than 1 min;
+- registrations with credits poll `claim_invocations` every `poll_interval`;
+- stream receivers poll `read` every 200 ms while they have credits to give and no notification arrived; stream senders that are blocked on credits poll `stream_state` every 200 ms [SD];
+- contracts every `contracts_poll_interval`;
+- AMO waiters poll `members` every `poll_interval`.
+
+## 22.5 Clock
+
+Expiry and deadline checks are evaluated in the backend (§19.1 rule 4). Node-local timers (attachment deadlines, retry fast-path timers, keepalives) use the offset-corrected clock (§11.1) with a 100 ms grace [SD]; the authoritative transition is always the backend's.
+
+## 22.6 Failure scenarios
+
+| Scenario | Behaviour |
+|---|---|
+| Caller's node dies during a unary call | Call continues. Caller SDK reconnects to any node and attaches by call_id with remaining deadline (§17.4). |
+| Caller's node dies during a stream | Other side gets `STREAM_INTERRUPTED` (local detection or `NodeLease` reaper). Caller SDK reports the stream as interrupted. |
+| Responder's node dies | Responder SDK reconnects, resumes Session (§18.2), continues in-flight unary attempts (heartbeats re-home them), delivers results to the new node. Streams interrupted. |
+| Responder process dies | Attempt leases expire → `RESPONDER_LOST` (AMO) or redelivery (ALO). Registrations expire after `lease_ttl`. |
+| Responder handler deadlocks but process alive | Heartbeats continue; detected only with `progress_interval` (§18.7), else at attempt timeout / call deadline. |
+| Network partition responder↔Ostrel | Same as process death after `lease_ttl`; when it reconnects, its late results are discarded if another attempt already won (`ResultAck{accepted:false}`) and in-flight attempts report `GONE`. |
+| Notification loss | Polling converges (§22.4). |
+| Backend briefly unavailable | Admission → `UNAVAILABLE` (retry-safe, executed `NO`) only if provably not executed, else `INTERNAL/BACKEND_AMBIGUOUS` with call_id (§11.1); readiness fails after 5 s; reapers pause; results from responders are retried by SDKs (`ResultAck{retry:true}`); heartbeats fail ⇒ leases may expire during long outages ⇒ `RESPONDER_LOST`/redelivery once back (documented). |
+| Redis failover (Sentinel, async replication) | Recently acknowledged writes may be lost: calls may vanish (re-attach → `NOT_FOUND`), dedup records may vanish (duplicate execution possible), quotas reset. Documented limitation; AOF + `min-replicas-to-write` reduce the window. |
+| Node clock skew | No effect on correctness (backend time). |
+| Two nodes reap the same entry | Visibility timeout + stale checks ⇒ one effective transition. |
+| Node dies between `admit` and `dispatch` | `Dispatch` watchdog dispatches within `dispatch_grace` + reaper interval. |
+| Handler ignores cancel / keeps heartbeating after deadline | Call stays stopping until the handler ends (strict L32/L33), or until `stop_grace` if configured (§11.11). |
+| Network half-open between SDK and node (behind a mesh) | Application `Keepalive` frames / missing `HeartbeatAck`s trigger reconnect & re-attach/resume (§6.6). |

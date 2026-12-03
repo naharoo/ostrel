@@ -1,0 +1,197 @@
+# 7. Configuration system
+
+## 7.1 Sources
+
+1. **Built-in defaults** (compiled into the binary).
+2. **Cluster config file** (YAML; mounted from a ConfigMap). Read **once at startup**; every change requires a (rolling) restart.
+3. **Secrets** referenced from the config file via `*_env` (environment variable name) or `*_file` (file path) keys. For every secret field `foo`, the config accepts exactly one of `foo_env` or `foo_file`. Raw secrets MUST NOT appear in the file; `config check` rejects keys that look like inline secrets where a reference is expected.
+4. **Contracts** (IDL options) in the Registry — live, no restart.
+5. **Call-time options** from callers — may only tighten (§10.3).
+6. **Responder settings** at registration — may only narrow (§18.4).
+
+## 7.2 Op Policy resolution
+
+For each op the **effective Op Policy** is computed as:
+
+```
+built-in defaults
+  ⊕ config.defaults.op_policy
+  ⊕ (ostrel.service_defaults) on the service      [SD layer]
+  ⊕ (ostrel.op) on the rpc
+  ⊕ config.groups.overrides (only group_max_in_flight per group)
+  → validate against config.caps  (reject at registration; mark INVALID at startup re-validation)
+  → snapshot into the call record at admission
+  ⊕ caller tightening (per call; clamps only)
+```
+
+Merge rules (`⊕`):
+- Scalar fields: the higher layer wins if the field is **present** (proto3 `optional` presence or non-`UNSPECIFIED` enum).
+- Message fields: merged field-by-field recursively.
+- Repeated fields (e.g. `retry.retry_on`, `expose`, `errors`, `group_selection.preferred`): the higher layer **replaces** the whole list if non-empty.
+- Every resolved field records its **source layer** (`builtin`, `cluster`, `service`, `op`, `group_override`, `caller`) for display in the UI and Admin API (§29).
+
+## 7.3 Caps
+
+`config.caps` sets hard upper bounds. An op whose resolved value exceeds a cap is **rejected at contract push/check** (never silently clamped). If a cap is lowered in config after contracts were registered, at startup the node marks the affected ops **INVALID**: calls to them are `REJECTED` with reason `POLICY_INVALID`, the condition is logged at ERROR, shown in the UI, and exported as metric `ostrel_registry_invalid_ops` (gauge). Readiness is not affected. [SD]
+
+`config check` also fails if `defaults.op_policy` itself exceeds a cap.
+
+## 7.4 Config file reference
+
+All durations are humantime strings (`"30s"`, `"15m"`, `"4h"`), all sizes are strings with IEC units (`"1MiB"`) or integers (bytes). Unknown keys are an error. The full annotated example is Appendix B; the schema:
+
+```yaml
+cluster:
+  name: string                       # REQUIRED; appears in tokens (aud default), metrics, UI
+
+node:
+  drain_timeout: duration            # [SD] 30s
+  stream_drain_grace: duration       # [SD] 5s
+
+backend:
+  kind: memory | redis               # REQUIRED
+  redis:
+    url_env | url_file: string       # redis[s]://user:pass@host:port/db  (secret)
+    mode: standalone | sentinel      # [SD] standalone
+    sentinel: { master_name: string, nodes: [host:port], password_env|password_file }
+    tls: { enabled: bool, ca_file: path, insecure_skip_verify: false }
+    key_prefix: string               # [SD] "ostrel:"
+    pool_size: int                   # [SD] 16 command connections per node
+    pubsub_connections: int          # [SD] 1
+    command_timeout: duration        # [SD] 2s ; node retry budget for backend calls = 3 tries within 3 × command_timeout, capped by the call deadline (§19.5)
+
+listeners:                           # REQUIRED, ≥1 data listener
+  - name: string                     # unique
+    kind: grpc | http
+    bind: "host:port"
+    tls: { cert_file: path, key_file: path }   # optional; omit when mesh/ingress terminates TLS
+    expose: [label]                  # visibility labels this listener serves; [SD] default ["internal"]
+    require_client_auth: bool        # [SD] true
+    accept_user_auth: bool           # [SD] true
+    serve_oauth: bool                # serve /oauth2/token + /.well-known/* on this port; [SD] true for grpc kind
+    max_connections: int             # [SD] 10000
+    max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc)
+    keepalive: { interval: duration, timeout: duration }
+    http:                            # kind: http only
+      sse_keepalive_interval: duration           # [SD] 15s
+      max_sync_wait: duration        # [SD] 60s; longer sync requests are auto-converted to async (§24.3)
+      max_body_bytes: size           # [SD] = caps.max_request_bytes
+      trusted_proxies: [cidr]        # for X-Forwarded-For in audit/logs
+      cors:                          # [SD] optional; absent = CORS disabled (§24.9)
+        allowed_origins: [string]
+        max_age: duration
+
+control:
+  bind: "host:port"                  # [SD] 0.0.0.0:7790
+  public_url: url                    # REQUIRED if ui.enabled (OIDC redirect base)
+  ui: { enabled: bool }              # [SD] true
+  mcp: { enabled: bool, allow_writes: bool }   # [SD] true, false
+  session: { cookie_key_env|cookie_key_file, ttl: duration }   # [SD] ttl 8h
+
+ops:
+  bind: "host:port"                  # [SD] 0.0.0.0:9090
+
+responders:
+  lease_ttl: duration                # [SD] 30s
+  heartbeat_interval: duration       # [SD] 10s ; MUST be ≤ lease_ttl/3 (config check)
+  max_registrations_per_session: int # [SD] 64
+
+defaults:
+  op_policy: OpPolicy                # same fields as (ostrel.op), YAML form (§10)
+
+caps:
+  max_timeout: duration              # [SD] 4h
+  max_attempt_timeout: duration      # [SD] = max_timeout
+  max_wait_for_responder: duration   # [SD] 1h
+  max_retry_attempts: int            # [SD] 10
+  max_redeliveries: int              # [SD] 10
+  max_request_bytes: size            # [SD] 16MiB
+  max_response_bytes: size           # [SD] 16MiB
+  max_cached_result_bytes: size      # [SD] 4MiB
+  max_dedup_window: duration         # [SD] 7d
+  max_result_retention: duration     # [SD] 24h
+  max_stream_window_items: int       # [SD] 4096
+  max_stream_window_bytes: size      # [SD] 64MiB
+  max_item_bytes: size               # [SD] 16MiB
+  max_idle_timeout: duration         # [SD] 24h
+  max_capacity_per_session: int      # [SD] 1024
+  max_group_max_in_flight: int       # [SD] 100000
+
+groups:
+  overrides:                         # per-group values that are deployment facts
+    - ops: [op-glob]                 # e.g. "acme.orders.v1.*" ; glob over OpId
+      group: string
+      group_max_in_flight: int
+
+tenancy:
+  tenant: cel-string-expr            # [SD] see §25.5
+
+metadata:                            # custom caller→responder metadata
+  allowed_prefixes: [string]         # [SD] ["x-ostrel-meta-"] ; lowercase; applies to gRPC metadata keys and HTTP header names
+  max_entries: int                   # [SD] 32
+  max_total_bytes: size              # [SD] 8KiB
+
+auth:
+  client: ClientAuthConfig           # §25.2.3 (issuer, token_endpoint?, audience, token_ttl, signing_keys_env|file,
+                                     #          federation[] {name, issuer, jwks_uri?, jwks_ca_file?, jwks_bearer_token_file?,
+                                     #          audience, condition?, client_id, clock_skew?}, clients[], clients_files[])
+  user: UserAuthConfig               # §25.3
+  control: ControlAuthConfig         # §25.4
+  authz:
+    default_call: cel-bool-expr      # [SD] "false"  (deny when an op defines no rule)
+    default_serve: cel-bool-expr     # [SD] "false"
+    default_cancel: cel-bool-expr    # [SD] '(caller.client.id != "" && caller.client.id == call.client_id) || (caller.scope != "" && caller.scope == call.scope)'
+  cel:
+    max_expression_length: int       # [SD] 4096
+    max_cost: int                    # [SD] 100000 evaluation cost units
+    eval_timeout: duration           # [SD] 10ms
+
+registry:
+  retained_revisions: int            # [SD] 20
+  ownership:
+    - prefix: string                 # package prefix, e.g. "acme.orders."
+      allow: cel-bool-expr           # over `control` identity, e.g. "'team-orders' in control.groups"
+
+quotas: [QuotaConfig]                # §26.1
+
+crypto:
+  payload_encryption:                # §27
+    provider: none | static | aws-kms          # default none
+    static: { keys_env | keys_file }
+    aws_kms:
+      key_id: string                 # ARN or alias
+      region: string
+      dek_scope: cluster | tenant | tenant_op  # [SD] tenant_op
+      tenant_keys: { <tenant>: key_id }        # requires dek_scope tenant|tenant_op (config check)
+    dek_rotation: { max_age: duration, max_uses: int }     # [SD] 1h, 16777216
+    dek_cache: { max_entries: int, ttl: duration }         # [SD] 10000, 5m
+
+observability:
+  otlp: { endpoint: url, protocol: grpc | http, headers_env|headers_file, sample_ratio: float }  # [SD] ratio 1.0 parent-based
+  metrics: { exemplars: bool, group_label: bool }          # defaults false, true
+  logs: { include_tenant: bool }     # [SD] true
+  trace_user_attributes: [name]      # attributes copied to spans (opt-in, PII); default []
+  log_user_attributes: [name]        # same for logs; default []
+
+audit:
+  store_in_backend: bool             # [SD] true
+  retention: duration                # [SD] 7d
+
+housekeeping:
+  reaper_interval: duration          # [SD] 1s
+  reaper_batch: int                  # [SD] 100
+  sweep_interval: duration           # [SD] 30s (backends with native_expiry MAY run less often, §22.3)
+  sweep_batch: int                   # [SD] 1000
+  poll_interval: duration            # [SD] 1s  fallback polling for calls/queues (§22.4)
+  contracts_poll_interval: duration  # [SD] 10s
+  dispatch_grace: duration           # [SD] 5s  watchdog: an ADMITTED call not dispatched by then is dispatched by a reaper (§11.5)
+  wait_recheck_interval: duration    # [SD] 2s  backend-driven waits re-check membership this often (§11.5)
+  stop_grace: duration               # [SD] default unset (strict L32/L33); optional bound on stopping attempts (§11.11)
+  claim_grace: duration              # [SD] 5s  minimum queue expiry (§11.5)
+  invoke_keepalive_interval: duration   # [SD] 30s application keepalive on Invoke/Attach (§6.6)
+
+sdk:
+  supported_minor_window: int        # 4  (L119)
+```
+
+`config check` validates: schema, uniqueness of listener names and binds, all CEL expressions compile and type-check against their environments, all `*_env`/`*_file` references resolve (unless `--no-secrets`), `heartbeat_interval ≤ lease_ttl / 3`, defaults within caps, every `expose` label of `defaults.op_policy` is served by some listener, glob syntax, quota definitions, crypto settings consistent.

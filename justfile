@@ -1,0 +1,60 @@
+# List the recipes
+default:
+    @just --list
+
+# Format every crate
+fmt:
+    cargo fmt --all
+
+# Check formatting without changing files
+fmt-check:
+    cargo fmt --all --check
+
+# Clippy on every target and feature, warnings denied
+lint:
+    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+# Enforce the crate dependency rules in docs/architecture/dependency-rules.toml
+arch:
+    cargo xtask arch
+
+# Unit, integration and doc tests, without the end-to-end suite
+test:
+    cargo nextest run --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn
+    cargo test --doc --workspace --all-features --locked
+
+# Tests of one crate, for example: just test-crate ostrel-core
+test-crate crate:
+    cargo nextest run --package {{crate}} --all-features --locked
+
+# Backend conformance tests
+conformance:
+    cargo nextest run --workspace --all-features --locked --no-tests=warn -E 'test(/conformance/)'
+
+# End-to-end tests (needs Docker)
+e2e:
+    cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn
+
+# API docs, rustdoc warnings denied
+doc:
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
+
+# Licences, advisories, bans and sources of every dependency
+deny:
+    cargo deny check
+
+# Line coverage of the test suite into lcov.info, with a summary (informational, not a gate)
+coverage:
+    cargo llvm-cov nextest --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn --no-report
+    cargo llvm-cov report --lcov --output-path lcov.info
+    cargo llvm-cov report --summary-only
+
+# Benchmarks
+bench:
+    cargo bench --workspace --all-features --locked --exclude ostrel-e2e
+
+# The done-gate: everything a change must pass
+ready: fmt-check lint arch test doc deny
+
+# Everything CI runs
+ci: ready e2e

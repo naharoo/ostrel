@@ -1,0 +1,69 @@
+# 12. Outcomes
+
+## 12.1 Outcome structure
+
+```proto
+message Outcome {
+  OutcomeCode code = 1;
+  Executed executed = 2;          // EXECUTED_UNSPECIFIED, NO, YES, UNKNOWN
+  RejectReason reject_reason = 3; // only for REJECTED
+  AppError app_error = 4;         // only for APP_ERROR
+  string detail = 5;              // sanitized human-readable detail (§12.6)
+  string detail_code = 6;         // machine code, e.g. "INVALID_RESPONSE", "PROGRESS_TIMEOUT", "DRAIN_TIMEOUT"
+  uint32 attempts = 7;            // attempts made
+  google.protobuf.Duration retry_after = 8;   // hint for THROTTLED / OVERLOADED / NO_RESPONDERS
+  string call_id = 9;             // empty for REJECTED/THROTTLED (no call created)
+}
+message AppError {
+  string type = 1;                // fully-qualified declared error message name
+  bytes payload = 2;              // encoded declared error message
+  bool retryable = 3;
+  string message = 4;             // optional human message from the handler
+}
+```
+
+## 12.2 Outcome catalogue
+
+Legend — *Level*: A = attempt-level (produced by a responder attempt), C = call-level only. *Executed*: of the attempt/call. *Dedup*: effect on the dedup record when this is the call's **final** outcome (§14.6). *Retry*: whether it may trigger a retry when listed in `retry_on` (§13).
+
+| Code | Level | Meaning | Executed | Dedup (final) | Retry-eligible |
+|---|---|---|---|---|---|
+| `OK` | A | Handler returned success. | YES | cache result | — |
+| `APP_ERROR` (non-retryable) | A | Handler returned a declared error. Deterministic. | YES | cache error | never |
+| `APP_ERROR` (retryable) | A | Handler returned a declared error with `retryable=true`, vouching nothing was committed. | NO (vouched) | release | `APP_ERROR_RETRYABLE` (AMO & ALO) |
+| `REJECTED` | C | Refused before dispatch (see reasons). | NO | no record | never |
+| `THROTTLED` | C | A caller quota rejected admission (§26). | NO | no record | `THROTTLED` (AMO & ALO) |
+| `OVERLOADED` | C/A | Registrations exist but none claimed the invocation before its queue expiry (capacity or group concurrency). | NO | release | `OVERLOADED` (AMO & ALO) |
+| `NO_RESPONDERS` | C/A | No live registration within `wait_for_responder` (or zero groups for broadcast). | NO | release | `NO_RESPONDERS` (AMO & ALO) |
+| `UNAVAILABLE` | C | Backend unreachable and the adapter **proves** the admission was never executed (§11.1). Nothing delivered, no record. | NO | no record | `UNAVAILABLE` (AMO & ALO; [ADR 0033](../adr/0033-unavailable-retry-safe-for-at-most-once.md)) |
+| `RESPONDER_LOST` | A | Attempt lease expired (responder silent: process died, network partition). | UNKNOWN | release | `RESPONDER_LOST` (ALO only); ALO redelivery first (§13.6) |
+| `RESPONDER_FAILED` | A | Handler threw/crashed in a live process; reply failed schema validation (`INVALID_RESPONSE`); undeclared error type; missed `progress_interval` (`PROGRESS_TIMEOUT`); responder drain timeout (`DRAIN_TIMEOUT`). | UNKNOWN | release | `RESPONDER_FAILED` (ALO only) |
+| `DEADLINE_EXCEEDED` | C/A | Call deadline passed (call-level, §11.9), `attempt_timeout` passed (attempt-level, `detail_code: ATTEMPT_TIMEOUT`, §13.4), or stream idle timeout (`IDLE_TIMEOUT`). Running attempts stop per §11.10. | NO / UNKNOWN | release (after the stop completes, §11.10) | attempt-level only: `ATTEMPT_TIMEOUT` [SD] (ALO only) |
+| `CANCELLED` | C | Explicit cancel (§17), or a broadcast branch stopped because the collect policy was satisfied (`COLLECT_SATISFIED`). `executed` per §12.5. | NO / UNKNOWN | release (after the stop completes, §11.10) | never |
+| `STREAM_INTERRUPTED` | C | A node under either side of a stream died, drained, or a Session carrying the stream dropped. | UNKNOWN | n/a | never |
+| `INCOMPLETE` | C | Broadcast collect policy not satisfied; branch outcomes included. | per branches | cache full set | never (branches retry individually) |
+| `IDEMPOTENCY_CONFLICT` | C | Same idempotency key (in scope) with a different request hash. | NO | unchanged | never |
+| `RESULT_EXPIRED` | C | Duplicate/attach found the call completed but its result is not retained (too large to cache, or retention elapsed). Contains original final code in `detail_code`. | YES/UNKNOWN (of original) | unchanged | never |
+| `INTERNAL` [SD] | C | Unexpected Ostrel error, or an ambiguous backend failure during admission (`BACKEND_AMBIGUOUS`, call_id returned for attach, §11.1), or undecryptable payload (`KEY_UNAVAILABLE`). | UNKNOWN | release (or unchanged if the record's state is unknown) | never |
+
+`RetryOn` includes `ATTEMPT_TIMEOUT = 8` (ALO only; [ADR 0036](../adr/0036-attempt-timeout-retry.md)).
+
+## 12.3 REJECTED reasons
+
+`UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `NOT_FOUND` (unknown op, not exposed on this listener, unknown call_id), `PAYLOAD_TOO_LARGE`, `UNSUPPORTED` (exchange pattern/dispatch/content type not supported on this listener), `POLICY_INVALID` (op marked INVALID, §7.3), `INCOMPATIBLE_CONTRACT` (registration only), `SDK_UNSUPPORTED` (SDK below support window, §30.9).
+
+## 12.4 Application errors
+
+- Declared in the op's `errors` list. Handlers return them via the generated typed error union; the SDK sends `AppError{type, payload, retryable, message}`.
+- The receiving node validates: `type` is declared for the op (else → `RESPONDER_FAILED/UNDECLARED_ERROR`), payload decodes as that type (else → `RESPONDER_FAILED/INVALID_RESPONSE`).
+- Any other exception/error escaping the handler → SDK reports `RESPONDER_FAILED` with sanitized detail.
+
+## 12.5 Call-level executed
+
+Per attempt: `OK`/non-retryable `APP_ERROR` → YES; retryable `APP_ERROR` → NO; claimed then lost/failed/timed-out/cancel-acked → UNKNOWN; never claimed → NO. The call's `executed` is the final attempt's value if YES; otherwise UNKNOWN if any attempt was UNKNOWN or YES; otherwise NO. For broadcast: per branch the same; call-level `executed` = YES if any branch YES, else UNKNOWN if any UNKNOWN, else NO.
+
+## 12.6 Error detail sanitization
+
+- `detail` strings from responders are truncated to 1 KiB [SD], control characters removed. Stack traces are never forwarded to callers; SDKs log them locally on the responder side.
+- `detail` generated by Ostrel never contains: token contents, secret values, internal hostnames/IPs, backend error messages (these are logged with the call_id instead, and the caller gets a generic detail plus `call_id`).
+- `REJECTED/PERMISSION_DENIED` details never reveal which CEL clause failed (logged at DEBUG on the node with call context).

@@ -1,0 +1,218 @@
+# 19. Backend abstraction
+
+## 19.1 Design rules (normative)
+
+1. **Semantic, atomic operations.** Each trait method performs one atomic state transition of Ostrel's state machines (call, attempt, registration, stream, dedup, quota). Backends implement them natively (Redis Lua scripts; a future Postgres adapter would use SQL transactions). There are no generic get/set/CAS primitives in the trait.
+2. **The core owns policy; the backend owns state.** Backends never evaluate CEL, never decide retries, never compute timeouts or backoff. When a transition depends on policy, the core computes the decision and passes it in (e.g. `Next::RetryAt(ts)`), and the backend applies it only if its preconditions still hold (optimistic concurrency on attempt identity).
+3. **Idempotent where retried.** Methods that nodes may retry after a timeout MUST be idempotent: repeating the same request yields the same result and no extra effect. This covers `admit` (by `call_id`: a replay returns the original `Admitted`/`Attached`/`Conflict`; a `Throttled` result changed nothing and is simply re-evaluated), `register` (by `reg_id`), `complete` (an exact replay — same attempt ref and result hash — returns the original `Completion`), `resolve` (stale-checked), `dispatch` (precondition-checked), `claim_invocations` (by `claim_id`: a replay within 60 s [SD] returns the same invocations), `append` (by seq + payload hash), `grant` (monotonic), `cancel`, `progress`, `put_revision`, `ack_expired`.
+4. **Backend time.** Every comparison against `expires_at`, deadlines, leases or quota windows happens inside the backend using its own clock. `now()` exposes that clock to nodes.
+5. **Lazy expiry for correctness.** Every read treats records whose `expires_at ≤ now` as absent. Deletion (sweeping, native TTL) is only an optimization.
+6. **Active expiry via claimable expiry index.** Anything that must *cause an action* when it expires is placed in an expiry index and handled by reapers through `claim_expired` (§19.4).
+7. **Notifications are hints.** Backends publish notifications on state changes; consumers MUST converge via polling if notifications are lost or unsupported.
+8. **Capabilities degrade gracefully, never change semantics.**
+9. **The conformance suite is the contract** (§19.6). A backend is correct iff it passes the suite.
+
+## 19.2 Capabilities
+
+```rust
+pub struct Capabilities {
+    pub native_expiry: bool,      // passive cleanup happens automatically (sweep may be infrequent)
+    pub notifications: bool,      // subscribe/notify supported; else nodes poll
+    pub durable: bool,            // survives process restart (memory: false)
+    pub multi_node: bool,         // safe with >1 node (memory: false)
+    pub max_value_bytes: u64,     // largest single stored payload
+}
+```
+
+## 19.3 The trait (normative signatures; Rust)
+
+```rust
+pub type Ts = i64;                       // backend time, unix epoch microseconds
+pub type Seq = u64;                      // global contracts change sequence
+
+#[async_trait::async_trait]
+pub trait Backend: Send + Sync + 'static {
+    // ── meta ──────────────────────────────────────────────────────────────
+    fn capabilities(&self) -> &Capabilities;
+    async fn now(&self) -> Result<Ts>;
+    async fn layout_version(&self) -> Result<Option<u32>>;
+    async fn migrate(&self, to: u32) -> Result<()>;                  // idempotent
+
+    // ── contracts (§9) ────────────────────────────────────────────────────
+    async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision>;
+        // PutRevision::Written{seq, revision} | Unchanged{revision} | SeqMismatch{current}
+    async fn delete_contract(&self, package: &str, expect_seq: Seq) -> Result<PutRevision>;
+    async fn contracts(&self, since: Seq) -> Result<ContractChanges>;   // latest revisions changed after `since`
+    async fn revision(&self, package: &str, rev: u32) -> Result<Option<Revision>>;
+    async fn revisions(&self, package: &str) -> Result<Vec<RevisionMeta>>;
+
+    // ── nodes ─────────────────────────────────────────────────────────────
+    async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()>;  // upsert + NODE_LEASE expiry
+    async fn node_leave(&self, node_id: &NodeId) -> Result<()>;
+    async fn nodes(&self) -> Result<Vec<NodeInfo>>;
+
+    // ── membership (§18) ──────────────────────────────────────────────────
+    async fn register(&self, r: Registration) -> Result<RegId>;       // idempotent by r.reg_id; re-binds session/node
+    async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;
+        // RegRenewal{reg_id, advertised_credits}; LeaseState::Ok{expires_at} | Gone
+    async fn deregister(&self, reg_id: &RegId) -> Result<()>;
+    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;    // GroupInfo{group, live_registrations, advertised_credits}
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>>;
+
+    // ── call state machine (§11–§17) ──────────────────────────────────────
+    async fn admit(&self, c: NewCall) -> Result<Admission>;
+        // atomic: EXACT quotas → dedup claim → call record (ADMITTED) → CallDeadline + Dispatch expiry entries
+        // idempotent by c.call_id (a replay returns the original Admitted/Attached/Conflict; Throttled is re-evaluated)
+        // Admission::Admitted{call_id} | Attached{call_id, record_state} | Conflict{call_id}
+        //          | Throttled{quota, retry_after}
+    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition>;
+        // ADMITTED → WAITING, or WAITING → WAITING (re-schedule, stale-checked);
+        // Wait expiry at recheck_at.unwrap_or(until); removes Dispatch entry
+    async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
+        // per-branch precondition: call not terminal/cancelled and target branch(es) ∈ {ADMITTED, WAITING, BACKOFF}
+        // (the call itself may be RUNNING when retrying one broadcast branch). → QUEUED.
+        // DispatchSpec{target, attempt, queue_expires_at, avoid_session, collect: Option<CollectRule>}
+        // Target::Group{branch, group} | Unassigned | Broadcast{groups}
+        // from BACKOFF the spec's attempt MUST equal the branch's current_attempt (already advanced by
+        // RetryAt/StopAndRetryAt); otherwise sets current_attempt = attempt.
+        // enqueues invocation(s), Queue expiry entries; removes Dispatch/Wait/RetryDue
+        // entries; notifies queue channels
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>>;
+        // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl}
+        // pops eligible queued invocations of the registration's (op, group) queues and the ops' unassigned
+        // queues (respecting an invocation's allowed_groups). An invocation is claimable only if its
+        // call/branch is non-terminal, not cancelled, its attempt == the branch's current_attempt, and its
+        // queue expiry has not passed; stale invocations are deleted. Honours group_max_in_flight using the
+        // limit for the claimer's group read from the candidate call's `group_limits` field (written at
+        // admission from the PolicySnapshot), and avoid_session. → RUNNING; creates attempt assignment, adds the
+        // attempt to the group in-flight set, AttemptLease (+ AttemptTimeout, Progress) expiry entries.
+        // Idempotent by claim_id (replay returns the same invocations).
+    async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
+        // responder-produced result; rules of §13.5 (first-wins, attempt currency, stopping).
+        // `next` = core-computed continuation if this result is a non-final current-attempt outcome:
+        // Next::Final | RetryAt(Ts). Completion::Accepted{final: bool} | AlreadyCompleted | Gone
+        // Every attempt-ending effect removes the attempt from the group in-flight set and its expiry entries.
+    async fn resolve(&self, r: Resolve) -> Result<Transition>;
+        // node/reaper-produced outcomes, each with core-computed Next:
+        // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired, WaitExpired, Deadline,
+        //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, Fail{outcome}}
+        //   + target (attempt ref or call/branch)
+        //   + Next::{Final, RetryAt, Redeliver{queue_expires_at}, Stop{pending_outcome}, StopAndRetryAt}
+        // Next::Stop / StopAndRetryAt put a running attempt into stopping (§11.10); a StopGrace entry is added
+        // if the call's stored stop_grace is set. Ends of non-current attempts never trigger a retry decision or
+        // redelivery; after ANY attempt end, if the branch has a pending outcome and no live attempt remains,
+        // the pending outcome becomes final (§11.10 step 5).
+        // preconditions checked against the attempt/branch identity; stale → Transition::Stale
+    async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
+        // renews attempt leases, records progress, re-homes session/node; returns RUNNING|CANCEL_REQUESTED{reason}|GONE
+    async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
+        // CancelRequest{reason, by}. No live attempt → queued invocations deleted, COMPLETED(CANCELLED,
+        // executed per §12.5); live attempts → cancel flag, every running attempt marked stopping with
+        // pending outcome CANCELLED (+StopGrace if the call's stop_grace is set), queued invocations deleted,
+        // CancelAttempt notifications; terminal or decided (broadcast) → no-op returning the outcome
+    async fn call(&self, id: &CallId) -> Result<Option<CallRecord>>;
+    async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>>;
+    async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
+    async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>>;
+
+    // ── streams (§16) ─────────────────────────────────────────────────────
+    async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()>;
+        // monotonic max; publishes StreamActivity on Call(call_id)
+    async fn stream_state(&self, s: &StreamRef) -> Result<StreamState>;
+        // {granted_seq, granted_bytes, last_seq, cum_bytes, closed: bool, call_terminal: bool}
+    async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult>;
+        // AppendResult::Ok | Duplicate | NoCredit | SeqConflict | Closed ; refreshes STREAM_IDLE expiry
+    async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>>;  // MAY trim < from_seq
+
+    // ── expiry (§22) ──────────────────────────────────────────────────────
+    async fn claim_expired(&self, kind: ExpiryKind, batch: u32, claim_ttl: Duration) -> Result<Vec<Expired>>;
+        // returns entries with expires_at ≤ now, hiding them for claim_ttl (visibility timeout)
+    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()>;   // remove without action
+    async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
+
+    // ── notifications (§22.4) ─────────────────────────────────────────────
+    async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream>;
+    async fn unsubscribe(&self, channels: &[Channel]) -> Result<()>;
+    async fn notify(&self, channel: Channel, event: Event) -> Result<()>;
+
+    // ── crypto & audit (§27, §28.4) ───────────────────────────────────────
+    async fn put_dek(&self, dek: WrappedDek) -> Result<()>;                  // idempotent by dek_id
+    async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>>;
+    async fn append_audit(&self, e: AuditEvent) -> Result<()>;
+    async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>>;
+}
+```
+
+Relative to the method set sketched during design (capabilities, now, put_revision, contracts, node_heartbeat, register, renew, deregister, members, admit, dispatch, claim_invocations, complete, progress, cancel, call, append/read, claim_expired, sweep, subscribe/notify), this spec adds methods needed to make every transition semantic and atomic: `wait`, `resolve` (node/reaper outcomes), `grant` and `stream_state` (stream credits), `ack_expired`, read-only listing methods for the control plane, contract deletion/history, DEK and audit storage, layout/migrate. All follow §19.1.
+
+Key types (abbreviated; full definitions in `ostrel-backend/src/types.rs`):
+
+```rust
+pub struct NewCall {
+    pub call_id: CallId, pub op: OpId, pub record: CallRecordInit,   // everything in §11.7 known at admission
+    pub deadline: Ts, pub dedup: Option<DedupSpec>, pub quotas: Vec<QuotaCheck>,
+}
+pub struct DedupSpec { pub scope_hash: [u8;32], pub key_hash: [u8;32], pub request_hash: [u8;32] }
+pub enum QuotaCheck {
+    Rate { name: String, key_hash: [u8;32], rate_per_second: f64, burst: u32 },
+    Concurrency { name: String, key_hash: [u8;32], max_in_flight: u32 },   // slot held until call terminal
+}
+pub struct AttemptRef { pub call_id: CallId, pub branch: String, pub attempt: u32 }
+pub enum AttemptResult {
+    Ok { result: Bytes }, AppError { err: AppErrorBlob, retryable: bool },
+    Failed { detail: String, detail_code: String }, Cancelled,
+}
+pub enum Next {
+    Final,                                   // final for the branch — unless another attempt is still live, in
+                                             // which case it becomes the pending outcome (§11.10 step 4a)
+    RetryAt(Ts),                             // attempt ended; current_attempt += 1; retries += 1; BACKOFF; RetryDue
+    Redeliver { queue_expires_at: Ts },      // attempt ended (lease lost); current_attempt += 1 and enqueued now,
+                                             // same group; redeliveries += 1 (retries unchanged)
+    Stop { pending_outcome: Outcome },       // attempt stays live but stopping; branch gets pending outcome
+    StopAndRetryAt(Ts),                      // attempt stays live but stopping (non-current); current_attempt += 1;
+                                             // retries += 1; BACKOFF; RetryDue at ts (attempt/progress timeout)
+}
+pub struct CollectRule { pub policy: CollectPolicy, pub quorum: u32 }   // stored on the call; applied as counting
+pub struct Invocation {
+    pub attempt_ref: AttemptRef, pub op: OpId, pub revision: u32, pub exchange_pattern: ExchangePattern,
+    pub deadline: Ts, pub attempt: u32, pub idempotency_key: Option<String>, pub payload: Bytes /* maybe encrypted */,
+    pub metadata: Vec<(String,String)>, pub forward: ForwardBlob, pub trace: TraceContext,
+    pub lease_expires_at: Ts,
+}
+pub enum ExpiryKind {
+    NodeLease, Dispatch, AttemptLease, AttemptTimeout, Progress, StopGrace,
+    Queue, Wait, RetryDue, CallDeadline, StreamIdle,
+}
+pub enum SweepKind { Calls, Results, Dedup, Streams, Registrations, Nodes, Revisions, Deks, Audit, Quotas }
+pub enum Channel { Contracts, Membership, Queue{op: OpId, group: String /* "*" = unassigned */}, Call(CallId), Node(NodeId) }
+pub enum Event {
+    ContractsChanged{seq: Seq}, MembershipChanged{op: OpId},
+    Enqueued{op: OpId, group: String},
+    CallChanged{call_id: CallId, state: CallState},          // terminal, progress, branch result, stream activity, cancel
+    CancelAttempt{attempt: AttemptRef, reason: String},      // to the node holding the attempt's session
+    StreamActivity{stream: StreamRef},
+}
+```
+
+Transitions that change call state publish `CallChanged` on `Call(call_id)`; dispatch publishes `Enqueued` on `Queue{op, group}`; register/deregister/expiry publish `MembershipChanged`; cancel of a running attempt publishes `CancelAttempt` on `Node(attempt.node_id)`. Publishing happens inside the atomic transition where the backend supports it, otherwise immediately after.
+
+## 19.4 Expiry claiming
+
+- `claim_expired(kind, batch, claim_ttl)` atomically selects up to `batch` entries with `expires_at ≤ now` and re-schedules each to `now + claim_ttl` (hidden while being processed). It returns `Expired{id, kind, subject}`.
+- The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on).
+- If a node dies mid-processing, the entry reappears after `claim_ttl` [SD: 30 s] and another node handles it. Transitions are idempotent/stale-checked, so double handling is harmless.
+
+## 19.5 Errors
+
+`BackendError::{NotExecuted, Ambiguous, Conflict, Invalid, Internal}`:
+- `NotExecuted`: the adapter can prove the operation had no effect (e.g. no connection, command never written to the socket).
+- `Ambiguous`: timeout or connection loss after sending; the operation may or may not have executed.
+
+Since every mutating method is idempotent (§19.1 rule 3), nodes retry both kinds with jittered backoff (max 3 tries within `3 × backend.redis.command_timeout`, capped by the call deadline [SD]) using the **same** identifiers (`call_id`, `claim_id`, attempt refs). If retries are exhausted: for `admit`, see §11.1 (`UNAVAILABLE` only if the last error is `NotExecuted`, else `INTERNAL/BACKEND_AMBIGUOUS` with the call_id); for `dispatch`, the `Dispatch` watchdog finishes the job; for `claim_invocations`, any invocations claimed but never delivered simply hit their attempt lease (`RESPONDER_LOST`/redelivery) — acceptable because they never reached a handler, and for AT_MOST_ONCE the attempt's `executed` is recorded as `UNKNOWN` conservatively.
+
+## 19.6 Conformance suite
+
+- Lives in `ostrel-backend` as a public test harness: `pub async fn run_conformance<B: BackendFactory>(factory)`. Each adapter crate runs it in CI (`memory` always; `redis` against a Redis/Valkey container via testcontainers).
+- Uses a controllable clock: the memory backend accepts an injected `Clock`; for Redis, tests advance time by adjusting the `now` offset used by the adapter's test mode (scripts receive time via an optional argument that is honoured only when compiled with `test-clock` feature) [SD].
+- Fault injection: dropped notifications (subscription returns nothing), node death between claim and transition (claim then drop), duplicate method invocations, backend unavailability for N calls.
+- Test catalogue: Appendix F. Every method has positive, negative, concurrency (parallel racing callers on multiple simulated nodes) and expiry tests.

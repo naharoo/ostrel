@@ -1,0 +1,10 @@
+# 20. In-memory backend (`ostrel-backend-memory`)
+
+- All state in one `parking_lot::Mutex<State>` [SD] (or `tokio::sync::Mutex`; methods are short and never await while holding the lock). Each method runs entirely under the lock ⇒ atomic.
+- Clock: the `Clock` port (`trait Clock { fn now(&self) -> Ts; }` with `SystemClock` and `ManualClock`, tests advance it) is defined in `ostrel-backend`; the memory adapter takes one by injection.
+- Expiry indexes: `BTreeMap<(Ts, ExpiryId), ExpiryKind>` per kind; `claim_expired` moves entries to `now + claim_ttl`.
+- Queues: `VecDeque` per `(op, group)` plus unassigned per op.
+- Notifications: `tokio::sync::broadcast` per channel family; lossy by nature (tests also exercise polling).
+- `sweep` deletes expired records (no native expiry) — capability `native_expiry = false`.
+- Capabilities: `notifications: true, durable: false, multi_node: false`.
+- Used by `ostrel dev`, unit/integration tests, and SDK test kits.

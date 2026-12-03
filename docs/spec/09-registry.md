@@ -1,0 +1,130 @@
+# 9. Registry
+
+## 9.1 Unit of registration
+
+A **contract** is one protobuf package (`acme.orders.v1`). A push carries a `FileDescriptorSet` containing every file of that package **and its full transitive dependency closure** (e.g. `acme/common/v1/money.proto`, `ostrel/options.proto`, `google/protobuf/*.proto`). Each revision is materialized at runtime as **its own `prost_reflect::DescriptorPool`**, so two contracts may embed different versions of a shared package without conflict. There is no global type namespace.
+
+Only files belonging to the pushed package may contain services that become ops. Services in dependency files are ignored (they belong to their own contracts).
+
+## 9.2 Canonical form and content hash
+
+Before hashing or storing, the descriptor set is canonicalized:
+1. remove `source_code_info` from every file;
+2. ensure every field has `json_name` populated (compute the default lowerCamel name when absent);
+3. sort files by name; keep messages/fields in declaration order;
+4. serialize with deterministic protobuf encoding.
+
+`content_hash = "sha256:" + hex(SHA-256(canonical bytes))`. SDK codegen MUST embed the canonical descriptor set (and hash) of the contract it was generated from (§30.8), using the same algorithm, so hashes compare equal.
+
+## 9.3 Revisions
+
+- Revision numbers are per contract, starting at 1, incremented by 1 on every accepted push whose content hash differs from the latest. Pushing identical content is a no-op returning the existing revision.
+- The backend also maintains a **global change sequence** (`Rev` in the backend API) incremented on every revision write, deprecation change or deletion, so nodes can fetch "everything since seq N".
+- Retention: the latest `registry.retained_revisions` revisions per contract are kept (for diff/rollback/UI); older ones are deleted by the sweeper, but never before `caps.max_timeout + max(caps.max_result_retention, caps.max_dedup_window) + 1 d` has passed since they stopped being the latest. If a call nevertheless references a revision that is gone (e.g. a call that outlived its deadline without `stop_grace`), nodes validate/transcode with the **latest revision of the same contract**, which is compatible within the major version (§9.7) [SD]. The latest revision is never deleted except by contract deletion.
+
+## 9.4 Storage and distribution
+
+- Revisions are stored in the backend (`put_revision`, §19.3) with: package, revision, content_hash, canonical descriptor bytes, pushed_by (control principal), pushed_at, force flag, change summary.
+- Each node holds all latest revisions (and pools) in memory. Nodes learn about changes by subscribing to the `contracts` notification channel and by polling `contracts(since: last_seq)` every `housekeeping.contracts_poll_interval`.
+- A newly pushed revision takes effect on each node as soon as that node loads it (eventual consistency, typically < 1 s with notifications, ≤ poll interval otherwise). Calls already admitted keep the revision and policy they snapshotted.
+
+## 9.5 Push and check flow
+
+`POST /api/v1/contracts:check` and `POST /api/v1/contracts:push` (§29.1) accept `{ package, descriptor_set (base64 or binary multipart), force?: bool }`. `ostrel contract check|push` builds the descriptor set from `.proto` files using a pure-Rust compiler (`protox` [SD]) with include paths (`-I`) or accepts a prebuilt `--descriptor-set file.binpb` (e.g. from `buf build -o`).
+
+Both endpoints run the **same validation pipeline**; `check` stops before writing:
+
+1. **Parse & link**: the set decodes, all imports are present, a descriptor pool builds. The requested package exists in the set.
+2. **Ownership**: the control principal satisfies the `allow` CEL of the longest matching `registry.ownership` prefix (no matching prefix ⇒ only `admin` may push) [SD].
+3. **Naming**: package version segment (§8.2); group names in options match `^[a-z0-9][a-z0-9._-]{0,62}$` [SD]; quota names unique per op.
+4. **Options**: every `(ostrel.op)` / `(ostrel.service_defaults)` parses; no unknown fields inside them.
+5. **Effective policy** resolution (§7.2) with the current cluster config, then the **semantic rules** (§9.6).
+6. **CEL**: every expression compiles and type-checks in its environment (§25.6), including request-field references against the request message type.
+7. **Caps** (§7.3).
+8. **Servability** (§24.8): for every op and every label in its effective `expose`, at least one listener serving that label supports the op's exchange pattern and dispatch.
+9. **Breaking-change check** (§9.7) against the latest revision, unless this is the first revision. A failure can be overridden only by `force: true` with role `admin`; forced pushes are audited.
+10. **Write** (push only): `put_revision` with optimistic concurrency (`expect_prev` = latest seq seen); on conflict, re-run from step 9 once, then fail with `409`.
+
+Response: `{ ok, revision?, content_hash, errors: [{path, code, message}], warnings: [...] , diff_summary }`. Error paths use descriptor element names, e.g. `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`. The CLI maps them back to file/line using the source info it compiled locally.
+
+## 9.6 Semantic validation rules
+
+Each rule has a stable code (used in error responses). Rule codes in this section and §9.7 are immutable identifiers: never renamed, renumbered or reused; new rules get new codes ([ADR 0025](../adr/0025-comment-policy.md)).
+
+| Code | Rule |
+|---|---|
+| `ALO_REQUIRES_UNARY` | `delivery: AT_LEAST_ONCE` ⇒ exchange pattern `REQUEST_RESPONSE`. |
+| `ALO_REQUIRES_IDEMPOTENCY` | `AT_LEAST_ONCE` ⇒ `idempotency.source` set. |
+| `IDEMPOTENCY_REQUIRES_UNARY` | `idempotency` set ⇒ `REQUEST_RESPONSE`. |
+| `IDEMPOTENCY_FIELD` | `key_field` path resolves through singular message fields to a singular scalar field of type `string`, `bytes`, or any integer type; not `repeated`, not a map. |
+| `DEDUP_WINDOW_LT_TIMEOUT` | `idempotency.window ≥ timeout`. |
+| `BROADCAST_REQUIRES_UNARY` | `dispatch: BROADCAST` ⇒ `REQUEST_RESPONSE`. |
+| `GROUP_SELECTION_UNICAST_ONLY` | `group_selection` set (non-default) ⇒ `UNICAST`. |
+| `PREFERRED_NEEDS_GROUPS` | `PREFERRED` ⇒ `preferred` non-empty. |
+| `TARGET_ONLY_TARGETED` | `group_selection.target` ⇒ `mode: TARGETED`. |
+| `COLLECT_BROADCAST_ONLY` | non-`ALL` collect policy ⇒ `BROADCAST`. |
+| `QUORUM_VALUE` | `QUORUM` ⇒ `quorum ≥ 1`. (At runtime, quorum > snapshot size ⇒ `INCOMPLETE` once all branches finish.) |
+| `RETRY_SAFETY` | `AT_MOST_ONCE` ⇒ `retry_on ⊆ {NO_RESPONDERS, THROTTLED, OVERLOADED, APP_ERROR_RETRYABLE, UNAVAILABLE}`. |
+| `RETRY_STREAMS` | streaming exchange patterns ⇒ `max_attempts == 1`. |
+| `RETRY_VALUES` | `max_attempts ≥ 1`; `backoff.initial > 0`; `multiplier ≥ 1.0`; `max ≥ initial`. |
+| `ATTEMPT_TIMEOUT` | `attempt_timeout ≤ timeout`. |
+| `WAIT_LT_TIMEOUT` | `wait_for_responder < timeout`. |
+| `PROGRESS_INTERVAL` | `progress_interval ≥ 5s` [SD] and `< timeout`. (SDKs send progress immediately, coalesced to ≤ 1/s, §18.7; the 5 s floor leaves margin for coalescing and network/backend latency.) |
+| `SCOPE_IDENTITY_ONLY` | `idempotency.scope` may only reference identity variables (`client`, `user`, `tenant`, `op`), never `request` — scopes must be recomputable for attach/cancel, which have no request. |
+| `STREAM_OPTIONS_STREAMING_ONLY` | `stream` options on a `REQUEST_RESPONSE` op ⇒ **warning** (ignored). |
+| `STREAM_ALO` | streaming ⇒ `AT_MOST_ONCE`. |
+| `ERRORS_RESOLVE` | every `errors` entry resolves to a message type in the pool; no duplicates. |
+| `QUOTA_DEFINITION` | RATE ⇒ `rate_per_second > 0`, `burst ≥ 1`; CONCURRENCY ⇒ `max_in_flight ≥ 1`. |
+| `REDELIVERIES_ALO_ONLY` | `max_redeliveries` set on an `AT_MOST_ONCE` op ⇒ warning (ignored). |
+| `TOKEN_FORWARD` | none (any op may set it); warning if the op has `expose` containing a label whose listener has `accept_user_auth: false`. |
+
+## 9.7 Breaking-change rules
+
+The checker compares the previous latest revision (old) with the candidate (new), over every type **reachable** from any op's request, response, declared errors, and from those types' fields, plus every service/rpc of the package. Rules (stable codes; model: buf's `WIRE_JSON` category, slightly stricter on types [SD]):
+
+| Code | Breaking when |
+|---|---|
+| `MESSAGE_DELETED` | a reachable message no longer exists. |
+| `FIELD_DELETED` | a field is removed and its number is not reserved **and** its name is not reserved. |
+| `FIELD_NUMBER_REUSED` | a field number reserved/removed before is reused with different name or type. |
+| `FIELD_TYPE_CHANGED` | scalar type, message type (full name) or enum type of a field changed. |
+| `FIELD_CARDINALITY_CHANGED` | singular ↔ repeated ↔ map, or explicit-presence (`optional`) changed. |
+| `FIELD_NAME_CHANGED` | `name` or `json_name` changed (JSON compatibility). |
+| `FIELD_ONEOF_CHANGED` | a field moved into, out of, or between oneofs. |
+| `ENUM_DELETED` | a reachable enum no longer exists. |
+| `ENUM_VALUE_DELETED` | a value removed without reserving its number and name. |
+| `ENUM_VALUE_CHANGED` | a value's name for a given number changed. |
+| `RPC_TYPES_CHANGED` | an rpc's request or response type changed. |
+| `EXCHANGE_PATTERN_CHANGED` | `stream` keywords changed. |
+| `DISPATCH_CHANGED` | effective dispatch changed (UNICAST ↔ BROADCAST). [SD] |
+| `RPC_DELETED` | an rpc or service is removed while it has live registrations or in-flight calls (§9.10). Removal is otherwise allowed and recorded. |
+
+Non-breaking (allowed): adding messages, fields, enum values, rpcs, services; changing any other option (timeouts, retries, delivery mode, idempotency, authz, expose, errors…), subject to §9.6; marking deprecated. Policy changes apply to new calls only.
+
+## 9.8 Responder compatibility at registration
+
+A `Register` frame (§23.4) carries the responder's **canonical descriptor set** of its contract (as embedded by codegen) and its content hash. Ostrel caches descriptor sets by hash. A registration is accepted only if, for the latest revision `L` of that contract and the responder's set `R`:
+
+- every op being registered exists in both `L` and `R` with identical request/response type names and exchange pattern; and
+- `breaking_check(old=R, new=L)` passes **or** `breaking_check(old=L, new=R)` passes (the responder is an older compatible revision, or a newer additive one).
+
+Otherwise the registration is rejected with `INCOMPATIBLE_CONTRACT` and the list of violations. Unknown fields are preserved end-to-end on the protobuf path, so mixed revisions interoperate.
+
+## 9.9 Startup re-validation
+
+At node startup (and whenever a revision is loaded), every op's effective policy is re-resolved against the current config. Ops that now violate caps or semantic rules are marked **INVALID** (§7.3). Ops whose `expose` labels are no longer servable are also INVALID for that label only (calls via other listeners still work).
+
+## 9.10 Lifecycle: deprecation, removal, deletion
+
+- **Deprecation**: via standard `deprecated` option in a new revision. Effects: gRPC `Accepted` frame carries `deprecated: true`; HTTP responses carry `Deprecation: true` [SD header name per RFC 9745]; SDKs log a WARN once per op per process; metric `ostrel_deprecated_calls_total{op}`.
+- **Removing an rpc/service** in a new revision is allowed only if `members(op)` is empty and no non-terminal call exists for the op (checked via backend at push time). Otherwise `RPC_DELETED`.
+- **Deleting a contract** (`DELETE /api/v1/contracts/{package}`, admin): same conditions for all its ops; deletes all revisions; recorded in the audit log and the global change sequence.
+
+## 9.11 Unknown fields
+
+- Protobuf payloads: unknown fields are **passed through untouched** (a caller slightly ahead of the registry still works). Validation never fails solely on unknown fields.
+- JSON payloads (HTTP edge): unknown JSON keys are **rejected** (`REJECTED/INVALID_ARGUMENT`) unless the op sets `json_unknown_fields: IGNORE`.
+
+## 9.12 Request/response validation
+
+"Schema validation" means: (1) the payload decodes against the message descriptor of the call's snapshotted revision (protobuf binary; or JSON via the proto3 JSON mapping); (2) size limits; (3) **[SD]** the following `buf.validate` (protovalidate) standard constraints, if present on fields, are enforced natively: `required`, string `min_len`/`max_len`/`pattern`/`in`/`not_in`, integer and float `gt`/`gte`/`lt`/`lte`/`const`, `repeated.min_items`/`max_items`, `enum.defined_only`, bytes `min_len`/`max_len`. Other protovalidate rules (CEL-based custom constraints) are ignored in v1 with a registration **warning**. Requests are validated by the node at admission; results by the node receiving them in `complete` (failure → `RESPONDER_FAILED` with detail `INVALID_RESPONSE`); stream items per §16.6.

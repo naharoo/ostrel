@@ -1,0 +1,147 @@
+# 30. SDKs & codegen
+
+## 30.1 Architecture
+
+Each SDK has two layers:
+1. **Runtime** (`ostrel-sdk` crate, `io.ostrel:ostrel-sdk`, `@ostrel/sdk`, `ostrel` PyPI): connection management to a gRPC listener (one HTTP/2 connection pool; one `Invoke` stream per call; one `Session` per process when serving), client auth and token refresh, transparent re-attach, Session protocol (registrations, credits, heartbeats, resume, re-auth, drain), stream credit management, tracing propagation, capability negotiation.
+2. **Generated stubs** (from `protoc-gen-ostrel`): a typed **client** per service and a **handler interface** per service, typed declared-error unions per op, and the embedded canonical descriptor set.
+
+## 30.2 Configuration (all SDKs)
+
+| Setting | Env var | Default |
+|---|---|---|
+| endpoint | `OSTREL_ENDPOINT` | — (required), e.g. `http://ostrel.ostrel.svc:7700` |
+| token endpoint | `OSTREL_TOKEN_ENDPOINT` | `<endpoint>/oauth2/token` |
+| auth method | `OSTREL_AUTH` | `federation` if the assertion file exists, else error |
+| federation assertion file | `OSTREL_CLIENT_ASSERTION_FILE` | `/var/run/secrets/ostrel/token` |
+| client id | `OSTREL_CLIENT_ID` | optional for federation |
+| client secret | `OSTREL_CLIENT_SECRET` | for `client_secret` |
+| private key | `OSTREL_PRIVATE_KEY_FILE` (+ `OSTREL_KEY_ID`) | for `private_key_jwt` |
+| TLS | `OSTREL_TLS_CA_FILE` | system roots / plaintext inside the mesh |
+
+Programmatic configuration overrides env vars.
+
+## 30.3 Token management
+
+Fetch a token at startup; refresh at 2/3 of its lifetime (federation: re-read the projected token file each time); push `ReAuth` on open Sessions after refresh; on `UNAUTHENTICATED` from an RPC start, refresh once and retry the RPC start once.
+
+## 30.4 Reliability behaviour
+
+- Reconnect with exponential backoff (100 ms → 10 s, full jitter).
+- **Unary calls**: if the `Invoke` stream breaks (or `Moved` is received) after `Accepted`, the SDK attaches (`Attach`) on a new stream with the same call_id and the remaining time to the original deadline, transparently to the application. If it breaks before `Accepted`: resubmit only if the call has an idempotency key (field or SDK-generated header key) — the resubmission attaches via dedup; otherwise surface an `UNAVAILABLE`-class error (`executed` unknown) [SD].
+- **Streams**: no transparent recovery; surface `STREAM_INTERRUPTED`.
+- **Sessions**: reconnect and resume (§18.2); keep running in-flight unary handlers; abort streaming handlers; re-send pending results (`ResultAck{retry:true}` handling).
+- The SDK never retries calls on its own beyond the above; retries are Ostrel's job (policy-driven).
+
+## 30.5 Caller API (normative shape; idiomatic per language)
+
+Rust:
+```rust
+let ostrel = ostrel_sdk::Client::from_env().await?;
+let orders = OrdersClient::new(&ostrel);
+
+// request-response
+let res: Result<CreateOrderResponse, CallError<CreateError>> = orders
+    .create(req)
+    .on_behalf_of(user_jwt)
+    .timeout(Duration::from_secs(10))          // tighten only
+    .metadata("x-ostrel-meta-region", "eu")
+    .await;
+match res {
+    Ok(r) => …,
+    Err(CallError::App(CreateError::InsufficientStock(e))) => …,   // declared, typed
+    Err(CallError::Ostrel(o)) => match o.code { OutcomeCode::DeadlineExceeded => …, _ => … },
+}
+
+// long call with handle
+let h = orders.export(req).start().await?;        // returns after Accepted
+println!("{}", h.call_id());
+let r = h.result().await;                          // or h.cancel("user aborted").await, h.detach()
+let h2 = ostrel.attach::<ExportResponse>(call_id).await?;
+
+// broadcast
+let mut branches = quotes.quote_all(req).branches().await?;   // Stream<Item = BranchResult<QuoteResponse, QuoteError>>
+let all = quotes.quote_all(req).collect().await?;             // Collected { outcome, branches: Vec<…> }
+
+// request-stream
+let mut s = orders.watch(req).await?;              // impl Stream<Item = Result<OrderEvent, _>>; credits granted as consumed
+// stream-request / channel
+let (tx, rx) = orders.sync().open().await?;        // tx: Sink<Item>; rx: Stream / final response future
+```
+
+Java 21+: blocking API on virtual threads plus `CompletableFuture` variants (`createAsync`); streams as `Iterator`/`Stream` with blocking pulls; typed errors as sealed interfaces with records; `CallException` carrying the `Outcome`. No reactive framework dependency.
+
+TypeScript (Node 20+): `await orders.create(req, { onBehalfOf, timeoutMs })`; returns a discriminated union or throws `OstrelCallError` [SD: returns `Result`-like union by default, `throwOnError` option]; streams as `AsyncIterable`; `start()` returns a `CallHandle`.
+
+Python 3.10+: asyncio API (`await orders.create(req, on_behalf_of=…)`), async iterators for streams, typed errors as exception subclasses per declared error; a thin sync wrapper (`ostrel.sync`) running an event loop in a background thread.
+
+## 30.6 Generated client stubs
+
+- One method per op; request-response methods return the typed response or `CallError<OpError>` where `OpError` is the union of declared errors.
+- **Idempotency**: for `key_field` ops, the stub validates the field is present/non-empty before sending (local `INVALID_ARGUMENT` otherwise). For `key_header` ops with `AT_LEAST_ONCE`, the stub requires either an explicit `.idempotency_key(..)` or auto-generates a UUIDv4 per logical call (reused on SDK resubmission).
+- `TARGETED` ops expose `.target_group(..)` (omitted when the op's policy defines `target`).
+- Deprecated ops are annotated (`#[deprecated]`, `@Deprecated`, JSDoc `@deprecated`, `warnings.warn`).
+- Each generated module embeds the canonical descriptor set and its hash (§9.2) for responder registration, and declares its required runtime version range; the runtime checks it at load/startup and fails fast on mismatch.
+
+## 30.7 Responder API
+
+Rust:
+```rust
+struct MyOrders { db: Db }
+
+#[async_trait]
+impl OrdersHandler for MyOrders {
+    async fn create(&self, ctx: Ctx, req: CreateOrderRequest) -> Result<CreateOrderResponse, CreateError> {
+        // ctx.call_id(), ctx.attempt(), ctx.idempotency_key(), ctx.deadline(),
+        // ctx.client(), ctx.user(), ctx.tenant(), ctx.metadata(), ctx.forwarded_token()
+        if self.db.exists(&req.order_id).await? { return Err(CreateError::OrderAlreadyExists(..)); }
+        …
+    }
+    async fn export(&self, ctx: Ctx, req: ExportRequest) -> Result<ExportResponse, ExportError> {
+        for (i, chunk) in work.enumerate() {
+            if ctx.is_cancelled() { return Err(ctx.cancelled_error()); }   // reports CANCELLED
+            ctx.progress(Some(pct(i)), "exporting");                       // counts for progress_interval
+            …
+        }
+    }
+    async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), WatchError> {
+        while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
+        Ok(())
+    }
+}
+
+ostrel.serve(MyOrders { db })
+    .group("billing")
+    .only(&[Orders::CREATE, Orders::EXPORT])     // optional subset
+    .capacity(8)
+    .drain_timeout(Duration::from_secs(60))
+    .label("zone", "eu-west-1a")
+    .run().await?;
+```
+
+- Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
+- Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`.
+- Heartbeats are automatic; `ctx.progress` is explicit.
+- Java handlers run on virtual threads; TS handlers are async functions; Python handlers are coroutines.
+
+## 30.8 Codegen plugin (`protoc-gen-ostrel`)
+
+- Invocation: `ostrel` binary via symlink `protoc-gen-ostrel` (§5.1). Usable from `protoc` (`--ostrel_out=lang=java:gen/`) and `buf generate` (plugin `local: protoc-gen-ostrel`, `opt: [lang=ts]`).
+- Parameters: `lang=rust|java|ts|python` (required); `rust_messages_path=crate::pb` (Rust: where prost types live); `java_package` override; `ts_import_extension=.js|none`; `python_package`.
+- Message types are generated by each language's standard generator, which the user runs alongside: Rust `prost` (prost-build), Java `protobuf-java`, TypeScript `@bufbuild/protobuf` (protobuf-es v2) [SD], Python official `protobuf` (+ `.pyi`). Ostrel stubs import those types.
+- Rust users may alternatively generate stubs in `build.rs` via the `ostrel-codegen` library hooked into `prost_build::Config::service_generator`.
+- Output per service: client stub, handler interface/trait, declared error unions, op constants, embedded descriptor set + hash, runtime version requirement.
+- The plugin computes the canonical descriptor set from `CodeGeneratorRequest.proto_file` (source info stripped, json_name normalized) exactly as the registry does (§9.2).
+
+## 30.9 Versioning & compatibility
+
+- Ostrel binary and all SDKs share one semver version line.
+- Gateway protocol: `ostrel.gateway.v1`; only compatible changes within v1; a breaking change introduces `ostrel.gateway.v2` served side by side during a deprecation period.
+- **Capability negotiation**: `Hello.capabilities` / `Welcome.capabilities`, and the `ostrel-sdk` / `ostrel-capabilities` metadata headers on every RPC (§23.1), list optional features; a feature is used only if both sides list it. v1 capability names: `resume`, `progress`, `broadcast`, `streams`, `stream_bytes_credits`, `cancel_by_key`, `moved`, `attach`. Older SDKs keep working without newer features.
+- **Support window**: an Ostrel release with minor `M` (same major) treats SDK minors `≥ M−4` as `SUPPORTED`; `M−6 ≤ minor < M−4` as `DEPRECATED` (works, `Welcome.sdk_status = DEPRECATED`, logged, shown in UI) [SD tiering]; older as unsupported → rejected with `REJECTED/SDK_UNSUPPORTED`. SDK versions per client are visible in the Control plane (registrations list, nodes' connection stats).
+- Generated code declares its required runtime range and fails fast on mismatch.
+
+## 30.10 Test kits
+
+- Rust: `ostrel-testkit` starts an in-process node with the in-memory backend (`ostrel dev` equivalent), permissive auth, and a manual clock option; helpers to register handlers and assert calls.
+- Java/TS/Python: test kits start the `ostrel` container (`ostrel dev`) via Testcontainers (or a local binary if `OSTREL_BIN` is set), push contracts from the generated descriptor sets, and expose a configured client.

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Edits to quality configuration, and edits that change a Cargo.toml lint table, ask the user first.
+  "permissions": [
+    { "action": "rust_lint_config", "resource": "*", "effect": "ask" },
+    { "action": "edit", "resource": "*clippy.toml", "effect": "ask" },
+    { "action": "edit", "resource": "*rustfmt.toml", "effect": "ask" },
+    { "action": "edit", "resource": "*rust-toolchain", "effect": "ask" },
+    { "action": "edit", "resource": "*rust-toolchain.toml", "effect": "ask" },
+    { "action": "edit", "resource": "*deny.toml", "effect": "ask" },
+    { "action": "edit", "resource": "*.rust-agent.env", "effect": "ask" },
+    { "action": "edit", "resource": "*.agents/hooks/rust-agent-check.sh", "effect": "ask" },
+    { "action": "edit", "resource": "*.opencode/plugins/rust-guard.ts", "effect": "ask" },
+    { "action": "edit", "resource": "*docs/architecture/dependency-rules.toml", "effect": "ask" }
+  ]
+}

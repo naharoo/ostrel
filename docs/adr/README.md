@@ -1,0 +1,67 @@
+# Architecture Decision Records
+
+This directory records every product and implementation decision for Ostrel that the code and spec must follow. Each Architecture Decision Record (ADR) states one decision, the context that forced it and its consequences.
+
+## Format
+
+ADRs use a lightweight MADR format; copy [template.md](template.md):
+
+- `# NNNN. Title`
+- `- Status: Proposed | Accepted | Superseded by [NNNN](…) | Amended by [NNNN](…)`
+- `- Date: YYYY-MM-DD`
+- `## Context`, `## Decision`, `## Consequences`, and optionally `## Alternatives considered`.
+
+File names are `NNNN-kebab-case-title.md`.
+
+## Rules
+
+- **Numbers** are four digits, assigned sequentially and never reused, even for rejected or withdrawn ADRs.
+- **One decision per ADR** from ADR 0020 onward.
+- **Accepted ADRs are immutable.** The only allowed edit is appending an "Amended by" or "Superseded by" note to the Status line. To change a decision, write a new ADR that amends or supersedes it and link both ways.
+- **Founding ADRs 0001–0019** migrate the former product-owner decisions ledger (`DECISIONS.md`), one ADR per ledger section. They preserve the ledger item numbers L1–L138. These L-numbers are immutable identifiers referenced from the spec (for example "L67" or "L32/L33"); never renumber, reuse or drop them.
+- **Implementation-time choices** — where the spec is silent or marks something as a spec default [SD] — are recorded by implementers as new ADRs.
+
+## Index
+
+| No. | Title | Status |
+| --- | --- | --- |
+| [0001](0001-product-scope.md) | Product scope (L1–L6) | Accepted |
+| [0002](0002-ubiquitous-language.md) | Ubiquitous language (L7–L12) | Accepted |
+| [0003](0003-idl-and-contracts.md) | IDL and contracts (L13–L26) | Accepted |
+| [0004](0004-delivery-outcomes-retries.md) | Delivery, outcomes and retries (L27–L37) | Accepted; amended by 0033, 0036 |
+| [0005](0005-deduplication.md) | Deduplication (L38–L46) | Accepted |
+| [0006](0006-broadcast.md) | Broadcast (L47–L55) | Accepted; amended by 0039 |
+| [0007](0007-streaming.md) | Streaming (L56–L64) | Accepted |
+| [0008](0008-cancellation.md) | Cancellation (L65–L70) | Accepted; amended by 0034 |
+| [0009](0009-clustering-and-backend.md) | Clustering and Backend (L71–L81) | Accepted |
+| [0010](0010-configuration-layers.md) | Configuration layers (L82–L85) | Accepted |
+| [0011](0011-edge-transports.md) | Edge transports (L86–L90) | Accepted |
+| [0012](0012-authentication-and-authorization.md) | Authentication and authorization (L91–L105) | Accepted |
+| [0013](0013-quotas-and-capacity.md) | Quotas and capacity (L106–L110) | Accepted |
+| [0014](0014-sdk-design.md) | SDK design (L111–L119) | Accepted |
+| [0015](0015-deployment-and-binary.md) | Deployment and binary (L120–L126) | Accepted |
+| [0016](0016-control-plane.md) | Control plane (L127–L128) | Accepted |
+| [0017](0017-observability.md) | Observability (L129–L130) | Accepted; amended by 0035 |
+| [0018](0018-payloads-at-rest.md) | Payloads at rest (L131–L136) | Accepted |
+| [0019](0019-milestones.md) | Milestones (L137–L138) | Accepted |
+| [0020](0020-documentation-layout.md) | Documentation layout | Accepted |
+| [0021](0021-test-driven-development.md) | Test-driven development | Accepted |
+| [0022](0022-test-taxonomy-and-layout.md) | Test taxonomy and layout | Accepted |
+| [0023](0023-clean-architecture-crate-dependency-rule.md) | Clean Architecture crate dependency rule | Accepted |
+| [0024](0024-solid-and-dry.md) | SOLID and DRY | Accepted |
+| [0025](0025-comment-policy.md) | Comment policy | Accepted |
+| [0026](0026-workspace-build-and-toolchain.md) | Workspace, build and toolchain | Accepted |
+| [0027](0027-licensing-and-dependency-policy.md) | Licensing and dependency policy | Accepted |
+| [0028](0028-performance-targets.md) | Performance targets | Accepted |
+| [0029](0029-redis-cluster-and-multi-region.md) | Redis Cluster and multi-region | Accepted |
+| [0030](0030-protobuf-extension-numbers.md) | Protobuf extension numbers | Accepted |
+| [0031](0031-broadcast-collect-all-semantics.md) | Broadcast collect policy ALL semantics | Accepted |
+| [0032](0032-restart-to-apply-configuration.md) | Restart to apply configuration | Accepted |
+| [0033](0033-unavailable-retry-safe-for-at-most-once.md) | UNAVAILABLE is retry-safe for AT_MOST_ONCE | Accepted |
+| [0034](0034-stream-caller-disconnect-cancels.md) | Caller disconnect cancels streaming calls | Accepted |
+| [0035](0035-auxiliary-metric-labels.md) | Auxiliary metric labels | Accepted |
+| [0036](0036-attempt-timeout-retry.md) | Attempt timeout and retry | Accepted |
+| [0037](0037-stop-grace-default-unset.md) | `stop_grace` is unset by default | Accepted |
+| [0038](0038-attach-and-cancel-by-creating-client.md) | Attach and cancel by the creating client | Accepted |
+| [0039](0039-cancelled-broadcast-outcome.md) | Outcome of a cancelled Broadcast call | Accepted |
+| [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted |

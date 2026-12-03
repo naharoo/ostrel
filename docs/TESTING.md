@@ -1,0 +1,94 @@
+# Testing
+
+Ostrel is built test-first. Decisions: [ADR 0021](adr/0021-test-driven-development.md) (the TDD protocol) and [ADR 0022](adr/0022-test-taxonomy-and-layout.md) (where tests live and how they run).
+
+## The loop
+
+For every change to behaviour:
+
+1. **Write the test(s)** for the behaviour you are about to build, before the code exists.
+2. **Run them and watch them fail.** A compile error because the function or type does not exist yet counts as red. A test that passes before the code exists tests nothing: fix the test.
+3. **Write the code** that makes them pass, and nothing more.
+4. **Run them again.** If they fail, change the code under test, never the test, and repeat until green. Changing a test is allowed only when the test itself is wrong about the specified behaviour, and must be said explicitly in the PR.
+5. **Observe green**, then refactor with the tests as a safety net, re-running them after every step.
+
+Do not commit after each step; commit when a coherent unit of work is green. Summarise the red you observed (the failing test names and why they failed) in the PR description.
+
+TDD is mandatory for all library code. For the composition root (`main.rs` wiring), askama templates and generated code, tests are still required, but they may be written at integration level after a spike. For Backend adapters, the conformance suite is the test-first artifact: write the conformance tests for a Backend method before implementing it in any adapter.
+
+## Test everything, not just the happy path
+
+Each behaviour is tested for:
+
+- the success path(s), and every distinct branch of the rule being implemented;
+- **every illegal argument and violated precondition**: each gets a test asserting that it fails loudly, with the specific typed error (or documented panic) expected. Silent clamping, defaulting or ignoring is a bug unless the spec requires it (caller tightening clamps by design; config caps reject by design);
+- every unsupported case the spec names (exchange pattern not supported on a listener, option on the wrong op kind, …), asserted with the exact outcome, reject reason, rule code or detail code from the spec;
+- boundaries: zero, one, the limit, the limit plus one; empty strings and collections; maximum sizes; expiry exactly at `expires_at`;
+- concurrency and time where they matter: parallel racing callers, notifications lost, a node dying between two steps, a clock advanced past a deadline.
+
+Coverage is measured for information (`just coverage`) and never targeted. A suite that covers every specified rule and every way to violate it is the goal, not a percentage.
+
+### Make illegal states unrepresentable first
+
+Prefer types that cannot hold invalid values over checks scattered through the code. Domain identifiers and values (`OpId`, `CallId`, group names, idempotency keys, durations, sizes) are newtypes with a validating constructor (`TryFrom`/`FromStr` returning a typed error). Their tests concentrate on the constructor: every accepted shape and every rejected one. Code that receives the newtype needs no re-validation and no re-test of the same rule.
+
+### Property-based tests
+
+Use `proptest` where an algorithm has a law that example tests cannot cover well: descriptor canonicalisation and content hashing (equal descriptors hash equal regardless of input order and source info), GCRA rate limiting, backoff and jitter bounds, breaking-change checking (a revision is always compatible with itself; additive changes are never breaking), stream sequence and credit accounting, request hashing (equivalent JSON and protobuf requests hash equal).
+
+## Where tests live
+
+| Kind | Location | Scope | Runs in |
+|---|---|---|---|
+| Unit | `src/foo_test.rs` next to `src/foo.rs` | One module, including private items | `just test` |
+| Integration | `crates/<crate>/tests/*.rs` | One crate through its public API; may start containers | `just test` |
+| Conformance | harness in `ostrel-backend` (`conformance` module); invoked from each adapter's `tests/` | Backend behaviour, executable spec | `just test`, `just conformance` |
+| End-to-end / acceptance / chaos | `crates/ostrel-e2e/tests/*.rs` | Multiple nodes, SDKs, Redis, failures; milestone acceptance criteria | `just e2e` |
+| Benchmarks | `crates/<crate>/benches/` | Performance; never a gate | `just bench` |
+
+### Unit test files
+
+A unit test file sits next to the file it tests and is included as a child module, so it can test private items and is compiled only for tests. At the bottom of `src/admission.rs`:
+
+```rust
+#[cfg(test)]
+#[path = "admission_test.rs"]
+mod admission_test;
+```
+
+and `src/admission_test.rs` starts with `use super::*;`. For `src/admission/mod.rs`, the test file is `src/admission/mod_test.rs`. Use exactly this form everywhere; `xtask/src` is the reference example.
+
+### Conformance tests
+
+Every test in the conformance catalogue ([spec Appendix F](spec/f-conformance-catalogue.md)) carries its immutable code in the function name, e.g. `f28_group_max_in_flight_enforced_across_parallel_claimers`. New conformance tests get the next free code appended to the catalogue in the same change. Both adapters run the same suite; an adapter-only behaviour is not a conformance test.
+
+### Naming
+
+Test names state the behaviour and the condition, in glossary terms: `admit_rejects_empty_idempotency_key`, `cancel_before_claim_completes_with_executed_no`, `retry_safety_rejects_responder_lost_for_at_most_once`. No `test_1`, `works`, `happy_path`.
+
+## How tests are written
+
+- One behaviour per test; arrange, act, assert, readable top to bottom. Some duplicated setup is fine; shared builders and fixtures go to `ostrel-testkit` (or a `test_support` module in the crate) once three tests need them. No helper may hide the assertion that the test is about.
+- Assert exact values: the specific error variant, outcome code, reject reason and detail code, not "is an error".
+- Deterministic time: inject the `Clock` port and use `ManualClock`, or tokio's paused time. Never `sleep` to wait for something; await a condition or advance the clock.
+- Deterministic randomness: seed every random source used in a test.
+- Prefer fakes (the in-memory Backend, a fake `KeyProvider`) to mocks. Never mock what you do not own; wrap it behind a port first.
+- Containers: Redis-dependent tests start Redis or Valkey with `testcontainers`. A test that needs a container says so in its name or module, so it can be filtered.
+- A flaky test is a bug. Retries are disabled in the runner; fix the race or the test, never re-run until green.
+- `ostrel-testkit` depends on product crates, so a crate's **unit** tests (`foo_test.rs`) must never use it: they would link a second copy of the crate under test and its types would not match. Crates allowed to dev-depend on it ([`architecture/dependency-rules.toml`](architecture/dependency-rules.toml)) use it from their `tests/` integration tests only. Domain crates test against `ostrel-backend-memory` or local fakes instead.
+
+## Commands
+
+All through `just` (the same recipes run in CI):
+
+| Command | What it runs |
+|---|---|
+| `just test` | All unit, integration, conformance and doc tests except `ostrel-e2e` |
+| `just test-crate <crate>` | The tests of one crate |
+| `just conformance` | Only the Backend conformance tests |
+| `just e2e` | End-to-end and acceptance tests (needs Docker) |
+| `just coverage` | Coverage report (informational) |
+| `just bench` | Benchmarks |
+| `just ready` | The full done-gate: format, lints, architecture check, tests, docs, dependency policy |
+
+While iterating, narrow to one test with nextest's filter: `cargo nextest run -p ostrel-core admission_` (and check that more than zero tests ran).
