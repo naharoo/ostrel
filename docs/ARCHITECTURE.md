@@ -38,7 +38,7 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 | Port | Defined in | Implementations |
 |---|---|---|
 | `Backend` | `ostrel-backend` | `ostrel-backend-memory`, `ostrel-backend-redis` |
-| `Clock` | `ostrel-backend` | `SystemClock`, `ManualClock` (tests) |
+| `Clock` | `ostrel-backend` | `SystemClock`; `ManualClock`, compiled into every build and constructed only by tests and the conformance suite |
 | `KeyProvider` | `ostrel-crypto` | `static`, `aws-kms` (cargo feature) |
 
 A new trait is justified only by a second real implementation or a genuine test seam. One-implementation interfaces, "manager" layers and pass-through wrappers are not added.
