@@ -1,27 +1,19 @@
 use ostrel_config::ByteSize;
-use ostrel_registry::latest_revisions::OpValidity;
 use ostrel_registry::schema_validation::{PayloadError, PayloadSchema};
 use prost_reflect::{DynamicMessage, Value};
 
 use super::*;
-use crate::test_backend::FakeBackend;
-use crate::test_support::{ORDERS_CONTRACT, backend_clock, op, orders_revision, synced_revisions};
+use crate::test_support::{ORDERS_CONTRACT, orders_revision};
 
 const CREATE_ORDER: &str = "acme.orders.v1.CreateOrder";
 
-async fn create_order_schema() -> PayloadSchema {
-    let backend = FakeBackend::new(backend_clock());
-    backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
-    let latest = synced_revisions(&backend).await;
-    let revision = latest.contract(&"acme.orders.v1".parse().unwrap()).unwrap();
-    match revision
-        .op(&op("acme.orders.v1.Orders/Create"))
-        .unwrap()
-        .validity()
-    {
-        OpValidity::Valid(valid) => valid.request_schema().clone(),
-        OpValidity::Invalid(invalid) => panic!("Create is valid: {invalid:?}"),
-    }
+fn create_order_schema() -> PayloadSchema {
+    let revision = orders_revision(ORDERS_CONTRACT, 1);
+    let pool = prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref()).unwrap();
+    let message = pool
+        .get_message_by_name("acme.orders.v1.CreateOrder")
+        .unwrap();
+    PayloadSchema::new(message).unwrap()
 }
 
 fn create_order(schema: &PayloadSchema, sku: &str) -> DynamicMessage {
@@ -35,9 +27,9 @@ fn encoded(message: &DynamicMessage) -> Vec<u8> {
     prost::Message::encode_to_vec(message)
 }
 
-#[tokio::test]
-async fn a_valid_payload_decodes_into_the_request() {
-    let schema = create_order_schema().await;
+#[test]
+fn a_valid_payload_decodes_into_the_request() {
+    let schema = create_order_schema();
     let request = create_order(&schema, "A-1");
 
     assert_eq!(
@@ -51,9 +43,9 @@ async fn a_valid_payload_decodes_into_the_request() {
     );
 }
 
-#[tokio::test]
-async fn a_request_naming_the_op_request_type_is_accepted() {
-    let schema = create_order_schema().await;
+#[test]
+fn a_request_naming_the_op_request_type_is_accepted() {
+    let schema = create_order_schema();
     let request = create_order(&schema, "A-1");
 
     assert_eq!(
@@ -67,9 +59,9 @@ async fn a_request_naming_the_op_request_type_is_accepted() {
     );
 }
 
-#[tokio::test]
-async fn a_call_without_a_payload_is_rejected() {
-    let schema = create_order_schema().await;
+#[test]
+fn a_call_without_a_payload_is_rejected() {
+    let schema = create_order_schema();
 
     assert_eq!(
         validate_request(&schema, None, None, ByteSize::from_kib(1)),
@@ -77,9 +69,9 @@ async fn a_call_without_a_payload_is_rejected() {
     );
 }
 
-#[tokio::test]
-async fn an_empty_payload_is_the_default_request() {
-    let schema = create_order_schema().await;
+#[test]
+fn an_empty_payload_is_the_default_request() {
+    let schema = create_order_schema();
 
     assert_eq!(
         validate_request(&schema, None, Some(&[]), ByteSize::from_kib(1)),
@@ -87,9 +79,9 @@ async fn an_empty_payload_is_the_default_request() {
     );
 }
 
-#[tokio::test]
-async fn a_request_naming_another_type_is_rejected_before_it_is_decoded() {
-    let schema = create_order_schema().await;
+#[test]
+fn a_request_naming_another_type_is_rejected_before_it_is_decoded() {
+    let schema = create_order_schema();
 
     assert_eq!(
         validate_request(
@@ -105,9 +97,9 @@ async fn a_request_naming_another_type_is_rejected_before_it_is_decoded() {
     );
 }
 
-#[tokio::test]
-async fn a_payload_at_the_size_limit_is_accepted_and_one_byte_more_is_too_large() {
-    let schema = create_order_schema().await;
+#[test]
+fn a_payload_at_the_size_limit_is_accepted_and_one_byte_more_is_too_large() {
+    let schema = create_order_schema();
     let payload = encoded(&create_order(&schema, "A-1"));
     let limit = ByteSize::from_bytes(u64::try_from(payload.len()).unwrap());
     let smaller = ByteSize::from_bytes(limit.bytes() - 1);
@@ -127,9 +119,9 @@ async fn a_payload_at_the_size_limit_is_accepted_and_one_byte_more_is_too_large(
     );
 }
 
-#[tokio::test]
-async fn a_payload_that_does_not_decode_is_rejected_with_the_decode_error() {
-    let schema = create_order_schema().await;
+#[test]
+fn a_payload_that_does_not_decode_is_rejected_with_the_decode_error() {
+    let schema = create_order_schema();
     let garbage = [0x0a, 0x05, 0x41];
     let reason = schema
         .validate(&garbage, ByteSize::from_kib(1))

@@ -23,6 +23,10 @@ use ostrel_backend::types::{
     SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
+
+#[cfg(test)]
+#[path = "test_backend_test.rs"]
+mod test_backend_test;
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };

@@ -3,8 +3,8 @@ use std::time::SystemTime;
 
 use ostrel_auth::authz::{AuthzDecision, CallRule, Denial};
 use ostrel_auth::cel::{
-    Attributes, CelEnvironment, ClientIdentity, CompileError, CompiledExpression, RequestSchema,
-    Variables,
+    Attributes, CelEnvironment, ClientIdentity, CompileError, CompiledExpression, EvaluationError,
+    RequestSchema, Variables,
 };
 use ostrel_config::CelExpression;
 use ostrel_proto::identifiers::OpId;
@@ -138,7 +138,7 @@ fn a_call_rule_that_fails_to_evaluate_denies() {
     let policy = with_op_call_rule(source);
     let caller = caller("orders-app", "acme");
     let request = create_order(2);
-    let AuthzDecision::Deny(denial) = CallRule::compile_contract(
+    let decision = CallRule::compile_contract(
         &cel_compiler(),
         &CelExpression::new(source),
         create_order_type(),
@@ -151,13 +151,15 @@ fn a_call_rule_that_fails_to_evaluate_denies() {
         &request,
         &create(),
         now(),
-    ) else {
-        panic!("a missing label cannot allow");
-    };
-
+    );
+    assert!(matches!(decision, AuthzDecision::Deny(_)));
     assert_eq!(
         authorize(&policy, &caller, &request),
-        Err(Rejection::PermissionDenied(denial))
+        Err(Rejection::PermissionDenied(Denial::EvaluationFailed(
+            EvaluationError::MissingValue {
+                message: "No such key: team".to_owned()
+            }
+        )))
     );
 }
 

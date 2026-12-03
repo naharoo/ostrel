@@ -249,3 +249,17 @@ async fn a_listener_that_cannot_carry_the_exchange_pattern_is_unsupported() {
         })
     );
 }
+
+#[tokio::test]
+async fn an_op_no_listener_can_serve_is_not_exposed_on_those_labels() {
+    let latest = orders().await;
+
+    assert_eq!(
+        rejection(resolve_op(
+            &latest,
+            "acme.orders.v1.Orders/Upload",
+            &listener("public")
+        )),
+        Some(Rejection::OpNotExposed)
+    );
+}

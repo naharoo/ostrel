@@ -467,3 +467,230 @@ async fn a_local_quota_of_the_cluster_is_not_supported_yet() {
         )
     );
 }
+
+#[tokio::test]
+async fn an_admission_the_backend_contradicts_ends_the_call_internal() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::Answer(
+            ostrel_backend::types::Admission::Throttled {
+                quota: "per-tenant".to_owned(),
+                retry_after: Duration::from_secs(1),
+            },
+        )]);
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(outcome.code, i32::from(OutcomeCode::Internal));
+    assert_eq!(outcome.executed, i32::from(Executed::Unknown));
+    assert!(outcome.call_id.starts_with("c_"));
+}
+
+#[tokio::test]
+async fn a_targeted_op_pins_the_call_to_the_group_it_computes() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Pinned".to_owned();
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(admitted.target_group, Some("tenant-acme".parse().unwrap()));
+}
+
+#[tokio::test]
+async fn a_targeted_op_without_a_target_expression_takes_the_callers_group() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Routed".to_owned();
+    fixture.request.options.target_group = Some("tenant-acme".to_owned());
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(admitted.target_group, Some("tenant-acme".parse().unwrap()));
+}
+
+#[tokio::test]
+async fn a_targeted_op_without_a_target_expression_needs_the_callers_group() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Routed".to_owned();
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the op requires a target group"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_target_group_that_is_not_the_computed_one_is_rejected() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Pinned".to_owned();
+    fixture.request.options.target_group = Some("tenant-globex".to_owned());
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "target_group tenant-globex is not the op's target group"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_backend_time_beyond_the_largest_time_is_rejected() {
+    let local = Arc::new(ostrel_backend::ManualClock::new(
+        Ts::try_from(LOCAL_START_MICROS).unwrap(),
+    ));
+    let backend = FakeBackend::new(Arc::new(ostrel_backend::ManualClock::new(
+        Ts::try_from(i64::MAX - 1).unwrap(),
+    )));
+    backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .unwrap();
+    local.advance(Duration::from_micros(2)).unwrap();
+    let request = AdmissionRequest {
+        op: CREATE.to_owned(),
+        listener: listener("internal"),
+        client_token: Some(access_token(
+            "orders-app",
+            system_time(Ts::try_from(LOCAL_START_MICROS).unwrap()),
+        )),
+        user_token: None,
+        payload: Some(valid_payload()),
+        type_name: None,
+        metadata: BTreeMap::new(),
+        options: CallOptions::default(),
+        node_id: NodeId::generate(),
+        trace: TraceContext::default(),
+    };
+    let cel = cel_compiler();
+    let pipeline = AdmissionPipeline::new(
+        &backend,
+        &latest,
+        &clock,
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &cel,
+        &config().metadata,
+        &housekeeping(),
+        &cluster_quotas(),
+        request.node_id,
+    );
+
+    let outcome = pipeline
+        .admit(request)
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the call's deadline is out of range"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_deadline_beyond_the_largest_time_is_rejected() {
+    let local = Arc::new(ostrel_backend::ManualClock::new(
+        Ts::try_from(LOCAL_START_MICROS).unwrap(),
+    ));
+    let backend = FakeBackend::new(Arc::new(ostrel_backend::ManualClock::new(
+        Ts::try_from(i64::MAX - 1).unwrap(),
+    )));
+    backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .unwrap();
+    local.advance(Duration::from_micros(1)).unwrap();
+    let request = AdmissionRequest {
+        op: CREATE.to_owned(),
+        listener: listener("internal"),
+        client_token: Some(access_token(
+            "orders-app",
+            system_time(Ts::try_from(LOCAL_START_MICROS).unwrap()),
+        )),
+        user_token: None,
+        payload: Some(valid_payload()),
+        type_name: None,
+        metadata: BTreeMap::new(),
+        options: CallOptions::default(),
+        node_id: NodeId::generate(),
+        trace: TraceContext::default(),
+    };
+    let cel = cel_compiler();
+    let pipeline = AdmissionPipeline::new(
+        &backend,
+        &latest,
+        &clock,
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &cel,
+        &config().metadata,
+        &housekeeping(),
+        &cluster_quotas(),
+        request.node_id,
+    );
+
+    let outcome = pipeline
+        .admit(request)
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the call's deadline is out of range"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_target_group_the_op_computes_that_is_not_a_group_name_is_rejected() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Unpinned".to_owned();
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(outcome.code, i32::from(OutcomeCode::Rejected));
+    assert_eq!(
+        outcome.reject_reason,
+        i32::from(RejectReason::InvalidArgument)
+    );
+}
