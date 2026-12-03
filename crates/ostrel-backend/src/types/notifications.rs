@@ -8,6 +8,9 @@ use super::calls::CallState;
 use super::contracts::Seq;
 use super::streams::StreamRef;
 
+/// How many undelivered notifications a subscription holds before it drops the oldest.
+pub const INBOX_CAPACITY: usize = 1024;
+
 /// A notification channel: where the Backend publishes hints about state changes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Channel {

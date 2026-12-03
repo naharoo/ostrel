@@ -12,6 +12,10 @@ mod notifications;
 mod opaque_id;
 mod streams;
 
+pub use admission::{
+    CallRecordError, CancelReason, CancelReasonError, Ttl, TtlError, UnsupportedFeature,
+    ValidatedCall, expires_at,
+};
 pub use calls::{
     Admission, AppErrorBlob, AppErrorBlobError, AttemptProgress, AttemptRecord, AttemptResult,
     AttemptState, BranchRecord, CallFilter, CallRecord, CallSelector, CallState, CallSummary,
@@ -31,7 +35,7 @@ pub use membership::{
     GroupInfo, LeaseState, RegFilter, RegRenewal, Registration, RegistrationInfo,
 };
 pub use nodes::NodeInfo;
-pub use notifications::{Channel, Event, EventStream, QueueGroup};
+pub use notifications::{Channel, Event, EventStream, INBOX_CAPACITY, QueueGroup};
 pub use opaque_id::{ClaimId, Cursor, ExpiryId, OpaqueIdError, SessionId};
 pub use ostrel_proto::ostrel::internal::v1::{AuditEvent, StoredResult, WrappedDek};
 pub use streams::{AppendResult, StreamDirection, StreamItem, StreamRef, StreamState};
