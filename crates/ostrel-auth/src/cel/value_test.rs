@@ -336,7 +336,11 @@ fn timestamp_with_out_of_range_seconds_fails() {
     assert_eq!(
         request_value(&request),
         Err(EvaluationError::Failed {
-            message: format!("timestamp {}s 0ns is out of range", i64::MAX)
+            message: format!("timestamp {}s 0ns is out of range", i64::MAX),
+            source: EvaluationFailure::invalid_value(format!(
+                "timestamp {}s 0ns is out of range",
+                i64::MAX
+            )),
         })
     );
 }
@@ -348,7 +352,8 @@ fn timestamp_with_negative_nanos_fails() {
     assert_eq!(
         request_value(&request),
         Err(EvaluationError::Failed {
-            message: "timestamp 0s -1ns is out of range".to_owned()
+            message: "timestamp 0s -1ns is out of range".to_owned(),
+            source: EvaluationFailure::invalid_value("timestamp 0s -1ns is out of range"),
         })
     );
 }
@@ -377,7 +382,11 @@ fn duration_with_out_of_range_seconds_fails() {
     assert_eq!(
         request_value(&request),
         Err(EvaluationError::Failed {
-            message: format!("duration {}s 0ns is out of range", i64::MAX)
+            message: format!("duration {}s 0ns is out of range", i64::MAX),
+            source: EvaluationFailure::invalid_value(format!(
+                "duration {}s 0ns is out of range",
+                i64::MAX
+            )),
         })
     );
 }
@@ -385,6 +394,10 @@ fn duration_with_out_of_range_seconds_fails() {
 fn out_of_range_timestamp() -> Result<Value, EvaluationError> {
     Err(EvaluationError::Failed {
         message: format!("timestamp {}s 0ns is out of range", i64::MIN),
+        source: EvaluationFailure::invalid_value(format!(
+            "timestamp {}s 0ns is out of range",
+            i64::MIN
+        )),
     })
 }
 

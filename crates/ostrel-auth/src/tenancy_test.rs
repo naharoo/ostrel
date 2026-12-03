@@ -3,7 +3,7 @@ use std::time::Duration;
 use ostrel_config::CelExpression;
 
 use super::*;
-use crate::cel::{AttributeValue, CelLimits, ResultType};
+use crate::cel::{AttributeValue, CelLimits, EvaluationFailure, ResultType};
 
 fn compiler() -> CelCompiler {
     CelCompiler::new(CelLimits::new(4096, 100_000, Duration::from_secs(1)).unwrap())
@@ -122,6 +122,7 @@ fn a_runtime_failure_leaves_the_tenant_unresolved() {
             .resolve(&client(&[]), &Attributes::default()),
         Err(TenantUnresolved(EvaluationError::Failed {
             message: "Division by zero of Int(1)".to_owned(),
+            source: EvaluationFailure::invalid_value("Division by zero of Int(1)"),
         }))
     );
 }

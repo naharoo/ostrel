@@ -7,7 +7,7 @@ use super::super::test_support::{NOW, call, caller, client, compiler, compiler_w
 use super::*;
 use crate::cel::cost::CostEstimate;
 use crate::cel::test_support::{empty, order, parse, scalars};
-use crate::cel::{AttributeValue, CompileError, EvaluationError, ResultType};
+use crate::cel::{AttributeValue, CompileError, EvaluationError, EvaluationFailure, ResultType};
 
 fn expression(source: &str) -> CelExpression {
     CelExpression::new(source)
@@ -45,6 +45,7 @@ fn anyone() -> ClientIdentity {
 fn failed(message: &str) -> AuthzDecision {
     AuthzDecision::Deny(Denial::EvaluationFailed(EvaluationError::Failed {
         message: message.to_owned(),
+        source: EvaluationFailure::invalid_value(message),
     }))
 }
 
@@ -218,6 +219,13 @@ fn a_contract_call_rule_is_probed_against_the_default_request() {
         Some(CompileError::ProbeFailed {
             message: "Error executing function 'int': string parse error: cannot parse integer from empty string"
                 .to_owned(),
+            source: EvaluationError::Failed {
+                message: "Error executing function 'int': string parse error: cannot parse integer from empty string"
+                    .to_owned(),
+                source: EvaluationFailure::invalid_value(
+                    "Error executing function 'int': string parse error: cannot parse integer from empty string",
+                ),
+            },
         })
     );
 }
@@ -308,6 +316,10 @@ fn a_contract_serve_rule_is_probed() {
         .err(),
         Some(CompileError::ProbeFailed {
             message: "Division by zero of Int(1)".to_owned(),
+            source: EvaluationError::Failed {
+                message: "Division by zero of Int(1)".to_owned(),
+                source: EvaluationFailure::invalid_value("Division by zero of Int(1)"),
+            },
         })
     );
 }

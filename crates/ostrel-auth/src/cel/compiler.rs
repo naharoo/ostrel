@@ -10,7 +10,7 @@ use super::budget::{EvaluationBudget, Exhaustion};
 use super::checker::Checker;
 use super::cost::CostEstimate;
 use super::environment::{CelEnvironment, RequestSchema, ResultType};
-use super::error::{CompileError, EvaluationError};
+use super::error::{CompileError, EvaluationError, EvaluationFailure};
 use super::functions::FunctionCatalogue;
 use super::identity::{AttributeValue, Attributes, CallerIdentity, Claims, ClientIdentity};
 use super::limits::CelLimits;
@@ -360,6 +360,7 @@ impl<T: ExpressionResult> CompiledExpression<T> {
                 },
                 None => EvaluationError::Failed {
                     message: ExecutionError::Interrupted.to_string(),
+                    source: EvaluationFailure::execution(ExecutionError::Interrupted),
                 },
             }),
             Err(error @ (ExecutionError::NoSuchKey(_) | ExecutionError::IndexOutOfBounds(_))) => {
@@ -369,6 +370,7 @@ impl<T: ExpressionResult> CompiledExpression<T> {
             }
             Err(error) => Err(EvaluationError::Failed {
                 message: error.to_string(),
+                source: EvaluationFailure::execution(error),
             }),
         }
     }
@@ -395,6 +397,7 @@ impl<T: ExpressionResult> CompiledExpression<T> {
                 request_value(&DynamicMessage::new(message.clone())).map_err(|error| {
                     CompileError::ProbeFailed {
                         message: error.to_string(),
+                        source: error,
                     }
                 })?;
             bindings.push(("request", request));
@@ -403,6 +406,7 @@ impl<T: ExpressionResult> CompiledExpression<T> {
             Ok(_) | Err(EvaluationError::MissingValue { .. }) => Ok(()),
             Err(error) => Err(CompileError::ProbeFailed {
                 message: probe_failure(&error),
+                source: error,
             }),
         }
     }
@@ -410,7 +414,7 @@ impl<T: ExpressionResult> CompiledExpression<T> {
 
 fn probe_failure(error: &EvaluationError) -> String {
     match error {
-        EvaluationError::Failed { message } => message.clone(),
+        EvaluationError::Failed { message, .. } => message.clone(),
         EvaluationError::CostLimitExceeded { .. }
         | EvaluationError::Timeout { .. }
         | EvaluationError::VariablesMismatch { .. }
