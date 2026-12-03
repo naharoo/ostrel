@@ -62,6 +62,15 @@ fn declares_a_volatile_single_node_backend_with_notifications_and_without_native
 }
 
 #[tokio::test]
+async fn takes_any_clock_behind_the_clock_port() {
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(ts(1_000)));
+
+    let backend = MemoryBackend::new(clock);
+
+    assert_eq!(backend.now().await.unwrap(), ts(1_000));
+}
+
+#[tokio::test]
 async fn now_is_the_clock_time() {
     let (backend, _clock) = manual_clock_backend();
 
@@ -172,7 +181,10 @@ async fn claiming_expired_entries_for_no_time_is_an_invalid_argument() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, BackendError::Invalid { .. }), "{error:?}");
+    assert!(
+        matches!(&error, BackendError::Invalid { detail } if detail == "a ttl must be longer than zero"),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]

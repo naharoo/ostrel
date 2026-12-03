@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
 use bytes::Bytes;
+use ostrel_proto::canonical_descriptor_set::ContentHash;
 use ostrel_proto::identifiers::{ContractPackage, GroupName, NodeId, OpId, RegId, Ts};
 
 use super::conformance_start;
-use crate::types::{Cursor, NodeInfo, Page, Registration, RevisionWrite, SessionId};
+use crate::types::{
+    Cursor, NodeInfo, Page, Registration, RevisionNumber, RevisionWrite, Seq, SessionId,
+};
 
 /// The lease every sample registration asks for.
 pub(crate) const LEASE_TTL: Duration = Duration::from_secs(30);
@@ -34,18 +38,52 @@ pub(crate) fn cursor(text: &str) -> Cursor {
     parse(text)
 }
 
-/// A revision of `package` whose descriptor set is `content`. Its content hash names the content instead of
-/// hashing it: equal contents have equal hashes, which is all a Backend compares.
+/// A revision of `package` whose descriptor set is `content`, at most 32 bytes. Its content hash encodes the
+/// content instead of hashing it: equal contents have equal hashes and different ones differ, which is all a
+/// Backend compares.
 pub(crate) fn revision_write(package: &ContractPackage, content: &str) -> RevisionWrite {
     RevisionWrite {
         package: package.clone(),
-        content_hash: format!("sha256:{content}"),
+        content_hash: content_hash(content),
         descriptor_set: Bytes::copy_from_slice(content.as_bytes()),
         pushed_by: "admin".to_owned(),
         forced: false,
         change_summary: format!("pushed {content}"),
     }
 }
+
+pub(crate) fn seq(number: u64) -> Seq {
+    Seq::from(number)
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "conformance tests name revision numbers as positive literals"
+)]
+pub(crate) fn rev(number: u32) -> RevisionNumber {
+    RevisionNumber::try_from(number).expect("a sample revision number is positive")
+}
+
+/// `sha256:` and the content's bytes in lowercase hex, padded with zeros to a digest's 64 digits.
+#[expect(
+    clippy::expect_used,
+    reason = "sample contents are short literals, and their padded hex is a well-formed content hash"
+)]
+fn content_hash(content: &str) -> ContentHash {
+    assert!(
+        content.len() <= DIGEST_BYTES,
+        "sample content {content:?} is longer than a digest"
+    );
+    let digits = content.bytes().fold(String::new(), |mut digits, byte| {
+        write!(digits, "{byte:02x}").expect("writing to a String cannot fail");
+        digits
+    });
+    format!("sha256:{digits:0<64}")
+        .parse()
+        .expect("padded lowercase hex is a well-formed content hash")
+}
+
+const DIGEST_BYTES: usize = 32;
 
 pub(crate) fn node(version: &str) -> NodeInfo {
     NodeInfo {

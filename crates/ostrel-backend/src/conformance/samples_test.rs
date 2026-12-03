@@ -1,14 +1,44 @@
 use super::*;
 
 #[test]
-fn a_revision_write_carries_its_content_as_the_descriptor_set_and_names_it_in_its_hash() {
+fn a_revision_write_carries_its_content_as_the_descriptor_set_and_encodes_it_in_its_hash() {
     let orders = package("acme.orders.v1");
 
     let write = revision_write(&orders, "ab");
 
     assert_eq!(write.package, orders);
     assert_eq!(write.descriptor_set, Bytes::from_static(b"ab"));
-    assert_eq!(write.content_hash, "sha256:ab");
+    assert_eq!(
+        write.content_hash.as_str(),
+        "sha256:6162000000000000000000000000000000000000000000000000000000000000"
+    );
+}
+
+#[test]
+fn a_content_of_a_digest_length_fills_the_hash() {
+    let content = "abcdefghijklmnopqrstuvwxyz012345";
+
+    let write = revision_write(&package("acme.orders.v1"), content);
+
+    assert_eq!(
+        write.content_hash.as_str(),
+        "sha256:6162636465666768696a6b6c6d6e6f707172737475767778797a303132333435"
+    );
+}
+
+#[test]
+#[should_panic(expected = "is longer than a digest")]
+fn a_content_longer_than_a_digest_cannot_be_encoded() {
+    revision_write(
+        &package("acme.orders.v1"),
+        "abcdefghijklmnopqrstuvwxyz0123456",
+    );
+}
+
+#[test]
+fn sample_sequences_and_revision_numbers_have_the_given_numbers() {
+    assert_eq!(seq(3).get(), 3);
+    assert_eq!(rev(2).get(), 2);
 }
 
 #[test]

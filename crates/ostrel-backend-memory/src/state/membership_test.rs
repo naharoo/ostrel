@@ -266,9 +266,12 @@ fn renewing_a_lease_past_the_backend_time_range_fails() {
         .renew(&session("s1"), &[renewal(&r, 1)], ts(i64::MAX - 60))
         .unwrap_err();
 
-    assert!(
-        matches!(error, MembershipError::Ttl(TtlError::OutOfRange { .. })),
-        "{error:?}"
+    assert_eq!(
+        error,
+        MembershipError::Ttl(TtlError::OutOfRange {
+            from: ts(i64::MAX - 60),
+            ttl: TTL
+        })
     );
 }
 
