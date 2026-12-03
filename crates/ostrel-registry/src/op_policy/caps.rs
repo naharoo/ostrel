@@ -1,10 +1,9 @@
 use std::fmt;
 use std::time::Duration;
 
-use ostrel_config::{ByteSize, CapsConfig};
+use ostrel_config::{ByteSize, CapsConfig, format_duration};
 use ostrel_proto::identifiers::GroupName;
 
-use super::duration_text::placeholder_format_duration;
 use super::{EffectiveOpPolicy, PolicyField, SourceLayer, Sourced};
 
 /// A hard upper bound from `caps` on an Op Policy field.
@@ -74,7 +73,9 @@ impl fmt::Display for Cap {
     }
 }
 
-/// A value bounded by a cap, in the unit of the field.
+/// A value bounded by a cap, in the unit of the field. Durations display in the canonical config form; one
+/// with a sub-millisecond remainder, which no parsed value has, displays exactly (`1.500000001s`) rather
+/// than rounded, so a message never shows a value equal to its cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LimitValue {
     Duration(Duration),
@@ -85,7 +86,10 @@ pub enum LimitValue {
 impl fmt::Display for LimitValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Duration(duration) => f.write_str(&placeholder_format_duration(*duration)),
+            Self::Duration(duration) => match format_duration(*duration) {
+                Ok(text) => f.write_str(&text),
+                Err(_) => write!(f, "{duration:?}"),
+            },
             Self::Bytes(size) => write!(f, "{} bytes", size.bytes()),
             Self::Count(count) => write!(f, "{count}"),
         }

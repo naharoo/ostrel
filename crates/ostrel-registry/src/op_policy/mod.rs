@@ -5,7 +5,6 @@
 mod builtin;
 mod caps;
 mod cluster_policy;
-mod duration_text;
 mod effective;
 mod layer;
 mod policy_field;

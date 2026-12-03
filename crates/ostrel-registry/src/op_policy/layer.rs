@@ -2,13 +2,12 @@ use std::fmt;
 use std::time::Duration;
 
 use ostrel_config::{
-    AuthzDefaults, ByteSize, CelExpression, CollectPolicy, Delivery, Dispatch, GroupSelectionMode,
-    Jitter, JsonUnknownFields, OpPolicyDefaults, RetryOn,
+    AuthzDefaults, ByteSize, CelExpression, CollectPolicy, Delivery, Dispatch, DurationError,
+    GroupSelectionMode, Jitter, JsonUnknownFields, OpPolicyDefaults, RetryOn, parse_duration,
 };
 use ostrel_proto::identifiers::{GroupName, GroupNameError};
 use ostrel_proto::ostrel::{self as proto, idempotency};
 
-use super::duration_text::placeholder_parse_duration;
 use super::proto_enums;
 use super::{IdempotencyKeySource, PolicyField, SourceLayer};
 
@@ -81,7 +80,11 @@ pub struct OptionError {
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum OptionErrorKind {
     #[error("`{text}` is not a duration")]
-    InvalidDuration { text: String },
+    InvalidDuration {
+        text: String,
+        #[source]
+        source: DurationError,
+    },
     #[error("{value} is not a value of the enum")]
     UnknownEnumValue { value: i32 },
     #[error("an entry is `*_UNSPECIFIED`")]
@@ -368,16 +371,19 @@ impl OptionReader {
 
     fn duration(&mut self, field: PolicyField, text: Option<&str>) -> Option<Duration> {
         let text = text?;
-        let duration = placeholder_parse_duration(text);
-        if duration.is_none() {
-            self.report(
-                field,
-                OptionErrorKind::InvalidDuration {
-                    text: text.to_owned(),
-                },
-            );
+        match parse_duration(text) {
+            Ok(duration) => Some(duration),
+            Err(source) => {
+                self.report(
+                    field,
+                    OptionErrorKind::InvalidDuration {
+                        text: text.to_owned(),
+                        source,
+                    },
+                );
+                None
+            }
         }
-        duration
     }
 
     fn enumeration<T>(
