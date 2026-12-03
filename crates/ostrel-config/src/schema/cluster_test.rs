@@ -144,7 +144,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_listener_lines("    bogus: 1\n"),
-            "unknown field `bogus`, expected one of name, kind, bind, tls, expose, require_client_auth, accept_user_auth, serve_oauth, max_connections, max_concurrent_streams_per_connection, keepalive, http",
+            "unknown field `bogus`, expected one of name, kind, bind, tls, expose, require_client_auth, accept_user_auth, serve_oauth, max_connections, max_concurrent_streams_per_connection, keepalive, trusted_proxies, http",
         ),
         (
             with_listener_lines(
@@ -158,7 +158,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_listener_lines("    http:\n      bogus: 1\n"),
-            "unknown field `bogus`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, trusted_proxies, cors",
+            "unknown field `bogus`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, cors",
         ),
         (
             with_listener_lines(

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
-use crate::{ByteSize, ConfigDuration};
+use crate::{ByteSize, Cidr, ConfigDuration};
 
 #[test]
 fn default_expose_label_is_internal() {
@@ -28,6 +28,44 @@ fn listener_defaults_match_the_spec() {
         }
     );
     assert_eq!(listener.http, None);
+    assert_eq!(listener.trusted_proxies, []);
+}
+
+#[test]
+fn trusted_proxies_are_parsed_on_grpc_and_http_listeners() {
+    for kind in ["grpc", "http"] {
+        let listener: ListenerConfig = parse_section(&format!(
+            "name: a\nkind: {kind}\nbind: h:1\ntrusted_proxies: [127.0.0.1/32, fd00::/8]\n"
+        ));
+        assert_eq!(
+            listener.trusted_proxies,
+            [
+                "127.0.0.1/32".parse::<Cidr>().unwrap(),
+                "fd00::/8".parse::<Cidr>().unwrap()
+            ],
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_malformed_trusted_proxy_fails_the_parse() {
+    let error = section_error::<ListenerConfig>(
+        "name: a\nkind: grpc\nbind: h:1\ntrusted_proxies: [10.0.0.0/33]\n",
+    );
+    assert_eq!(
+        error.message(),
+        "`10.0.0.0/33` has a prefix length above 32"
+    );
+}
+
+#[test]
+fn trusted_proxies_are_no_longer_an_http_setting() {
+    let error = section_error::<HttpListenerConfig>("trusted_proxies: [10.0.0.0/8]\n");
+    assert_eq!(
+        error.message(),
+        "unknown field `trusted_proxies`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, cors"
+    );
 }
 
 #[test]
@@ -112,7 +150,6 @@ fn http_listener_defaults_match_the_spec() {
             sse_keepalive_interval: ConfigDuration::from_secs(15),
             max_sync_wait: ConfigDuration::from_mins(1),
             max_body_bytes: None,
-            trusted_proxies: Vec::new(),
             cors: None,
         }
     );
