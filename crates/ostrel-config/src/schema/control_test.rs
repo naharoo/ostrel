@@ -1,5 +1,5 @@
+use crate::ConfigDuration;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
@@ -22,7 +22,7 @@ fn control_defaults_match_the_spec() {
         control.session,
         ControlSessionConfig {
             cookie_key: None,
-            ttl: Duration::from_hours(8)
+            ttl: ConfigDuration::from_hours(8)
         }
     );
 }
@@ -35,7 +35,7 @@ fn session_cookie_key_is_a_secret_reference() {
         control.session,
         ControlSessionConfig {
             cookie_key: Some(SecretRef::File(PathBuf::from("/run/cookie"))),
-            ttl: Duration::from_hours(1)
+            ttl: ConfigDuration::from_hours(1)
         }
     );
 }

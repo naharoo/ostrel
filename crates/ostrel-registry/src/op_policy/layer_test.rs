@@ -1,4 +1,4 @@
-use std::time::Duration;
+use ostrel_config::ConfigDuration;
 
 use ostrel_config::{
     AuthzDefaults, BackoffDefaults, ByteSize, CelExpression, CollectDefaults, DurationError,
@@ -132,17 +132,17 @@ fn every_option_is_read_into_its_typed_value() {
         source: SourceLayer::Op,
         dispatch: Some(Dispatch::Broadcast),
         delivery: Some(Delivery::AtLeastOnce),
-        timeout: Some(Duration::from_mins(1)),
-        attempt_timeout: Some(Duration::from_secs(20)),
-        wait_for_responder: Some(Duration::from_secs(5)),
+        timeout: Some(ConfigDuration::from_mins(1)),
+        attempt_timeout: Some(ConfigDuration::from_secs(20)),
+        wait_for_responder: Some(ConfigDuration::from_secs(5)),
         idempotency_key_source: Some(IdempotencyKeySource::Field("order_id".to_owned())),
-        idempotency_window: Some(Duration::from_hours(24)),
+        idempotency_window: Some(ConfigDuration::from_hours(24)),
         idempotency_scope: Some(CelExpression::new("tenant")),
         idempotency_max_cached_result_bytes: Some(ByteSize::from_kib(1)),
         retry_max_attempts: Some(3),
-        retry_backoff_initial: Some(Duration::from_millis(100)),
+        retry_backoff_initial: Some(ConfigDuration::from_millis(100)),
         retry_backoff_multiplier: Some(1.5),
-        retry_backoff_max: Some(Duration::from_secs(5)),
+        retry_backoff_max: Some(ConfigDuration::from_secs(5)),
         retry_backoff_jitter: Some(Jitter::Equal),
         retry_on: vec![RetryOn::NoResponders, RetryOn::ResponderLost],
         retry_prefer_different_responder: Some(false),
@@ -161,14 +161,14 @@ fn every_option_is_read_into_its_typed_value() {
         stream_window_bytes: Some(ByteSize::from_kib(4)),
         stream_max_item_bytes: Some(ByteSize::from_bytes(512)),
         stream_max_items: Some(100),
-        stream_idle_timeout: Some(Duration::from_secs(30)),
+        stream_idle_timeout: Some(ConfigDuration::from_secs(30)),
         stream_validate_items: Some(false),
-        progress_interval: Some(Duration::from_secs(10)),
+        progress_interval: Some(ConfigDuration::from_secs(10)),
         quotas: vec![orders_quota()],
         max_request_bytes: Some(ByteSize::from_kib(2)),
         max_response_bytes: Some(ByteSize::from_kib(4)),
         group_max_in_flight: Some(50),
-        result_retention: Some(Duration::from_hours(1)),
+        result_retention: Some(ConfigDuration::from_hours(1)),
         encrypt_payloads: Some(true),
         inspectable: Some(true),
         log_payloads: Some(true),
@@ -489,7 +489,7 @@ fn canonical_multi_component_duration_is_accepted() {
 
     let layer = op_layer(&options).expect("options are valid");
 
-    assert_eq!(layer.timeout, Some(Duration::from_mins(90)));
+    assert_eq!(layer.timeout, Some(ConfigDuration::from_mins(90)));
 }
 
 #[test]
@@ -571,7 +571,7 @@ fn zero_duration_is_present_not_absent() {
 
     let layer = op_layer(&options).expect("options are valid");
 
-    assert_eq!(layer.wait_for_responder, Some(Duration::ZERO));
+    assert_eq!(layer.wait_for_responder, Some(ConfigDuration::ZERO));
 }
 
 #[test]
@@ -610,20 +610,20 @@ fn every_cluster_default_is_read_into_the_cluster_layer() {
     let defaults = OpPolicyDefaults {
         dispatch: Some(Dispatch::Broadcast),
         delivery: Some(Delivery::AtLeastOnce),
-        timeout: Some(Duration::from_mins(1)),
-        attempt_timeout: Some(Duration::from_secs(20)),
-        wait_for_responder: Some(Duration::from_secs(5)),
+        timeout: Some(ConfigDuration::from_mins(1)),
+        attempt_timeout: Some(ConfigDuration::from_secs(20)),
+        wait_for_responder: Some(ConfigDuration::from_secs(5)),
         idempotency: IdempotencyDefaults {
-            window: Some(Duration::from_hours(2)),
+            window: Some(ConfigDuration::from_hours(2)),
             scope: Some(CelExpression::new("tenant")),
             max_cached_result_bytes: Some(ByteSize::from_kib(128)),
         },
         retry: RetryDefaults {
             max_attempts: Some(3),
             backoff: BackoffDefaults {
-                initial: Some(Duration::from_millis(100)),
+                initial: Some(ConfigDuration::from_millis(100)),
                 multiplier: Some(1.5),
-                max: Some(Duration::from_secs(5)),
+                max: Some(ConfigDuration::from_secs(5)),
                 jitter: Some(Jitter::Equal),
             },
             retry_on: vec![RetryOn::Overloaded],
@@ -645,14 +645,14 @@ fn every_cluster_default_is_read_into_the_cluster_layer() {
             window_bytes: Some(ByteSize::from_kib(64)),
             max_item_bytes: Some(ByteSize::from_kib(8)),
             max_items: Some(1000),
-            idle_timeout: Some(Duration::from_mins(1)),
+            idle_timeout: Some(ConfigDuration::from_mins(1)),
             validate_items: Some(false),
         },
-        progress_interval: Some(Duration::from_secs(15)),
+        progress_interval: Some(ConfigDuration::from_secs(15)),
         max_request_bytes: Some(ByteSize::from_kib(512)),
         max_response_bytes: Some(ByteSize::from_mib(2)),
         group_max_in_flight: Some(100),
-        result_retention: Some(Duration::from_mins(30)),
+        result_retention: Some(ConfigDuration::from_mins(30)),
         encrypt_payloads: Some(true),
         inspectable: Some(true),
         log_payloads: Some(true),
@@ -665,16 +665,16 @@ fn every_cluster_default_is_read_into_the_cluster_layer() {
     let expected = PolicyLayer {
         dispatch: Some(Dispatch::Broadcast),
         delivery: Some(Delivery::AtLeastOnce),
-        timeout: Some(Duration::from_mins(1)),
-        attempt_timeout: Some(Duration::from_secs(20)),
-        wait_for_responder: Some(Duration::from_secs(5)),
-        idempotency_window: Some(Duration::from_hours(2)),
+        timeout: Some(ConfigDuration::from_mins(1)),
+        attempt_timeout: Some(ConfigDuration::from_secs(20)),
+        wait_for_responder: Some(ConfigDuration::from_secs(5)),
+        idempotency_window: Some(ConfigDuration::from_hours(2)),
         idempotency_scope: Some(CelExpression::new("tenant")),
         idempotency_max_cached_result_bytes: Some(ByteSize::from_kib(128)),
         retry_max_attempts: Some(3),
-        retry_backoff_initial: Some(Duration::from_millis(100)),
+        retry_backoff_initial: Some(ConfigDuration::from_millis(100)),
         retry_backoff_multiplier: Some(1.5),
-        retry_backoff_max: Some(Duration::from_secs(5)),
+        retry_backoff_max: Some(ConfigDuration::from_secs(5)),
         retry_backoff_jitter: Some(Jitter::Equal),
         retry_on: vec![RetryOn::Overloaded],
         retry_prefer_different_responder: Some(false),
@@ -689,13 +689,13 @@ fn every_cluster_default_is_read_into_the_cluster_layer() {
         stream_window_bytes: Some(ByteSize::from_kib(64)),
         stream_max_item_bytes: Some(ByteSize::from_kib(8)),
         stream_max_items: Some(1000),
-        stream_idle_timeout: Some(Duration::from_mins(1)),
+        stream_idle_timeout: Some(ConfigDuration::from_mins(1)),
         stream_validate_items: Some(false),
-        progress_interval: Some(Duration::from_secs(15)),
+        progress_interval: Some(ConfigDuration::from_secs(15)),
         max_request_bytes: Some(ByteSize::from_kib(512)),
         max_response_bytes: Some(ByteSize::from_mib(2)),
         group_max_in_flight: Some(100),
-        result_retention: Some(Duration::from_mins(30)),
+        result_retention: Some(ConfigDuration::from_mins(30)),
         encrypt_payloads: Some(true),
         inspectable: Some(true),
         log_payloads: Some(true),

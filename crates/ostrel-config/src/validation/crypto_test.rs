@@ -1,4 +1,4 @@
-use std::time::Duration;
+use crate::ConfigDuration;
 
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
@@ -192,10 +192,10 @@ fn rejects_empty_key_ids_and_region() {
 fn rejects_zero_dek_rotation_and_cache_settings() {
     let mut config = valid_config();
     let encryption = &mut config.crypto.payload_encryption;
-    encryption.dek_rotation.max_age = Duration::ZERO;
+    encryption.dek_rotation.max_age = ConfigDuration::ZERO;
     encryption.dek_rotation.max_uses = 0;
     encryption.dek_cache.max_entries = 0;
-    encryption.dek_cache.ttl = Duration::ZERO;
+    encryption.dek_cache.ttl = ConfigDuration::ZERO;
     assert_eq!(
         violations(&config),
         pairs([

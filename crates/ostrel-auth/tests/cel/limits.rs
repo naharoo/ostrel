@@ -251,7 +251,7 @@ fn limits_from_config_reject_zero_cost() {
 #[test]
 fn limits_from_config_reject_zero_timeout() {
     let config = ostrel_config::CelLimits {
-        eval_timeout: Duration::ZERO,
+        eval_timeout: ostrel_config::ConfigDuration::ZERO,
         ..ostrel_config::CelLimits::default()
     };
     assert_eq!(

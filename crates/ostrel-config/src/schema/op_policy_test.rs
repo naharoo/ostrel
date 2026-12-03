@@ -1,4 +1,4 @@
-use std::time::Duration;
+use crate::ConfigDuration;
 
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::{self as proto, collect, group_selection};
@@ -24,11 +24,17 @@ fn appendix_b_op_policy_defaults_are_read() {
     let policy: OpPolicyDefaults = parse_section(
         "timeout: 30s\nidempotency: { window: 1h }\nretry: { max_attempts: 1 }\nstream: { window_items: 64, idle_timeout: 5m }\n",
     );
-    assert_eq!(policy.timeout, Some(Duration::from_secs(30)));
-    assert_eq!(policy.idempotency.window, Some(Duration::from_hours(1)));
+    assert_eq!(policy.timeout, Some(ConfigDuration::from_secs(30)));
+    assert_eq!(
+        policy.idempotency.window,
+        Some(ConfigDuration::from_hours(1))
+    );
     assert_eq!(policy.retry.max_attempts, Some(1));
     assert_eq!(policy.stream.window_items, Some(64));
-    assert_eq!(policy.stream.idle_timeout, Some(Duration::from_mins(5)));
+    assert_eq!(
+        policy.stream.idle_timeout,
+        Some(ConfigDuration::from_mins(5))
+    );
     assert_eq!(policy.stream.window_bytes, None);
 }
 
@@ -69,20 +75,20 @@ forward_token: true
         OpPolicyDefaults {
             dispatch: Some(proto::Dispatch::Broadcast),
             delivery: Some(proto::Delivery::AtLeastOnce),
-            timeout: Some(Duration::from_mins(1)),
-            attempt_timeout: Some(Duration::from_secs(20)),
-            wait_for_responder: Some(Duration::from_secs(5)),
+            timeout: Some(ConfigDuration::from_mins(1)),
+            attempt_timeout: Some(ConfigDuration::from_secs(20)),
+            wait_for_responder: Some(ConfigDuration::from_secs(5)),
             idempotency: IdempotencyDefaults {
-                window: Some(Duration::from_hours(2)),
+                window: Some(ConfigDuration::from_hours(2)),
                 scope: Some(CelExpression::new("tenant")),
                 max_cached_result_bytes: Some(ByteSize::from_kib(128)),
             },
             retry: RetryDefaults {
                 max_attempts: Some(3),
                 backoff: BackoffDefaults {
-                    initial: Some(Duration::from_millis(100)),
+                    initial: Some(ConfigDuration::from_millis(100)),
                     multiplier: Some(1.5),
-                    max: Some(Duration::from_secs(5)),
+                    max: Some(ConfigDuration::from_secs(5)),
                     jitter: Some(proto::Jitter::Equal),
                 },
                 retry_on: vec![
@@ -108,14 +114,14 @@ forward_token: true
                 window_bytes: Some(ByteSize::from_kib(512)),
                 max_item_bytes: Some(ByteSize::from_kib(256)),
                 max_items: Some(1000),
-                idle_timeout: Some(Duration::from_mins(1)),
+                idle_timeout: Some(ConfigDuration::from_mins(1)),
                 validate_items: Some(false),
             },
-            progress_interval: Some(Duration::from_secs(10)),
+            progress_interval: Some(ConfigDuration::from_secs(10)),
             max_request_bytes: Some(ByteSize::from_mib(2)),
             max_response_bytes: Some(ByteSize::from_mib(3)),
             group_max_in_flight: Some(50),
-            result_retention: Some(Duration::from_mins(30)),
+            result_retention: Some(ConfigDuration::from_mins(30)),
             encrypt_payloads: Some(true),
             inspectable: Some(true),
             log_payloads: Some(false),

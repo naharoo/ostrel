@@ -1,4 +1,4 @@
-use std::time::Duration;
+use crate::ConfigDuration;
 
 use super::*;
 use crate::test_support::parse_section;
@@ -6,8 +6,8 @@ use crate::test_support::parse_section;
 #[test]
 fn node_defaults_match_the_spec() {
     let node: NodeConfig = parse_section("{}");
-    assert_eq!(node.drain_timeout, Duration::from_secs(30));
-    assert_eq!(node.stream_drain_grace, Duration::from_secs(5));
+    assert_eq!(node.drain_timeout, ConfigDuration::from_secs(30));
+    assert_eq!(node.stream_drain_grace, ConfigDuration::from_secs(5));
 }
 
 #[test]
@@ -28,17 +28,17 @@ fn housekeeping_defaults_match_the_spec() {
     assert_eq!(
         housekeeping,
         HousekeepingConfig {
-            reaper_interval: Duration::from_secs(1),
+            reaper_interval: ConfigDuration::from_secs(1),
             reaper_batch: 100,
-            sweep_interval: Duration::from_secs(30),
+            sweep_interval: ConfigDuration::from_secs(30),
             sweep_batch: 1000,
-            poll_interval: Duration::from_secs(1),
-            contracts_poll_interval: Duration::from_secs(10),
-            dispatch_grace: Duration::from_secs(5),
-            wait_recheck_interval: Duration::from_secs(2),
+            poll_interval: ConfigDuration::from_secs(1),
+            contracts_poll_interval: ConfigDuration::from_secs(10),
+            dispatch_grace: ConfigDuration::from_secs(5),
+            wait_recheck_interval: ConfigDuration::from_secs(2),
             stop_grace: None,
-            claim_grace: Duration::from_secs(5),
-            invoke_keepalive_interval: Duration::from_secs(30),
+            claim_grace: ConfigDuration::from_secs(5),
+            invoke_keepalive_interval: ConfigDuration::from_secs(30),
         }
     );
 }
@@ -46,7 +46,7 @@ fn housekeeping_defaults_match_the_spec() {
 #[test]
 fn housekeeping_stop_grace_is_set_when_configured() {
     let housekeeping: HousekeepingConfig = parse_section("stop_grace: 5m\n");
-    assert_eq!(housekeeping.stop_grace, Some(Duration::from_mins(5)));
+    assert_eq!(housekeeping.stop_grace, Some(ConfigDuration::from_mins(5)));
 }
 
 #[test]

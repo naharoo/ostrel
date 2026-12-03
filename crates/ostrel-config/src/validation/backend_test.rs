@@ -1,5 +1,5 @@
+use crate::ConfigDuration;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{BackendKind, ClusterConfig, Condition, RedisConfig, RedisMode, ViolationKind};
@@ -111,7 +111,7 @@ fn rejects_zero_pool_sizes_and_command_timeout() {
     let mut zeroed = standalone();
     zeroed.pool_size = 0;
     zeroed.pubsub_connections = 0;
-    zeroed.command_timeout = Duration::ZERO;
+    zeroed.command_timeout = ConfigDuration::ZERO;
     assert_eq!(
         violations(&redis_backend(zeroed)),
         [

@@ -1,5 +1,5 @@
+use crate::ConfigDuration;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use super::*;
 use crate::ByteSize;
@@ -24,8 +24,8 @@ fn listener_defaults_match_the_spec() {
     assert_eq!(
         listener.keepalive,
         KeepaliveConfig {
-            interval: Duration::from_secs(20),
-            timeout: Duration::from_secs(10)
+            interval: ConfigDuration::from_secs(20),
+            timeout: ConfigDuration::from_secs(10)
         }
     );
     assert_eq!(listener.http, None);
@@ -110,8 +110,8 @@ fn http_listener_defaults_match_the_spec() {
     assert_eq!(
         http,
         HttpListenerConfig {
-            sse_keepalive_interval: Duration::from_secs(15),
-            max_sync_wait: Duration::from_mins(1),
+            sse_keepalive_interval: ConfigDuration::from_secs(15),
+            max_sync_wait: ConfigDuration::from_mins(1),
             max_body_bytes: None,
             trusted_proxies: Vec::new(),
             cors: None,
@@ -150,7 +150,7 @@ fn cors_is_read_when_present() {
         http.cors,
         Some(CorsConfig {
             allowed_origins: vec!["https://a.example".to_owned()],
-            max_age: Some(Duration::from_mins(10))
+            max_age: Some(ConfigDuration::from_mins(10))
         })
     );
 }

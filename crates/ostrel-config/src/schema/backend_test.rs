@@ -1,5 +1,5 @@
+use crate::ConfigDuration;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
@@ -40,7 +40,7 @@ fn redis_defaults_match_the_spec() {
             key_prefix: "ostrel:".to_owned(),
             pool_size: 16,
             pubsub_connections: 1,
-            command_timeout: Duration::from_secs(2),
+            command_timeout: ConfigDuration::from_secs(2),
         }
     );
 }

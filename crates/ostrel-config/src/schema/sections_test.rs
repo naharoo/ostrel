@@ -1,4 +1,4 @@
-use std::time::Duration;
+use crate::ConfigDuration;
 
 use super::*;
 use crate::test_support::{parse_section, parse_with, section_error};
@@ -19,8 +19,8 @@ fn responders_defaults_match_the_spec() {
     assert_eq!(
         responders,
         RespondersConfig {
-            lease_ttl: Duration::from_secs(30),
-            heartbeat_interval: Duration::from_secs(10),
+            lease_ttl: ConfigDuration::from_secs(30),
+            heartbeat_interval: ConfigDuration::from_secs(10),
             max_registrations_per_session: 64,
         }
     );
@@ -182,7 +182,7 @@ fn audit_defaults_match_the_spec() {
         audit,
         AuditConfig {
             store_in_backend: true,
-            retention: Duration::from_hours(168)
+            retention: ConfigDuration::from_hours(168)
         }
     );
 }
