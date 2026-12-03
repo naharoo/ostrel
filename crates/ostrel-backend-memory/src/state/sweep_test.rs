@@ -1,8 +1,11 @@
 use std::num::NonZeroU32;
 
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{CallSelector, CancelRequest, Channel, Event, NodeInfo, SweepKind};
+use ostrel_backend::types::{
+    CallSelector, CallState, CancelRequest, Channel, Event, NodeInfo, SweepKind,
+};
 use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::*;
 use crate::error::{MemoryBackendError, UnsupportedFeature};
@@ -47,8 +50,17 @@ fn sweeping_results_then_calls_removes_the_expired_calls() {
     assert_eq!(state.sweep(SweepKind::Results, batch(10), now), Ok(1));
     assert_eq!(state.sweep(SweepKind::Calls, batch(10), now), Ok(1));
     assert_eq!(state.calls.record(&expired, BEFORE_EXPIRY), None);
-    assert!(state.calls.record(&kept, now).is_some());
-    assert!(state.calls.result(&kept, now).is_some());
+    assert_eq!(
+        state.calls.record(&kept, now).map(|record| record.state),
+        Some(CallState::Completed)
+    );
+    assert_eq!(
+        state
+            .calls
+            .result(&kept, now)
+            .map(|result| result.outcome.map(|outcome| outcome.code)),
+        Some(Some(OutcomeCode::Cancelled.into()))
+    );
 }
 
 #[test]
