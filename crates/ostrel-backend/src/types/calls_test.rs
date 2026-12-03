@@ -160,3 +160,41 @@ fn app_error_blob_errors_say_what_is_wrong() {
         "an app error blob says retryable is true but its result says false"
     );
 }
+
+const NON_TERMINAL: [CallState; 5] = [
+    CallState::Admitted,
+    CallState::Waiting,
+    CallState::Queued,
+    CallState::Running,
+    CallState::Backoff,
+];
+
+#[test]
+fn only_a_completed_call_is_terminal() {
+    assert!(CallState::Completed.is_terminal());
+    for state in NON_TERMINAL {
+        assert!(!state.is_terminal(), "{state:?}");
+    }
+}
+
+#[test]
+fn a_state_filter_on_one_state_matches_only_that_state() {
+    let running = StateFilter::Is(CallState::Running);
+
+    assert!(running.matches(CallState::Running));
+    assert!(!running.matches(CallState::Queued));
+    assert!(!running.matches(CallState::Completed));
+}
+
+#[test]
+fn the_non_terminal_state_filter_matches_every_state_but_completed() {
+    for state in NON_TERMINAL {
+        assert!(StateFilter::NonTerminal.matches(state), "{state:?}");
+    }
+    assert!(!StateFilter::NonTerminal.matches(CallState::Completed));
+}
+
+#[test]
+fn a_call_filter_without_fields_matches_every_state() {
+    assert_eq!(CallFilter::default().state, None::<StateFilter>);
+}
