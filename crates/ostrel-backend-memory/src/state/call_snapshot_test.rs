@@ -304,7 +304,7 @@ fn an_unsupported_feature_says_which_call_needs_it() {
     assert_eq!(
         unsupported(&call, UnsupportedFeature::Dedup).to_string(),
         format!(
-            "call {} needs deduplication, which the memory backend does not support yet",
+            "call {} needs deduplication, which the Backend does not support yet",
             call.call_id
         )
     );
