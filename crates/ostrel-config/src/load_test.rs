@@ -74,14 +74,17 @@ fn reports_a_schema_error_with_its_path_and_location() {
 fn reports_every_structural_violation_with_its_path() {
     let path = fixture("structural-violations.yaml");
     let error = load_cluster_config(&path).unwrap_err();
-    let LoadError::Violations {
-        path: reported,
-        violations,
-    } = &error
-    else {
-        panic!("expected Violations, got {error:?}")
-    };
-    assert_eq!(reported, &path);
+    let violations = ClusterConfig::from_yaml(&std::fs::read_to_string(&path).unwrap())
+        .unwrap()
+        .validate()
+        .unwrap_err();
+    assert_eq!(
+        error,
+        LoadError::Violations {
+            path: path.clone(),
+            violations: violations.clone(),
+        }
+    );
     assert_eq!(
         violations.to_string(),
         "2 structural violations in the cluster config:\n\

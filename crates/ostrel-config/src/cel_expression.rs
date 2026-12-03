@@ -15,3 +15,7 @@ impl CelExpression {
         &self.0
     }
 }
+
+#[cfg(test)]
+#[path = "cel_expression_test.rs"]
+mod cel_expression_test;

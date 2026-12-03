@@ -19,6 +19,14 @@ impl FakeSecrets {
         self
     }
 
+    #[cfg(unix)]
+    fn with_env_bytes(mut self, name: &str, value: &[u8]) -> Self {
+        use std::os::unix::ffi::OsStringExt as _;
+        self.env
+            .insert(name.to_owned(), OsString::from_vec(value.to_vec()));
+        self
+    }
+
     fn with_file(mut self, path: &str, contents: &[u8]) -> Self {
         self.files.insert(PathBuf::from(path), contents.to_vec());
         self
@@ -181,6 +189,21 @@ fn empty_env_variable_fails_resolution() {
         error,
         SecretResolutionError::EnvVarEmpty {
             var: "OSTREL_EMPTY".to_owned()
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_env_variable_fails_resolution() {
+    let error = FakeSecrets::default()
+        .with_env_bytes("OSTREL_BINARY", &[0xff, 0xfe])
+        .resolve(&SecretRef::Env("OSTREL_BINARY".to_owned()))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SecretResolutionError::EnvVarNotUnicode {
+            var: "OSTREL_BINARY".to_owned()
         }
     );
 }

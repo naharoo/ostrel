@@ -14,7 +14,7 @@ listeners:
 /// A config with no structural violations; tests change one thing in it.
 pub(crate) fn valid_config() -> ClusterConfig {
     parse_with("control:\n  public_url: https://ostrel.example.com\n")
-        .unwrap_or_else(|error| panic!("valid config must parse: {error}"))
+        .expect("valid config must parse")
 }
 
 /// The violations of `config` as `(key, kind)` pairs, in reporting order; empty when it is valid.
