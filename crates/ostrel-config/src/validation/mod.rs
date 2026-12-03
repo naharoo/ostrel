@@ -31,11 +31,8 @@ impl ConfigViolations {
 
 impl fmt::Display for ConfigViolations {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} structural violations in the cluster config:",
-            self.0.len()
-        )?;
+        let count = self.0.len();
+        write!(f, "{count} structural violations in the cluster config:")?;
         for violation in &self.0 {
             write!(f, "\n  {violation}")?;
         }
