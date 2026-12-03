@@ -105,6 +105,60 @@ fn reads_a_call_change() {
 }
 
 #[test]
+fn reads_a_cancel_of_an_attempt() {
+    let call_id = ostrel_proto::identifiers::CallId::generate();
+    let payload = format!(
+        r#"{{"event":"CancelAttempt","call_id":"{call_id}","branch":"","attempt":"2","reason":"caller gave up"}}"#
+    );
+
+    assert_eq!(
+        decode_event(payload.as_bytes()),
+        Ok(Event::CancelAttempt {
+            attempt: ostrel_proto::identifiers::AttemptRef {
+                call_id,
+                branch: ostrel_proto::identifiers::Branch::Unicast,
+                attempt: ostrel_proto::identifiers::AttemptNumber::try_from(2).unwrap(),
+            },
+            reason: "caller gave up".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_cancel_of_an_attempt_with_an_invalid_attempt_is_no_event() {
+    let call_id = ostrel_proto::identifiers::CallId::generate();
+    let cancel = |branch: &str, attempt: &str| {
+        format!(
+            r#"{{"event":"CancelAttempt","call_id":"{call_id}","branch":"{branch}","attempt":"{attempt}","reason":"r"}}"#
+        )
+    };
+    let cases = [
+        (cancel("", "0"), "attempt", "0"),
+        (cancel("", "first"), "attempt", "first"),
+        (cancel("not a group", "1"), "branch", "not a group"),
+    ];
+
+    for (payload, field, value) in cases {
+        assert_eq!(
+            decode_event(payload.as_bytes()),
+            Err(EventPayloadError::InvalidField {
+                field,
+                value: value.to_owned(),
+            })
+        );
+    }
+    assert_eq!(
+        decode_event(
+            format!(
+                r#"{{"event":"CancelAttempt","call_id":"{call_id}","branch":"","attempt":"1"}}"#
+            )
+            .as_bytes()
+        ),
+        Err(EventPayloadError::MissingField { field: "reason" })
+    );
+}
+
+#[test]
 fn a_queue_or_call_change_with_an_invalid_field_is_no_event() {
     let call_id = ostrel_proto::identifiers::CallId::generate();
     let cases = [

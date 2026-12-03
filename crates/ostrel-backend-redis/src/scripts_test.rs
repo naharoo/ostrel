@@ -73,7 +73,10 @@ fn every_script_has_a_distinct_name() {
             "dispatch",
             "claim",
             "call",
+            "complete",
             "resolve",
+            "progress",
+            "cancel",
             "claim_expired",
         ]
     );

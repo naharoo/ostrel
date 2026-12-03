@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use ostrel_backend::types::{AttemptRecord, BranchRecord, SessionId};
+use ostrel_backend::types::{AttemptRecord, BranchRecord, CancelMark, SessionId, StoppingMark};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 
@@ -48,10 +48,16 @@ fn deadline_exceeded(attempts: i64) -> Value {
         text("DEADLINE_EXCEEDED"),
         text("NO"),
         Value::Int(attempts),
+        text(""),
     ])
 }
 
 fn attempt_row() -> Value {
+    attempt_row_with(no_outcome(), no_outcome(), no_outcome())
+}
+
+/// An attempt row with its stopping mark, outcome and end.
+fn attempt_row_with(stopping: Value, outcome: Value, ended_at: Value) -> Value {
     Value::Array(vec![
         Value::Int(1),
         text("default"),
@@ -61,10 +67,17 @@ fn attempt_row() -> Value {
         texts(&["zone", "a", "rack", "7"]),
         Value::Int(2_000),
         Value::Int(32_000),
+        stopping,
+        outcome,
+        ended_at,
     ])
 }
 
 fn branch_row(state: &str, outcome: Value, attempts: Vec<Value>) -> Value {
+    branch_row_pending(state, outcome, attempts, no_outcome())
+}
+
+fn branch_row_pending(state: &str, outcome: Value, attempts: Vec<Value>, pending: Value) -> Value {
     Value::Array(vec![
         text(""),
         text(state),
@@ -73,10 +86,23 @@ fn branch_row(state: &str, outcome: Value, attempts: Vec<Value>) -> Value {
         Value::Int(0),
         outcome,
         Value::Array(attempts),
+        pending,
     ])
 }
 
 fn call_reply(record: &CallRecordInit, state: &str, outcome: Value, branch: Value) -> Value {
+    call_reply_with(record, state, outcome, branch, no_outcome(), no_outcome())
+}
+
+/// A call reply with its cancel mark and progress report.
+fn call_reply_with(
+    record: &CallRecordInit,
+    state: &str,
+    outcome: Value,
+    branch: Value,
+    cancel: Value,
+    progress: Value,
+) -> Value {
     Value::Array(vec![
         text("call"),
         Value::BulkString(record.encode_to_vec()),
@@ -85,6 +111,8 @@ fn call_reply(record: &CallRecordInit, state: &str, outcome: Value, branch: Valu
         text(state),
         outcome,
         Value::Array(vec![branch]),
+        cancel,
+        progress,
     ])
 }
 
@@ -261,7 +289,7 @@ fn an_unknown_outcome_code_or_execution_is_unexpected() {
     let record = sample_call().record;
     let cases = [
         (
-            Value::Array(vec![text("LATE"), text("NO"), Value::Int(0)]),
+            Value::Array(vec![text("LATE"), text("NO"), Value::Int(0), text("")]),
             "an outcome code",
             "bulk-string('\"LATE\"')",
         ),
@@ -270,6 +298,7 @@ fn an_unknown_outcome_code_or_execution_is_unexpected() {
                 text("DEADLINE_EXCEEDED"),
                 text("MAYBE"),
                 Value::Int(0),
+                text(""),
             ]),
             "an execution",
             "bulk-string('\"MAYBE\"')",
@@ -299,6 +328,8 @@ fn a_stored_record_that_does_not_decode_is_unexpected() {
         text("ADMITTED"),
         no_outcome(),
         Value::Array(Vec::new()),
+        no_outcome(),
+        no_outcome(),
     ]);
 
     let error = stored_call(reply).unwrap_err();
@@ -322,6 +353,9 @@ fn a_session_id_that_is_empty_is_unexpected() {
         Value::Array(Vec::new()),
         Value::Int(2_000),
         Value::Int(32_000),
+        no_outcome(),
+        no_outcome(),
+        no_outcome(),
     ]);
 
     let error = stored_call(call_reply(
@@ -346,6 +380,7 @@ fn an_attempt_number_of_zero_is_unexpected() {
         Value::Int(0),
         no_outcome(),
         Value::Array(Vec::new()),
+        no_outcome(),
     ]);
 
     let error = stored_call(call_reply(&record, "ADMITTED", no_outcome(), branch)).unwrap_err();
@@ -371,6 +406,8 @@ fn a_branch_or_attempt_that_is_not_a_row_is_unexpected() {
         text("ADMITTED"),
         no_outcome(),
         Value::Array(vec![Value::Int(1)]),
+        no_outcome(),
+        no_outcome(),
     ]);
     let attempt_not_a_row = call_reply(
         &record,
@@ -383,5 +420,203 @@ fn a_branch_or_attempt_that_is_not_a_row_is_unexpected() {
         let error = stored_call(reply).unwrap_err();
 
         assert_unexpected(&error, "an array", "int(1)");
+    }
+}
+
+#[test]
+fn reads_the_cancel_mark_and_progress_report_of_a_call() {
+    let record = sample_call().record;
+    let report = Progress {
+        percent: Some(40),
+        message: "40% done".to_owned(),
+        at: None,
+    };
+
+    let stored = stored_call(call_reply_with(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+        Value::Array(vec![
+            Value::Int(3_000),
+            text("caller gave up"),
+            text("client-a"),
+        ]),
+        Value::Array(vec![Value::BulkString(report.encode_to_vec())]),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        stored,
+        Some(CallRecord {
+            cancel: Some(CancelMark {
+                requested_at: ts(3_000),
+                reason: "caller gave up".to_owned(),
+                by: "client-a".to_owned(),
+            }),
+            progress: Some(report),
+            ..record_of(
+                &record,
+                CallState::Running,
+                unicast_branch(CallState::Running)
+            )
+        })
+    );
+}
+
+#[test]
+fn an_empty_progress_report_is_a_report() {
+    let record = sample_call().record;
+
+    let stored = stored_call(call_reply_with(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+        no_outcome(),
+        Value::Array(vec![text("")]),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        stored.and_then(|call| call.progress),
+        Some(Progress::default())
+    );
+}
+
+#[test]
+fn reads_a_stopping_attempt_and_the_pending_outcome_of_its_branch_naming_the_call() {
+    let record = sample_call().record;
+
+    let stored = stored_call(call_reply(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row_pending(
+            "RUNNING",
+            no_outcome(),
+            vec![attempt_row_with(
+                Value::Array(vec![text("DEADLINE"), Value::Int(9_000)]),
+                no_outcome(),
+                no_outcome(),
+            )],
+            Value::Array(vec![
+                text("DEADLINE_EXCEEDED"),
+                text("UNKNOWN"),
+                Value::Int(1),
+                text(""),
+            ]),
+        ),
+    ))
+    .unwrap()
+    .unwrap();
+
+    let branch = &stored.branches[0];
+    assert_eq!(
+        branch.pending_outcome,
+        Some(Outcome {
+            code: OutcomeCode::DeadlineExceeded.into(),
+            executed: Executed::Unknown.into(),
+            attempts: 1,
+            call_id: record.call_id.clone(),
+            ..Outcome::default()
+        })
+    );
+    assert_eq!(
+        branch.attempts[0].stopping,
+        Some(StoppingMark {
+            reason: "DEADLINE".to_owned(),
+            since: ts(9_000),
+        })
+    );
+}
+
+#[test]
+fn reads_an_ended_attempt_with_its_own_outcome() {
+    let record = sample_call().record;
+
+    let stored = stored_call(call_reply(
+        &record,
+        "COMPLETED",
+        deadline_exceeded(1),
+        branch_row(
+            "COMPLETED",
+            deadline_exceeded(1),
+            vec![attempt_row_with(
+                no_outcome(),
+                Value::Array(vec![
+                    text("RESPONDER_LOST"),
+                    text("UNKNOWN"),
+                    Value::Int(0),
+                    text(""),
+                ]),
+                Value::Array(vec![Value::Int(40_000)]),
+            )],
+        ),
+    ))
+    .unwrap()
+    .unwrap();
+
+    let attempt = &stored.branches[0].attempts[0];
+    assert_eq!(
+        (attempt.outcome.clone(), attempt.ended_at),
+        (
+            Some(Outcome {
+                code: OutcomeCode::ResponderLost.into(),
+                executed: Executed::Unknown.into(),
+                ..Outcome::default()
+            }),
+            Some(ts(40_000))
+        )
+    );
+}
+
+#[test]
+fn an_unreadable_progress_report_or_stop_or_end_is_unexpected() {
+    let record = sample_call().record;
+    let with_progress = call_reply_with(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+        no_outcome(),
+        Value::Array(vec![Value::BulkString(vec![0xff])]),
+    );
+    let with_end = call_reply(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row(
+            "RUNNING",
+            no_outcome(),
+            vec![attempt_row_with(
+                no_outcome(),
+                no_outcome(),
+                Value::Array(vec![Value::Int(1), Value::Int(2)]),
+            )],
+        ),
+    );
+    let with_cancel = call_reply_with(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+        Value::Array(vec![Value::Int(-1), text("r"), text("by")]),
+        no_outcome(),
+    );
+    let cases = [
+        (
+            with_progress,
+            "an encoded ostrel.gateway.v1.Progress",
+            "binary-data([255])",
+        ),
+        (with_end, "no more fields", "int(2)"),
+        (with_cancel, "a backend time", "int(-1)"),
+    ];
+
+    for (reply, expected, found) in cases {
+        let error = stored_call(reply).unwrap_err();
+
+        assert_unexpected(&error, expected, found);
     }
 }
