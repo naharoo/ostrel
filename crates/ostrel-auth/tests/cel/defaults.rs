@@ -34,14 +34,12 @@ fn scope(client: &ClientIdentity, user: &Attributes, tenant: &str) -> String {
 
 #[test]
 fn default_tenant_expression_compiles() {
-    assert!(
-        compiler()
-            .compile_config_expression::<String>(
-                CelEnvironment::Tenant,
-                &default_tenant_expression()
-            )
-            .is_ok()
-    );
+    let compiled = compiler()
+        .compile_config_expression::<String>(CelEnvironment::Tenant, &default_tenant_expression())
+        .unwrap();
+
+    assert_eq!(compiled.source(), default_tenant_expression().as_str());
+    assert_eq!(compiled.environment(), &CelEnvironment::Tenant);
 }
 
 #[test]
@@ -71,11 +69,12 @@ fn default_tenant_is_empty_without_user_tenant_or_label() {
 
 #[test]
 fn default_scope_expression_compiles_as_a_contract_expression() {
-    assert!(
-        compiler()
-            .compile_contract_expression::<String>(CelEnvironment::Scope, DEFAULT_SCOPE_EXPRESSION)
-            .is_ok()
-    );
+    let compiled = compiler()
+        .compile_contract_expression::<String>(CelEnvironment::Scope, DEFAULT_SCOPE_EXPRESSION)
+        .unwrap();
+
+    assert_eq!(compiled.source(), DEFAULT_SCOPE_EXPRESSION);
+    assert_eq!(compiled.environment(), &CelEnvironment::Scope);
 }
 
 #[test]
@@ -120,38 +119,39 @@ fn default_scope_ignores_attributes_other_than_subject() {
 #[test]
 fn default_call_rule_compiles_without_a_request_schema() {
     let defaults = AuthzDefaults::default();
-    assert!(
-        compiler()
-            .compile_config_expression::<bool>(
-                CelEnvironment::AuthzCall(RequestSchema::Unavailable),
-                defaults.default_call.as_str()
-            )
-            .is_ok()
-    );
+    let environment = CelEnvironment::AuthzCall(RequestSchema::Unavailable);
+    let compiled = compiler()
+        .compile_config_expression::<bool>(environment.clone(), defaults.default_call.as_str())
+        .unwrap();
+
+    assert_eq!(compiled.source(), defaults.default_call.as_str());
+    assert_eq!(compiled.environment(), &environment);
 }
 
 #[test]
 fn default_serve_rule_compiles() {
     let defaults = AuthzDefaults::default();
-    assert!(
-        compiler()
-            .compile_config_expression::<bool>(
-                CelEnvironment::AuthzServe,
-                defaults.default_serve.as_str()
-            )
-            .is_ok()
-    );
+    let compiled = compiler()
+        .compile_config_expression::<bool>(
+            CelEnvironment::AuthzServe,
+            defaults.default_serve.as_str(),
+        )
+        .unwrap();
+
+    assert_eq!(compiled.source(), defaults.default_serve.as_str());
+    assert_eq!(compiled.environment(), &CelEnvironment::AuthzServe);
 }
 
 #[test]
 fn default_cancel_rule_compiles() {
     let defaults = AuthzDefaults::default();
-    assert!(
-        compiler()
-            .compile_config_expression::<bool>(
-                CelEnvironment::AuthzCancel,
-                defaults.default_cancel.as_str()
-            )
-            .is_ok()
-    );
+    let compiled = compiler()
+        .compile_config_expression::<bool>(
+            CelEnvironment::AuthzCancel,
+            defaults.default_cancel.as_str(),
+        )
+        .unwrap();
+
+    assert_eq!(compiled.source(), defaults.default_cancel.as_str());
+    assert_eq!(compiled.environment(), &CelEnvironment::AuthzCancel);
 }

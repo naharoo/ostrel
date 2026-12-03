@@ -473,10 +473,12 @@ fn probe_rejects_an_expression_whose_iterations_exceed_the_cost_limit() {
     let source = "[1, 2].all(x, x > 0)";
     let compiler = compiler_with(4096, single_pass_cost(source), SECOND);
 
-    assert!(
+    assert_eq!(
         compiler
             .compile_config_expression::<bool>(CelEnvironment::AuthzServe, source)
-            .is_ok()
+            .unwrap()
+            .source(),
+        source
     );
     assert_eq!(
         compile_error(
