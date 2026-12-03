@@ -6,5 +6,26 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+bytes = { workspace = true }
+ostrel-auth = { path = "../ostrel-auth" }
+ostrel-backend = { path = "../ostrel-backend" }
+ostrel-config = { path = "../ostrel-config" }
+ostrel-proto = { path = "../ostrel-proto" }
+ostrel-registry = { path = "../ostrel-registry" }
+prost = { workspace = true }
+prost-reflect = { workspace = true }
+prost-types = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
+protox = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
+
 [lints]
 workspace = true
