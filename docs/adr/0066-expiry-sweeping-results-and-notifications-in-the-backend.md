@@ -60,14 +60,20 @@
 
 This replaces what [ADR 0055](0055-admission-dispatch-and-claim-in-the-backend.md) and [ADR 0064](0064-redis-admission-dispatch-and-claim.md) said about `expires_at` staying unset on completion.
 
+**Listing calls.** The registry's rpc-removal rule (§9.5) asks at push time whether an op still has a non-terminal call, so `calls` is needed in M1.
+
+- `CallFilter::state` is an `Option<StateFilter>` instead of an `Option<CallState>`, amending [ADR 0046](0046-backend-port-types.md); the spec names only the `calls` signature, so this is a port detail [SD]. `StateFilter::Is(state)` matches one state and `StateFilter::NonTerminal` every state that is not terminal, so one listing with a limit of one answers the push-time question atomically. Which states are terminal has one home, `CallState::is_terminal`: only `COMPLETED`.
+- `calls(filter, page)` lists the calls matching every field of the filter (op, client id, tenant, state), ordered by call id, skipping calls that have expired by Backend time. A `CallSummary` carries the call's op, state, tenant, scope, client id, admission time, deadline and final outcome.
+- A page's cursor is the call id of its last item, given only when more calls match after it. Any call id is a position to resume after, listed or not; a cursor that is no call id is `Invalid`, as for `registrations`.
+- The Redis adapter does not implement `calls` yet, and its conformance list does not name F129–F131; the Redis expiry work adds both.
+
 **What the in-memory Backend leaves unimplemented.** With this, every method the core loop needs is implemented. The methods that still fail with `MemoryBackendError::NotImplemented` are exactly those beyond it:
 
 - `wait` and `dedup_record`: waiting and dedup, M2;
 - `grant`, `stream_state`, `append` and `read`: streams, M3;
-- `calls`: the control plane's listing, M5;
 - `put_dek`, `dek`, `append_audit` and `audit`: payload encryption and audit, M5.
 
-**Catalogue.** F126–F128 specify queue expiry resolution, result retention with `result`, and `notify` with `unsubscribe`. F103 covers the `Queue` half of its title. The `Wait` half needs `wait`, which comes with waiting in M2.
+**Catalogue.** F126–F128 specify queue expiry resolution, result retention with `result`, and `notify` with `unsubscribe`; F129–F131 the calls listing by filter, by non-terminal state and in pages. F103 covers the `Queue` half of its title. The `Wait` half needs `wait`, which comes with waiting in M2.
 
 ## Consequences
 
