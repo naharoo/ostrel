@@ -186,3 +186,35 @@ fn key_field_from_service_defaults_points_at_the_service() {
         )]
     );
 }
+
+#[test]
+fn key_field_through_any_non_message_field_breaks_idempotency_field() {
+    let cases = [
+        ("order_id", "string"),
+        ("token", "bytes"),
+        ("i32", "int32"),
+        ("i64", "int64"),
+        ("u32", "uint32"),
+        ("u64", "uint64"),
+        ("s32", "sint32"),
+        ("s64", "sint64"),
+        ("f32", "fixed32"),
+        ("f64", "fixed64"),
+        ("sf32", "sfixed32"),
+        ("sf64", "sfixed64"),
+        ("flag", "bool"),
+        ("amount", "double"),
+        ("ratio", "float"),
+        ("kind", "acme.orders.v1.Kind"),
+    ];
+    for (field, type_name) in cases {
+        let path = format!("{field}.inner");
+        assert_eq!(
+            messages(&path),
+            [format!(
+                "key field `{path}`: `acme.orders.v1.Request.{field}` is `{type_name}`, not a message"
+            )],
+            "key field {path}"
+        );
+    }
+}
