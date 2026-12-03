@@ -54,7 +54,14 @@ fn a_reason_of_256_characters_is_accepted_and_one_more_is_refused() {
     let too_long = request(&"é".repeat(257));
     let selector = CallSelector::CallId(call_id());
 
-    assert!(Cancelling::new(&selector, &longest).is_ok());
+    assert_eq!(
+        Cancelling::new(&selector, &longest).map(|cancelling| cancelling.args()),
+        Ok(ScriptArgs::new()
+            .text(CALL)
+            .text("é".repeat(256))
+            .text("client-a")
+            .text("CANCELLED"))
+    );
     assert_eq!(
         Cancelling::new(&selector, &too_long).unwrap_err(),
         CancelError::ReasonTooLong { characters: 257 }
