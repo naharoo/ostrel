@@ -29,6 +29,10 @@ impl RegistrationLease {
         self.expires_at > now
     }
 
+    fn is_held_by(&self, session: &SessionId, now: Ts) -> bool {
+        self.is_live(now) && self.registration.session_id == *session
+    }
+
     fn matches(&self, filter: &RegFilter) -> bool {
         let serves_op = filter
             .op
@@ -123,7 +127,7 @@ impl MembershipState {
             let held = self
                 .registrations
                 .get_mut(&renewal.reg_id)
-                .filter(|lease| lease.is_live(now) && lease.registration.session_id == *session);
+                .filter(|lease| lease.is_held_by(session, now));
             let state = match held {
                 Some(lease) => {
                     lease.expires_at = expires_at(now, lease.registration.lease_ttl)?;
@@ -137,6 +141,19 @@ impl MembershipState {
             leases.push(state);
         }
         Ok(leases)
+    }
+
+    /// The registration, if it is live and bound to `session`.
+    pub(crate) fn held(
+        &self,
+        reg_id: &RegId,
+        session: &SessionId,
+        now: Ts,
+    ) -> Option<&Registration> {
+        self.registrations
+            .get(reg_id)
+            .filter(|lease| lease.is_held_by(session, now))
+            .map(|lease| &lease.registration)
     }
 
     /// The ops of the registration if it was live, as their membership changed.

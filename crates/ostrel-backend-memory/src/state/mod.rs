@@ -23,6 +23,7 @@ mod time;
 
 use audit::AuditState;
 use calls::CallsState;
+use claim_replays::ClaimReplaysState;
 use contracts::ContractsState;
 use crypto::CryptoState;
 use expiry::ExpiryState;
@@ -31,6 +32,7 @@ use layout::LayoutState;
 use membership::MembershipState;
 use nodes::NodesState;
 use notifications::NotificationsState;
+use queues::QueuesState;
 use streams::StreamsState;
 pub(crate) use time::{TimeState, expires_at};
 
@@ -48,6 +50,8 @@ pub(crate) struct State {
     pub(crate) nodes: NodesState,
     pub(crate) membership: MembershipState,
     pub(crate) calls: CallsState,
+    pub(crate) queues: QueuesState,
+    pub(crate) claim_replays: ClaimReplaysState,
     pub(crate) streams: StreamsState,
     pub(crate) expiry: ExpiryState,
     pub(crate) notifications: NotificationsState,

@@ -6,4 +6,4 @@ mod error;
 mod state;
 
 pub use backend::MemoryBackend;
-pub use error::MemoryBackendError;
+pub use error::{MemoryBackendError, UnsupportedFeature};

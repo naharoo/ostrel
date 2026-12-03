@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{Expired, ExpiryId, ExpiryKind, ExpirySubject};
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
 
 /// The claimable expiry index, one ordered index per expiry kind.
 #[derive(Debug, Default)]
@@ -24,6 +24,12 @@ struct Scheduled {
 }
 
 impl ExpiryIndex {
+    fn remove(&mut self, id: &ExpiryId) {
+        if let Some(removed) = self.entries.remove(id) {
+            self.by_due.remove(&(removed.due_at, id.clone()));
+        }
+    }
+
     fn set_due(&mut self, entry: Expired, due_at: Ts) {
         let id = entry.id().clone();
         if let Some(previous) = self.entries.insert(id.clone(), Scheduled { due_at, entry }) {
@@ -40,6 +46,13 @@ impl ExpiryState {
             .entry(entry.kind())
             .or_default()
             .set_due(entry, due_at);
+    }
+
+    /// Removes the entry, if it exists, as the transition that makes it unnecessary.
+    pub(crate) fn remove(&mut self, entry: &Expired) {
+        if let Some(index) = self.indexes.get_mut(&entry.kind()) {
+            index.remove(entry.id());
+        }
     }
 
     /// Moves an existing entry to `due_at` if that is earlier; an absent entry stays absent.
@@ -91,6 +104,31 @@ pub(crate) fn node_lease(node_id: NodeId) -> Expired {
     let id = ExpiryId::try_from(node_id.to_string()).expect("a node id is never empty");
     Expired::new(id, ExpiryKind::NodeLease, ExpirySubject::Node(node_id))
         .expect("a NodeLease entry is about a node")
+}
+
+/// The entry of `kind` about a call; a call has at most one of each kind, identified by its call id.
+#[expect(
+    clippy::expect_used,
+    reason = "a call id is never empty text, and callers pass the kinds whose entries are about a call"
+)]
+pub(crate) fn call_entry(kind: ExpiryKind, call_id: CallId) -> Expired {
+    let id = ExpiryId::try_from(call_id.to_string()).expect("a call id is never empty");
+    Expired::new(id, kind, ExpirySubject::Call(call_id)).expect("the entry kind is about a call")
+}
+
+/// The entry of `kind` about an attempt, identified by `{call_id}/{branch}/{attempt}`.
+#[expect(
+    clippy::expect_used,
+    reason = "the id starts with a call id, so it is never empty, and callers pass the kinds whose entries are about an attempt"
+)]
+pub(crate) fn attempt_entry(kind: ExpiryKind, attempt: &AttemptRef) -> Expired {
+    let id = ExpiryId::try_from(format!(
+        "{}/{}/{}",
+        attempt.call_id, attempt.branch, attempt.attempt
+    ))
+    .expect("an attempt entry id starts with a call id");
+    Expired::new(id, kind, ExpirySubject::Attempt(attempt.clone()))
+        .expect("the entry kind is about an attempt")
 }
 
 #[cfg(test)]
