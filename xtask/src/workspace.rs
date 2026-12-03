@@ -106,7 +106,7 @@ pub(crate) struct MetadataError(serde_json::Error);
 
 impl fmt::Display for MetadataError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "cannot read cargo metadata output: {}", self.0)
+        f.write_str("cannot read cargo metadata output")
     }
 }
 

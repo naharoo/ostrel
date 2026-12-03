@@ -149,7 +149,7 @@ pub(crate) enum RulesError {
 impl fmt::Display for RulesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Parse(error) => write!(f, "malformed dependency rules: {error}"),
+            Self::Parse(_) => f.write_str("malformed dependency rules"),
             Self::EmptyDescription { layer } => {
                 write!(f, "layer {layer} needs a non-empty description")
             }
