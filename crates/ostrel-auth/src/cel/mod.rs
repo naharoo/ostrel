@@ -7,7 +7,7 @@
 mod budget;
 mod checker;
 mod compiler;
-mod cost;
+pub(crate) mod cost;
 mod defaults;
 mod environment;
 mod error;
@@ -16,7 +16,7 @@ mod identity;
 mod limits;
 mod shape;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod value;
 mod variables;
 
