@@ -25,23 +25,32 @@ pub fn expand_clients_files(pattern: &str) -> Result<Vec<PathBuf>, RegistryFiles
         position: error.pos,
         reason: error.msg,
     })?;
+    collect_files(
+        pattern,
+        matches.map(|entry| {
+            entry.map_err(|error| (error.path().to_path_buf(), io::Error::from(error)))
+        }),
+    )
+}
+
+/// The files the matched paths name, in path order. A path the glob cannot read is reported.
+fn collect_files(
+    pattern: &str,
+    matches: impl Iterator<Item = Result<PathBuf, (PathBuf, io::Error)>>,
+) -> Result<Vec<PathBuf>, RegistryFilesError> {
     let mut files = Vec::new();
     for entry in matches {
-        let path = entry.map_err(|error| unlistable(pattern, &error))?;
+        let path = entry.map_err(|(path, error)| RegistryFilesError::Unlistable {
+            pattern: pattern.to_owned(),
+            path,
+            kind: error.kind(),
+        })?;
         if path.is_file() {
             files.push(path);
         }
     }
     files.sort();
     Ok(files)
-}
-
-fn unlistable(pattern: &str, error: &glob::GlobError) -> RegistryFilesError {
-    RegistryFilesError::Unlistable {
-        pattern: pattern.to_owned(),
-        path: error.path().to_path_buf(),
-        kind: error.error().kind(),
-    }
 }
 
 pub fn read_clients_file(path: &Path) -> io::Result<String> {
