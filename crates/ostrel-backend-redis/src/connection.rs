@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 
 use crate::error::{ConnectError, connection_unavailable};
 use crate::settings::RedisTarget;
+use crate::tls::connect_error;
 
 /// The node's command connections: `pool_size` multiplexed connections, used in turn. A connection Redis
 /// dropped is replaced on its next use; behind Sentinel the replacement goes to the primary Sentinel names
@@ -87,7 +88,7 @@ impl CommandPool {
     ) -> Result<Self, ConnectError> {
         Self::connect_every_slot(target, size, timeout)
             .await
-            .map_err(|source| ConnectError::Unreachable { source })
+            .map_err(connect_error)
     }
 
     async fn connect_every_slot(

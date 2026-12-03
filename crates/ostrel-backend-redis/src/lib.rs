@@ -34,3 +34,4 @@ pub use error::{ConnectError, RedisBackendError, UnsupportedFeature};
 pub use keys::{KeyPrefix, KeyPrefixError};
 pub use layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};
 pub use settings::{RedisSettings, RedisTarget, SettingsError};
+pub use tls::{CertificateProblem, InvalidPem, RedisTls, ServerCheck, Transport};

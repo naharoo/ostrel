@@ -2,6 +2,7 @@
 //! serving TLS with certificates made up for the test.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -10,7 +11,10 @@ use std::time::Duration;
 use ostrel_backend::BoxError;
 use ostrel_backend_redis::{KeyPrefix, RedisSettings, RedisTarget, RedisTls};
 use ostrel_config::{RedisTlsConfig, SecretSource};
-use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair, KeyUsagePurpose};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType, IsCa, KeyPair,
+    KeyUsagePurpose,
+};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
@@ -51,7 +55,7 @@ impl Server {
             .with_wait_for(WaitFor::message_on_stdout(READY))
             .start()
             .await
-            .map_err(docker_needed)?;
+            .map_err(|error| docker_needed(&error))?;
         let host = container.get_host().await?;
         let port = container.get_host_port_ipv4(PORT).await?;
         Ok(RunningServer {
@@ -79,11 +83,11 @@ impl Server {
         );
         let container = start_awaiting_tls_files(self.base_image(), &launch).await?;
         let issued = certificate(&names_of(&container).await?)?;
-        let clients_ca = client_ca.unwrap_or(ca).ca_pem();
+        let client_authority_pem = client_ca.unwrap_or(ca).ca_pem();
         install_tls_files(
             &container,
             &[
-                ("ca.crt", &clients_ca),
+                ("ca.crt", &client_authority_pem),
                 ("server.crt", &issued.cert_pem),
                 ("server.key", &issued.key_pem),
             ],
@@ -100,7 +104,7 @@ impl Server {
     }
 }
 
-fn docker_needed(error: testcontainers::TestcontainersError) -> BoxError {
+fn docker_needed(error: &testcontainers::TestcontainersError) -> BoxError {
     format!("Redis tests need Docker: start the Docker daemon or mount its socket ({error})").into()
 }
 
@@ -110,12 +114,12 @@ pub(crate) async fn start_awaiting_tls_files(
     launch: &str,
 ) -> Result<ContainerAsync<GenericImage>, BoxError> {
     let script = format!("until [ -f {TLS_DIR}/ready ]; do sleep 0.1; done; exec {launch}");
-    Ok(image
+    image
         .with_entrypoint("sh")
         .with_cmd(["-c", script.as_str()])
         .start()
         .await
-        .map_err(docker_needed)?)
+        .map_err(|error| docker_needed(&error))
 }
 
 /// Writes `files` (name and text without single quotes) into the TLS directory, lets the server start and
@@ -130,9 +134,9 @@ pub(crate) async fn install_tls_files(
         if contents.contains('\'') {
             return Err(format!("{name} must not contain a single quote").into());
         }
-        script.push_str(&format!(" && printf '%s' '{contents}' > {TLS_DIR}/{name}"));
+        write!(script, " && printf '%s' '{contents}' > {TLS_DIR}/{name}")?;
     }
-    script.push_str(&format!(" && touch {TLS_DIR}/ready"));
+    write!(script, " && touch {TLS_DIR}/ready")?;
     container
         .exec(
             ExecCommand::new(["sh", "-c", script.as_str()])
@@ -198,7 +202,8 @@ impl RunningServer {
     }
 }
 
-/// A certificate authority made up for one test.
+/// A certificate authority made up for one test. Each has a name of its own, so a certificate it issues never
+/// names another authority as its issuer.
 pub(crate) struct Pki {
     ca: CertifiedIssuer<'static, KeyPair>,
 }
@@ -212,6 +217,8 @@ pub(crate) struct Issued {
 impl Pki {
     pub(crate) fn new() -> Result<Self, BoxError> {
         let mut params = CertificateParams::new(Vec::<String>::new())?;
+        params.distinguished_name =
+            common_name(&format!("Ostrel test CA {}", uuid::Uuid::now_v7()));
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
         Ok(Self {
@@ -233,7 +240,15 @@ impl Pki {
     }
 }
 
-/// A certificate valid now for `names`, host names or IP addresses.
+/// A certificate valid now for `names`, host names or IP addresses, its subject named after the first.
 pub(crate) fn certificate_for(names: &[String]) -> Result<CertificateParams, BoxError> {
-    Ok(CertificateParams::new(names.to_vec())?)
+    let mut params = CertificateParams::new(names.to_vec())?;
+    params.distinguished_name = common_name(names.first().map_or("ostrel test", String::as_str));
+    Ok(params)
+}
+
+fn common_name(name: &str) -> DistinguishedName {
+    let mut distinguished_name = DistinguishedName::new();
+    distinguished_name.push(DnType::CommonName, name);
+    distinguished_name
 }

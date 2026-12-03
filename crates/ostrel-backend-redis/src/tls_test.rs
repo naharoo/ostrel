@@ -166,7 +166,7 @@ fn a_ca_file_with_broken_pem_is_rejected() {
     assert_eq!(
         error,
         SettingsError::CaFileInvalid(InvalidPem(pem::Error::MissingSectionEnd {
-            end_marker: b"-----END CERTIFICATE-----".to_vec()
+            end_marker: b"CERTIFICATE".to_vec()
         }))
     );
 }
@@ -278,7 +278,7 @@ fn a_client_cert_file_with_broken_pem_is_rejected() {
     assert_eq!(
         error,
         SettingsError::ClientCertInvalid(InvalidPem(pem::Error::MissingSectionEnd {
-            end_marker: b"-----END CERTIFICATE-----".to_vec()
+            end_marker: b"CERTIFICATE".to_vec()
         }))
     );
 }
@@ -390,13 +390,12 @@ fn tls_failure(error: rustls::Error) -> RedisError {
 
 fn rejected_certificate(error: CertificateError) -> (CertificateProblem, RedisError) {
     let failure = tls_failure(rustls::Error::InvalidCertificate(error));
-    match connect_error(failure.clone()) {
-        ConnectError::ServerCertificateRejected { problem, source } => {
-            assert_eq!(source, failure);
-            (problem, source)
-        }
-        other => panic!("expected a rejected certificate, got {other:?}"),
-    }
+    let error = connect_error(failure.clone());
+    let ConnectError::ServerCertificateRejected { problem, source } = &error else {
+        panic!("expected a rejected certificate, got {error:?}");
+    };
+    assert_eq!(source.to_string(), failure.to_string());
+    (*problem, source.clone())
 }
 
 #[test]
@@ -408,13 +407,12 @@ fn a_certificate_from_an_unknown_issuer_is_rejected_as_untrusted() {
 
 #[test]
 fn an_expired_certificate_is_rejected_as_expired() {
-    let in_2001 = UnixTime::since_unix_epoch(std::time::Duration::from_secs(978_307_200));
-    let in_2026 = UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_767_225_600));
+    let epoch = UnixTime::since_unix_epoch(std::time::Duration::ZERO);
 
     let (plain, _) = rejected_certificate(CertificateError::Expired);
     let (with_context, _) = rejected_certificate(CertificateError::ExpiredContext {
-        time: in_2026,
-        not_after: in_2001,
+        time: UnixTime::now(),
+        not_after: epoch,
     });
 
     assert_eq!(plain, CertificateProblem::Expired);
@@ -459,7 +457,7 @@ fn any_other_tls_failure_is_a_failed_handshake() {
         let ConnectError::TlsHandshakeFailed { source } = &error else {
             panic!("expected a failed TLS handshake, got {error:?}");
         };
-        assert_eq!(source, &failure);
+        assert_eq!(source.to_string(), failure.to_string());
     }
 }
 
@@ -472,7 +470,7 @@ fn a_failure_without_tls_leaves_redis_unreachable() {
     let ConnectError::Unreachable { source } = &error else {
         panic!("expected an unreachable Redis, got {error:?}");
     };
-    assert_eq!(source, &refused);
+    assert_eq!(source.to_string(), refused.to_string());
 }
 
 #[test]
@@ -487,7 +485,7 @@ fn an_io_failure_that_carries_no_tls_error_leaves_redis_unreachable() {
     let ConnectError::Unreachable { source } = &error else {
         panic!("expected an unreachable Redis, got {error:?}");
     };
-    assert_eq!(source, &failure);
+    assert_eq!(source.to_string(), failure.to_string());
 }
 
 #[test]

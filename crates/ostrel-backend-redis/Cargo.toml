@@ -20,6 +20,7 @@ ostrel-config = { path = "../ostrel-config" }
 ostrel-proto = { path = "../ostrel-proto" }
 prost = { workspace = true }
 redis = { workspace = true }
+rustls = { workspace = true, features = ["ring"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
@@ -28,7 +29,6 @@ tracing = { workspace = true }
 [dev-dependencies]
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
 rcgen = { workspace = true }
-rustls = { workspace = true }
 testcontainers = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 tracing-subscriber = { workspace = true }
