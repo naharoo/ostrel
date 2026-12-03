@@ -10,6 +10,7 @@ mod config_enum;
 
 mod byte_size;
 mod cel_expression;
+mod cidr;
 mod duration;
 mod host_port;
 mod load;

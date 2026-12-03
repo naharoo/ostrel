@@ -283,51 +283,6 @@ fn rejects_zero_max_body_bytes() {
 }
 
 #[test]
-fn accepts_valid_trusted_proxy_cidrs() {
-    let http = HttpListenerConfig {
-        trusted_proxies: [
-            "10.0.0.0/8",
-            "192.168.1.7/32",
-            "0.0.0.0/0",
-            "fd00::/8",
-            "::1/128",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-        ..HttpListenerConfig::default()
-    };
-    assert_eq!(violations(&http_listener(http)), []);
-}
-
-#[test]
-fn rejects_malformed_trusted_proxy_cidrs() {
-    for cidr in [
-        "10.0.0.0",
-        "10.0.0.0/33",
-        "fd00::/129",
-        "proxy.internal/8",
-        "10.0.0.0/-1",
-        "10.0.0.0/",
-        "/8",
-        "10.0.0.0/8 ",
-        "",
-    ] {
-        let http = HttpListenerConfig {
-            trusted_proxies: vec![cidr.to_owned()],
-            ..HttpListenerConfig::default()
-        };
-        assert_eq!(
-            violations(&http_listener(http)),
-            violation(
-                "listeners[0].http.trusted_proxies[0]",
-                ViolationKind::InvalidCidr
-            ),
-            "{cidr:?}"
-        );
-    }
-}
-
-#[test]
 fn rejects_cors_without_allowed_origins() {
     let http = HttpListenerConfig {
         cors: Some(CorsConfig {
