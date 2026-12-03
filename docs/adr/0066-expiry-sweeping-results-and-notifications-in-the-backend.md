@@ -1,6 +1,6 @@
 # 0066. Expiry, sweeping, results and notifications in the Backend
 
-- Status: Proposed
+- Status: Proposed; amended by [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md)
 - Date: 2026-12-03
 
 ## Context
