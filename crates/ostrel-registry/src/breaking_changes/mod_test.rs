@@ -774,7 +774,7 @@ impl Model {
     }
 }
 
-/// A change §9.7 lists as non-breaking.
+/// A non-breaking change.
 #[derive(Debug, Clone)]
 enum Addition {
     Field { message: u8, field: ModelField },

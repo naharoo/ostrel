@@ -62,7 +62,7 @@ message CallHeader {
   google.protobuf.Duration wait_for_responder = 6;   // tighten only
   uint32 max_attempts = 7;                           // tighten only (0 = policy)
   string target_group = 8;                           // TARGETED only
-  map<string, string> metadata = 9;                  // allow-listed prefixes (§23.3)
+  map<string, string> metadata = 9;                  // allow-listed prefixes
   TraceContext trace = 10;
   uint32 initial_credits = 11;                       // initial grant for responder → caller items (0 = policy window)
   string descriptor_hash = 12;                       // caller's compiled contract hash (diagnostics)
@@ -83,7 +83,7 @@ message InvokeServerFrame {
     BranchResult branch = 5;     // broadcast, one per branch as it completes
     Final final = 6;             // last frame
     Moved moved = 7;             // node draining: re-attach elsewhere (request-response only)
-    Keepalive keepalive = 8;     // every invoke_keepalive_interval (§6.6)
+    Keepalive keepalive = 8;     // every invoke_keepalive_interval
   }
 }
 message Keepalive {}
@@ -107,7 +107,7 @@ message AttachHeader {
   string call_id = 1;
   google.protobuf.Duration timeout = 2;               // attachment deadline (tightened to op timeout)
   TraceContext trace = 3;
-  string on_behalf_of = 4;                            // optional (§17.4); the creating client may always attach
+  string on_behalf_of = 4;                            // optional; the creating client may always attach
 }
 
 message CancelRequest {
@@ -150,7 +150,7 @@ message Hello {
   string sdk = 1;                        // "ostrel-rust" | "ostrel-java" | "ostrel-ts" | "ostrel-python"
   string sdk_version = 2;                // semver
   string protocol = 3;                   // "ostrel.gateway.v1"
-  repeated string capabilities = 4;      // §30.9
+  repeated string capabilities = 4;      // SDK capability names
   map<string, string> instance_labels = 5;
   Resume resume = 6;
 }
