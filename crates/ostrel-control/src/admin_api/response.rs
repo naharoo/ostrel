@@ -153,6 +153,36 @@ impl IntoResponse for ProblemResponse {
     }
 }
 
+/// The problem a failure of the given kind answers with.
+pub(super) fn problem_for_kind(kind: PipelineErrorKind, detail: String) -> ProblemResponse {
+    match kind {
+        PipelineErrorKind::Rejected => ProblemResponse::new(
+            CONTRACT_REJECTED,
+            "Contract rejected",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            detail,
+        ),
+        PipelineErrorKind::Denied => {
+            ProblemResponse::new(FORBIDDEN, "Forbidden", StatusCode::FORBIDDEN, detail)
+        }
+        PipelineErrorKind::Conflict => {
+            ProblemResponse::new(CONFLICT, "Conflict", StatusCode::CONFLICT, detail)
+        }
+        PipelineErrorKind::Unavailable => ProblemResponse::new(
+            UNAVAILABLE,
+            "Unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+            detail,
+        ),
+        PipelineErrorKind::Internal => ProblemResponse::new(
+            INTERNAL,
+            "Internal error",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            detail,
+        ),
+    }
+}
+
 /// The problem the Admin API answers a refused upload with.
 pub(super) fn upload_problem(error: &UploadError) -> ProblemResponse {
     let (kind, title, status) = match error {
@@ -199,35 +229,7 @@ pub(super) fn pipeline_failure(error: &PipelineError, package: &str) -> Pipeline
     let detail = errors
         .first()
         .map_or_else(|| error.to_string(), |error| error.message.clone());
-    let problem = match error.kind() {
-        PipelineErrorKind::Rejected => ProblemResponse::new(
-            CONTRACT_REJECTED,
-            "Contract rejected",
-            StatusCode::UNPROCESSABLE_ENTITY,
-            detail.clone(),
-        ),
-        PipelineErrorKind::Denied => ProblemResponse::new(
-            FORBIDDEN,
-            "Forbidden",
-            StatusCode::FORBIDDEN,
-            detail.clone(),
-        ),
-        PipelineErrorKind::Conflict => {
-            ProblemResponse::new(CONFLICT, "Conflict", StatusCode::CONFLICT, detail.clone())
-        }
-        PipelineErrorKind::Unavailable => ProblemResponse::new(
-            UNAVAILABLE,
-            "Unavailable",
-            StatusCode::SERVICE_UNAVAILABLE,
-            detail.clone(),
-        ),
-        PipelineErrorKind::Internal => ProblemResponse::new(
-            INTERNAL,
-            "Internal error",
-            StatusCode::INTERNAL_SERVER_ERROR,
-            detail.clone(),
-        ),
-    };
+    let problem = problem_for_kind(error.kind(), detail.clone());
     PipelineFailure {
         problem: problem.with_problems(errors, warnings),
         detail,
