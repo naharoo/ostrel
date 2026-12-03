@@ -326,7 +326,7 @@ pub async fn f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_i
         ),
         (
             "a record naming another op",
-            with_record(|record| record.op_id = "acme.orders.v1.Orders/Ship".to_owned()),
+            with_record(|record| "acme.orders.v1.Orders/Ship".clone_into(&mut record.op_id)),
         ),
         (
             "a record of revision 0",
