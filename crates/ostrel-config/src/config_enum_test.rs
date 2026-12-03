@@ -41,6 +41,12 @@ fn keeps_other_derives_and_attributes() {
     assert_eq!(Fruit::default(), Fruit::Apple);
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct Basket {
+    #[expect(dead_code, reason = "read only to locate its error")]
+    fruit: Fruit,
+}
+
 #[test]
 fn rejects_an_unknown_name_listing_the_accepted_ones() {
     let error = from_yaml_str::<Fruit>("pear").unwrap_err();
@@ -48,7 +54,16 @@ fn rejects_an_unknown_name_listing_the_accepted_ones() {
         error.message(),
         "invalid value: string \"pear\", expected one of `apple`, `blood-orange`"
     );
-    assert_eq!(error.location(), Some(Location { line: 1, column: 1 }));
+}
+
+#[test]
+fn reports_an_unknown_name_at_its_key() {
+    let error = from_yaml_str::<Basket>("\nfruit: pear\n").unwrap_err();
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"pear\", expected one of `apple`, `blood-orange`"
+    );
+    assert_eq!(error.location(), Some(Location { line: 2, column: 1 }));
 }
 
 #[test]

@@ -117,55 +117,19 @@ pub enum Condition {
 impl fmt::Display for Condition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BackendKindIs(kind) => {
-                let kind = match kind {
-                    BackendKind::Memory => "memory",
-                    BackendKind::Redis => "redis",
-                };
-                write!(f, "`backend.kind` is {kind}")
-            }
-            Self::RedisModeIs(mode) => {
-                let mode = match mode {
-                    RedisMode::Standalone => "standalone",
-                    RedisMode::Sentinel => "sentinel",
-                };
-                write!(f, "`backend.redis.mode` is {mode}")
-            }
+            Self::BackendKindIs(kind) => write!(f, "`backend.kind` is {kind}"),
+            Self::RedisModeIs(mode) => write!(f, "`backend.redis.mode` is {mode}"),
             Self::RedisTlsDisabled => f.write_str("`backend.redis.tls.enabled` is false"),
-            Self::ListenerKindIs(kind) => {
-                let kind = match kind {
-                    ListenerKind::Grpc => "grpc",
-                    ListenerKind::Http => "http",
-                };
-                write!(f, "the listener's `kind` is {kind}")
-            }
+            Self::ListenerKindIs(kind) => write!(f, "the listener's `kind` is {kind}"),
             Self::UiEnabled => f.write_str("`control.ui.enabled` is true"),
-            Self::QuotaKindIs(kind) => {
-                let kind = match kind {
-                    QuotaKind::Rate => "rate",
-                    QuotaKind::Concurrency => "concurrency",
-                };
-                write!(f, "the quota's `kind` is {kind}")
-            }
+            Self::QuotaKindIs(kind) => write!(f, "the quota's `kind` is {kind}"),
             Self::KeyProviderIs(provider) => {
-                let provider = match provider {
-                    KeyProviderKind::None => "none",
-                    KeyProviderKind::Static => "static",
-                    KeyProviderKind::AwsKms => "aws-kms",
-                };
                 write!(f, "`crypto.payload_encryption.provider` is {provider}")
             }
-            Self::DekScopeIs(scope) => {
-                let scope = match scope {
-                    DekScope::Cluster => "cluster",
-                    DekScope::Tenant => "tenant",
-                    DekScope::TenantOp => "tenant_op",
-                };
-                write!(
-                    f,
-                    "`crypto.payload_encryption.aws_kms.dek_scope` is {scope}"
-                )
-            }
+            Self::DekScopeIs(scope) => write!(
+                f,
+                "`crypto.payload_encryption.aws_kms.dek_scope` is {scope}"
+            ),
         }
     }
 }

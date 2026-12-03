@@ -26,13 +26,14 @@ pub struct PayloadEncryptionConfig {
     pub dek_cache: DekCacheConfig,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum KeyProviderKind {
-    #[default]
-    None,
-    Static,
-    AwsKms,
+config_enum! {
+    #[derive(Default)]
+    pub enum KeyProviderKind {
+        #[default]
+        None = "none",
+        Static = "static",
+        AwsKms = "aws-kms",
+    }
 }
 
 /// `crypto.payload_encryption.static`: master keys of the static `KeyProvider`.
@@ -78,13 +79,14 @@ pub struct AwsKmsConfig {
     pub tenant_keys: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DekScope {
-    Cluster,
-    Tenant,
-    #[default]
-    TenantOp,
+config_enum! {
+    #[derive(Default)]
+    pub enum DekScope {
+        Cluster = "cluster",
+        Tenant = "tenant",
+        #[default]
+        TenantOp = "tenant_op",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
