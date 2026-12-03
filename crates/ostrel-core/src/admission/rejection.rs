@@ -1,3 +1,270 @@
+//! Why a call was rejected, and the outcome the caller gets.
+
+use std::fmt;
+
+use ostrel_auth::authz::Denial;
+use ostrel_auth::cel::{CompileError, EvaluationError};
+use ostrel_auth::client::AccessTokenError;
+use ostrel_auth::tenancy::TenantUnresolved;
+use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError};
+use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason,
+};
+use ostrel_registry::op_policy::PolicyField;
+use ostrel_registry::schema_validation::PayloadError;
+
+use crate::admission::custom_metadata::MetadataViolation;
+use crate::admission::supported_semantics::UnsupportedFeature;
+use crate::policy_snapshot::UnrepresentableDuration;
+
+/// Why a call was rejected before it reached the Backend.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rejection {
+    ClientTokenMissing,
+    ClientTokenInvalid(AccessTokenError),
+    UserTokenRequired,
+    UserTokenUnsupported,
+    TenantUnresolved(TenantUnresolved),
+    UnknownOp,
+    OpNotExposed,
+    OpInvalid,
+    ExpressionUncompilable {
+        field: PolicyField,
+        error: CompileError,
+    },
+    PolicyUnrepresentable(UnrepresentableDuration),
+    ListenerUnsupported {
+        exchange_pattern: ExchangePattern,
+        dispatch: Dispatch,
+    },
+    NotYetSupported(UnsupportedFeature),
+    PayloadMissing,
+    Payload(PayloadError),
+    Metadata(MetadataViolation),
+    PermissionDenied(Denial),
+    TimeoutNotPositive,
+    WaitForResponderNegative,
+    IdempotencyKeyNotAccepted,
+    TargetGroupNotTargeted,
+    TargetGroupMissing,
+    TargetGroupInvalid(GroupNameError),
+    TargetUnresolved(EvaluationError),
+    TargetNotAGroup(GroupNameError),
+    TargetGroupMismatch {
+        requested: GroupName,
+    },
+    ScopeUnresolved(EvaluationError),
+    DeadlineUnrepresentable,
+}
+
+impl Rejection {
+    /// The reason the caller is told, which never says more than the spec allows.
+    pub fn reason(&self) -> RejectReason {
+        match self {
+            Self::ClientTokenMissing
+            | Self::ClientTokenInvalid(_)
+            | Self::UserTokenRequired
+            | Self::UserTokenUnsupported => RejectReason::Unauthenticated,
+            Self::UnknownOp | Self::OpNotExposed => RejectReason::NotFound,
+            Self::OpInvalid
+            | Self::ExpressionUncompilable { .. }
+            | Self::PolicyUnrepresentable(_) => RejectReason::PolicyInvalid,
+            Self::ListenerUnsupported { .. } | Self::NotYetSupported(_) => {
+                RejectReason::Unsupported
+            }
+            Self::Payload(PayloadError::TooLarge { .. }) => RejectReason::PayloadTooLarge,
+            Self::TenantUnresolved(_)
+            | Self::PayloadMissing
+            | Self::Payload(_)
+            | Self::Metadata(_)
+            | Self::TimeoutNotPositive
+            | Self::WaitForResponderNegative
+            | Self::IdempotencyKeyNotAccepted
+            | Self::TargetGroupNotTargeted
+            | Self::TargetGroupMissing
+            | Self::TargetGroupInvalid(_)
+            | Self::TargetUnresolved(_)
+            | Self::TargetNotAGroup(_)
+            | Self::TargetGroupMismatch { .. }
+            | Self::ScopeUnresolved(_)
+            | Self::DeadlineUnrepresentable => RejectReason::InvalidArgument,
+            Self::PermissionDenied(_) => RejectReason::PermissionDenied,
+        }
+    }
+
+    /// The detail the caller is told.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Payload(error) => error.to_string(),
+            Self::Metadata(violation) => violation.to_string(),
+            Self::TargetGroupInvalid(error) | Self::TargetNotAGroup(error) => error.to_string(),
+            Self::ExpressionUncompilable { field, .. } => format!(
+                "the op's {} does not compile under the current configuration",
+                field.path()
+            ),
+            Self::PolicyUnrepresentable(unrepresentable) => {
+                format!("the op's {} is out of range", unrepresentable.field.path())
+            }
+            Self::NotYetSupported(feature) => feature.to_string(),
+            Self::ListenerUnsupported {
+                exchange_pattern,
+                dispatch,
+            } => format!(
+                "the listener cannot carry the {} exchange pattern with {} dispatch",
+                exchange_pattern.as_str_name(),
+                dispatch.as_str_name()
+            ),
+            Self::ClientTokenMissing
+            | Self::ClientTokenInvalid(_)
+            | Self::UserTokenRequired
+            | Self::UserTokenUnsupported
+            | Self::TenantUnresolved(_)
+            | Self::UnknownOp
+            | Self::OpNotExposed
+            | Self::OpInvalid
+            | Self::PayloadMissing
+            | Self::PermissionDenied(_)
+            | Self::TimeoutNotPositive
+            | Self::WaitForResponderNegative
+            | Self::IdempotencyKeyNotAccepted
+            | Self::TargetGroupNotTargeted
+            | Self::TargetGroupMissing
+            | Self::TargetUnresolved(_)
+            | Self::TargetGroupMismatch { .. }
+            | Self::ScopeUnresolved(_)
+            | Self::DeadlineUnrepresentable => self.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ClientTokenMissing => f.write_str("the client access token is missing"),
+            Self::ClientTokenInvalid(_) => f.write_str("the client access token is not valid"),
+            Self::UserTokenRequired => f.write_str("a user token is required"),
+            Self::UserTokenUnsupported => f.write_str("user tokens are not supported yet"),
+            Self::TenantUnresolved(_) => f.write_str("the caller's tenant could not be resolved"),
+            Self::UnknownOp | Self::OpNotExposed => f.write_str("unknown op"),
+            Self::OpInvalid => f.write_str("the op is invalid under the current configuration"),
+            Self::ExpressionUncompilable { field, .. } => write!(
+                f,
+                "the op's {} does not compile under the current configuration",
+                field.path()
+            ),
+            Self::PolicyUnrepresentable(unrepresentable) => {
+                write!(
+                    f,
+                    "the op's {} is out of range",
+                    unrepresentable.field.path()
+                )
+            }
+            Self::ListenerUnsupported {
+                exchange_pattern,
+                dispatch,
+            } => write!(
+                f,
+                "the listener cannot carry the {} exchange pattern with {} dispatch",
+                exchange_pattern.as_str_name(),
+                dispatch.as_str_name()
+            ),
+            Self::NotYetSupported(feature) => write!(f, "{feature}"),
+            Self::PayloadMissing => f.write_str("the call has no request payload"),
+            Self::Payload(error) => write!(f, "{error}"),
+            Self::Metadata(violation) => write!(f, "{violation}"),
+            Self::PermissionDenied(_) => f.write_str("permission denied"),
+            Self::TimeoutNotPositive => f.write_str("the caller's timeout is not positive"),
+            Self::WaitForResponderNegative => {
+                f.write_str("the caller's wait_for_responder is negative")
+            }
+            Self::IdempotencyKeyNotAccepted => {
+                f.write_str("the op does not take an idempotency key")
+            }
+            Self::TargetGroupNotTargeted => f.write_str("the op does not select target groups"),
+            Self::TargetGroupMissing => f.write_str("the op requires a target group"),
+            Self::TargetGroupInvalid(error) => write!(f, "{error}"),
+            Self::TargetUnresolved(_) => f.write_str("the op's target group could not be resolved"),
+            Self::TargetNotAGroup(error) => {
+                write!(f, "the op's target group is not a group name: {error}")
+            }
+            Self::TargetGroupMismatch { requested } => {
+                write!(f, "target_group {requested} is not the op's target group")
+            }
+            Self::ScopeUnresolved(_) => f.write_str("the call's dedup scope could not be resolved"),
+            Self::DeadlineUnrepresentable => f.write_str("the call's deadline is out of range"),
+        }
+    }
+}
+
+/// How a call ended before or at its admission.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum AdmissionError {
+    #[error("{0}")]
+    Rejected(Rejection),
+    #[error("the backend is unavailable")]
+    Unavailable,
+    #[error("the backend did not confirm the admission")]
+    BackendAmbiguous { call_id: CallId },
+    #[error("the backend contradicted the admission")]
+    BackendContradicted { call_id: CallId },
+}
+
+impl From<UnsupportedFeature> for Rejection {
+    fn from(feature: UnsupportedFeature) -> Self {
+        Self::NotYetSupported(feature)
+    }
+}
+
+impl From<MetadataViolation> for Rejection {
+    fn from(violation: MetadataViolation) -> Self {
+        Self::Metadata(violation)
+    }
+}
+
+impl From<Rejection> for AdmissionError {
+    fn from(rejection: Rejection) -> Self {
+        Self::Rejected(rejection)
+    }
+}
+
+impl AdmissionError {
+    /// The outcome the caller gets.
+    pub fn outcome(&self) -> Outcome {
+        match self {
+            Self::Rejected(rejection) => Outcome {
+                code: OutcomeCode::Rejected.into(),
+                executed: Executed::No.into(),
+                reject_reason: rejection.reason().into(),
+                detail: rejection.detail(),
+                ..Outcome::default()
+            },
+            Self::Unavailable => Outcome {
+                code: OutcomeCode::Unavailable.into(),
+                executed: Executed::No.into(),
+                detail: "the backend is unavailable".to_owned(),
+                ..Outcome::default()
+            },
+            Self::BackendAmbiguous { call_id } => Outcome {
+                code: OutcomeCode::Internal.into(),
+                executed: Executed::Unknown.into(),
+                detail: "the backend did not confirm the admission; attach with the call id"
+                    .to_owned(),
+                detail_code: "BACKEND_AMBIGUOUS".to_owned(),
+                call_id: call_id.to_string(),
+                ..Outcome::default()
+            },
+            Self::BackendContradicted { call_id } => Outcome {
+                code: OutcomeCode::Internal.into(),
+                executed: Executed::Unknown.into(),
+                detail: "internal error".to_owned(),
+                call_id: call_id.to_string(),
+                ..Outcome::default()
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "rejection_test.rs"]
 mod rejection_test;

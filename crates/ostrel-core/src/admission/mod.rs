@@ -1,3 +1,6 @@
+//! The admission of a call: the steps of the call lifecycle that decide whether a call runs, and the
+//! policy snapshot the call carries.
+
 pub mod admit_retry;
 pub mod caller;
 pub mod caller_options;
@@ -7,6 +10,294 @@ pub mod op_resolution;
 pub mod rejection;
 pub mod request_payload;
 pub mod supported_semantics;
+
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
+
+use ostrel_auth::cel::CelCompiler;
+use ostrel_backend::Backend;
+use ostrel_backend::types::NewCall;
+use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
+use ostrel_proto::identifiers::{CallId, GroupName, NodeId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{Identity, TraceContext};
+use ostrel_proto::ostrel::group_selection;
+use ostrel_proto::ostrel::internal::v1::{
+    CallMetadata, CallRecordInit, ForwardBlob, PolicySnapshot,
+};
+use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_registry::op_policy::EffectiveOpPolicy;
+use prost::Message as _;
+
+use crate::admission::admit_retry::{ADMIT_TRIES, AdmitFailure, AdmitRetryBudget};
+use crate::admission::caller::{Caller, CallerAuth, identify_caller};
+use crate::admission::caller_options::{
+    CallOptions, TightenedPolicy, match_target_group, tighten_caller_options, tightened_policy,
+};
+use crate::admission::custom_metadata::validate_metadata;
+use crate::admission::op_expressions::{
+    CallContext, authorize_call, resolve_scope, resolve_target,
+};
+use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolve_op};
+use crate::admission::rejection::{AdmissionError, Rejection};
+use crate::admission::request_payload::validate_request;
+use crate::admission::supported_semantics::check_supported_semantics;
+use crate::node_clock::NodeClock;
+use crate::policy_snapshot::policy_snapshot;
+
+/// A call as the edge hands it to the core.
+#[derive(Clone)]
+pub struct AdmissionRequest {
+    /// The op the caller names.
+    pub op: String,
+    /// The Listener the call arrived on.
+    pub listener: ListenerConfig,
+    /// The caller's access token.
+    pub client_token: Option<String>,
+    /// The on-behalf-of user token.
+    pub user_token: Option<String>,
+    /// The request payload.
+    pub payload: Option<Vec<u8>>,
+    /// The request message type the caller says it sends.
+    pub type_name: Option<String>,
+    /// The custom metadata of the call.
+    pub metadata: BTreeMap<String, String>,
+    /// The options the caller set.
+    pub options: CallOptions,
+    /// The node that admits the call.
+    pub node_id: NodeId,
+    /// The trace of the call.
+    pub trace: TraceContext,
+}
+
+/// A call the Backend admitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedCall {
+    pub call_id: CallId,
+    pub revision: u32,
+    pub deadline: Ts,
+    pub effective_timeout: Duration,
+    pub effective_wait_for_responder: Duration,
+    pub effective_max_attempts: u32,
+    /// Whether the call joined an existing one by its idempotency key.
+    pub attached: bool,
+    pub deprecated: bool,
+    /// The group the call is pinned to, if the op selects targets.
+    pub target_group: Option<GroupName>,
+}
+
+/// The admission pipeline of a node: the steps a call passes, in order.
+pub struct AdmissionPipeline<'a> {
+    backend: &'a dyn Backend,
+    latest: &'a LatestRevisions,
+    clock: &'a NodeClock,
+    auth: CallerAuth,
+    cel: &'a CelCompiler,
+    metadata: MetadataConfig,
+    housekeeping: HousekeepingConfig,
+    cluster_quotas: Vec<QuotaConfig>,
+    node_id: NodeId,
+}
+
+impl<'a> AdmissionPipeline<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the pipeline holds every part of the node's configuration that admission needs"
+    )]
+    pub fn new(
+        backend: &'a dyn Backend,
+        latest: &'a LatestRevisions,
+        clock: &'a NodeClock,
+        auth: &CallerAuth,
+        cel: &'a CelCompiler,
+        metadata: &MetadataConfig,
+        housekeeping: &HousekeepingConfig,
+        cluster_quotas: &[QuotaConfig],
+        node_id: NodeId,
+    ) -> Self {
+        Self {
+            backend,
+            latest,
+            clock,
+            auth: auth.clone(),
+            cel,
+            metadata: metadata.clone(),
+            housekeeping: housekeeping.clone(),
+            cluster_quotas: cluster_quotas.to_vec(),
+            node_id,
+        }
+    }
+
+    /// Admits the call, or ends it with the outcome of the step that refused it.
+    pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
+        let now = system_time(self.clock.local_now());
+        let caller = identify_caller(
+            &request.listener,
+            request.client_token.as_deref(),
+            request.user_token.as_deref(),
+            &self.auth,
+            now,
+        )?;
+        let op = resolve_op(self.latest, &request.op, &request.listener)?;
+        check_listener_support(&op, &request.listener)?;
+        check_supported_semantics(
+            &op.id,
+            &op.policy,
+            op.exchange_pattern,
+            &self.cluster_quotas,
+        )
+        .map_err(Rejection::from)?;
+        let payload = validate_request(
+            &op.request_schema,
+            request.type_name.as_deref(),
+            request.payload.as_deref(),
+            op.policy.max_request_bytes.value,
+        )?;
+        let metadata =
+            validate_metadata(&request.metadata, &self.metadata).map_err(Rejection::from)?;
+        let context = CallContext {
+            op: &op.id,
+            caller: &caller,
+            request: &payload,
+            now,
+        };
+        authorize_call(&op.policy, &context, self.cel, self.auth.authz_defaults())?;
+        let tightened = tighten_caller_options(&op.policy, &request.options)?;
+        let policy = tightened_policy(&op.policy, &tightened);
+        let snapshot = policy_snapshot(&policy, op.exchange_pattern)
+            .map_err(Rejection::PolicyUnrepresentable)?;
+        let deadline = self.deadline(tightened.timeout)?;
+        let scope = resolve_scope(&policy, &context, self.cel)?;
+        let target = self.target(&policy, &context, &tightened)?;
+        let call_id = CallId::generate();
+        let new_call = self.new_call(
+            &request, &op, &caller, &tightened, &snapshot, &metadata, scope, call_id, deadline,
+        );
+        let budget = AdmitRetryBudget::new(ADMIT_TRIES, tightened.timeout);
+        match admit_retry::admit_with_retries(self.backend, &new_call, budget, tightened.timeout)
+            .await
+        {
+            Ok(()) => Ok(AdmittedCall {
+                call_id,
+                revision: op.revision.meta().revision.get(),
+                deadline,
+                effective_timeout: tightened.timeout,
+                effective_wait_for_responder: tightened.wait_for_responder,
+                effective_max_attempts: tightened.max_attempts,
+                attached: false,
+                deprecated: op.deprecated,
+                target_group: target.clone(),
+            }),
+            Err(AdmitFailure::Unavailable) => Err(AdmissionError::Unavailable),
+            Err(AdmitFailure::Ambiguous) => Err(AdmissionError::BackendAmbiguous { call_id }),
+            Err(AdmitFailure::Contradicted(_)) => {
+                Err(AdmissionError::BackendContradicted { call_id })
+            }
+        }
+    }
+
+    /// The deadline of the call: Backend time plus the effective timeout.
+    fn deadline(&self, timeout: Duration) -> Result<Ts, AdmissionError> {
+        let backend_now = self
+            .clock
+            .backend_now()
+            .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
+        let timeout_micros = i64::try_from(timeout.as_micros())
+            .map_err(|_too_large| Rejection::DeadlineUnrepresentable)?;
+        let deadline = backend_now
+            .unix_micros()
+            .checked_add(timeout_micros)
+            .and_then(|micros| Ts::try_from(micros).ok())
+            .ok_or(Rejection::DeadlineUnrepresentable)?;
+        Ok(deadline)
+    }
+
+    /// The group the call is pinned to, if the op selects targets.
+    fn target(
+        &self,
+        policy: &EffectiveOpPolicy,
+        context: &CallContext<'_>,
+        tightened: &TightenedPolicy,
+    ) -> Result<Option<GroupName>, Rejection> {
+        if policy.group_selection.mode.value != group_selection::Mode::Targeted {
+            return Ok(None);
+        }
+        let computed = resolve_target(policy, context, self.cel)?
+            .map(|target| GroupName::try_from(target.as_str()).map_err(Rejection::TargetNotAGroup))
+            .transpose()?;
+        match_target_group(computed.as_ref(), tightened.target_group.as_ref())
+    }
+
+    /// The call the Backend stores.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the call record holds every field the admission decided"
+    )]
+    fn new_call(
+        &self,
+        request: &AdmissionRequest,
+        op: &ResolvedOp,
+        caller: &Caller,
+        tightened: &TightenedPolicy,
+        snapshot: &PolicySnapshot,
+        metadata: &CallMetadata,
+        scope: String,
+        call_id: CallId,
+        deadline: Ts,
+    ) -> NewCall {
+        let forward = ForwardBlob {
+            client: Some(Identity {
+                id: caller.client.id.clone(),
+                attributes: None,
+                labels: caller
+                    .client
+                    .labels
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            }),
+            user: None,
+            token: Vec::new(),
+        };
+        let record = CallRecordInit {
+            call_id: call_id.to_string(),
+            op_id: op.id.to_string(),
+            contract: op.revision.meta().package.to_string(),
+            revision: op.revision.meta().revision.get(),
+            content_hash: op.revision.meta().content_hash.to_string(),
+            exchange_pattern: op.exchange_pattern.into(),
+            policy: Some(snapshot.clone()),
+            tenant: caller.tenant.clone(),
+            scope,
+            client_id: caller.client.id.clone(),
+            user_subject: String::new(),
+            user_issuer: String::new(),
+            idempotency_key: tightened.idempotency_key.clone().unwrap_or_default(),
+            request: request.payload.clone().unwrap_or_default(),
+            forward: forward.encode_to_vec(),
+            metadata: metadata.encode_to_vec(),
+            trace: Some(request.trace.clone()),
+            caller_node: self.node_id.to_string(),
+            stop_grace_ms: self.housekeeping.stop_grace.map_or(0, |grace| {
+                u64::try_from(grace.as_duration().as_millis()).unwrap_or(u64::MAX)
+            }),
+        };
+        NewCall {
+            call_id,
+            op: op.id.clone(),
+            record,
+            deadline,
+            dispatch_grace: self.housekeeping.dispatch_grace.as_duration(),
+            dedup: None,
+            quotas: Vec::new(),
+        }
+    }
+}
+
+/// The system time of a Backend time instant.
+fn system_time(ts: Ts) -> SystemTime {
+    SystemTime::UNIX_EPOCH
+        + Duration::from_micros(u64::try_from(ts.unix_micros()).unwrap_or_default())
+}
 
 #[cfg(test)]
 #[path = "mod_test.rs"]
