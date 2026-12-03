@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::ops::Bound;
 use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, CallRecord, CallState, DispatchSpec, Invocation, NewCall, StoredResult, Target,
+    AttemptRecord, CallFilter, CallRecord, CallState, CallSummary, Cursor, DispatchSpec,
+    Invocation, NewCall, Page, Paged, StoredResult, Target,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -80,6 +82,20 @@ impl From<QueueCallError> for BackendError {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ListCallsError {
+    #[error("the calls listing did not hand out cursor {cursor}")]
+    ForeignCursor { cursor: Cursor },
+}
+
+impl From<ListCallsError> for BackendError {
+    fn from(error: ListCallsError) -> Self {
+        Self::Invalid {
+            detail: error.to_string(),
+        }
+    }
+}
+
 /// A claimed attempt's invocation, with the attempt timers its call's policy sets.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StartedAttempt {
@@ -122,6 +138,33 @@ impl CallsState {
 
     pub(crate) fn result(&self, call_id: &CallId, now: Ts) -> Option<StoredResult> {
         self.live(call_id, now).and_then(StoredCall::result)
+    }
+
+    /// The calls matching every field of `filter`, by call id, skipping expired ones. A page's cursor is the call
+    /// id of its last item; any call id is a position to resume after.
+    pub(crate) fn list(
+        &self,
+        filter: &CallFilter,
+        page: &Page,
+        now: Ts,
+    ) -> Result<Paged<CallSummary>, ListCallsError> {
+        let start = match &page.after {
+            Some(cursor) => Bound::Excluded(parse_cursor(cursor)?),
+            None => Bound::Unbounded,
+        };
+        let mut matching = self
+            .calls
+            .range((start, Bound::Unbounded))
+            .map(|(_, stored)| stored)
+            .filter(|stored| !stored.is_expired(now))
+            .map(StoredCall::summary)
+            .filter(|summary| matches(filter, summary));
+        let items: Vec<CallSummary> = matching.by_ref().take(batch_size(page.limit)).collect();
+        let next = matching
+            .next()
+            .and(items.last())
+            .map(|last| cursor_after(last.call_id));
+        Ok(Paged { items, next })
     }
 
     /// The call, unless it has expired by `now`: every read treats an expired call as absent.
@@ -228,6 +271,38 @@ impl CallsState {
             }
         }
     }
+}
+
+fn matches(filter: &CallFilter, summary: &CallSummary) -> bool {
+    filter.op.as_ref().is_none_or(|op| summary.op == *op)
+        && filter
+            .client_id
+            .as_ref()
+            .is_none_or(|client_id| summary.client_id == *client_id)
+        && filter
+            .tenant
+            .as_ref()
+            .is_none_or(|tenant| summary.tenant == *tenant)
+        && filter
+            .state
+            .is_none_or(|state| state.matches(summary.state))
+}
+
+fn parse_cursor(cursor: &Cursor) -> Result<CallId, ListCallsError> {
+    cursor
+        .as_str()
+        .parse()
+        .map_err(|_not_a_call_id| ListCallsError::ForeignCursor {
+            cursor: cursor.clone(),
+        })
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "a call id is never empty text, so it is always a valid cursor"
+)]
+fn cursor_after(call_id: CallId) -> Cursor {
+    Cursor::try_from(call_id.to_string()).expect("a call id is never empty")
 }
 
 /// The group a dispatch queues a unicast call for, or why the dispatch cannot apply to one.

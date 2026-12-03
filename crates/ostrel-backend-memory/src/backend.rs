@@ -243,8 +243,9 @@ impl Backend for MemoryBackend {
         Ok(state.calls.record(id, now))
     }
 
-    async fn calls(&self, _f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {
-        not_implemented("calls")
+    async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.calls.list(&f, &page, now)?)
     }
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
