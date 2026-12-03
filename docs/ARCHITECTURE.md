@@ -23,7 +23,7 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 
 | Layer | Crates | Role |
 |---|---|---|
-| Foundation | `ostrel-proto`, `ostrel-config` | Wire and internal protobuf types, shared identifier newtypes, descriptor canonicalisation and content hash (one implementation for registry and codegen); cluster config schema, loading and structural validation. No I/O frameworks. |
+| Foundation | `ostrel-proto`, `ostrel-config` | Wire and internal protobuf types, shared identifier newtypes, descriptor canonicalisation and content hash (one implementation for registry and codegen); cluster config schema, loading and structural validation. `ostrel-config` builds on `ostrel-proto` and reads config values straight into its identifier newtypes and Op Policy enums; `ostrel-proto` depends on no Ostrel crate. No I/O frameworks. |
 | Ports | `ostrel-backend` | The `Backend` trait and its types, `Capabilities`, the `Clock` port, and the conformance suite that defines what a correct Backend is, with its fixture and fault injection (cargo feature `conformance`, for tests only). |
 | Domain / use cases | `ostrel-core`, `ostrel-registry`, `ostrel-auth`, `ostrel-crypto` | All of Ostrel's rules: call lifecycle, outcomes, retries, dedup, broadcast, streams, cancellation (core); contracts, options, Op Policy layer merge and caps, semantic and breaking-change rules (registry); CEL, tokens, attributes, authorization (auth); payload envelope and the `KeyProvider` port (crypto). |
 | Driven adapters | `ostrel-backend-memory`, `ostrel-backend-redis` | Implement the `Backend` port. Never imported by domain crates. |

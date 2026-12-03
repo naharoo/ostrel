@@ -1,6 +1,6 @@
 # 0043. Config YAML parsing and schema interpretation
 
-- Status: Accepted. Duration parsing superseded by [0049](0049-ostrel-duration-grammar.md)
+- Status: Accepted. Duration parsing superseded by [0049](0049-ostrel-duration-grammar.md). Mirrored Op Policy enums amended by [0054](0054-typed-config-values-and-config-on-proto.md)
 - Date: 2026-12-03
 
 ## Context

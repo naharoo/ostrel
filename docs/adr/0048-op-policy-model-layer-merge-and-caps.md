@@ -1,6 +1,6 @@
 # 0048. Op Policy model, layer merge and caps
 
-- Status: Proposed
+- Status: Proposed. Amended by [0054](0054-typed-config-values-and-config-on-proto.md): protobuf enums and typed overrides
 - Date: 2026-12-03
 
 ## Context
