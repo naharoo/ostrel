@@ -22,8 +22,8 @@ impl BackendFactory for RecordingFactory {
     }
 }
 
-// Expands to the catalogue's tests run against the recording Backend, the way an adapter's tests invoke it.
-crate::run_conformance!(RecordingFactory);
+// Expands to the one catalogue test the recording Backend can pass, the way an adapter's tests invoke the macro.
+crate::run_conformance!(RecordingFactory; f1_now_is_monotonic_non_decreasing);
 
 #[test]
 fn a_backend_error_fails_a_conformance_test_with_that_error() {
@@ -59,4 +59,21 @@ fn a_factory_error_keeps_its_cause() {
 
     assert_eq!(error.to_string(), "the backend factory failed");
     assert!(error.source().is_some());
+}
+
+#[test]
+fn a_missing_notification_fails_a_conformance_test_saying_how_long_it_waited() {
+    let error = ConformanceError::NoEvent {
+        waited: Duration::from_secs(5),
+    };
+
+    assert_eq!(error.to_string(), "no notification arrived within 5s");
+}
+
+#[test]
+fn an_ended_subscription_fails_a_conformance_test() {
+    assert_eq!(
+        ConformanceError::SubscriptionEnded.to_string(),
+        "the subscription ended"
+    );
 }

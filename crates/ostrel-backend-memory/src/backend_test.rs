@@ -92,24 +92,37 @@ async fn now_never_goes_back_when_the_clock_does() {
 }
 
 #[tokio::test]
-async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it() {
+async fn only_the_methods_not_implemented_yet_fail_as_internal_errors_naming_them() {
     let (backend, _clock) = manual_clock_backend();
-    let implemented = ["now"];
+    let implemented = [
+        "now",
+        "layout_version",
+        "migrate",
+        "put_revision",
+        "delete_contract",
+        "contracts",
+        "revision",
+        "revisions",
+        "node_heartbeat",
+        "node_leave",
+        "nodes",
+        "register",
+        "renew",
+        "deregister",
+        "members",
+        "registrations",
+        "claim_expired",
+        "subscribe",
+    ];
 
     let called = call_every_method(&backend).await;
 
-    for call in called
-        .iter()
-        .filter(|call| !implemented.contains(&call.method))
-    {
-        let error = call.result.as_ref().unwrap_err();
-        assert_eq!(
-            not_implemented_method(error),
-            Some(call.method),
-            "{error:?}"
-        );
+    for call in &called {
+        let not_implemented = call.result.as_ref().err().and_then(not_implemented_method);
+        let expected = (!implemented.contains(&call.method)).then_some(call.method);
+        assert_eq!(not_implemented, expected, "{call:?}");
     }
-    assert_eq!(called.len() - implemented.len(), 41);
+    assert_eq!(called.len() - implemented.len(), 24);
 }
 
 #[tokio::test]
