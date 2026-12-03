@@ -169,3 +169,13 @@ fn unknown_redis_mode_is_rejected() {
     let error = section_error::<RedisConfig>("url_env: U\nmode: cluster\n");
     assert!(error.message().contains("cluster"), "{error}");
 }
+
+#[test]
+fn backend_kinds_are_named_as_in_config() {
+    crate::test_support::assert_named(BackendKind::ALL, BackendKind::name, &["memory", "redis"]);
+}
+
+#[test]
+fn redis_modes_are_named_as_in_config() {
+    crate::test_support::assert_named(RedisMode::ALL, RedisMode::name, &["standalone", "sentinel"]);
+}

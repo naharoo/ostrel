@@ -5,6 +5,9 @@
 //! at once. Secrets appear only as [`SecretRef`]s; [`SecretRef::resolve`] reads them through a
 //! [`SecretSource`].
 
+#[macro_use]
+mod config_enum;
+
 mod byte_size;
 mod cel_expression;
 mod duration;

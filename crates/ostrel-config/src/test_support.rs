@@ -46,3 +46,17 @@ pub(crate) fn section_error<T: serde::de::DeserializeOwned + std::fmt::Debug>(
 ) -> ParseError {
     crate::yaml::from_yaml_str::<T>(yaml).expect_err("section must be rejected")
 }
+
+/// Asserts that `all` holds exactly the values named `expected`, in order, and that each value displays
+/// as its name and deserializes from it.
+pub(crate) fn assert_named<T>(all: &[T], name: fn(T) -> &'static str, expected: &[&str])
+where
+    T: serde::de::DeserializeOwned + Copy + PartialEq + std::fmt::Debug + std::fmt::Display,
+{
+    let names: Vec<&str> = all.iter().map(|value| name(*value)).collect();
+    assert_eq!(names, expected);
+    for value in all {
+        assert_eq!(value.to_string(), name(*value));
+        assert_eq!(crate::yaml::from_yaml_str::<T>(name(*value)), Ok(*value));
+    }
+}

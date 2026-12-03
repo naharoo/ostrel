@@ -214,3 +214,14 @@ fn control_cli_login_is_read() {
         }
     );
 }
+
+#[test]
+fn signing_algorithms_are_named_as_in_jws() {
+    crate::test_support::assert_named(
+        SigningAlgorithm::ALL,
+        SigningAlgorithm::name,
+        &[
+            "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "EdDSA",
+        ],
+    );
+}

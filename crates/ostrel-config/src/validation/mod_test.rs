@@ -94,6 +94,87 @@ fn display_of_conditional_violations_names_the_condition() {
 }
 
 #[test]
+fn every_condition_names_its_key_and_value_as_written_in_config() {
+    let cases = [
+        (
+            Condition::BackendKindIs(BackendKind::Memory),
+            "`backend.kind` is memory",
+        ),
+        (
+            Condition::BackendKindIs(BackendKind::Redis),
+            "`backend.kind` is redis",
+        ),
+        (
+            Condition::RedisModeIs(RedisMode::Standalone),
+            "`backend.redis.mode` is standalone",
+        ),
+        (
+            Condition::RedisModeIs(RedisMode::Sentinel),
+            "`backend.redis.mode` is sentinel",
+        ),
+        (
+            Condition::RedisTlsDisabled,
+            "`backend.redis.tls.enabled` is false",
+        ),
+        (
+            Condition::ListenerKindIs(ListenerKind::Grpc),
+            "the listener's `kind` is grpc",
+        ),
+        (
+            Condition::ListenerKindIs(ListenerKind::Http),
+            "the listener's `kind` is http",
+        ),
+        (Condition::UiEnabled, "`control.ui.enabled` is true"),
+        (
+            Condition::QuotaKindIs(QuotaKind::Rate),
+            "the quota's `kind` is rate",
+        ),
+        (
+            Condition::QuotaKindIs(QuotaKind::Concurrency),
+            "the quota's `kind` is concurrency",
+        ),
+        (
+            Condition::KeyProviderIs(KeyProviderKind::None),
+            "`crypto.payload_encryption.provider` is none",
+        ),
+        (
+            Condition::KeyProviderIs(KeyProviderKind::Static),
+            "`crypto.payload_encryption.provider` is static",
+        ),
+        (
+            Condition::KeyProviderIs(KeyProviderKind::AwsKms),
+            "`crypto.payload_encryption.provider` is aws-kms",
+        ),
+        (
+            Condition::DekScopeIs(DekScope::Cluster),
+            "`crypto.payload_encryption.aws_kms.dek_scope` is cluster",
+        ),
+        (
+            Condition::DekScopeIs(DekScope::Tenant),
+            "`crypto.payload_encryption.aws_kms.dek_scope` is tenant",
+        ),
+        (
+            Condition::DekScopeIs(DekScope::TenantOp),
+            "`crypto.payload_encryption.aws_kms.dek_scope` is tenant_op",
+        ),
+    ];
+    for (condition, expected) in cases {
+        assert_eq!(condition.to_string(), expected);
+    }
+}
+
+#[test]
+fn violation_displays_its_key_and_kind() {
+    let mut config = valid_config();
+    config.backend.kind = BackendKind::Redis;
+    let error = config.validate().expect_err("redis section is missing");
+    assert_eq!(
+        error.violations()[0].to_string(),
+        "`backend.redis`: required when `backend.kind` is redis"
+    );
+}
+
+#[test]
 fn http_urls_are_absolute_with_a_host() {
     for url in [
         "https://ostrel.example.com",
