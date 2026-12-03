@@ -8,8 +8,9 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::breaking_changes::test_support::{
-    changes, cluster_policy, cluster_policy_with, contract, op, orders_pool, package, path, pool_of,
+    changes, cluster_policy, cluster_policy_with, contract, path,
 };
+use crate::contract_descriptor::test_support::{op, orders_pool, package, pool_of};
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 

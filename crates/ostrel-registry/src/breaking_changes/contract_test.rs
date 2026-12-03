@@ -1,6 +1,7 @@
 use ostrel_config::OpPolicyDefaults;
 use ostrel_proto::ostrel as proto;
 use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use prost_reflect::prost::DecodeError;
 use prost_reflect::prost_types::{
@@ -10,9 +11,9 @@ use prost_reflect::prost_types::{
 use prost_reflect::{DescriptorPool, DynamicMessage};
 
 use super::*;
-use crate::breaking_changes::test_support::{
-    ORDERS_FILE, cluster_policy, cluster_policy_with, contract, op, orders_pool, orders_source,
-    package, path, pool_of,
+use crate::breaking_changes::test_support::{cluster_policy, cluster_policy_with, contract, path};
+use crate::contract_descriptor::test_support::{
+    ORDERS_FILE, op, orders_pool, orders_source, package, pool_of,
 };
 
 fn unary(request: &str, response: &str, dispatch: Dispatch) -> ContractOp {

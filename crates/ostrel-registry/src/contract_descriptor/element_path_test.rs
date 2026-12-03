@@ -1,5 +1,5 @@
 use super::*;
-use crate::breaking_changes::test_support::{op, orders_pool};
+use crate::contract_descriptor::test_support::{op, orders_pool};
 
 const BODY: &str = r"
 message Order {

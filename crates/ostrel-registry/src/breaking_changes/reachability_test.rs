@@ -2,9 +2,8 @@ use ostrel_proto::identifiers::OpId;
 
 use super::*;
 use crate::breaking_changes::ContractDescriptors;
-use crate::breaking_changes::test_support::{
-    ORDERS_FILE, cluster_policy, contract, op, orders_source, package, pool_of,
-};
+use crate::breaking_changes::test_support::{cluster_policy, contract};
+use crate::contract_descriptor::test_support::{ORDERS_FILE, op, orders_source, package, pool_of};
 
 fn reachable_from_all_ops(contract: &ContractDescriptors) -> (Vec<String>, Vec<String>) {
     let ops: Vec<OpId> = contract.ops().cloned().collect();

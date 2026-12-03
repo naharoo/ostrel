@@ -1,8 +1,9 @@
 use super::*;
-use crate::breaking_changes::test_support::{ORDERS_FILE, orders_pool, path, pool_of};
+use crate::breaking_changes::test_support::path;
 use crate::breaking_changes::{
     BreakingChange, BreakingChangeKind, FieldCardinality, FieldType, OneofMembership, ScalarType,
 };
+use crate::contract_descriptor::test_support::{ORDERS_FILE, orders_pool, pool_of};
 
 const ORDER: &str = "acme.orders.v1.Order";
 

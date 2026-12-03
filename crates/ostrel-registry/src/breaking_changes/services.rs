@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use ostrel_proto::identifiers::OpId;
 
 use super::contract::ContractOp;
-use super::{BreakingChange, BreakingChangeKind, ElementPath};
+use super::{BreakingChange, BreakingChangeKind};
+use crate::contract_descriptor::ElementPath;
 
 /// The breaking changes of an op of the old revision: its removal while in use, or the changes of its
 /// signature and dispatch.
