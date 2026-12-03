@@ -1,9 +1,7 @@
 use super::*;
 
 fn glob(pattern: &str) -> OpGlob {
-    pattern
-        .parse()
-        .unwrap_or_else(|error| panic!("`{pattern}` must parse: {error}"))
+    pattern.parse().expect("test glob must parse")
 }
 
 fn rejection(pattern: &str) -> OpGlobError {
