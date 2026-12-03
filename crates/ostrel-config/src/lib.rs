@@ -26,6 +26,7 @@ mod yaml;
 
 pub use byte_size::{ByteSize, ByteSizeError};
 pub use cel_expression::CelExpression;
+pub use cidr::{Cidr, CidrError};
 pub use duration::{ConfigDuration, DurationError, format_duration, parse_duration};
 pub use host_port::{HostPort, HostPortError};
 pub use load::{LoadError, load_cluster_config};

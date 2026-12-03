@@ -164,7 +164,7 @@ fn an_ipv6_network_contains_the_addresses_sharing_its_prefix() {
 
 #[test]
 fn an_ipv4_mapped_ipv6_address_is_matched_as_its_ipv4_address() {
-    let mapped = IpAddr::V6(Ipv4Addr::new(127, 0, 0, 1).to_ipv6_mapped());
+    let mapped = IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped());
     assert!(cidr("127.0.0.0/8").contains(mapped));
     assert!(!cidr("::ffff:0:0/96").contains(mapped));
 }

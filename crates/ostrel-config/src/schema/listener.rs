@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use crate::{ByteSize, ConfigDuration, HostPort};
+use crate::{ByteSize, Cidr, ConfigDuration, HostPort};
 
 /// One entry of `listeners`: a data-plane Listener.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -29,6 +29,9 @@ pub struct ListenerConfig {
     pub max_concurrent_streams_per_connection: u32,
     #[serde(default)]
     pub keepalive: KeepaliveConfig,
+    /// Networks of proxies whose `X-Forwarded-For` names the client.
+    #[serde(default)]
+    pub trusted_proxies: Vec<Cidr>,
     /// Settings of an `http` Listener; absent means their defaults.
     #[serde(default)]
     pub http: Option<HttpListenerConfig>,
@@ -99,8 +102,6 @@ pub struct HttpListenerConfig {
     pub max_sync_wait: ConfigDuration,
     /// Unset means `caps.max_request_bytes`; read it through [`HttpListenerConfig::max_body_bytes`].
     pub max_body_bytes: Option<ByteSize>,
-    /// CIDRs whose `X-Forwarded-For` is trusted.
-    pub trusted_proxies: Vec<String>,
     /// Absent means CORS is disabled.
     pub cors: Option<CorsConfig>,
 }
@@ -117,7 +118,6 @@ impl Default for HttpListenerConfig {
             sse_keepalive_interval: ConfigDuration::from_secs(15),
             max_sync_wait: ConfigDuration::from_mins(1),
             max_body_bytes: None,
-            trusted_proxies: Vec::new(),
             cors: None,
         }
     }
