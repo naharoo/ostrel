@@ -85,14 +85,14 @@ The checker compares the previous latest revision (old) with the candidate (new)
 | Code | Breaking when |
 |---|---|
 | `MESSAGE_DELETED` | a reachable message no longer exists. |
-| `FIELD_DELETED` | a field is removed and its number is not reserved **and** its name is not reserved. |
+| `FIELD_DELETED` | a field is removed without reserving **both** its number and its name. |
 | `FIELD_NUMBER_REUSED` | a field number reserved/removed before is reused with different name or type. |
 | `FIELD_TYPE_CHANGED` | scalar type, message type (full name) or enum type of a field changed. |
 | `FIELD_CARDINALITY_CHANGED` | singular ↔ repeated ↔ map, or explicit-presence (`optional`) changed. |
 | `FIELD_NAME_CHANGED` | `name` or `json_name` changed (JSON compatibility). |
 | `FIELD_ONEOF_CHANGED` | a field moved into, out of, or between oneofs. |
 | `ENUM_DELETED` | a reachable enum no longer exists. |
-| `ENUM_VALUE_DELETED` | a value removed without reserving its number and name. |
+| `ENUM_VALUE_DELETED` | a value removed without reserving **both** its number and its name. |
 | `ENUM_VALUE_CHANGED` | a value's name for a given number changed. |
 | `RPC_TYPES_CHANGED` | an rpc's request or response type changed. |
 | `EXCHANGE_PATTERN_CHANGED` | `stream` keywords changed. |
