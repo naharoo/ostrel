@@ -1,0 +1,539 @@
+use std::collections::BTreeMap;
+
+use bytes::Bytes;
+use ostrel_backend::types::{CollectRule, SessionId};
+use ostrel_proto::identifiers::{NodeId, RegId};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+
+use super::*;
+use crate::state::test_support::{attempt, create, dispatch_to, group, new_call, session, ts};
+
+fn admitted(calls: &mut CallsState, deadline: Ts) -> NewCall {
+    let call = new_call(&create(), deadline);
+    calls.admit(call.clone(), ts(0)).unwrap();
+    call
+}
+
+fn queued(calls: &mut CallsState, deadline: Ts) -> NewCall {
+    let call = admitted(calls, deadline);
+    calls
+        .queue(&call.call_id, &dispatch_to("default", deadline))
+        .unwrap();
+    call
+}
+
+fn assignment(number: u32, claimed_at: Ts) -> AttemptRecord {
+    AttemptRecord {
+        attempt: AttemptNumber::try_from(number).unwrap(),
+        group: group("default"),
+        reg_id: RegId::generate(),
+        session_id: session("s1"),
+        node_id: NodeId::generate(),
+        labels: BTreeMap::from([("zone".to_owned(), "a".to_owned())]),
+        claimed_at,
+        lease_expires_at: ts(claimed_at.unix_micros() + 100),
+        stopping: None,
+        outcome: None,
+        ended_at: None,
+    }
+}
+
+fn state_of(calls: &CallsState, call_id: &CallId) -> Option<(CallState, Vec<CallState>)> {
+    calls.record(call_id).map(|record| {
+        (
+            record.state,
+            record.branches.iter().map(|branch| branch.state).collect(),
+        )
+    })
+}
+
+#[test]
+fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
+    let mut calls = CallsState::default();
+    let call = new_call(&create(), ts(500));
+
+    let admitted = calls.admit(call.clone(), ts(10)).unwrap();
+
+    assert_eq!(admitted, Admitted::New);
+    assert_eq!(
+        calls.record(&call.call_id),
+        Some(CallRecord {
+            init: call.record.clone(),
+            dedup: None,
+            admitted_at: ts(10),
+            deadline: ts(500),
+            wait_until: None,
+            state: CallState::Admitted,
+            cancel: None,
+            collect: None,
+            branches: vec![BranchRecord {
+                branch: Branch::Unicast,
+                state: CallState::Admitted,
+                current_attempt: AttemptNumber::FIRST,
+                retries: 0,
+                redeliveries: 0,
+                pending_outcome: None,
+                outcome: None,
+                attempts: Vec::new(),
+            }],
+            decided_outcome: None,
+            progress: None,
+            outcome: None,
+            expires_at: None,
+        })
+    );
+}
+
+#[test]
+fn an_unknown_call_has_no_record() {
+    assert_eq!(CallsState::default().record(&CallId::generate()), None);
+}
+
+#[test]
+fn admitting_the_same_call_again_is_a_replay_that_changes_nothing() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+    let before = calls.record(&call.call_id);
+
+    let replayed = calls.admit(call.clone(), ts(20)).unwrap();
+
+    assert_eq!(replayed, Admitted::Replayed);
+    assert_eq!(calls.record(&call.call_id), before);
+}
+
+#[test]
+fn admitting_another_call_under_an_admitted_call_id_is_rejected_naming_it() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+    let other = NewCall {
+        deadline: ts(600),
+        ..call.clone()
+    };
+
+    let error = calls.admit(other, ts(20)).unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmitCallError::Reused {
+            call_id: call.call_id
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("call {} is already admitted as another call", call.call_id)
+    );
+    assert_eq!(
+        calls.record(&call.call_id).map(|record| record.deadline),
+        Some(ts(500))
+    );
+}
+
+#[test]
+fn a_call_whose_record_does_not_parse_is_rejected_and_not_stored() {
+    let mut calls = CallsState::default();
+    let mut call = new_call(&create(), ts(500));
+    call.record.revision = 0;
+
+    let error = calls.admit(call.clone(), ts(0)).unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmitCallError::Snapshot(CallSnapshotError::RevisionZero {
+            call_id: call.call_id
+        })
+    );
+    assert_eq!(calls.record(&call.call_id), None);
+}
+
+#[test]
+fn a_reused_call_id_is_a_conflict_and_a_bad_record_is_invalid() {
+    let call_id = CallId::generate();
+
+    let reused = BackendError::from(AdmitCallError::Reused { call_id });
+    let bad = BackendError::from(AdmitCallError::Snapshot(CallSnapshotError::RevisionZero {
+        call_id,
+    }));
+
+    assert!(
+        matches!(&reused, BackendError::Conflict { detail } if *detail == format!("call {call_id} is already admitted as another call")),
+        "{reused:?}"
+    );
+    assert!(
+        matches!(&bad, BackendError::Invalid { detail } if *detail == format!("the record of call {call_id} names revision 0")),
+        "{bad:?}"
+    );
+}
+
+#[test]
+fn queueing_an_admitted_call_makes_it_and_its_branch_queued_at_the_dispatched_attempt() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+    let spec = DispatchSpec {
+        attempt: AttemptNumber::try_from(2).unwrap(),
+        ..dispatch_to("default", ts(300))
+    };
+
+    let queued = calls.queue(&call.call_id, &spec).unwrap();
+
+    assert_eq!(
+        queued,
+        Some(QueuedInvocation {
+            op: create(),
+            group: group("default"),
+            attempt_ref: attempt(call.call_id, 2),
+        })
+    );
+    let record = calls.record(&call.call_id).unwrap();
+    assert_eq!(record.state, CallState::Queued);
+    assert_eq!(
+        record
+            .branches
+            .iter()
+            .map(|branch| (branch.state, branch.current_attempt.get()))
+            .collect::<Vec<_>>(),
+        vec![(CallState::Queued, 2)]
+    );
+}
+
+#[test]
+fn only_an_admitted_call_is_queued() {
+    let mut calls = CallsState::default();
+    let call = queued(&mut calls, ts(500));
+
+    assert_eq!(
+        calls.queue(&call.call_id, &dispatch_to("default", ts(300))),
+        Ok(None)
+    );
+    assert_eq!(
+        calls.queue(&CallId::generate(), &dispatch_to("default", ts(300))),
+        Ok(None)
+    );
+}
+
+#[test]
+fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+    let call_id = call.call_id;
+    let to_default = dispatch_to("default", ts(300));
+    let rejected = [
+        (
+            DispatchSpec {
+                target: Target::Broadcast {
+                    groups: vec![group("default")],
+                },
+                ..to_default.clone()
+            },
+            QueueCallError::BroadcastTarget { call_id },
+            format!("call {call_id} is unicast: it has no Broadcast target"),
+        ),
+        (
+            DispatchSpec {
+                target: Target::Group {
+                    branch: Branch::Group(group("default")),
+                    group: group("default"),
+                },
+                ..to_default.clone()
+            },
+            QueueCallError::BroadcastBranch {
+                call_id,
+                branch: Branch::Group(group("default")),
+            },
+            format!("call {call_id} is unicast: it has no branch default"),
+        ),
+        (
+            DispatchSpec {
+                collect: Some(CollectRule::FirstOk),
+                ..to_default.clone()
+            },
+            QueueCallError::Collect { call_id },
+            format!("call {call_id} is unicast: it takes no Collect Policy"),
+        ),
+    ];
+
+    for (spec, expected, message) in rejected {
+        let error = calls.queue(&call_id, &spec).unwrap_err();
+
+        assert_eq!(error, expected);
+        assert_eq!(error.to_string(), message);
+        assert!(
+            matches!(BackendError::from(error), BackendError::Invalid { detail } if detail == message)
+        );
+    }
+    assert_eq!(
+        state_of(&calls, &call_id),
+        Some((CallState::Admitted, vec![CallState::Admitted]))
+    );
+}
+
+#[test]
+fn the_unassigned_queue_and_avoid_session_are_unsupported() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+    let call_id = call.call_id;
+    let to_default = dispatch_to("default", ts(300));
+    let unsupported = [
+        (
+            DispatchSpec {
+                target: Target::Unassigned {
+                    allowed_groups: None,
+                },
+                ..to_default.clone()
+            },
+            UnsupportedFeature::UnassignedQueue,
+        ),
+        (
+            DispatchSpec {
+                avoid_session: Some(SessionId::try_from("s0").unwrap()),
+                ..to_default.clone()
+            },
+            UnsupportedFeature::AvoidSession,
+        ),
+    ];
+
+    for (spec, feature) in unsupported {
+        let error = calls.queue(&call_id, &spec).unwrap_err();
+
+        assert_eq!(error, QueueCallError::Unsupported { call_id, feature });
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "call {call_id} needs {feature}, which the memory backend does not support yet"
+            )
+        );
+        let BackendError::Internal { source } = BackendError::from(error) else {
+            panic!("an unsupported feature is an internal error");
+        };
+        assert_eq!(
+            source.downcast_ref::<MemoryBackendError>(),
+            Some(&MemoryBackendError::Unsupported { feature })
+        );
+    }
+    let unknown = CallId::generate();
+    assert_eq!(
+        calls.queue(
+            &unknown,
+            &DispatchSpec {
+                avoid_session: Some(SessionId::try_from("s0").unwrap()),
+                ..to_default
+            }
+        ),
+        Err(QueueCallError::Unsupported {
+            call_id: unknown,
+            feature: UnsupportedFeature::AvoidSession
+        }),
+        "the dispatch is checked before the call is looked up"
+    );
+    assert_eq!(
+        state_of(&calls, &call_id),
+        Some((CallState::Admitted, vec![CallState::Admitted]))
+    );
+}
+
+#[test]
+fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
+    let mut calls = CallsState::default();
+    let mut call = new_call(&create(), ts(500));
+    call.record.idempotency_key = "order-42".to_owned();
+    if let Some(policy) = call.record.policy.as_mut() {
+        policy.attempt_timeout_ms = Some(20);
+        policy.progress_interval_ms = Some(10);
+    }
+    calls.admit(call.clone(), ts(0)).unwrap();
+    calls
+        .queue(&call.call_id, &dispatch_to("default", ts(300)))
+        .unwrap();
+    let running = assignment(1, ts(40));
+
+    let started = calls
+        .start_attempt(&attempt(call.call_id, 1), running.clone())
+        .unwrap();
+
+    assert_eq!(
+        started,
+        StartedAttempt {
+            invocation: Invocation {
+                attempt_ref: attempt(call.call_id, 1),
+                op: create(),
+                revision: RevisionNumber::try_from(3).unwrap(),
+                exchange_pattern: ExchangePattern::RequestResponse,
+                deadline: ts(500),
+                idempotency_key: Some("order-42".to_owned()),
+                payload: Bytes::from_static(b"request"),
+                metadata: Bytes::from_static(b"metadata"),
+                forward: Bytes::from_static(b"forward"),
+                trace: call.record.trace.clone().unwrap(),
+                lease_expires_at: ts(140),
+            },
+            attempt_timeout: Some(Duration::from_millis(20)),
+            progress_interval: Some(Duration::from_millis(10)),
+        }
+    );
+    let record = calls.record(&call.call_id).unwrap();
+    assert_eq!(record.state, CallState::Running);
+    assert_eq!(
+        record
+            .branches
+            .iter()
+            .map(|branch| (branch.state, branch.attempts.clone()))
+            .collect::<Vec<_>>(),
+        vec![(CallState::Running, vec![running])]
+    );
+}
+
+#[test]
+fn a_call_without_a_trace_is_delivered_with_an_empty_trace_context() {
+    let mut calls = CallsState::default();
+    let mut call = new_call(&create(), ts(500));
+    call.record.trace = None;
+    calls.admit(call.clone(), ts(0)).unwrap();
+    calls
+        .queue(&call.call_id, &dispatch_to("default", ts(300)))
+        .unwrap();
+
+    let started = calls
+        .start_attempt(&attempt(call.call_id, 1), assignment(1, ts(40)))
+        .unwrap();
+
+    assert_eq!(started.invocation.trace, TraceContext::default());
+}
+
+#[test]
+fn only_the_current_attempt_of_a_queued_call_starts() {
+    let mut calls = CallsState::default();
+    let admitted_only = admitted(&mut calls, ts(500));
+    let queued_call = queued(&mut calls, ts(500));
+
+    assert_eq!(
+        calls.start_attempt(&attempt(admitted_only.call_id, 1), assignment(1, ts(40))),
+        None,
+        "an undispatched call has no invocation to start"
+    );
+    assert_eq!(
+        calls.start_attempt(&attempt(queued_call.call_id, 2), assignment(2, ts(40))),
+        None,
+        "an attempt that is not the current one does not start"
+    );
+    assert_eq!(
+        calls.start_attempt(&attempt(CallId::generate(), 1), assignment(1, ts(40))),
+        None,
+        "an unknown call has nothing to start"
+    );
+    assert_eq!(
+        state_of(&calls, &queued_call.call_id),
+        Some((CallState::Queued, vec![CallState::Queued]))
+    );
+}
+
+#[test]
+fn the_deadline_completes_an_admitted_call_after_no_attempt() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+
+    let completion = calls.complete_at_deadline(&call.call_id, ts(500));
+
+    let outcome = Outcome {
+        code: OutcomeCode::DeadlineExceeded.into(),
+        executed: Executed::No.into(),
+        attempts: 0,
+        call_id: call.call_id.to_string(),
+        ..Outcome::default()
+    };
+    assert_eq!(completion, DeadlineCompletion::Completed { queued: None });
+    let record = calls.record(&call.call_id).unwrap();
+    assert_eq!(
+        (record.state, record.outcome.clone()),
+        (CallState::Completed, Some(outcome.clone()))
+    );
+    assert_eq!(
+        record
+            .branches
+            .iter()
+            .map(|branch| (branch.state, branch.outcome.clone()))
+            .collect::<Vec<_>>(),
+        vec![(CallState::Completed, Some(outcome))]
+    );
+}
+
+#[test]
+fn the_deadline_completes_a_queued_call_after_its_unclaimed_attempt_and_hands_back_its_invocation()
+{
+    let mut calls = CallsState::default();
+    let call = queued(&mut calls, ts(500));
+
+    let completion = calls.complete_at_deadline(&call.call_id, ts(600));
+
+    assert_eq!(
+        completion,
+        DeadlineCompletion::Completed {
+            queued: Some(QueuedInvocation {
+                op: create(),
+                group: group("default"),
+                attempt_ref: attempt(call.call_id, 1),
+            })
+        }
+    );
+    assert_eq!(
+        calls
+            .record(&call.call_id)
+            .and_then(|record| record.outcome)
+            .map(|outcome| (outcome.code(), outcome.executed(), outcome.attempts)),
+        Some((OutcomeCode::DeadlineExceeded, Executed::No, 1))
+    );
+}
+
+#[test]
+fn the_deadline_is_stale_before_it_has_come_for_an_unknown_call_and_for_a_completed_one() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+
+    assert_eq!(
+        calls.complete_at_deadline(&call.call_id, ts(499)),
+        DeadlineCompletion::Stale
+    );
+    assert_eq!(
+        state_of(&calls, &call.call_id),
+        Some((CallState::Admitted, vec![CallState::Admitted]))
+    );
+    assert_eq!(
+        calls.complete_at_deadline(&CallId::generate(), ts(500)),
+        DeadlineCompletion::Stale
+    );
+    calls.complete_at_deadline(&call.call_id, ts(500));
+    assert_eq!(
+        calls.complete_at_deadline(&call.call_id, ts(501)),
+        DeadlineCompletion::Stale
+    );
+}
+
+#[test]
+fn the_deadline_of_a_running_call_is_left_to_the_stopping_transition() {
+    let mut calls = CallsState::default();
+    let call = queued(&mut calls, ts(500));
+    calls.start_attempt(&attempt(call.call_id, 1), assignment(1, ts(40)));
+
+    assert_eq!(
+        calls.complete_at_deadline(&call.call_id, ts(500)),
+        DeadlineCompletion::AttemptRunning
+    );
+    assert_eq!(
+        state_of(&calls, &call.call_id),
+        Some((CallState::Running, vec![CallState::Running]))
+    );
+}
+
+#[test]
+fn only_dispatched_attempts_count_as_made() {
+    let second = AttemptNumber::try_from(2).unwrap();
+
+    assert_eq!(attempts_made(CallState::Admitted, second), 0);
+    assert_eq!(attempts_made(CallState::Waiting, second), 0);
+    for dispatched in [
+        CallState::Queued,
+        CallState::Running,
+        CallState::Backoff,
+        CallState::Completed,
+    ] {
+        assert_eq!(attempts_made(dispatched, second), 2);
+    }
+}

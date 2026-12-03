@@ -1,0 +1,96 @@
+use bytes::Bytes;
+use ostrel_backend::types::RevisionNumber;
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+
+use super::*;
+use crate::state::test_support::{attempt, claim_request, create, registration, ts};
+
+fn invocation() -> Invocation {
+    Invocation {
+        attempt_ref: attempt(CallId::generate(), 1),
+        op: create(),
+        revision: RevisionNumber::FIRST,
+        exchange_pattern: ExchangePattern::RequestResponse,
+        deadline: ts(500),
+        idempotency_key: None,
+        payload: Bytes::from_static(b"request"),
+        metadata: Bytes::new(),
+        forward: Bytes::new(),
+        trace: TraceContext::default(),
+        lease_expires_at: ts(200),
+    }
+}
+
+fn window_micros() -> i64 {
+    i64::try_from(CLAIM_REPLAY_WINDOW.as_micros()).unwrap()
+}
+
+#[test]
+fn a_claim_never_made_is_no_replay() {
+    let mut replays = ClaimReplaysState::default();
+    let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 2);
+
+    assert_eq!(replays.replay(&request, ts(0)), Ok(None));
+}
+
+#[test]
+fn a_remembered_claim_replays_its_invocations_until_its_window_ends() {
+    let mut replays = ClaimReplaysState::default();
+    let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 2);
+    let invocations = vec![invocation()];
+    replays.remember(request.clone(), invocations.clone(), ts(1_000));
+
+    let last_moment = ts(1_000 + window_micros() - 1);
+
+    assert_eq!(replays.replay(&request, last_moment), Ok(Some(invocations)));
+    assert_eq!(
+        replays.replay(&request, ts(1_000 + window_micros())),
+        Ok(None),
+        "a claim id is a new claim once the window has ended"
+    );
+    assert_eq!(
+        replays.replay(&request, last_moment),
+        Ok(None),
+        "an ended window is forgotten"
+    );
+}
+
+#[test]
+fn a_claim_that_took_nothing_replays_as_nothing() {
+    let mut replays = ClaimReplaysState::default();
+    let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 2);
+    replays.remember(request.clone(), Vec::new(), ts(0));
+
+    assert_eq!(replays.replay(&request, ts(1)), Ok(Some(Vec::new())));
+}
+
+#[test]
+fn a_claim_id_reused_for_another_claim_is_rejected_naming_it() {
+    let mut replays = ClaimReplaysState::default();
+    let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 2);
+    replays.remember(request.clone(), Vec::new(), ts(0));
+    let other = ClaimRequest { max: 3, ..request };
+
+    let error = replays.replay(&other, ts(1)).unwrap_err();
+
+    assert_eq!(
+        error,
+        ClaimReplayError::Reused {
+            claim_id: other.claim_id.clone()
+        }
+    );
+    assert_eq!(error.to_string(), "claim claim-1 was made as another claim");
+}
+
+#[test]
+fn a_reused_claim_id_is_a_conflict() {
+    let error = BackendError::from(ClaimReplayError::Reused {
+        claim_id: ClaimId::try_from("claim-1").unwrap(),
+    });
+
+    assert!(
+        matches!(&error, BackendError::Conflict { detail } if detail == "claim claim-1 was made as another claim"),
+        "{error:?}"
+    );
+}

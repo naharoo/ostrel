@@ -2,10 +2,17 @@ use std::collections::VecDeque;
 use std::sync::Mutex as TestMutex;
 use std::time::Duration;
 
+use std::collections::HashMap;
+
 use ostrel_backend::conformance::call_every_method;
+use ostrel_backend::types::{DedupSpec, QuotaCheck, Target};
 use ostrel_backend::{BackendError, ManualClock};
+use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 
 use super::*;
+use crate::UnsupportedFeature;
+use crate::state::test_support::{create, dispatch_to, new_call};
 
 /// Replays scripted readings, standing in for a host clock that steps back.
 struct ScriptedClock {
@@ -120,6 +127,11 @@ async fn only_the_methods_not_implemented_yet_fail_as_internal_errors_naming_the
         "deregister",
         "members",
         "registrations",
+        "admit",
+        "dispatch",
+        "claim_invocations",
+        "resolve",
+        "call",
         "claim_expired",
         "subscribe",
     ];
@@ -131,7 +143,7 @@ async fn only_the_methods_not_implemented_yet_fail_as_internal_errors_naming_the
         let expected = (!implemented.contains(&call.method)).then_some(call.method);
         assert_eq!(not_implemented, expected, "{call:?}");
     }
-    assert_eq!(called.len() - implemented.len(), 24);
+    assert_eq!(called.len() - implemented.len(), 19);
 }
 
 #[tokio::test]
@@ -218,4 +230,117 @@ async fn a_claimed_node_lease_reappears_once_its_claim_ends() {
 
     assert_eq!(hidden, Vec::new());
     assert_eq!(reappeared.len(), 1);
+}
+
+fn unsupported_feature(error: &BackendError) -> Option<UnsupportedFeature> {
+    let BackendError::Internal { source } = error else {
+        return None;
+    };
+    match source.downcast_ref::<MemoryBackendError>()? {
+        MemoryBackendError::Unsupported { feature } => Some(*feature),
+        MemoryBackendError::NotImplemented { .. } | MemoryBackendError::StatePoisoned => None,
+    }
+}
+
+#[tokio::test]
+async fn admitting_a_call_beyond_the_core_loop_fails_naming_the_unsupported_feature() {
+    let (backend, _clock) = manual_clock_backend();
+    let call = || new_call(&create(), ts(5_000));
+    let with_policy = |change: fn(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot)| {
+        let mut call = call();
+        change(call.record.policy.as_mut().unwrap());
+        call
+    };
+    let beyond = [
+        (
+            NewCall {
+                dedup: Some(DedupSpec {
+                    scope_hash: [1; 32],
+                    key_hash: [2; 32],
+                    request_hash: [3; 32],
+                }),
+                ..call()
+            },
+            UnsupportedFeature::Dedup,
+        ),
+        (
+            NewCall {
+                quotas: vec![QuotaCheck::Rate {
+                    name: "per-client".to_owned(),
+                    key_hash: [4; 32],
+                    rate_per_second: 1.0,
+                    burst: 1,
+                }],
+                ..call()
+            },
+            UnsupportedFeature::ExactQuotas,
+        ),
+        (
+            with_policy(|policy| {
+                policy.group_max_in_flight = Some(GroupLimits {
+                    default_limit: None,
+                    per_group: HashMap::from([("default".to_owned(), 1)]),
+                });
+            }),
+            UnsupportedFeature::GroupMaxInFlight,
+        ),
+        (
+            with_policy(|policy| policy.dispatch = Dispatch::Broadcast.into()),
+            UnsupportedFeature::Broadcast,
+        ),
+    ];
+
+    for (call, feature) in beyond {
+        let error = backend.admit(call.clone()).await.unwrap_err();
+
+        assert_eq!(unsupported_feature(&error), Some(feature), "{error:?}");
+        assert_eq!(backend.call(&call.call_id).await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn dispatching_beyond_the_core_loop_fails_naming_the_unsupported_feature() {
+    let (backend, _clock) = manual_clock_backend();
+    let call = new_call(&create(), ts(5_000));
+    backend.admit(call.clone()).await.unwrap();
+    let beyond = [
+        (
+            DispatchSpec {
+                target: Target::Unassigned {
+                    allowed_groups: None,
+                },
+                ..dispatch_to("default", ts(3_000))
+            },
+            UnsupportedFeature::UnassignedQueue,
+        ),
+        (
+            DispatchSpec {
+                avoid_session: Some(SessionId::try_from("s0").unwrap()),
+                ..dispatch_to("default", ts(3_000))
+            },
+            UnsupportedFeature::AvoidSession,
+        ),
+    ];
+
+    for (spec, feature) in beyond {
+        let error = backend.dispatch(&call.call_id, spec).await.unwrap_err();
+
+        assert_eq!(unsupported_feature(&error), Some(feature), "{error:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_resolution_other_than_the_deadline_of_an_unclaimed_call_is_not_implemented_yet() {
+    let (backend, _clock) = manual_clock_backend();
+
+    let error = backend
+        .resolve(Resolve {
+            reason: ostrel_backend::types::ResolveReason::QueueExpired,
+            target: ostrel_backend::types::ResolveTarget::Call(CallId::generate()),
+            next: Next::Final,
+        })
+        .await
+        .unwrap_err();
+
+    assert_eq!(not_implemented_method(&error), Some("resolve"));
 }

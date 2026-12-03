@@ -1,0 +1,311 @@
+use std::collections::HashMap;
+
+use ostrel_backend::types::{DedupSpec, QuotaCheck};
+use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+
+use super::*;
+use crate::MemoryBackendError;
+use crate::state::test_support::{create, new_call, ts};
+
+fn call() -> NewCall {
+    new_call(&create(), ts(1_000))
+}
+
+fn with_record(change: impl FnOnce(&mut CallRecordInit)) -> NewCall {
+    let mut call = call();
+    change(&mut call.record);
+    call
+}
+
+fn with_policy(change: impl FnOnce(&mut PolicySnapshot)) -> NewCall {
+    with_record(|record| change(record.policy.as_mut().unwrap()))
+}
+
+fn rejection(call: &NewCall) -> CallSnapshotError {
+    CallSnapshot::parse(call).unwrap_err()
+}
+
+fn unsupported(call: &NewCall, feature: UnsupportedFeature) -> CallSnapshotError {
+    CallSnapshotError::Unsupported {
+        call_id: call.call_id,
+        feature,
+    }
+}
+
+#[test]
+fn a_unicast_at_most_once_call_parses_into_what_the_backend_delivers() {
+    let call = call();
+
+    assert_eq!(
+        CallSnapshot::parse(&call).unwrap(),
+        CallSnapshot {
+            revision: RevisionNumber::try_from(3).unwrap(),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            idempotency_key: None,
+            attempt_timeout: None,
+            progress_interval: None,
+        }
+    );
+}
+
+#[test]
+fn an_idempotency_key_and_attempt_timers_are_carried() {
+    let mut call = with_policy(|policy| {
+        policy.attempt_timeout_ms = Some(20);
+        policy.progress_interval_ms = Some(10);
+    });
+    call.record.idempotency_key = "order-42".to_owned();
+
+    let snapshot = CallSnapshot::parse(&call).unwrap();
+
+    assert_eq!(snapshot.idempotency_key, Some("order-42".to_owned()));
+    assert_eq!(snapshot.attempt_timeout, Some(Duration::from_millis(20)));
+    assert_eq!(snapshot.progress_interval, Some(Duration::from_millis(10)));
+}
+
+#[test]
+fn every_streaming_exchange_pattern_is_carried() {
+    for pattern in [
+        ExchangePattern::RequestStream,
+        ExchangePattern::StreamRequest,
+        ExchangePattern::Channel,
+    ] {
+        let call = with_record(|record| record.exchange_pattern = pattern.into());
+
+        assert_eq!(
+            CallSnapshot::parse(&call).unwrap().exchange_pattern,
+            pattern
+        );
+    }
+}
+
+#[test]
+fn a_record_naming_another_call_is_rejected_naming_both() {
+    let other = CallId::generate();
+    let call = with_record(|record| record.call_id = other.to_string());
+
+    let error = rejection(&call);
+
+    assert_eq!(
+        error,
+        CallSnapshotError::OtherCall {
+            call_id: call.call_id,
+            named: other.to_string(),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("the record of call {} names call \"{other}\"", call.call_id)
+    );
+}
+
+#[test]
+fn a_record_naming_another_op_is_rejected_naming_both() {
+    let call = with_record(|record| record.op_id = "acme.orders.v1.Orders/Ship".to_owned());
+
+    let error = rejection(&call);
+
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the record of call {} names op \"acme.orders.v1.Orders/Ship\", not acme.orders.v1.Orders/Create",
+            call.call_id
+        )
+    );
+}
+
+#[test]
+fn a_record_of_revision_0_is_rejected() {
+    let call = with_record(|record| record.revision = 0);
+
+    assert_eq!(
+        rejection(&call).to_string(),
+        format!("the record of call {} names revision 0", call.call_id)
+    );
+}
+
+#[test]
+fn a_record_without_a_known_exchange_pattern_is_rejected_naming_the_value() {
+    for value in [0, 9] {
+        let call = with_record(|record| record.exchange_pattern = value);
+
+        assert_eq!(
+            rejection(&call).to_string(),
+            format!(
+                "the record of call {} has no known exchange pattern: {value}",
+                call.call_id
+            )
+        );
+    }
+}
+
+#[test]
+fn a_record_without_a_policy_snapshot_is_rejected() {
+    let call = with_record(|record| record.policy = None);
+
+    assert_eq!(
+        rejection(&call).to_string(),
+        format!("the record of call {} has no policy snapshot", call.call_id)
+    );
+}
+
+#[test]
+fn a_policy_snapshot_without_a_known_dispatch_is_rejected_naming_the_value() {
+    for value in [0, 7] {
+        let call = with_policy(|policy| policy.dispatch = value);
+
+        assert_eq!(
+            rejection(&call).to_string(),
+            format!(
+                "the policy snapshot of call {} has no known dispatch: {value}",
+                call.call_id
+            )
+        );
+    }
+}
+
+#[test]
+fn zero_attempt_timers_are_rejected() {
+    let no_attempt_time = with_policy(|policy| policy.attempt_timeout_ms = Some(0));
+    let no_progress_time = with_policy(|policy| policy.progress_interval_ms = Some(0));
+
+    assert_eq!(
+        rejection(&no_attempt_time).to_string(),
+        format!(
+            "the policy snapshot of call {} has a zero attempt timeout",
+            no_attempt_time.call_id
+        )
+    );
+    assert_eq!(
+        rejection(&no_progress_time).to_string(),
+        format!(
+            "the policy snapshot of call {} has a zero progress interval",
+            no_progress_time.call_id
+        )
+    );
+}
+
+#[test]
+fn a_broadcast_call_is_unsupported() {
+    let call = with_policy(|policy| policy.dispatch = Dispatch::Broadcast.into());
+
+    assert_eq!(
+        rejection(&call),
+        unsupported(&call, UnsupportedFeature::Broadcast)
+    );
+}
+
+#[test]
+fn a_call_with_a_dedup_spec_is_unsupported() {
+    let call = NewCall {
+        dedup: Some(DedupSpec {
+            scope_hash: [1; 32],
+            key_hash: [2; 32],
+            request_hash: [3; 32],
+        }),
+        ..call()
+    };
+
+    assert_eq!(
+        rejection(&call),
+        unsupported(&call, UnsupportedFeature::Dedup)
+    );
+}
+
+#[test]
+fn a_call_with_exact_quotas_is_unsupported() {
+    let call = NewCall {
+        quotas: vec![QuotaCheck::Concurrency {
+            name: "per-client".to_owned(),
+            key_hash: [4; 32],
+            max_in_flight: 2,
+        }],
+        ..call()
+    };
+
+    assert_eq!(
+        rejection(&call),
+        unsupported(&call, UnsupportedFeature::ExactQuotas)
+    );
+}
+
+#[test]
+fn a_call_with_group_in_flight_limits_is_unsupported() {
+    let with_default = with_policy(|policy| {
+        policy.group_max_in_flight = Some(GroupLimits {
+            default_limit: Some(2),
+            per_group: HashMap::new(),
+        });
+    });
+    let with_override = with_policy(|policy| {
+        policy.group_max_in_flight = Some(GroupLimits {
+            default_limit: None,
+            per_group: HashMap::from([("default".to_owned(), 2)]),
+        });
+    });
+
+    assert_eq!(
+        rejection(&with_default),
+        unsupported(&with_default, UnsupportedFeature::GroupMaxInFlight)
+    );
+    assert_eq!(
+        rejection(&with_override),
+        unsupported(&with_override, UnsupportedFeature::GroupMaxInFlight)
+    );
+}
+
+#[test]
+fn group_limits_without_any_limit_are_unlimited() {
+    let call = with_policy(|policy| policy.group_max_in_flight = Some(GroupLimits::default()));
+
+    assert_eq!(
+        CallSnapshot::parse(&call).unwrap(),
+        CallSnapshot::parse(&self::call()).unwrap()
+    );
+}
+
+#[test]
+fn an_unsupported_feature_says_which_call_needs_it() {
+    let call = call();
+
+    assert_eq!(
+        unsupported(&call, UnsupportedFeature::Dedup).to_string(),
+        format!(
+            "call {} needs deduplication, which the memory backend does not support yet",
+            call.call_id
+        )
+    );
+}
+
+#[test]
+fn a_contradicting_record_is_an_invalid_argument_with_its_message() {
+    let call = with_record(|record| record.revision = 0);
+    let error = rejection(&call);
+    let message = error.to_string();
+
+    let backend_error = BackendError::from(error);
+
+    assert!(
+        matches!(&backend_error, BackendError::Invalid { detail } if *detail == message),
+        "{backend_error:?}"
+    );
+}
+
+#[test]
+fn an_unsupported_feature_is_an_internal_error_naming_it() {
+    let call = call();
+
+    let backend_error = BackendError::from(unsupported(&call, UnsupportedFeature::ExactQuotas));
+
+    let BackendError::Internal { source } = &backend_error else {
+        panic!("expected an internal error, got {backend_error:?}");
+    };
+    assert_eq!(
+        source.downcast_ref::<MemoryBackendError>(),
+        Some(&MemoryBackendError::Unsupported {
+            feature: UnsupportedFeature::ExactQuotas
+        })
+    );
+}

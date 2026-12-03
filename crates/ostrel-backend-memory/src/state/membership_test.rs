@@ -461,3 +461,26 @@ fn a_redefinition_is_a_conflict_and_other_rejections_are_invalid_arguments() {
         );
     }
 }
+
+#[test]
+fn a_live_registration_is_held_by_the_session_it_is_bound_to() {
+    let mut membership = MembershipState::default();
+    let r = registration("s1", "default", &[create()]);
+    membership.register(r.clone(), ts(0)).unwrap();
+
+    assert_eq!(membership.held(&r.reg_id, &session("s1"), ts(99)), Some(&r));
+}
+
+#[test]
+fn a_registration_is_not_held_by_another_session_after_its_lease_or_when_unknown() {
+    let mut membership = MembershipState::default();
+    let r = registration("s1", "default", &[create()]);
+    membership.register(r.clone(), ts(0)).unwrap();
+
+    assert_eq!(membership.held(&r.reg_id, &session("s2"), ts(1)), None);
+    assert_eq!(membership.held(&r.reg_id, &session("s1"), ts(100)), None);
+    assert_eq!(
+        membership.held(&RegId::generate(), &session("s1"), ts(1)),
+        None
+    );
+}

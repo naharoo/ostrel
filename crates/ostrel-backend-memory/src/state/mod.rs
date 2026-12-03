@@ -1,15 +1,24 @@
 //! The in-memory Backend's state, one part per concern, so each family of Backend methods extends only its own.
 
+mod admission;
 mod audit;
+mod call_deadline;
+mod call_snapshot;
 mod calls;
+mod claim;
+mod claim_replays;
 mod contracts;
 mod crypto;
+mod dispatch;
 mod expiry;
 mod layout;
 mod membership;
 mod nodes;
 mod notifications;
+mod queues;
 mod streams;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod time;
 
 use audit::AuditState;

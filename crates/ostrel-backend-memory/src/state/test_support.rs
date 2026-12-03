@@ -1,0 +1,141 @@
+//! Builders the state modules' unit tests share.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    ClaimId, ClaimRequest, DispatchSpec, NewCall, Registration, SessionId, Target,
+};
+use ostrel_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
+};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_proto::ostrel::{Delivery, Dispatch};
+
+use super::State;
+
+pub(crate) const DISPATCH_GRACE: Duration = Duration::from_micros(50);
+pub(crate) const LEASE_TTL: Duration = Duration::from_micros(100);
+
+pub(crate) fn ts(unix_micros: i64) -> Ts {
+    Ts::try_from(unix_micros).unwrap()
+}
+
+pub(crate) fn op(text: &str) -> OpId {
+    text.parse().unwrap()
+}
+
+pub(crate) fn create() -> OpId {
+    op("acme.orders.v1.Orders/Create")
+}
+
+pub(crate) fn group(text: &str) -> GroupName {
+    text.parse().unwrap()
+}
+
+pub(crate) fn session(text: &str) -> SessionId {
+    SessionId::try_from(text).unwrap()
+}
+
+/// A valid unicast, at-most-once request-response call of `op` due at `deadline`.
+pub(crate) fn new_call(op: &OpId, deadline: Ts) -> NewCall {
+    let call_id = CallId::generate();
+    NewCall {
+        call_id,
+        op: op.clone(),
+        record: CallRecordInit {
+            call_id: call_id.to_string(),
+            op_id: op.to_string(),
+            contract: op.package().to_string(),
+            revision: 3,
+            content_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+                .to_owned(),
+            exchange_pattern: ExchangePattern::RequestResponse.into(),
+            policy: Some(PolicySnapshot {
+                dispatch: Dispatch::Unicast.into(),
+                delivery: Delivery::AtMostOnce.into(),
+                timeout_ms: 1,
+                ..PolicySnapshot::default()
+            }),
+            request: b"request".to_vec(),
+            forward: b"forward".to_vec(),
+            metadata: b"metadata".to_vec(),
+            trace: Some(TraceContext {
+                traceparent: "traceparent".to_owned(),
+                tracestate: "tracestate".to_owned(),
+                baggage: "baggage".to_owned(),
+            }),
+            ..CallRecordInit::default()
+        },
+        deadline,
+        dispatch_grace: DISPATCH_GRACE,
+        dedup: None,
+        quotas: Vec::new(),
+    }
+}
+
+pub(crate) fn dispatch_to(group_name: &str, queue_expires_at: Ts) -> DispatchSpec {
+    DispatchSpec {
+        target: Target::Group {
+            branch: Branch::Unicast,
+            group: group(group_name),
+        },
+        attempt: AttemptNumber::FIRST,
+        queue_expires_at,
+        avoid_session: None,
+        collect: None,
+    }
+}
+
+pub(crate) fn attempt(call_id: CallId, number: u32) -> AttemptRef {
+    AttemptRef {
+        call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::try_from(number).unwrap(),
+    }
+}
+
+pub(crate) fn registration(session_text: &str, group_name: &str, ops: &[OpId]) -> Registration {
+    Registration {
+        reg_id: RegId::generate(),
+        session_id: session(session_text),
+        node_id: NodeId::generate(),
+        group: group(group_name),
+        ops: ops.to_vec(),
+        capacity: 3,
+        labels: BTreeMap::from([("zone".to_owned(), "a".to_owned())]),
+        lease_ttl: LEASE_TTL,
+    }
+}
+
+pub(crate) fn claim_request(r: &Registration, claim_id: &str, max: u32) -> ClaimRequest {
+    ClaimRequest {
+        claim_id: ClaimId::try_from(claim_id).unwrap(),
+        reg_id: r.reg_id,
+        session_id: r.session_id.clone(),
+        node_id: r.node_id,
+        max,
+        lease_ttl: LEASE_TTL,
+    }
+}
+
+/// The events published to `events` so far, in order.
+pub(crate) fn drain(events: &mut EventStream) -> Vec<Event> {
+    let mut context = Context::from_waker(Waker::noop());
+    let mut drained = Vec::new();
+    while let Poll::Ready(Some(event)) = events.as_mut().poll_next(&mut context) {
+        drained.push(event);
+    }
+    drained
+}
+
+/// The subjects of the entries of `kind` due at `at`, claimed for one microsecond.
+pub(crate) fn due(state: &mut State, kind: ExpiryKind, at: Ts) -> Vec<ExpirySubject> {
+    state
+        .expiry
+        .claim(kind, at, NonZeroU32::MAX, ts(at.unix_micros() + 1))
+        .iter()
+        .map(|entry| entry.subject().clone())
+        .collect()
+}
