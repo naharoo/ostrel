@@ -196,10 +196,10 @@ fn ca_certificates(pem: &[u8]) -> Result<Vec<Vec<u8>>, JwksFetcherBuildError> {
     for certificate in CertificateDer::pem_slice_iter(pem) {
         let certificate =
             certificate.map_err(|_invalid| JwksFetcherBuildError::InvalidCaCertificate)?;
-        certificates.push(certificate.to_vec());
         anchors
-            .add(certificate)
+            .add(certificate.clone())
             .map_err(|_invalid| JwksFetcherBuildError::InvalidCaCertificate)?;
+        certificates.push(certificate.to_vec());
     }
     if certificates.is_empty() {
         return Err(JwksFetcherBuildError::InvalidCaCertificate);
