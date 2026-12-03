@@ -3,6 +3,8 @@ use std::time::Duration;
 use ostrel_backend::types::{CallState, Event, ExpirySubject, Registration};
 use ostrel_proto::identifiers::Ts;
 
+use ostrel_backend::types::{Channel, NewCall};
+
 use super::*;
 use crate::state::test_support::{
     attempt, claim_request, create, dispatch_to, drain, due, new_call, registration, session, ts,

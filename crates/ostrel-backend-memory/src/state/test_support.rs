@@ -1,10 +1,13 @@
 //! Builders the state modules' unit tests share.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    ClaimId, ClaimRequest, DispatchSpec, NewCall, Registration, SessionId, Target,
+    ClaimId, ClaimRequest, DispatchSpec, Event, EventStream, ExpiryKind, ExpirySubject, NewCall,
+    Registration, SessionId, Target,
 };
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,

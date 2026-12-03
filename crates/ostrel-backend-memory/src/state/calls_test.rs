@@ -5,6 +5,9 @@ use ostrel_backend::types::{CollectRule, SessionId};
 use ostrel_proto::identifiers::{NodeId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
 
+use ostrel_backend::types::RevisionNumber;
+use ostrel_proto::ostrel::gateway::v1::TraceContext;
+
 use super::*;
 use crate::state::test_support::{attempt, create, dispatch_to, group, new_call, session, ts};
 
@@ -244,7 +247,7 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
         (
             DispatchSpec {
                 collect: Some(CollectRule::FirstOk),
-                ..to_default.clone()
+                ..to_default
             },
             QueueCallError::Collect { call_id },
             format!("call {call_id} is unicast: it takes no Collect Policy"),

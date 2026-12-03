@@ -188,7 +188,7 @@ fn an_attempt_entry_is_about_its_attempt_and_named_after_its_call_branch_and_num
     let branch = AttemptRef {
         branch: Branch::Group("eu".parse::<GroupName>().unwrap()),
         attempt: AttemptNumber::try_from(2).unwrap(),
-        ..unicast.clone()
+        ..unicast
     };
 
     let entry = attempt_entry(ExpiryKind::Queue, &unicast);
