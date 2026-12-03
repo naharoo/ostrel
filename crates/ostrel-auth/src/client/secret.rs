@@ -3,7 +3,8 @@ use std::fmt;
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
-use ring::rand::{SecureRandom, SystemRandom};
+
+use super::random::RandomSource;
 
 /// A client secret presented at the token endpoint. Its `Debug` output is redacted.
 pub struct ClientSecret(String);
@@ -74,13 +75,19 @@ impl ClientSecretHash {
 pub fn hash_client_secret(
     secret: &ClientSecret,
 ) -> Result<ClientSecretHash, ClientSecretHashError> {
+    hash_client_secret_with(secret, &RandomSource::SYSTEM)
+}
+
+/// Hashes a client secret, taking the salt from `random`.
+fn hash_client_secret_with(
+    secret: &ClientSecret,
+    random: &RandomSource<'_>,
+) -> Result<ClientSecretHash, ClientSecretHashError> {
     if secret.expose().is_empty() {
         return Err(ClientSecretHashError::EmptySecret);
     }
     let mut salt = [0u8; SALT_LENGTH];
-    SystemRandom::new()
-        .fill(&mut salt)
-        .map_err(|_unavailable| ClientSecretHashError::Hashing)?;
+    (random.fill)(&mut salt).map_err(|_unavailable| ClientSecretHashError::Hashing)?;
     let hash = Argon2::default()
         .hash_password_with_salt(secret.expose().as_bytes(), &salt)
         .map_err(|_failed| ClientSecretHashError::Hashing)?;

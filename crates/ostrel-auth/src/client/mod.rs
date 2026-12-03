@@ -8,6 +8,7 @@ mod jwks_cache;
 mod jwks_fetcher;
 mod keygen;
 mod metadata;
+pub(crate) mod random;
 mod rate_limit;
 mod registry;
 mod registry_files;

@@ -1,9 +1,10 @@
 use std::fmt;
 
-use ring::rand::{SecureRandom, SystemRandom};
+use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair};
 use serde_json::{Map, Value, json};
 
+use super::random::RandomSource;
 use super::signing_keys::{SigningKeyStatus, TokenSigningAlgorithm};
 use crate::jwt::{VerificationKey, encode};
 
@@ -33,14 +34,11 @@ pub fn generate_signing_key(
     algorithm: TokenSigningAlgorithm,
     status: SigningKeyStatus,
 ) -> Result<GeneratedSigningKey, KeygenError> {
-    let rng = SystemRandom::new();
     let (public, private) = match algorithm {
-        TokenSigningAlgorithm::EdDsa => ed25519_key(&rng)?,
-        TokenSigningAlgorithm::Es256 => p256_key(&rng)?,
+        TokenSigningAlgorithm::EdDsa => ed25519_key(&RandomSource::SYSTEM)?,
+        TokenSigningAlgorithm::Es256 => p256_key()?,
     };
-    let kid = VerificationKey::from_jwk(&Value::Object(public.clone()))
-        .map_err(|_unexpected| KeygenError::UnexpectedPkcs8)?
-        .thumbprint();
+    let kid = kid_of(&public);
     let mut jwk = public;
     jwk.insert("d".to_owned(), encode(&private).into());
     Ok(GeneratedSigningKey {
@@ -49,10 +47,20 @@ pub fn generate_signing_key(
     })
 }
 
-fn ed25519_key(rng: &SystemRandom) -> Result<(Map<String, Value>, Vec<u8>), KeygenError> {
+/// The RFC 7638 thumbprint of a public key this module built, which is a JWK it accepts by construction.
+#[expect(
+    clippy::expect_used,
+    reason = "the public key was built here from a kty, crv and encoded coordinates from_jwk accepts"
+)]
+fn kid_of(public: &Map<String, Value>) -> String {
+    VerificationKey::from_jwk(&Value::Object(public.clone()))
+        .expect("the public key built here is a valid JWK")
+        .thumbprint()
+}
+
+fn ed25519_key(random: &RandomSource<'_>) -> Result<(Map<String, Value>, Vec<u8>), KeygenError> {
     let mut seed = [0u8; ED25519_SEED_LENGTH];
-    rng.fill(&mut seed)
-        .map_err(|_unavailable| KeygenError::RandomUnavailable)?;
+    (random.fill)(&mut seed).map_err(|_unavailable| KeygenError::RandomUnavailable)?;
     let pair = Ed25519KeyPair::from_seed_unchecked(&seed)
         .map_err(|_rejected| KeygenError::UnexpectedPkcs8)?;
     let public = text_members([
@@ -63,10 +71,11 @@ fn ed25519_key(rng: &SystemRandom) -> Result<(Map<String, Value>, Vec<u8>), Keyg
     Ok((public, seed.to_vec()))
 }
 
-fn p256_key(rng: &SystemRandom) -> Result<(Map<String, Value>, Vec<u8>), KeygenError> {
-    let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, rng)
+fn p256_key() -> Result<(Map<String, Value>, Vec<u8>), KeygenError> {
+    let rng = SystemRandom::new();
+    let document = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
         .map_err(|_unavailable| KeygenError::RandomUnavailable)?;
-    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, document.as_ref(), rng)
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, document.as_ref(), &rng)
         .map_err(|_rejected| KeygenError::UnexpectedPkcs8)?;
     let (x, y) = pair
         .public_key()
