@@ -32,7 +32,7 @@ fn policy_targeted() -> EffectiveOpPolicy {
     policy
 }
 
-fn options(timeout: Option<Duration>) -> CallOptions {
+fn options(timeout: Option<prost_types::Duration>) -> CallOptions {
     CallOptions {
         timeout,
         wait_for_responder: None,
@@ -52,7 +52,7 @@ fn tighten(
 #[test]
 fn a_shorter_timeout_is_accepted() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));
-    let mut options = options(Some(Duration::from_secs(10)));
+    let mut options = options(Some(prost_types::Duration::from_secs(10)));
 
     let tightened = tighten(&policy, &options);
 
@@ -60,7 +60,7 @@ fn a_shorter_timeout_is_accepted() {
         tightened.map(|tightened| tightened.timeout),
         Ok(Duration::from_secs(10))
     );
-    options.timeout = Some(Duration::from_secs(30));
+    options.timeout = Some(prost_types::Duration::from_secs(30));
     assert_eq!(
         tighten(&policy, &options).map(|tightened| tightened.timeout),
         Ok(Duration::from_secs(30)),
@@ -71,7 +71,7 @@ fn a_shorter_timeout_is_accepted() {
 #[test]
 fn a_longer_timeout_is_clamped_to_the_policy() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));
-    let options = options(Some(Duration::from_secs(60)));
+    let options = options(Some(prost_types::Duration::from_secs(60)));
 
     assert_eq!(
         tighten(&policy, &options).map(|tightened| tightened.timeout),
@@ -83,7 +83,14 @@ fn a_longer_timeout_is_clamped_to_the_policy() {
 fn a_timeout_of_zero_or_less_is_rejected() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));
 
-    let rejected = [Duration::ZERO, Duration::from_millis(-1)].map(|timeout| {
+    let rejected = [
+        prost_types::Duration::default(),
+        prost_types::Duration {
+            seconds: -1,
+            nanos: 0,
+        },
+    ]
+    .map(|timeout| {
         tighten(&policy, &options(Some(timeout))).map(|tightened| tightened.timeout)
     });
 
@@ -115,12 +122,12 @@ fn a_shorter_wait_for_responder_is_accepted_and_a_longer_one_is_clamped() {
             tighten(&policy, &options(None)).map(|tightened| tightened.wait_for_responder),
             {
                 let mut options = options(None);
-                options.wait_for_responder = Some(Duration::from_secs(5));
+                options.wait_for_responder = Some(prost_types::Duration::from_secs(5));
                 tighten(&policy, &options).map(|tightened| tightened.wait_for_responder)
             },
             {
                 let mut options = options(None);
-                options.wait_for_responder = Some(Duration::from_secs(30));
+                options.wait_for_responder = Some(prost_types::Duration::from_secs(30));
                 tighten(&policy, &options).map(|tightened| tightened.wait_for_responder)
             },
         ),
@@ -136,7 +143,10 @@ fn a_shorter_wait_for_responder_is_accepted_and_a_longer_one_is_clamped() {
 fn a_negative_wait_for_responder_is_rejected() {
     let policy = policy_with_wait(ConfigDuration::from_secs(10));
     let mut options = options(None);
-    options.wait_for_responder = Some(Duration::from_millis(-1));
+    options.wait_for_responder = Some(prost_types::Duration {
+        seconds: -1,
+        nanos: 0,
+    });
 
     assert_eq!(
         tighten(&policy, &options),
@@ -148,7 +158,7 @@ fn a_negative_wait_for_responder_is_rejected() {
 fn a_wait_for_responder_of_zero_is_accepted() {
     let policy = policy_with_wait(ConfigDuration::from_secs(10));
     let mut options = options(None);
-    options.wait_for_responder = Some(Duration::ZERO);
+    options.wait_for_responder = Some(prost_types::Duration::default());
 
     assert_eq!(
         tighten(&policy, &options).map(|tightened| tightened.wait_for_responder),
@@ -216,8 +226,8 @@ fn an_idempotency_key_is_accepted_only_when_the_op_takes_one() {
 #[test]
 fn the_caller_never_loosens_a_policy_field() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));
-    let mut options = options(Some(Duration::from_secs(300)));
-    options.wait_for_responder = Some(Duration::from_secs(300));
+    let mut options = options(Some(prost_types::Duration::from_secs(300)));
+    options.wait_for_responder = Some(prost_types::Duration::from_secs(300));
     options.max_attempts = Some(100);
 
     let tightened = tighten(&policy, &options).unwrap();

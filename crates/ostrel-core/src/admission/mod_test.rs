@@ -265,7 +265,7 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
         (
             "a timeout that is not positive",
             Box::new(|fixture: &mut Fixture| {
-                fixture.request.options.timeout = Some(Duration::ZERO);
+                fixture.request.options.timeout = Some(prost_types::Duration::default());
             }),
             rejected(
                 OutcomeCode::Rejected,
