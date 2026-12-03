@@ -123,20 +123,23 @@ impl std::error::Error for CapViolation {}
 
 /// An effective Op Policy with at least one value above its cap.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("Op Policy exceeds {} cap(s), first: {}", .violations.len(), FirstDisplay(.violations))]
+#[error("Op Policy exceeds its caps: {}", ViolationsDisplay(.violations))]
 pub struct CapsExceeded {
     /// Never empty, in [`Cap::ALL`] order.
     pub violations: Vec<CapViolation>,
 }
 
-struct FirstDisplay<'a>(&'a [CapViolation]);
+struct ViolationsDisplay<'a>(&'a [CapViolation]);
 
-impl fmt::Display for FirstDisplay<'_> {
+impl fmt::Display for ViolationsDisplay<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.first() {
-            Some(violation) => write!(f, "{violation}"),
-            None => Ok(()),
+        for (index, violation) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{violation}")?;
         }
+        Ok(())
     }
 }
 
