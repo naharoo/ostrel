@@ -78,6 +78,13 @@ fn every_script_has_a_distinct_name() {
             "progress",
             "cancel",
             "claim_expired",
+            "result",
+            "ack_expired",
+            "sweep_calls",
+            "sweep_results",
+            "sweep_registrations",
+            "sweep_nodes",
+            "calls",
         ]
     );
 }

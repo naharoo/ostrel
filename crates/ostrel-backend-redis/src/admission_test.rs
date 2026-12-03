@@ -88,6 +88,9 @@ fn admit_sends_the_call_its_encoded_record_its_deadline_and_its_grace_in_microse
             .text("")
             .text("")
             .text(0)
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
@@ -112,6 +115,9 @@ fn admit_sends_the_attempt_timers_in_microseconds() {
             .text(10_000)
             .text("")
             .text(0)
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
@@ -134,6 +140,9 @@ fn admit_sends_the_stop_grace_in_microseconds() {
             .text("")
             .text(5_000_000)
             .text(0)
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
@@ -243,6 +252,9 @@ fn an_attempt_timer_of_any_length_is_accepted_as_it_merely_never_comes_due() {
             .text("")
             .text("")
             .text(0)
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
@@ -265,6 +277,9 @@ fn a_stop_grace_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text("")
             .text(u128::from(u64::MAX) * 1_000)
             .text(0)
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
@@ -595,6 +610,9 @@ fn admit_sends_the_result_retention_in_microseconds() {
             .text("")
             .text("")
             .text(900_000_000)
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
@@ -616,5 +634,35 @@ fn a_result_retention_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text("")
             .text("")
             .text(u128::from(u64::MAX) * 1_000)
+            .text("")
+            .text("")
+            .text("")
+    );
+}
+
+#[test]
+fn admit_sends_the_tenant_scope_and_client_the_calls_listing_filters_on() {
+    let mut call = sample_call();
+    call.record.tenant = "tenant-a".to_owned();
+    call.record.scope = "scope-a".to_owned();
+    call.record.client_id = "client-a".to_owned();
+
+    let args = Admitting::new(&call).unwrap().args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text(call.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&call.record.encode_to_vec())
+            .text(61_000_000)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text("")
+            .text(0)
+            .text("tenant-a")
+            .text("scope-a")
+            .text("client-a")
     );
 }

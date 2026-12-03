@@ -213,26 +213,123 @@ fn an_attempt_of_a_branch_is_sent_with_its_branch() {
     );
 }
 
+fn queue_expired(code: OutcomeCode, detail_code: &str) -> ResolveReason {
+    ResolveReason::QueueExpired {
+        outcome: decided(code, detail_code),
+    }
+}
+
 #[test]
-fn a_queue_expiry_is_not_implemented_yet() {
-    let resolve = of_attempt(
-        ResolveReason::QueueExpired {
-            outcome: Outcome::default(),
-        },
-        Next::Final,
-    );
+fn a_queue_expiry_of_an_attempt_brings_the_cores_outcome_and_stops_nothing() {
+    let cases = [
+        (OutcomeCode::Overloaded, "OVERLOADED"),
+        (OutcomeCode::NoResponders, "NO_RESPONDERS"),
+    ];
 
-    let error = Resolving::new(&resolve).unwrap_err();
+    for (code, name) in cases {
+        assert_eq!(
+            args_of(&of_attempt(queue_expired(code, "QUEUE_FULL"), Next::Final)),
+            expected_args(
+                "queue_expired",
+                ("", "2"),
+                (name, &details("QUEUE_FULL"), ""),
+                ""
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_queue_expiry_ends_only_with_overloaded_or_no_responders() {
+    let others = [
+        OutcomeCode::Rejected,
+        OutcomeCode::Throttled,
+        OutcomeCode::Unavailable,
+        OutcomeCode::ResponderLost,
+        OutcomeCode::ResponderFailed,
+        OutcomeCode::DeadlineExceeded,
+        OutcomeCode::Cancelled,
+        OutcomeCode::StreamInterrupted,
+        OutcomeCode::Incomplete,
+        OutcomeCode::IdempotencyConflict,
+        OutcomeCode::ResultExpired,
+        OutcomeCode::Internal,
+    ];
+
+    for code in others {
+        let error = Resolving::new(&of_attempt(queue_expired(code, ""), Next::Final)).unwrap_err();
+
+        assert_eq!(
+            error,
+            ResolveError::NotAQueueExpiryOutcome {
+                code: code.as_str_name()
+            }
+        );
+        let BackendError::Invalid { detail } = BackendError::from(error) else {
+            panic!("a queue expiry with {code:?} is an invalid request");
+        };
+        assert_eq!(
+            detail,
+            format!(
+                "a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not {}",
+                code.as_str_name()
+            )
+        );
+    }
+}
+
+#[test]
+fn a_queue_expiry_never_takes_an_outcome_the_core_does_not_decide() {
+    let cases = [
+        (
+            OutcomeCode::Ok,
+            ResolveError::Outcome(DecidedOutcomeError::ResponderOnly { code: "OK" }),
+        ),
+        (
+            OutcomeCode::AppError,
+            ResolveError::Outcome(DecidedOutcomeError::ResponderOnly { code: "APP_ERROR" }),
+        ),
+        (
+            OutcomeCode::Unspecified,
+            ResolveError::Outcome(DecidedOutcomeError::Unspecified),
+        ),
+    ];
+
+    for (code, expected) in cases {
+        assert_eq!(
+            Resolving::new(&of_attempt(queue_expired(code, ""), Next::Final)),
+            Err(expected),
+            "{code:?}"
+        );
+    }
+}
+
+#[test]
+fn a_queue_expiry_applies_to_an_attempt_and_takes_next_final() {
+    let reason = || queue_expired(OutcomeCode::Overloaded, "");
 
     assert_eq!(
-        error,
-        ResolveError::NotImplemented {
-            reason: "QueueExpired"
+        Resolving::new(&of_call(reason(), Next::Final)),
+        Err(ResolveError::WrongTarget {
+            reason: "QueueExpired",
+            expected: "an attempt"
+        })
+    );
+    assert_eq!(
+        Resolving::new(&of_attempt(reason(), stop(OutcomeCode::Overloaded, ""))),
+        Err(ResolveError::WrongContinuation {
+            reason: "QueueExpired",
+            expected: "Next::Final"
+        })
+    );
+    assert_eq!(
+        internal(&BackendError::from(
+            Resolving::new(&of_attempt(reason(), Next::RetryAt(ts(5)))).unwrap_err()
+        )),
+        &RedisBackendError::Unsupported {
+            feature: UnsupportedFeature::Retries
         }
-    );
-    assert_eq!(
-        internal(&BackendError::from(error)),
-        &RedisBackendError::NotImplemented { method: "resolve" }
     );
 }
 

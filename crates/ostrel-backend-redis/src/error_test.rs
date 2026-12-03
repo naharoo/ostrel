@@ -259,6 +259,7 @@ fn every_unsupported_feature_has_its_name() {
             "waiting for a live registration",
         ),
         (UnsupportedFeature::Streams, "streams"),
+        (UnsupportedFeature::RevisionRetention, "revision retention"),
     ];
 
     for (feature, name) in names {

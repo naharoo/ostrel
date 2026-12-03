@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
 use std::future::poll_fn;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use ostrel_backend::types::{StreamDirection, StreamRef};
 use ostrel_proto::identifiers::OpId;
 
 use super::*;
@@ -16,6 +18,10 @@ fn create() -> OpId {
 }
 
 async fn open(redis: &TestRedis, prefix: &str) -> Notifications {
+    open_over(redis, prefix, 1).await
+}
+
+async fn open_over(redis: &TestRedis, prefix: &str, connections: u32) -> Notifications {
     let pool = CommandPool::open(
         RedisTarget::standalone(&redis.url).unwrap(),
         NonZeroU32::new(1).unwrap(),
@@ -23,9 +29,13 @@ async fn open(redis: &TestRedis, prefix: &str) -> Notifications {
     )
     .await
     .unwrap();
-    Notifications::open(&pool, Keys::new(KeyPrefix::new(prefix).unwrap()))
-        .await
-        .unwrap()
+    Notifications::open(
+        &pool,
+        Keys::new(KeyPrefix::new(prefix).unwrap()),
+        NonZeroU32::new(connections).unwrap(),
+    )
+    .await
+    .unwrap()
 }
 
 async fn publish(redis: &TestRedis, channel: &str, payload: &str) {
@@ -498,10 +508,7 @@ fn a_message_that_is_no_event_is_dropped_with_a_warning_naming_its_channel() {
 #[test]
 fn a_push_that_is_not_a_published_message_is_ignored() {
     let hub = Hub::default();
-    let subscription = Arc::new(Subscription {
-        channels: vec!["test:contracts".to_owned()],
-        inbox: Mutex::new(Inbox::default()),
-    });
+    let subscription = Subscription::new(vec!["test:contracts".to_owned()]);
     hub.add(&subscription);
 
     hub.receive(PushInfo {
@@ -526,4 +533,451 @@ async fn a_subscription_without_channels_is_invalid() {
         panic!("expected an invalid request, got {error:?}");
     };
     assert_eq!(detail, "a subscription needs at least one channel");
+}
+
+fn call_id() -> ostrel_proto::identifiers::CallId {
+    "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".parse().unwrap()
+}
+
+fn keys() -> Keys {
+    Keys::new(KeyPrefix::new("test:").unwrap())
+}
+
+#[test]
+fn reads_stream_activity_of_either_direction() {
+    let call_id = call_id();
+    let cases = [("up", StreamDirection::Up), ("down", StreamDirection::Down)];
+
+    for (name, direction) in cases {
+        let payload =
+            format!(r#"{{"event":"StreamActivity","call_id":"{call_id}","direction":"{name}"}}"#);
+
+        assert_eq!(
+            decode_event(payload.as_bytes()),
+            Ok(Event::StreamActivity {
+                stream: StreamRef { call_id, direction },
+            })
+        );
+    }
+    assert_eq!(
+        decode_event(
+            format!(r#"{{"event":"StreamActivity","call_id":"{call_id}","direction":"sideways"}}"#)
+                .as_bytes()
+        ),
+        Err(EventPayloadError::InvalidField {
+            field: "direction",
+            value: "sideways".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn every_event_is_published_as_the_scripts_publish_it() {
+    let call_id = call_id();
+    let events = [
+        Event::ContractsChanged {
+            seq: Seq::from(u64::MAX),
+        },
+        Event::MembershipChanged { op: create() },
+        Event::Enqueued {
+            op: create(),
+            group: QueueGroup::Group("default".parse().unwrap()),
+        },
+        Event::Enqueued {
+            op: create(),
+            group: QueueGroup::Unassigned,
+        },
+        Event::CallChanged {
+            call_id,
+            state: CallState::Backoff,
+        },
+        Event::CancelAttempt {
+            attempt: AttemptRef {
+                call_id,
+                branch: "blue".parse().unwrap(),
+                attempt: AttemptNumber::try_from(3).unwrap(),
+            },
+            reason: "caller \"gave\" up\n".to_owned(),
+        },
+        Event::StreamActivity {
+            stream: StreamRef {
+                call_id,
+                direction: StreamDirection::Down,
+            },
+        },
+    ];
+
+    for event in events {
+        assert_eq!(decode_event(&encode_event(&event)), Ok(event.clone()));
+    }
+    assert_eq!(
+        encode_event(&Event::CallChanged {
+            call_id,
+            state: CallState::Completed,
+        }),
+        format!(r#"{{"call_id":"{call_id}","event":"CallChanged","state":"COMPLETED"}}"#)
+            .into_bytes()
+    );
+}
+
+#[test]
+fn a_notification_is_published_on_the_redis_channel_of_its_channel() {
+    let call_id = call_id();
+    let event = Event::CallChanged {
+        call_id,
+        state: CallState::Running,
+    };
+
+    assert_eq!(
+        published(&keys(), &Channel::Call(call_id), &event),
+        Ok(Published {
+            channel: format!("test:call:{call_id}"),
+            payload: encode_event(&event),
+        })
+    );
+}
+
+#[test]
+fn a_notification_its_channel_does_not_carry_is_invalid() {
+    let call_id = call_id();
+    let event = Event::CallChanged {
+        call_id,
+        state: CallState::Running,
+    };
+
+    let error = published(&keys(), &Channel::Contracts, &event).unwrap_err();
+
+    assert_eq!(
+        error,
+        NotifyError::NotCarried {
+            channel: Channel::Contracts,
+            event: Box::new(event.clone()),
+        }
+    );
+    let BackendError::Invalid { detail } = BackendError::from(error) else {
+        panic!("a notification its channel does not carry is an invalid request");
+    };
+    assert_eq!(
+        detail,
+        format!("channel contracts does not carry {event:?}")
+    );
+}
+
+#[test]
+fn the_hub_knows_every_channel_an_open_subscription_holds() {
+    let hub = Hub::default();
+    let first = Subscription::new(vec!["test:contracts".to_owned(), "test:a".to_owned()]);
+    let second = Subscription::new(vec!["test:contracts".to_owned(), "test:b".to_owned()]);
+    let dropped = Subscription::new(vec!["test:c".to_owned()]);
+    hub.add(&first);
+    hub.add(&second);
+    hub.add(&dropped);
+    drop(dropped);
+
+    assert_eq!(
+        hub.channels(),
+        BTreeSet::from([
+            "test:a".to_owned(),
+            "test:b".to_owned(),
+            "test:contracts".to_owned()
+        ])
+    );
+}
+
+#[test]
+fn removing_channels_stops_delivering_them_to_every_subscription_which_keep_the_others() {
+    let hub = Hub::default();
+    let first = Subscription::new(vec!["test:contracts".to_owned(), "test:a".to_owned()]);
+    let second = Subscription::new(vec!["test:contracts".to_owned()]);
+    hub.add(&first);
+    hub.add(&second);
+    let changed = Event::ContractsChanged { seq: Seq::from(1) };
+    hub.publish("test:contracts", &changed);
+
+    hub.remove_channels(&["test:contracts".to_owned()]);
+    hub.publish(
+        "test:contracts",
+        &Event::ContractsChanged { seq: Seq::from(2) },
+    );
+    hub.publish("test:a", &Event::ContractsChanged { seq: Seq::from(3) });
+
+    assert_eq!(
+        first.inbox().events,
+        [
+            changed.clone(),
+            Event::ContractsChanged { seq: Seq::from(3) }
+        ]
+    );
+    assert_eq!(second.inbox().events, [changed]);
+    assert_eq!(hub.channels(), BTreeSet::from(["test:a".to_owned()]));
+}
+
+#[test]
+fn a_disconnection_is_no_published_message() {
+    let hub = Hub::default();
+    let subscription = Subscription::new(vec!["test:contracts".to_owned()]);
+    hub.add(&subscription);
+
+    hub.receive(PushInfo {
+        kind: redis::PushKind::Disconnection,
+        data: Vec::new(),
+    });
+
+    assert!(subscription.inbox().events.is_empty());
+}
+
+#[test]
+fn each_channel_has_one_pub_sub_connection_of_the_configured_number() {
+    let one = NonZeroU32::new(1).unwrap();
+    let four = NonZeroU32::new(4).unwrap();
+    let names: Vec<String> = (0..64).map(|n| format!("test:call:{n}")).collect();
+
+    let spread: BTreeSet<usize> = names.iter().map(|name| connection_of(name, four)).collect();
+
+    assert_eq!(spread, BTreeSet::from([0, 1, 2, 3]));
+    for name in &names {
+        assert_eq!(connection_of(name, one), 0);
+        assert_eq!(connection_of(name, four), connection_of(name, four));
+    }
+}
+
+async fn subscriber_counts(redis: &TestRedis, channels: &[&str]) -> Vec<(String, i64)> {
+    let mut command = redis::cmd("PUBSUB");
+    command.arg("NUMSUB");
+    for channel in channels {
+        command.arg(*channel);
+    }
+    command.query_async(&mut redis.admin().await).await.unwrap()
+}
+
+async fn pub_sub_clients(redis: &TestRedis) -> usize {
+    let list: String = redis::cmd("CLIENT")
+        .arg("LIST")
+        .arg("TYPE")
+        .arg("pubsub")
+        .query_async(&mut redis.admin().await)
+        .await
+        .unwrap();
+    list.lines().count()
+}
+
+#[tokio::test]
+async fn unsubscribing_stops_redis_delivering_the_channel_and_keeps_the_others() {
+    let redis = TestRedis::start().await;
+    let notifications = open(&redis, "test:").await;
+    let mut events = notifications
+        .subscribe(&[Channel::Contracts, Channel::Membership])
+        .await
+        .unwrap();
+
+    notifications
+        .unsubscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        subscriber_counts(&redis, &["test:contracts", "test:membership"]).await,
+        [
+            ("test:contracts".to_owned(), 0),
+            ("test:membership".to_owned(), 1)
+        ]
+    );
+    publish(
+        &redis,
+        "test:contracts",
+        r#"{"event":"ContractsChanged","seq":"1"}"#,
+    )
+    .await;
+    publish(
+        &redis,
+        "test:membership",
+        r#"{"event":"MembershipChanged","op":"acme.orders.v1.Orders/Create"}"#,
+    )
+    .await;
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::MembershipChanged { op: create() }
+    );
+}
+
+#[tokio::test]
+async fn a_channel_subscribed_again_after_an_unsubscribe_is_delivered_again() {
+    let redis = TestRedis::start().await;
+    let notifications = open(&redis, "test:").await;
+    let _unsubscribed = notifications
+        .subscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+    notifications
+        .unsubscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+
+    let mut events = notifications
+        .subscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+    publish(
+        &redis,
+        "test:contracts",
+        r#"{"event":"ContractsChanged","seq":"4"}"#,
+    )
+    .await;
+
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::ContractsChanged { seq: Seq::from(4) }
+    );
+}
+
+#[tokio::test]
+async fn unsubscribing_from_no_channel_is_invalid() {
+    let redis = TestRedis::start().await;
+    let notifications = open(&redis, "test:").await;
+
+    let error = notifications.unsubscribe(&[]).await.unwrap_err();
+
+    let BackendError::Invalid { detail } = &error else {
+        panic!("expected an invalid request, got {error:?}");
+    };
+    assert_eq!(detail, "an unsubscribe needs at least one channel");
+}
+
+/// Sixteen calls whose channels the two pub/sub connections of a node with two share.
+fn calls_on_two_connections() -> Vec<ostrel_proto::identifiers::CallId> {
+    let calls: Vec<ostrel_proto::identifiers::CallId> = (0..16)
+        .map(|n| {
+            format!("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e{n:02x}")
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    let two = NonZeroU32::new(2).unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call_id| connection_of(&format!("test:call:{call_id}"), two))
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([0, 1]),
+        "the calls' channels are spread over both connections"
+    );
+    calls
+}
+
+fn queued(call_id: ostrel_proto::identifiers::CallId) -> Event {
+    Event::CallChanged {
+        call_id,
+        state: CallState::Queued,
+    }
+}
+
+#[tokio::test]
+async fn channels_are_spread_over_the_configured_pub_sub_connections() {
+    let redis = TestRedis::start().await;
+    let notifications = open_over(&redis, "test:", 2).await;
+    let calls = calls_on_two_connections();
+    let channels: Vec<Channel> = calls.iter().copied().map(Channel::Call).collect();
+    let mut events = notifications.subscribe(&channels).await.unwrap();
+
+    assert_eq!(pub_sub_clients(&redis).await, 2);
+    for call_id in &calls {
+        publish(
+            &redis,
+            &format!("test:call:{call_id}"),
+            &String::from_utf8(encode_event(&queued(*call_id))).unwrap(),
+        )
+        .await;
+    }
+    for call_id in &calls {
+        assert_eq!(next_event(&mut events).await, queued(*call_id));
+    }
+}
+
+/// Publishes `event` on `channel` until `events` receives it: a reopened pub/sub connection subscribes again
+/// some time after the old one dropped, and what is published before is lost.
+async fn await_delivery_resumed(
+    redis: &TestRedis,
+    events: &mut EventStream,
+    channel: &str,
+    event: &Event,
+) {
+    let payload = String::from_utf8(encode_event(event)).unwrap();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            publish(redis, channel, &payload).await;
+            let next = poll_fn(|cx| events.as_mut().poll_next(cx));
+            if let Ok(Some(received)) = tokio::time::timeout(Duration::from_millis(50), next).await
+                && received == *event
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("delivery resumes on a reopened pub/sub connection");
+}
+
+async fn kill_pub_sub_clients(redis: &TestRedis) -> i64 {
+    redis::cmd("CLIENT")
+        .arg("KILL")
+        .arg("TYPE")
+        .arg("pubsub")
+        .query_async(&mut redis.admin().await)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn dropped_pub_sub_connections_are_reopened_and_subscribe_every_channel_again() {
+    let redis = TestRedis::start().await;
+    let notifications = open_over(&redis, "test:", 2).await;
+    let calls = calls_on_two_connections();
+    let mut channels: Vec<Channel> = calls.iter().copied().map(Channel::Call).collect();
+    channels.push(Channel::Membership);
+    let mut events = notifications.subscribe(&channels).await.unwrap();
+    notifications
+        .unsubscribe(&[Channel::Membership])
+        .await
+        .unwrap();
+
+    assert_eq!(kill_pub_sub_clients(&redis).await, 2);
+
+    for call_id in &calls {
+        await_delivery_resumed(
+            &redis,
+            &mut events,
+            &format!("test:call:{call_id}"),
+            &queued(*call_id),
+        )
+        .await;
+    }
+    assert_eq!(pub_sub_clients(&redis).await, 2);
+    assert_eq!(
+        subscriber_counts(&redis, &["test:membership"]).await,
+        [("test:membership".to_owned(), 0)],
+        "a channel unsubscribed from is not subscribed again"
+    );
+}
+
+#[tokio::test]
+async fn a_pub_sub_connection_dropped_twice_is_reopened_each_time() {
+    let redis = TestRedis::start().await;
+    let notifications = open(&redis, "test:").await;
+    let mut events = notifications
+        .subscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+
+    for seq in [1, 2] {
+        assert_eq!(kill_pub_sub_clients(&redis).await, 1);
+        await_delivery_resumed(
+            &redis,
+            &mut events,
+            "test:contracts",
+            &Event::ContractsChanged {
+                seq: Seq::from(seq),
+            },
+        )
+        .await;
+    }
 }

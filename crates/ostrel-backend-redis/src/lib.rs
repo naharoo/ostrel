@@ -3,6 +3,7 @@
 mod admission;
 mod attempt_progress;
 mod backend;
+mod call_listing;
 mod call_record;
 mod cancellation;
 mod claim;
@@ -23,6 +24,8 @@ mod reply;
 mod resolution;
 mod scripts;
 mod settings;
+mod stored_result;
+mod sweeping;
 #[cfg(test)]
 mod test_support;
 mod time;

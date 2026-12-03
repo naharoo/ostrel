@@ -370,7 +370,8 @@ fn a_replay_is_identified_by_every_field_of_its_result() {
 }
 
 #[test]
-fn a_reported_result_is_sent_as_its_identity_whether_it_wins_and_both_attempt_outcomes() {
+fn a_reported_result_is_sent_as_its_identity_whether_it_wins_both_attempt_outcomes_and_its_payload()
+{
     let reported = ReportedResult::parse(&AttemptResult::Cancelled).unwrap();
 
     let args = reported.push_args(ScriptArgs::new().text("before"));
@@ -387,9 +388,10 @@ fn a_reported_result_is_sent_as_its_identity_whether_it_wins_and_both_attempt_ou
             .text("CANCELLED")
             .text("UNKNOWN")
             .bytes(&[])
+            .bytes(&[])
     );
     let winning = ReportedResult::parse(&AttemptResult::Ok {
-        result: Bytes::new(),
+        result: Bytes::from_static(b"order 42"),
     })
     .unwrap();
     assert_eq!(
@@ -403,7 +405,44 @@ fn a_reported_result_is_sent_as_its_identity_whether_it_wins_and_both_attempt_ou
             .text("OK")
             .text("YES")
             .bytes(&[])
+            .bytes(b"order 42")
     );
+}
+
+#[test]
+fn only_an_ok_carries_a_response_payload_for_the_stored_result() {
+    let cases = [
+        (
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"order 42"),
+            },
+            b"order 42".to_vec(),
+        ),
+        (
+            AttemptResult::Ok {
+                result: Bytes::new(),
+            },
+            Vec::new(),
+        ),
+        (app_error_result(false), Vec::new()),
+        (app_error_result(true), Vec::new()),
+        (
+            AttemptResult::Failed {
+                detail: "boom".to_owned(),
+                detail_code: "CRASHED".to_owned(),
+            },
+            Vec::new(),
+        ),
+        (AttemptResult::Cancelled, Vec::new()),
+    ];
+
+    for (result, payload) in cases {
+        assert_eq!(
+            ReportedResult::parse(&result).unwrap().payload,
+            payload,
+            "{result:?}"
+        );
+    }
 }
 
 #[test]
