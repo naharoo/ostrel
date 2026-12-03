@@ -3,3 +3,4 @@
 pub mod breaking_changes;
 pub mod contract_descriptor;
 pub mod op_policy;
+pub mod semantic_rules;
