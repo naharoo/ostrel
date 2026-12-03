@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// A semantic rule, named by its rule code.
+/// A semantic rule, named by its rule code. Ordered as [`SemanticRule::ALL`], the order violations are reported in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SemanticRule {
     AloRequiresUnary,
@@ -39,6 +39,7 @@ pub enum Severity {
 }
 
 impl SemanticRule {
+    /// Every rule, in the order of the rule table.
     pub const ALL: [Self; 24] = [
         Self::AloRequiresUnary,
         Self::AloRequiresIdempotency,
@@ -66,12 +67,63 @@ impl SemanticRule {
         Self::TokenForward,
     ];
 
+    /// The immutable code reported in error responses: never renamed, renumbered or reused.
     pub fn code(self) -> &'static str {
-        ""
+        match self {
+            Self::AloRequiresUnary => "ALO_REQUIRES_UNARY",
+            Self::AloRequiresIdempotency => "ALO_REQUIRES_IDEMPOTENCY",
+            Self::IdempotencyRequiresUnary => "IDEMPOTENCY_REQUIRES_UNARY",
+            Self::IdempotencyField => "IDEMPOTENCY_FIELD",
+            Self::DedupWindowLtTimeout => "DEDUP_WINDOW_LT_TIMEOUT",
+            Self::BroadcastRequiresUnary => "BROADCAST_REQUIRES_UNARY",
+            Self::GroupSelectionUnicastOnly => "GROUP_SELECTION_UNICAST_ONLY",
+            Self::PreferredNeedsGroups => "PREFERRED_NEEDS_GROUPS",
+            Self::TargetOnlyTargeted => "TARGET_ONLY_TARGETED",
+            Self::CollectBroadcastOnly => "COLLECT_BROADCAST_ONLY",
+            Self::QuorumValue => "QUORUM_VALUE",
+            Self::RetrySafety => "RETRY_SAFETY",
+            Self::RetryStreams => "RETRY_STREAMS",
+            Self::RetryValues => "RETRY_VALUES",
+            Self::AttemptTimeout => "ATTEMPT_TIMEOUT",
+            Self::WaitLtTimeout => "WAIT_LT_TIMEOUT",
+            Self::ProgressInterval => "PROGRESS_INTERVAL",
+            Self::ScopeIdentityOnly => "SCOPE_IDENTITY_ONLY",
+            Self::StreamOptionsStreamingOnly => "STREAM_OPTIONS_STREAMING_ONLY",
+            Self::StreamAlo => "STREAM_ALO",
+            Self::ErrorsResolve => "ERRORS_RESOLVE",
+            Self::QuotaDefinition => "QUOTA_DEFINITION",
+            Self::RedeliveriesAloOnly => "REDELIVERIES_ALO_ONLY",
+            Self::TokenForward => "TOKEN_FORWARD",
+        }
     }
 
     pub fn severity(self) -> Severity {
-        Severity::Error
+        match self {
+            Self::StreamOptionsStreamingOnly | Self::RedeliveriesAloOnly | Self::TokenForward => {
+                Severity::Warning
+            }
+            Self::AloRequiresUnary
+            | Self::AloRequiresIdempotency
+            | Self::IdempotencyRequiresUnary
+            | Self::IdempotencyField
+            | Self::DedupWindowLtTimeout
+            | Self::BroadcastRequiresUnary
+            | Self::GroupSelectionUnicastOnly
+            | Self::PreferredNeedsGroups
+            | Self::TargetOnlyTargeted
+            | Self::CollectBroadcastOnly
+            | Self::QuorumValue
+            | Self::RetrySafety
+            | Self::RetryStreams
+            | Self::RetryValues
+            | Self::AttemptTimeout
+            | Self::WaitLtTimeout
+            | Self::ProgressInterval
+            | Self::ScopeIdentityOnly
+            | Self::StreamAlo
+            | Self::ErrorsResolve
+            | Self::QuotaDefinition => Severity::Error,
+        }
     }
 }
 

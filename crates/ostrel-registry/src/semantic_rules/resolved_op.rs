@@ -1,10 +1,9 @@
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use prost_reflect::MethodDescriptor;
 
-use crate::op_policy::{EffectiveOpPolicy, SourceLayer};
-
 use super::{SemanticRule, SemanticViolation};
 use crate::contract_descriptor::{ElementPath, exchange_pattern};
+use crate::op_policy::{EffectiveOpPolicy, SourceLayer};
 
 /// An op of the contract being checked, with its effective Op Policy.
 #[derive(Debug, Clone)]
@@ -31,13 +30,14 @@ impl<'a> ResolvedOp<'a> {
         self.policy
     }
 
-    pub fn exchange_pattern(&self) -> ExchangePattern {
-        self.exchange_pattern
-    }
-
     /// Any exchange pattern but `REQUEST_RESPONSE`.
     pub fn is_streaming(&self) -> bool {
-        false
+        self.exchange_pattern != ExchangePattern::RequestResponse
+    }
+
+    /// The protobuf name of the exchange pattern, as messages show it.
+    pub(super) fn exchange_pattern_name(&self) -> &'static str {
+        self.exchange_pattern.as_str_name()
     }
 
     /// A violation of `rule` at the option `field` of the layer that supplied it.

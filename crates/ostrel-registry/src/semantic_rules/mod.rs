@@ -60,12 +60,35 @@ impl<'a> SemanticRules<'a> {
     }
 
     /// The warnings of a contract whose ops satisfy every rule; otherwise every error and warning of every op.
+    /// Violations are listed op by op in the given order, and within an op in [`SemanticRule::ALL`] order.
     pub fn check(
         &self,
         ops: &[ResolvedOp<'_>],
     ) -> Result<Vec<SemanticViolation>, SemanticRuleErrors> {
-        let _ = (self.cel, self.listeners, ops);
-        Ok(Vec::new())
+        let (errors, warnings): (Vec<_>, Vec<_>) = ops
+            .iter()
+            .flat_map(|op| self.op_violations(op))
+            .partition(|violation| violation.severity() == Severity::Error);
+        NonEmpty::new(errors).map_or(Ok(warnings.clone()), |errors| {
+            Err(SemanticRuleErrors { errors, warnings })
+        })
+    }
+
+    fn op_violations(&self, op: &ResolvedOp<'_>) -> Vec<SemanticViolation> {
+        let mut found = delivery::violations(op);
+        found.extend(idempotency::violations(op));
+        found.extend(key_field::violations(op));
+        found.extend(broadcast::violations(op));
+        found.extend(group_selection::violations(op));
+        found.extend(retry::violations(op));
+        found.extend(timeouts::violations(op));
+        found.extend(scope::violations(op, self.cel));
+        found.extend(streams::violations(op));
+        found.extend(declared_errors::violations(op));
+        found.extend(quotas::violations(op));
+        found.extend(token_forward::violations(op, self.listeners));
+        found.sort_by_key(|violation| violation.rule);
+        found
     }
 }
 
