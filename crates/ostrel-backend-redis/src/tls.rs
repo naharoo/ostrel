@@ -128,9 +128,18 @@ impl RedisTls {
             insecure: self.server_check == ServerCheck::Skip,
             tls_params: None,
         };
-        let client = Client::build_with_tls(info.set_addr(addr), self.certificates())
-            .map_err(|source| SettingsError::Tls { source })?;
-        Ok(client.get_connection_info().clone())
+        Ok(self.with_certificates(info.set_addr(addr)))
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "redis-rs parses the certificates and key again, which from_config already parsed and checked"
+    )]
+    fn with_certificates(&self, info: ConnectionInfo) -> ConnectionInfo {
+        Client::build_with_tls(info, self.certificates())
+            .expect("the certificates and key were checked when RedisTls was built")
+            .get_connection_info()
+            .clone()
     }
 }
 
@@ -151,13 +160,17 @@ impl Transport {
 
 fn read_ca_file(ca_file: &SecretRef, secrets: &SecretSource<'_>) -> Result<Vec<u8>, SettingsError> {
     let pem = ca_file.resolve(secrets).map_err(SettingsError::CaFile)?;
-    match certificates(pem.expose()) {
-        Ok(certificates) if certificates.is_empty() => {
-            Err(SettingsError::CaFileWithoutCertificates)
-        }
-        Ok(_) => Ok(pem.expose().to_vec()),
-        Err(invalid) => Err(SettingsError::CaFileInvalid(invalid)),
+    let authorities = certificates(pem.expose()).map_err(SettingsError::CaFileInvalid)?;
+    if authorities.is_empty() {
+        return Err(SettingsError::CaFileWithoutCertificates);
     }
+    let mut trust_anchors = RootCertStore::empty();
+    for authority in authorities {
+        trust_anchors
+            .add(authority)
+            .map_err(SettingsError::CaFileUntrustworthy)?;
+    }
+    Ok(pem.expose().to_vec())
 }
 
 fn read_client_cert(
