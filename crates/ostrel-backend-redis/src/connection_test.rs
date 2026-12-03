@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -24,15 +25,35 @@ async fn open(redis: &TestRedis, connections: u32, timeout: Duration) -> Command
     .unwrap()
 }
 
-async fn normal_clients(redis: &TestRedis) -> usize {
+/// The ids of the clients connected to the server now, whoever opened them.
+async fn connected_client_ids(redis: &TestRedis) -> BTreeSet<i64> {
     let clients: String = redis::cmd("CLIENT")
         .arg("LIST")
-        .arg("TYPE")
-        .arg("normal")
         .query_async(&mut redis.admin().await)
         .await
         .unwrap();
-    clients.lines().count()
+    clients
+        .lines()
+        .map(|client| {
+            let id = client.split_whitespace().next().unwrap();
+            id.strip_prefix("id=").unwrap().parse().unwrap()
+        })
+        .collect()
+}
+
+/// The server-side id of each connection the pool lends, one round of the pool.
+async fn pool_client_ids(pool: &CommandPool, connections: u32) -> BTreeSet<i64> {
+    let mut ids = BTreeSet::new();
+    for _ in 0..connections {
+        let mut connection = pool.connection().await.unwrap();
+        ids.insert(
+            connection
+                .query(redis::cmd("CLIENT").arg("ID"))
+                .await
+                .unwrap(),
+        );
+    }
+    ids
 }
 
 async fn kill_pool_connections(redis: &TestRedis) {
@@ -59,10 +80,15 @@ async fn ping(pool: &CommandPool) -> Result<String, BackendError> {
 async fn opens_every_command_connection_at_startup() {
     let redis = TestRedis::start().await;
 
-    let _pool = open(&redis, 3, TIMEOUT).await;
+    let pool = open(&redis, 3, TIMEOUT).await;
+    let connected_after_open = connected_client_ids(&redis).await;
+    let used = pool_client_ids(&pool, 3).await;
 
-    let admin_connection = 1;
-    assert_eq!(normal_clients(&redis).await, 3 + admin_connection);
+    assert_eq!(used.len(), 3, "{used:?}");
+    assert!(
+        used.is_subset(&connected_after_open),
+        "{used:?} were not all connected before first use: {connected_after_open:?}"
+    );
 }
 
 #[tokio::test]
@@ -172,15 +198,7 @@ async fn spreads_commands_over_the_pool() {
     let redis = TestRedis::start().await;
     let pool = open(&redis, 2, TIMEOUT).await;
 
-    let mut client_ids = Vec::new();
-    for _ in 0..2 {
-        let mut connection = pool.connection().await.unwrap();
-        let id: i64 = connection
-            .query(redis::cmd("CLIENT").arg("ID"))
-            .await
-            .unwrap();
-        client_ids.push(id);
-    }
+    let used = pool_client_ids(&pool, 2).await;
 
-    assert_ne!(client_ids[0], client_ids[1]);
+    assert_eq!(used.len(), 2, "{used:?}");
 }
