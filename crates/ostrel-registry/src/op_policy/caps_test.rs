@@ -5,7 +5,6 @@ use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel as proto;
 
 use super::*;
-use crate::op_policy::duration_text::placeholder_parse_duration;
 use crate::op_policy::{ClusterPolicy, EffectiveOpPolicy, PolicyField, SourceLayer, Sourced};
 
 const MIB: u64 = 1 << 20;
@@ -61,7 +60,7 @@ fn violation(
 }
 
 fn duration(text: &str) -> LimitValue {
-    LimitValue::Duration(placeholder_parse_duration(text).expect("test duration is valid"))
+    LimitValue::Duration(ostrel_config::parse_duration(text).expect("test duration is valid"))
 }
 
 fn bytes(count: u64) -> LimitValue {
@@ -96,10 +95,10 @@ fn timeout_is_capped_by_max_timeout() {
 
     assert_eq!(violations(&at("4h")), []);
     assert_eq!(
-        violations(&at("4h 1ms")),
+        violations(&at("4h1ms")),
         [violation(
             PolicyField::Timeout,
-            duration("4h 1ms"),
+            duration("4h1ms"),
             Cap::MaxTimeout,
             duration("4h")
         )]
@@ -115,10 +114,10 @@ fn attempt_timeout_is_capped_by_max_timeout_when_max_attempt_timeout_is_unset() 
 
     assert_eq!(violations(&at("4h")), []);
     assert_eq!(
-        violations(&at("4h 1ms")),
+        violations(&at("4h1ms")),
         [violation(
             PolicyField::AttemptTimeout,
-            duration("4h 1ms"),
+            duration("4h1ms"),
             Cap::MaxAttemptTimeout,
             duration("4h")
         )]
@@ -138,10 +137,10 @@ fn attempt_timeout_is_capped_by_max_attempt_timeout() {
 
     assert_eq!(violations_with(&caps, &at("1m")), []);
     assert_eq!(
-        violations_with(&caps, &at("1m 1ms")),
+        violations_with(&caps, &at("1m1ms")),
         [violation(
             PolicyField::AttemptTimeout,
-            duration("1m 1ms"),
+            duration("1m1ms"),
             Cap::MaxAttemptTimeout,
             duration("1m")
         )]
@@ -157,10 +156,10 @@ fn wait_for_responder_is_capped_by_max_wait_for_responder() {
 
     assert_eq!(violations(&at("1h")), []);
     assert_eq!(
-        violations(&at("1h 1ms")),
+        violations(&at("1h1ms")),
         [violation(
             PolicyField::WaitForResponder,
-            duration("1h 1ms"),
+            duration("1h1ms"),
             Cap::MaxWaitForResponder,
             duration("1h")
         )]
@@ -178,10 +177,10 @@ fn idempotency_window_is_capped_by_max_dedup_window() {
 
     assert_eq!(violations(&at("7d")), []);
     assert_eq!(
-        violations(&at("7d 1ms")),
+        violations(&at("7d1ms")),
         [violation(
             PolicyField::IdempotencyWindow,
-            duration("7d 1ms"),
+            duration("7d1ms"),
             Cap::MaxDedupWindow,
             duration("7d")
         )]
@@ -297,10 +296,10 @@ fn result_retention_is_capped_by_max_result_retention() {
 
     assert_eq!(violations(&at("24h")), []);
     assert_eq!(
-        violations(&at("24h 1ms")),
+        violations(&at("24h1ms")),
         [violation(
             PolicyField::ResultRetention,
-            duration("24h 1ms"),
+            duration("24h1ms"),
             Cap::MaxResultRetention,
             duration("24h")
         )]
@@ -381,10 +380,10 @@ fn stream_idle_timeout_is_capped_by_max_idle_timeout() {
 
     assert_eq!(violations(&at("24h")), []);
     assert_eq!(
-        violations(&at("24h 1ms")),
+        violations(&at("24h1ms")),
         [violation(
             PolicyField::StreamIdleTimeout,
-            duration("24h 1ms"),
+            duration("24h1ms"),
             Cap::MaxIdleTimeout,
             duration("24h")
         )]
@@ -519,7 +518,8 @@ fn violation_of_a_group_limit_names_the_group() {
 
 #[test]
 fn limit_values_display_in_config_units() {
-    assert_eq!(duration("1h 30m").to_string(), "1h 30m");
+    assert_eq!(duration("1h30m").to_string(), "1h30m");
+    assert_eq!(duration("0s").to_string(), "0s");
     assert_eq!(bytes(2048).to_string(), "2048 bytes");
     assert_eq!(LimitValue::Count(3).to_string(), "3");
 }
@@ -567,5 +567,27 @@ fn caps_exceeded_names_every_violation() {
         exceeded.to_string(),
         "Op Policy exceeds its caps: timeout = 5h (from op) exceeds caps.max_timeout = 4h; \
          max_redeliveries = 11 (from op) exceeds caps.max_redeliveries = 10"
+    );
+}
+
+#[test]
+fn sub_millisecond_duration_renders_exactly_instead_of_failing() {
+    let value = LimitValue::Duration(Duration::from_millis(1500) + Duration::from_nanos(1));
+
+    assert_eq!(value.to_string(), "1.500000001s");
+}
+
+#[test]
+fn cap_violation_renders_durations_in_canonical_form() {
+    let found = violation(
+        PolicyField::Timeout,
+        duration("4h1ms"),
+        Cap::MaxTimeout,
+        duration("4h"),
+    );
+
+    assert_eq!(
+        found.to_string(),
+        "timeout = 4h1ms (from op) exceeds caps.max_timeout = 4h"
     );
 }
