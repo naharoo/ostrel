@@ -255,7 +255,8 @@ impl PolicyLayer {
     }
 
     /// Reads the cluster layer: `defaults.op_policy`, plus each `auth.authz` rule that differs from the
-    /// built-in rule (an unchanged rule stays attributed to the built-in layer).
+    /// built-in rule (an unchanged rule stays attributed to the built-in layer). The idempotency key source,
+    /// `errors` and `quotas` belong to a contract's op and have no cluster default.
     pub(crate) fn from_cluster_defaults(
         defaults: &OpPolicyDefaults,
         authz: &AuthzDefaults,
@@ -264,11 +265,13 @@ impl PolicyLayer {
         let changed =
             |rule: &CelExpression, builtin: &CelExpression| (rule != builtin).then(|| rule.clone());
         Self {
+            source: SourceLayer::Cluster,
             dispatch: defaults.dispatch,
             delivery: defaults.delivery,
             timeout: defaults.timeout,
             attempt_timeout: defaults.attempt_timeout,
             wait_for_responder: defaults.wait_for_responder,
+            idempotency_key_source: None,
             idempotency_window: defaults.idempotency.window,
             idempotency_scope: defaults.idempotency.scope.clone(),
             idempotency_max_cached_result_bytes: defaults.idempotency.max_cached_result_bytes,
@@ -280,6 +283,7 @@ impl PolicyLayer {
             retry_on: defaults.retry.retry_on.clone(),
             retry_prefer_different_responder: defaults.retry.prefer_different_responder,
             max_redeliveries: defaults.max_redeliveries,
+            errors: Vec::new(),
             authz_call: changed(&authz.default_call, &builtin_authz.default_call),
             authz_serve: changed(&authz.default_serve, &builtin_authz.default_serve),
             authz_cancel: changed(&authz.default_cancel, &builtin_authz.default_cancel),
@@ -296,6 +300,7 @@ impl PolicyLayer {
             stream_idle_timeout: defaults.stream.idle_timeout,
             stream_validate_items: defaults.stream.validate_items,
             progress_interval: defaults.progress_interval,
+            quotas: Vec::new(),
             max_request_bytes: defaults.max_request_bytes,
             max_response_bytes: defaults.max_response_bytes,
             group_max_in_flight: defaults.group_max_in_flight,
@@ -305,7 +310,6 @@ impl PolicyLayer {
             log_payloads: defaults.log_payloads,
             json_unknown_fields: defaults.json_unknown_fields,
             forward_token: defaults.forward_token,
-            ..Self::empty(SourceLayer::Cluster)
         }
     }
 }

@@ -187,74 +187,115 @@ impl EffectiveOpPolicy {
 
     /// Merges a higher layer over this policy: every field the layer sets replaces the current value and
     /// records the layer as its source. Repeated fields count as set only when non-empty.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one line per Op Policy field; destructuring the layer exhaustively in one place makes a field that is never overlaid a compile error"
+    )]
     pub(crate) fn overlay(&mut self, layer: PolicyLayer) {
-        let source = layer.source;
+        let PolicyLayer {
+            source,
+            dispatch,
+            delivery,
+            timeout,
+            attempt_timeout,
+            wait_for_responder,
+            idempotency_key_source,
+            idempotency_window,
+            idempotency_scope,
+            idempotency_max_cached_result_bytes,
+            retry_max_attempts,
+            retry_backoff_initial,
+            retry_backoff_multiplier,
+            retry_backoff_max,
+            retry_backoff_jitter,
+            retry_on,
+            retry_prefer_different_responder,
+            max_redeliveries,
+            errors,
+            authz_call,
+            authz_serve,
+            authz_cancel,
+            expose,
+            group_selection_mode,
+            group_selection_preferred,
+            group_selection_target,
+            collect_policy,
+            collect_quorum,
+            stream_window_items,
+            stream_window_bytes,
+            stream_max_item_bytes,
+            stream_max_items,
+            stream_idle_timeout,
+            stream_validate_items,
+            progress_interval,
+            quotas,
+            max_request_bytes,
+            max_response_bytes,
+            group_max_in_flight,
+            result_retention,
+            encrypt_payloads,
+            inspectable,
+            log_payloads,
+            json_unknown_fields,
+            forward_token,
+        } = layer;
         let set = Overlay(source);
-        set.value(&mut self.dispatch, layer.dispatch);
-        set.value(&mut self.delivery, layer.delivery);
-        set.value(&mut self.timeout, layer.timeout);
-        set.optional(&mut self.attempt_timeout, layer.attempt_timeout);
-        set.value(&mut self.wait_for_responder, layer.wait_for_responder);
-        set.optional(
-            &mut self.idempotency.key_source,
-            layer.idempotency_key_source,
-        );
-        set.value(&mut self.idempotency.window, layer.idempotency_window);
-        set.value(&mut self.idempotency.scope, layer.idempotency_scope);
+        set.value(&mut self.dispatch, dispatch);
+        set.value(&mut self.delivery, delivery);
+        set.value(&mut self.timeout, timeout);
+        set.optional(&mut self.attempt_timeout, attempt_timeout);
+        set.value(&mut self.wait_for_responder, wait_for_responder);
+        set.optional(&mut self.idempotency.key_source, idempotency_key_source);
+        set.value(&mut self.idempotency.window, idempotency_window);
+        set.value(&mut self.idempotency.scope, idempotency_scope);
         set.value(
             &mut self.idempotency.max_cached_result_bytes,
-            layer.idempotency_max_cached_result_bytes,
+            idempotency_max_cached_result_bytes,
         );
-        set.value(&mut self.retry.max_attempts, layer.retry_max_attempts);
-        set.value(&mut self.retry.backoff.initial, layer.retry_backoff_initial);
-        set.value(
-            &mut self.retry.backoff.multiplier,
-            layer.retry_backoff_multiplier,
-        );
-        set.value(&mut self.retry.backoff.max, layer.retry_backoff_max);
-        set.value(&mut self.retry.backoff.jitter, layer.retry_backoff_jitter);
-        set.list(&mut self.retry.retry_on, layer.retry_on);
+        set.value(&mut self.retry.max_attempts, retry_max_attempts);
+        set.value(&mut self.retry.backoff.initial, retry_backoff_initial);
+        set.value(&mut self.retry.backoff.multiplier, retry_backoff_multiplier);
+        set.value(&mut self.retry.backoff.max, retry_backoff_max);
+        set.value(&mut self.retry.backoff.jitter, retry_backoff_jitter);
+        set.list(&mut self.retry.retry_on, retry_on);
         set.value(
             &mut self.retry.prefer_different_responder,
-            layer.retry_prefer_different_responder,
+            retry_prefer_different_responder,
         );
-        set.value(&mut self.max_redeliveries, layer.max_redeliveries);
-        set.list(&mut self.errors, layer.errors);
-        set.value(&mut self.authz.call, layer.authz_call);
-        set.value(&mut self.authz.serve, layer.authz_serve);
-        set.value(&mut self.authz.cancel, layer.authz_cancel);
-        set.list(&mut self.expose, layer.expose);
-        set.value(&mut self.group_selection.mode, layer.group_selection_mode);
+        set.value(&mut self.max_redeliveries, max_redeliveries);
+        set.list(&mut self.errors, errors);
+        set.value(&mut self.authz.call, authz_call);
+        set.value(&mut self.authz.serve, authz_serve);
+        set.value(&mut self.authz.cancel, authz_cancel);
+        set.list(&mut self.expose, expose);
+        set.value(&mut self.group_selection.mode, group_selection_mode);
         set.list(
             &mut self.group_selection.preferred,
-            layer.group_selection_preferred,
+            group_selection_preferred,
         );
-        set.optional(
-            &mut self.group_selection.target,
-            layer.group_selection_target,
-        );
-        set.value(&mut self.collect.policy, layer.collect_policy);
-        set.optional(&mut self.collect.quorum, layer.collect_quorum);
-        set.value(&mut self.stream.window_items, layer.stream_window_items);
-        set.value(&mut self.stream.window_bytes, layer.stream_window_bytes);
-        set.value(&mut self.stream.max_item_bytes, layer.stream_max_item_bytes);
-        set.optional(&mut self.stream.max_items, layer.stream_max_items);
-        set.value(&mut self.stream.idle_timeout, layer.stream_idle_timeout);
-        set.value(&mut self.stream.validate_items, layer.stream_validate_items);
-        set.optional(&mut self.progress_interval, layer.progress_interval);
-        set.list(&mut self.quotas, layer.quotas);
-        set.value(&mut self.max_request_bytes, layer.max_request_bytes);
-        set.value(&mut self.max_response_bytes, layer.max_response_bytes);
+        set.optional(&mut self.group_selection.target, group_selection_target);
+        set.value(&mut self.collect.policy, collect_policy);
+        set.optional(&mut self.collect.quorum, collect_quorum);
+        set.value(&mut self.stream.window_items, stream_window_items);
+        set.value(&mut self.stream.window_bytes, stream_window_bytes);
+        set.value(&mut self.stream.max_item_bytes, stream_max_item_bytes);
+        set.optional(&mut self.stream.max_items, stream_max_items);
+        set.value(&mut self.stream.idle_timeout, stream_idle_timeout);
+        set.value(&mut self.stream.validate_items, stream_validate_items);
+        set.optional(&mut self.progress_interval, progress_interval);
+        set.list(&mut self.quotas, quotas);
+        set.value(&mut self.max_request_bytes, max_request_bytes);
+        set.value(&mut self.max_response_bytes, max_response_bytes);
         set.optional(
             &mut self.group_max_in_flight.default_limit,
-            layer.group_max_in_flight,
+            group_max_in_flight,
         );
-        set.value(&mut self.result_retention, layer.result_retention);
-        set.value(&mut self.encrypt_payloads, layer.encrypt_payloads);
-        set.value(&mut self.inspectable, layer.inspectable);
-        set.value(&mut self.log_payloads, layer.log_payloads);
-        set.value(&mut self.json_unknown_fields, layer.json_unknown_fields);
-        set.value(&mut self.forward_token, layer.forward_token);
+        set.value(&mut self.result_retention, result_retention);
+        set.value(&mut self.encrypt_payloads, encrypt_payloads);
+        set.value(&mut self.inspectable, inspectable);
+        set.value(&mut self.log_payloads, log_payloads);
+        set.value(&mut self.json_unknown_fields, json_unknown_fields);
+        set.value(&mut self.forward_token, forward_token);
     }
 }
 
