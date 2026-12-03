@@ -1,0 +1,141 @@
+use bytes::Bytes;
+use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind};
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::Outcome;
+
+use super::*;
+use crate::state::test_support::{LEASE_ENDS, attempt, create, drain, due, new_call, run, ts};
+
+fn ok() -> AttemptResult {
+    AttemptResult::Ok {
+        result: Bytes::from_static(b"done"),
+    }
+}
+
+#[test]
+fn retry_continuations_are_unsupported() {
+    let mut state = State::default();
+    let call = new_call(&create(), ts(5_000));
+    run(&mut state, &call);
+
+    for next in [
+        Next::RetryAt(ts(100)),
+        Next::Redeliver {
+            queue_expires_at: ts(100),
+        },
+        Next::StopAndRetryAt(ts(100)),
+    ] {
+        assert_eq!(
+            state.complete(&attempt(call.call_id, 1), ok(), &next, ts(20)),
+            Err(CompleteError::Unsupported {
+                feature: UnsupportedFeature::Retries,
+            }),
+            "{next:?}"
+        );
+    }
+    assert_eq!(
+        state.calls.record(&call.call_id).map(|record| record.state),
+        Some(CallState::Running)
+    );
+}
+
+#[test]
+fn a_stop_continuation_is_rejected_as_a_result_ends_its_attempt() {
+    let mut state = State::default();
+    let call = new_call(&create(), ts(5_000));
+    run(&mut state, &call);
+    let stop = Next::Stop {
+        pending_outcome: Outcome::default(),
+    };
+
+    assert_eq!(
+        state.complete(&attempt(call.call_id, 1), ok(), &stop, ts(20)),
+        Err(CompleteError::KeepsAttemptLive)
+    );
+    assert_eq!(
+        state.calls.record(&call.call_id).map(|record| record.state),
+        Some(CallState::Running)
+    );
+}
+
+#[test]
+fn completion_errors_keep_their_backend_error() {
+    assert!(matches!(
+        BackendError::from(CompleteError::Unsupported {
+            feature: UnsupportedFeature::Retries
+        }),
+        BackendError::Internal { source }
+            if source.downcast_ref::<MemoryBackendError>()
+                == Some(&MemoryBackendError::Unsupported {
+                    feature: UnsupportedFeature::Retries
+                })
+    ));
+    assert!(matches!(
+        BackendError::from(CompleteError::KeepsAttemptLive),
+        BackendError::Invalid { detail }
+            if detail == "a result ends its attempt, so its continuation cannot be Next::Stop"
+    ));
+}
+
+#[test]
+fn a_result_for_an_unknown_call_is_gone() {
+    let mut state = State::default();
+
+    assert_eq!(
+        state.complete(&attempt(CallId::generate(), 1), ok(), &Next::Final, ts(20)),
+        Ok(Completion::Gone)
+    );
+}
+
+#[test]
+fn a_result_completes_the_call_releases_its_entries_and_publishes() {
+    let mut state = State::default();
+    let call = new_call(&create(), ts(5_000));
+    run(&mut state, &call);
+    let mut events = state
+        .notifications
+        .subscribe(&[Channel::Call(call.call_id)])
+        .unwrap();
+
+    let completion = state.complete(&attempt(call.call_id, 1), ok(), &Next::Final, ts(20));
+
+    assert_eq!(completion, Ok(Completion::Accepted { is_final: true }));
+    assert_eq!(
+        state.calls.record(&call.call_id).map(|record| record.state),
+        Some(CallState::Completed)
+    );
+    assert_eq!(
+        drain(&mut events),
+        vec![Event::CallChanged {
+            call_id: call.call_id,
+            state: CallState::Completed,
+        }]
+    );
+    assert_eq!(
+        due(&mut state, ExpiryKind::AttemptLease, ts(LEASE_ENDS)),
+        Vec::new()
+    );
+    assert_eq!(
+        due(&mut state, ExpiryKind::CallDeadline, ts(5_000)),
+        Vec::new()
+    );
+}
+
+#[test]
+fn an_answered_replay_publishes_nothing() {
+    let mut state = State::default();
+    let call = new_call(&create(), ts(5_000));
+    run(&mut state, &call);
+    state
+        .complete(&attempt(call.call_id, 1), ok(), &Next::Final, ts(20))
+        .unwrap();
+    let mut events = state
+        .notifications
+        .subscribe(&[Channel::Call(call.call_id)])
+        .unwrap();
+
+    let replayed = state.complete(&attempt(call.call_id, 1), ok(), &Next::Final, ts(30));
+
+    assert_eq!(replayed, Ok(Completion::Accepted { is_final: true }));
+    assert_eq!(drain(&mut events), Vec::new());
+}

@@ -5,8 +5,9 @@ use std::time::Duration;
 use std::collections::HashMap;
 
 use ostrel_backend::conformance::call_every_method;
-use ostrel_backend::types::{DedupSpec, QuotaCheck, Target};
+use ostrel_backend::types::{DedupSpec, QuotaCheck, ResolveReason, ResolveTarget, Target};
 use ostrel_backend::{BackendError, ManualClock};
+use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 
@@ -130,7 +131,10 @@ async fn only_the_methods_not_implemented_yet_fail_as_internal_errors_naming_the
         "admit",
         "dispatch",
         "claim_invocations",
+        "complete",
         "resolve",
+        "progress",
+        "cancel",
         "call",
         "claim_expired",
         "subscribe",
@@ -143,7 +147,7 @@ async fn only_the_methods_not_implemented_yet_fail_as_internal_errors_naming_the
         let expected = (!implemented.contains(&call.method)).then_some(call.method);
         assert_eq!(not_implemented, expected, "{call:?}");
     }
-    assert_eq!(called.len() - implemented.len(), 19);
+    assert_eq!(called.len() - implemented.len(), 16);
 }
 
 #[tokio::test]
@@ -330,17 +334,98 @@ async fn dispatching_beyond_the_core_loop_fails_naming_the_unsupported_feature()
 }
 
 #[tokio::test]
-async fn a_resolution_other_than_the_deadline_of_an_unclaimed_call_is_not_implemented_yet() {
+async fn a_queue_expiry_resolution_is_not_implemented_yet() {
     let (backend, _clock) = manual_clock_backend();
 
     let error = backend
         .resolve(Resolve {
-            reason: ostrel_backend::types::ResolveReason::QueueExpired,
-            target: ostrel_backend::types::ResolveTarget::Call(CallId::generate()),
+            reason: ResolveReason::QueueExpired,
+            target: ResolveTarget::Call(CallId::generate()),
             next: Next::Final,
         })
         .await
         .unwrap_err();
 
     assert_eq!(not_implemented_method(&error), Some("resolve"));
+}
+
+#[tokio::test]
+async fn completing_resolving_and_cancelling_beyond_the_core_loop_fail_naming_the_unsupported_feature()
+ {
+    let (backend, _clock) = manual_clock_backend();
+    let call_id = CallId::generate();
+    let attempt_ref = AttemptRef {
+        call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+
+    let retried = backend
+        .complete(
+            &attempt_ref,
+            AttemptResult::Cancelled,
+            Next::RetryAt(ts(2_000)),
+        )
+        .await
+        .unwrap_err();
+    let waited = backend
+        .resolve(Resolve {
+            reason: ResolveReason::WaitExpired,
+            target: ResolveTarget::Call(call_id),
+            next: Next::Final,
+        })
+        .await
+        .unwrap_err();
+    let by_key = backend
+        .cancel(
+            CallSelector::IdempotencyKey {
+                op: create(),
+                scope: "client-a".to_owned(),
+                key: "order-42".to_owned(),
+            },
+            CancelRequest {
+                reason: "stop".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        unsupported_feature(&retried),
+        Some(UnsupportedFeature::Retries)
+    );
+    assert_eq!(
+        unsupported_feature(&waited),
+        Some(UnsupportedFeature::Waiting)
+    );
+    assert_eq!(
+        unsupported_feature(&by_key),
+        Some(UnsupportedFeature::Dedup)
+    );
+}
+
+#[tokio::test]
+async fn an_unusable_progress_lease_is_an_invalid_argument() {
+    let (backend, _clock) = manual_clock_backend();
+
+    let error = backend
+        .progress(&[AttemptProgress {
+            attempt_ref: AttemptRef {
+                call_id: CallId::generate(),
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::FIRST,
+            },
+            session_id: SessionId::try_from("s1").unwrap(),
+            node_id: NodeId::generate(),
+            lease_ttl: Duration::ZERO,
+            progress: None,
+        }])
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, BackendError::Invalid { detail } if detail == "a ttl must be longer than zero"),
+        "{error:?}"
+    );
 }

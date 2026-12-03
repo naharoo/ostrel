@@ -1,0 +1,165 @@
+use std::time::Duration;
+
+use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall};
+use ostrel_proto::identifiers::{CallId, NodeId};
+use ostrel_proto::ostrel::gateway::v1::Progress;
+
+use super::*;
+use crate::state::test_support::{
+    CLAIMED_AT, LEASE_ENDS, attempt, create, drain, due, new_call, run, session, ts,
+};
+
+fn heartbeat(attempt_ref: AttemptRef, lease_ttl: Duration) -> AttemptProgress {
+    AttemptProgress {
+        attempt_ref,
+        session_id: session("s9"),
+        node_id: NodeId::generate(),
+        lease_ttl,
+        progress: None,
+    }
+}
+
+fn report(heartbeat: AttemptProgress) -> AttemptProgress {
+    AttemptProgress {
+        progress: Some(Progress {
+            percent: Some(50),
+            message: "half".to_owned(),
+            at: None,
+        }),
+        ..heartbeat
+    }
+}
+
+/// A call whose progress interval is 1 ms, a thousand microseconds of test time.
+fn reporting_call() -> NewCall {
+    let mut call = new_call(&create(), ts(50_000));
+    call.record.policy.as_mut().unwrap().progress_interval_ms = Some(1);
+    call
+}
+
+#[test]
+fn an_unusable_lease_ttl_renews_nothing() {
+    let mut state = State::default();
+    let call = new_call(&create(), ts(5_000));
+    run(&mut state, &call);
+    let before = state.calls.record(&call.call_id);
+
+    let rejected = state.progress(
+        &[
+            heartbeat(attempt(call.call_id, 1), Duration::from_micros(500)),
+            heartbeat(attempt(call.call_id, 1), Duration::ZERO),
+        ],
+        ts(20),
+    );
+
+    assert_eq!(rejected, Err(TtlError::Zero));
+    assert_eq!(state.calls.record(&call.call_id), before);
+    assert_eq!(
+        due(&mut state, ExpiryKind::AttemptLease, ts(LEASE_ENDS)),
+        vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]
+    );
+}
+
+#[test]
+fn states_come_one_per_entry_in_order() {
+    let mut state = State::default();
+    let call = new_call(&create(), ts(5_000));
+    run(&mut state, &call);
+
+    let states = state.progress(
+        &[
+            heartbeat(attempt(CallId::generate(), 1), Duration::from_micros(500)),
+            heartbeat(attempt(call.call_id, 1), Duration::from_micros(500)),
+        ],
+        ts(20),
+    );
+
+    assert_eq!(states, Ok(vec![AttemptState::Gone, AttemptState::Running]));
+}
+
+#[test]
+fn a_heartbeat_moves_the_attempt_lease_entry_and_publishes_nothing() {
+    let mut state = State::default();
+    let call = new_call(&create(), ts(5_000));
+    run(&mut state, &call);
+    let mut events = state
+        .notifications
+        .subscribe(&[Channel::Call(call.call_id)])
+        .unwrap();
+
+    state
+        .progress(
+            &[heartbeat(
+                attempt(call.call_id, 1),
+                Duration::from_micros(500),
+            )],
+            ts(20),
+        )
+        .unwrap();
+
+    assert_eq!(
+        due(&mut state, ExpiryKind::AttemptLease, ts(519)),
+        Vec::new()
+    );
+    assert_eq!(
+        due(&mut state, ExpiryKind::AttemptLease, ts(520)),
+        vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]
+    );
+    assert_eq!(drain(&mut events), Vec::new());
+}
+
+#[test]
+fn a_heartbeat_leaves_the_progress_entry_where_it_was() {
+    let mut state = State::default();
+    let call = reporting_call();
+    run(&mut state, &call);
+
+    state
+        .progress(
+            &[heartbeat(
+                attempt(call.call_id, 1),
+                Duration::from_micros(5_000),
+            )],
+            ts(500),
+        )
+        .unwrap();
+
+    assert_eq!(
+        due(&mut state, ExpiryKind::Progress, ts(CLAIMED_AT + 1_000)),
+        vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]
+    );
+}
+
+#[test]
+fn a_report_moves_the_progress_entry_and_is_published() {
+    let mut state = State::default();
+    let call = reporting_call();
+    run(&mut state, &call);
+    let mut events = state
+        .notifications
+        .subscribe(&[Channel::Call(call.call_id)])
+        .unwrap();
+
+    state
+        .progress(
+            &[report(heartbeat(
+                attempt(call.call_id, 1),
+                Duration::from_micros(5_000),
+            ))],
+            ts(500),
+        )
+        .unwrap();
+
+    assert_eq!(due(&mut state, ExpiryKind::Progress, ts(1_499)), Vec::new());
+    assert_eq!(
+        due(&mut state, ExpiryKind::Progress, ts(1_500)),
+        vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]
+    );
+    assert_eq!(
+        drain(&mut events),
+        vec![Event::CallChanged {
+            call_id: call.call_id,
+            state: CallState::Running,
+        }]
+    );
+}

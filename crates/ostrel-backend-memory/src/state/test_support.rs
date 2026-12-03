@@ -142,3 +142,28 @@ pub(crate) fn due(state: &mut State, kind: ExpiryKind, at: Ts) -> Vec<ExpirySubj
         .map(|entry| entry.subject().clone())
         .collect()
 }
+
+/// When [`run`] claims a call.
+pub(crate) const CLAIMED_AT: i64 = 10;
+
+/// When the attempt [`run`] claims loses its lease: [`LEASE_TTL`] after [`CLAIMED_AT`].
+pub(crate) const LEASE_ENDS: i64 = 110;
+
+/// Registers a responder of `call`'s op in `default`, admits `call` at 0, queues it until its deadline and has
+/// the responder claim it at [`CLAIMED_AT`].
+pub(crate) fn run(state: &mut State, call: &NewCall) -> Registration {
+    let responder = registration("s1", "default", std::slice::from_ref(&call.op));
+    state.membership.register(responder.clone(), ts(0)).unwrap();
+    state.admit(call.clone(), ts(0)).unwrap();
+    state
+        .dispatch(&call.call_id, &dispatch_to("default", call.deadline))
+        .unwrap();
+    let claimed = state
+        .claim(
+            claim_request(&responder, &format!("claim-of-{}", call.call_id), 1),
+            ts(CLAIMED_AT),
+        )
+        .unwrap();
+    assert_eq!(claimed.len(), 1, "the responder claims the call");
+    responder
+}

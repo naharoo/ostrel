@@ -1,0 +1,1128 @@
+use std::collections::BTreeMap;
+
+use bytes::Bytes;
+use ostrel_backend::types::{AppErrorBlob, CancelResult, StoppingMark};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Progress};
+
+use super::*;
+use crate::state::call_effects::{CallEffects, CancelNotice, StoppedAttempt};
+use crate::state::queues::QueuedInvocation;
+use crate::state::test_support::{attempt, create, group, new_call, session, ts};
+
+const REASON: &str = "caller gave up";
+
+fn admitted(change: impl FnOnce(&mut NewCall)) -> StoredCall {
+    let mut call = new_call(&create(), ts(10_000));
+    change(&mut call);
+    let snapshot = CallSnapshot::parse(&call).unwrap();
+    StoredCall::new(call, snapshot, ts(0))
+}
+
+fn queued() -> StoredCall {
+    let mut stored = admitted(|_| {});
+    stored.queue(AttemptNumber::FIRST, group("default"));
+    stored
+}
+
+/// A call whose first attempt was claimed at 100 on `node_id`, leased until 200.
+fn claimed(node_id: NodeId) -> AttemptRecord {
+    AttemptRecord {
+        attempt: AttemptNumber::FIRST,
+        group: group("default"),
+        reg_id: RegId::generate(),
+        session_id: session("s1"),
+        node_id,
+        labels: BTreeMap::new(),
+        claimed_at: ts(100),
+        lease_expires_at: ts(200),
+        stopping: None,
+        outcome: None,
+        ended_at: None,
+    }
+}
+
+fn running_with(change: impl FnOnce(&mut NewCall)) -> (StoredCall, NodeId) {
+    let mut stored = admitted(change);
+    stored.queue(AttemptNumber::FIRST, group("default"));
+    let node_id = NodeId::generate();
+    stored.start(claimed(node_id));
+    (stored, node_id)
+}
+
+fn running() -> (StoredCall, NodeId) {
+    running_with(|_| {})
+}
+
+/// Attempt timers and stop grace in milliseconds, each a thousand microseconds of test time.
+fn timers(
+    attempt_timeout_ms: Option<u64>,
+    progress_interval_ms: Option<u64>,
+    stop_grace_ms: u64,
+) -> impl FnOnce(&mut NewCall) {
+    move |call| {
+        let policy = call.record.policy.as_mut().unwrap();
+        policy.attempt_timeout_ms = attempt_timeout_ms;
+        policy.progress_interval_ms = progress_interval_ms;
+        call.record.stop_grace_ms = stop_grace_ms;
+    }
+}
+
+fn first(stored: &StoredCall) -> AttemptRef {
+    attempt(stored.admitted().call_id, 1)
+}
+
+fn call_id(stored: &StoredCall) -> CallId {
+    stored.admitted().call_id
+}
+
+fn of(code: OutcomeCode, executed: Executed) -> Outcome {
+    Outcome {
+        code: code.into(),
+        executed: executed.into(),
+        ..Outcome::default()
+    }
+}
+
+fn call_level(
+    stored: &StoredCall,
+    code: OutcomeCode,
+    executed: Executed,
+    attempts: u32,
+) -> Outcome {
+    Outcome {
+        attempts,
+        call_id: call_id(stored).to_string(),
+        ..of(code, executed)
+    }
+}
+
+fn with_detail_code(outcome: Outcome, detail_code: &str) -> Outcome {
+    Outcome {
+        detail_code: detail_code.to_owned(),
+        ..outcome
+    }
+}
+
+fn ok() -> AttemptResult {
+    AttemptResult::Ok {
+        result: Bytes::from_static(b"done"),
+    }
+}
+
+fn mark(at: i64) -> CancelMark {
+    CancelMark {
+        requested_at: ts(at),
+        reason: REASON.to_owned(),
+        by: "client-a".to_owned(),
+    }
+}
+
+fn decided(code: OutcomeCode, detail_code: &str) -> Outcome {
+    with_detail_code(
+        Outcome {
+            code: code.into(),
+            ..Outcome::default()
+        },
+        detail_code,
+    )
+}
+
+fn branch(stored: &StoredCall) -> BranchRecord {
+    stored.record().branches.into_iter().next().unwrap()
+}
+
+fn only_attempt(stored: &StoredCall) -> AttemptRecord {
+    branch(stored).attempts.into_iter().next().unwrap()
+}
+
+fn completed(changed_attempt: &AttemptRef) -> CallEffects {
+    CallEffects {
+        ended: vec![changed_attempt.clone()],
+        changed: Some(CallState::Completed),
+        ..CallEffects::default()
+    }
+}
+
+fn stopping(
+    attempt_ref: &AttemptRef,
+    node_id: NodeId,
+    reason: &str,
+    grace: Option<Ts>,
+) -> CallEffects {
+    CallEffects {
+        stopped: vec![StoppedAttempt {
+            attempt_ref: attempt_ref.clone(),
+            stop_grace_due: grace,
+        }],
+        cancels: vec![CancelNotice {
+            attempt_ref: attempt_ref.clone(),
+            node_id,
+            reason: reason.to_owned(),
+        }],
+        changed: Some(CallState::Running),
+        ..CallEffects::default()
+    }
+}
+
+fn forwarded(attempt_ref: &AttemptRef, node_id: NodeId, reason: &str) -> CallEffects {
+    CallEffects {
+        cancels: vec![CancelNotice {
+            attempt_ref: attempt_ref.clone(),
+            node_id,
+            reason: reason.to_owned(),
+        }],
+        changed: Some(CallState::Running),
+        ..CallEffects::default()
+    }
+}
+
+#[test]
+fn an_ok_completes_the_call_and_ends_its_attempt() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+
+    let (completion, effects) = stored.complete_result(&attempt_ref, ok(), ts(150));
+
+    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert_eq!(effects, completed(&attempt_ref));
+    let record = stored.record();
+    let outcome = call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1);
+    assert_eq!(
+        (record.state, record.outcome),
+        (CallState::Completed, Some(outcome.clone()))
+    );
+    let branch = branch(&stored);
+    assert_eq!(
+        (branch.state, branch.pending_outcome, branch.outcome),
+        (CallState::Completed, None, Some(outcome))
+    );
+    assert_eq!(
+        only_attempt(&stored),
+        AttemptRecord {
+            outcome: Some(of(OutcomeCode::Ok, Executed::Yes)),
+            ended_at: Some(ts(150)),
+            ..claimed(only_attempt(&stored).node_id)
+        }
+    );
+}
+
+#[test]
+fn a_winning_result_of_a_stopping_attempt_replaces_its_pending_outcome() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+    stored.cancel(mark(120), ts(120));
+
+    let (completion, _effects) = stored.complete_result(&attempt_ref, ok(), ts(150));
+
+    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert_eq!(
+        stored.record().outcome,
+        Some(call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1))
+    );
+    assert_eq!(branch(&stored).pending_outcome, None);
+}
+
+#[test]
+fn a_retryable_declared_error_completes_the_call_with_it_executed_no() {
+    let (mut stored, _node) = running();
+    let retryable = AttemptResult::AppError {
+        err: AppErrorBlob(Bytes::from_static(b"busy")),
+        retryable: true,
+    };
+
+    stored.complete_result(&first(&stored), retryable, ts(150));
+
+    assert_eq!(
+        stored.record().outcome,
+        Some(call_level(&stored, OutcomeCode::AppError, Executed::No, 1))
+    );
+    assert_eq!(
+        only_attempt(&stored).outcome,
+        Some(of(OutcomeCode::AppError, Executed::No))
+    );
+}
+
+#[test]
+fn a_failure_completes_the_call_responder_failed_with_its_detail() {
+    let (mut stored, _node) = running();
+    let failed = AttemptResult::Failed {
+        detail: "handler crashed".to_owned(),
+        detail_code: "PANIC".to_owned(),
+    };
+
+    stored.complete_result(&first(&stored), failed, ts(150));
+
+    assert_eq!(
+        stored.record().outcome,
+        Some(Outcome {
+            detail: "handler crashed".to_owned(),
+            ..with_detail_code(
+                call_level(&stored, OutcomeCode::ResponderFailed, Executed::Unknown, 1),
+                "PANIC"
+            )
+        })
+    );
+}
+
+#[test]
+fn an_acknowledged_cancel_makes_the_pending_outcome_final() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+    stored.cancel(mark(120), ts(120));
+
+    let (completion, effects) =
+        stored.complete_result(&attempt_ref, AttemptResult::Cancelled, ts(150));
+
+    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert_eq!(effects, completed(&attempt_ref));
+    assert_eq!(
+        stored.record().outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::Cancelled,
+            Executed::Unknown,
+            1
+        ))
+    );
+    assert_eq!(
+        only_attempt(&stored).outcome,
+        Some(of(OutcomeCode::Cancelled, Executed::Unknown))
+    );
+}
+
+#[test]
+fn a_failure_of_a_stopping_attempt_makes_the_pending_outcome_final() {
+    let (mut stored, _node) = running();
+    stored.cancel(mark(120), ts(120));
+    let failed = AttemptResult::Failed {
+        detail: String::new(),
+        detail_code: String::new(),
+    };
+
+    stored.complete_result(&first(&stored), failed, ts(150));
+
+    assert_eq!(
+        stored.record().outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::Cancelled,
+            Executed::Unknown,
+            1
+        ))
+    );
+    assert_eq!(
+        only_attempt(&stored).outcome,
+        Some(of(OutcomeCode::ResponderFailed, Executed::Unknown))
+    );
+}
+
+#[test]
+fn an_exact_replay_returns_the_original_completion_and_changes_nothing() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+    stored.complete_result(&attempt_ref, ok(), ts(150));
+    let completed_record = stored.record();
+
+    let replayed = stored.complete_result(&attempt_ref, ok(), ts(160));
+
+    assert_eq!(
+        replayed,
+        (
+            Completion::Accepted { is_final: true },
+            CallEffects::default()
+        )
+    );
+    assert_eq!(stored.record(), completed_record);
+}
+
+#[test]
+fn another_result_after_the_final_one_is_already_completed() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+    stored.complete_result(&attempt_ref, ok(), ts(150));
+    let completed_record = stored.record();
+
+    let late = stored.complete_result(&attempt_ref, AttemptResult::Cancelled, ts(160));
+
+    assert_eq!(late, (Completion::AlreadyCompleted, CallEffects::default()));
+    assert_eq!(stored.record(), completed_record);
+}
+
+#[test]
+fn a_result_for_an_attempt_never_claimed_is_gone() {
+    let (mut stored, _node) = running();
+    let others = [
+        attempt(call_id(&stored), 2),
+        AttemptRef {
+            branch: Branch::Group(group("default")),
+            ..first(&stored)
+        },
+    ];
+
+    for other in others {
+        assert_eq!(
+            stored.complete_result(&other, ok(), ts(150)),
+            (Completion::Gone, CallEffects::default())
+        );
+    }
+    assert_eq!(stored.state(), CallState::Running);
+}
+
+#[test]
+fn a_result_for_an_ended_attempt_of_a_call_not_final_is_gone() {
+    let (mut stored, _node) = running();
+    stored.attempts[0].record.ended_at = Some(ts(140));
+
+    assert_eq!(
+        stored.complete_result(&first(&stored), ok(), ts(150)),
+        (Completion::Gone, CallEffects::default())
+    );
+}
+
+#[test]
+fn a_lost_lease_ends_the_attempt_responder_lost_once_the_lease_has_ended() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+
+    assert_eq!(
+        stored.end_attempt(&attempt_ref, &AttemptEnd::Lost, ts(199)),
+        None
+    );
+    let effects = stored.end_attempt(&attempt_ref, &AttemptEnd::Lost, ts(200));
+
+    assert_eq!(effects, Some(completed(&attempt_ref)));
+    assert_eq!(
+        stored.record().outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::ResponderLost,
+            Executed::Unknown,
+            1
+        ))
+    );
+    let ended = only_attempt(&stored);
+    assert_eq!(
+        (ended.outcome, ended.ended_at),
+        (
+            Some(of(OutcomeCode::ResponderLost, Executed::Unknown)),
+            Some(ts(200))
+        )
+    );
+}
+
+#[test]
+fn a_lost_lease_of_a_stopping_attempt_makes_the_pending_outcome_final() {
+    let (mut stored, _node) = running();
+    stored.cancel(mark(120), ts(120));
+
+    stored.end_attempt(&first(&stored), &AttemptEnd::Lost, ts(200));
+
+    assert_eq!(
+        stored.record().outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::Cancelled,
+            Executed::Unknown,
+            1
+        ))
+    );
+}
+
+#[test]
+fn the_stop_grace_ends_a_stopping_attempt_with_the_pending_outcome() {
+    let (mut stored, _node) = running_with(timers(None, None, 1));
+    let attempt_ref = first(&stored);
+    assert_eq!(
+        stored.end_attempt(&attempt_ref, &AttemptEnd::StopGraceEnded, ts(5_000)),
+        None,
+        "an attempt that is not stopping has no stop grace to end"
+    );
+    stored.cancel(mark(150), ts(150));
+
+    assert_eq!(
+        stored.end_attempt(&attempt_ref, &AttemptEnd::StopGraceEnded, ts(1_149)),
+        None
+    );
+    let effects = stored.end_attempt(&attempt_ref, &AttemptEnd::StopGraceEnded, ts(1_150));
+
+    assert_eq!(effects, Some(completed(&attempt_ref)));
+    assert_eq!(
+        stored.record().outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::Cancelled,
+            Executed::Unknown,
+            1
+        ))
+    );
+    assert_eq!(
+        only_attempt(&stored).outcome,
+        Some(of(OutcomeCode::Cancelled, Executed::Unknown))
+    );
+}
+
+#[test]
+fn without_a_stop_grace_a_stopping_attempt_never_ends_by_it() {
+    let (mut stored, _node) = running();
+    stored.cancel(mark(150), ts(150));
+
+    assert_eq!(
+        stored.end_attempt(&first(&stored), &AttemptEnd::StopGraceEnded, ts(i64::MAX)),
+        None
+    );
+    assert_eq!(stored.state(), CallState::Running);
+}
+
+#[test]
+fn a_failure_ends_the_attempt_and_the_call_with_the_decided_outcome() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+    let drained = AttemptEnd::Failed(decided(OutcomeCode::ResponderFailed, "DRAIN_TIMEOUT"));
+
+    let effects = stored.end_attempt(&attempt_ref, &drained, ts(150));
+
+    assert_eq!(effects, Some(completed(&attempt_ref)));
+    assert_eq!(
+        stored.record().outcome,
+        Some(with_detail_code(
+            call_level(&stored, OutcomeCode::ResponderFailed, Executed::Unknown, 1),
+            "DRAIN_TIMEOUT"
+        ))
+    );
+    assert_eq!(
+        only_attempt(&stored).outcome,
+        Some(with_detail_code(
+            of(OutcomeCode::ResponderFailed, Executed::Unknown),
+            "DRAIN_TIMEOUT"
+        ))
+    );
+}
+
+#[test]
+fn an_attempt_never_claimed_or_already_ended_does_not_end() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+
+    assert_eq!(
+        stored.end_attempt(&attempt(call_id(&stored), 2), &AttemptEnd::Lost, ts(500)),
+        None
+    );
+    stored.end_attempt(&attempt_ref, &AttemptEnd::Lost, ts(500));
+    let ended = stored.record();
+    assert_eq!(
+        stored.end_attempt(&attempt_ref, &AttemptEnd::Lost, ts(600)),
+        None
+    );
+    assert_eq!(stored.record(), ended);
+}
+
+#[test]
+fn an_attempt_timeout_stops_the_attempt_with_its_pending_outcome_once_due() {
+    let (mut stored, node_id) = running_with(timers(Some(1), None, 1));
+    let attempt_ref = first(&stored);
+    let timed_out =
+        AttemptStop::TimedOut(decided(OutcomeCode::DeadlineExceeded, "ATTEMPT_TIMEOUT"));
+
+    assert_eq!(
+        stored.stop_attempt(&attempt_ref, &timed_out, ts(1_099)),
+        None
+    );
+    let effects = stored.stop_attempt(&attempt_ref, &timed_out, ts(1_100));
+
+    assert_eq!(
+        effects,
+        Some(stopping(
+            &attempt_ref,
+            node_id,
+            "ATTEMPT_TIMEOUT",
+            Some(ts(2_100))
+        ))
+    );
+    let record = stored.record();
+    assert_eq!((record.state, record.outcome), (CallState::Running, None));
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(with_detail_code(
+            call_level(&stored, OutcomeCode::DeadlineExceeded, Executed::Unknown, 1),
+            "ATTEMPT_TIMEOUT"
+        ))
+    );
+    assert_eq!(
+        only_attempt(&stored).stopping,
+        Some(StoppingMark {
+            reason: "ATTEMPT_TIMEOUT".to_owned(),
+            since: ts(1_100),
+        })
+    );
+}
+
+#[test]
+fn missed_progress_is_due_a_progress_interval_after_the_latest_report() {
+    let (mut stored, node_id) = running_with(timers(None, Some(1), 0));
+    let attempt_ref = first(&stored);
+    let missed =
+        AttemptStop::ProgressMissed(decided(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT"));
+    stored.renew(
+        &attempt_ref,
+        &renewal(node_id, 600, Some(report())),
+        ts(500),
+    );
+
+    assert_eq!(stored.stop_attempt(&attempt_ref, &missed, ts(1_100)), None);
+    assert_eq!(
+        stored.stop_attempt(&attempt_ref, &missed, ts(1_500)),
+        Some(stopping(&attempt_ref, node_id, "PROGRESS_TIMEOUT", None))
+    );
+}
+
+#[test]
+fn an_attempt_without_the_timer_never_stops_by_it() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+
+    for stop in [
+        AttemptStop::TimedOut(decided(OutcomeCode::DeadlineExceeded, "ATTEMPT_TIMEOUT")),
+        AttemptStop::ProgressMissed(decided(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT")),
+    ] {
+        assert_eq!(stored.stop_attempt(&attempt_ref, &stop, ts(i64::MAX)), None);
+    }
+}
+
+#[test]
+fn a_stopping_ended_or_unknown_attempt_does_not_stop_again() {
+    let (mut stored, _node) = running_with(timers(Some(1), Some(1), 0));
+    let attempt_ref = first(&stored);
+    let timed_out =
+        AttemptStop::TimedOut(decided(OutcomeCode::DeadlineExceeded, "ATTEMPT_TIMEOUT"));
+    stored.cancel(mark(150), ts(150));
+
+    assert_eq!(
+        stored.stop_attempt(&attempt_ref, &timed_out, ts(5_000)),
+        None
+    );
+    assert_eq!(
+        stored.stop_attempt(&attempt(call_id(&stored), 2), &timed_out, ts(5_000)),
+        None
+    );
+    stored.complete_result(&attempt_ref, AttemptResult::Cancelled, ts(5_000));
+    assert_eq!(
+        stored.stop_attempt(&attempt_ref, &timed_out, ts(5_000)),
+        None
+    );
+}
+
+#[test]
+fn the_deadline_stops_a_running_call_once() {
+    let (mut stored, node_id) = running();
+    let attempt_ref = first(&stored);
+
+    let effects = stored.stop_at_deadline(ts(10_000));
+
+    assert_eq!(
+        effects,
+        Some(CallEffects {
+            deadline_handled: true,
+            ..stopping(&attempt_ref, node_id, "DEADLINE", None)
+        })
+    );
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::DeadlineExceeded,
+            Executed::Unknown,
+            1
+        ))
+    );
+    assert_eq!(stored.stop_at_deadline(ts(10_001)), None);
+}
+
+#[test]
+fn the_deadline_after_a_cancel_keeps_cancelled_and_forwards_its_reason() {
+    let (mut stored, node_id) = running();
+    let attempt_ref = first(&stored);
+    stored.cancel(mark(150), ts(150));
+
+    let effects = stored.stop_at_deadline(ts(10_000));
+
+    assert_eq!(
+        effects,
+        Some(CallEffects {
+            deadline_handled: true,
+            ..forwarded(&attempt_ref, node_id, "DEADLINE")
+        })
+    );
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::Cancelled,
+            Executed::Unknown,
+            1
+        ))
+    );
+    assert_eq!(
+        only_attempt(&stored).stopping,
+        Some(StoppingMark {
+            reason: "DEADLINE".to_owned(),
+            since: ts(150),
+        })
+    );
+}
+
+#[test]
+fn a_failure_completes_an_admitted_call_without_attempts() {
+    let mut stored = admitted(|_| {});
+
+    let effects = stored.fail(&decided(OutcomeCode::NoResponders, ""), ts(50));
+
+    assert_eq!(
+        effects,
+        Some(CallEffects {
+            changed: Some(CallState::Completed),
+            ..CallEffects::default()
+        })
+    );
+    assert_eq!(
+        stored.record().outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::NoResponders,
+            Executed::No,
+            0
+        ))
+    );
+}
+
+#[test]
+fn a_failure_completes_a_queued_call_and_hands_back_its_invocation() {
+    let mut stored = queued();
+
+    let effects = stored.fail(&decided(OutcomeCode::Overloaded, ""), ts(50));
+
+    assert_eq!(
+        effects,
+        Some(CallEffects {
+            dequeued: Some(QueuedInvocation {
+                op: create(),
+                group: group("default"),
+                attempt_ref: first(&stored),
+            }),
+            changed: Some(CallState::Completed),
+            ..CallEffects::default()
+        })
+    );
+    assert_eq!(
+        stored.record().outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::Overloaded,
+            Executed::No,
+            1
+        ))
+    );
+}
+
+#[test]
+fn a_failure_of_a_running_call_stops_it_with_the_failure_pending() {
+    let (mut stored, node_id) = running();
+    let attempt_ref = first(&stored);
+
+    let effects = stored.fail(&decided(OutcomeCode::Internal, "KEY_UNAVAILABLE"), ts(150));
+
+    assert_eq!(
+        effects,
+        Some(stopping(&attempt_ref, node_id, "INTERNAL", None))
+    );
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(with_detail_code(
+            call_level(&stored, OutcomeCode::Internal, Executed::Unknown, 1),
+            "KEY_UNAVAILABLE"
+        ))
+    );
+}
+
+#[test]
+fn a_completed_call_does_not_fail() {
+    let (mut stored, _node) = running();
+    stored.complete_result(&first(&stored), ok(), ts(150));
+    let completed_record = stored.record();
+
+    assert_eq!(
+        stored.fail(&decided(OutcomeCode::Internal, ""), ts(160)),
+        None
+    );
+    assert_eq!(stored.record(), completed_record);
+}
+
+#[test]
+fn cancelling_an_admitted_call_completes_it_cancelled_without_attempts() {
+    let mut stored = admitted(|_| {});
+
+    let (result, effects) = stored.cancel(mark(50), ts(50));
+
+    let outcome = call_level(&stored, OutcomeCode::Cancelled, Executed::No, 0);
+    assert_eq!(
+        result,
+        CancelResult::Finished {
+            call_id: call_id(&stored),
+            outcome: outcome.clone(),
+        }
+    );
+    assert_eq!(
+        effects,
+        CallEffects {
+            changed: Some(CallState::Completed),
+            ..CallEffects::default()
+        }
+    );
+    let record = stored.record();
+    assert_eq!(
+        (record.state, record.outcome, record.cancel),
+        (CallState::Completed, Some(outcome), Some(mark(50)))
+    );
+}
+
+#[test]
+fn cancelling_a_queued_call_hands_back_its_invocation() {
+    let mut stored = queued();
+
+    let (result, effects) = stored.cancel(mark(50), ts(50));
+
+    assert_eq!(
+        result,
+        CancelResult::Finished {
+            call_id: call_id(&stored),
+            outcome: call_level(&stored, OutcomeCode::Cancelled, Executed::No, 1),
+        }
+    );
+    assert_eq!(
+        effects.dequeued,
+        Some(QueuedInvocation {
+            op: create(),
+            group: group("default"),
+            attempt_ref: first(&stored),
+        })
+    );
+}
+
+#[test]
+fn cancelling_a_running_call_stops_its_attempt_with_cancelled_pending() {
+    let (mut stored, node_id) = running_with(timers(None, None, 1));
+    let attempt_ref = first(&stored);
+
+    let (result, effects) = stored.cancel(mark(150), ts(150));
+
+    assert_eq!(
+        result,
+        CancelResult::Stopping {
+            call_id: call_id(&stored),
+        }
+    );
+    assert_eq!(
+        effects,
+        stopping(&attempt_ref, node_id, REASON, Some(ts(1_150)))
+    );
+    let record = stored.record();
+    assert_eq!(
+        (record.state, record.cancel),
+        (CallState::Running, Some(mark(150)))
+    );
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::Cancelled,
+            Executed::Unknown,
+            1
+        ))
+    );
+    assert_eq!(
+        only_attempt(&stored).stopping,
+        Some(StoppingMark {
+            reason: REASON.to_owned(),
+            since: ts(150),
+        })
+    );
+}
+
+#[test]
+fn cancelling_a_running_call_again_keeps_the_first_cancel() {
+    let (mut stored, _node) = running();
+    stored.cancel(mark(150), ts(150));
+    let first_cancel = stored.record();
+
+    let again = stored.cancel(
+        CancelMark {
+            reason: "again".to_owned(),
+            ..mark(160)
+        },
+        ts(160),
+    );
+
+    assert_eq!(
+        again,
+        (
+            CancelResult::Stopping {
+                call_id: call_id(&stored),
+            },
+            CallEffects::default()
+        )
+    );
+    assert_eq!(stored.record(), first_cancel);
+}
+
+#[test]
+fn a_cancel_replaces_a_pending_timeout_outcome_and_forwards_its_reason() {
+    let (mut stored, node_id) = running_with(timers(Some(1), None, 0));
+    let attempt_ref = first(&stored);
+    stored.stop_attempt(
+        &attempt_ref,
+        &AttemptStop::TimedOut(decided(OutcomeCode::DeadlineExceeded, "ATTEMPT_TIMEOUT")),
+        ts(1_100),
+    );
+
+    let (_result, effects) = stored.cancel(mark(1_200), ts(1_200));
+
+    assert_eq!(effects, forwarded(&attempt_ref, node_id, REASON));
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::Cancelled,
+            Executed::Unknown,
+            1
+        ))
+    );
+    assert_eq!(
+        only_attempt(&stored).stopping,
+        Some(StoppingMark {
+            reason: REASON.to_owned(),
+            since: ts(1_100),
+        })
+    );
+}
+
+#[test]
+fn the_deadline_does_not_replace_a_pending_timeout_outcome() {
+    let (mut stored, _node) = running_with(timers(None, Some(1), 0));
+    let attempt_ref = first(&stored);
+    stored.stop_attempt(
+        &attempt_ref,
+        &AttemptStop::ProgressMissed(decided(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT")),
+        ts(1_100),
+    );
+
+    stored.stop_at_deadline(ts(10_000));
+
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(with_detail_code(
+            call_level(&stored, OutcomeCode::ResponderFailed, Executed::Unknown, 1),
+            "PROGRESS_TIMEOUT"
+        ))
+    );
+}
+
+#[test]
+fn a_cancel_after_the_deadline_keeps_the_deadline_outcome_and_forwards_its_reason() {
+    let (mut stored, node_id) = running();
+    let attempt_ref = first(&stored);
+    stored.stop_at_deadline(ts(10_000));
+
+    let (result, effects) = stored.cancel(mark(10_100), ts(10_100));
+
+    assert_eq!(
+        result,
+        CancelResult::Stopping {
+            call_id: call_id(&stored),
+        }
+    );
+    assert_eq!(effects, forwarded(&attempt_ref, node_id, REASON));
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::DeadlineExceeded,
+            Executed::Unknown,
+            1
+        ))
+    );
+    assert_eq!(stored.record().cancel, Some(mark(10_100)));
+}
+
+#[test]
+fn cancelling_a_completed_call_returns_its_outcome_and_changes_nothing() {
+    let (mut stored, _node) = running();
+    stored.complete_result(&first(&stored), ok(), ts(150));
+    let completed_record = stored.record();
+
+    let (result, effects) = stored.cancel(mark(160), ts(160));
+
+    assert_eq!(
+        result,
+        CancelResult::Finished {
+            call_id: call_id(&stored),
+            outcome: call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1),
+        }
+    );
+    assert_eq!(effects, CallEffects::default());
+    assert_eq!(stored.record(), completed_record);
+}
+
+fn renewal(node_id: NodeId, lease_expires_at: i64, report: Option<Progress>) -> Renewal {
+    Renewal {
+        session_id: session("s9"),
+        node_id,
+        lease_expires_at: ts(lease_expires_at),
+        report,
+    }
+}
+
+fn report() -> Progress {
+    Progress {
+        percent: Some(40),
+        message: "40% done".to_owned(),
+        at: None,
+    }
+}
+
+#[test]
+fn renewing_a_live_attempt_moves_its_lease_session_and_node() {
+    let (mut stored, _node) = running();
+    let resumed_on = NodeId::generate();
+
+    let renewed = stored.renew(&first(&stored), &renewal(resumed_on, 400, None), ts(150));
+
+    assert_eq!(
+        renewed,
+        Renewed::Live {
+            state: AttemptState::Running,
+            progress_due: None,
+            reported: false,
+        }
+    );
+    assert_eq!(
+        only_attempt(&stored),
+        AttemptRecord {
+            session_id: session("s9"),
+            node_id: resumed_on,
+            lease_expires_at: ts(400),
+            ..claimed(only_attempt(&stored).node_id)
+        }
+    );
+    assert_eq!(stored.record().progress, None);
+}
+
+#[test]
+fn a_progress_report_is_recorded_and_rearms_the_progress_interval() {
+    let (mut stored, node_id) = running_with(timers(None, Some(1), 0));
+
+    let renewed = stored.renew(
+        &first(&stored),
+        &renewal(node_id, 400, Some(report())),
+        ts(150),
+    );
+
+    assert_eq!(
+        renewed,
+        Renewed::Live {
+            state: AttemptState::Running,
+            progress_due: Some(ts(1_150)),
+            reported: true,
+        }
+    );
+    assert_eq!(stored.record().progress, Some(report()));
+}
+
+#[test]
+fn a_heartbeat_does_not_rearm_the_progress_interval() {
+    let (mut stored, node_id) = running_with(timers(None, Some(1), 0));
+
+    let renewed = stored.renew(&first(&stored), &renewal(node_id, 400, None), ts(150));
+
+    assert_eq!(
+        renewed,
+        Renewed::Live {
+            state: AttemptState::Running,
+            progress_due: None,
+            reported: false,
+        }
+    );
+}
+
+#[test]
+fn a_report_of_a_call_without_a_progress_interval_rearms_nothing() {
+    let (mut stored, node_id) = running();
+
+    let renewed = stored.renew(
+        &first(&stored),
+        &renewal(node_id, 400, Some(report())),
+        ts(150),
+    );
+
+    assert_eq!(
+        renewed,
+        Renewed::Live {
+            state: AttemptState::Running,
+            progress_due: None,
+            reported: true,
+        }
+    );
+}
+
+#[test]
+fn a_stopping_attempt_is_asked_to_cancel_and_its_progress_is_not_rearmed() {
+    let (mut stored, node_id) = running_with(timers(None, Some(1), 0));
+    stored.cancel(mark(120), ts(120));
+
+    let renewed = stored.renew(
+        &first(&stored),
+        &renewal(node_id, 400, Some(report())),
+        ts(150),
+    );
+
+    assert_eq!(
+        renewed,
+        Renewed::Live {
+            state: AttemptState::CancelRequested {
+                reason: REASON.to_owned(),
+            },
+            progress_due: None,
+            reported: true,
+        }
+    );
+}
+
+#[test]
+fn an_attempt_whose_lease_ended_is_gone_and_not_renewed() {
+    let (mut stored, node_id) = running();
+    let before = stored.record();
+
+    let renewed = stored.renew(&first(&stored), &renewal(node_id, 400, None), ts(200));
+
+    assert_eq!(renewed, Renewed::Gone);
+    assert_eq!(stored.record(), before);
+}
+
+#[test]
+fn an_ended_or_unknown_attempt_is_gone() {
+    let (mut stored, node_id) = running();
+    let attempt_ref = first(&stored);
+
+    assert_eq!(
+        stored.renew(
+            &attempt(call_id(&stored), 2),
+            &renewal(node_id, 400, None),
+            ts(150)
+        ),
+        Renewed::Gone
+    );
+    stored.complete_result(&attempt_ref, ok(), ts(150));
+    assert_eq!(
+        stored.renew(&attempt_ref, &renewal(node_id, 400, None), ts(160)),
+        Renewed::Gone
+    );
+}
