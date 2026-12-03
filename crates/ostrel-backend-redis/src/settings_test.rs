@@ -162,6 +162,46 @@ fn a_pool_without_connections_is_rejected() {
 }
 
 #[test]
+fn the_config_sets_the_number_of_pub_sub_connections() {
+    let config = RedisConfig {
+        pubsub_connections: 3,
+        ..standalone_config()
+    };
+
+    let settings = from_config(&config, &redis_url("redis://redis-0")).unwrap();
+
+    assert_eq!(settings.pubsub_connections, NonZeroU32::new(3).unwrap());
+}
+
+#[test]
+fn settings_made_in_code_have_one_pub_sub_connection_unless_told_otherwise() {
+    let settings = RedisSettings::new(
+        RedisTarget::standalone("redis://redis-0").unwrap(),
+        KeyPrefix::new("ostrel:").unwrap(),
+        NonZeroU32::new(1).unwrap(),
+        Duration::from_secs(1),
+    )
+    .unwrap();
+    assert_eq!(settings.pubsub_connections, NonZeroU32::new(1).unwrap());
+
+    let settings = settings.with_pubsub_connections(NonZeroU32::new(2).unwrap());
+
+    assert_eq!(settings.pubsub_connections, NonZeroU32::new(2).unwrap());
+}
+
+#[test]
+fn no_pub_sub_connection_is_rejected() {
+    let config = RedisConfig {
+        pubsub_connections: 0,
+        ..standalone_config()
+    };
+
+    let error = from_config(&config, &redis_url("redis://redis-0")).unwrap_err();
+
+    assert_eq!(error, SettingsError::ZeroPubsubConnections);
+}
+
+#[test]
 fn a_zero_command_timeout_is_rejected() {
     let error = RedisSettings::new(
         RedisTarget::standalone("redis://redis-0").unwrap(),
@@ -271,6 +311,10 @@ fn settings_failures_say_what_went_wrong() {
     assert_eq!(
         SettingsError::ZeroPoolSize.to_string(),
         "backend.redis.pool_size must be at least 1"
+    );
+    assert_eq!(
+        SettingsError::ZeroPubsubConnections.to_string(),
+        "backend.redis.pubsub_connections must be at least 1"
     );
     assert_eq!(
         SettingsError::ZeroCommandTimeout.to_string(),

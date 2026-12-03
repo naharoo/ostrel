@@ -336,8 +336,14 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "progress",
         "cancel",
         "call",
+        "calls",
+        "result",
         "claim_expired",
+        "ack_expired",
+        "sweep",
         "subscribe",
+        "unsubscribe",
+        "notify",
     ];
 
     let called = call_every_method(&backend).await;
@@ -354,7 +360,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 16);
+    assert_eq!(called.len() - implemented.len(), 10);
 }
 
 const ORDERS: &str = "acme.orders.v1";
@@ -883,12 +889,15 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "br::redeliveries",
             "br::retries",
             "br::state",
+            "client_id",
             "deadline",
             "dispatch_grace",
             "init",
             "op",
             "result_retention",
+            "scope",
             "state",
+            "tenant",
         ]
     );
     let stored_init: Vec<u8> = redis.admin().await.hget(&call_key, "init").await.unwrap();
@@ -923,8 +932,9 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
     );
     assert_eq!(
         scored(&redis, "test:calls:active").await,
-        [(id, admitted_at)]
+        [(id.clone(), admitted_at)]
     );
+    assert_eq!(scored(&redis, "test:calls").await, [(id, 0)]);
 }
 
 #[tokio::test]
@@ -1277,6 +1287,50 @@ async fn completing_a_running_call_releases_its_attempt_and_moves_it_to_the_comp
             hash_field(&redis, &call_key, field).await.as_deref(),
             Some(value),
             "{field}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_completed_call_keeps_its_response_payload_and_expires_natively_with_it() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
+    let attempt = run_call(&redis, &backend, &call).await;
+
+    backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"order 42"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    let call_key = format!("test:call:{}", call.call_id);
+    let result_key = format!("{call_key}:result");
+    let expires_at: i64 = hash_field(&redis, &call_key, "expires_at")
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    let stored: Vec<u8> = redis.admin().await.get(&result_key).await.unwrap();
+    assert_eq!(stored, b"order 42");
+    for key in [&call_key, &result_key] {
+        assert_eq!(
+            expire_time_millis(&redis, key).await,
+            (expires_at + 999) / 1_000,
+            "{key}"
+        );
+    }
+    for index in ["test:calls:expiry", "test:results:expiry"] {
+        assert_eq!(
+            scored(&redis, index).await,
+            [(call.call_id.to_string(), expires_at)],
+            "{index}"
         );
     }
 }
@@ -1799,5 +1853,191 @@ mod test_clock {
                 .expires_at,
             None
         );
+    }
+
+    async fn completed_at_one_ms_retained_for_fifteen_minutes(backend: &RedisBackend) -> NewCall {
+        let mut call = sample_call();
+        call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
+        backend.admit(call.clone()).await.unwrap();
+        backend
+            .cancel(CallSelector::CallId(call.call_id), cancel_request())
+            .await
+            .unwrap();
+        call
+    }
+
+    const EXPIRED: i64 = 900_001_000;
+
+    #[tokio::test]
+    async fn under_injected_time_a_completed_call_does_not_expire_natively() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at(&redis, 1_000).await;
+
+        let call = completed_at_one_ms_retained_for_fifteen_minutes(&backend).await;
+
+        let call_key = format!("test:call:{}", call.call_id);
+        for key in [call_key.clone(), format!("{call_key}:result")] {
+            assert_eq!(expire_time_millis(&redis, &key).await, -1, "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn sweeping_calls_deletes_every_key_of_an_expired_call() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        completed_at_one_ms_retained_for_fifteen_minutes(&backend).await;
+        clock.set(Ts::try_from(EXPIRED).unwrap()).unwrap();
+
+        assert_eq!(backend.sweep(SweepKind::Calls, 10).await.unwrap(), 1);
+
+        assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn sweeping_results_deletes_only_the_stored_results_of_expired_calls() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        let call = completed_at_one_ms_retained_for_fifteen_minutes(&backend).await;
+        let call_key = format!("test:call:{}", call.call_id);
+        clock.set(Ts::try_from(EXPIRED).unwrap()).unwrap();
+
+        assert_eq!(backend.sweep(SweepKind::Results, 10).await.unwrap(), 1);
+        assert_eq!(backend.sweep(SweepKind::Results, 10).await.unwrap(), 0);
+
+        assert!(!key_exists(&redis, &format!("{call_key}:result")).await);
+        assert!(key_exists(&redis, &call_key).await);
+        assert_eq!(scored(&redis, "test:results:expiry").await, []);
+        assert_eq!(
+            scored(&redis, "test:calls:expiry").await,
+            [(call.call_id.to_string(), EXPIRED)]
+        );
+        assert_eq!(backend.sweep(SweepKind::Calls, 10).await.unwrap(), 1);
+        assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn admitting_the_id_of_an_expired_call_starts_a_new_call_without_its_old_keys() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        let call = completed_at_one_ms_retained_for_fifteen_minutes(&backend).await;
+        let call_key = format!("test:call:{}", call.call_id);
+        clock.set(Ts::try_from(EXPIRED).unwrap()).unwrap();
+
+        backend.admit(call.clone()).await.unwrap();
+
+        assert!(!key_exists(&redis, &format!("{call_key}:result")).await);
+        for index in [
+            "test:calls:done",
+            "test:calls:expiry",
+            "test:results:expiry",
+        ] {
+            assert_eq!(scored(&redis, index).await, [], "{index}");
+        }
+        for field in ["outcome", "br::outcome", "expires_at", "cancel"] {
+            assert_eq!(hash_field(&redis, &call_key, field).await, None, "{field}");
+        }
+        assert_eq!(
+            hash_field(&redis, &call_key, "state").await.as_deref(),
+            Some("ADMITTED")
+        );
+    }
+
+    #[tokio::test]
+    async fn register_and_renew_index_the_registration_for_the_registrations_sweep() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        let r = registration("blue");
+
+        backend.register(r.clone()).await.unwrap();
+
+        assert_eq!(
+            scored(&redis, "test:regs:expiry").await,
+            [(r.reg_id.to_string(), 30_001_000)]
+        );
+        assert_eq!(
+            text_hash(&redis, "test:regs:membership").await,
+            BTreeMap::from([(
+                r.reg_id.to_string(),
+                r#"["blue",["acme.orders.v1.Orders\/Create"]]"#.to_owned()
+            )])
+        );
+        clock.advance(Duration::from_secs(10)).unwrap();
+        backend
+            .renew(
+                &r.session_id,
+                &[RegRenewal {
+                    reg_id: r.reg_id,
+                    advertised_credits: 2,
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            scored(&redis, "test:regs:expiry").await,
+            [(r.reg_id.to_string(), 40_001_000)]
+        );
+    }
+
+    #[tokio::test]
+    async fn sweeping_registrations_deletes_every_key_of_an_expired_one_and_announces_it() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        let expired = registration("blue");
+        backend.register(expired.clone()).await.unwrap();
+        let mut membership = backend.subscribe(&[Channel::Membership]).await.unwrap();
+        clock.advance(Duration::from_secs(30)).unwrap();
+
+        assert_eq!(
+            backend.sweep(SweepKind::Registrations, 10).await.unwrap(),
+            1
+        );
+
+        assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+        assert_eq!(
+            next_event(&mut membership).await,
+            Event::MembershipChanged { op: create() }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_registration_its_native_expiry_deleted_is_still_swept_and_announced() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        let expired = registration("blue");
+        backend.register(expired.clone()).await.unwrap();
+        redis
+            .admin()
+            .await
+            .del::<_, ()>(format!("test:reg:{}", expired.reg_id))
+            .await
+            .unwrap();
+        let mut membership = backend.subscribe(&[Channel::Membership]).await.unwrap();
+        clock.advance(Duration::from_secs(30)).unwrap();
+
+        assert_eq!(
+            backend.sweep(SweepKind::Registrations, 10).await.unwrap(),
+            1
+        );
+
+        assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+        assert_eq!(
+            next_event(&mut membership).await,
+            Event::MembershipChanged { op: create() }
+        );
+    }
+
+    #[tokio::test]
+    async fn sweeping_nodes_deletes_a_dead_node_and_leaves_its_node_lease_entry_to_the_reaper() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        backend
+            .node_heartbeat(&node_info(), Duration::from_secs(15))
+            .await
+            .unwrap();
+        clock.advance(Duration::from_secs(15)).unwrap();
+
+        assert_eq!(backend.sweep(SweepKind::Nodes, 10).await.unwrap(), 1);
+
+        assert_eq!(stored_keys(&redis).await, ["test:exp:NodeLease"]);
     }
 }

@@ -281,6 +281,7 @@ fn every_call_state_has_its_stored_name() {
         ("COMPLETED", CallState::Completed),
     ] {
         assert_eq!(call_state(name), Some(state));
+        assert_eq!(state_name(state), name);
     }
     assert_eq!(call_state("admitted"), None);
     assert_eq!(call_state(""), None);

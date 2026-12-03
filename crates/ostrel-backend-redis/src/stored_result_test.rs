@@ -1,0 +1,127 @@
+use ostrel_backend::BackendError;
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+
+use super::*;
+use crate::error::RedisBackendError;
+use crate::outcomes::encoded_details;
+
+const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+
+fn call_id() -> CallId {
+    CALL.parse().unwrap()
+}
+
+fn text(value: &str) -> Value {
+    Value::BulkString(value.as_bytes().to_vec())
+}
+
+fn bytes(value: &[u8]) -> Value {
+    Value::BulkString(value.to_vec())
+}
+
+fn internal(error: &BackendError) -> &RedisBackendError {
+    let BackendError::Internal { source } = error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    source.downcast_ref::<RedisBackendError>().unwrap()
+}
+
+#[test]
+fn a_call_without_a_result_reads_as_none() {
+    assert_eq!(
+        stored_result(&call_id(), Value::Array(vec![text("absent")])).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_result_is_the_calls_outcome_with_its_response_payload() {
+    let reply = Value::Array(vec![
+        text("result"),
+        Value::Array(vec![text("OK"), text("YES"), Value::Int(1), bytes(b"")]),
+        bytes(b"order 42"),
+    ]);
+
+    assert_eq!(
+        stored_result(&call_id(), reply).unwrap(),
+        Some(StoredResult {
+            outcome: Some(Outcome {
+                call_id: CALL.to_owned(),
+                code: OutcomeCode::Ok.into(),
+                executed: Executed::Yes.into(),
+                attempts: 1,
+                ..Outcome::default()
+            }),
+            payload: b"order 42".to_vec(),
+            branches: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn a_result_without_a_response_keeps_the_details_of_its_outcome() {
+    let details = Outcome {
+        detail_code: "CALLER_GAVE_UP".to_owned(),
+        ..Outcome::default()
+    };
+    let reply = Value::Array(vec![
+        text("result"),
+        Value::Array(vec![
+            text("CANCELLED"),
+            text("NO"),
+            Value::Int(0),
+            bytes(&encoded_details(&details)),
+        ]),
+        bytes(b""),
+    ]);
+
+    assert_eq!(
+        stored_result(&call_id(), reply).unwrap(),
+        Some(StoredResult {
+            outcome: Some(Outcome {
+                call_id: CALL.to_owned(),
+                code: OutcomeCode::Cancelled.into(),
+                executed: Executed::No.into(),
+                attempts: 0,
+                detail_code: "CALLER_GAVE_UP".to_owned(),
+                ..Outcome::default()
+            }),
+            payload: Vec::new(),
+            branches: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn a_result_reply_the_adapter_does_not_know_is_unexpected() {
+    let cases = [
+        (
+            Value::Array(vec![text("nothing")]),
+            "a known reply tag",
+            "bulk-string('\"nothing\"')",
+        ),
+        (
+            Value::Array(vec![text("absent"), Value::Int(1)]),
+            "no more fields",
+            "int(1)",
+        ),
+        (
+            Value::Array(vec![text("result"), Value::Array(Vec::new())]),
+            "a string",
+            "nil",
+        ),
+    ];
+
+    for (reply, expected, found) in cases {
+        let error = stored_result(&call_id(), reply).unwrap_err();
+
+        assert_eq!(
+            internal(&error),
+            &RedisBackendError::UnexpectedReply {
+                script: "result",
+                expected,
+                found: found.to_owned(),
+            }
+        );
+    }
+}

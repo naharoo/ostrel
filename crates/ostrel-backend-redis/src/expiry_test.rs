@@ -260,3 +260,49 @@ fn an_unknown_claim_outcome_is_unexpected() {
         }
     );
 }
+
+fn expiry_ids(ids: &[&str]) -> Vec<ExpiryId> {
+    ids.iter()
+        .map(|id| ExpiryId::try_from(*id).unwrap())
+        .collect()
+}
+
+#[test]
+fn an_ack_is_sent_as_its_kind_and_the_ids_it_removes() {
+    let ids = expiry_ids(&[CALL, "c_other"]);
+
+    assert_eq!(
+        ExpiryAck::new(ExpiryKind::CallDeadline, &ids).map(|ack| ack.args()),
+        Some(
+            ScriptArgs::new()
+                .text("CallDeadline")
+                .text(2)
+                .text(CALL)
+                .text("c_other")
+        )
+    );
+}
+
+#[test]
+fn an_ack_of_no_ids_has_nothing_to_send() {
+    assert_eq!(ExpiryAck::new(ExpiryKind::Queue, &[]), None);
+}
+
+#[test]
+fn an_ack_replies_acked() {
+    assert_eq!(acknowledged(Value::Array(vec![text("acked")])).unwrap(), ());
+}
+
+#[test]
+fn an_unknown_ack_reply_is_unexpected() {
+    let error = acknowledged(Value::Array(vec![text("nothing")])).unwrap_err();
+
+    assert_eq!(
+        internal(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "ack_expired",
+            expected: "a known reply tag",
+            found: "bulk-string('\"nothing\"')".to_owned(),
+        }
+    );
+}
