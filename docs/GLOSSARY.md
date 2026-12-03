@@ -71,6 +71,10 @@ Rules:
 | **Cap** | A hard upper bound in `config.caps` on an Op Policy field or Responder setting; a value above it is rejected, never clamped. |
 | **Group override** | An entry of `groups.overrides` that sets `group_max_in_flight` for one group of the ops its op globs match. |
 | **Declared error** | An application error message type listed in an op's `errors` option. |
+| **Breaking change** | A difference from one revision of a contract to the next that a breaking-change rule (`FIELD_DELETED`, `RPC_TYPES_CHANGED`, …) forbids within a major version; reported with its rule code and element path. |
+| **Reachable type** | A message or enum reached from an op's request, response or declared errors, directly or through fields; only reachable types are compared for breaking changes. |
+| **Element path** | Where in a contract something is, written with descriptor element names: `acme.orders.v1.Order.id`, `acme.orders.v1.State.STATE_OPEN`, `acme.orders.v1.Orders/Create`, `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`. |
+| **Responder compatibility** | Whether a responder's contract can serve the ops it registers: each exists in both it and the latest revision, and one of the two is free of breaking changes towards the other. |
 
 ## Routing
 
