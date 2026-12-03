@@ -18,8 +18,6 @@ const PROGRESS_TIMEOUT: &str = "PROGRESS_TIMEOUT";
 /// Why the Redis Backend refuses a resolution before looking at its target.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ResolveError {
-    #[error("the Redis backend does not resolve {reason} yet")]
-    NotImplemented { reason: &'static str },
     #[error("resolving needs {feature}, which the Redis backend does not support yet")]
     Unsupported { feature: UnsupportedFeature },
     #[error("{reason} resolutions apply to {expected}")]
@@ -32,6 +30,8 @@ pub(crate) enum ResolveError {
         reason: &'static str,
         expected: &'static str,
     },
+    #[error("a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not {code}")]
+    NotAQueueExpiryOutcome { code: &'static str },
     #[error(transparent)]
     Outcome(#[from] DecidedOutcomeError),
 }
@@ -39,14 +39,12 @@ pub(crate) enum ResolveError {
 impl From<ResolveError> for BackendError {
     fn from(error: ResolveError) -> Self {
         match error {
-            ResolveError::NotImplemented { .. } => {
-                RedisBackendError::NotImplemented { method: "resolve" }.into()
-            }
             ResolveError::Unsupported { feature } => {
                 RedisBackendError::Unsupported { feature }.into()
             }
             ResolveError::WrongTarget { .. }
             | ResolveError::WrongContinuation { .. }
+            | ResolveError::NotAQueueExpiryOutcome { .. }
             | ResolveError::Outcome(_) => Self::Invalid {
                 detail: error.to_string(),
             },
@@ -64,6 +62,7 @@ enum Resolution {
     FailAttempt(AttemptRef, DecidedOutcome),
     AttemptTimedOut(AttemptRef, DecidedOutcome),
     ProgressMissed(AttemptRef, DecidedOutcome),
+    QueueExpired(AttemptRef, DecidedOutcome),
 }
 
 /// A resolution checked against the reasons, targets and continuations the Backend takes.
@@ -110,6 +109,9 @@ impl Resolving {
             Resolution::ProgressMissed(attempt, _) => {
                 ("progress_missed", attempt.call_id, Some(attempt))
             }
+            Resolution::QueueExpired(attempt, _) => {
+                ("queue_expired", attempt.call_id, Some(attempt))
+            }
         };
         let args = ScriptArgs::new().text(kind).text(call_id);
         let args = match attempt {
@@ -135,7 +137,8 @@ impl Resolving {
             Resolution::FailCall(_, outcome)
             | Resolution::FailAttempt(_, outcome)
             | Resolution::AttemptTimedOut(_, outcome)
-            | Resolution::ProgressMissed(_, outcome) => (Some(outcome.code()), outcome.details()),
+            | Resolution::ProgressMissed(_, outcome)
+            | Resolution::QueueExpired(_, outcome) => (Some(outcome.code()), outcome.details()),
         }
     }
 
@@ -148,7 +151,8 @@ impl Resolving {
             Resolution::Deadline(_)
             | Resolution::FailCall(..)
             | Resolution::AttemptTimedOut(..)
-            | Resolution::ProgressMissed(..) => None,
+            | Resolution::ProgressMissed(..)
+            | Resolution::QueueExpired(..) => None,
         }
     }
 
@@ -160,7 +164,8 @@ impl Resolving {
             Resolution::ProgressMissed(..) => Some(PROGRESS_TIMEOUT),
             Resolution::AttemptLost(_)
             | Resolution::StopGraceEnded(_)
-            | Resolution::FailAttempt(..) => None,
+            | Resolution::FailAttempt(..)
+            | Resolution::QueueExpired(..) => None,
         }
     }
 }
@@ -186,6 +191,7 @@ enum Reason {
     Deadline,
     StopGraceExpired,
     Fail(Outcome),
+    QueueExpired(Outcome),
 }
 
 enum Target {
@@ -214,9 +220,7 @@ impl Reason {
             ResolveReason::Deadline => Ok(Self::Deadline),
             ResolveReason::StopGraceExpired => Ok(Self::StopGraceExpired),
             ResolveReason::Fail { outcome } => Ok(Self::Fail(outcome.clone())),
-            ResolveReason::QueueExpired { .. } => Err(ResolveError::NotImplemented {
-                reason: "QueueExpired",
-            }),
+            ResolveReason::QueueExpired { outcome } => Ok(Self::QueueExpired(outcome.clone())),
             ResolveReason::WaitExpired => unsupported(UnsupportedFeature::Waiting),
             ResolveReason::CollectSatisfied => unsupported(UnsupportedFeature::Broadcast),
             ResolveReason::StreamInterrupted | ResolveReason::StreamIdle => {
@@ -233,6 +237,7 @@ impl Reason {
             Self::Deadline => "Deadline",
             Self::StopGraceExpired => "StopGraceExpired",
             Self::Fail(_) => "Fail",
+            Self::QueueExpired(_) => "QueueExpired",
         }
     }
 
@@ -280,15 +285,48 @@ impl Reason {
             (Self::ProgressMissed, Target::Attempt(attempt)) => {
                 Ok(Resolution::ProgressMissed(attempt, pending()?))
             }
+            (Self::QueueExpired(outcome), Target::Attempt(attempt)) => {
+                final_only()?;
+                Ok(Resolution::QueueExpired(
+                    attempt,
+                    queue_expiry_outcome(&outcome)?,
+                ))
+            }
             (Self::Deadline, Target::Attempt(_)) => Err(wrong_target(A_CALL)),
             (
                 Self::AttemptLost
                 | Self::StopGraceExpired
                 | Self::AttemptTimedOut
-                | Self::ProgressMissed,
+                | Self::ProgressMissed
+                | Self::QueueExpired(_),
                 Target::Call(_),
             ) => Err(wrong_target(AN_ATTEMPT)),
         }
+    }
+}
+
+/// The core decides a queue expiry's outcome from the call's membership: `OVERLOADED` or `NO_RESPONDERS`.
+fn queue_expiry_outcome(outcome: &Outcome) -> Result<DecidedOutcome, ResolveError> {
+    let outcome = DecidedOutcome::parse(outcome)?;
+    match outcome.code() {
+        OutcomeCode::Overloaded | OutcomeCode::NoResponders => Ok(outcome),
+        code @ (OutcomeCode::Unspecified
+        | OutcomeCode::Ok
+        | OutcomeCode::Rejected
+        | OutcomeCode::Throttled
+        | OutcomeCode::Unavailable
+        | OutcomeCode::ResponderLost
+        | OutcomeCode::ResponderFailed
+        | OutcomeCode::AppError
+        | OutcomeCode::DeadlineExceeded
+        | OutcomeCode::Cancelled
+        | OutcomeCode::StreamInterrupted
+        | OutcomeCode::Incomplete
+        | OutcomeCode::IdempotencyConflict
+        | OutcomeCode::ResultExpired
+        | OutcomeCode::Internal) => Err(ResolveError::NotAQueueExpiryOutcome {
+            code: code.as_str_name(),
+        }),
     }
 }
 

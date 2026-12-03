@@ -22,6 +22,7 @@ use redis::Value;
 
 use crate::admission::Admitting;
 use crate::attempt_progress::Renewing;
+use crate::call_listing::CallListing;
 use crate::call_record::stored_call;
 use crate::cancellation::Cancelling;
 use crate::claim::Claiming;
@@ -34,15 +35,17 @@ use crate::contracts::{
 use crate::dispatch::Dispatching;
 use crate::error::{ConnectError, RedisBackendError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
-use crate::expiry::ExpiryClaim;
+use crate::expiry::{ExpiryAck, ExpiryClaim, acknowledged};
 use crate::keys::Keys;
 use crate::layout::{check_migration_target, migration_outcome, parse_layout};
 use crate::membership::{Listing, Registering, deregister_args, group_members, leases, renew_args};
 use crate::nodes::{Heartbeat, live_nodes, node_leave_args};
-use crate::notifications::Notifications;
+use crate::notifications::{Notifications, published};
 use crate::resolution::{Resolving, transition};
 use crate::scripts::{ScriptArgs, ScriptName, Scripts};
 use crate::settings::RedisSettings;
+use crate::stored_result::stored_result;
+use crate::sweeping::Sweeping;
 use crate::time::{NonDecreasing, TimeSource, ts_from_reply};
 
 /// State survives restarts as far as the operator's persistence allows, all nodes share it, and Redis
@@ -99,7 +102,7 @@ impl RedisBackend {
             warn_if_unverified(check_eviction_policy(&mut connection).await?);
             scripts.load_all(&mut connection).await?;
         }
-        let notifications = Notifications::open(&pool, keys.clone())
+        let notifications = Notifications::open(&pool, keys.clone(), settings.pubsub_connections)
             .await
             .map_err(|source| ConnectError::Unreachable { source })?;
         Ok(Self {
@@ -338,12 +341,17 @@ impl Backend for RedisBackend {
         )
     }
 
-    async fn calls(&self, _f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {
-        not_implemented("calls")
+    async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
+        let listing = CallListing::new(f, page)?;
+        listing.page(self.run(ScriptName::Calls, &listing.args()).await?)
     }
 
-    async fn result(&self, _id: &CallId) -> Result<Option<StoredResult>> {
-        not_implemented("result")
+    async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
+        stored_result(
+            id,
+            self.run(ScriptName::Result, &ScriptArgs::new().text(id))
+                .await?,
+        )
     }
 
     async fn dedup_record(
@@ -381,24 +389,39 @@ impl Backend for RedisBackend {
         claim.claimed(self.run(ScriptName::ClaimExpired, &claim.args()).await?)
     }
 
-    async fn ack_expired(&self, _kind: ExpiryKind, _ids: &[ExpiryId]) -> Result<()> {
-        not_implemented("ack_expired")
+    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
+        let Some(ack) = ExpiryAck::new(kind, ids) else {
+            return Ok(());
+        };
+        acknowledged(self.run(ScriptName::AckExpired, &ack.args()).await?)
     }
 
-    async fn sweep(&self, _kind: SweepKind, _batch: u32) -> Result<u64> {
-        not_implemented("sweep")
+    async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        let Some(sweeping) = Sweeping::new(kind, batch, &self.keys)? else {
+            return Ok(0);
+        };
+        sweeping.swept(self.run(sweeping.script(), sweeping.args()).await?)
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
         self.notifications.subscribe(channels).await
     }
 
-    async fn unsubscribe(&self, _channels: &[Channel]) -> Result<()> {
-        not_implemented("unsubscribe")
+    async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {
+        self.notifications.unsubscribe(channels).await
     }
 
-    async fn notify(&self, _channel: Channel, _event: Event) -> Result<()> {
-        not_implemented("notify")
+    async fn notify(&self, channel: Channel, event: Event) -> Result<()> {
+        let published = published(&self.keys, &channel, &event)?;
+        let mut connection = self.pool.connection().await?;
+        connection
+            .query::<()>(
+                redis::cmd("PUBLISH")
+                    .arg(published.channel)
+                    .arg(published.payload),
+            )
+            .await
+            .map_err(command_failed)
     }
 
     async fn put_dek(&self, _dek: WrappedDek) -> Result<()> {

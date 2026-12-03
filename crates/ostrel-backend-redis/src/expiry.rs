@@ -125,6 +125,36 @@ impl ExpiryClaim {
     }
 }
 
+/// Removing entries of one kind by their ids, whether claimed or not. Ids of no entry of the kind change nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExpiryAck<'a> {
+    kind: ExpiryKind,
+    ids: &'a [ExpiryId],
+}
+
+impl<'a> ExpiryAck<'a> {
+    /// None for no ids, which has nothing to remove.
+    pub(crate) fn new(kind: ExpiryKind, ids: &'a [ExpiryId]) -> Option<Self> {
+        (!ids.is_empty()).then_some(Self { kind, ids })
+    }
+
+    pub(crate) fn args(&self) -> ScriptArgs {
+        ScriptArgs::new()
+            .text(self.kind.name())
+            .list(self.ids.iter())
+    }
+}
+
+/// Reads the `ack_expired` script's reply.
+pub(crate) fn acknowledged(reply: Value) -> Result<()> {
+    let mut reply = Fields::new(ScriptName::AckExpired, reply)?;
+    let tag = reply.text()?;
+    if tag != "acked" {
+        return Err(reply.unknown_tag(&tag));
+    }
+    reply.finish()
+}
+
 #[cfg(test)]
 #[path = "expiry_test.rs"]
 mod expiry_test;

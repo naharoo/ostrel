@@ -1,7 +1,8 @@
 local call_id, reason, by = ARGV[1], ARGV[2], ARGV[3]
 local cancelled = {code = ARGV[4]}
 
-local call = load_call(call_id)
+local now = backend_now()
+local call = load_call(call_id, now)
 if not call then
   return {'not_found'}
 end
@@ -12,7 +13,6 @@ local running = call.state == 'RUNNING'
 if running and call.cancelled then
   return {'stopping'}
 end
-local now = backend_now()
 local attempts = claimed_attempts(call)
 redis.call('HSET', call.key, 'cancel', cjson.encode({requested_at = digits(now), reason = reason, by = by}))
 if not running then

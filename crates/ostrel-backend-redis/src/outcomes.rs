@@ -137,6 +137,8 @@ pub(crate) struct ReportedResult {
     running: AttemptOutcome,
     /// The attempt's outcome once it is stopping.
     stopping: AttemptOutcome,
+    /// The response an OK carries, kept as the call's stored result if it wins; empty for every other result.
+    payload: Vec<u8>,
 }
 
 impl ReportedResult {
@@ -186,20 +188,30 @@ impl ReportedResult {
                 AttemptOutcome::of(OutcomeCode::Cancelled, Executed::Unknown),
             ),
         };
+        let payload = match result {
+            AttemptResult::Ok { result } => result.to_vec(),
+            AttemptResult::AppError { .. }
+            | AttemptResult::Failed { .. }
+            | AttemptResult::Cancelled => Vec::new(),
+        };
         Ok(Self {
             identity: replay_identity(result),
             wins,
             running,
             stopping,
+            payload,
         })
     }
 
-    /// Appends the identity, whether the result wins, and the attempt's outcome while running and once stopping.
+    /// Appends the identity, whether the result wins, the attempt's outcome while running and once stopping, and
+    /// the response payload.
     pub(crate) fn push_args(&self, args: ScriptArgs) -> ScriptArgs {
         let args = args
             .bytes(&self.identity)
             .text(if self.wins { "1" } else { "0" });
-        self.stopping.push_args(self.running.push_args(args))
+        self.stopping
+            .push_args(self.running.push_args(args))
+            .bytes(&self.payload)
     }
 }
 

@@ -2,11 +2,11 @@ local kind, call_id, branch, number = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4
 local source = {code = ARGV[5], details = details_of(ARGV[6])}
 local attempt_executed, reason = ARGV[7], ARGV[8]
 
-local call = load_call(call_id)
+local now = backend_now()
+local call = load_call(call_id, now)
 if not call or call.outcome then
   return {'stale'}
 end
-local now = backend_now()
 local attempts = claimed_attempts(call)
 
 -- A call none of whose attempts was claimed completes; a running one keeps running with the pending outcome
@@ -33,6 +33,19 @@ if kind == 'deadline' then
 end
 if kind == 'fail_call' then
   return end_call(false)
+end
+-- A queued attempt whose queue expiry has come ends the call, unless the deadline has come too: then the deadline
+-- handling decides.
+if kind == 'queue_expired' then
+  if call.state ~= 'QUEUED' or branch ~= UNICAST or number ~= call.current_attempt or not call.inv then
+    return {'stale'}
+  end
+  local queue_expires_at = tonumber(redis.call('HGET', keys.inv(call.inv), 'expires_at'))
+  if not queue_expires_at or now < queue_expires_at or now >= call.deadline then
+    return {'stale'}
+  end
+  complete_call(call, attempts, source, false, now)
+  return {'applied'}
 end
 
 local attempt = live_attempt(attempts, branch, number)

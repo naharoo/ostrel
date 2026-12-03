@@ -24,8 +24,14 @@ local keys = {
   members = function(op) return key('members:' .. op) end,
   expiry = function(kind) return key('exp:' .. kind) end,
   call = function(call_id) return key('call:' .. call_id) end,
+  result = function(call_id) return key('call:' .. call_id .. ':result') end,
+  calls = function() return key('calls') end,
   calls_active = function() return key('calls:active') end,
   calls_done = function() return key('calls:done') end,
+  calls_expiry = function() return key('calls:expiry') end,
+  results_expiry = function() return key('results:expiry') end,
+  regs_expiry = function() return key('regs:expiry') end,
+  regs_membership = function() return key('regs:membership') end,
   invs_seq = function() return key('invs:seq') end,
   inv = function(inv_id) return key('inv:' .. inv_id) end,
   queue = function(op, group) return key('q:' .. op .. ':' .. group) end,
@@ -73,6 +79,18 @@ end
 
 local function registration_member(group, reg_id)
   return group .. MEMBER_SEPARATOR .. reg_id
+end
+
+-- Indexes a registration for the sweep that deletes it once its lease ends, with the group and ops its members
+-- entries name: the sweep announces their membership change even when Redis expired the registration itself.
+local function index_registration(reg_id, group, ops, expires_at)
+  redis.call('ZADD', keys.regs_expiry(), expires_at, reg_id)
+  redis.call('HSET', keys.regs_membership(), reg_id, cjson.encode({group, ops}))
+end
+
+local function unindex_registration(reg_id)
+  redis.call('ZREM', keys.regs_expiry(), reg_id)
+  redis.call('HDEL', keys.regs_membership(), reg_id)
 end
 
 -- The revision numbers a contract stores, ascending.
@@ -160,14 +178,28 @@ local function details_of(encoded)
   return encoded
 end
 
--- A unicast call as the transitions of its attempts read it, or nil if it is unknown.
-local function load_call(call_id)
+-- Whether a call whose `expires_at` field holds `expires_at` has expired by `now`: every read treats it as absent.
+local function has_expired(expires_at, now)
+  return expires_at ~= false and expires_at ~= nil and tonumber(expires_at) <= now
+end
+
+-- Deletes every key and index entry of a call, which must have expired.
+local function purge_call(call_id)
+  redis.call('DEL', keys.call(call_id), keys.result(call_id))
+  redis.call('ZREM', keys.calls(), call_id)
+  redis.call('ZREM', keys.calls_done(), call_id)
+  redis.call('ZREM', keys.calls_expiry(), call_id)
+  redis.call('ZREM', keys.results_expiry(), call_id)
+end
+
+-- A unicast call as the transitions of its attempts read it, or nil if it is unknown or has expired by `now`.
+local function load_call(call_id, now)
   local call = keys.call(call_id)
   local f = redis.call('HMGET', call, 'op', 'deadline', 'stop_grace', 'attempt_timeout', 'progress_interval',
     'cancel', 'deadline_applied', 'result_retention', branch_field(UNICAST, 'state'), branch_field(UNICAST, 'current_attempt'),
     branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'), branch_field(UNICAST, 'pending'),
-    branch_field(UNICAST, 'outcome'))
-  if not f[1] then
+    branch_field(UNICAST, 'outcome'), 'expires_at')
+  if not f[1] or has_expired(f[15], now) then
     return nil
   end
   return {id = call_id, key = call, op = f[1], deadline = tonumber(f[2]), stop_grace = tonumber(f[3]),
@@ -250,10 +282,10 @@ local function outcome_row(outcome)
   return {outcome.code, outcome.executed, tonumber(outcome.attempts or '0'), outcome.details or ''}
 end
 
--- Ends the call with `source` as its outcome, deleting its queued invocation and every entry of the call. The call
--- expires once it has kept its result for its result retention; never, if that is beyond the times scripts hold
--- exactly. Returns the outcome.
-local function complete_call(call, attempts, source, won, now)
+-- Ends the call with `source` as its outcome, deleting its queued invocation and every entry of the call, and keeps
+-- its result: the response `payload` of a winning OK, else nothing. The call and its result expire once kept for the
+-- call's result retention; never, if that is beyond the times scripts hold exactly. Returns the outcome.
+local function complete_call(call, attempts, source, won, now, payload)
   local outcome = call_outcome(call, attempts, source, won)
   local json = cjson.encode(outcome)
   if call.inv then
@@ -265,9 +297,15 @@ local function complete_call(call, attempts, source, won, now)
   redis.call('HSET', call.key, 'state', 'COMPLETED', 'outcome', json,
     branch_field(UNICAST, 'state'), 'COMPLETED', branch_field(UNICAST, 'outcome'), json)
   redis.call('HDEL', call.key, branch_field(UNICAST, 'pending'))
+  local result = keys.result(call.id)
+  redis.call('SET', result, payload or '')
   local expires_at = lease_end(now, call.result_retention)
   if expires_at then
     redis.call('HSET', call.key, 'expires_at', digits(expires_at))
+    redis.call('ZADD', keys.calls_expiry(), expires_at, call.id)
+    redis.call('ZADD', keys.results_expiry(), expires_at, call.id)
+    set_native_expiry(call.key, expires_at)
+    set_native_expiry(result, expires_at)
   end
   remove_entries(CALL_ENTRIES, call.id)
   redis.call('ZREM', keys.calls_active(), call.id)
@@ -277,8 +315,9 @@ local function complete_call(call, attempts, source, won, now)
 end
 
 -- Ends a live attempt with `ended` (code, executed, details) and the call with its pending outcome unless the
--- result won, else with `source`. Without retries a call has at most one live attempt, so its end ends the call.
-local function end_attempt_and_call(call, attempts, attempt, ended, source, won, now)
+-- result won, else with `source` and the winning result's `payload`. Without retries a call has at most one live
+-- attempt, so its end ends the call.
+local function end_attempt_and_call(call, attempts, attempt, ended, source, won, now, payload)
   attempt.record.outcome = ended
   attempt.record.ended_at = digits(now)
   save_attempt(call, attempt)
@@ -287,7 +326,11 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
   if call.pending and not won then
     decisive = call.pending
   end
-  complete_call(call, attempts, decisive, won, now)
+  local response = nil
+  if won then
+    response = payload
+  end
+  complete_call(call, attempts, decisive, won, now, response)
 end
 
 -- The first pending outcome wins: `source` becomes the pending outcome only if there is none. One set by an attempt

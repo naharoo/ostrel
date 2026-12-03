@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use crate::tls::connect_error;
 /// dropped is replaced on its next use; behind Sentinel the replacement goes to the primary Sentinel names
 /// then, which follows a failover.
 pub(crate) struct CommandPool {
-    connector: Connector,
+    connector: Arc<Connector>,
     slots: Box<[Mutex<Option<MultiplexedConnection>>]>,
     next: AtomicUsize,
 }
@@ -102,19 +103,15 @@ impl CommandPool {
             slots.push(Mutex::new(Some(connector.connect().await?)));
         }
         Ok(Self {
-            connector,
+            connector: Arc::new(connector),
             slots: slots.into_boxed_slice(),
             next: AtomicUsize::new(0),
         })
     }
 
-    /// A connection outside the pool that hands every message Redis pushes to it to `sender`, for pub/sub.
-    pub(crate) async fn open_push_connection(
-        &self,
-        sender: impl AsyncPushSender,
-    ) -> RedisResult<MultiplexedConnection> {
-        let config = self.connector.config().clone().set_push_sender(sender);
-        self.connector.connect_with(&config).await
+    /// Opens connections outside the pool that hand every message Redis pushes to them to a sender, for pub/sub.
+    pub(crate) fn push_connector(&self) -> PushConnector {
+        PushConnector(Arc::clone(&self.connector))
     }
 
     /// The next connection in turn, re-established first if Redis dropped it.
@@ -148,6 +145,20 @@ impl CommandPool {
 
     async fn discard(&self, slot: usize) {
         self.slot(slot).lock().await.take();
+    }
+}
+
+/// Opens pub/sub connections to the server the pool's connections go to; behind Sentinel, to the current primary.
+#[derive(Clone)]
+pub(crate) struct PushConnector(Arc<Connector>);
+
+impl PushConnector {
+    pub(crate) async fn open(
+        &self,
+        sender: impl AsyncPushSender,
+    ) -> RedisResult<MultiplexedConnection> {
+        let config = self.0.config().clone().set_push_sender(sender);
+        self.0.connect_with(&config).await
     }
 }
 
