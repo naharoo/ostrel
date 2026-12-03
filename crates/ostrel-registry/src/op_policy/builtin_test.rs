@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ostrel_config::{
-    AuthzDefaults, ByteSize, CelExpression, CollectPolicy, Delivery, Dispatch, GroupSelectionMode,
-    Jitter, JsonUnknownFields,
-};
+use ostrel_config::{AuthzDefaults, ByteSize, CelExpression};
+use ostrel_proto::ostrel::collect::Policy as CollectPolicy;
+use ostrel_proto::ostrel::group_selection::Mode as GroupSelectionMode;
+use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, JsonUnknownFields};
 
 use super::*;
 use crate::op_policy::PolicyField;
@@ -90,7 +90,10 @@ fn builtin_authz_rules_are_the_auth_authz_defaults() {
 
 #[test]
 fn builtin_expose_is_internal() {
-    assert_eq!(builtin_policy().expose.value, ["internal"]);
+    assert_eq!(
+        builtin_policy().expose.value,
+        [ostrel_config::DEFAULT_EXPOSE_LABEL]
+    );
 }
 
 #[test]

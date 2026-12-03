@@ -71,7 +71,7 @@ allowed_external_exceptions = ["tonic", "tonic-*"]
 
 [crates.ostrel-config]
 layer = "foundation"
-may_depend_on = []
+may_depend_on = ["ostrel-proto"]
 dev_may_depend_on = []
 
 # port

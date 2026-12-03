@@ -11,6 +11,8 @@ mod duration;
 mod host_port;
 mod load;
 mod op_glob;
+mod parsed;
+mod proto_enum;
 mod schema;
 mod secret;
 #[cfg(test)]

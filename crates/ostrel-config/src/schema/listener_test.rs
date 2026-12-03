@@ -6,11 +6,16 @@ use crate::ByteSize;
 use crate::test_support::{parse_section, section_error};
 
 #[test]
+fn default_expose_label_is_internal() {
+    assert_eq!(DEFAULT_EXPOSE_LABEL, "internal");
+}
+
+#[test]
 fn listener_defaults_match_the_spec() {
     let listener: ListenerConfig =
         parse_section("name: internal\nkind: grpc\nbind: 0.0.0.0:7700\n");
     assert_eq!(listener.tls, None);
-    assert_eq!(listener.expose, ["internal"]);
+    assert_eq!(listener.expose, [DEFAULT_EXPOSE_LABEL]);
     assert!(listener.require_client_auth);
     assert!(listener.accept_user_auth);
     assert_eq!(listener.serve_oauth, None);

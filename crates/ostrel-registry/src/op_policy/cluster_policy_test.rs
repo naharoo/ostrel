@@ -2,16 +2,15 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_config::{
-    AuthzDefaults, BackoffDefaults, CapsConfig, CelExpression, ClusterConfig, Delivery, Dispatch,
-    GroupOverride, Jitter, OpPolicyDefaults, RetryDefaults, RetryOn,
+    AuthzDefaults, BackoffDefaults, CapsConfig, CelExpression, ClusterConfig, GroupOverride,
+    OpPolicyDefaults, RetryDefaults,
 };
-use ostrel_proto::identifiers::{GroupName, GroupNameError, OpId};
+use ostrel_proto::identifiers::{GroupName, OpId};
 use ostrel_proto::ostrel as proto;
+use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, RetryOn};
 
 use super::*;
-use crate::op_policy::{
-    Cap, CapViolation, IdempotencyKeySource, LimitValue, OptionError, OptionErrorKind, PolicyField,
-};
+use crate::op_policy::{Cap, CapViolation, IdempotencyKeySource, LimitValue, PolicyField};
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 
@@ -45,8 +44,11 @@ fn with_overrides(overrides: &[GroupOverride]) -> ClusterPolicy {
 
 fn group_override(ops: &[&str], group: &str, limit: u32) -> GroupOverride {
     GroupOverride {
-        ops: ops.iter().map(|&glob| glob.to_owned()).collect(),
-        group: group.to_owned(),
+        ops: ops
+            .iter()
+            .map(|glob| glob.parse().expect("test op glob is valid"))
+            .collect(),
+        group: group.parse().expect("test group name is valid"),
         group_max_in_flight: limit,
     }
 }
@@ -66,10 +68,6 @@ fn timeout_options(timeout: &str) -> proto::OpOptions {
         timeout: Some(timeout.to_owned()),
         ..proto::OpOptions::default()
     }
-}
-
-fn problems(error: &ClusterPolicyError) -> &[ClusterPolicyProblem] {
-    &error.problems
 }
 
 #[test]
@@ -555,106 +553,12 @@ fn overlapping_overrides_for_one_group_resolve_to_the_lowest_limit() {
 }
 
 #[test]
-fn invalid_cluster_defaults_are_rejected() {
-    let defaults = OpPolicyDefaults {
-        group_selection: ostrel_config::GroupSelectionDefaults {
-            preferred: vec!["Billing".to_owned()],
-            ..ostrel_config::GroupSelectionDefaults::default()
-        },
-        ..OpPolicyDefaults::default()
-    };
-
-    let error = ClusterPolicy::new(
-        &defaults,
-        &AuthzDefaults::default(),
-        &[],
-        &CapsConfig::default(),
-    )
-    .expect_err("cluster defaults are invalid");
-
-    assert_eq!(
-        problems(&error),
-        [ClusterPolicyProblem::InvalidDefault(OptionError {
-            layer: SourceLayer::Cluster,
-            field: PolicyField::GroupSelectionPreferred,
-            kind: OptionErrorKind::InvalidGroupName {
-                text: "Billing".to_owned(),
-                source: GroupNameError::InvalidFirstCharacter { character: 'B' },
-            },
-        })]
-    );
-}
-
-#[test]
-fn group_override_with_an_invalid_group_name_is_rejected() {
-    let error = ClusterPolicy::new(
-        &OpPolicyDefaults::default(),
-        &AuthzDefaults::default(),
-        &[group_override(&["acme.*"], "-billing", 4)],
-        &CapsConfig::default(),
-    )
-    .expect_err("group name is invalid");
-
-    assert_eq!(
-        problems(&error),
-        [ClusterPolicyProblem::InvalidOverrideGroup {
-            index: 0,
-            text: "-billing".to_owned(),
-            source: GroupNameError::InvalidFirstCharacter { character: '-' },
-        }]
-    );
-}
-
-#[test]
-fn group_override_with_an_invalid_glob_is_rejected() {
-    let error = ClusterPolicy::new(
-        &OpPolicyDefaults::default(),
-        &AuthzDefaults::default(),
-        &[
-            group_override(&["acme.*"], "billing", 4),
-            group_override(&["acme.*", ""], "billing", 4),
-        ],
-        &CapsConfig::default(),
-    )
-    .expect_err("glob is invalid");
-
-    assert_eq!(
-        problems(&error),
-        [ClusterPolicyProblem::InvalidOverrideGlob {
-            index: 1,
-            text: String::new(),
-            source: OpGlobError::Empty,
-        }]
-    );
-}
-
-#[test]
 fn group_override_without_ops_applies_to_no_op() {
     let cluster = with_overrides(&[group_override(&[], "billing", 4)]);
 
     let limits = resolve(&cluster, None, None).group_max_in_flight;
 
     assert_eq!(limits.per_group, BTreeMap::new());
-}
-
-#[test]
-fn group_override_glob_with_adjacent_wildcards_is_rejected() {
-    let error = ClusterPolicy::new(
-        &OpPolicyDefaults::default(),
-        &AuthzDefaults::default(),
-        &[group_override(&["acme.**"], "billing", 4)],
-        &CapsConfig::default(),
-    )
-    .expect_err("glob is invalid");
-
-    assert_eq!(
-        problems(&error),
-        [ClusterPolicyProblem::InvalidOverrideGlob {
-            index: 0,
-            text: "acme.**".to_owned(),
-            source: OpGlobError::AdjacentWildcards,
-        }]
-    );
 }
 
 #[test]
@@ -691,15 +595,15 @@ fn cluster_default_exceeding_a_cap_is_rejected() {
     .expect_err("default exceeds max_timeout");
 
     assert_eq!(
-        problems(&error),
-        [ClusterPolicyProblem::DefaultExceedsCap(CapViolation {
+        error.violations,
+        [CapViolation {
             field: PolicyField::Timeout,
             group: None,
             value: LimitValue::Duration(Duration::from_hours(5)),
             cap: Cap::MaxTimeout,
             cap_value: LimitValue::Duration(Duration::from_hours(4)),
             source: SourceLayer::Cluster,
-        })]
+        }]
     );
 }
 
@@ -719,15 +623,15 @@ fn builtin_default_exceeding_a_lowered_cap_is_rejected() {
     .expect_err("builtin timeout exceeds max_timeout");
 
     assert_eq!(
-        problems(&error),
-        [ClusterPolicyProblem::DefaultExceedsCap(CapViolation {
+        error.violations,
+        [CapViolation {
             field: PolicyField::Timeout,
             group: None,
             value: LimitValue::Duration(Duration::from_secs(30)),
             cap: Cap::MaxTimeout,
             cap_value: LimitValue::Duration(Duration::from_secs(10)),
             source: SourceLayer::Builtin,
-        })]
+        }]
     );
 }
 
@@ -766,67 +670,64 @@ fn group_override_exceeding_max_group_max_in_flight_is_rejected() {
     .expect_err("override exceeds the cap");
 
     assert_eq!(
-        problems(&error),
-        [ClusterPolicyProblem::DefaultExceedsCap(CapViolation {
+        error.violations,
+        [CapViolation {
             field: PolicyField::GroupMaxInFlight,
             group: Some(group("shipping")),
             value: LimitValue::Count(51),
             cap: Cap::MaxGroupMaxInFlight,
             cap_value: LimitValue::Count(50),
             source: SourceLayer::GroupOverride,
-        })]
+        }]
     );
 }
 
 #[test]
-fn every_cluster_problem_is_reported_together() {
+fn every_exceeded_cap_is_reported_together() {
+    let caps = CapsConfig {
+        max_group_max_in_flight: 50,
+        ..CapsConfig::default()
+    };
     let defaults = OpPolicyDefaults {
         timeout: Some(Duration::from_hours(5)),
-        group_selection: ostrel_config::GroupSelectionDefaults {
-            preferred: vec!["Billing".to_owned()],
-            ..ostrel_config::GroupSelectionDefaults::default()
-        },
         ..OpPolicyDefaults::default()
     };
 
     let error = ClusterPolicy::new(
         &defaults,
         &AuthzDefaults::default(),
-        &[
-            group_override(&["acme.*"], "Billing", 4),
-            group_override(&["?"], "-x", 4),
-        ],
-        &CapsConfig::default(),
+        &[group_override(&["acme.*"], "shipping", 51)],
+        &caps,
     )
-    .expect_err("cluster policy is invalid");
+    .expect_err("defaults and override exceed their caps");
 
     assert_eq!(
-        problems(&error),
-        [
-            ClusterPolicyProblem::InvalidDefault(OptionError {
-                layer: SourceLayer::Cluster,
-                field: PolicyField::GroupSelectionPreferred,
-                kind: OptionErrorKind::InvalidGroupName {
-                    text: "Billing".to_owned(),
-                    source: GroupNameError::InvalidFirstCharacter { character: 'B' },
+        error,
+        ClusterPolicyError {
+            violations: vec![
+                CapViolation {
+                    field: PolicyField::Timeout,
+                    group: None,
+                    value: LimitValue::Duration(Duration::from_hours(5)),
+                    cap: Cap::MaxTimeout,
+                    cap_value: LimitValue::Duration(Duration::from_hours(4)),
+                    source: SourceLayer::Cluster,
                 },
-            }),
-            ClusterPolicyProblem::InvalidOverrideGroup {
-                index: 0,
-                text: "Billing".to_owned(),
-                source: GroupNameError::InvalidFirstCharacter { character: 'B' },
-            },
-            ClusterPolicyProblem::InvalidOverrideGroup {
-                index: 1,
-                text: "-x".to_owned(),
-                source: GroupNameError::InvalidFirstCharacter { character: '-' },
-            },
-            ClusterPolicyProblem::InvalidOverrideGlob {
-                index: 1,
-                text: "?".to_owned(),
-                source: OpGlobError::InvalidCharacter { character: '?' },
-            },
-        ]
+                CapViolation {
+                    field: PolicyField::GroupMaxInFlight,
+                    group: Some(group("shipping")),
+                    value: LimitValue::Count(51),
+                    cap: Cap::MaxGroupMaxInFlight,
+                    cap_value: LimitValue::Count(50),
+                    source: SourceLayer::GroupOverride,
+                },
+            ]
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "the cluster Op Policy defaults exceed their caps: timeout = 5h (from cluster) exceeds caps.max_timeout = 4h; \
+         group_max_in_flight for group shipping = 51 (from group_override) exceeds caps.max_group_max_in_flight = 50"
     );
 }
 

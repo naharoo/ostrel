@@ -107,3 +107,47 @@ fn literal_matches_only_itself_case_sensitively() {
 fn lone_wildcard_matches_every_op() {
     assert!(glob("*").matches("acme.orders.v1.Orders/Create"));
 }
+
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct Globs {
+    ops: Vec<OpGlob>,
+}
+
+#[test]
+fn deserializes_globs_from_yaml_strings() {
+    let globs: Globs =
+        crate::yaml::from_yaml_str("ops: [\"acme.*\", acme.orders.v1.Orders/Create]\n")
+            .expect("globs are valid");
+
+    assert_eq!(
+        globs,
+        Globs {
+            ops: vec![glob("acme.*"), glob("acme.orders.v1.Orders/Create")]
+        }
+    );
+}
+
+#[test]
+fn invalid_glob_is_a_parse_error_at_its_entry() {
+    let error = crate::yaml::from_yaml_str::<Globs>("ops:\n  - acme.*\n  - acme.**\n")
+        .expect_err("second glob is invalid");
+
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"acme.**\", expected an op glob (`**` is not supported; a single `*` already matches across `.` and `/`)"
+    );
+    assert_eq!(
+        error.location(),
+        Some(crate::Location { line: 3, column: 5 })
+    );
+}
+
+#[test]
+fn empty_glob_is_a_parse_error() {
+    let error = crate::yaml::from_yaml_str::<Globs>("ops: [\"\"]\n").expect_err("glob is empty");
+
+    assert_eq!(
+        error.message(),
+        "invalid value: string \"\", expected an op glob (an op glob must not be empty)"
+    );
+}
