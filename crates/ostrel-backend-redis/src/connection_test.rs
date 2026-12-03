@@ -209,7 +209,7 @@ async fn a_push_connection_hands_published_messages_to_its_sender_outside_the_po
     let pool = open(&redis, 1, TIMEOUT).await;
     let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
 
-    let mut connection = pool.open_push_connection(sender).await.unwrap();
+    let mut connection = pool.push_connector().open(sender).await.unwrap();
     connection.subscribe("news").await.unwrap();
     redis::cmd("PUBLISH")
         .arg("news")

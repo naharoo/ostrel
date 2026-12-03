@@ -21,6 +21,8 @@ pub struct RedisSettings {
     pub(crate) target: RedisTarget,
     pub(crate) key_prefix: KeyPrefix,
     pub(crate) pool_size: NonZeroU32,
+    /// How many connections the node's subscriptions are spread over.
+    pub(crate) pubsub_connections: NonZeroU32,
     pub(crate) command_timeout: Duration,
 }
 
@@ -82,6 +84,8 @@ pub enum SettingsError {
     KeyPrefix(#[from] KeyPrefixError),
     #[error("backend.redis.pool_size must be at least 1")]
     ZeroPoolSize,
+    #[error("backend.redis.pubsub_connections must be at least 1")]
+    ZeroPubsubConnections,
     #[error("backend.redis.command_timeout must be positive")]
     ZeroCommandTimeout,
     #[error("backend.redis.mode sentinel needs backend.redis.sentinel")]
@@ -98,6 +102,7 @@ pub enum SettingsError {
 }
 
 impl RedisSettings {
+    /// Settings with one pub/sub connection; see [`RedisSettings::with_pubsub_connections`].
     pub fn new(
         target: RedisTarget,
         key_prefix: KeyPrefix,
@@ -111,8 +116,18 @@ impl RedisSettings {
             target,
             key_prefix,
             pool_size,
+            pubsub_connections: NonZeroU32::MIN,
             command_timeout,
         })
+    }
+
+    /// Spreads the node's subscriptions over `connections` pub/sub connections.
+    #[must_use]
+    pub fn with_pubsub_connections(self, connections: NonZeroU32) -> Self {
+        Self {
+            pubsub_connections: connections,
+            ..self
+        }
     }
 
     /// Settings from the `backend.redis` config section, reading its secrets from `secrets`.
@@ -131,12 +146,15 @@ impl RedisSettings {
             (RedisMode::Sentinel, None) => return Err(SettingsError::SentinelSectionMissing),
             (RedisMode::Standalone, Some(_)) => return Err(SettingsError::SentinelSectionUnused),
         };
-        Self::new(
+        let pubsub_connections = NonZeroU32::new(config.pubsub_connections)
+            .ok_or(SettingsError::ZeroPubsubConnections)?;
+        Ok(Self::new(
             target,
             KeyPrefix::new(config.key_prefix.clone())?,
             NonZeroU32::new(config.pool_size).ok_or(SettingsError::ZeroPoolSize)?,
             config.command_timeout.into(),
-        )
+        )?
+        .with_pubsub_connections(pubsub_connections))
     }
 
     /// How the node's connections to Redis travel, for the startup warning [`Transport::warning`] gives.

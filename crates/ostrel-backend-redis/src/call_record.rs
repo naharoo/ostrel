@@ -12,17 +12,33 @@ use crate::outcomes::{call_outcome, read_outcome};
 use crate::reply::Fields;
 use crate::scripts::ScriptName;
 
+/// Every call state.
+pub(crate) const CALL_STATES: [CallState; 6] = [
+    CallState::Admitted,
+    CallState::Waiting,
+    CallState::Queued,
+    CallState::Running,
+    CallState::Backoff,
+    CallState::Completed,
+];
+
 /// The name scripts store a call or branch state under.
-pub(crate) fn call_state(name: &str) -> Option<CallState> {
-    match name {
-        "ADMITTED" => Some(CallState::Admitted),
-        "WAITING" => Some(CallState::Waiting),
-        "QUEUED" => Some(CallState::Queued),
-        "RUNNING" => Some(CallState::Running),
-        "BACKOFF" => Some(CallState::Backoff),
-        "COMPLETED" => Some(CallState::Completed),
-        _ => None,
+pub(crate) fn state_name(state: CallState) -> &'static str {
+    match state {
+        CallState::Admitted => "ADMITTED",
+        CallState::Waiting => "WAITING",
+        CallState::Queued => "QUEUED",
+        CallState::Running => "RUNNING",
+        CallState::Backoff => "BACKOFF",
+        CallState::Completed => "COMPLETED",
     }
+}
+
+/// The call state stored under `name`.
+pub(crate) fn call_state(name: &str) -> Option<CallState> {
+    CALL_STATES
+        .into_iter()
+        .find(|state| state_name(*state) == name)
 }
 
 /// Reads the `call` script's reply: `absent`, or `call, record, admitted_at, deadline, state, [outcome],

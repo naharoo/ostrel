@@ -1,7 +1,7 @@
 local call = keys.call(ARGV[1])
 local stored = redis.call('HMGET', call, 'init', 'admitted_at', 'deadline', 'state', 'cancel', 'progress',
   'expires_at')
-if not stored[1] then
+if not stored[1] or has_expired(stored[7], backend_now()) then
   return {'absent'}
 end
 

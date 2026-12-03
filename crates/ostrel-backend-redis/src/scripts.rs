@@ -36,11 +36,18 @@ pub(crate) enum ScriptName {
     Progress,
     Cancel,
     ClaimExpired,
+    Result,
+    AckExpired,
+    SweepCalls,
+    SweepResults,
+    SweepRegistrations,
+    SweepNodes,
+    Calls,
 }
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 24] = [
+    pub(crate) const ALL: [Self; 31] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -65,6 +72,13 @@ impl ScriptName {
         Self::Progress,
         Self::Cancel,
         Self::ClaimExpired,
+        Self::Result,
+        Self::AckExpired,
+        Self::SweepCalls,
+        Self::SweepResults,
+        Self::SweepRegistrations,
+        Self::SweepNodes,
+        Self::Calls,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -93,6 +107,13 @@ impl ScriptName {
             Self::Progress => "progress",
             Self::Cancel => "cancel",
             Self::ClaimExpired => "claim_expired",
+            Self::Result => "result",
+            Self::AckExpired => "ack_expired",
+            Self::SweepCalls => "sweep_calls",
+            Self::SweepResults => "sweep_results",
+            Self::SweepRegistrations => "sweep_registrations",
+            Self::SweepNodes => "sweep_nodes",
+            Self::Calls => "calls",
         }
     }
 
@@ -122,6 +143,13 @@ impl ScriptName {
             Self::Progress => include_str!("scripts/progress.lua"),
             Self::Cancel => include_str!("scripts/cancel.lua"),
             Self::ClaimExpired => include_str!("scripts/claim_expired.lua"),
+            Self::Result => include_str!("scripts/result.lua"),
+            Self::AckExpired => include_str!("scripts/ack_expired.lua"),
+            Self::SweepCalls => include_str!("scripts/sweep_calls.lua"),
+            Self::SweepResults => include_str!("scripts/sweep_results.lua"),
+            Self::SweepRegistrations => include_str!("scripts/sweep_registrations.lua"),
+            Self::SweepNodes => include_str!("scripts/sweep_nodes.lua"),
+            Self::Calls => include_str!("scripts/calls.lua"),
         }
     }
 

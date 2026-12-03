@@ -145,8 +145,9 @@ impl<'c> Admitting<'c> {
     }
 
     /// The call, its encoded record, its deadline, and its dispatch grace, attempt timers, stop grace and result
-    /// retention in microseconds, an absent timer as empty text. A stop grace or retention of any length is kept: one
-    /// that would end beyond the time range never ends.
+    /// retention in microseconds, an absent timer as empty text, then the tenant, scope and client id the calls
+    /// listing filters on, which scripts cannot read from the encoded record. A stop grace or retention of any length
+    /// is kept: one that would end beyond the time range never ends.
     pub(crate) fn args(&self) -> ScriptArgs {
         let micros =
             |timer: Option<Duration>| timer.map_or_default(|timer| timer.as_micros().to_string());
@@ -160,6 +161,9 @@ impl<'c> Admitting<'c> {
             .text(micros(self.progress_interval))
             .text(micros(self.stop_grace))
             .text(self.result_retention.as_micros())
+            .text(&self.call.record.tenant)
+            .text(&self.call.record.scope)
+            .text(&self.call.record.client_id)
     }
 
     /// A call id admitted already is a replay when it was admitted with the same record, deadline and dispatch

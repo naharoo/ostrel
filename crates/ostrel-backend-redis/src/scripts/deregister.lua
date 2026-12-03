@@ -2,6 +2,7 @@ local reg_id, channel = ARGV[1], ARGV[2]
 local reg = keys.reg(reg_id)
 local stored = redis.call('HMGET', reg, 'group', 'ops', 'expires_at')
 redis.call('ZREM', keys.regs(), reg_id)
+unindex_registration(reg_id)
 if not stored[1] then
   return {'ok'}
 end

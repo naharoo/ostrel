@@ -1252,7 +1252,8 @@ async fn run_call(redis: &TestRedis, backend: &RedisBackend, call: &NewCall) -> 
 async fn completing_a_running_call_releases_its_attempt_and_moves_it_to_the_completed_calls() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
-    let call = sample_call();
+    let mut call = sample_call();
+    call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
     let attempt = run_call(&redis, &backend, &call).await;
 
     let completion = backend
@@ -1339,7 +1340,8 @@ async fn a_completed_call_keeps_its_response_payload_and_expires_natively_with_i
 async fn a_declared_error_payload_of_any_bytes_is_read_back_as_stored() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
-    let call = sample_call();
+    let mut call = sample_call();
+    call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
     let attempt = run_call(&redis, &backend, &call).await;
     let every_byte: Vec<u8> = (0..=255).collect();
     let declared = ostrel_proto::ostrel::gateway::v1::AppError {

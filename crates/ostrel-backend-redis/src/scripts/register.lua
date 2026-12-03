@@ -36,6 +36,7 @@ redis.call('HSET', reg, 'session', session, 'node', node_id, 'group', group, 'op
   'lease_ttl', lease_ttl, 'expires_at', digits(expires_at))
 set_native_expiry(reg, expires_at)
 redis.call('ZADD', keys.regs(), 0, reg_id)
+index_registration(reg_id, group, ops, expires_at)
 for _, op in ipairs(ops) do
   redis.call('ZADD', keys.members(op), expires_at, registration_member(group, reg_id))
   publish(channel, {event = 'MembershipChanged', op = op})

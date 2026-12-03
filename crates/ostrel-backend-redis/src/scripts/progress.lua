@@ -18,7 +18,7 @@ end
 -- Renews a live attempt whose lease has not ended and moves it to the entry's Session and node. Only a progress
 -- report re-arms the attempt's Progress entry, and only while the attempt is not stopping.
 local function renew(entry)
-  local call = load_call(entry.call_id)
+  local call = load_call(entry.call_id, now)
   if not call or call.outcome then
     return {'gone'}
   end

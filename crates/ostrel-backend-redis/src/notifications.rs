@@ -1,18 +1,25 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
+use std::num::NonZeroU32;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use futures_core::Stream;
-use ostrel_backend::types::{CallState, Channel, Event, EventStream, QueueGroup, Seq};
+use ostrel_backend::types::{
+    CallState, Channel, Event, EventStream, QueueGroup, Seq, StreamDirection, StreamRef,
+};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef};
 use redis::aio::MultiplexedConnection;
 use redis::{Msg, PushInfo, RedisResult};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
-use crate::call_record::call_state;
-use crate::connection::CommandPool;
+use crate::call_record::{call_state, state_name};
+use crate::connection::{CommandPool, PushConnector};
 use crate::error::command_failed;
 use crate::keys::Keys;
 
@@ -20,30 +27,162 @@ use crate::keys::Keys;
 /// so a subscriber that falls behind loses some and converges by polling.
 const INBOX_CAPACITY: usize = 1024;
 
-/// The node's pub/sub connection and the subscriptions it feeds. Scripts publish each notification as a JSON
-/// object of text fields, tagged by `event`, on the Redis channel of its notification channel.
+/// How long a dropped pub/sub connection waits before its second attempt to reopen, doubling after each failed one
+/// up to [`LAST_REOPEN_DELAY`]. The first attempt is immediate.
+const FIRST_REOPEN_DELAY: Duration = Duration::from_millis(100);
+const LAST_REOPEN_DELAY: Duration = Duration::from_secs(5);
+
+/// The node's pub/sub connections and the subscriptions they feed. Scripts publish each notification as a JSON
+/// object of text fields, tagged by `event`, on the Redis channel of its notification channel. Each Redis channel
+/// is subscribed on one of the connections, picked by its name.
+///
+/// Redis forgets a connection's subscriptions when the connection drops, and delivers nothing published until it
+/// is subscribed again. Each connection is therefore reopened as soon as it drops, by a task this owns, and
+/// subscribes again to every channel an open subscription holds. Subscribing, unsubscribing and resubscribing take
+/// turns, so the channels Redis delivers always are the channels the subscriptions hold.
 pub(crate) struct Notifications {
-    connection: MultiplexedConnection,
+    connections: Box<[Arc<PubSubConnection>]>,
     hub: Arc<Hub>,
     keys: Keys,
+    changes: Arc<tokio::sync::Mutex<()>>,
+    reopening: Box<[JoinHandle<()>]>,
 }
 
-impl Notifications {
-    /// Opens the pub/sub connection. Redis pushes every message to it, which the hub hands to the
-    /// subscriptions of the message's channel.
-    pub(crate) async fn open(pool: &CommandPool, keys: Keys) -> RedisResult<Self> {
-        let hub = Arc::new(Hub::default());
-        let receiving = Arc::clone(&hub);
-        let connection = pool
-            .open_push_connection(move |push: PushInfo| {
-                receiving.receive(push);
+/// One pub/sub connection: absent while it is being reopened.
+struct PubSubConnection {
+    index: usize,
+    count: NonZeroU32,
+    connection: Mutex<Option<MultiplexedConnection>>,
+    /// Counts the connections opened, so the drop of a connection already replaced is not mistaken for the drop of
+    /// the current one.
+    generation: AtomicU64,
+    dropped: Notify,
+}
+
+impl PubSubConnection {
+    /// Connection `index` of `count`, not open yet.
+    fn new(index: usize, count: NonZeroU32) -> Arc<Self> {
+        Arc::new(Self {
+            index,
+            count,
+            connection: Mutex::new(None),
+            generation: AtomicU64::new(0),
+            dropped: Notify::new(),
+        })
+    }
+
+    /// Signals that the connection opened as `generation` dropped, unless a later one replaced it.
+    fn signal_drop(&self, generation: u64) {
+        if self.generation.load(Ordering::SeqCst) == generation {
+            self.dropped.notify_one();
+        }
+    }
+
+    /// A connection is only ever replaced whole, which a panic cannot leave inconsistent, so a poisoned one is used
+    /// as it is.
+    fn current(&self) -> Option<MultiplexedConnection> {
+        self.connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn replace(&self, connection: Option<MultiplexedConnection>) {
+        *self
+            .connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = connection;
+    }
+
+    /// The channels of `names` this connection subscribes to.
+    fn own<'n>(&self, names: &'n [String]) -> Vec<&'n String> {
+        names
+            .iter()
+            .filter(|name| connection_of(name, self.count) == self.index)
+            .collect()
+    }
+
+    /// Opens a connection whose messages go to `hub` and whose drop is signalled, and subscribes it to the channels
+    /// of `names` it owns.
+    async fn open(
+        self: &Arc<Self>,
+        connector: &PushConnector,
+        hub: &Arc<Hub>,
+        names: &[String],
+    ) -> RedisResult<()> {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let receiving = Arc::clone(hub);
+        let watched = Arc::downgrade(self);
+        let mut connection = connector
+            .open(move |push: PushInfo| {
+                on_push(push, &receiving, &watched, generation);
                 Ok::<(), Infallible>(())
             })
             .await?;
+        let owned = self.own(names);
+        if !owned.is_empty() {
+            connection.subscribe(&owned).await?;
+        }
+        self.replace(Some(connection));
+        Ok(())
+    }
+}
+
+/// Hands a message Redis pushes to `hub`, or signals the drop of the connection opened as `generation`. The
+/// connection is watched weakly, so its own driver does not keep it alive.
+fn on_push(push: PushInfo, hub: &Hub, watched: &Weak<PubSubConnection>, generation: u64) {
+    if push.kind != redis::PushKind::Disconnection {
+        hub.receive(push);
+    } else if let Some(watched) = watched.upgrade() {
+        watched.signal_drop(generation);
+    }
+}
+
+/// Which of `count` pub/sub connections subscribes to the Redis channel `name`: FNV-1a of the name, so the choice
+/// never changes while the node runs.
+pub(crate) fn connection_of(name: &str, count: NonZeroU32) -> usize {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let hash = name.bytes().fold(OFFSET_BASIS, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+    });
+    usize::try_from(hash % u64::from(count.get())).unwrap_or(0)
+}
+
+impl Notifications {
+    /// Opens `count` pub/sub connections. Redis pushes every message to them, which the hub hands to the
+    /// subscriptions of the message's channel.
+    pub(crate) async fn open(
+        pool: &CommandPool,
+        keys: Keys,
+        count: NonZeroU32,
+    ) -> RedisResult<Self> {
+        let hub = Arc::new(Hub::default());
+        let connector = pool.push_connector();
+        let changes = Arc::new(tokio::sync::Mutex::new(()));
+        let mut connections = Vec::new();
+        for index in 0..usize::try_from(count.get()).unwrap_or(usize::MAX) {
+            let connection = PubSubConnection::new(index, count);
+            connection.open(&connector, &hub, &[]).await?;
+            connections.push(connection);
+        }
+        let reopening = connections
+            .iter()
+            .map(|connection| {
+                tokio::spawn(keep_open(
+                    Arc::clone(connection),
+                    connector.clone(),
+                    Arc::clone(&hub),
+                    Arc::clone(&changes),
+                ))
+            })
+            .collect();
         Ok(Self {
-            connection,
+            connections: connections.into_boxed_slice(),
             hub,
             keys,
+            changes,
+            reopening,
         })
     }
 
@@ -54,22 +193,139 @@ impl Notifications {
                 detail: "a subscription needs at least one channel".to_owned(),
             });
         }
-        let names: Vec<String> = channels
-            .iter()
-            .map(|channel| self.keys.channel(channel))
-            .collect();
-        let subscription = Arc::new(Subscription {
-            channels: names.clone(),
-            inbox: Mutex::new(Inbox::default()),
-        });
+        let names = self.names(channels);
+        let subscription = Subscription::new(names.clone());
+        let _turn = self.changes.lock().await;
         self.hub.add(&subscription);
-        self.connection
-            .clone()
-            .subscribe(&names)
-            .await
-            .map_err(command_failed)?;
+        for connection in &self.connections {
+            let owned = connection.own(&names);
+            if let Some(mut current) = connection.current()
+                && !owned.is_empty()
+            {
+                current.subscribe(&owned).await.map_err(command_failed)?;
+            }
+        }
         Ok(Box::pin(Subscriber(subscription)))
     }
+
+    /// Stops delivering `channels` to every open subscription, which keep their other channels and the events
+    /// already delivered.
+    pub(crate) async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {
+        if channels.is_empty() {
+            return Err(BackendError::Invalid {
+                detail: "an unsubscribe needs at least one channel".to_owned(),
+            });
+        }
+        let names = self.names(channels);
+        let _turn = self.changes.lock().await;
+        self.hub.remove_channels(&names);
+        for connection in &self.connections {
+            let owned = connection.own(&names);
+            if let Some(mut current) = connection.current()
+                && !owned.is_empty()
+            {
+                current.unsubscribe(&owned).await.map_err(command_failed)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn names(&self, channels: &[Channel]) -> Vec<String> {
+        channels
+            .iter()
+            .map(|channel| self.keys.channel(channel))
+            .collect()
+    }
+}
+
+impl Drop for Notifications {
+    fn drop(&mut self) {
+        for task in &self.reopening {
+            task.abort();
+        }
+    }
+}
+
+/// Reopens `connection` each time it drops, trying again after a growing delay until it opens, and subscribes it to
+/// every channel an open subscription holds.
+async fn keep_open(
+    connection: Arc<PubSubConnection>,
+    connector: PushConnector,
+    hub: Arc<Hub>,
+    changes: Arc<tokio::sync::Mutex<()>>,
+) {
+    loop {
+        connection.dropped.notified().await;
+        connection.replace(None);
+        tracing::warn!(
+            connection = connection.index,
+            "the Redis pub/sub connection dropped; reopening it"
+        );
+        let mut delay = FIRST_REOPEN_DELAY;
+        loop {
+            let reopened = {
+                let _turn = changes.lock().await;
+                let names: Vec<String> = hub.channels().into_iter().collect();
+                connection.open(&connector, &hub, &names).await
+            };
+            match reopened {
+                Ok(()) => break,
+                Err(error) => {
+                    tracing::warn!(
+                        connection = connection.index,
+                        error = %error,
+                        retry_in = ?delay,
+                        "cannot reopen the Redis pub/sub connection"
+                    );
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(LAST_REOPEN_DELAY);
+                }
+            }
+        }
+        tracing::info!(
+            connection = connection.index,
+            "reopened the Redis pub/sub connection"
+        );
+    }
+}
+
+/// A notification a node sends: its Redis channel and its payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Published {
+    pub(crate) channel: String,
+    pub(crate) payload: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub(crate) enum NotifyError {
+    #[error("channel {channel} does not carry {event:?}")]
+    NotCarried { channel: Channel, event: Box<Event> },
+}
+
+impl From<NotifyError> for BackendError {
+    fn from(error: NotifyError) -> Self {
+        Self::Invalid {
+            detail: error.to_string(),
+        }
+    }
+}
+
+/// What publishing `event` on `channel` sends, as scripts publish it; an event the channel does not carry is refused.
+pub(crate) fn published(
+    keys: &Keys,
+    channel: &Channel,
+    event: &Event,
+) -> Result<Published, NotifyError> {
+    if !channel.carries(event) {
+        return Err(NotifyError::NotCarried {
+            channel: channel.clone(),
+            event: Box::new(event.clone()),
+        });
+    }
+    Ok(Published {
+        channel: keys.channel(channel),
+        payload: encode_event(event),
+    })
 }
 
 /// The open subscriptions. A subscription closes when its stream is dropped.
@@ -91,6 +347,30 @@ impl Hub {
         self.subscriptions().push(Arc::downgrade(subscription));
     }
 
+    /// The subscriptions whose stream is still held; the others are forgotten.
+    fn open(&self) -> Vec<Arc<Subscription>> {
+        let mut subscriptions = self.subscriptions();
+        subscriptions.retain(|subscription| subscription.strong_count() > 0);
+        subscriptions.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Every channel an open subscription holds.
+    fn channels(&self) -> BTreeSet<String> {
+        self.open()
+            .iter()
+            .flat_map(|subscription| subscription.channels().clone())
+            .collect()
+    }
+
+    /// Stops delivering `names` to every open subscription.
+    fn remove_channels(&self, names: &[String]) {
+        for subscription in self.open() {
+            subscription
+                .channels()
+                .retain(|channel| !names.contains(channel));
+        }
+    }
+
     /// Delivers a published message to the subscriptions of its channel. Anything else Redis pushes, such as
     /// subscription confirmations, carries no event.
     fn receive(&self, push: PushInfo) {
@@ -109,15 +389,11 @@ impl Hub {
     }
 
     fn publish(&self, channel: &str, event: &Event) {
-        self.subscriptions().retain(|subscription| {
-            let Some(subscription) = subscription.upgrade() else {
-                return false;
-            };
-            if subscription.channels.iter().any(|name| name == channel) {
+        for subscription in self.open() {
+            if subscription.holds(channel) {
                 subscription.deliver(event);
             }
-            true
-        });
+        }
     }
 }
 
@@ -134,38 +410,115 @@ pub(crate) enum EventPayloadError {
     UnknownEvent { event: String },
 }
 
+/// The names scripts and nodes publish events under, in their `event` field.
+const CONTRACTS_CHANGED: &str = "ContractsChanged";
+const MEMBERSHIP_CHANGED: &str = "MembershipChanged";
+const ENQUEUED: &str = "Enqueued";
+const CALL_CHANGED: &str = "CallChanged";
+const CANCEL_ATTEMPT: &str = "CancelAttempt";
+const STREAM_ACTIVITY: &str = "StreamActivity";
+
+/// The fields of a published event.
+const EVENT: &str = "event";
+const SEQ: &str = "seq";
+const OP: &str = "op";
+const GROUP: &str = "group";
+const CALL_ID: &str = "call_id";
+const STATE: &str = "state";
+const BRANCH: &str = "branch";
+const ATTEMPT: &str = "attempt";
+const REASON: &str = "reason";
+const DIRECTION: &str = "direction";
+
+/// Every stream direction.
+const STREAM_DIRECTIONS: [StreamDirection; 2] = [StreamDirection::Up, StreamDirection::Down];
+
+/// The name a stream direction is published under, as its stream keys spell it.
+fn direction_name(direction: StreamDirection) -> &'static str {
+    match direction {
+        StreamDirection::Up => "up",
+        StreamDirection::Down => "down",
+    }
+}
+
 /// Reads a notification as scripts publish it.
 pub(crate) fn decode_event(payload: &[u8]) -> Result<Event, EventPayloadError> {
     let fields: BTreeMap<String, String> =
         serde_json::from_slice(payload).map_err(|_not_fields| EventPayloadError::NotFields)?;
-    let event = field(&fields, "event")?;
+    let event = field(&fields, EVENT)?;
     match event {
-        "ContractsChanged" => Ok(Event::ContractsChanged {
-            seq: Seq::from(parsed::<u64>(&fields, "seq")?),
+        CONTRACTS_CHANGED => Ok(Event::ContractsChanged {
+            seq: Seq::from(parsed::<u64>(&fields, SEQ)?),
         }),
-        "MembershipChanged" => Ok(Event::MembershipChanged {
-            op: parsed(&fields, "op")?,
+        MEMBERSHIP_CHANGED => Ok(Event::MembershipChanged {
+            op: parsed(&fields, OP)?,
         }),
-        "Enqueued" => Ok(Event::Enqueued {
-            op: parsed(&fields, "op")?,
+        ENQUEUED => Ok(Event::Enqueued {
+            op: parsed(&fields, OP)?,
             group: queue_group(&fields)?,
         }),
-        "CallChanged" => Ok(Event::CallChanged {
-            call_id: parsed(&fields, "call_id")?,
+        CALL_CHANGED => Ok(Event::CallChanged {
+            call_id: parsed(&fields, CALL_ID)?,
             state: state(&fields)?,
         }),
-        "CancelAttempt" => Ok(Event::CancelAttempt {
+        CANCEL_ATTEMPT => Ok(Event::CancelAttempt {
             attempt: AttemptRef {
-                call_id: parsed(&fields, "call_id")?,
-                branch: parsed(&fields, "branch")?,
+                call_id: parsed(&fields, CALL_ID)?,
+                branch: parsed(&fields, BRANCH)?,
                 attempt: attempt_number(&fields)?,
             },
-            reason: field(&fields, "reason")?.to_owned(),
+            reason: field(&fields, REASON)?.to_owned(),
+        }),
+        STREAM_ACTIVITY => Ok(Event::StreamActivity {
+            stream: StreamRef {
+                call_id: parsed(&fields, CALL_ID)?,
+                direction: direction(&fields)?,
+            },
         }),
         _ => Err(EventPayloadError::UnknownEvent {
             event: event.to_owned(),
         }),
     }
+}
+
+/// Writes a notification as scripts publish it.
+#[expect(
+    clippy::expect_used,
+    reason = "a map of text to text always serialises to JSON"
+)]
+pub(crate) fn encode_event(event: &Event) -> Vec<u8> {
+    let fields: BTreeMap<&str, String> = match event {
+        Event::ContractsChanged { seq } => BTreeMap::from([
+            (EVENT, CONTRACTS_CHANGED.to_owned()),
+            (SEQ, seq.to_string()),
+        ]),
+        Event::MembershipChanged { op } => {
+            BTreeMap::from([(EVENT, MEMBERSHIP_CHANGED.to_owned()), (OP, op.to_string())])
+        }
+        Event::Enqueued { op, group } => BTreeMap::from([
+            (EVENT, ENQUEUED.to_owned()),
+            (OP, op.to_string()),
+            (GROUP, group.to_string()),
+        ]),
+        Event::CallChanged { call_id, state } => BTreeMap::from([
+            (EVENT, CALL_CHANGED.to_owned()),
+            (CALL_ID, call_id.to_string()),
+            (STATE, state_name(*state).to_owned()),
+        ]),
+        Event::CancelAttempt { attempt, reason } => BTreeMap::from([
+            (EVENT, CANCEL_ATTEMPT.to_owned()),
+            (CALL_ID, attempt.call_id.to_string()),
+            (BRANCH, attempt.branch.to_string()),
+            (ATTEMPT, attempt.attempt.to_string()),
+            (REASON, reason.clone()),
+        ]),
+        Event::StreamActivity { stream } => BTreeMap::from([
+            (EVENT, STREAM_ACTIVITY.to_owned()),
+            (CALL_ID, stream.call_id.to_string()),
+            (DIRECTION, direction_name(stream.direction).to_owned()),
+        ]),
+    };
+    serde_json::to_vec(&fields).expect("text fields serialise to JSON")
 }
 
 fn field<'f>(
@@ -180,26 +533,37 @@ fn field<'f>(
 
 /// The unassigned queue's text form is `*`.
 fn queue_group(fields: &BTreeMap<String, String>) -> Result<QueueGroup, EventPayloadError> {
-    if field(fields, "group")? == QueueGroup::Unassigned.to_string() {
+    if field(fields, GROUP)? == QueueGroup::Unassigned.to_string() {
         return Ok(QueueGroup::Unassigned);
     }
-    parsed(fields, "group").map(QueueGroup::Group)
+    parsed(fields, GROUP).map(QueueGroup::Group)
 }
 
 fn attempt_number(fields: &BTreeMap<String, String>) -> Result<AttemptNumber, EventPayloadError> {
-    let number: u32 = parsed(fields, "attempt")?;
+    let number: u32 = parsed(fields, ATTEMPT)?;
     AttemptNumber::try_from(number).map_err(|_zero| EventPayloadError::InvalidField {
-        field: "attempt",
+        field: ATTEMPT,
         value: number.to_string(),
     })
 }
 
 fn state(fields: &BTreeMap<String, String>) -> Result<CallState, EventPayloadError> {
-    let name = field(fields, "state")?;
+    let name = field(fields, STATE)?;
     call_state(name).ok_or_else(|| EventPayloadError::InvalidField {
-        field: "state",
+        field: STATE,
         value: name.to_owned(),
     })
+}
+
+fn direction(fields: &BTreeMap<String, String>) -> Result<StreamDirection, EventPayloadError> {
+    let name = field(fields, DIRECTION)?;
+    STREAM_DIRECTIONS
+        .into_iter()
+        .find(|direction| direction_name(*direction) == name)
+        .ok_or_else(|| EventPayloadError::InvalidField {
+            field: DIRECTION,
+            value: name.to_owned(),
+        })
 }
 
 fn parsed<T: std::str::FromStr>(
@@ -218,7 +582,7 @@ fn parsed<T: std::str::FromStr>(
 #[derive(Debug)]
 struct Subscription {
     /// The Redis channels, prefixed.
-    channels: Vec<String>,
+    channels: Mutex<Vec<String>>,
     inbox: Mutex<Inbox>,
 }
 
@@ -229,6 +593,23 @@ struct Inbox {
 }
 
 impl Subscription {
+    fn new(channels: Vec<String>) -> Arc<Self> {
+        Arc::new(Self {
+            channels: Mutex::new(channels),
+            inbox: Mutex::new(Inbox::default()),
+        })
+    }
+
+    /// A channel list is only ever filtered, which a panic cannot leave inconsistent, so a poisoned one is used as
+    /// it is.
+    fn channels(&self) -> MutexGuard<'_, Vec<String>> {
+        self.channels.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn holds(&self, channel: &str) -> bool {
+        self.channels().iter().any(|name| name == channel)
+    }
+
     /// An inbox holds only events and a waker, which a panic cannot leave inconsistent, so a poisoned inbox is
     /// used as it is.
     fn inbox(&self) -> MutexGuard<'_, Inbox> {

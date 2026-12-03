@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::error::RedisBackendError;
@@ -238,7 +238,7 @@ fn a_listing_reply_the_adapter_does_not_know_is_unexpected() {
         ),
         (
             Value::Array(vec![row("c_x", "QUEUED", Vec::new())]),
-            "ostrel_proto::identifiers::CallId",
+            "a call id",
             "bulk-string('\"c_x\"')",
         ),
     ];

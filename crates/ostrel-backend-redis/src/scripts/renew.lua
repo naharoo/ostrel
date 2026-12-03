@@ -27,7 +27,9 @@ for i = 1, count do
     local reg = keys.reg(reg_id)
     redis.call('HSET', reg, 'advertised_credits', renewal[2], 'expires_at', digits(expires_at))
     set_native_expiry(reg, expires_at)
-    for _, op in ipairs(cjson.decode(renewal[5])) do
+    local ops = cjson.decode(renewal[5])
+    index_registration(reg_id, renewal[4], ops, expires_at)
+    for _, op in ipairs(ops) do
       redis.call('ZADD', keys.members(op), expires_at, registration_member(renewal[4], reg_id))
     end
     leases[i] = {'ok', expires_at}

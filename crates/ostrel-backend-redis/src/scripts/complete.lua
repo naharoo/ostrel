@@ -3,8 +3,10 @@ local identity = redis.sha1hex(ARGV[4])
 local wins = ARGV[5] == '1'
 local when_running = {code = ARGV[6], executed = ARGV[7], details = details_of(ARGV[8])}
 local when_stopping = {code = ARGV[9], executed = ARGV[10], details = details_of(ARGV[11])}
+local payload = ARGV[12]
 
-local call = load_call(call_id)
+local now = backend_now()
+local call = load_call(call_id, now)
 if not call then
   return {'gone'}
 end
@@ -27,5 +29,5 @@ if attempt.record.stopping then
   ended = when_stopping
 end
 attempt.record.accepted = identity
-end_attempt_and_call(call, attempts, attempt, ended, ended, wins, backend_now())
+end_attempt_and_call(call, attempts, attempt, ended, ended, wins, now, payload)
 return {'accepted'}
