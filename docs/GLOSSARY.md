@@ -1,0 +1,129 @@
+# Glossary — the ubiquitous language of Ostrel
+
+This file is the single source of truth for Ostrel's vocabulary. Humans and agents use these terms, with these meanings, in code (type, function, module and variable names), tests, logs, metrics, docs, commit messages, PRs and conversation.
+
+Rules:
+
+- Use the term exactly as defined. In code, use the idiomatic casing of the same words: **Exchange Pattern** → `ExchangePattern` / `exchange_pattern`; **Dedup Record** → `DedupRecord` / `dedup_record`.
+- Never use a banned synonym (table below), not even in comments, test names or local variables.
+- A concept that has no term here does not get an invented name in code. Add the term to this file first (in the same change), with a one-sentence definition, then use it.
+- Changing a definition or renaming a term is a product decision: write an ADR in [`adr/`](adr/README.md) and update the spec and code in the same change.
+
+## Banned synonyms
+
+| Do not say | Say |
+|---|---|
+| provider, server, callee, worker | **Responder** |
+| scatter, fan-out | **Broadcast** |
+| shape, mode (of a call's message flow) | **Exchange Pattern** |
+| broker, store, storage, database (for the shared-state adapter) | **Backend** |
+
+## Topology
+
+| Term | Definition |
+|---|---|
+| **Ostrel** | The application (gateway). |
+| **Node** | One Ostrel process (one k8s pod). Has a unique `node_id` generated at startup [SD: `n_` + UUIDv7]. |
+| **Cluster** | All nodes sharing one Backend. |
+| **Backend** | The pluggable adapter holding all shared state and moving invocations, results and stream items. One concept; adapters declare **Capabilities**. v1 adapters: `memory`, `redis`. |
+| **Listener** | One edge transport endpoint (a bound port speaking one protocol). Kinds: `grpc`, `http`. |
+| **Edge** | All data-plane listeners together. |
+| **Registry** | Ostrel's built-in store and validator of contracts. |
+| **Data plane** | Everything involved in calls: listeners, call processing, backend. |
+| **Control plane** | Admin API, built-in UI, CLI (`ostrel ctl`) and MCP endpoint; served on the control port. |
+
+## Participants
+
+| Term | Definition |
+|---|---|
+| **Client** | Any process connected to Ostrel through an SDK (or HTTP). Identified by `client_id`. |
+| **Caller** | Role: a client invoking operations. |
+| **Responder** | Role: a client serving operations. A process may be both caller and responder. |
+| **Handler** | Responder code that executes one operation. |
+| **Principal** | An authenticated identity (a client, an end user, or a control-plane user). |
+| **Session** | A responder process's long-lived `Session` stream to one node (§18). |
+| **Responder instance** | One Session; identified by `session_id`; carries instance labels. |
+
+## Contracts
+
+| Term | Definition |
+|---|---|
+| **Contract** | One protobuf package with a major version suffix (e.g. `acme.orders.v1`), registered with its dependency closure. |
+| **Revision** | One accepted version of a contract within its major version. Has a monotonically increasing number and a content hash. |
+| **Service** | A protobuf `service` in a contract. |
+| **Operation (op)** | One `rpc` in a service. Identified by **OpId** `<package>.<Service>/<Method>`. |
+| **Exchange Pattern** | `REQUEST_RESPONSE` (unary), `REQUEST_STREAM` (server-stream), `STREAM_REQUEST` (client-stream), `CHANNEL` (bidi). Derived from the `stream` keywords. Prose form: request-response, request-stream, stream-request, channel. |
+| **Op Policy** | The effective settings of an op, resolved from layers (§7.2). |
+| **Declared error** | An application error message type listed in an op's `errors` option. |
+
+## Routing
+
+| Term | Definition |
+|---|---|
+| **Group** | A named set of responder registrations for an op. Calls are load-balanced within a group. Different groups are independent. |
+| **Registration** | A responder's declaration "this session serves ops {X, Y…} in group G with capacity C". Identified by `reg_id`. |
+| **Lease** | Time-bounded liveness of a registration or an attempt, renewed by heartbeats. |
+| **Heartbeat** | Periodic Session frame renewing leases and reporting in-flight attempts. |
+| **Credits** | Number of additional invocations (or stream items) a receiver is willing to accept. |
+| **Dispatch** | How a call is routed: **Unicast** (one responder in one group) or **Broadcast** (one responder in each group of a membership snapshot). |
+| **Group selection** | For unicast: how the group is chosen: `ANY`, `PREFERRED`, `TARGETED`. |
+| **Branch** | In a broadcast, the part of the call delivered to one group. |
+| **Collect Policy** | How broadcast branch results determine call completion: `ALL`, `FIRST_OK`, `QUORUM(n)`. |
+| **Membership snapshot** | The set of groups with ≥1 live registration for an op at dispatch time. |
+
+## Execution
+
+| Term | Definition |
+|---|---|
+| **Call** | One logical request by a caller. Identified by `call_id` [SD: `c_` + UUIDv7]. Has a **Deadline**. |
+| **Invocation** | One delivery of (a branch of) a call to one responder. |
+| **Attempt** | A numbered invocation of a call/branch: `attempt = 1, 2, …`. Identified by **AttemptRef** `(call_id, branch, attempt)`; `branch` is the group name for broadcast and `""` for unicast. |
+| **Retry** | A new attempt started by Ostrel because of the outcome of a previous attempt, per the op's retry policy. |
+| **Redelivery** | A new attempt started because the previous attempt's lease expired (`AT_LEAST_ONCE` only). |
+| **Current attempt** | The attempt of a call/branch whose number equals `current_attempt`, the number most recently assigned by first dispatch, a retry schedule or a redelivery (§11.7, §13.5). |
+| **Stopping** | State of a running attempt that Ostrel has decided to end (deadline, cancel, attempt/progress timeout, collect satisfied): cancel sent; ends when the handler stops or its lease is lost, optionally bounded by `stop_grace` (§11.10–§11.11). |
+| **Outcome** | How an attempt, a branch, or a call ended (§12). |
+| **Executed** | Whether a handler ran: `NO`, `YES`, `UNKNOWN`. |
+| **Deadline** | Absolute time by which a call must complete: `admitted_at + timeout`. |
+| **Attach** | Joining an existing call (by `call_id`, or via the dedup record of an idempotency key). |
+| **Re-attach** | Attaching again after a connection loss. |
+| **Detach** | Stopping waiting for a call without affecting it. |
+| **Cancel** | Requesting that a call stop, for every attached party. |
+| **Attachment** | One party waiting on a call; has its own deadline. |
+| **Idempotency Key** | Caller-provided (field or header) key identifying a logical request. |
+| **Dedup Scope** | String identifying the owner namespace of idempotency keys (e.g. a tenant). |
+| **Dedup Window** | How long a dedup record lives after admission. |
+| **Dedup Record** | Backend record mapping `(op, scope, key)` to a call and request hash. |
+| **Delivery mode** | `AT_MOST_ONCE` or `AT_LEAST_ONCE`. |
+
+## Security
+
+| Term | Definition |
+|---|---|
+| **Client auth** | Workload authentication. Ostrel is the OAuth 2.0 authorization server (client credentials grant). |
+| **User auth** | On-behalf-of end-user authentication. Ostrel is a resource server for external OIDC issuers. |
+| **Control auth** | Authentication for the control plane. Ostrel is a resource server (and OIDC relying party for UI login). |
+| **Attributes** | Normalized identity values extracted from tokens via CEL mappings (`user.subject`, `user.tenant`, …). |
+| **Tenant** | String attribute resolved per call by a configurable CEL expression. `""` if none. |
+
+## Lifecycle mechanics
+
+| Term | Definition |
+|---|---|
+| **Live attempt** | An attempt that has been claimed and has not ended (current or not, stopping or not). |
+| **Pending outcome** | The outcome Ostrel has decided for a call/branch while one of its attempts is still live (stopping). It becomes the final outcome when no live attempt remains (§11.10). |
+| **Decided outcome** | Broadcast only: the call-level outcome fixed as soon as the Collect Policy's condition holds. From then on the call is finished for callers, although branch cleanup may continue (§15.4). |
+| **Policy snapshot** | The effective Op Policy after caller tightening, stored in the call record at admission; every later decision about the call uses it (§10.2). |
+| **Detail code** | Machine-readable refinement of an outcome, e.g. `ATTEMPT_TIMEOUT`, `PROGRESS_TIMEOUT`, `INVALID_RESPONSE` (§12). |
+| **Expiry entry** | A record in the backend's claimable expiry index that must cause an action when its time passes; one per `ExpiryKind` (§19.4). |
+| **Reaper** | Node task that claims due expiry entries of one kind and performs the resulting transition (active expiry, §22.2). |
+| **Sweeper** | Node task that deletes records past their `expires_at` (passive expiry; an optimization, never needed for correctness, §22.3). |
+| **Dispatch watchdog** | The `Dispatch` expiry entry created at admission so a call can never stay `ADMITTED` if its node dies (§11.5). |
+| **Notification** | A hint published by the Backend on a channel when state changes. Never the source of truth; every consumer also polls (§22.4). |
+| **Capabilities** | Flags a Backend adapter declares (`native_expiry`, `notifications`, `durable`, `multi_node`, `max_value_bytes`); they degrade behaviour gracefully, never change semantics (§19.2). |
+| **Conformance suite** | The executable specification of Backend behaviour; an adapter is correct iff it passes it (§19.6, Appendix F). |
+| **Layout version** | Version of the Backend's data layout, written by `ostrel migrate` and checked at node startup (§6.4). |
+| **Stream channel** | Per-direction (`up`: caller → responder, `down`: responder → caller), ordered, bounded log of a streaming call's items in the Backend (§16.2). |
+| **Item** | One message on a stream channel, numbered by a contiguous `seq` starting at 1 per direction. |
+| **Half-close** | One side ending its sending direction of a stream (an `END` marker on its channel). |
+| **Drain** | Graceful shutdown of a node (or a responder SDK): stop accepting work, move clients elsewhere, then exit (§6.5, §18.1). |

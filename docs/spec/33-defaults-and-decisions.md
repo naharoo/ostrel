@@ -1,0 +1,50 @@
+# 33. Index of spec defaults and resolved decisions
+
+## 33.1 Notable spec defaults ([SD])
+
+- Ports 7700/7710/7790/9090; drain 30 s; stream drain grace 5 s.
+- ID formats: `c_`/`r_`/`n_`/`d_` + UUIDv7.
+- Op Policy defaults: timeout 30 s; dedup window 1 h; `max_cached_result_bytes` 256 KiB; `max_redeliveries` 3; backoff 200 ms ×2 → 10 s FULL; stream window 64 items / 1 MiB; `max_item_bytes` 1 MiB; idle timeout 5 m; `result_retention` 15 m.
+- Caps (§7.4) values.
+- Additional outcomes `UNAVAILABLE` and `INTERNAL`; detail codes.
+- `DISPATCH_CHANGED` treated as breaking; stricter field-type rule than buf.
+- Service-level defaults layer `(ostrel.service_defaults)`.
+- Collect `QUORUM` early exit.
+- AMO waiting in node memory backed by a `WAIT` expiry for node death; ALO `ANY` waiting via an unassigned queue; `claim_grace` 5 s.
+- Redis queues as sorted sets + per-invocation hashes (lease tracking lives in call records); stream channels as Redis Streams; `noeviction` required.
+- HTTP: 422 for APP_ERROR, 409 for CANCELLED, 502 for INCOMPLETE, auto-async after `max_sync_wait`.
+- `Dispatch` watchdog `dispatch_grace` 5 s; ALO waits re-checked every 2 s; application `Keepalive` frames every 30 s; `progress_interval ≥ 5 s`.
+- Default dedup scope is per end user (issuer-qualified) when a user identity exists, then tenant, then client; scope expressions cannot reference `request`.
+- Non-current attempts keep running after a retry and may still win; a call with a pending outcome completes only when its last stopping attempt ends.
+- Redeliveries wait in the backend until the call deadline.
+- Broadcast calls never return a bare `DEADLINE_EXCEEDED`; the deadline decides `OK`/`INCOMPLETE`; `decided_outcome` makes the call "finished" for cancel/attach/dedup before cleanup ends.
+- ALO `PREFERRED` waits use the unassigned queue restricted to the preferred groups.
+- Revision fallback to the latest revision of the same contract if a snapshotted revision was pruned.
+- `admit` / `claim_invocations` idempotent by `call_id` / `claim_id`; `UNAVAILABLE` only when the backend provably did not execute admission, otherwise `INTERNAL/BACKEND_AMBIGUOUS`.
+- Group concurrency tracked per attempt (sorted set scored by lease expiry); limits resolved per group from a map in the PolicySnapshot.
+- Registrations cover ops of exactly one contract.
+- KMS `dek_scope: tenant_op` default; DEK rotation 1 h / 2^24 uses.
+- SDK support tiers (SUPPORTED/DEPRECATED/unsupported); TS returns union by default.
+- Attachments are node-local (no backend record).
+- Concurrency slots not taken by dedup attaches; rate quota consumed by every admission.
+- MCP: read-only by default, never payloads or pushes.
+
+## 33.2 Resolved open items
+
+The open items of the implementation baseline were decided by the product owner; each decision is an ADR. There are no open product items; new questions are raised and settled as ADRs.
+
+| Item | Decision |
+|---|---|
+| Performance targets | Adopted as non-binding targets, benchmarked from M2, also on a constrained Redis — [ADR 0028](../adr/0028-performance-targets.md), §31 |
+| Redis Cluster; multi-region | Out of scope for v1; Redis Cluster would be a separate backend kind — [ADR 0029](../adr/0029-redis-cluster-and-multi-region.md) |
+| Licensing and dependency policy | Apache-2.0; permissive dependencies only, enforced by cargo-deny — [ADR 0027](../adr/0027-licensing-and-dependency-policy.md) |
+| Protobuf extension numbers | Keep 50100/50101 until a public 1.0 is planned — [ADR 0030](../adr/0030-protobuf-extension-numbers.md) |
+| `ALL` collect semantics | `OK` only if every branch is `OK` — [ADR 0031](../adr/0031-broadcast-collect-all-semantics.md) |
+| Client registry hot reload; UI config overrides | Deferred; restart to apply — [ADR 0032](../adr/0032-restart-to-apply-configuration.md) |
+| `UNAVAILABLE` retry-safe for AT_MOST_ONCE | Yes — [ADR 0033](../adr/0033-unavailable-retry-safe-for-at-most-once.md) |
+| Stream caller disconnect | Immediate cancel (amends L67 for streams) — [ADR 0034](../adr/0034-stream-caller-disconnect-cancels.md), §16.7 |
+| Extra metric labels | Approved — [ADR 0035](../adr/0035-auxiliary-metric-labels.md) |
+| `ATTEMPT_TIMEOUT` | Retry value for AT_LEAST_ONCE only — [ADR 0036](../adr/0036-attempt-timeout-retry.md) |
+| `stop_grace` | Optional, unset by default, 5 m recommended in production — [ADR 0037](../adr/0037-stop-grace-default-unset.md) |
+| Attach/cancel by creating client | Yes — [ADR 0038](../adr/0038-attach-and-cancel-by-creating-client.md) |
+| Cancelled broadcast outcome | Call-level `CANCELLED` (amends L54) — [ADR 0039](../adr/0039-cancelled-broadcast-outcome.md) |

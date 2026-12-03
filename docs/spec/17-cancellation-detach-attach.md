@@ -1,0 +1,43 @@
+# 17. Cancellation, detach, attach
+
+## 17.1 Entry points
+
+| Surface | Form |
+|---|---|
+| gRPC, in-stream | `Cancel{reason}` client frame on the call's own `Invoke`/`Attach` stream |
+| gRPC, standalone | `Gateway.Cancel(CancelRequest{selector, reason})` |
+| HTTP | `POST /v1/calls/{call_id}:cancel` (body `{reason}`), `POST /v1/ops/{op}:cancel` (body `{idempotency_key, reason}`) |
+| Control plane | `POST /api/v1/calls/{id}:cancel`, bulk `POST /api/v1/calls:cancel` with filter `{op?, client_id?, tenant?, state?}` |
+| SDK | `CallHandle.cancel(reason)`, `client.cancel(call_id, reason)`, `client.cancelByKey(op, key, reason)` |
+
+`CallSelector = CallId(call_id) | IdempotencyKey(op, key)`; for the key form the scope is computed from the requesting caller's identity (so a caller can only target keys in its own scope). Consequently cancel-by-key needs the identity that defines the scope (e.g. a valid user token for the default user-based scope); the creating-client rule (§17.2) applies only to `CallId` selectors. SDKs therefore keep the `call_id` from `Accepted` and prefer it; cancel-by-key is the fallback for callers that never received `Accepted` [SD limitation].
+
+## 17.2 Authorization
+
+`authz.cancel` CEL (environment §25.6 with variables `call` = target call summary incl. `scope`, `tenant`, `client_id`; `caller` = requesting identity incl. its computed `scope`). Default ([ADR 0038](../adr/0038-attach-and-cancel-by-creating-client.md)):
+
+```cel
+(caller.client.id != "" && caller.client.id == call.client_id) || (caller.scope != "" && caller.scope == call.scope)
+```
+
+i.e. the same workload that created the call (no user token needed — important for long calls whose user token has expired), or a party in the same scope. Control-plane users with role `operator` or `admin` can always cancel.
+
+## 17.3 Semantics
+
+1. **Idempotent**: cancelling a terminal call is a no-op returning its final outcome.
+2. **Before any claim** (`WAITING`, `QUEUED`, `BACKOFF` with no attempt ever claimed): the queued invocation is removed atomically; the call becomes `COMPLETED(CANCELLED, executed NO)` — guaranteed nothing ran (or will run).
+3. **Running**: `cancel = {requested_at, reason, by}` is set on the record and the running attempt becomes **stopping** (§11.10) with pending outcome `CANCELLED`. All attachments are immediately answered `CANCELLED` (executed UNKNOWN) and stop waiting. The responder is notified:
+   - **fast path**: a notification to the node holding the attempt's session (`attempts[].node_id`), which sends `CancelInvocation{attempt_ref, reason}` on the Session;
+   - **guaranteed path**: every heartbeat ack carries the attempt's state, including `cancel_requested`, so a responder that moved to another node learns within one heartbeat interval.
+   Cancellation is cooperative: the handler sees `ctx.cancelled()`; it may stop (SDK reports `CANCELLED` → record `CANCELLED`, executed UNKNOWN) or ignore it and finish (a late `OK`/declared error is recorded as the final outcome and cached for dedup, §14.6).
+4. **In BACKOFF after earlier attempts**: like (2), with `executed` computed per §12.5 from the earlier attempts.
+5. Broadcast: queued/waiting/backoff branches become terminal `CANCELLED` (executed per §12.5); running branches become stopping with pending outcome `CANCELLED`; the call-level outcome is decided as `CANCELLED` (`decided_outcome`, with the branch snapshot) (amends L54, [ADR 0039](../adr/0039-cancelled-broadcast-outcome.md)).
+6. Streams: §16.7.
+7. `reason` (≤ 256 chars) is passed to the responder in `CancelInvocation`, recorded in the call record, the audit log (§28.4) and the call span as an event.
+8. Dedup: the record stays `IN_FLIGHT` until the responder stops (§14.6).
+
+## 17.4 Detach and re-attach
+
+- **Detach**: `Detach` frame, or the client closing its `Invoke`/`Attach` stream. For request-response calls only that party stops waiting; nothing changes in the backend; no cancel. For streaming calls a detach or disconnect cancels the call (§16.7).
+- **Attach**: `Gateway.Attach(AttachHeader{call_id})` / HTTP `GET /v1/calls/{call_id}` and `…/events` / `GetCall`. Allowed only for `REQUEST_RESPONSE` calls. Authorization ([ADR 0038](../adr/0038-attach-and-cancel-by-creating-client.md)): a fixed rule (independent of `authz.cancel`): `(caller.client.id != "" && caller.client.id == call.client_id) || (caller.scope != "" && caller.scope == call.scope)`. An `on_behalf_of` token is optional for attach/get/cancel; if supplied it must be valid (else `REJECTED/UNAUTHENTICATED`). SDKs re-attach with the client token only, so expired user tokens never block re-attach of long calls. Control-plane users can view calls via the Admin API instead. The attachment gets its own deadline (`timeout` from the attach header, tightened to the op's policy timeout). It receives: progress frames, then the final outcome when available. If the call is already terminal and its result retained → immediate final; result not retained → `RESULT_EXPIRED`; record gone → `REJECTED/NOT_FOUND`.
+- **Transparent SDK re-attach**: if a caller's connection to a node breaks while a request-response call is pending (and the call_id is known from `Accepted`), the SDK reconnects (any node) and attaches with the same call_id and the **remaining** time to its original deadline (§30.4). If the connection broke before `Accepted` arrived, the SDK resubmits the call: with an idempotency key (field or auto-generated header key) the resubmission attaches via dedup; without a key, the SDK reports `UNAVAILABLE`-class transport failure to the application (no blind resubmit) [SD].

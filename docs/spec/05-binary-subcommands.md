@@ -1,0 +1,33 @@
+# 5. Binary & subcommands
+
+The single binary `ostrel` exposes these subcommands (clap). Global flags: `--config <path>` (default `/etc/ostrel/ostrel.yaml`), `--log-format json|text` (default json), `--log-level`.
+
+| Subcommand | Purpose |
+|---|---|
+| `ostrel serve` | Run a node (data listeners, control port, ops port, reapers). |
+| `ostrel migrate` | Initialize/upgrade the backend's layout; idempotent; run as a k8s Job before rollout. Exits 0 on success. |
+| `ostrel dev` | Single-process development mode: in-memory backend, permissive auth (§5.2), all listeners on localhost defaults, UI enabled without login. |
+| `ostrel config check` | Load and fully validate the config file (incl. CEL compilation, key material presence via env, issuer URLs syntactically valid). Exits non-zero with a list of errors. Does not contact the backend unless `--with-backend`. |
+| `ostrel ctl <…>` | Control-plane CLI (§29.4). |
+| `ostrel contract check <files…>` | Dry-run contract validation against a cluster (calls Admin API `:check`), or `--offline` for local-only checks (no breaking-change check). |
+| `ostrel contract push <files…>` | Push a contract (calls Admin API). Flags: `--force` (admin only, breaking rollback). |
+| `ostrel keygen` | Generate a signing key (JWK, Ed25519 default) or a static payload encryption key; prints JSON to stdout. Flags: `--kind signing|payload`, `--alg EdDSA|ES256`. |
+| `ostrel secret hash` | Read a client secret from stdin, print its argon2id PHC string. |
+| `ostrel version` | Print binary version, gateway protocol versions, supported SDK window. |
+
+## 5.1 Busybox-style codegen
+
+If `argv[0]`'s file name is `protoc-gen-ostrel` (e.g. via symlink), the binary MUST act as a protoc/buf plugin: read a `CodeGeneratorRequest` from stdin, write a `CodeGeneratorResponse` to stdout (§30.8). No other output on stdout.
+
+## 5.2 `ostrel dev` permissive auth
+
+In dev mode:
+- Client auth: any client may obtain a token with `client_id` = any string and no credentials at the token endpoint; SDKs MAY also connect with no token (identity `dev`).
+- User auth: on-behalf-of tokens are parsed without signature verification and their claims used as-is (attribute mappings still apply if configured); a startup banner warns loudly.
+- Authz rules evaluate normally, but the default rule when none is defined is `true` (allow).
+- Control plane: no login, all roles.
+- The in-memory backend is used regardless of config.
+
+## 5.3 `serve` with the in-memory backend
+
+`serve` MAY run with `backend.kind: memory`. It MUST log a WARN at startup and every 10 minutes [SD] stating that only a single replica is supported. It MUST also record its `node_id` in the in-memory node table; there is no way to detect other replicas, so correctness with >1 replica is undefined.

@@ -1,0 +1,75 @@
+# 29. Control plane
+
+All control-plane surfaces are served on the control port, authenticated with Control auth (§25.4), authorized by roles.
+
+## 29.1 Admin API (REST, JSON)
+
+Base path `/api/v1`. Cursor pagination (`?cursor=…&limit=…`, limit ≤ 500, default 50). Errors are problem+json.
+
+| Method & path | Role | Description |
+|---|---|---|
+| `GET /me` | viewer | identity, roles |
+| `GET /contracts` | viewer | contracts with latest revision, ops count, deprecated flags |
+| `GET /contracts/{pkg}` | viewer | latest revision details, ops, rendered `.proto` text (regenerated from descriptors) |
+| `GET /contracts/{pkg}/revisions` | viewer | revision history (number, hash, pushed_by, at, forced) |
+| `GET /contracts/{pkg}/revisions/{n}` | viewer | revision detail |
+| `GET /contracts/{pkg}/revisions/{n}/diff?against={m}` | viewer | structural diff + breaking-change report |
+| `POST /contracts:check` | viewer + ownership | dry-run (§9.5) |
+| `POST /contracts:push` | ownership (`force` requires admin) | push (§9.5) |
+| `DELETE /contracts/{pkg}` | admin | delete (§9.10) |
+| `GET /ops` | viewer | all ops: pattern, dispatch, delivery, validity, members summary |
+| `GET /ops/{op}` | viewer | **effective policy with source layer per field**, validity, expose, live groups/registrations |
+| `GET /registrations?op=&group=&node=` | viewer | registrations: group, ops, capacity, credits, labels, SDK, node, lease |
+| `DELETE /registrations/{reg_id}` | operator | force-deregister (the owning session learns via `HeartbeatAck` `live=false`) |
+| `GET /calls?op=&state=&tenant=&client_id=&since=` | viewer | call summaries |
+| `GET /calls/{id}` | viewer | full record: attempts timeline, branches, progress, outcome (no payloads) |
+| `GET /calls/{id}/payload?part=request\|result` | admin + op `inspectable` | decrypted payload as JSON; audited (`payload.viewed`) |
+| `POST /calls/{id}:cancel` | operator | cancel with reason |
+| `POST /calls:cancel` | operator | bulk cancel by filter `{op?, client_id?, tenant?, state?}`; returns count; audited |
+| `GET /dedup?op=&scope=&key=` | operator | dedup record (no payload) |
+| `GET /clients` | viewer | client registry (ids, labels, methods; never secrets/hashes) |
+| `GET /nodes` | viewer | nodes, versions, health, connections, sessions |
+| `GET /listeners` | viewer | listeners, labels, auth requirements |
+| `GET /config` | admin | effective config, secrets redacted, config hash |
+| `GET /audit?action=&since=` | admin | audit events |
+
+## 29.2 UI
+
+- Server-rendered with `askama` templates and `htmx` (embedded asset), served at `/ui/` on the control port. No SPA, no external assets, no Node build step. Live views refresh via htmx polling (2 s) [SD].
+- Pages: **Overview** (nodes, live counts), **Contracts** (list, revision history, `.proto` view, diff, check form with descriptor upload), **Ops** (effective policy with per-field source badges `builtin/cluster/service/op/group_override`, validity, expose, members), **Registrations** (groups, leases, credits, instance labels, SDK versions), **Calls** (filters, detail with attempt timeline, progress, cancel button for operators), **Dedup lookup**, **Clients**, **Nodes**, **Config** (read-only; changes happen via ConfigMap + restart), **Audit**.
+- Payload viewing only for admins on `inspectable` ops, with explicit "reveal" action (audited).
+- Accessibility: semantic HTML, keyboard navigable [SD].
+
+## 29.3 Roles
+
+| Capability | viewer | operator | admin |
+|---|---|---|---|
+| read contracts, ops, registrations, calls, nodes, clients, listeners | ✓ | ✓ | ✓ |
+| check contracts (subject to ownership) | ✓ | ✓ | ✓ |
+| push contracts | ownership rule | ownership rule | ✓ (any prefix, `force`) |
+| cancel calls, bulk cancel, force-deregister, dedup lookup | | ✓ | ✓ |
+| delete contracts, view config, audit, payloads (inspectable ops) | | | ✓ |
+
+## 29.4 CLI (`ostrel ctl`)
+
+`--server` (or `OSTREL_CONTROL_URL`), `--output table|json|yaml`, token from `ostrel ctl login` cache or `OSTREL_TOKEN`.
+
+```
+ostrel ctl login | logout | whoami
+ostrel ctl contracts list | get <pkg> | revisions <pkg> | diff <pkg> <n> <m> | delete <pkg>
+ostrel ctl ops list | get <op>
+ostrel ctl registrations list [--op] [--group] | deregister <reg_id>
+ostrel ctl calls list [--op] [--state] [--tenant] | get <call_id> | cancel <call_id> --reason … | cancel-bulk --op … --reason …
+ostrel ctl dedup get --op … --scope … --key …
+ostrel ctl nodes list
+ostrel ctl config get
+ostrel ctl audit list [--since 1h]
+ostrel contract check|push …        # top-level (CI-friendly), uses the same API
+```
+
+## 29.5 MCP endpoint
+
+- Transport: MCP Streamable HTTP at `/mcp` on the control port; auth per §25.4.
+- Read-only tools (default): `list_contracts`, `get_contract`, `diff_revisions`, `check_contract`, `list_ops`, `get_op_policy`, `list_registrations`, `list_calls`, `get_call`, `get_dedup_record`, `list_nodes`, `get_config` (admin), `list_audit` (admin).
+- Write tools only if `control.mcp.allow_writes: true` and caller has `operator`: `cancel_call`. Contract push and payload viewing are never exposed via MCP [SD].
+- Tool results are JSON; descriptions explain fields so agents can use them.

@@ -1,0 +1,76 @@
+# 4. Repository, crates, build
+
+## 4.1 Layout
+
+```
+ostrel/
+├── Cargo.toml                  # [workspace]: shared package fields, dependencies and lints
+├── Cargo.lock
+├── justfile                    # the single entry point for build, test and gate commands
+├── rust-toolchain.toml         # pinned toolchain
+├── crates/
+│   ├── ostrel/                 # the binary: clap subcommands; the composition root (only place wiring concrete adapters)
+│   ├── ostrel-proto/           # ostrel/options.proto, ostrel/gateway/v1/*.proto, internal protos, generated Rust;
+│   │                           # descriptor canonicalisation and content hash (§9.2), shared by registry and codegen
+│   ├── ostrel-config/          # cluster config schema, YAML loading, structural validation (§7)
+│   ├── ostrel-backend/         # Backend trait, types, capabilities, Clock, conformance test suite (as a lib)
+│   ├── ostrel-auth/            # authorization server, resource server, JWKS cache, CEL env, attributes
+│   ├── ostrel-crypto/          # [SD] payload encryption, KeyProvider, providers (static; aws-kms behind a feature)
+│   ├── ostrel-registry/        # contract storage logic, descriptor pools, option parsing, Op Policy layer merge
+│   │                           # and caps (§7.2–§7.3), semantic rules, compat checker
+│   ├── ostrel-core/            # call lifecycle, caller tightening and policy snapshot, outcomes, retries, dedup logic,
+│   │                           # broadcast/collect, streams, reapers, cancellation, attachments
+│   ├── ostrel-backend-memory/  # in-memory adapter
+│   ├── ostrel-backend-redis/   # Redis adapter (Lua scripts, key schema)
+│   ├── ostrel-edge-grpc/       # gRPC listener: Gateway service (Invoke, Attach, Cancel, GetCall, Session)
+│   ├── ostrel-edge-http/       # HTTP+SSE listener, JSON transcoding
+│   ├── ostrel-control/         # Admin API, UI (askama + htmx), MCP endpoint, control auth
+│   ├── ostrel-codegen/         # protoc plugin implementation + per-language templates
+│   ├── ostrel-sdk/             # Rust SDK runtime
+│   ├── ostrel-testkit/         # [SD] shared test utilities, chaos helpers, in-process node
+│   └── ostrel-e2e/             # end-to-end, multi-node, chaos and milestone acceptance tests (not published)
+├── xtask/                      # repository tooling (`cargo xtask arch`: crate dependency rule check)
+├── sdks/                       # created when M3 starts
+│   ├── java/                   # Gradle project: ostrel-sdk (runtime), ostrel-testkit
+│   ├── ts/                     # npm workspace: @ostrel/sdk, @ostrel/testkit
+│   └── python/                 # pyproject: ostrel (runtime + testkit)
+├── proto/ostrel/               # canonical .proto sources (copied into ostrel-proto at build)
+├── deploy/examples/            # example Kubernetes manifests (§6.1)
+├── examples/                   # end-to-end demo scripts per milestone (§31)
+└── docs/                       # spec, glossary, ADRs, architecture, testing and code-style guides
+```
+
+Unit tests live next to the code they test, integration tests in each crate's `tests/`, cross-crate tests in `ostrel-e2e` ([`docs/TESTING.md`](../TESTING.md)).
+
+`ostrel-crypto` and `ostrel-testkit` are [SD] additions to the accepted crate list (L126); `ostrel-config`, `ostrel-e2e` and `xtask` are added by [ADR 0023](../adr/0023-clean-architecture-crate-dependency-rule.md), which also fixes the allowed dependencies between crates. Layer roles and the dependency rule are described in [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md); the machine-checked rules are in [`docs/architecture/dependency-rules.toml`](../architecture/dependency-rules.toml).
+
+## 4.2 Toolchain and dependencies [SD]
+
+- Rust stable pinned in `rust-toolchain.toml`; MSRV equals the pin until 1.0; edition 2024 ([ADR 0026](../adr/0026-workspace-build-and-toolchain.md)).
+- Async runtime: `tokio` (multi-threaded).
+- Recommended crates (implementers MAY substitute equivalents; record in an ADR). Every external dependency is declared once in `[workspace.dependencies]`, only in the crates allowed to use it ([ADR 0026](../adr/0026-workspace-build-and-toolchain.md)), and licensed per [ADR 0027](../adr/0027-licensing-and-dependency-policy.md):
+
+| Purpose | Crate |
+|---|---|
+| gRPC | `tonic`, `prost`, `prost-types` |
+| Runtime descriptors | `prost-reflect` (with `serde` feature for JSON mapping) |
+| HTTP | `axum`, `hyper`, `tower`, `tower-http` |
+| Redis | `fred` or `redis` (async, RESP3, TLS, Sentinel) |
+| CEL | the cel-rust project (`cel-interpreter`, newer releases published as `cel`; see §25.6.4 for type-checking caveat) |
+| JWT/JOSE | `jsonwebtoken` or `josekit` |
+| Password hashing | `argon2` |
+| AEAD | `aes-gcm` |
+| AWS KMS | `aws-sdk-kms`, `aws-config` |
+| Templates | `askama` (+ htmx served as an embedded static asset) |
+| Static assets embedding | `rust-embed` or `include_dir` |
+| MCP | `rmcp` (official Rust MCP SDK) |
+| Telemetry | `tracing`, `tracing-subscriber` (JSON), `opentelemetry`, `opentelemetry-otlp`, `tracing-opentelemetry`, `prometheus-client` |
+| CLI | `clap` (derive) |
+| Config | `serde`, a maintained serde YAML crate (`serde_yaml` is archived; choose and record in an ADR), `humantime-serde` |
+| IDs | `uuid` (v7) |
+
+## 4.3 Build outputs
+
+- One statically linkable binary `ostrel` (Linux x86_64 and aarch64 musl targets [SD]); container image `ostrel:<version>` based on `gcr.io/distroless/static` [SD].
+- The UI's static assets (htmx, CSS, icons) MUST be embedded in the binary.
+- Each SDK is published from `sdks/*` with the same version number as the binary (§30.9).
