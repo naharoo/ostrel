@@ -457,9 +457,9 @@ async fn refuses_results_without_a_claimed_attempt_or_with_a_stop<F: BackendFact
     let create = op("acme.orders.v1.Orders/Create");
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
+    let running = run(&fixture, new_call(&create, conformance_start())).await?;
     let queued = new_call(&create, conformance_start());
     queue(backend, &queued).await?;
-    let running = run(&fixture, new_call(&create, conformance_start())).await?;
     let unclaimed: [(&str, AttemptRef); 3] = [
         (
             "the attempt of a queued call",
