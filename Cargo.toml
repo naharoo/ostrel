@@ -11,16 +11,22 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
 async-trait = "0.1.92"
+base64 = "0.23.1"
 bytes = "1.12.2"
 cel = { version = "0.16.1", default-features = false, features = ["regex", "chrono"] }
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 futures-core = "0.3.34"
+glob = "0.3.4"
 proptest = "1.12.0"
 prost = "0.14.6"
 prost-reflect = "0.16.5"
 prost-types = "0.14.6"
 protox = "0.10.0"
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-native-roots"] }
+ring = "0.17.14"
+rustls = { version = "0.23.47", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }
 serde_json = "1.0.154"
