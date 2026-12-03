@@ -187,8 +187,9 @@ impl Backend for MemoryBackend {
         Ok(state.membership.registrations(&f, &page, now)?)
     }
 
-    async fn admit(&self, _c: NewCall) -> Result<Admission> {
-        not_implemented("admit")
+    async fn admit(&self, c: NewCall) -> Result<Admission> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.admit(c, now)?)
     }
 
     async fn wait(
@@ -200,12 +201,13 @@ impl Backend for MemoryBackend {
         not_implemented("wait")
     }
 
-    async fn dispatch(&self, _call: &CallId, _d: DispatchSpec) -> Result<Transition> {
-        not_implemented("dispatch")
+    async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
+        Ok(self.lock()?.dispatch(call, &d)?)
     }
 
-    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Vec<Invocation>> {
-        not_implemented("claim_invocations")
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.claim(c, now)?)
     }
 
     async fn complete(
@@ -217,8 +219,9 @@ impl Backend for MemoryBackend {
         not_implemented("complete")
     }
 
-    async fn resolve(&self, _r: Resolve) -> Result<Transition> {
-        not_implemented("resolve")
+    async fn resolve(&self, r: Resolve) -> Result<Transition> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.resolve(&r, now)?)
     }
 
     async fn progress(&self, _p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
@@ -229,8 +232,8 @@ impl Backend for MemoryBackend {
         not_implemented("cancel")
     }
 
-    async fn call(&self, _id: &CallId) -> Result<Option<CallRecord>> {
-        not_implemented("call")
+    async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
+        Ok(self.lock()?.calls.record(id))
     }
 
     async fn calls(&self, _f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {
