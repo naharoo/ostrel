@@ -107,6 +107,9 @@ Rules:
 | **Secret reference** | A `*_env` (environment variable) or `*_file` (file path) config key naming where a secret is read from; raw secrets never appear in the config file. |
 | **Tenant** | String attribute resolved per call by a configurable CEL expression. `""` if none. |
 | **DEK** | Data encryption key: a random key that encrypts payloads at rest, stored in the Backend wrapped by a master key and identified by `dek_id` [SD: `d_` + UUIDv7] (§27). |
+| **CEL environment** | Where a CEL expression appears (attribute mapping, `authz.call`, `idempotency.scope`, …); it fixes the expression's variables, result type and what an evaluation error means (§25.6). |
+| **Contract expression** | A CEL expression from a contract's IDL options (`authz.*`, `idempotency.scope`, `group_selection.target`, quota `key`), compiled at contract push; the others are config expressions, compiled at config load. |
+| **Default-request probe** | The one evaluation of a contract expression at push, against a request with every field at its default and empty identities, that surfaces type errors the compile-time check cannot see (§25.6.4). |
 
 ## Lifecycle mechanics
 
