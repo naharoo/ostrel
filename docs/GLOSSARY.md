@@ -119,6 +119,11 @@ Rules:
 | **Client auth** | Workload authentication. Ostrel is the OAuth 2.0 authorization server (client credentials grant). |
 | **User auth** | On-behalf-of end-user authentication. Ostrel is a resource server for external OIDC issuers. |
 | **Control auth** | Authentication for the control plane. Ostrel is a resource server (and OIDC relying party for UI login). |
+| **Client registry** | The Clients allowed to obtain access tokens, with their labels and authentication methods, loaded at startup from `auth.client.clients` and `auth.client.clients_files`. |
+| **Federation entry** | A trusted external issuer of client assertions (`auth.client.federation`), whose CEL `condition` and `client_id` map an assertion's verified claims to a registered Client. |
+| **Client assertion** | An external JWT a Client presents at the token endpoint instead of a secret (RFC 7523 JWT bearer), verified against its federation entry. |
+| **Access token** | The short-lived JWT Ostrel issues to a Client (RFC 9068, `typ: at+jwt`) and validates on every data-plane request. |
+| **Signing key** | A key Ostrel signs access tokens with: exactly one is `active` (signs), any number are `verify_only` (still validate, and are published in the JWKS during a rotation). |
 | **Attributes** | Normalized identity values extracted from tokens via CEL mappings (`user.subject`, `user.tenant`, …). |
 | **Secret reference** | A `*_env` (environment variable) or `*_file` (file path) config key naming where a secret is read from; raw secrets never appear in the config file. |
 | **Tenant** | String attribute resolved per call by a configurable CEL expression. `""` if none. |
