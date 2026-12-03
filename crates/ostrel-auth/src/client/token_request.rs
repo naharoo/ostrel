@@ -1,7 +1,7 @@
 use super::federation::ClientAssertion;
 use super::secret::ClientSecret;
 
-const CLIENT_CREDENTIALS_GRANT: &str = "client_credentials";
+pub(crate) const CLIENT_CREDENTIALS_GRANT: &str = "client_credentials";
 const JWT_BEARER_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
 /// The parameters of a token endpoint request, as the listener decoded them from the form body and the
@@ -71,6 +71,9 @@ pub enum OAuthError {
     UnsupportedGrantType,
     InvalidScope,
     ServerError,
+    /// Not an RFC 6749 token endpoint code: the authorization endpoint's code for a server too busy to answer,
+    /// used for requests over the token endpoint's rate limits.
+    TemporarilyUnavailable,
 }
 
 impl TokenRequest {
@@ -155,6 +158,17 @@ impl TokenRequest {
     }
 }
 
+impl<'a> ClientAuthentication<'a> {
+    /// The `client_id` the request names before any credential is checked: the Basic or posted one, or the
+    /// `client_id` parameter sent with an assertion.
+    pub fn claimed_client_id(&self) -> Option<&'a str> {
+        match self {
+            Self::ClientSecret { client_id, .. } => Some(client_id),
+            Self::Assertion { client_id, .. } => *client_id,
+        }
+    }
+}
+
 impl TokenRequestError {
     pub fn oauth_error(&self) -> OAuthError {
         match self {
@@ -180,6 +194,7 @@ impl OAuthError {
             Self::UnsupportedGrantType => "unsupported_grant_type",
             Self::InvalidScope => "invalid_scope",
             Self::ServerError => "server_error",
+            Self::TemporarilyUnavailable => "temporarily_unavailable",
         }
     }
 }
