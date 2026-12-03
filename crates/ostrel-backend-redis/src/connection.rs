@@ -1,3 +1,153 @@
+use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use ostrel_backend::BackendError;
+use redis::aio::MultiplexedConnection;
+use redis::{AsyncConnectionConfig, Client, Cmd, FromRedisValue, RedisResult};
+use tokio::sync::Mutex;
+
+use crate::error::{ConnectError, connection_unavailable};
+use crate::settings::RedisTarget;
+
+/// The node's command connections: `pool_size` multiplexed connections, used in turn. A connection Redis
+/// dropped is replaced on its next use; behind Sentinel the replacement goes to the primary Sentinel names
+/// then, which follows a failover.
+pub(crate) struct CommandPool {
+    connector: Connector,
+    slots: Box<[Mutex<Option<MultiplexedConnection>>]>,
+    next: AtomicUsize,
+}
+
+enum Connector {
+    Standalone {
+        client: Client,
+        config: AsyncConnectionConfig,
+    },
+    Sentinel {
+        client: Mutex<redis::sentinel::SentinelClient>,
+        config: AsyncConnectionConfig,
+    },
+}
+
+impl Connector {
+    fn new(target: RedisTarget, timeout: Duration) -> RedisResult<Self> {
+        let config = AsyncConnectionConfig::new()
+            .set_connection_timeout(Some(timeout))
+            .set_response_timeout(Some(timeout));
+        Ok(match target {
+            RedisTarget::Standalone(info) => Self::Standalone {
+                client: Client::open(info)?,
+                config,
+            },
+            RedisTarget::Sentinel { client, .. } => Self::Sentinel {
+                client: Mutex::new(client),
+                config,
+            },
+        })
+    }
+
+    async fn connect(&self) -> RedisResult<MultiplexedConnection> {
+        match self {
+            Self::Standalone { client, config } => {
+                client
+                    .get_multiplexed_async_connection_with_config(config)
+                    .await
+            }
+            Self::Sentinel { client, config } => {
+                client
+                    .lock()
+                    .await
+                    .get_async_connection_with_config(config)
+                    .await
+            }
+        }
+    }
+}
+
+impl CommandPool {
+    /// Opens every connection up front, so a node that cannot reach Redis fails at startup.
+    pub(crate) async fn open(
+        target: RedisTarget,
+        size: NonZeroU32,
+        timeout: Duration,
+    ) -> Result<Self, ConnectError> {
+        Self::connect_every_slot(target, size, timeout)
+            .await
+            .map_err(|source| ConnectError::Unreachable { source })
+    }
+
+    async fn connect_every_slot(
+        target: RedisTarget,
+        size: NonZeroU32,
+        timeout: Duration,
+    ) -> RedisResult<Self> {
+        let connector = Connector::new(target, timeout)?;
+        let mut slots = Vec::new();
+        for _ in 0..size.get() {
+            slots.push(Mutex::new(Some(connector.connect().await?)));
+        }
+        Ok(Self {
+            connector,
+            slots: slots.into_boxed_slice(),
+            next: AtomicUsize::new(0),
+        })
+    }
+
+    /// The next connection in turn, re-established first if Redis dropped it.
+    pub(crate) async fn connection(&self) -> Result<PooledConnection<'_>, BackendError> {
+        let slot = self.next.fetch_add(1, Ordering::Relaxed) % self.slots.len();
+        let mut held = self.slot(slot).lock().await;
+        let connection = if let Some(connection) = held.as_ref() {
+            connection.clone()
+        } else {
+            let connection = self
+                .connector
+                .connect()
+                .await
+                .map_err(connection_unavailable)?;
+            held.insert(connection).clone()
+        };
+        Ok(PooledConnection {
+            pool: self,
+            slot,
+            connection,
+        })
+    }
+
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "slot numbers are taken modulo the number of slots"
+    )]
+    fn slot(&self, slot: usize) -> &Mutex<Option<MultiplexedConnection>> {
+        &self.slots[slot]
+    }
+
+    async fn discard(&self, slot: usize) {
+        self.slot(slot).lock().await.take();
+    }
+}
+
+/// One of the pool's connections, lent for a few commands.
+pub(crate) struct PooledConnection<'pool> {
+    pool: &'pool CommandPool,
+    slot: usize,
+    connection: MultiplexedConnection,
+}
+
+impl PooledConnection<'_> {
+    /// Runs `command`; a failure that leaves the connection unusable makes the pool replace it.
+    pub(crate) async fn query<T: FromRedisValue>(&mut self, command: &Cmd) -> RedisResult<T> {
+        let result = command.query_async(&mut self.connection).await;
+        if let Err(error) = &result
+            && error.is_unrecoverable_error()
+        {
+            self.pool.discard(self.slot).await;
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 #[path = "connection_test.rs"]
 mod connection_test;

@@ -1,4 +1,4 @@
-//! A Redis implementation of the storage backend port, for Redis OSS and Valkey, standalone or behind Sentinel.
+//! A Redis implementation of the Backend port, for Redis OSS and Valkey, standalone or behind Sentinel.
 
 mod backend;
 mod connection;
@@ -11,3 +11,9 @@ mod settings;
 #[cfg(test)]
 mod test_support;
 mod time;
+
+pub use backend::RedisBackend;
+pub use error::{ConnectError, RedisBackendError};
+pub use keys::{KeyPrefix, KeyPrefixError};
+pub use layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};
+pub use settings::{RedisSettings, RedisTarget, SettingsError};
