@@ -47,7 +47,9 @@ fn a_reason_longer_than_256_characters_is_rejected_before_anything_changes() {
 
     assert_eq!(
         rejected,
-        Err(CancelError::ReasonTooLong { characters: 257 })
+        Err(CancelError::Reason(CancelReasonError::TooLong {
+            characters: 257
+        }))
     );
     assert_eq!(
         state
@@ -87,11 +89,11 @@ fn a_reason_of_256_characters_is_accepted() {
 #[test]
 fn cancel_errors_say_what_is_wrong_and_keep_their_backend_error() {
     assert_eq!(
-        CancelError::ReasonTooLong { characters: 257 }.to_string(),
+        CancelError::Reason(CancelReasonError::TooLong { characters: 257 }).to_string(),
         "a cancel reason has 257 characters, more than 256"
     );
     assert!(matches!(
-        BackendError::from(CancelError::ReasonTooLong { characters: 257 }),
+        BackendError::from(CancelError::Reason(CancelReasonError::TooLong { characters: 257 })),
         BackendError::Invalid { detail } if detail == "a cancel reason has 257 characters, more than 256"
     ));
     assert!(matches!(

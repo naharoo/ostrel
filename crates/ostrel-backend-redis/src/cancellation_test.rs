@@ -64,14 +64,16 @@ fn a_reason_of_256_characters_is_accepted_and_one_more_is_refused() {
     );
     assert_eq!(
         Cancelling::new(&selector, &too_long).unwrap_err(),
-        CancelError::ReasonTooLong { characters: 257 }
+        CancelError::Reason(CancelReasonError::TooLong { characters: 257 })
     );
 }
 
 #[test]
 fn a_reason_too_long_is_an_invalid_request_saying_why() {
     let BackendError::Invalid { detail } =
-        BackendError::from(CancelError::ReasonTooLong { characters: 257 })
+        BackendError::from(CancelError::Reason(CancelReasonError::TooLong {
+            characters: 257,
+        }))
     else {
         panic!("expected an invalid request");
     };
