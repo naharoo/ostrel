@@ -2,7 +2,7 @@
 
 ## 27.1 What is stored
 
-Request payloads, results, cached dedup results/errors, stream items, app error payloads, custom metadata, forwarded identity blobs and forwarded raw tokens. Ostrel-readable metadata (op, states, timestamps, `expires_at`, hashes, ids) is always plaintext.
+Request payloads, results, cached dedup results/errors, stream items, app error payloads, custom metadata, forwarded identity blobs and forwarded raw tokens. Ostrel-readable metadata (op, states, timestamps, `expires_at`, hashes, ids) is always plaintext. Of an application error only the `payload` is user data (enveloped with purpose `app_error`); its `type`, `retryable` and `message` are Ostrel-readable, so the backend returns them in `Outcome.app_error`.
 
 ## 27.2 Encryption (optional)
 

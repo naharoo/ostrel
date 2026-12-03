@@ -14,7 +14,7 @@
 - The Backend fills in an outcome's `call_id`, `attempts` and `executed` for every outcome it stores, final or pending; the core's outcome (`Resolve::Fail`, `Next::Stop`) contributes only its code and details (`detail`, `detail_code`, `reject_reason`, `retry_after`). `attempts` counts the dispatched attempts; `executed` follows the call-level rule of §12.5, a live attempt counting as `UNKNOWN`.
 - An outcome the core decides is never `OK` or `APP_ERROR`, which only a responder's result produces, never `OUTCOME_CODE_UNSPECIFIED` and never an unknown code: such a resolution is `Invalid`.
 - An attempt's outcome holds its code, details and the attempt's own `executed`, without `call_id` or `attempts`. An attempt ended by its stop grace takes the pending outcome's code and details with `executed` `UNKNOWN`; one whose lease was lost is `RESPONDER_LOST`; a cancel acknowledged by a stopping attempt is `CANCELLED`; a `Cancelled` result of an attempt nobody stopped is `RESPONDER_FAILED/UNREQUESTED_CANCEL`.
-- The Backend does not decode an `AppErrorBlob`: an `APP_ERROR` outcome has no `app_error`.
+- **Declared errors (maintainer decision).** An `AppErrorBlob` is an encoded `AppError` whose `payload` alone is enveloped (purpose `app_error`); its `type`, `retryable` and `message` stay readable. The Backend reads it (`AppErrorBlob::app_error`, one implementation for every adapter) and puts the `AppError`, payload as stored, in the `APP_ERROR` outcome of the attempt and of the call. It fails closed: a blob that does not decode, names no error type, or whose `retryable` differs from the result's makes `complete` `Invalid` before anything changes, rather than storing an error callers could not interpret.
 
 **`complete`.** A result for an attempt the call never had claimed (another attempt number, a non-unicast branch, an unknown call) is `Gone`. An exact replay (same attempt ref, equal `AttemptResult`) returns the original `Completion`, whenever it comes. Any other result once the call has a final outcome is `AlreadyCompleted`. An `OK` or non-retryable declared error wins: it is final whatever is pending. Any other result ends its attempt, and the call with the pending outcome if one is set, else with the result's outcome. `Next::Stop` is `Invalid`, as a result ends its attempt.
 
@@ -43,14 +43,14 @@ Any other target or continuation is `Invalid`. `Fail` of a call none of whose at
 - A call has at most one live attempt without retries and redelivery, so the end of an attempt always completes its call; the multi-attempt rules (non-current attempts, §11.10 step 4a) come with retries.
 - `result` stays `NotImplemented`: the accepted result is kept with its attempt for exact replays, but storing and serving `StoredResult` waits for result retention.
 
-**Catalogue.** F119–F124 specify the behaviours above that the earlier catalogue entries do not cover: non-winning results, attempt and progress timeouts without retry, the deadline of a running call, failures the core decides, `progress` arguments and stopping attempts, and `cancel` arguments and repeats.
+**Catalogue.** F119–F125 specify the behaviours above that the earlier catalogue entries do not cover: non-winning results, attempt and progress timeouts without retry, the deadline of a running call, failures the core decides, `progress` arguments and stopping attempts, `cancel` arguments and repeats, and declared errors in outcomes.
 
 ## Consequences
 
 - Both adapters share one reading of completion, resolution, progress and cancel; the Redis scripts must fill in `call_id`, `attempts` and `executed`, compare a replayed result with the accepted one, keep a stopping attempt's `since` when a later stop forwards its reason, and track whether a pending outcome came from a timeout.
 - The core passes outcome codes and details only, and must choose the continuation the table above requires for each reason.
 - A responder whose heartbeat comes after its lease ended learns `GONE` and aborts, though a result it already produced is still accepted if nothing ended the attempt.
-- Result storage (`result`, `StoredResult`, the `AppErrorBlob` format) needs a decision before callers can read results: whether an `AppErrorBlob` is an encoded `AppError` whose payload alone is enveloped, so the Backend can place it in `Outcome.app_error`, or an envelope the Backend cannot read.
+- Nodes must envelope only the `payload` of an `AppError` and send the rest readable; a node that envelopes the whole blob has its results refused. `result` and `StoredResult` remain to be built with result retention.
 
 ## Alternatives considered
 
