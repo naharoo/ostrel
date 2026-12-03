@@ -264,6 +264,10 @@ async fn a_push_of_a_contract_the_registry_rejects_is_unprocessable() {
     assert_eq!(answer.body["type"], "urn:ostrel:control:contract-rejected");
     assert_eq!(answer.body["ok"], false);
     assert_eq!(
+        answer.body["detail"],
+        "parse and link: no file of the descriptor set has package acme.orders.v1"
+    );
+    assert_eq!(
         answer.body["errors"],
         json!([{
             "path": PACKAGE,
