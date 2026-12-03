@@ -8,7 +8,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::breaking_changes::test_support::{
-    changes, cluster_policy_with, contract, op, orders_pool, package, path,
+    changes, cluster_policy, cluster_policy_with, contract, op, orders_pool, package, path, pool_of,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -267,11 +267,11 @@ fn removing_an_op_not_in_use_is_allowed_and_recorded() {
 #[test]
 fn removing_a_service_removes_each_of_its_ops() {
     let old = contract(
-        r#"
+        r"
 message M {}
 service Orders { rpc Create(M) returns (M); rpc Cancel(M) returns (M); }
 service Audit { rpc Record(M) returns (M); }
-"#,
+",
     );
     let new = contract("message M {} service Audit { rpc Record(M) returns (M); }");
 
@@ -296,19 +296,19 @@ service Audit { rpc Record(M) returns (M); }
 fn adding_messages_fields_enum_values_rpcs_and_services_is_allowed() {
     assert_eq!(
         changes(
-            r#"
+            r"
 enum State { STATE_UNSPECIFIED = 0; }
 message Order { string id = 1; State state = 2; }
 service Orders { rpc Create(Order) returns (Order); }
-"#,
-            r#"
+",
+            r"
 enum State { STATE_UNSPECIFIED = 0; STATE_OPEN = 1; }
 enum Priority { PRIORITY_UNSPECIFIED = 0; }
 message Line { string sku = 1; }
 message Order { string id = 1; State state = 2; repeated Line lines = 3; Priority priority = 4; }
 service Orders { rpc Create(Order) returns (Order); rpc Cancel(Order) returns (Order); }
 service Audit { rpc Record(Line) returns (Line); }
-"#
+"
         ),
         Vec::new()
     );
@@ -355,12 +355,12 @@ service Orders {
 fn marking_elements_deprecated_is_allowed() {
     assert_eq!(
         changes(
-            r#"
+            r"
 enum State { STATE_UNSPECIFIED = 0; STATE_OPEN = 1; }
 message Order { string id = 1; State state = 2; }
 service Orders { rpc Create(Order) returns (Order); rpc Cancel(Order) returns (Order); }
-"#,
-            r#"
+",
+            r"
 enum State { option deprecated = true; STATE_UNSPECIFIED = 0; STATE_OPEN = 1 [deprecated = true]; }
 message Order { option deprecated = true; string id = 1 [deprecated = true]; State state = 2; }
 service Orders {
@@ -368,7 +368,7 @@ service Orders {
   rpc Create(Order) returns (Order) { option deprecated = true; }
   rpc Cancel(Order) returns (Order);
 }
-"#
+"
         ),
         Vec::new()
     );
@@ -380,18 +380,18 @@ service Orders {
 fn changes_to_unreachable_types_are_ignored() {
     assert_eq!(
         changes(
-            r#"
+            r"
 enum Unused { UNUSED_UNSPECIFIED = 0; UNUSED_X = 1; }
 message Draft { string id = 1; }
 message Order { string id = 1; }
 service Orders { rpc Create(Order) returns (Order); }
-"#,
-            r#"
+",
+            r"
 enum Unused { UNUSED_UNSPECIFIED = 0; }
 message Draft { int64 id = 1; }
 message Order { string id = 1; }
 service Orders { rpc Create(Order) returns (Order); }
-"#
+"
         ),
         Vec::new()
     );
@@ -437,11 +437,11 @@ service Orders { rpc Create(M) returns (M) { option (ostrel.op) = { errors: ["Co
 fn types_reachable_only_from_an_op_removed_without_use_are_not_checked() {
     assert_eq!(
         changes(
-            r#"
+            r"
 message M {}
 message CancelRequest { string id = 1; }
 service Orders { rpc Create(M) returns (M); rpc Cancel(CancelRequest) returns (M); }
-"#,
+",
             "message M {} service Orders { rpc Create(M) returns (M); }"
         ),
         Vec::new()
@@ -451,11 +451,11 @@ service Orders { rpc Create(M) returns (M); rpc Cancel(CancelRequest) returns (M
 #[test]
 fn types_reachable_from_an_op_removed_in_use_are_checked() {
     let old = contract(
-        r#"
+        r"
 message M {}
 message CancelRequest { string id = 1; }
 service Orders { rpc Create(M) returns (M); rpc Cancel(CancelRequest) returns (M); }
-"#,
+",
     );
     let new = contract("message M {} service Orders { rpc Create(M) returns (M); }");
     let cancel = op("acme.orders.v1.Orders/Cancel");
@@ -482,16 +482,16 @@ service Orders { rpc Create(M) returns (M); rpc Cancel(CancelRequest) returns (M
 fn types_reachable_only_in_the_new_revision_are_not_checked() {
     assert_eq!(
         changes(
-            r#"
+            r"
 message Draft { string id = 1; }
 message Order { string id = 1; }
 service Orders { rpc Create(Order) returns (Order); }
-"#,
-            r#"
+",
+            r"
 message Draft { int64 id = 1; }
 message Order { string id = 1; Draft draft = 2; }
 service Orders { rpc Create(Order) returns (Order); }
-"#
+"
         ),
         Vec::new()
     );
@@ -501,12 +501,12 @@ service Orders { rpc Create(Order) returns (Order); }
 fn a_package_missing_from_the_new_pool_removes_every_op() {
     let old = contract("message M {} service Orders { rpc Create(M) returns (M); }");
     let new = ContractDescriptors::read(
-        crate::breaking_changes::test_support::pool_of(&[(
+        pool_of(&[(
             "other/v1/other.proto",
             "syntax = \"proto3\";\npackage other.v1;\nmessage M {}\n",
         )]),
         &package(),
-        &crate::breaking_changes::test_support::cluster_policy(),
+        &cluster_policy(),
     )
     .unwrap();
 
@@ -524,18 +524,18 @@ fn a_package_missing_from_the_new_pool_removes_every_op() {
 fn every_breaking_change_is_reported_together_ops_then_messages_then_enums() {
     assert_eq!(
         changes(
-            r#"
+            r"
 enum State { STATE_UNSPECIFIED = 0; STATE_OPEN = 1; }
 message Line { string sku = 1; }
 message Order { string id = 1; Line line = 2; State state = 3; }
 service Orders { rpc Create(Order) returns (Order); rpc Cancel(Order) returns (Order); }
-"#,
-            r#"
+",
+            r"
 enum State { STATE_UNSPECIFIED = 0; }
 message Line { bytes sku = 1; }
 message Order { Line line = 2; State state = 3; }
 service Orders { rpc Create(Order) returns (stream Order); rpc Cancel(stream Order) returns (Order); }
-"#
+"
         ),
         vec![
             change(

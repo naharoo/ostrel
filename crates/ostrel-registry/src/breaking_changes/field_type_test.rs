@@ -3,7 +3,7 @@ use prost_reflect::{DescriptorPool, FieldDescriptor};
 use super::*;
 use crate::breaking_changes::test_support::{ORDERS_FILE, orders_pool, pool_of};
 
-const BODY: &str = r#"
+const BODY: &str = r"
 enum State { STATE_UNSPECIFIED = 0; }
 message Line { string sku = 1; }
 message Order {
@@ -29,7 +29,7 @@ message Order {
   optional string coupon = 20;
   oneof payment { string card = 21; }
 }
-"#;
+";
 
 fn field(pool: &DescriptorPool, name: &str) -> FieldDescriptor {
     pool.get_message_by_name("acme.orders.v1.Order")

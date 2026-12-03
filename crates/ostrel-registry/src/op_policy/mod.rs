@@ -20,5 +20,6 @@ pub use effective::{
     IdempotencyKeySource,
 };
 pub use layer::{InvalidOptions, OptionError, OptionErrorKind};
+pub(crate) use non_empty::NonEmpty;
 pub use policy_field::PolicyField;
 pub use source_layer::{SourceLayer, Sourced};

@@ -18,12 +18,12 @@ fn reachable_from_all_ops(contract: &ContractDescriptors) -> (Vec<String>, Vec<S
 #[test]
 fn request_and_response_are_reachable() {
     let contract = contract(
-        r#"
+        r"
 message CreateRequest {}
 message CreateResponse {}
 message Unused {}
 service Orders { rpc Create(CreateRequest) returns (CreateResponse); }
-"#,
+",
     );
 
     assert_eq!(
@@ -41,7 +41,7 @@ service Orders { rpc Create(CreateRequest) returns (CreateResponse); }
 #[test]
 fn field_types_are_reachable_transitively_including_map_values_and_nested_types() {
     let contract = contract(
-        r#"
+        r"
 enum State { STATE_UNSPECIFIED = 0; }
 enum Priority { PRIORITY_UNSPECIFIED = 0; }
 message Line { Money price = 1; }
@@ -56,7 +56,7 @@ message Order {
 }
 message Unused { State state = 1; }
 service Orders { rpc Create(Order) returns (Order); }
-"#,
+",
     );
 
     assert_eq!(
@@ -79,10 +79,10 @@ service Orders { rpc Create(Order) returns (Order); }
 #[test]
 fn map_entry_messages_are_not_reported_as_reachable_messages() {
     let contract = contract(
-        r#"
+        r"
 message Order { map<string, string> tags = 1; }
 service Orders { rpc Create(Order) returns (Order); }
-"#,
+",
     );
 
     assert_eq!(
@@ -191,14 +191,14 @@ service Orders {
 #[test]
 fn only_the_given_ops_are_roots() {
     let contract = contract(
-        r#"
+        r"
 message CreateRequest {}
 message CancelRequest {}
 service Orders {
   rpc Create(CreateRequest) returns (CreateRequest);
   rpc Cancel(CancelRequest) returns (CancelRequest);
 }
-"#,
+",
     );
 
     let reachable = reachable_types(&contract, &[op("acme.orders.v1.Orders/Cancel")]);

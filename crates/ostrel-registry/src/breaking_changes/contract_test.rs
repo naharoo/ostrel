@@ -2,11 +2,12 @@ use ostrel_config::OpPolicyDefaults;
 use ostrel_proto::ostrel as proto;
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use prost_reflect::DescriptorPool;
+use prost_reflect::prost::DecodeError;
 use prost_reflect::prost_types::{
     DescriptorProto, FileDescriptorProto, FileDescriptorSet, MethodDescriptorProto,
     ServiceDescriptorProto,
 };
+use prost_reflect::{DescriptorPool, DynamicMessage};
 
 use super::*;
 use crate::breaking_changes::test_support::{
@@ -27,14 +28,14 @@ fn unary(request: &str, response: &str, dispatch: Dispatch) -> ContractOp {
 #[test]
 fn reads_every_op_of_the_package_in_op_id_order() {
     let contract = contract(
-        r#"
+        r"
 message Order {}
 service Orders {
   rpc Create(Order) returns (Order);
   rpc Cancel(Order) returns (Order);
 }
 service Audit { rpc Record(Order) returns (Order); }
-"#,
+",
     );
 
     assert_eq!(
@@ -81,11 +82,11 @@ service Orders { rpc Create(acme.common.v1.Money) returns (acme.common.v1.Money)
 #[test]
 fn op_has_its_request_and_response_type_names() {
     let contract = contract(
-        r#"
+        r"
 message CreateRequest {}
 message CreateResponse {}
 service Orders { rpc Create(CreateRequest) returns (CreateResponse); }
-"#,
+",
     );
 
     assert_eq!(
@@ -101,7 +102,7 @@ service Orders { rpc Create(CreateRequest) returns (CreateResponse); }
 #[test]
 fn exchange_pattern_follows_the_stream_keywords() {
     let contract = contract(
-        r#"
+        r"
 message M {}
 service Orders {
   rpc Unary(M) returns (M);
@@ -109,7 +110,7 @@ service Orders {
   rpc Upload(stream M) returns (M);
   rpc Chat(stream M) returns (stream M);
 }
-"#,
+",
     );
     let pattern = |name: &str| {
         contract
@@ -173,14 +174,14 @@ fn dispatch_follows_the_cluster_default() {
 #[test]
 fn dispatch_follows_the_service_defaults_and_the_op_options() {
     let contract = contract(
-        r#"
+        r"
 message M {}
 service Orders {
   option (ostrel.service_defaults) = { dispatch: BROADCAST };
   rpc Inherited(M) returns (M);
   rpc Overridden(M) returns (M) { option (ostrel.op) = { dispatch: UNICAST }; }
 }
-"#,
+",
     );
     let dispatch = |name: &str| {
         contract
@@ -368,10 +369,14 @@ service Orders { rpc Create(M) returns (M) { option (vendored.op) = "abc"; } }
     );
 }
 
-/// The error of decoding the string `abc` as an `OpOptions` message.
-fn undecodable_abc() -> prost_reflect::prost::DecodeError {
-    use prost_reflect::prost::Message;
-    proto::OpOptions::decode(b"abc".as_slice()).unwrap_err()
+/// The error of decoding the string `abc` as a dynamic `ostrel.OpOptions` message.
+fn undecodable_abc() -> DecodeError {
+    let ostrel = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    DynamicMessage::decode(
+        ostrel.get_message_by_name("ostrel.OpOptions").unwrap(),
+        b"abc".as_slice(),
+    )
+    .unwrap_err()
 }
 
 #[test]
