@@ -1,0 +1,121 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer};
+
+use crate::secret::{SecretKeys, deserialize_checked};
+use crate::{HostPort, SecretRef, SecretReferenceError};
+
+/// `control`: the control port serving the Admin API, UI and MCP endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ControlConfig {
+    pub bind: HostPort,
+    /// Base of OIDC redirects; required when the UI is enabled.
+    pub public_url: Option<String>,
+    pub ui: UiConfig,
+    pub mcp: McpConfig,
+    pub session: ControlSessionConfig,
+}
+
+impl Default for ControlConfig {
+    fn default() -> Self {
+        Self {
+            bind: HostPort::all_interfaces(7790),
+            public_url: None,
+            ui: UiConfig::default(),
+            mcp: McpConfig::default(),
+            session: ControlSessionConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    pub enabled: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    pub enabled: bool,
+    pub allow_writes: bool,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_writes: false,
+        }
+    }
+}
+
+/// `control.session`: the UI session cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlSessionConfig {
+    pub cookie_key: Option<SecretRef>,
+    pub ttl: Duration,
+}
+
+const DEFAULT_SESSION_TTL: Duration = Duration::from_hours(8);
+
+impl Default for ControlSessionConfig {
+    fn default() -> Self {
+        Self {
+            cookie_key: None,
+            ttl: DEFAULT_SESSION_TTL,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ControlSessionKeys {
+    cookie_key: Option<IgnoredAny>,
+    cookie_key_env: Option<String>,
+    cookie_key_file: Option<PathBuf>,
+    #[serde(with = "humantime_serde")]
+    ttl: Duration,
+}
+
+impl Default for ControlSessionKeys {
+    fn default() -> Self {
+        Self {
+            cookie_key: None,
+            cookie_key_env: None,
+            cookie_key_file: None,
+            ttl: DEFAULT_SESSION_TTL,
+        }
+    }
+}
+
+impl TryFrom<ControlSessionKeys> for ControlSessionConfig {
+    type Error = SecretReferenceError;
+
+    fn try_from(keys: ControlSessionKeys) -> Result<Self, Self::Error> {
+        Ok(Self {
+            cookie_key: SecretKeys::new(keys.cookie_key, keys.cookie_key_env, keys.cookie_key_file)
+                .optional("cookie_key")?,
+            ttl: keys.ttl,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ControlSessionConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_checked::<D, ControlSessionKeys, Self>(deserializer)
+    }
+}
+
+#[cfg(test)]
+#[path = "control_test.rs"]
+mod control_test;

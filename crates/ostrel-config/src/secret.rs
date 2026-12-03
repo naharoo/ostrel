@@ -1,0 +1,211 @@
+use std::ffi::OsString;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::de::{self, Deserialize, Deserializer, IgnoredAny, Unexpected};
+
+/// Where a secret is read from. The config file names the place, never the secret itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretRef {
+    /// From the `foo_env` key: the name of an environment variable.
+    Env(String),
+    /// From the `foo_file` key: the path of a file.
+    File(PathBuf),
+}
+
+/// How a secret's `foo`, `foo_env` and `foo_file` keys violate the reference rules.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SecretReferenceError {
+    #[error(
+        "`{secret}` must not hold a secret inline; reference it with `{secret}_env` or `{secret}_file`"
+    )]
+    Inline { secret: &'static str },
+    #[error("set exactly one of `{secret}_env` and `{secret}_file`, not both")]
+    BothSet { secret: &'static str },
+    #[error("one of `{secret}_env` or `{secret}_file` is required")]
+    Missing { secret: &'static str },
+    #[error("`{secret}_env` must name an environment variable")]
+    EmptyEnvName { secret: &'static str },
+    #[error("`{secret}_file` must name a file")]
+    EmptyFilePath { secret: &'static str },
+    #[error("set exactly one of `hash`, `hash_env` and `hash_file`")]
+    HashAmbiguous,
+    #[error("one of `hash`, `hash_env` or `hash_file` is required")]
+    HashMissing,
+}
+
+impl de::Expected for SecretReferenceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "a valid secret reference: {self}")
+    }
+}
+
+/// Deserializes a section through its raw keys `K`, then checks its secret references. Reported as an
+/// invalid value so the YAML location of the section is kept.
+pub(crate) fn deserialize_checked<'de, D, K, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    K: Deserialize<'de>,
+    T: TryFrom<K, Error = SecretReferenceError>,
+{
+    let keys = K::deserialize(deserializer)?;
+    T::try_from(keys).map_err(|error| de::Error::invalid_value(Unexpected::Map, &error))
+}
+
+/// The `foo`, `foo_env` and `foo_file` keys of one secret as they appear in the file.
+pub(crate) struct SecretKeys {
+    inline: bool,
+    env: Option<String>,
+    file: Option<PathBuf>,
+}
+
+impl SecretKeys {
+    pub(crate) fn new(
+        inline: Option<IgnoredAny>,
+        env: Option<String>,
+        file: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            inline: inline.is_some(),
+            env,
+            file,
+        }
+    }
+
+    pub(crate) fn required(self, secret: &'static str) -> Result<SecretRef, SecretReferenceError> {
+        self.optional(secret)?
+            .ok_or(SecretReferenceError::Missing { secret })
+    }
+
+    pub(crate) fn optional(
+        self,
+        secret: &'static str,
+    ) -> Result<Option<SecretRef>, SecretReferenceError> {
+        if self.inline {
+            return Err(SecretReferenceError::Inline { secret });
+        }
+        match (self.env, self.file) {
+            (Some(_), Some(_)) => Err(SecretReferenceError::BothSet { secret }),
+            (Some(env), None) if env.is_empty() => {
+                Err(SecretReferenceError::EmptyEnvName { secret })
+            }
+            (Some(env), None) => Ok(Some(SecretRef::Env(env))),
+            (None, Some(file)) if file.as_os_str().is_empty() => {
+                Err(SecretReferenceError::EmptyFilePath { secret })
+            }
+            (None, Some(file)) => Ok(Some(SecretRef::File(file))),
+            (None, None) => Ok(None),
+        }
+    }
+}
+
+/// Process environment and filesystem, as far as secret resolution needs them.
+pub trait SecretSource {
+    fn env_var(&self, name: &str) -> Option<OsString>;
+    fn read_file(&self, path: &Path) -> io::Result<Vec<u8>>;
+}
+
+/// Reads secrets from the real process environment and filesystem.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProcessSecretSource;
+
+impl SecretSource for ProcessSecretSource {
+    fn env_var(&self, name: &str) -> Option<OsString> {
+        std::env::var_os(name)
+    }
+
+    fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SecretResolutionError {
+    #[error("environment variable `{var}` is not set")]
+    EnvVarNotSet { var: String },
+    #[error("environment variable `{var}` is not valid UTF-8")]
+    EnvVarNotUnicode { var: String },
+    #[error("environment variable `{var}` is empty")]
+    EnvVarEmpty { var: String },
+    #[error("cannot read secret file `{}`", path.display())]
+    FileUnreadable { path: PathBuf, source: io::Error },
+    #[error("secret file `{}` is empty", path.display())]
+    FileEmpty { path: PathBuf },
+}
+
+impl PartialEq for SecretResolutionError {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::EnvVarNotSet { var: a }, Self::EnvVarNotSet { var: b })
+            | (Self::EnvVarNotUnicode { var: a }, Self::EnvVarNotUnicode { var: b })
+            | (Self::EnvVarEmpty { var: a }, Self::EnvVarEmpty { var: b }) => a == b,
+            (
+                Self::FileUnreadable { path: a, source: x },
+                Self::FileUnreadable { path: b, source: y },
+            ) => a == b && x.kind() == y.kind(),
+            (Self::FileEmpty { path: a }, Self::FileEmpty { path: b }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl SecretRef {
+    /// Reads the secret. Values are returned byte for byte (a trailing newline is kept); an unset or
+    /// empty source is an error, never an empty secret.
+    pub fn resolve(
+        &self,
+        source: &impl SecretSource,
+    ) -> Result<SecretValue, SecretResolutionError> {
+        match self {
+            Self::Env(var) => {
+                let value = source
+                    .env_var(var)
+                    .ok_or_else(|| SecretResolutionError::EnvVarNotSet { var: var.clone() })?;
+                let value = value
+                    .into_string()
+                    .ok()
+                    .ok_or_else(|| SecretResolutionError::EnvVarNotUnicode { var: var.clone() })?;
+                if value.is_empty() {
+                    return Err(SecretResolutionError::EnvVarEmpty { var: var.clone() });
+                }
+                Ok(SecretValue(value.into_bytes().into_boxed_slice()))
+            }
+            Self::File(path) => {
+                let contents = source.read_file(path).map_err(|source| {
+                    SecretResolutionError::FileUnreadable {
+                        path: path.clone(),
+                        source,
+                    }
+                })?;
+                if contents.is_empty() {
+                    return Err(SecretResolutionError::FileEmpty { path: path.clone() });
+                }
+                Ok(SecretValue(contents.into_boxed_slice()))
+            }
+        }
+    }
+}
+
+/// A resolved secret. Its `Debug` output is redacted and it cannot be serialized.
+pub struct SecretValue(Box<[u8]>);
+
+impl SecretValue {
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn expose_str(&self) -> Result<&str, std::str::Utf8Error> {
+        std::str::from_utf8(&self.0)
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretValue(<redacted>)")
+    }
+}
+
+#[cfg(test)]
+#[path = "secret_test.rs"]
+mod secret_test;

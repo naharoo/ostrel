@@ -11,11 +11,13 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+humantime-serde = "1.1.1"
 proptest = "1.12.0"
 prost = "0.14.6"
 prost-types = "0.14.6"
 protox = "0.10.0"
 serde = { version = "1.0.229", features = ["derive"] }
+serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
 toml = "1.2.3"

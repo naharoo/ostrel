@@ -1,0 +1,62 @@
+use std::time::Duration;
+
+use super::*;
+use crate::ByteSize;
+use crate::test_support::{parse_section, section_error};
+
+#[test]
+fn caps_defaults_match_the_spec() {
+    let caps: CapsConfig = parse_section("{}");
+    assert_eq!(
+        caps,
+        CapsConfig {
+            max_timeout: Duration::from_hours(4),
+            max_attempt_timeout: None,
+            max_wait_for_responder: Duration::from_hours(1),
+            max_retry_attempts: 10,
+            max_redeliveries: 10,
+            max_request_bytes: ByteSize::from_mib(16),
+            max_response_bytes: ByteSize::from_mib(16),
+            max_cached_result_bytes: ByteSize::from_mib(4),
+            max_dedup_window: Duration::from_hours(168),
+            max_result_retention: Duration::from_hours(24),
+            max_stream_window_items: 4096,
+            max_stream_window_bytes: ByteSize::from_mib(64),
+            max_item_bytes: ByteSize::from_mib(16),
+            max_idle_timeout: Duration::from_hours(24),
+            max_capacity_per_session: 1024,
+            max_group_max_in_flight: 100_000,
+        }
+    );
+}
+
+#[test]
+fn max_attempt_timeout_defaults_to_max_timeout() {
+    let caps: CapsConfig = parse_section("max_timeout: 2h\n");
+    assert_eq!(caps.max_attempt_timeout(), Duration::from_hours(2));
+}
+
+#[test]
+fn explicit_max_attempt_timeout_is_kept() {
+    let caps: CapsConfig = parse_section("max_timeout: 2h\nmax_attempt_timeout: 10m\n");
+    assert_eq!(caps.max_attempt_timeout(), Duration::from_mins(10));
+}
+
+#[test]
+fn caps_sizes_accept_integers_and_iec_strings() {
+    let caps: CapsConfig = parse_section("max_request_bytes: 1048576\nmax_response_bytes: 2MiB\n");
+    assert_eq!(caps.max_request_bytes, ByteSize::from_mib(1));
+    assert_eq!(caps.max_response_bytes, ByteSize::from_mib(2));
+}
+
+#[test]
+fn caps_size_rejects_negative_integer() {
+    let error = section_error::<CapsConfig>("max_request_bytes: -1\n");
+    assert_eq!(error.location().map(|l| l.line), Some(1), "{error}");
+}
+
+#[test]
+fn caps_count_rejects_value_beyond_u32() {
+    let error = section_error::<CapsConfig>("max_retry_attempts: 4294967296\n");
+    assert_eq!(error.location().map(|l| l.line), Some(1), "{error}");
+}

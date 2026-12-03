@@ -1,0 +1,154 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer};
+
+use crate::secret::{SecretKeys, deserialize_checked};
+use crate::{HostPort, SecretRef, SecretReferenceError};
+
+/// `backend`: which Backend adapter holds the cluster's shared state.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendConfig {
+    pub kind: BackendKind,
+    #[serde(default)]
+    pub redis: Option<RedisConfig>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendKind {
+    Memory,
+    Redis,
+}
+
+/// `backend.redis`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedisConfig {
+    pub url: SecretRef,
+    pub mode: RedisMode,
+    pub sentinel: Option<SentinelConfig>,
+    pub tls: RedisTlsConfig,
+    pub key_prefix: String,
+    pub pool_size: u32,
+    pub pubsub_connections: u32,
+    pub command_timeout: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RedisMode {
+    #[default]
+    Standalone,
+    Sentinel,
+}
+
+/// `backend.redis.sentinel`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentinelConfig {
+    pub master_name: String,
+    pub nodes: Vec<HostPort>,
+    pub password: Option<SecretRef>,
+}
+
+/// `backend.redis.tls`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RedisTlsConfig {
+    pub enabled: bool,
+    pub ca_file: Option<PathBuf>,
+    pub insecure_skip_verify: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RedisKeys {
+    url: Option<IgnoredAny>,
+    url_env: Option<String>,
+    url_file: Option<PathBuf>,
+    mode: RedisMode,
+    sentinel: Option<SentinelConfig>,
+    tls: RedisTlsConfig,
+    key_prefix: String,
+    pool_size: u32,
+    pubsub_connections: u32,
+    #[serde(with = "humantime_serde")]
+    command_timeout: Duration,
+}
+
+impl Default for RedisKeys {
+    fn default() -> Self {
+        Self {
+            url: None,
+            url_env: None,
+            url_file: None,
+            mode: RedisMode::default(),
+            sentinel: None,
+            tls: RedisTlsConfig::default(),
+            key_prefix: "ostrel:".to_owned(),
+            pool_size: 16,
+            pubsub_connections: 1,
+            command_timeout: Duration::from_secs(2),
+        }
+    }
+}
+
+impl TryFrom<RedisKeys> for RedisConfig {
+    type Error = SecretReferenceError;
+
+    fn try_from(keys: RedisKeys) -> Result<Self, Self::Error> {
+        Ok(Self {
+            url: SecretKeys::new(keys.url, keys.url_env, keys.url_file).required("url")?,
+            mode: keys.mode,
+            sentinel: keys.sentinel,
+            tls: keys.tls,
+            key_prefix: keys.key_prefix,
+            pool_size: keys.pool_size,
+            pubsub_connections: keys.pubsub_connections,
+            command_timeout: keys.command_timeout,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentinelKeys {
+    master_name: String,
+    nodes: Vec<HostPort>,
+    #[serde(default)]
+    password: Option<IgnoredAny>,
+    #[serde(default)]
+    password_env: Option<String>,
+    #[serde(default)]
+    password_file: Option<PathBuf>,
+}
+
+impl TryFrom<SentinelKeys> for SentinelConfig {
+    type Error = SecretReferenceError;
+
+    fn try_from(keys: SentinelKeys) -> Result<Self, Self::Error> {
+        Ok(Self {
+            master_name: keys.master_name,
+            nodes: keys.nodes,
+            password: SecretKeys::new(keys.password, keys.password_env, keys.password_file)
+                .optional("password")?,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for RedisConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_checked::<D, RedisKeys, Self>(deserializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SentinelConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_checked::<D, SentinelKeys, Self>(deserializer)
+    }
+}
+
+#[cfg(test)]
+#[path = "backend_test.rs"]
+mod backend_test;

@@ -1,0 +1,138 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::{ByteSize, HostPort};
+
+/// One entry of `listeners`: a data-plane Listener.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerConfig {
+    pub name: String,
+    pub kind: ListenerKind,
+    pub bind: HostPort,
+    #[serde(default)]
+    pub tls: Option<ListenerTls>,
+    /// Visibility labels this Listener serves.
+    #[serde(default = "default_expose")]
+    pub expose: Vec<String>,
+    #[serde(default = "enabled")]
+    pub require_client_auth: bool,
+    #[serde(default = "enabled")]
+    pub accept_user_auth: bool,
+    /// Unset means the default of the Listener kind; read it through [`ListenerConfig::serves_oauth`].
+    #[serde(default)]
+    pub serve_oauth: Option<bool>,
+    #[serde(default = "default_max_connections")]
+    pub max_connections: u32,
+    #[serde(default = "default_max_concurrent_streams_per_connection")]
+    pub max_concurrent_streams_per_connection: u32,
+    #[serde(default)]
+    pub keepalive: KeepaliveConfig,
+    /// Settings of an `http` Listener; absent means their defaults.
+    #[serde(default)]
+    pub http: Option<HttpListenerConfig>,
+}
+
+impl ListenerConfig {
+    /// Whether the OAuth token and metadata endpoints are served here: by default on `grpc` Listeners only.
+    pub fn serves_oauth(&self) -> bool {
+        self.serve_oauth.unwrap_or(self.kind == ListenerKind::Grpc)
+    }
+}
+
+fn default_expose() -> Vec<String> {
+    vec!["internal".to_owned()]
+}
+
+const fn enabled() -> bool {
+    true
+}
+
+const fn default_max_connections() -> u32 {
+    10_000
+}
+
+const fn default_max_concurrent_streams_per_connection() -> u32 {
+    1000
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListenerKind {
+    Grpc,
+    Http,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerTls {
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
+}
+
+/// HTTP/2 PING keepalive of a Listener.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeepaliveConfig {
+    #[serde(with = "humantime_serde")]
+    pub interval: Duration,
+    #[serde(with = "humantime_serde")]
+    pub timeout: Duration,
+}
+
+impl Default for KeepaliveConfig {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(20),
+            timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HttpListenerConfig {
+    #[serde(with = "humantime_serde")]
+    pub sse_keepalive_interval: Duration,
+    /// Sync requests waiting longer are converted to async.
+    #[serde(with = "humantime_serde")]
+    pub max_sync_wait: Duration,
+    /// Unset means `caps.max_request_bytes`; read it through [`HttpListenerConfig::max_body_bytes`].
+    pub max_body_bytes: Option<ByteSize>,
+    /// CIDRs whose `X-Forwarded-For` is trusted.
+    pub trusted_proxies: Vec<String>,
+    /// Absent means CORS is disabled.
+    pub cors: Option<CorsConfig>,
+}
+
+impl HttpListenerConfig {
+    pub fn max_body_bytes(&self, max_request_bytes_cap: ByteSize) -> ByteSize {
+        self.max_body_bytes.unwrap_or(max_request_bytes_cap)
+    }
+}
+
+impl Default for HttpListenerConfig {
+    fn default() -> Self {
+        Self {
+            sse_keepalive_interval: Duration::from_secs(15),
+            max_sync_wait: Duration::from_mins(1),
+            max_body_bytes: None,
+            trusted_proxies: Vec::new(),
+            cors: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorsConfig {
+    pub allowed_origins: Vec<String>,
+    #[serde(default, with = "humantime_serde::option")]
+    pub max_age: Option<Duration>,
+}
+
+#[cfg(test)]
+#[path = "listener_test.rs"]
+mod listener_test;
