@@ -118,7 +118,7 @@ async fn an_unavailable_backend_recovers_after_n_calls() {
 
     let recovered = backend.now().await;
 
-    assert!(recovered.is_ok());
+    assert!(matches!(recovered, Ok(now) if now == backend.inner().clock().now()));
     assert_eq!(backend.inner().calls(), vec!["now"]);
 }
 
@@ -321,6 +321,6 @@ async fn an_unavailable_subscribe_fails_without_subscribing() {
 
     let subscribed = backend.subscribe(&[Channel::Contracts]).await;
 
-    assert!(subscribed.is_err());
+    assert!(matches!(subscribed, Err(BackendError::NotExecuted { .. })));
     assert_eq!(backend.inner().calls(), Vec::<&str>::new());
 }

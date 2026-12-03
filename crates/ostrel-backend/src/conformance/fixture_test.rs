@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::conformance::recording_backend::RecordingBackend;
-use crate::{BoxError, Clock};
+use crate::{BackendError, BoxError, Clock};
 
 #[derive(Default)]
 struct CountingFactory {
@@ -109,7 +109,10 @@ async fn the_fixture_faults_are_the_ones_its_backend_injects() {
 
     fixture.faults().make_unavailable(1);
 
-    assert!(fixture.backend().now().await.is_err());
+    assert!(matches!(
+        fixture.backend().now().await,
+        Err(BackendError::NotExecuted { .. })
+    ));
 }
 
 #[tokio::test]
