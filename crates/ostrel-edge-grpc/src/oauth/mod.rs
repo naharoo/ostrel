@@ -22,22 +22,25 @@ use axum::routing::{get, post};
 use ostrel_auth::client::{
     AUTHORIZATION_SERVER_METADATA_PATH, AuthorizationServerMetadata, ClientAuth, JWKS_PATH,
     OPENID_CONFIGURATION_PATH, TOKEN_ENDPOINT_PATH, TokenEndpointError, TokenEndpointLimits,
+    TrustedProxies,
 };
 use serde_json::Value;
 
+use self::forwarded_for::forwarded_for;
 use self::response::{OAuthErrorResponse, token_response};
 use self::token_form::{TOKEN_REQUEST_BODY_LIMIT, TokenFormError, parse_token_request};
 
 /// Reads the current time; `SystemTime::now` in production.
 pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
-/// What the OAuth routes of one node share: the client auth, the node's token endpoint limits (one set for every
-/// listener and the control port) and the metadata document.
+/// The OAuth routes of one listener: the node's client auth, its token endpoint limits (one set for every listener
+/// and the control port), the metadata document, and the listener's trusted proxies.
 #[derive(Clone)]
 pub struct OAuthRoutes {
     client_auth: Arc<ClientAuth>,
     limits: Arc<TokenEndpointLimits>,
     metadata: Arc<Value>,
+    trusted_proxies: Arc<TrustedProxies>,
     now: WallClock,
 }
 
@@ -46,17 +49,19 @@ impl OAuthRoutes {
         client_auth: Arc<ClientAuth>,
         limits: Arc<TokenEndpointLimits>,
         metadata: &AuthorizationServerMetadata,
+        trusted_proxies: TrustedProxies,
         now: WallClock,
     ) -> Self {
         Self {
             client_auth,
             limits,
             metadata: Arc::new(metadata.document()),
+            trusted_proxies: Arc::new(trusted_proxies),
             now,
         }
     }
 
-    /// The token endpoint limits requests by the peer's address, so the router must be served with
+    /// The token endpoint limits requests by the client address the peer and `X-Forwarded-For` give, so the router must be served with
     /// `into_make_service_with_connect_info::<SocketAddr>()`; without it every token request is a 500.
     pub fn into_router(self) -> Router {
         Router::new()
@@ -78,7 +83,9 @@ async fn token(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let now = (routes.now)();
-    if let Err(limited) = routes.limits.admit_source(peer.ip(), now) {
+    let hops = forwarded_for(&headers).unwrap_or_default();
+    let source = routes.trusted_proxies.client_address(peer.ip(), &hops);
+    if let Err(limited) = routes.limits.admit_source(source, now) {
         return OAuthErrorResponse::from(&TokenEndpointError::from(limited)).into_response();
     }
     let request = body
