@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::cel::Attributes;
 
 /// A control-plane principal: an operator, a CI job or a tool, as a control-plane request names it.
@@ -16,6 +18,23 @@ pub enum ControlRole {
     Viewer,
     Operator,
     Admin,
+}
+
+impl ControlRole {
+    /// The role's key under `auth.control.roles`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Viewer => "viewer",
+            Self::Operator => "operator",
+            Self::Admin => "admin",
+        }
+    }
+}
+
+impl fmt::Display for ControlRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 #[cfg(test)]

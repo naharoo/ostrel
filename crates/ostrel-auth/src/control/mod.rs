@@ -4,4 +4,6 @@ mod auth;
 mod principal;
 mod roles;
 
+pub use auth::{ControlAuth, ControlAuthError};
 pub use principal::{ControlPrincipal, ControlRole};
+pub use roles::{ControlRoleError, ControlRoleRules};
