@@ -67,24 +67,66 @@ fn deleted_field_without_reservation_is_field_deleted() {
 }
 
 #[test]
-fn deleted_field_with_its_number_reserved_is_allowed() {
+fn deleted_field_with_its_number_and_name_reserved_is_allowed() {
     assert_eq!(
         order_changes(
             "message Order { string id = 1; string note = 2; }",
-            "message Order { string id = 1; reserved 2; }"
+            "message Order { string id = 1; reserved 2; reserved \"note\"; }"
         ),
         Vec::new()
     );
 }
 
 #[test]
-fn deleted_field_with_its_number_inside_a_reserved_range_is_allowed() {
+fn deleted_field_with_its_number_in_a_reserved_range_and_its_name_reserved_is_allowed() {
+    assert_eq!(
+        order_changes(
+            "message Order { string id = 1; string note = 7; }",
+            "message Order { string id = 1; reserved 5 to 9; reserved \"note\"; }"
+        ),
+        Vec::new()
+    );
+}
+
+#[test]
+fn deleted_field_with_only_its_number_reserved_is_field_deleted() {
+    assert_eq!(
+        order_changes(
+            "message Order { string id = 1; string note = 2; }",
+            "message Order { string id = 1; reserved 2; }"
+        ),
+        vec![change(
+            "acme.orders.v1.Order.note",
+            BreakingChangeKind::FieldDeleted { number: 2 }
+        )]
+    );
+}
+
+#[test]
+fn deleted_field_with_only_its_number_in_a_reserved_range_is_field_deleted() {
     assert_eq!(
         order_changes(
             "message Order { string id = 1; string note = 7; }",
             "message Order { string id = 1; reserved 5 to 9; }"
         ),
-        Vec::new()
+        vec![change(
+            "acme.orders.v1.Order.note",
+            BreakingChangeKind::FieldDeleted { number: 7 }
+        )]
+    );
+}
+
+#[test]
+fn deleted_field_with_only_its_name_reserved_is_field_deleted() {
+    assert_eq!(
+        order_changes(
+            "message Order { string id = 1; string note = 2; }",
+            "message Order { string id = 1; reserved \"note\"; }"
+        ),
+        vec![change(
+            "acme.orders.v1.Order.note",
+            BreakingChangeKind::FieldDeleted { number: 2 }
+        )]
     );
 }
 
@@ -93,7 +135,7 @@ fn deleted_field_with_its_number_just_outside_a_reserved_range_is_field_deleted(
     assert_eq!(
         order_changes(
             "message Order { string id = 1; string note = 10; }",
-            "message Order { string id = 1; reserved 5 to 9; }"
+            "message Order { string id = 1; reserved 5 to 9; reserved \"note\"; }"
         ),
         vec![change(
             "acme.orders.v1.Order.note",
@@ -103,22 +145,11 @@ fn deleted_field_with_its_number_just_outside_a_reserved_range_is_field_deleted(
 }
 
 #[test]
-fn deleted_field_with_its_name_reserved_is_allowed() {
-    assert_eq!(
-        order_changes(
-            "message Order { string id = 1; string note = 2; }",
-            "message Order { string id = 1; reserved \"note\"; }"
-        ),
-        Vec::new()
-    );
-}
-
-#[test]
 fn deleted_field_with_another_name_reserved_is_field_deleted() {
     assert_eq!(
         order_changes(
             "message Order { string id = 1; string note = 2; }",
-            "message Order { string id = 1; reserved \"notes\"; }"
+            "message Order { string id = 1; reserved 2; reserved \"notes\"; }"
         ),
         vec![change(
             "acme.orders.v1.Order.note",
