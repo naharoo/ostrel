@@ -155,6 +155,7 @@ Rules:
 | **Detail code** | Machine-readable refinement of an outcome, e.g. `ATTEMPT_TIMEOUT`, `PROGRESS_TIMEOUT`, `INVALID_RESPONSE` (§12). |
 | **Expiry entry** | A record in the backend's claimable expiry index that must cause an action when its time passes; one per `ExpiryKind` (§19.4). |
 | **Reaper** | Node task that claims due expiry entries of one kind and performs the resulting transition (active expiry, §22.2). |
+| **Stored result** | What a completed call keeps for attachments until `result_retention` has passed since it completed: its final outcome, with the response of an `OK`; `StoredResult` in code, read with `result`. |
 | **Sweeper** | Node task that deletes records past their `expires_at` (passive expiry; an optimization, never needed for correctness, §22.3). |
 | **Dispatch watchdog** | The `Dispatch` expiry entry created at admission so a call can never stay `ADMITTED` if its node dies (§11.5). |
 | **Notification** | A hint published by the Backend on a channel when state changes. Never the source of truth; every consumer also polls (§22.4). |
