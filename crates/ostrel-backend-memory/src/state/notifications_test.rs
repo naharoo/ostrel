@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Wake;
 
+use ostrel_backend::types::Seq;
 use ostrel_proto::identifiers::OpId;
 
 use super::*;
@@ -26,7 +27,9 @@ fn next(events: &mut EventStream) -> Poll<Option<Event>> {
 }
 
 fn changed(seq: u64) -> Event {
-    Event::ContractsChanged { seq }
+    Event::ContractsChanged {
+        seq: Seq::from(seq),
+    }
 }
 
 fn membership_changed() -> Event {

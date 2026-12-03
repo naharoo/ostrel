@@ -13,8 +13,8 @@ use crate::types::{
     AttemptProgress, AttemptResult, AuditEvent, AuditFilter, CallFilter, CallSelector,
     CancelRequest, Channel, ClaimId, ClaimRequest, CollectRule, DispatchSpec, Event, ExpiryId,
     ExpiryKind, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal, Registration, Resolve,
-    ResolveReason, ResolveTarget, RevisionWrite, SessionId, StreamDirection, StreamItem, StreamRef,
-    SweepKind, Target, WrappedDek,
+    ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StreamDirection,
+    StreamItem, StreamRef, SweepKind, Target, WrappedDek,
 };
 use crate::{Backend, BackendError};
 
@@ -47,14 +47,17 @@ async fn call_meta_and_contract_methods(backend: &dyn Backend, s: &Samples) -> V
         outcome("migrate", backend.migrate(1).await),
         outcome(
             "put_revision",
-            backend.put_revision(s.revision_write(), 0).await,
+            backend.put_revision(s.revision_write(), Seq::ZERO).await,
         ),
         outcome(
             "delete_contract",
-            backend.delete_contract(&s.package, 0).await,
+            backend.delete_contract(&s.package, Seq::ZERO).await,
         ),
-        outcome("contracts", backend.contracts(0).await),
-        outcome("revision", backend.revision(&s.package, 1).await),
+        outcome("contracts", backend.contracts(Seq::ZERO).await),
+        outcome(
+            "revision",
+            backend.revision(&s.package, RevisionNumber::FIRST).await,
+        ),
         outcome("revisions", backend.revisions(&s.package).await),
     ]
 }
@@ -157,7 +160,10 @@ async fn call_expiry_and_notification_methods(
         outcome(
             "notify",
             backend
-                .notify(Channel::Contracts, Event::ContractsChanged { seq: 1 })
+                .notify(
+                    Channel::Contracts,
+                    Event::ContractsChanged { seq: Seq::ZERO },
+                )
                 .await,
         ),
     ]
@@ -184,6 +190,9 @@ fn outcome<T>(method: &'static str, result: Result<T, BackendError>) -> MethodCa
         result: result.map(|_value| ()),
     }
 }
+
+const SAMPLE_CONTENT_HASH: &str =
+    "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
 struct Samples {
     package: ContractPackage,
@@ -226,7 +235,7 @@ impl Samples {
     fn revision_write(&self) -> RevisionWrite {
         RevisionWrite {
             package: self.package.clone(),
-            content_hash: "sha256:0".to_owned(),
+            content_hash: parse(SAMPLE_CONTENT_HASH),
             descriptor_set: Bytes::new(),
             pushed_by: "conformance".to_owned(),
             forced: false,

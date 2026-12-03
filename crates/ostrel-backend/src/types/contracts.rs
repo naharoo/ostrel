@@ -64,3 +64,7 @@ pub enum ContractChange {
     Latest(Revision),
     Deleted(ContractPackage),
 }
+
+#[cfg(test)]
+#[path = "contracts_test.rs"]
+mod contracts_test;

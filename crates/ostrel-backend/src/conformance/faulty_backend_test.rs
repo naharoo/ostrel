@@ -16,7 +16,9 @@ fn faulty() -> FaultyBackend<RecordingBackend> {
 }
 
 fn contracts_changed(seq: u64) -> Event {
-    Event::ContractsChanged { seq }
+    Event::ContractsChanged {
+        seq: Seq::from(seq),
+    }
 }
 
 async fn next_event(events: &mut EventStream) -> Option<Event> {

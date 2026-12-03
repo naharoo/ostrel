@@ -4,6 +4,7 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 
 use super::*;
+use crate::types::Seq;
 
 /// Yields its events, then either ends or stays pending forever.
 struct Scripted {
@@ -38,19 +39,19 @@ fn scripted(events: Vec<Event>, then: Then) -> EventStream {
 async fn returns_the_next_notification_in_order() {
     let mut events = scripted(
         vec![
-            Event::ContractsChanged { seq: 1 },
-            Event::ContractsChanged { seq: 2 },
+            Event::ContractsChanged { seq: Seq::from(1) },
+            Event::ContractsChanged { seq: Seq::from(2) },
         ],
         Then::Pend,
     );
 
     assert_eq!(
         next_event(&mut events).await.unwrap(),
-        Event::ContractsChanged { seq: 1 }
+        Event::ContractsChanged { seq: Seq::from(1) }
     );
     assert_eq!(
         next_event(&mut events).await.unwrap(),
-        Event::ContractsChanged { seq: 2 }
+        Event::ContractsChanged { seq: Seq::from(2) }
     );
 }
 
