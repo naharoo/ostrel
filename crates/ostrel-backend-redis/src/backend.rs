@@ -20,11 +20,15 @@ use ostrel_proto::identifiers::{
 
 use redis::Value;
 
+use crate::admission::Admitting;
+use crate::call_record::stored_call;
+use crate::claim::Claiming;
 use crate::connection::CommandPool;
 use crate::contracts::{
     contract_changes, delete_contract_args, put_outcome, put_revision_args, revision_history,
     stored_revision,
 };
+use crate::dispatch::Dispatching;
 use crate::error::{ConnectError, RedisBackendError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
 use crate::expiry::ExpiryClaim;
@@ -33,6 +37,7 @@ use crate::layout::{check_migration_target, migration_outcome, parse_layout};
 use crate::membership::{Listing, Registering, deregister_args, group_members, leases, renew_args};
 use crate::nodes::{Heartbeat, live_nodes, node_leave_args};
 use crate::notifications::Notifications;
+use crate::resolution::DeadlineOfCall;
 use crate::scripts::{ScriptArgs, ScriptName, Scripts};
 use crate::settings::RedisSettings;
 use crate::time::{NonDecreasing, TimeSource, ts_from_reply};
@@ -279,8 +284,9 @@ impl Backend for RedisBackend {
         listing.page(self.run(ScriptName::Registrations, &listing.args()).await?)
     }
 
-    async fn admit(&self, _c: NewCall) -> Result<Admission> {
-        not_implemented("admit")
+    async fn admit(&self, c: NewCall) -> Result<Admission> {
+        let admitting = Admitting::new(&c)?;
+        admitting.outcome(self.run(ScriptName::Admit, &admitting.args()).await?)
     }
 
     async fn wait(
@@ -292,12 +298,14 @@ impl Backend for RedisBackend {
         not_implemented("wait")
     }
 
-    async fn dispatch(&self, _call: &CallId, _d: DispatchSpec) -> Result<Transition> {
-        not_implemented("dispatch")
+    async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
+        let dispatching = Dispatching::new(*call, &d)?;
+        dispatching.transition(self.run(ScriptName::Dispatch, &dispatching.args()).await?)
     }
 
-    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Vec<Invocation>> {
-        not_implemented("claim_invocations")
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+        let claiming = Claiming::new(&c)?;
+        claiming.invocations(self.run(ScriptName::Claim, &claiming.args()).await?)
     }
 
     async fn complete(
@@ -309,8 +317,9 @@ impl Backend for RedisBackend {
         not_implemented("complete")
     }
 
-    async fn resolve(&self, _r: Resolve) -> Result<Transition> {
-        not_implemented("resolve")
+    async fn resolve(&self, r: Resolve) -> Result<Transition> {
+        let deadline = DeadlineOfCall::new(&r)?;
+        deadline.transition(self.run(ScriptName::Resolve, &deadline.args()).await?)
     }
 
     async fn progress(&self, _p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
@@ -321,8 +330,11 @@ impl Backend for RedisBackend {
         not_implemented("cancel")
     }
 
-    async fn call(&self, _id: &CallId) -> Result<Option<CallRecord>> {
-        not_implemented("call")
+    async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
+        stored_call(
+            self.run(ScriptName::Call, &ScriptArgs::new().text(id))
+                .await?,
+        )
     }
 
     async fn calls(&self, _f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {

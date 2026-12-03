@@ -1,3 +1,5 @@
+use std::fmt;
+
 use ostrel_backend::BackendError;
 use ostrel_backend::types::ExpiryKind;
 use ostrel_proto::identifiers::ContractPackage;
@@ -8,6 +10,8 @@ use redis::{ErrorKind, RedisError, ServerErrorKind};
 pub enum RedisBackendError {
     #[error("the Redis backend does not implement {method} yet")]
     NotImplemented { method: &'static str },
+    #[error("the Redis backend does not support {feature} yet")]
+    Unsupported { feature: UnsupportedFeature },
     #[error("the stored backend layout {stored:?} is not a layout version")]
     LayoutUnreadable { stored: String },
     #[error("no migration leads from layout {from} to layout {to}")]
@@ -26,6 +30,30 @@ pub enum RedisBackendError {
     RevisionsExhausted { package: ContractPackage },
     #[error("the {kind} expiry entry {id:?} names no {kind} subject")]
     ExpiryIdUnreadable { kind: ExpiryKind, id: String },
+}
+
+/// What a call or dispatch may ask for that the Redis Backend refuses rather than ignore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnsupportedFeature {
+    Dedup,
+    ExactQuotas,
+    GroupMaxInFlight,
+    Broadcast,
+    UnassignedQueue,
+    AvoidSession,
+}
+
+impl fmt::Display for UnsupportedFeature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Dedup => "deduplication",
+            Self::ExactQuotas => "EXACT-mode quotas",
+            Self::GroupMaxInFlight => "group_max_in_flight",
+            Self::Broadcast => "Broadcast dispatch",
+            Self::UnassignedQueue => "the unassigned queue",
+            Self::AvoidSession => "avoid_session",
+        })
+    }
 }
 
 impl From<RedisBackendError> for BackendError {

@@ -1,3 +1,142 @@
+use std::time::Duration;
+
+use bytes::Bytes;
+use ostrel_backend::types::{ClaimId, ClaimRequest, Invocation, RevisionNumber};
+use ostrel_backend::{BackendError, Result};
+use ostrel_proto::identifiers::{AttemptRef, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use redis::Value;
+
+use crate::reply::Fields;
+use crate::scripts::{ScriptArgs, ScriptName};
+use crate::ttl::Ttl;
+
+/// How long a claim's invocations are kept for a replay of the claim by its claim id.
+const CLAIM_REPLAY_WINDOW: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ClaimError {
+    #[error("a claim needs a max of at least one invocation")]
+    NoInvocations,
+    #[error("claim {claim_id} was made as another claim")]
+    Reused { claim_id: ClaimId },
+}
+
+impl From<ClaimError> for BackendError {
+    fn from(error: ClaimError) -> Self {
+        match error {
+            ClaimError::NoInvocations => Self::Invalid {
+                detail: error.to_string(),
+            },
+            ClaimError::Reused { .. } => Self::Conflict {
+                detail: error.to_string(),
+            },
+        }
+    }
+}
+
+/// A claim of at least one invocation, each leased for a ttl the Backend can represent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Claiming<'r> {
+    request: &'r ClaimRequest,
+    lease_ttl: Ttl,
+}
+
+impl<'r> Claiming<'r> {
+    pub(crate) fn new(request: &'r ClaimRequest) -> Result<Self> {
+        if request.max == 0 {
+            return Err(ClaimError::NoInvocations.into());
+        }
+        Ok(Self {
+            request,
+            lease_ttl: Ttl::new(request.lease_ttl)?,
+        })
+    }
+
+    pub(crate) fn args(&self) -> ScriptArgs {
+        let r = self.request;
+        ScriptArgs::new()
+            .text(&r.claim_id)
+            .text(r.reg_id)
+            .text(&r.session_id)
+            .text(r.node_id)
+            .text(r.max)
+            .text(self.lease_ttl.micros())
+            .text(CLAIM_REPLAY_WINDOW.as_micros())
+    }
+
+    /// The claimed invocations in the order claimed, each built from the record its call was admitted with.
+    pub(crate) fn invocations(&self, reply: Value) -> Result<Vec<Invocation>> {
+        let mut reply = Fields::new(ScriptName::Claim, reply)?;
+        let tag = reply.text()?;
+        match tag.as_str() {
+            "claimed" => {
+                let lease_expires_at = reply.ts()?;
+                let invocations = reply
+                    .nested()?
+                    .rows()?
+                    .into_iter()
+                    .map(|row| invocation(row, lease_expires_at))
+                    .collect();
+                reply.finish()?;
+                invocations
+            }
+            "reused" => Err(ClaimError::Reused {
+                claim_id: self.request.claim_id.clone(),
+            }
+            .into()),
+            "beyond_time_range" => Err(self.lease_ttl.beyond_range(&mut reply)),
+            _ => Err(reply.unknown_tag(&tag)),
+        }
+    }
+}
+
+/// Reads `call_id, branch, attempt, deadline, record`. The record was checked when the call was admitted, so a
+/// record that does not describe a deliverable call means the stored state is not what the adapter wrote.
+fn invocation(mut row: Fields, lease_expires_at: Ts) -> Result<Invocation> {
+    let attempt_ref = AttemptRef {
+        call_id: row.parse()?,
+        branch: row.parse()?,
+        attempt: row.attempt_number()?,
+    };
+    let deadline = row.ts()?;
+    let record = row.call_record_init()?;
+    let op: OpId = record
+        .op_id
+        .parse()
+        .map_err(|_unparsable| row.unexpected("an op id", &text_value(&record.op_id)))?;
+    let revision = RevisionNumber::try_from(record.revision).map_err(|_zero| {
+        row.unexpected("a revision number", &Value::Int(record.revision.into()))
+    })?;
+    let exchange_pattern = match ExchangePattern::try_from(record.exchange_pattern) {
+        Ok(ExchangePattern::Unspecified) | Err(_) => {
+            return Err(row.unexpected(
+                "an exchange pattern",
+                &Value::Int(record.exchange_pattern.into()),
+            ));
+        }
+        Ok(pattern) => pattern,
+    };
+    row.finish()?;
+    Ok(Invocation {
+        attempt_ref,
+        op,
+        revision,
+        exchange_pattern,
+        deadline,
+        idempotency_key: Some(record.idempotency_key).filter(|key| !key.is_empty()),
+        payload: Bytes::from(record.request),
+        metadata: Bytes::from(record.metadata),
+        forward: Bytes::from(record.forward),
+        trace: record.trace.unwrap_or_default(),
+        lease_expires_at,
+    })
+}
+
+fn text_value(text: &str) -> Value {
+    Value::BulkString(text.as_bytes().to_vec())
+}
+
 #[cfg(test)]
 #[path = "claim_test.rs"]
 mod claim_test;

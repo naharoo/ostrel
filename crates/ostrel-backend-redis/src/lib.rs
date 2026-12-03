@@ -25,7 +25,7 @@ mod time;
 mod ttl;
 
 pub use backend::RedisBackend;
-pub use error::{ConnectError, RedisBackendError};
+pub use error::{ConnectError, RedisBackendError, UnsupportedFeature};
 pub use keys::{KeyPrefix, KeyPrefixError};
 pub use layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};
 pub use settings::{RedisSettings, RedisTarget, SettingsError};

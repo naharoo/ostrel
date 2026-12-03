@@ -1,4 +1,5 @@
 local MEMBER_SEPARATOR = '\31'
+local SUBJECT_SEPARATOR = '|'
 
 -- An integral Lua number as decimal digits; `..` and tostring would print large numbers in exponent form.
 local function digits(number)
@@ -22,7 +23,35 @@ local keys = {
   regs = function() return key('regs') end,
   members = function(op) return key('members:' .. op) end,
   expiry = function(kind) return key('exp:' .. kind) end,
+  call = function(call_id) return key('call:' .. call_id) end,
+  calls_active = function() return key('calls:active') end,
+  calls_done = function() return key('calls:done') end,
+  invs_seq = function() return key('invs:seq') end,
+  inv = function(inv_id) return key('inv:' .. inv_id) end,
+  queue = function(op, group) return key('q:' .. op .. ':' .. group) end,
+  claim = function(claim_id) return key('claim:' .. claim_id) end,
 }
+
+-- The notification channels of the calls and queues a script finds in the state it reads.
+local channels = {
+  call = function(call_id) return key('call:' .. call_id) end,
+  queue = function(op, group) return key('queue:' .. op .. ':' .. group) end,
+}
+
+-- The expiry id of an attempt: `call_id|branch|attempt`, with an empty branch for a unicast call.
+local function attempt_id(call_id, branch, attempt)
+  return call_id .. SUBJECT_SEPARATOR .. branch .. SUBJECT_SEPARATOR .. digits(attempt)
+end
+
+-- A call hash field of one of its branches; a unicast call's one branch is the empty branch.
+local function branch_field(branch, name)
+  return 'br:' .. branch .. ':' .. name
+end
+
+-- The call hash field holding a claimed attempt of a branch, as JSON.
+local function attempt_field(branch, attempt)
+  return 'att:' .. branch .. ':' .. digits(attempt)
+end
 
 -- When something living for `ttl` from `now` ends, or nil if that is beyond the times scripts hold exactly.
 local function lease_end(now, ttl)
@@ -35,6 +64,10 @@ end
 
 local function publish(channel, event)
   redis.call('PUBLISH', channel, cjson.encode(event))
+end
+
+local function publish_call_changed(call_id, state)
+  publish(channels.call(call_id), {event = 'CallChanged', call_id = call_id, state = state})
 end
 
 local function registration_member(group, reg_id)

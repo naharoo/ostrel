@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 
 use futures_core::Stream;
-use ostrel_backend::types::{Channel, Event, EventStream, Seq};
+use ostrel_backend::types::{CallState, Channel, Event, EventStream, QueueGroup, Seq};
 use ostrel_backend::{BackendError, Result};
 use redis::aio::MultiplexedConnection;
 use redis::{Msg, PushInfo, RedisResult};
 
+use crate::call_record::call_state;
 use crate::connection::CommandPool;
 use crate::error::command_failed;
 use crate::keys::Keys;
@@ -144,6 +145,14 @@ pub(crate) fn decode_event(payload: &[u8]) -> Result<Event, EventPayloadError> {
         "MembershipChanged" => Ok(Event::MembershipChanged {
             op: parsed(&fields, "op")?,
         }),
+        "Enqueued" => Ok(Event::Enqueued {
+            op: parsed(&fields, "op")?,
+            group: queue_group(&fields)?,
+        }),
+        "CallChanged" => Ok(Event::CallChanged {
+            call_id: parsed(&fields, "call_id")?,
+            state: state(&fields)?,
+        }),
         _ => Err(EventPayloadError::UnknownEvent {
             event: event.to_owned(),
         }),
@@ -158,6 +167,22 @@ fn field<'f>(
         .get(field)
         .map(String::as_str)
         .ok_or(EventPayloadError::MissingField { field })
+}
+
+/// The unassigned queue's text form is `*`.
+fn queue_group(fields: &BTreeMap<String, String>) -> Result<QueueGroup, EventPayloadError> {
+    if field(fields, "group")? == QueueGroup::Unassigned.to_string() {
+        return Ok(QueueGroup::Unassigned);
+    }
+    parsed(fields, "group").map(QueueGroup::Group)
+}
+
+fn state(fields: &BTreeMap<String, String>) -> Result<CallState, EventPayloadError> {
+    let name = field(fields, "state")?;
+    call_state(name).ok_or_else(|| EventPayloadError::InvalidField {
+        field: "state",
+        value: name.to_owned(),
+    })
 }
 
 fn parsed<T: std::str::FromStr>(
