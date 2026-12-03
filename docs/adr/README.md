@@ -69,3 +69,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0042](0042-identifier-and-value-formats.md) | Identifier and value formats | Proposed |
 | [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted |
 | [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted |
+| [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Proposed |

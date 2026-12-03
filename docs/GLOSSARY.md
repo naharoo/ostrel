@@ -50,6 +50,8 @@ Rules:
 |---|---|
 | **Contract** | One protobuf package with a major version suffix (e.g. `acme.orders.v1`), registered with its dependency closure. |
 | **Revision** | One accepted version of a contract within its major version. Has a monotonically increasing number and a content hash. |
+| **Canonical descriptor set** | A contract's encoded `FileDescriptorSet` in canonical form (source info removed, `json_name` populated, files sorted by name, deterministic encoding); what the registry stores and codegen embeds. |
+| **Content hash** | `sha256:` followed by the lowercase hex SHA-256 digest of a canonical descriptor set; identifies a revision's content. |
 | **Service** | A protobuf `service` in a contract. |
 | **Operation (op)** | One `rpc` in a service. Identified by **OpId** `<package>.<Service>/<Method>`. |
 | **Exchange Pattern** | `REQUEST_RESPONSE` (unary), `REQUEST_STREAM` (server-stream), `STREAM_REQUEST` (client-stream), `CHANNEL` (bidi). Derived from the `stream` keywords. Prose form: request-response, request-stream, stream-request, channel. |
