@@ -1,0 +1,441 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use ostrel_registry::pipeline::{
+    ControlRole, LinkError, OwnershipError, PipelineError, PushMode, Seq,
+};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use super::*;
+use crate::admin_api::test_support::{
+    CONTENT_HASH, CapturedLog, admin_token, check_report, control_auth, forged_token, now,
+    push_report, roleless_token, scripted_check, scripted_push, viewer_token,
+};
+
+const CHECK_PATH: &str = "/api/v1/contracts:check";
+const PUSH_PATH: &str = "/api/v1/contracts:push";
+const PACKAGE: &str = "acme.orders.v1";
+
+struct Answer {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Value,
+}
+
+fn app(check: ContractCheck, push: ContractPush) -> Router {
+    router(AdminApiState {
+        auth: Arc::new(control_auth()),
+        check,
+        push,
+        now: Arc::new(|| now()),
+    })
+}
+
+fn json_body() -> String {
+    r#"{"package":"acme.orders.v1","descriptor_set":"AQID"}"#.to_owned()
+}
+
+fn forced_json_body() -> String {
+    r#"{"package":"acme.orders.v1","descriptor_set":"AQID","force":true}"#.to_owned()
+}
+
+fn post(path: &str, body: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+fn authorized(path: &str, body: &str, token: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+fn multipart(parts: &[(&str, &[u8])]) -> (String, Vec<u8>) {
+    let boundary = "ostrel-boundary";
+    let mut body = Vec::new();
+    for (name, value) in parts {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(value);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+async fn send(app: Router, request: Request<Body>) -> Answer {
+    let mut request = request;
+    request.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+        40_000,
+    )));
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    Answer {
+        status,
+        headers,
+        body: serde_json::from_slice(&body).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_check_without_a_bearer_token_is_unauthorized() {
+    let (check, calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+
+    let answer = send(app(check, push), post(CHECK_PATH, &json_body())).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.headers.get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+    assert_eq!(
+        answer.headers.get(CONTENT_TYPE).unwrap(),
+        "application/problem+json"
+    );
+    assert_eq!(answer.body["type"], "urn:ostrel:control:unauthorized");
+    assert_eq!(answer.body["title"], "Unauthorized");
+    assert_eq!(answer.body["status"], 401);
+    assert_eq!(answer.body["ok"], false);
+    assert_eq!(answer.body["detail"], "the request has no bearer token");
+    assert!(calls.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_check_with_a_bearer_token_that_does_not_verify_is_unauthorized() {
+    let (check, calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let token = forged_token();
+
+    let answer = send(
+        app(check, push),
+        authorized(CHECK_PATH, &json_body(), token.expose()),
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.headers.get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+    assert_eq!(answer.body["type"], "urn:ostrel:control:unauthorized");
+    assert!(
+        answer.body["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("the bearer token is not valid")
+    );
+    assert!(calls.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_check_with_a_token_that_grants_no_role_is_forbidden() {
+    let (check, calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let token = roleless_token();
+    let log = CapturedLog::default();
+
+    let answer = {
+        let _guard = log.guard();
+        send(
+            app(check, push),
+            authorized(CHECK_PATH, &json_body(), token.expose()),
+        )
+        .await
+    };
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:forbidden");
+    assert_eq!(answer.body["status"], 403);
+    assert!(log.text().contains("action=\"control.denied\""));
+    assert!(calls.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_check_reports_the_contract_it_checked() {
+    let (check, calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let token = viewer_token();
+
+    let answer = send(
+        app(check, push),
+        authorized(CHECK_PATH, &json_body(), token.expose()),
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.body,
+        json!({
+            "ok": true,
+            "content_hash": CONTENT_HASH,
+            "errors": [],
+            "warnings": [],
+            "diff_summary": "first revision",
+        })
+    );
+    let recorded = calls.calls();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0.role, ControlRole::Viewer);
+    assert_eq!(recorded[0].1.package, PACKAGE);
+    assert_eq!(recorded[0].1.mode, PushMode::Normal);
+}
+
+#[tokio::test]
+async fn a_check_the_ownership_rule_denies_is_forbidden() {
+    let (check, _calls) = scripted_check(|| {
+        Err(PipelineError::Ownership(OwnershipError::NotOwner {
+            package: PACKAGE.to_owned(),
+            prefix: "acme.".to_owned(),
+        }))
+    });
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let token = viewer_token();
+    let log = CapturedLog::default();
+
+    let answer = {
+        let _guard = log.guard();
+        send(
+            app(check, push),
+            authorized(CHECK_PATH, &json_body(), token.expose()),
+        )
+        .await
+    };
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        answer.body["errors"],
+        json!([{
+            "path": PACKAGE,
+            "code": "NOT_OWNER",
+            "message": "the registry.ownership rule of prefix `acme.` does not allow pushing acme.orders.v1",
+        }])
+    );
+    assert!(log.text().contains("action=\"contract.ownership_denied\""));
+}
+
+#[tokio::test]
+async fn a_push_of_a_contract_the_registry_rejects_is_unprocessable() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| {
+        Err(PipelineError::Link(LinkError::PackageNotInSet {
+            package: PACKAGE.to_owned(),
+        }))
+    });
+    let token = viewer_token();
+
+    let answer = send(
+        app(check, push),
+        authorized(PUSH_PATH, &json_body(), token.expose()),
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:contract-rejected");
+    assert_eq!(answer.body["ok"], false);
+    assert_eq!(
+        answer.body["errors"],
+        json!([{
+            "path": PACKAGE,
+            "code": "PACKAGE_NOT_IN_SET",
+            "message": "no file of the descriptor set has package acme.orders.v1",
+        }])
+    );
+    assert_eq!(answer.body["warnings"], json!([]));
+}
+
+#[tokio::test]
+async fn a_push_that_conflicts_is_a_conflict() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| {
+        Err(PipelineError::Conflict {
+            current: Seq::from(7),
+        })
+    });
+    let token = admin_token();
+
+    let answer = send(
+        app(check, push),
+        authorized(PUSH_PATH, &json_body(), token.expose()),
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:conflict");
+    assert_eq!(
+        answer.body["errors"],
+        json!([{
+            "path": PACKAGE,
+            "code": "PUSH_CONFLICT",
+            "message": "another push changed the contracts twice while this one ran (change sequence 7); push again",
+        }])
+    );
+}
+
+#[tokio::test]
+async fn a_push_reports_the_revision_it_wrote() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+    let log = CapturedLog::default();
+
+    let answer = {
+        let _guard = log.guard();
+        send(
+            app(check, push),
+            authorized(PUSH_PATH, &json_body(), token.expose()),
+        )
+        .await
+    };
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.body,
+        json!({
+            "ok": true,
+            "revision": 3,
+            "content_hash": CONTENT_HASH,
+            "errors": [],
+            "warnings": [],
+            "diff_summary": "first revision",
+        })
+    );
+    assert!(log.text().contains("action=\"contract.pushed\""));
+    assert!(log.text().contains("subject=\"root\""));
+    let recorded = calls.calls();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0.role, ControlRole::Admin);
+}
+
+#[tokio::test]
+async fn a_forced_push_is_audited_as_forced_and_asked_of_the_pipeline() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+    let log = CapturedLog::default();
+
+    let answer = {
+        let _guard = log.guard();
+        send(
+            app(check, push),
+            authorized(PUSH_PATH, &forced_json_body(), token.expose()),
+        )
+        .await
+    };
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(log.text().contains("action=\"contract.pushed_forced\""));
+    let recorded = calls.calls();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].1.mode, PushMode::Force);
+}
+
+#[tokio::test]
+async fn a_push_with_a_multipart_body_is_accepted() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+    let (content_type, body) = multipart(&[
+        ("package", PACKAGE.as_bytes()),
+        ("descriptor_set", &[1, 2, 3]),
+    ]);
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(PUSH_PATH)
+        .header(CONTENT_TYPE, content_type)
+        .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
+        .body(Body::from(body))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    let recorded = calls.calls();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].1.package, PACKAGE);
+    assert_eq!(recorded[0].1.descriptor_set.as_ref(), &[1, 2, 3]);
+}
+
+#[tokio::test]
+async fn a_push_with_a_content_type_the_admin_api_does_not_read_is_refused() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(PUSH_PATH)
+        .header(CONTENT_TYPE, "text/plain")
+        .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
+        .body(Body::from("acme.orders.v1"))
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(
+        answer.body["type"],
+        "urn:ostrel:control:unsupported-media-type"
+    );
+}
+
+#[tokio::test]
+async fn a_push_with_a_body_that_is_not_json_is_refused() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let token = admin_token();
+
+    let answer = send(
+        app(check, push),
+        authorized(PUSH_PATH, "not json", token.expose()),
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:bad-request");
+}
+
+#[tokio::test]
+async fn an_unknown_path_is_not_found() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+
+    let answer = send(app(check, push), post("/api/v1/contracts", &json_body())).await;
+
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:not-found");
+    assert_eq!(
+        answer.headers.get(CONTENT_TYPE).unwrap(),
+        "application/problem+json"
+    );
+}
+
+#[tokio::test]
+async fn a_contract_path_with_another_method_is_not_allowed() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(CHECK_PATH)
+        .body(Body::empty())
+        .unwrap();
+
+    let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:method-not-allowed");
+}

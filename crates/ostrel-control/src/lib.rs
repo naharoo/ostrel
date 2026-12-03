@@ -1,1 +1,3 @@
-//! The control plane: Admin API, web UI, MCP server and their authentication.
+//! The control plane of Ostrel: the Admin API the control port serves.
+
+pub mod admin_api;
