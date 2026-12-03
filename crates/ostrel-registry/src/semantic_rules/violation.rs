@@ -20,8 +20,10 @@ impl SemanticViolation {
 
 /// How a message shows a value a rule requires but did not get: `not <value>`, or `but it is unset`.
 pub(super) fn instead<T: Display>(value: Option<T>) -> String {
-    let _ = value;
-    String::new()
+    value.map_or_else(
+        || "but it is unset".to_owned(),
+        |value| format!("not {value}"),
+    )
 }
 
 #[cfg(test)]

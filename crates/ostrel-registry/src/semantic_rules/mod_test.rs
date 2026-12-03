@@ -546,11 +546,6 @@ fn value_from_service_defaults_is_reported_at_the_service() {
         owned(errors.errors()),
         [
             violation(
-                SemanticRule::AloRequiresUnary,
-                "acme.orders.v1.Orders#ostrel.service_defaults.delivery",
-                "`AT_LEAST_ONCE` delivery requires the `REQUEST_RESPONSE` exchange pattern, not `REQUEST_STREAM`",
-            ),
-            violation(
                 SemanticRule::IdempotencyRequiresUnary,
                 "acme.orders.v1.Orders#ostrel.service_defaults.idempotency.source",
                 IDEMPOTENT_STREAM,

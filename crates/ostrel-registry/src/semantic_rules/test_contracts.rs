@@ -14,7 +14,7 @@ use crate::contract_descriptor::{read_op_options, read_service_defaults};
 use crate::op_policy::{ClusterPolicy, EffectiveOpPolicy, SourceLayer, Sourced};
 
 /// The messages and rpcs the rule tests share: one rpc per exchange pattern, all in service `Orders`.
-pub(crate) const FIXTURE: &str = r#"
+pub(crate) const FIXTURE: &str = r"
 message Meta {
   string request_id = 1;
   repeated string tags = 2;
@@ -55,7 +55,7 @@ service Orders {
   rpc Upload(stream Request) returns (Reply);
   rpc Chat(stream Request) returns (stream Reply);
 }
-"#;
+";
 
 /// The rpc `method` of service `Orders`.
 pub(crate) fn method(pool: &DescriptorPool, method: &str) -> MethodDescriptor {
@@ -87,7 +87,7 @@ pub(crate) fn resolve(method: &MethodDescriptor) -> EffectiveOpPolicy {
     let op: OpId = format!("{}/{}", service.full_name(), method.name())
         .parse()
         .expect("test OpId is valid");
-    let service_defaults = read_service_defaults(&service).expect("test service defaults decode");
+    let service_defaults = read_service_defaults(service).expect("test service defaults decode");
     let op_options = read_op_options(method).expect("test op options decode");
     cluster_policy()
         .resolve(&op, Some(&service_defaults), Some(&op_options))
