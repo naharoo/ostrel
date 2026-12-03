@@ -100,24 +100,27 @@ impl SecretKeys {
     }
 }
 
-/// Process environment and filesystem, as far as secret resolution needs them.
-pub trait SecretSource {
-    fn env_var(&self, name: &str) -> Option<OsString>;
-    fn read_file(&self, path: &Path) -> io::Result<Vec<u8>>;
+/// The process environment and filesystem, as far as secret resolution reads them: two functions, so
+/// tests pass closures over fixed values. [`SecretSource::PROCESS`] reads the real ones.
+#[derive(Clone, Copy)]
+pub struct SecretSource<'a> {
+    pub env_var: &'a dyn Fn(&str) -> Option<OsString>,
+    pub read_file: &'a dyn Fn(&Path) -> io::Result<Vec<u8>>,
 }
 
-/// Reads secrets from the real process environment and filesystem.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ProcessSecretSource;
+impl SecretSource<'static> {
+    pub const PROCESS: Self = Self {
+        env_var: &process_env_var,
+        read_file: &process_read_file,
+    };
+}
 
-impl SecretSource for ProcessSecretSource {
-    fn env_var(&self, name: &str) -> Option<OsString> {
-        std::env::var_os(name)
-    }
+fn process_env_var(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+}
 
-    fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
-        std::fs::read(path)
-    }
+fn process_read_file(path: &Path) -> io::Result<Vec<u8>> {
+    std::fs::read(path)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -145,7 +148,14 @@ impl PartialEq for SecretResolutionError {
                 Self::FileUnreadable { path: b, source: y },
             ) => a == b && x.kind() == y.kind(),
             (Self::FileEmpty { path: a }, Self::FileEmpty { path: b }) => a == b,
-            _ => false,
+            (
+                Self::EnvVarNotSet { .. }
+                | Self::EnvVarNotUnicode { .. }
+                | Self::EnvVarEmpty { .. }
+                | Self::FileUnreadable { .. }
+                | Self::FileEmpty { .. },
+                _,
+            ) => false,
         }
     }
 }
@@ -153,14 +163,10 @@ impl PartialEq for SecretResolutionError {
 impl SecretRef {
     /// Reads the secret. Values are returned byte for byte (a trailing newline is kept); an unset or
     /// empty source is an error, never an empty secret.
-    pub fn resolve(
-        &self,
-        source: &impl SecretSource,
-    ) -> Result<SecretValue, SecretResolutionError> {
+    pub fn resolve(&self, source: &SecretSource<'_>) -> Result<SecretValue, SecretResolutionError> {
         match self {
             Self::Env(var) => {
-                let value = source
-                    .env_var(var)
+                let value = (source.env_var)(var)
                     .ok_or_else(|| SecretResolutionError::EnvVarNotSet { var: var.clone() })?;
                 let value = value
                     .into_string()
@@ -172,7 +178,7 @@ impl SecretRef {
                 Ok(SecretValue(value.into_bytes().into_boxed_slice()))
             }
             Self::File(path) => {
-                let contents = source.read_file(path).map_err(|source| {
+                let contents = (source.read_file)(path).map_err(|source| {
                     SecretResolutionError::FileUnreadable {
                         path: path.clone(),
                         source,

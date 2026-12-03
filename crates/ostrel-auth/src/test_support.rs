@@ -246,13 +246,16 @@ pub(crate) fn client_auth_config(clients: Vec<ClientEntry>) -> ClientAuthConfig 
 
 pub(crate) fn registry(clients: Vec<ClientEntry>) -> ClientRegistry {
     let files = FakeRegistryFiles::default();
-    ClientRegistry::load(
-        &client_auth_config(clients),
-        |pattern| files.expand(pattern),
-        |path| files.read(path),
-        &FakeSecrets::default(),
-    )
-    .unwrap()
+    FakeSecrets::default()
+        .as_source(|secrets| {
+            ClientRegistry::load(
+                &client_auth_config(clients),
+                |pattern| files.expand(pattern),
+                |path| files.read(path),
+                secrets,
+            )
+        })
+        .unwrap()
 }
 
 /// Client registry files in memory: glob patterns map to paths, paths to contents.
@@ -289,7 +292,7 @@ pub(crate) struct FakeSecrets {
     pub(crate) files: BTreeMap<PathBuf, Vec<u8>>,
 }
 
-impl SecretSource for FakeSecrets {
+impl FakeSecrets {
     fn env_var(&self, name: &str) -> Option<OsString> {
         self.env.get(name).map(OsString::from)
     }
@@ -299,6 +302,14 @@ impl SecretSource for FakeSecrets {
             .get(path)
             .cloned()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    /// Lends a [`SecretSource`] that reads this fake.
+    pub(crate) fn as_source<R>(&self, use_source: impl FnOnce(&SecretSource<'_>) -> R) -> R {
+        use_source(&SecretSource {
+            env_var: &|name| self.env_var(name),
+            read_file: &|path| self.read_file(path),
+        })
     }
 }
 

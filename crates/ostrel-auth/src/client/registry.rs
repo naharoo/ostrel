@@ -88,7 +88,7 @@ impl ClientRegistry {
         config: &ClientAuthConfig,
         expand_pattern: impl Fn(&str) -> Result<Vec<PathBuf>, RegistryFilesError>,
         read_file: impl Fn(&Path) -> io::Result<String>,
-        secrets: &impl SecretSource,
+        secrets: &SecretSource<'_>,
     ) -> Result<Self, ClientRegistryError> {
         let mut entries = config.clients.clone();
         let mut files = BTreeSet::new();
@@ -199,7 +199,7 @@ impl RegisteredClient {
     fn from_entry(
         entry: ClientEntry,
         federation_entries: &BTreeSet<&str>,
-        secrets: &impl SecretSource,
+        secrets: &SecretSource<'_>,
     ) -> Result<Self, ClientRegistryError> {
         if entry.id.is_empty() {
             return Err(ClientRegistryError::EmptyClientId);
@@ -260,7 +260,7 @@ impl RegisteredClient {
 fn resolve_hash(
     client_id: &str,
     configured: &ConfiguredHash,
-    secrets: &impl SecretSource,
+    secrets: &SecretSource<'_>,
 ) -> Result<ClientSecretHash, ClientRegistryError> {
     let invalid = |source| ClientRegistryError::HashInvalid {
         client_id: client_id.to_owned(),
