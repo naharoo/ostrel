@@ -13,7 +13,7 @@ const PORT: u16 = 6379;
 
 /// The servers the adapter supports, each at the oldest supported version.
 #[derive(Debug, Clone, Copy)]
-pub enum Server {
+pub(crate) enum Server {
     Redis,
     Valkey,
 }
@@ -30,7 +30,7 @@ impl Server {
     }
 
     /// Starts the server in a container that is removed when the returned value is dropped.
-    pub async fn start(self) -> Result<RunningServer, BoxError> {
+    pub(crate) async fn start(self) -> Result<RunningServer, BoxError> {
         let container = self.image().start().await.map_err(|error| {
             format!(
                 "Redis tests need Docker: start the Docker daemon or mount its socket ({error})"
@@ -45,19 +45,19 @@ impl Server {
     }
 }
 
-pub struct RunningServer {
-    pub url: String,
+pub(crate) struct RunningServer {
+    pub(crate) url: String,
     _container: ContainerAsync<GenericImage>,
 }
 
 impl RunningServer {
-    pub fn settings(&self, key_prefix: &str) -> RedisSettings {
-        RedisSettings::new(
-            RedisTarget::standalone(&self.url).unwrap(),
-            KeyPrefix::new(key_prefix).unwrap(),
-            NonZeroU32::new(4).unwrap(),
+    pub(crate) fn settings(&self, key_prefix: &str) -> Result<RedisSettings, BoxError> {
+        let pool_size = NonZeroU32::new(4).ok_or("a pool needs a connection")?;
+        Ok(RedisSettings::new(
+            RedisTarget::standalone(&self.url)?,
+            KeyPrefix::new(key_prefix)?,
+            pool_size,
             Duration::from_secs(2),
-        )
-        .unwrap()
+        )?)
     }
 }

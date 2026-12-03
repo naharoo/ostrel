@@ -6,6 +6,7 @@ use ostrel_backend::conformance::call_every_method;
 use redis::AsyncCommands;
 
 use super::*;
+use crate::layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};
 use crate::scripts::ScriptName;
 use crate::test_support::TestRedis;
 
@@ -48,7 +49,10 @@ impl CapturedLog {
 
 impl io::Write for CapturedLog {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        self.0
+            .lock()
+            .map_err(|_poisoned| io::Error::other("the captured log is poisoned"))?
+            .extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -97,11 +101,10 @@ async fn connect_refuses_a_redis_that_evicts() {
         .await
         .err()
         .unwrap();
-
-    assert!(
-        matches!(&error, ConnectError::EvictionPolicy { policy } if policy == "volatile-lru"),
-        "{error:?}"
-    );
+    let ConnectError::EvictionPolicy { policy } = &error else {
+        panic!("expected the eviction policy to be refused, got {error:?}");
+    };
+    assert_eq!(policy, "volatile-lru");
 }
 
 #[tokio::test]
@@ -113,6 +116,7 @@ async fn connect_warns_when_the_eviction_policy_cannot_be_verified() {
     let log = CapturedLog::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
+        .without_time()
         .with_writer(move || writer.clone())
         .finish();
     let _default = tracing::subscriber::set_default(subscriber);
@@ -122,26 +126,24 @@ async fn connect_warns_when_the_eviction_policy_cannot_be_verified() {
         PREFIX,
     ))
     .await;
-
     assert!(connected.is_ok());
-    let text = log.text();
-    assert!(text.contains("WARN"), "{text}");
-    assert!(
-        text.contains("cannot verify that Redis maxmemory-policy is noeviction"),
-        "{text}"
+    assert_eq!(
+        log.text(),
+        " WARN ostrel_backend_redis::backend: cannot verify that Redis maxmemory-policy is noeviction; make sure \
+         it is, as eviction silently loses Backend state error=NoPerm: this user has no permissions to run the \
+         'config|get' command\n"
     );
 }
 
 #[tokio::test]
 async fn connect_fails_when_redis_is_unreachable() {
     let settings = crate::test_support::settings_for("redis://127.0.0.1:1", PREFIX);
-
     let error = RedisBackend::connect(settings).await.err().unwrap();
 
-    assert!(
-        matches!(error, ConnectError::Unreachable { .. }),
-        "{error:?}"
-    );
+    let ConnectError::Unreachable { source } = &error else {
+        panic!("expected Redis to be unreachable, got {error:?}");
+    };
+    assert!(source.is_connection_refusal(), "{source}");
 }
 
 #[tokio::test]
@@ -165,12 +167,17 @@ async fn now_fails_as_not_executed_when_no_connection_can_be_made() {
     let backend = connect(&redis).await;
     redis.container.stop().await.unwrap();
     let _on_the_lost_connections = (backend.now().await, backend.now().await);
-
     let error = backend.now().await.unwrap_err();
 
+    let BackendError::NotExecuted { source } = &error else {
+        panic!("expected a failure that proves nothing ran, got {error:?}");
+    };
     assert!(
-        matches!(error, BackendError::NotExecuted { .. }),
-        "{error:?}"
+        source
+            .downcast_ref::<redis::RedisError>()
+            .unwrap()
+            .is_connection_refusal(),
+        "{source}"
     );
 }
 
@@ -210,11 +217,16 @@ async fn migrate_is_idempotent() {
 async fn migrate_rejects_a_layout_this_node_does_not_support_and_writes_nothing() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
-
     for to in [0, 2] {
         let error = backend.migrate(to).await.unwrap_err();
 
-        assert!(matches!(error, BackendError::Invalid { .. }), "{error:?}");
+        let BackendError::Invalid { detail } = &error else {
+            panic!("expected an invalid request, got {error:?}");
+        };
+        assert_eq!(
+            detail,
+            &format!("cannot migrate to layout {to}: this node supports layout 1 only")
+        );
     }
     assert_eq!(backend.layout_version().await.unwrap(), None);
 }
@@ -229,10 +241,15 @@ async fn migrate_never_downgrades_a_newer_layout() {
         .set::<_, _, ()>("test:meta:layout", "2")
         .await
         .unwrap();
-
     let error = backend.migrate(LAYOUT_VERSION).await.unwrap_err();
 
-    assert!(matches!(error, BackendError::Conflict { .. }), "{error:?}");
+    let BackendError::Conflict { detail } = &error else {
+        panic!("expected a conflict, got {error:?}");
+    };
+    assert_eq!(
+        detail,
+        "the backend layout 2 is newer than layout 1; a migration never downgrades"
+    );
     assert_eq!(backend.layout_version().await.unwrap(), Some(2));
     assert_eq!(
         check_layout(backend.layout_version().await.unwrap()),

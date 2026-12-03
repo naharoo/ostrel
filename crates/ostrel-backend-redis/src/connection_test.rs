@@ -76,22 +76,24 @@ async fn runs_commands_over_resp3() {
         .await
         .unwrap();
 
-    assert!(info.contains(" resp=3 "), "{info}");
+    assert!(
+        info.split_whitespace().any(|field| field == "resp=3"),
+        "{info}"
+    );
 }
 
 #[tokio::test]
 async fn fails_to_open_when_redis_is_unreachable() {
     let target = RedisTarget::standalone("redis://127.0.0.1:1").unwrap();
-
     let error = CommandPool::open(target, size(1), TIMEOUT)
         .await
         .err()
         .unwrap();
 
-    assert!(
-        matches!(error, ConnectError::Unreachable { .. }),
-        "{error:?}"
-    );
+    let ConnectError::Unreachable { source } = &error else {
+        panic!("expected Redis to be unreachable, got {error:?}");
+    };
+    assert!(source.is_connection_refusal(), "{source}");
 }
 
 #[tokio::test]
@@ -99,16 +101,15 @@ async fn fails_to_open_when_no_sentinel_is_reachable() {
     let sentinels = ["127.0.0.1:1".parse().unwrap()];
     let target =
         RedisTarget::sentinel("ostrel-master", &sentinels, None, "redis://ignored").unwrap();
-
     let error = CommandPool::open(target, size(1), TIMEOUT)
         .await
         .err()
         .unwrap();
 
-    assert!(
-        matches!(error, ConnectError::Unreachable { .. }),
-        "{error:?}"
-    );
+    let ConnectError::Unreachable { source } = &error else {
+        panic!("expected Redis to be unreachable, got {error:?}");
+    };
+    assert!(source.is_connection_refusal(), "{source}");
 }
 
 #[tokio::test]
@@ -119,13 +120,15 @@ async fn re_establishes_a_connection_redis_dropped() {
 
     let on_the_dropped_connection = ping(&pool).await;
     let on_a_new_connection = ping(&pool).await;
-
+    let Err(BackendError::Ambiguous { source }) = &on_the_dropped_connection else {
+        panic!("expected an ambiguous failure, got {on_the_dropped_connection:?}");
+    };
     assert!(
-        matches!(
-            on_the_dropped_connection,
-            Err(BackendError::Ambiguous { .. })
-        ),
-        "{on_the_dropped_connection:?}"
+        source
+            .downcast_ref::<redis::RedisError>()
+            .unwrap()
+            .is_connection_dropped(),
+        "{source}"
     );
     assert_eq!(on_a_new_connection.unwrap(), "PONG");
 }
@@ -136,12 +139,17 @@ async fn a_connection_that_cannot_be_re_established_did_not_execute_the_command(
     let pool = open(&redis, 1, TIMEOUT).await;
     redis.container.stop().await.unwrap();
     let _on_the_lost_connection = ping(&pool).await;
-
     let error = pool.connection().await.err().unwrap();
 
+    let BackendError::NotExecuted { source } = &error else {
+        panic!("expected a failure that proves nothing ran, got {error:?}");
+    };
     assert!(
-        matches!(error, BackendError::NotExecuted { .. }),
-        "{error:?}"
+        source
+            .downcast_ref::<redis::RedisError>()
+            .unwrap()
+            .is_connection_refusal(),
+        "{source}"
     );
 }
 

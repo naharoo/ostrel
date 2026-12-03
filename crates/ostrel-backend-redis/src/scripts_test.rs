@@ -91,6 +91,36 @@ async fn loads_every_script_into_redis() {
 }
 
 #[tokio::test]
+async fn reports_the_script_redis_refuses_to_load() {
+    let redis = TestRedis::start().await;
+    redis
+        .add_user("ostrel", "pw", &["~*", "&*", "+@all", "-script"])
+        .await;
+    let pool = CommandPool::open(
+        RedisTarget::standalone(&redis.url_for("ostrel", "pw")).unwrap(),
+        NonZeroU32::new(1).unwrap(),
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    let scripts = Scripts::new(TimeSource::Redis);
+
+    let error = scripts
+        .load_all(&mut pool.connection().await.unwrap())
+        .await
+        .unwrap_err();
+
+    let ConnectError::ScriptLoad { script, source } = &error else {
+        panic!("expected a script load failure, got {error:?}");
+    };
+    assert_eq!(*script, "now");
+    assert_eq!(
+        source.to_string(),
+        "NoPerm: this user has no permissions to run the 'script|load' command"
+    );
+}
+
+#[tokio::test]
 async fn reloads_a_script_redis_has_forgotten() {
     let redis = TestRedis::start().await;
     let pool = open(&redis).await;
@@ -155,10 +185,19 @@ async fn a_failing_script_reports_the_redis_error() {
         .run::<Option<String>>(&mut connection, ScriptName::Migrate, &[], &[])
         .await
         .unwrap_err();
-
     assert_eq!(
         error.kind(),
-        redis::ErrorKind::Server(redis::ServerErrorKind::ResponseError)
+        ErrorKind::Server(ServerErrorKind::ResponseError)
+    );
+    assert_eq!(
+        error.detail(),
+        Some(
+            format!(
+                "Lua redis lib command arguments must be strings or integers script: {}, on @user_script:6.",
+                scripts.script(ScriptName::Migrate).sha
+            )
+            .as_str()
+        )
     );
 }
 

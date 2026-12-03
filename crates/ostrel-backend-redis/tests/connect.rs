@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use ostrel_backend::Backend;
+use ostrel_backend::{Backend, BoxError};
 use ostrel_backend_redis::{
     LAYOUT_VERSION, LayoutCheckError, RedisBackend, RedisSettings, check_layout,
 };
@@ -40,48 +40,54 @@ fn config() -> RedisConfig {
     }
 }
 
-async fn a_node_connects_migrates_and_passes_the_layout_check(server: Server) {
-    let running = server.start().await.unwrap();
+async fn a_node_connects_migrates_and_passes_the_layout_check(
+    server: Server,
+) -> Result<(), BoxError> {
+    let running = server.start().await?;
     let env = Env(HashMap::from([("OSTREL_REDIS_URL", running.url.clone())]));
-    let settings = RedisSettings::from_config(&config(), &env).unwrap();
+    let settings = RedisSettings::from_config(&config(), &env)?;
 
-    let backend = RedisBackend::connect(settings).await.unwrap();
-    let before_migrate = check_layout(backend.layout_version().await.unwrap());
-    backend.migrate(LAYOUT_VERSION).await.unwrap();
-    let after_migrate = check_layout(backend.layout_version().await.unwrap());
+    let backend = RedisBackend::connect(settings).await?;
+    let before_migrate = check_layout(backend.layout_version().await?);
+    backend.migrate(LAYOUT_VERSION).await?;
+    let after_migrate = check_layout(backend.layout_version().await?);
 
     assert_eq!(before_migrate, Err(LayoutCheckError::NotMigrated));
     assert_eq!(after_migrate, Ok(()));
+    Ok(())
 }
 
-async fn backend_time_does_not_go_back(server: Server) {
-    let running = server.start().await.unwrap();
-    let backend = RedisBackend::connect(running.settings("ostrel:"))
-        .await
-        .unwrap();
+async fn backend_time_does_not_go_back(server: Server) -> Result<(), BoxError> {
+    let running = server.start().await?;
+    let backend = RedisBackend::connect(running.settings("ostrel:")?).await?;
 
-    let first = backend.now().await.unwrap();
-    let second = backend.now().await.unwrap();
+    let first = backend.now().await?;
+    let second = backend.now().await?;
 
     assert!(first <= second, "{first} <= {second}");
+    Ok(())
 }
 
 #[tokio::test]
 async fn a_node_connects_migrates_and_passes_the_layout_check_on_redis() {
-    a_node_connects_migrates_and_passes_the_layout_check(Server::Redis).await;
+    a_node_connects_migrates_and_passes_the_layout_check(Server::Redis)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn a_node_connects_migrates_and_passes_the_layout_check_on_valkey() {
-    a_node_connects_migrates_and_passes_the_layout_check(Server::Valkey).await;
+    a_node_connects_migrates_and_passes_the_layout_check(Server::Valkey)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn backend_time_does_not_go_back_on_redis() {
-    backend_time_does_not_go_back(Server::Redis).await;
+    backend_time_does_not_go_back(Server::Redis).await.unwrap();
 }
 
 #[tokio::test]
 async fn backend_time_does_not_go_back_on_valkey() {
-    backend_time_does_not_go_back(Server::Valkey).await;
+    backend_time_does_not_go_back(Server::Valkey).await.unwrap();
 }

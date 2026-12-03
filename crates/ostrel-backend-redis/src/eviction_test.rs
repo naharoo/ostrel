@@ -31,11 +31,10 @@ async fn refuses_a_redis_that_evicts() {
     let redis = TestRedis::start_with(&["--maxmemory-policy", "allkeys-lru"]).await;
 
     let error = check(&redis.url).await.unwrap_err();
-
-    assert!(
-        matches!(&error, ConnectError::EvictionPolicy { policy } if policy == "allkeys-lru"),
-        "{error:?}"
-    );
+    let ConnectError::EvictionPolicy { policy } = &error else {
+        panic!("expected the eviction policy to be refused, got {error:?}");
+    };
+    assert_eq!(policy, "allkeys-lru");
 }
 
 #[tokio::test]
@@ -44,24 +43,28 @@ async fn cannot_verify_the_policy_without_permission_to_read_config() {
     redis
         .add_user("ostrel", "pw", &["~*", "&*", "+@all", "-config"])
         .await;
-
     let policy = check(&redis.url_for("ostrel", "pw")).await.unwrap();
 
-    assert!(
-        matches!(policy, EvictionPolicy::Unverified { .. }),
-        "{policy:?}"
+    let EvictionPolicy::Unverified { reason } = &policy else {
+        panic!("expected an unverified policy, got {policy:?}");
+    };
+    assert_eq!(
+        reason.to_string(),
+        "NoPerm: this user has no permissions to run the 'config|get' command"
     );
 }
 
 #[tokio::test]
 async fn cannot_verify_the_policy_when_the_config_command_is_disabled() {
     let redis = TestRedis::start_with(&["--rename-command", "CONFIG", "hidden-config"]).await;
-
     let policy = check(&redis.url).await.unwrap();
 
-    assert!(
-        matches!(policy, EvictionPolicy::Unverified { .. }),
-        "{policy:?}"
+    let EvictionPolicy::Unverified { reason } = &policy else {
+        panic!("expected an unverified policy, got {policy:?}");
+    };
+    assert_eq!(
+        reason.to_string(),
+        "ResponseError: unknown command 'CONFIG', with args beginning with: 'GET' 'maxmemory-policy' "
     );
 }
 
@@ -85,9 +88,8 @@ async fn fails_when_the_policy_cannot_be_read_for_another_reason() {
         .unwrap();
 
     let error = check_eviction_policy(&mut connection).await.unwrap_err();
-
-    assert!(
-        matches!(error, ConnectError::EvictionPolicyUnreadable { .. }),
-        "{error:?}"
-    );
+    let ConnectError::EvictionPolicyUnreadable { source } = &error else {
+        panic!("expected the policy to be unreadable, got {error:?}");
+    };
+    assert!(source.is_timeout(), "{source}");
 }
