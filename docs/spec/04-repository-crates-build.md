@@ -66,7 +66,7 @@ Unit tests live next to the code they test, integration tests in each crate's `t
 | MCP | `rmcp` (official Rust MCP SDK) |
 | Telemetry | `tracing`, `tracing-subscriber` (JSON), `opentelemetry`, `opentelemetry-otlp`, `tracing-opentelemetry`, `prometheus-client` |
 | CLI | `clap` (derive) |
-| Config | `serde`, a maintained serde YAML crate (`serde_yaml` is archived; choose and record in an ADR), `humantime-serde` |
+| Config | `serde`, `serde-saphyr` (`serde_yaml` is archived; choice recorded in [ADR 0043](../adr/0043-config-yaml-parsing-and-schema-interpretation.md)), `humantime-serde`, `thiserror` |
 | IDs | `uuid` (v7) |
 
 ## 4.3 Build outputs
