@@ -6,7 +6,7 @@ pub(super) fn check(quotas: &[QuotaConfig], report: &mut Report) {
     for (index, quota) in quotas.iter().enumerate() {
         let key = format!("quotas[{index}]");
         names.check(report, format!("{key}.name"), &quota.name);
-        report.op_globs(&format!("{key}.ops"), &quota.ops);
+        report.non_empty_list(format!("{key}.ops"), &quota.ops);
         check_kind_fields(&key, quota, report);
     }
 }

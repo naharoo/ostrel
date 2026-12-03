@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ostrel_config::{
-    ByteSize, CelExpression, CollectPolicy, Delivery, Dispatch, GroupSelectionMode, Jitter,
-    JsonUnknownFields, RetryOn,
-};
+use ostrel_config::{ByteSize, CelExpression};
 use ostrel_proto::identifiers::GroupName;
-use ostrel_proto::ostrel::Quota;
+use ostrel_proto::ostrel::{
+    Delivery, Dispatch, Jitter, JsonUnknownFields, Quota, RetryOn, collect, group_selection,
+};
 
 use super::layer::PolicyLayer;
 use super::{PolicyField, SourceLayer, Sourced};
@@ -91,7 +90,7 @@ pub struct EffectiveAuthz {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveGroupSelection {
-    pub mode: Sourced<GroupSelectionMode>,
+    pub mode: Sourced<group_selection::Mode>,
     pub preferred: Sourced<Vec<GroupName>>,
     /// `None`: no target expression.
     pub target: Sourced<Option<CelExpression>>,
@@ -99,7 +98,7 @@ pub struct EffectiveGroupSelection {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveCollect {
-    pub policy: Sourced<CollectPolicy>,
+    pub policy: Sourced<collect::Policy>,
     pub quorum: Sourced<Option<u32>>,
 }
 

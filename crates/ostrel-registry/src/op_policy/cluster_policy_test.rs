@@ -133,7 +133,7 @@ fn service_defaults_override_the_cluster_and_op_options_override_the_service() {
 #[test]
 fn absent_op_field_inherits_the_service_value() {
     let service = proto::OpOptions {
-        delivery: proto::Delivery::AtLeastOnce.into(),
+        delivery: Delivery::AtLeastOnce.into(),
         ..proto::OpOptions::default()
     };
 
@@ -153,11 +153,11 @@ fn absent_op_field_inherits_the_service_value() {
 #[test]
 fn unspecified_enum_in_a_higher_layer_keeps_the_lower_value() {
     let service = proto::OpOptions {
-        dispatch: proto::Dispatch::Broadcast.into(),
+        dispatch: Dispatch::Broadcast.into(),
         ..proto::OpOptions::default()
     };
     let op_options = proto::OpOptions {
-        dispatch: proto::Dispatch::Unspecified.into(),
+        dispatch: Dispatch::Unspecified.into(),
         ..proto::OpOptions::default()
     };
 
@@ -259,7 +259,7 @@ fn non_empty_repeated_field_replaces_the_whole_lower_list() {
     };
     let op_options = proto::OpOptions {
         retry: Some(proto::Retry {
-            retry_on: vec![proto::RetryOn::Throttled.into()],
+            retry_on: vec![RetryOn::Throttled.into()],
             ..proto::Retry::default()
         }),
         expose: vec!["public".to_owned()],

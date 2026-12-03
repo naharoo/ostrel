@@ -30,14 +30,14 @@ pub use crypto::{
     PayloadEncryptionConfig, StaticKeysConfig,
 };
 pub use listener::{
-    CorsConfig, HttpListenerConfig, KeepaliveConfig, ListenerConfig, ListenerKind, ListenerTls,
+    CorsConfig, DEFAULT_EXPOSE_LABEL, HttpListenerConfig, KeepaliveConfig, ListenerConfig,
+    ListenerKind, ListenerTls,
 };
 pub use node::{HousekeepingConfig, NodeConfig, OpsConfig};
 pub use observability::{LogsConfig, MetricsConfig, ObservabilityConfig, OtlpConfig, OtlpProtocol};
 pub use op_policy::{
-    BackoffDefaults, CollectDefaults, CollectPolicy, DefaultsConfig, Delivery, Dispatch,
-    GroupSelectionDefaults, GroupSelectionMode, IdempotencyDefaults, Jitter, JsonUnknownFields,
-    OpPolicyDefaults, RetryDefaults, RetryOn, StreamDefaults,
+    BackoffDefaults, CollectDefaults, DefaultsConfig, GroupSelectionDefaults, IdempotencyDefaults,
+    OpPolicyDefaults, RetryDefaults, StreamDefaults,
 };
 pub use sections::{
     AuditConfig, GroupOverride, GroupsConfig, MetadataConfig, OwnershipRule, QuotaConfig,

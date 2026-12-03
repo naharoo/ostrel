@@ -133,7 +133,7 @@ pub struct CapsExceeded {
     pub violations: Vec<CapViolation>,
 }
 
-struct ViolationsDisplay<'a>(&'a [CapViolation]);
+pub(super) struct ViolationsDisplay<'a>(pub(super) &'a [CapViolation]);
 
 impl fmt::Display for ViolationsDisplay<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

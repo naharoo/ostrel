@@ -16,8 +16,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::{
-    BackendKind, ClusterConfig, DekScope, KeyProviderKind, ListenerKind, OpGlob, OpGlobError,
-    QuotaKind, RedisMode,
+    BackendKind, ClusterConfig, DekScope, KeyProviderKind, ListenerKind, QuotaKind, RedisMode,
 };
 
 /// Every structural violation of one cluster config, in file order. Never empty.
@@ -83,8 +82,6 @@ pub enum ViolationKind {
     InvalidUrl,
     #[error("must be an IP network in CIDR notation, e.g. 10.0.0.0/8")]
     InvalidCidr,
-    #[error("{0}")]
-    InvalidOpGlob(OpGlobError),
     #[error("duplicates `{first_key}`")]
     Duplicate { first_key: String },
     #[error("overlaps the address of `{other_key}`")]
@@ -232,17 +229,9 @@ impl Report {
         }
     }
 
-    fn op_globs(&mut self, key: &str, globs: &[String]) {
-        if globs.is_empty() {
+    fn non_empty_list<T>(&mut self, key: impl Into<String>, values: &[T]) {
+        if values.is_empty() {
             self.push(key, ViolationKind::Empty);
-        }
-        for (index, glob) in globs.iter().enumerate() {
-            if let Err(error) = glob.parse::<OpGlob>() {
-                self.push(
-                    format!("{key}[{index}]"),
-                    ViolationKind::InvalidOpGlob(error),
-                );
-            }
         }
     }
 

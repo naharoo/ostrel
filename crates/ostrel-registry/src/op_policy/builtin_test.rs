@@ -90,10 +90,7 @@ fn builtin_authz_rules_are_the_auth_authz_defaults() {
 
 #[test]
 fn builtin_expose_is_internal() {
-    assert_eq!(
-        builtin_policy().expose.value,
-        [ostrel_config::DEFAULT_EXPOSE_LABEL]
-    );
+    assert_eq!(builtin_policy().expose.value, [DEFAULT_EXPOSE_LABEL]);
 }
 
 #[test]

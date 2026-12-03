@@ -42,8 +42,11 @@ impl ListenerConfig {
     }
 }
 
+/// The visibility label of a Listener, and of an op, that sets no `expose`.
+pub const DEFAULT_EXPOSE_LABEL: &str = "internal";
+
 fn default_expose() -> Vec<String> {
-    vec!["internal".to_owned()]
+    vec![DEFAULT_EXPOSE_LABEL.to_owned()]
 }
 
 const fn enabled() -> bool {

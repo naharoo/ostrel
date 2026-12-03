@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ostrel_config::{
-    AuthzDefaults, ByteSize, CelExpression, CollectPolicy, Delivery, Dispatch, GroupSelectionMode,
-    Jitter, JsonUnknownFields,
+use ostrel_config::{AuthzDefaults, ByteSize, CelExpression, DEFAULT_EXPOSE_LABEL};
+use ostrel_proto::ostrel::{
+    Delivery, Dispatch, Jitter, JsonUnknownFields, collect, group_selection,
 };
 
 use ostrel_auth::cel::DEFAULT_SCOPE_EXPRESSION;
@@ -13,8 +13,6 @@ use super::{
     EffectiveIdempotency, EffectiveOpPolicy, EffectiveRetry, EffectiveStream, GroupLimits,
     SourceLayer, Sourced,
 };
-
-const DEFAULT_EXPOSE_LABEL: &str = "internal";
 
 /// The built-in Op Policy, the lowest layer, with every field sourced from [`SourceLayer::Builtin`]. Its
 /// authorization rules are the `auth.authz` defaults.
@@ -52,12 +50,12 @@ pub fn builtin_policy() -> EffectiveOpPolicy {
         },
         expose: builtin(vec![DEFAULT_EXPOSE_LABEL.to_owned()]),
         group_selection: EffectiveGroupSelection {
-            mode: builtin(GroupSelectionMode::Any),
+            mode: builtin(group_selection::Mode::Any),
             preferred: builtin(Vec::new()),
             target: builtin(None),
         },
         collect: EffectiveCollect {
-            policy: builtin(CollectPolicy::All),
+            policy: builtin(collect::Policy::All),
             quorum: builtin(None),
         },
         stream: EffectiveStream {

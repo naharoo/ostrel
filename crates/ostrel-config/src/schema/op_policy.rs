@@ -1,9 +1,11 @@
 //! The cluster layer of Op Policy as plain data. Every field is optional because a layer only
 //! contributes the fields it sets; merging the layers and applying caps happen outside this crate.
-//! Enum values are spelled like their protobuf values in `ostrel/options.proto`.
+//! Enums are the `ostrel/options.proto` enums, spelled like their protobuf values.
 
 use std::time::Duration;
 
+use ostrel_proto::identifiers::GroupName;
+use ostrel_proto::ostrel::{self as proto, collect, group_selection};
 use serde::Deserialize;
 
 use crate::{ByteSize, CelExpression};
@@ -21,8 +23,10 @@ pub struct DefaultsConfig {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OpPolicyDefaults {
-    pub dispatch: Option<Dispatch>,
-    pub delivery: Option<Delivery>,
+    #[serde(deserialize_with = "crate::parsed::optional")]
+    pub dispatch: Option<proto::Dispatch>,
+    #[serde(deserialize_with = "crate::parsed::optional")]
+    pub delivery: Option<proto::Delivery>,
     #[serde(with = "crate::duration::option")]
     pub timeout: Option<Duration>,
     #[serde(with = "crate::duration::option")]
@@ -47,7 +51,8 @@ pub struct OpPolicyDefaults {
     pub encrypt_payloads: Option<bool>,
     pub inspectable: Option<bool>,
     pub log_payloads: Option<bool>,
-    pub json_unknown_fields: Option<JsonUnknownFields>,
+    #[serde(deserialize_with = "crate::parsed::optional")]
+    pub json_unknown_fields: Option<proto::JsonUnknownFields>,
     pub forward_token: Option<bool>,
 }
 
@@ -66,7 +71,8 @@ pub struct RetryDefaults {
     pub max_attempts: Option<u32>,
     pub backoff: BackoffDefaults,
     /// Empty means unset.
-    pub retry_on: Vec<RetryOn>,
+    #[serde(deserialize_with = "crate::parsed::list")]
+    pub retry_on: Vec<proto::RetryOn>,
     pub prefer_different_responder: Option<bool>,
 }
 
@@ -78,22 +84,26 @@ pub struct BackoffDefaults {
     pub multiplier: Option<f64>,
     #[serde(with = "crate::duration::option")]
     pub max: Option<Duration>,
-    pub jitter: Option<Jitter>,
+    #[serde(deserialize_with = "crate::parsed::optional")]
+    pub jitter: Option<proto::Jitter>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GroupSelectionDefaults {
-    pub mode: Option<GroupSelectionMode>,
+    #[serde(deserialize_with = "crate::parsed::optional")]
+    pub mode: Option<group_selection::Mode>,
     /// Empty means unset.
-    pub preferred: Vec<String>,
+    #[serde(deserialize_with = "crate::parsed::list")]
+    pub preferred: Vec<GroupName>,
     pub target: Option<CelExpression>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CollectDefaults {
-    pub policy: Option<CollectPolicy>,
+    #[serde(deserialize_with = "crate::parsed::optional")]
+    pub policy: Option<collect::Policy>,
     pub quorum: Option<u32>,
 }
 
@@ -107,64 +117,6 @@ pub struct StreamDefaults {
     #[serde(with = "crate::duration::option")]
     pub idle_timeout: Option<Duration>,
     pub validate_items: Option<bool>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum Dispatch {
-    Unicast,
-    Broadcast,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum Delivery {
-    AtMostOnce,
-    AtLeastOnce,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum Jitter {
-    None,
-    Full,
-    Equal,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RetryOn {
-    NoResponders,
-    Throttled,
-    Overloaded,
-    AppErrorRetryable,
-    Unavailable,
-    ResponderLost,
-    ResponderFailed,
-    AttemptTimeout,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum GroupSelectionMode {
-    Any,
-    Preferred,
-    Targeted,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum CollectPolicy {
-    All,
-    FirstOk,
-    Quorum,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum JsonUnknownFields {
-    Reject,
-    Ignore,
 }
 
 #[cfg(test)]
