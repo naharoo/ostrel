@@ -45,9 +45,10 @@ pub fn resolve_op(
     if served.is_empty() {
         return Err(Rejection::OpNotExposed);
     }
-    if !op.validity().is_valid() {
-        return Err(Rejection::OpInvalid);
-    }
+    let request_schema = match op.validity() {
+        OpValidity::Valid(valid) => valid.request_schema().clone(),
+        OpValidity::Invalid(_) => return Err(Rejection::OpInvalid),
+    };
     let policy = op.policy().ok_or(Rejection::OpInvalid)?.clone();
     if !served
         .iter()
@@ -55,12 +56,8 @@ pub fn resolve_op(
     {
         return Err(Rejection::OpNotExposed);
     }
-    let OpValidity::Valid(valid) = op.validity() else {
-        return Err(Rejection::OpInvalid);
-    };
     let exchange_pattern = exchange_pattern_of(&id, &revision)?;
     let deprecated = op.is_deprecated();
-    let request_schema = valid.request_schema().clone();
     Ok(ResolvedOp {
         id,
         revision,
