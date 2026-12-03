@@ -85,3 +85,7 @@ pub(crate) fn json_unknown_fields(number: i32) -> Result<Option<JsonUnknownField
         },
     )
 }
+
+#[cfg(test)]
+#[path = "proto_enums_test.rs"]
+mod proto_enums_test;

@@ -723,3 +723,20 @@ fn invalid_cluster_preferred_group_name_is_rejected() {
         }]
     );
 }
+
+#[test]
+fn invalid_options_name_every_problem_with_its_field_and_layer() {
+    let options = proto::OpOptions {
+        dispatch: 9,
+        timeout: Some("soon".to_owned()),
+        ..proto::OpOptions::default()
+    };
+
+    let invalid = op_layer(&options).expect_err("options are invalid");
+
+    assert_eq!(
+        invalid.to_string(),
+        "invalid Op Policy options: dispatch (from op): 9 is not a value of the enum; \
+         timeout (from op): `soon` is not a duration"
+    );
+}
