@@ -150,3 +150,88 @@ fn a_poisoned_inbox_still_delivers() {
 
     assert_eq!(next(&mut events), Poll::Ready(Some(changed(1))));
 }
+
+#[test]
+fn unsubscribing_stops_every_subscription_receiving_those_channels() {
+    let mut notifications = NotificationsState::default();
+    let mut first = notifications
+        .subscribe(&[Channel::Contracts, Channel::Membership])
+        .unwrap();
+    let mut second = notifications.subscribe(&[Channel::Contracts]).unwrap();
+
+    notifications.unsubscribe(&[Channel::Contracts]).unwrap();
+    notifications.publish(&Channel::Contracts, &changed(1));
+    notifications.publish(&Channel::Membership, &membership_changed());
+
+    assert_eq!(next(&mut first), Poll::Ready(Some(membership_changed())));
+    assert_eq!(next(&mut first), Poll::Pending);
+    assert_eq!(next(&mut second), Poll::Pending);
+}
+
+#[test]
+fn unsubscribing_keeps_the_events_already_delivered() {
+    let mut notifications = NotificationsState::default();
+    let mut events = notifications.subscribe(&[Channel::Contracts]).unwrap();
+    notifications.publish(&Channel::Contracts, &changed(1));
+
+    notifications.unsubscribe(&[Channel::Contracts]).unwrap();
+
+    assert_eq!(next(&mut events), Poll::Ready(Some(changed(1))));
+}
+
+#[test]
+fn a_subscription_after_unsubscribing_receives_the_channel_again() {
+    let mut notifications = NotificationsState::default();
+    notifications.unsubscribe(&[Channel::Contracts]).unwrap();
+    let mut events = notifications.subscribe(&[Channel::Contracts]).unwrap();
+
+    notifications.publish(&Channel::Contracts, &changed(1));
+
+    assert_eq!(next(&mut events), Poll::Ready(Some(changed(1))));
+}
+
+#[test]
+fn unsubscribing_from_no_channel_is_rejected_as_an_invalid_argument() {
+    let mut notifications = NotificationsState::default();
+
+    let error = notifications.unsubscribe(&[]).unwrap_err();
+
+    assert_eq!(error, NotificationsError::NothingToUnsubscribe);
+    assert!(
+        matches!(BackendError::from(error), BackendError::Invalid { detail } if detail == "an unsubscribe needs at least one channel")
+    );
+}
+
+#[test]
+fn notify_publishes_an_event_on_its_channel() {
+    let mut notifications = NotificationsState::default();
+    let mut events = notifications.subscribe(&[Channel::Contracts]).unwrap();
+
+    notifications
+        .notify(&Channel::Contracts, &changed(4))
+        .unwrap();
+
+    assert_eq!(next(&mut events), Poll::Ready(Some(changed(4))));
+}
+
+#[test]
+fn notify_rejects_an_event_its_channel_does_not_carry_and_publishes_nothing() {
+    let mut notifications = NotificationsState::default();
+    let mut events = notifications.subscribe(&[Channel::Contracts]).unwrap();
+
+    let error = notifications
+        .notify(&Channel::Contracts, &membership_changed())
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        NotificationsError::NotCarried {
+            channel: Channel::Contracts,
+            event: Box::new(membership_changed()),
+        }
+    );
+    assert!(
+        matches!(BackendError::from(error), BackendError::Invalid { detail } if detail == format!("channel contracts does not carry {:?}", membership_changed())),
+    );
+    assert_eq!(next(&mut events), Poll::Pending);
+}

@@ -10,7 +10,8 @@ use ostrel_backend::types::Channel;
 
 use super::*;
 use crate::state::test_support::{
-    attempt, claim_request, create, dispatch_to, drain, due, group, new_call, registration, ts,
+    BEFORE_EXPIRY, attempt, claim_request, create, dispatch_to, drain, due, group, new_call,
+    registration, ts,
 };
 
 fn deadline_of(call_id: CallId) -> Resolve {
@@ -35,7 +36,10 @@ fn the_deadline_completes_an_admitted_call_removes_its_entries_and_publishes() {
 
     assert_eq!(transition, Transition::Applied);
     assert_eq!(
-        state.calls.record(&call.call_id).map(|record| record.state),
+        state
+            .calls
+            .record(&call.call_id, BEFORE_EXPIRY)
+            .map(|record| record.state),
         Some(CallState::Completed)
     );
     assert_eq!(
@@ -73,7 +77,7 @@ fn the_deadline_of_a_queued_call_deletes_its_invocation_and_queue_entry() {
     assert_eq!(
         state
             .calls
-            .record(&call.call_id)
+            .record(&call.call_id, BEFORE_EXPIRY)
             .and_then(|record| record.outcome)
             .map(|outcome: Outcome| outcome.attempts),
         Some(1)
@@ -121,7 +125,7 @@ fn the_deadline_of_a_running_call_stops_its_attempt_once() {
     let transition = state.resolve(&deadline_of(call.call_id), ts(500)).unwrap();
 
     assert_eq!(transition, Transition::Applied);
-    let record = state.calls.record(&call.call_id).unwrap();
+    let record = state.calls.record(&call.call_id, BEFORE_EXPIRY).unwrap();
     assert_eq!(
         (
             record.state,

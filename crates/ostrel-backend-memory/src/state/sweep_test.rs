@@ -1,0 +1,135 @@
+use std::num::NonZeroU32;
+
+use ostrel_backend::BackendError;
+use ostrel_backend::types::{CallSelector, CancelRequest, Channel, Event, NodeInfo, SweepKind};
+use ostrel_proto::identifiers::{NodeId, Ts};
+
+use super::*;
+use crate::error::{MemoryBackendError, UnsupportedFeature};
+use crate::state::State;
+use crate::state::test_support::{
+    BEFORE_EXPIRY, RESULT_RETENTION_MS, create, drain, new_call, op, registration, ts,
+};
+
+fn batch(size: u32) -> NonZeroU32 {
+    NonZeroU32::new(size).unwrap()
+}
+
+/// When a call completed at `completed_at` expires.
+fn expiry_after(completed_at: i64) -> Ts {
+    ts(completed_at + i64::try_from(RESULT_RETENTION_MS).unwrap() * 1_000)
+}
+
+/// Admits a call at 0 and cancels it at `cancelled_at`, which completes it.
+fn cancelled(state: &mut State, cancelled_at: i64) -> ostrel_proto::identifiers::CallId {
+    let call = new_call(&create(), ts(1_000));
+    state.admit(call.clone(), ts(0)).unwrap();
+    state
+        .cancel(
+            &CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "stop".to_owned(),
+                by: "client-a".to_owned(),
+            },
+            ts(cancelled_at),
+        )
+        .unwrap();
+    call.call_id
+}
+
+#[test]
+fn sweeping_results_then_calls_removes_the_expired_calls() {
+    let mut state = State::default();
+    let expired = cancelled(&mut state, 10);
+    let kept = cancelled(&mut state, 20);
+    let now = expiry_after(10);
+
+    assert_eq!(state.sweep(SweepKind::Results, batch(10), now), Ok(1));
+    assert_eq!(state.sweep(SweepKind::Calls, batch(10), now), Ok(1));
+    assert_eq!(state.calls.record(&expired, BEFORE_EXPIRY), None);
+    assert!(state.calls.record(&kept, now).is_some());
+    assert!(state.calls.result(&kept, now).is_some());
+}
+
+#[test]
+fn sweeping_registrations_publishes_a_membership_change_for_every_op_of_each_one_removed() {
+    let mut state = State::default();
+    let cancel = op("acme.orders.v1.Orders/Cancel");
+    let expired = registration("s1", "default", &[create(), cancel.clone()]);
+    state.membership.register(expired, ts(0)).unwrap();
+    let mut events = state
+        .notifications
+        .subscribe(&[Channel::Membership])
+        .unwrap();
+
+    let swept = state.sweep(SweepKind::Registrations, batch(10), ts(1_000));
+
+    assert_eq!(swept, Ok(1));
+    assert_eq!(
+        drain(&mut events),
+        vec![
+            Event::MembershipChanged { op: create() },
+            Event::MembershipChanged { op: cancel },
+        ]
+    );
+}
+
+#[test]
+fn sweeping_nodes_removes_the_dead_ones() {
+    let mut state = State::default();
+    state.nodes.heartbeat(
+        NodeInfo {
+            node_id: NodeId::generate(),
+            version: "1.0.0".to_owned(),
+            started_at: ts(0),
+        },
+        ts(10),
+    );
+
+    assert_eq!(state.sweep(SweepKind::Nodes, batch(10), ts(10)), Ok(1));
+    assert_eq!(state.sweep(SweepKind::Nodes, batch(10), ts(10)), Ok(0));
+}
+
+#[test]
+fn kinds_the_memory_backend_keeps_no_records_of_sweep_nothing() {
+    let mut state = State::default();
+
+    for kind in [
+        SweepKind::Dedup,
+        SweepKind::Streams,
+        SweepKind::Quotas,
+        SweepKind::Deks,
+        SweepKind::Audit,
+    ] {
+        assert_eq!(state.sweep(kind, batch(10), ts(0)), Ok(0), "{kind:?}");
+    }
+}
+
+#[test]
+fn revisions_are_not_swept_as_the_memory_backend_knows_no_revision_retention() {
+    let mut state = State::default();
+
+    let error = state
+        .sweep(SweepKind::Revisions, batch(10), ts(0))
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        SweepError::Unsupported {
+            feature: UnsupportedFeature::RevisionRetention
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "sweeping needs revision retention, which the memory backend does not support yet"
+    );
+    let BackendError::Internal { source } = BackendError::from(error) else {
+        panic!("expected an internal error");
+    };
+    assert_eq!(
+        source.downcast_ref::<MemoryBackendError>().copied(),
+        Some(MemoryBackendError::Unsupported {
+            feature: UnsupportedFeature::RevisionRetention
+        })
+    );
+}

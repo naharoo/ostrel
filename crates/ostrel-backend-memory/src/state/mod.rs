@@ -24,6 +24,7 @@ mod queues;
 mod resolution;
 mod stored_call;
 mod streams;
+mod sweep;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod time;

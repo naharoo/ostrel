@@ -484,3 +484,40 @@ fn a_registration_is_not_held_by_another_session_after_its_lease_or_when_unknown
         None
     );
 }
+
+fn batch(size: u32) -> NonZeroU32 {
+    NonZeroU32::new(size).unwrap()
+}
+
+#[test]
+fn a_sweep_removes_the_registrations_whose_lease_ended_and_returns_them() {
+    let mut membership = MembershipState::default();
+    let ended = registration("s1", "default", &[create()]);
+    let live = registration("s2", "default", &[create()]);
+    membership.register(ended.clone(), ts(0)).unwrap();
+    membership.register(live.clone(), ts(1)).unwrap();
+
+    let swept = membership.sweep(ts(100), batch(10));
+
+    assert_eq!(swept, vec![ended.clone()]);
+    assert_eq!(
+        membership.registrations.keys().collect::<Vec<_>>(),
+        vec![&live.reg_id]
+    );
+    assert_eq!(membership.deregister(&ended.reg_id, ts(100)), None);
+}
+
+#[test]
+fn a_registration_sweep_removes_at_most_its_batch() {
+    let mut membership = MembershipState::default();
+    membership
+        .register(registration("s1", "default", &[create()]), ts(0))
+        .unwrap();
+    membership
+        .register(registration("s2", "default", &[create()]), ts(0))
+        .unwrap();
+
+    assert_eq!(membership.sweep(ts(100), batch(1)).len(), 1);
+    assert_eq!(membership.sweep(ts(100), batch(1)).len(), 1);
+    assert_eq!(membership.sweep(ts(100), batch(1)), Vec::new());
+}

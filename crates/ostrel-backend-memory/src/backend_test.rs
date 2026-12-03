@@ -9,7 +9,6 @@ use ostrel_backend::types::{DedupSpec, QuotaCheck, ResolveReason, ResolveTarget,
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 
 use super::*;
@@ -110,45 +109,29 @@ async fn now_never_goes_back_when_the_clock_does() {
 }
 
 #[tokio::test]
-async fn only_the_methods_not_implemented_yet_fail_as_internal_errors_naming_them() {
+async fn only_the_methods_beyond_the_core_loop_fail_as_not_implemented_naming_them() {
     let (backend, _clock) = manual_clock_backend();
-    let implemented = [
-        "now",
-        "layout_version",
-        "migrate",
-        "put_revision",
-        "delete_contract",
-        "contracts",
-        "revision",
-        "revisions",
-        "node_heartbeat",
-        "node_leave",
-        "nodes",
-        "register",
-        "renew",
-        "deregister",
-        "members",
-        "registrations",
-        "admit",
-        "dispatch",
-        "claim_invocations",
-        "complete",
-        "resolve",
-        "progress",
-        "cancel",
-        "call",
-        "claim_expired",
-        "subscribe",
+    let beyond_the_core_loop = [
+        "wait",
+        "calls",
+        "dedup_record",
+        "grant",
+        "stream_state",
+        "append",
+        "read",
+        "put_dek",
+        "dek",
+        "append_audit",
+        "audit",
     ];
 
-    let called = call_every_method(&backend).await;
+    let not_implemented: Vec<&str> = call_every_method(&backend)
+        .await
+        .iter()
+        .filter_map(|call| call.result.as_ref().err().and_then(not_implemented_method))
+        .collect();
 
-    for call in &called {
-        let not_implemented = call.result.as_ref().err().and_then(not_implemented_method);
-        let expected = (!implemented.contains(&call.method)).then_some(call.method);
-        assert_eq!(not_implemented, expected, "{call:?}");
-    }
-    assert_eq!(called.len() - implemented.len(), 16);
+    assert_eq!(not_implemented, beyond_the_core_loop);
 }
 
 #[tokio::test]
@@ -335,24 +318,55 @@ async fn dispatching_beyond_the_core_loop_fails_naming_the_unsupported_feature()
 }
 
 #[tokio::test]
-async fn a_queue_expiry_resolution_is_not_implemented_yet() {
+async fn sweeping_a_batch_of_no_records_is_an_invalid_argument() {
     let (backend, _clock) = manual_clock_backend();
 
-    let error = backend
-        .resolve(Resolve {
-            reason: ResolveReason::QueueExpired {
-                outcome: Outcome {
-                    code: OutcomeCode::Overloaded.into(),
-                    ..Outcome::default()
-                },
-            },
-            target: ResolveTarget::Call(CallId::generate()),
-            next: Next::Final,
-        })
-        .await
-        .unwrap_err();
+    let error = backend.sweep(SweepKind::Calls, 0).await.unwrap_err();
 
-    assert_eq!(not_implemented_method(&error), Some("resolve"));
+    assert!(
+        matches!(&error, BackendError::Invalid { detail } if detail == "a sweep needs a batch of at least one"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn sweeping_revisions_fails_naming_revision_retention() {
+    let (backend, _clock) = manual_clock_backend();
+
+    let error = backend.sweep(SweepKind::Revisions, 10).await.unwrap_err();
+
+    assert_eq!(
+        unsupported_feature(&error),
+        Some(UnsupportedFeature::RevisionRetention)
+    );
+}
+
+#[tokio::test]
+async fn a_completed_call_is_read_at_backend_time_and_absent_once_expired() {
+    let (backend, clock) = manual_clock_backend();
+    let call = new_call(&create(), ts(5_000));
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "stop".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let expires_at = backend
+        .call(&call.call_id)
+        .await
+        .unwrap()
+        .and_then(|record| record.expires_at)
+        .unwrap();
+
+    clock.set(expires_at).unwrap();
+
+    assert_eq!(backend.call(&call.call_id).await.unwrap(), None);
+    assert_eq!(backend.result(&call.call_id).await.unwrap(), None);
 }
 
 #[tokio::test]

@@ -247,3 +247,68 @@ fn removing_an_absent_entry_changes_nothing() {
         vec![ExpirySubject::Call(call_id)]
     );
 }
+
+#[test]
+fn an_acked_entry_is_removed_even_while_claimed() {
+    let mut expiry = ExpiryState::default();
+    let entry = node_lease(NodeId::generate());
+    expiry.schedule(entry.clone(), ts(10));
+    expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+
+    expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
+
+    assert_eq!(
+        expiry.claim(ExpiryKind::NodeLease, ts(40), batch(5), ts(70)),
+        Vec::new()
+    );
+}
+
+#[test]
+fn acking_removes_only_the_given_entries() {
+    let mut expiry = ExpiryState::default();
+    let acked = node_lease(NodeId::generate());
+    let kept = node_lease(NodeId::generate());
+    expiry.schedule(acked.clone(), ts(10));
+    expiry.schedule(kept.clone(), ts(10));
+
+    expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(acked.id()));
+
+    assert_eq!(
+        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40))),
+        subjects(&[kept])
+    );
+}
+
+#[test]
+fn acking_an_id_under_another_kind_removes_nothing() {
+    let mut expiry = ExpiryState::default();
+    let call_id = CallId::generate();
+    let deadline = call_entry(ExpiryKind::CallDeadline, call_id);
+    expiry.schedule(deadline.clone(), ts(10));
+
+    expiry.ack(ExpiryKind::Dispatch, std::slice::from_ref(deadline.id()));
+
+    assert_eq!(
+        subjects(&expiry.claim(ExpiryKind::CallDeadline, ts(10), batch(5), ts(40))),
+        vec![ExpirySubject::Call(call_id)]
+    );
+}
+
+#[test]
+fn acking_unknown_ids_or_none_changes_nothing() {
+    let mut expiry = ExpiryState::default();
+    let entry = node_lease(NodeId::generate());
+    expiry.schedule(entry.clone(), ts(10));
+
+    expiry.ack(ExpiryKind::NodeLease, &[]);
+    expiry.ack(
+        ExpiryKind::NodeLease,
+        &[ExpiryId::try_from("unknown").unwrap()],
+    );
+    expiry.ack(ExpiryKind::Wait, &[ExpiryId::try_from("unknown").unwrap()]);
+
+    assert_eq!(
+        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40))),
+        subjects(&[entry])
+    );
+}

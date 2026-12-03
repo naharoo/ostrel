@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::state::test_support::{
-    attempt, create, dispatch_to, drain, due, group, new_call, run, ts,
+    BEFORE_EXPIRY, attempt, create, dispatch_to, drain, due, group, new_call, run, ts,
 };
 
 fn request(reason: &str) -> CancelRequest {
@@ -50,7 +50,10 @@ fn a_reason_longer_than_256_characters_is_rejected_before_anything_changes() {
         Err(CancelError::ReasonTooLong { characters: 257 })
     );
     assert_eq!(
-        state.calls.record(&call.call_id).map(|record| record.state),
+        state
+            .calls
+            .record(&call.call_id, BEFORE_EXPIRY)
+            .map(|record| record.state),
         Some(CallState::Admitted)
     );
 }
@@ -197,7 +200,7 @@ fn cancelling_a_running_call_tells_the_node_of_its_attempt() {
     assert_eq!(
         state
             .calls
-            .record(&call.call_id)
+            .record(&call.call_id, BEFORE_EXPIRY)
             .and_then(|record| record.cancel),
         Some(CancelMark {
             requested_at: ts(20),

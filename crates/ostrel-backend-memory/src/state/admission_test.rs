@@ -5,7 +5,7 @@ use ostrel_backend::types::{CallState, ExpirySubject};
 use crate::state::call_snapshot::CallSnapshotError;
 
 use super::*;
-use crate::state::test_support::{create, due, new_call, ts};
+use crate::state::test_support::{BEFORE_EXPIRY, create, due, new_call, ts};
 
 #[test]
 fn admitting_stores_the_call_with_its_dispatch_watchdog_and_call_deadline_entries() {
@@ -21,7 +21,10 @@ fn admitting_stores_the_call_with_its_dispatch_watchdog_and_call_deadline_entrie
         }
     );
     assert_eq!(
-        state.calls.record(&call.call_id).map(|record| record.state),
+        state
+            .calls
+            .record(&call.call_id, BEFORE_EXPIRY)
+            .map(|record| record.state),
         Some(CallState::Admitted)
     );
     assert_eq!(due(&mut state, ExpiryKind::Dispatch, ts(59)), Vec::new());
@@ -78,7 +81,7 @@ fn an_unrepresentable_dispatch_grace_is_rejected_and_admits_nothing() {
         error.to_string(),
         "the dispatch grace is unusable: a ttl must be longer than zero"
     );
-    assert_eq!(state.calls.record(&call.call_id), None);
+    assert_eq!(state.calls.record(&call.call_id, BEFORE_EXPIRY), None);
     assert_eq!(
         due(&mut state, ExpiryKind::CallDeadline, ts(500)),
         Vec::new()

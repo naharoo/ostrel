@@ -7,7 +7,7 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::*;
 use crate::MemoryBackendError;
-use crate::state::test_support::{create, new_call, ts};
+use crate::state::test_support::{RESULT_RETENTION_MS, create, new_call, ts};
 
 fn call() -> NewCall {
     new_call(&create(), ts(1_000))
@@ -47,7 +47,25 @@ fn a_unicast_at_most_once_call_parses_into_what_the_backend_delivers() {
             attempt_timeout: None,
             progress_interval: None,
             stop_grace: None,
+            result_retention: Duration::from_millis(RESULT_RETENTION_MS),
         }
+    );
+}
+
+#[test]
+fn the_result_retention_is_carried_and_zero_keeps_no_result() {
+    let fifteen_minutes = with_policy(|policy| policy.result_retention_ms = 900_000);
+    let none = with_policy(|policy| policy.result_retention_ms = 0);
+
+    assert_eq!(
+        CallSnapshot::parse(&fifteen_minutes)
+            .unwrap()
+            .result_retention,
+        Duration::from_mins(15)
+    );
+    assert_eq!(
+        CallSnapshot::parse(&none).unwrap().result_retention,
+        Duration::ZERO
     );
 }
 

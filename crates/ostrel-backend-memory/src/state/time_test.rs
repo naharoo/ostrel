@@ -122,3 +122,22 @@ fn a_timer_that_would_end_beyond_backend_time_never_comes_due() {
     assert_eq!(due_after(ts(i64::MAX - 1), Duration::from_micros(5)), None);
     assert_eq!(due_after(ts(7), Duration::MAX), None);
 }
+
+#[test]
+fn something_kept_for_a_while_is_kept_until_that_long_after_now() {
+    assert_eq!(
+        retained_until(ts(10), Duration::from_micros(5)),
+        Some(ts(15))
+    );
+}
+
+#[test]
+fn something_kept_for_no_time_stops_being_kept_at_once() {
+    assert_eq!(retained_until(ts(10), Duration::ZERO), Some(ts(10)));
+}
+
+#[test]
+fn something_kept_beyond_the_backend_time_range_is_kept_for_ever() {
+    assert_eq!(retained_until(ts(10), Duration::MAX), None);
+    assert_eq!(retained_until(ts(i64::MAX), Duration::from_micros(1)), None);
+}

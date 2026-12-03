@@ -1,11 +1,12 @@
 use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall};
 use ostrel_proto::identifiers::{Branch, CallId};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::*;
 use crate::state::outcomes::{DecidedOutcomeError, of_code};
 use crate::state::test_support::{
-    CLAIMED_AT, LEASE_ENDS, attempt, create, drain, due, group, new_call, run, ts,
+    BEFORE_EXPIRY, CLAIMED_AT, LEASE_ENDS, attempt, create, dispatch_to, drain, due, group,
+    new_call, run, ts,
 };
 
 fn of_attempt(reason: ResolveReason, attempt_ref: AttemptRef, next: Next) -> Resolve {
@@ -45,7 +46,10 @@ fn fail(code: OutcomeCode) -> ResolveReason {
 }
 
 fn state_of(state: &State, call_id: &CallId) -> Option<CallState> {
-    state.calls.record(call_id).map(|record| record.state)
+    state
+        .calls
+        .record(call_id, BEFORE_EXPIRY)
+        .map(|record| record.state)
 }
 
 /// A call running since [`CLAIMED_AT`] with an attempt timeout and progress interval of 1 ms, each 1000 µs of
@@ -59,21 +63,146 @@ fn timed_call() -> NewCall {
     call
 }
 
-#[test]
-fn a_queue_expiry_is_not_implemented_yet() {
-    let mut state = State::default();
-    let resolve = of_attempt(
+fn queue_expired(code: OutcomeCode, attempt_ref: AttemptRef) -> Resolve {
+    of_attempt(
         ResolveReason::QueueExpired {
-            outcome: of_code(OutcomeCode::Overloaded),
+            outcome: of_code(code),
         },
-        attempt(CallId::generate(), 1),
+        attempt_ref,
         Next::Final,
+    )
+}
+
+/// A call admitted at 0 and queued in `default` until 50, before its deadline at 1 000.
+fn queued_until_50(state: &mut State) -> NewCall {
+    let call = new_call(&create(), ts(1_000));
+    state.admit(call.clone(), ts(0)).unwrap();
+    state
+        .dispatch(&call.call_id, &dispatch_to("default", ts(50)))
+        .unwrap();
+    call
+}
+
+#[test]
+fn a_queue_expiry_completes_the_queued_call_with_the_cores_outcome_and_deletes_its_invocation() {
+    for code in [OutcomeCode::Overloaded, OutcomeCode::NoResponders] {
+        let mut state = State::default();
+        let call = queued_until_50(&mut state);
+        let mut events = state
+            .notifications
+            .subscribe(&[Channel::Call(call.call_id)])
+            .unwrap();
+
+        let applied = state.resolve(&queue_expired(code, attempt(call.call_id, 1)), ts(50));
+
+        assert_eq!(applied, Ok(Transition::Applied));
+        assert_eq!(
+            state
+                .calls
+                .record(&call.call_id, BEFORE_EXPIRY)
+                .and_then(|record| record.outcome)
+                .map(|outcome| (outcome.code(), outcome.executed(), outcome.attempts)),
+            Some((code, Executed::No, 1))
+        );
+        assert_eq!(
+            drain(&mut events),
+            vec![Event::CallChanged {
+                call_id: call.call_id,
+                state: CallState::Completed,
+            }]
+        );
+        assert_eq!(
+            due(&mut state, ExpiryKind::Queue, ts(i64::MAX - 1)),
+            Vec::new()
+        );
+        assert_eq!(
+            due(&mut state, ExpiryKind::CallDeadline, ts(i64::MAX - 1)),
+            Vec::new()
+        );
+    }
+}
+
+#[test]
+fn a_queue_expiry_before_the_queue_expiry_at_the_deadline_or_of_another_attempt_is_stale() {
+    let mut state = State::default();
+    let call = queued_until_50(&mut state);
+    let first = attempt(call.call_id, 1);
+
+    for (resolve, now) in [
+        (queue_expired(OutcomeCode::Overloaded, first.clone()), 49),
+        (queue_expired(OutcomeCode::Overloaded, first), 1_000),
+        (
+            queue_expired(OutcomeCode::Overloaded, attempt(call.call_id, 2)),
+            50,
+        ),
+        (
+            queue_expired(OutcomeCode::Overloaded, attempt(CallId::generate(), 1)),
+            50,
+        ),
+    ] {
+        assert_eq!(state.resolve(&resolve, ts(now)), Ok(Transition::Stale));
+    }
+    assert_eq!(state_of(&state, &call.call_id), Some(CallState::Queued));
+}
+
+#[test]
+fn a_queue_expiry_ends_its_attempt_overloaded_or_no_responders_only() {
+    let mut state = State::default();
+    let call = queued_until_50(&mut state);
+
+    for code in [
+        OutcomeCode::DeadlineExceeded,
+        OutcomeCode::ResponderLost,
+        OutcomeCode::Cancelled,
+    ] {
+        assert_eq!(
+            state.resolve(&queue_expired(code, attempt(call.call_id, 1)), ts(50)),
+            Err(ResolveError::NotAQueueExpiryOutcome {
+                code: code.as_str_name()
+            })
+        );
+    }
+    assert_eq!(
+        state.resolve(
+            &queue_expired(OutcomeCode::Ok, attempt(call.call_id, 1)),
+            ts(50)
+        ),
+        Err(ResolveError::Outcome(DecidedOutcomeError::ResponderOnly {
+            code: "OK"
+        }))
     );
+    assert_eq!(state_of(&state, &call.call_id), Some(CallState::Queued));
+}
+
+#[test]
+fn a_queue_expiry_takes_an_attempt_and_next_final() {
+    let mut state = State::default();
+    let call = queued_until_50(&mut state);
+    let reason = || ResolveReason::QueueExpired {
+        outcome: of_code(OutcomeCode::Overloaded),
+    };
 
     assert_eq!(
-        state.resolve(&resolve, ts(0)),
-        Err(ResolveError::NotImplemented {
-            reason: "QueueExpired"
+        state.resolve(&of_call(reason(), call.call_id, Next::Final), ts(50)),
+        Err(ResolveError::WrongTarget {
+            reason: "QueueExpired",
+            expected: "an attempt"
+        })
+    );
+    assert_eq!(
+        state.resolve(
+            &of_attempt(
+                reason(),
+                attempt(call.call_id, 1),
+                Next::Stop {
+                    pending_outcome: of_code(OutcomeCode::Overloaded)
+                }
+            ),
+            ts(50)
+        ),
+        Err(ResolveError::WrongContinuation {
+            reason: "QueueExpired",
+            expected: "Next::Final"
         })
     );
 }
@@ -267,11 +396,11 @@ fn a_decided_outcome_must_be_one_the_core_may_decide() {
 #[test]
 fn resolve_errors_say_what_is_wrong() {
     assert_eq!(
-        ResolveError::NotImplemented {
-            reason: "QueueExpired"
+        ResolveError::NotAQueueExpiryOutcome {
+            code: "DEADLINE_EXCEEDED"
         }
         .to_string(),
-        "the memory backend does not resolve QueueExpired yet"
+        "a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not DEADLINE_EXCEEDED"
     );
     assert_eq!(
         ResolveError::WrongTarget {
@@ -307,10 +436,8 @@ fn resolve_errors_keep_their_backend_error() {
     };
 
     assert_eq!(
-        internal(ResolveError::NotImplemented {
-            reason: "QueueExpired"
-        }),
-        Some(MemoryBackendError::NotImplemented { method: "resolve" })
+        invalid(ResolveError::NotAQueueExpiryOutcome { code: "CANCELLED" }),
+        "a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not CANCELLED"
     );
     assert_eq!(
         internal(ResolveError::Unsupported {
@@ -441,7 +568,7 @@ fn missed_progress_stops_the_attempt_once_due() {
     assert_eq!(
         state
             .calls
-            .record(&call.call_id)
+            .record(&call.call_id, BEFORE_EXPIRY)
             .and_then(|record| record.branches.into_iter().next())
             .and_then(|branch| branch.pending_outcome)
             .map(|outcome| outcome.detail_code),
@@ -478,7 +605,7 @@ fn an_ended_stop_grace_completes_the_call_with_its_pending_outcome() {
     assert_eq!(
         state
             .calls
-            .record(&call.call_id)
+            .record(&call.call_id, BEFORE_EXPIRY)
             .and_then(|record| record.outcome)
             .map(|outcome| (outcome.code(), outcome.detail_code)),
         Some((OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT".to_owned()))

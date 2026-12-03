@@ -82,6 +82,7 @@ fn unsupported_names_the_feature() {
             "waiting for a live registration",
         ),
         (UnsupportedFeature::Streams, "streams"),
+        (UnsupportedFeature::RevisionRetention, "revision retention"),
     ];
 
     for (feature, name) in named {
