@@ -215,7 +215,9 @@ fn expression_at_the_length_limit_compiles() {
     let compiled = compiler_with(4, 100, SECOND)
         .compile_config_expression::<bool>(CelEnvironment::AuthzServe, "true");
 
-    assert!(compiled.is_ok());
+    let compiled = compiled.unwrap();
+    assert_eq!(compiled.source(), "true");
+    assert_eq!(compiled.environment(), &CelEnvironment::AuthzServe);
 }
 
 #[test]
@@ -318,19 +320,36 @@ fn result_that_cannot_be_of_the_environment_type_is_rejected() {
 
 #[test]
 fn dyn_result_compiles_in_every_result_type() {
-    assert!(config::<bool>(CelEnvironment::AuthzServe, "dyn(1)").is_ok());
-    assert!(config::<String>(CelEnvironment::Scope, "dyn(1)").is_ok());
-    assert!(config::<AttributeValue>(CelEnvironment::AttributeMapping, "claims.x").is_ok());
+    assert_eq!(
+        config::<bool>(CelEnvironment::AuthzServe, "dyn(1)")
+            .unwrap()
+            .source(),
+        "dyn(1)"
+    );
+    assert_eq!(
+        config::<String>(CelEnvironment::Scope, "dyn(1)")
+            .unwrap()
+            .source(),
+        "dyn(1)"
+    );
+    assert_eq!(
+        config::<AttributeValue>(CelEnvironment::AttributeMapping, "claims.x")
+            .unwrap()
+            .source(),
+        "claims.x"
+    );
 }
 
 #[test]
 fn single_pass_cost_at_the_limit_compiles() {
     let compiler = compiler_with(4096, single_pass_cost("1 < 2"), SECOND);
 
-    assert!(
+    assert_eq!(
         compiler
             .compile_config_expression::<bool>(CelEnvironment::AuthzServe, "1 < 2")
-            .is_ok()
+            .unwrap()
+            .source(),
+        "1 < 2"
     );
 }
 
@@ -406,7 +425,9 @@ fn probe_tolerates_missing_values() {
         "request.coupon == 'SALE'",
         "request.labels[0] == 'a'",
     ] {
-        assert!(contract::<bool>(order_call(), source).is_ok(), "{source}");
+        let compiled = contract::<bool>(order_call(), source).unwrap();
+        assert_eq!(compiled.source(), source);
+        assert_eq!(compiled.environment(), &order_call());
     }
 }
 
@@ -477,7 +498,12 @@ fn probe_rejects_an_expression_whose_iterations_exceed_the_cost_limit() {
 fn probe_rejects_a_contract_expression_valid_only_for_non_empty_identities() {
     let source = "int(client.id) > 0";
 
-    assert!(config::<bool>(CelEnvironment::AuthzServe, source).is_ok());
+    assert_eq!(
+        config::<bool>(CelEnvironment::AuthzServe, source)
+            .unwrap()
+            .source(),
+        source
+    );
     assert!(matches!(
         compile_error(contract::<bool>(CelEnvironment::AuthzServe, source)),
         Some(CompileError::ProbeFailed { .. })
@@ -499,12 +525,21 @@ fn probe_binds_a_default_request_and_empty_call_identities() {
          && now == timestamp('1970-01-01T00:00:00Z')",
     );
 
-    assert!(contract::<bool>(order_call(), &source).is_ok());
+    assert_eq!(
+        contract::<bool>(order_call(), &source).unwrap().source(),
+        source
+    );
 }
 
 #[test]
 fn probe_binds_an_empty_group() {
-    assert!(contract::<bool>(CelEnvironment::AuthzServe, &holds_in_probe("group == ''")).is_ok());
+    let source = holds_in_probe("group == ''");
+    assert_eq!(
+        contract::<bool>(CelEnvironment::AuthzServe, &source)
+            .unwrap()
+            .source(),
+        source
+    );
 }
 
 #[test]
@@ -515,17 +550,22 @@ fn probe_binds_an_empty_call_and_caller() {
          && caller.client.id == '' && size(caller.user) == 0 && caller.tenant == '' && caller.scope == ''",
     );
 
-    assert!(contract::<bool>(CelEnvironment::AuthzCancel, &source).is_ok());
+    assert_eq!(
+        contract::<bool>(CelEnvironment::AuthzCancel, &source)
+            .unwrap()
+            .source(),
+        source
+    );
 }
 
 #[test]
 fn probe_of_a_scope_expression_binds_no_request() {
-    assert!(
-        contract::<String>(
-            CelEnvironment::Scope,
-            "tenant == '' ? 'anonymous' : string(1 / 0)"
-        )
-        .is_ok()
+    let source = "tenant == '' ? 'anonymous' : string(1 / 0)";
+    assert_eq!(
+        contract::<String>(CelEnvironment::Scope, source)
+            .unwrap()
+            .source(),
+        source
     );
 }
 
