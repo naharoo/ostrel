@@ -80,7 +80,7 @@ Test names state the behaviour and the condition, in glossary terms: `admit_reje
 - Deterministic time: inject the `Clock` port and use `ManualClock`, or tokio's paused time. Never `sleep` to wait for something; await a condition or advance the clock.
 - Deterministic randomness: seed every random source used in a test.
 - Prefer fakes (the in-memory Backend, a fake `KeyProvider`) to mocks. Never mock what you do not own; wrap it behind a port first.
-- Containers: Redis-dependent tests start Redis or Valkey with `testcontainers`. A test that needs a container says so in its name or module, so it can be filtered.
+- Containers: Redis-dependent tests start Redis or Valkey with `testcontainers`. A test that needs a container says so in its name or module, so it can be filtered; every test of `ostrel-backend-redis` may start one. A test that needs Docker fails when the daemon is unreachable; it never skips.
 - A flaky test is a bug. Retries are disabled in the runner; fix the race or the test, never re-run until green.
 - `ostrel-testkit` depends on product crates, so a crate's **unit** tests (`foo_test.rs`) must never use it: they would link a second copy of the crate under test and its types would not match. Crates allowed to dev-depend on it ([`architecture/dependency-rules.toml`](architecture/dependency-rules.toml)) use it from their `tests/` integration tests only. Domain crates test against `ostrel-backend-memory` or local fakes instead.
 
@@ -97,5 +97,11 @@ All through `just` (the same recipes run in CI):
 | `just coverage` | Coverage report (informational) |
 | `just bench` | Benchmarks |
 | `just ready` | The full done-gate: format, lints, architecture check, tests, docs, dependency policy |
+
+`just test`, `just conformance` and `just ready` start Redis and Valkey containers, so they need a reachable Docker daemon, as `just e2e` does. When the recipes themselves run in a container, mount the daemon's socket into it; testcontainers then reaches the servers it starts through the Docker bridge gateway:
+
+```sh
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD":/work -w /work <dev-image> just ready
+```
 
 While iterating, narrow to one test with nextest's filter: `cargo nextest run -p ostrel-core admission_` (and check that more than zero tests ran).
