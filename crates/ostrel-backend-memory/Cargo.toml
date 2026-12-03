@@ -6,5 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+async-trait = { workspace = true }
+ostrel-backend = { path = "../ostrel-backend" }
+ostrel-proto = { path = "../ostrel-proto" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
+
 [lints]
 workspace = true
