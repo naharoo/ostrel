@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
-use redis::aio::MultiplexedConnection;
+use redis::aio::{AsyncPushSender, MultiplexedConnection};
 use redis::{AsyncConnectionConfig, Client, Cmd, FromRedisValue, RedisResult};
 use tokio::sync::Mutex;
 
@@ -48,13 +48,26 @@ impl Connector {
     }
 
     async fn connect(&self) -> RedisResult<MultiplexedConnection> {
+        self.connect_with(self.config()).await
+    }
+
+    fn config(&self) -> &AsyncConnectionConfig {
         match self {
-            Self::Standalone { client, config } => {
+            Self::Standalone { config, .. } | Self::Sentinel { config, .. } => config,
+        }
+    }
+
+    async fn connect_with(
+        &self,
+        config: &AsyncConnectionConfig,
+    ) -> RedisResult<MultiplexedConnection> {
+        match self {
+            Self::Standalone { client, .. } => {
                 client
                     .get_multiplexed_async_connection_with_config(config)
                     .await
             }
-            Self::Sentinel { client, config } => {
+            Self::Sentinel { client, .. } => {
                 client
                     .lock()
                     .await
@@ -92,6 +105,15 @@ impl CommandPool {
             slots: slots.into_boxed_slice(),
             next: AtomicUsize::new(0),
         })
+    }
+
+    /// A connection outside the pool that hands every message Redis pushes to it to `sender`, for pub/sub.
+    pub(crate) async fn open_push_connection(
+        &self,
+        sender: impl AsyncPushSender,
+    ) -> RedisResult<MultiplexedConnection> {
+        let config = self.connector.config().clone().set_push_sender(sender);
+        self.connector.connect_with(&config).await
     }
 
     /// The next connection in turn, re-established first if Redis dropped it.
