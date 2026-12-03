@@ -1,6 +1,8 @@
 //! Redis servers for the crate's unit tests, started in Docker with testcontainers.
 
+use std::io;
 use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use redis::aio::MultiplexedConnection;
@@ -88,4 +90,28 @@ pub(crate) fn settings_for(url: &str, key_prefix: &str) -> RedisSettings {
         Duration::from_secs(2),
     )
     .unwrap()
+}
+
+/// Collects formatted log output, standing in for the node's log.
+#[derive(Clone, Default)]
+pub(crate) struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+impl CapturedLog {
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+impl io::Write for CapturedLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_poisoned| io::Error::other("the captured log is poisoned"))?
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }

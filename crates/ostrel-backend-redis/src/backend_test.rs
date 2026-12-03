@@ -1,14 +1,17 @@
-use std::io;
-use std::sync::{Arc, Mutex as TestMutex};
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::sync::Arc;
 
+use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::conformance::call_every_method;
+use ostrel_proto::identifiers::{GroupName, NodeId};
 use redis::AsyncCommands;
 
 use super::*;
 use crate::layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};
 use crate::scripts::ScriptName;
-use crate::test_support::TestRedis;
+use crate::test_support::{CapturedLog, TestRedis};
 
 const PREFIX: &str = "test:";
 
@@ -35,30 +38,6 @@ async fn redis_time_micros(redis: &TestRedis) -> i64 {
         .await
         .unwrap();
     seconds * 1_000_000 + micros
-}
-
-/// Collects formatted log output, standing in for the node's log.
-#[derive(Clone, Default)]
-struct CapturedLog(Arc<TestMutex<Vec<u8>>>);
-
-impl CapturedLog {
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-    }
-}
-
-impl io::Write for CapturedLog {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .map_err(|_poisoned| io::Error::other("the captured log is poisoned"))?
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 #[tokio::test]
@@ -90,7 +69,7 @@ async fn connect_loads_every_script() {
         command.arg(&backend.scripts.script(name).sha);
     }
     let loaded: Vec<bool> = command.query_async(&mut redis.admin().await).await.unwrap();
-    assert_eq!(loaded, [true, true]);
+    assert_eq!(loaded, [true; ScriptName::ALL.len()]);
 }
 
 #[tokio::test]
@@ -133,6 +112,21 @@ async fn connect_warns_when_the_eviction_policy_cannot_be_verified() {
          it is, as eviction silently loses Backend state error=NoPerm: this user has no permissions to run the \
          'config|get' command\n"
     );
+}
+
+#[tokio::test]
+async fn connect_fails_when_redis_refuses_the_pub_sub_connection() {
+    let redis = TestRedis::start_with(&["--maxclients", "2"]).await;
+
+    let error = RedisBackend::connect(redis.settings(PREFIX))
+        .await
+        .err()
+        .unwrap();
+
+    let ConnectError::Unreachable { source } = &error else {
+        panic!("expected Redis to be unreachable, got {error:?}");
+    };
+    assert_eq!(source.to_string(), "broken pipe");
 }
 
 #[tokio::test]
@@ -316,7 +310,26 @@ async fn backends_with_different_prefixes_do_not_share_state() {
 async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
-    let implemented = ["now", "layout_version", "migrate"];
+    let implemented = [
+        "now",
+        "layout_version",
+        "migrate",
+        "put_revision",
+        "delete_contract",
+        "contracts",
+        "revision",
+        "revisions",
+        "node_heartbeat",
+        "node_leave",
+        "nodes",
+        "register",
+        "renew",
+        "deregister",
+        "members",
+        "registrations",
+        "claim_expired",
+        "subscribe",
+    ];
 
     let called = call_every_method(&backend).await;
 
@@ -332,7 +345,467 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 39);
+    assert_eq!(called.len() - implemented.len(), 24);
+}
+
+const ORDERS: &str = "acme.orders.v1";
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+const HASH: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn orders() -> ContractPackage {
+    ORDERS.parse().unwrap()
+}
+
+fn create() -> OpId {
+    CREATE.parse().unwrap()
+}
+
+fn revision_write() -> RevisionWrite {
+    RevisionWrite {
+        package: orders(),
+        content_hash: HASH.parse().unwrap(),
+        descriptor_set: Bytes::from_static(&[0, 1, 255]),
+        pushed_by: "admin".to_owned(),
+        forced: false,
+        change_summary: "first".to_owned(),
+    }
+}
+
+fn node_info() -> NodeInfo {
+    NodeInfo {
+        node_id: NodeId::generate(),
+        version: "1.0.0".to_owned(),
+        started_at: Ts::try_from(5).unwrap(),
+    }
+}
+
+fn registration(group: &str) -> Registration {
+    Registration {
+        reg_id: RegId::generate(),
+        session_id: SessionId::try_from("s1").unwrap(),
+        node_id: NodeId::generate(),
+        group: group.parse().unwrap(),
+        ops: vec![create()],
+        capacity: 4,
+        labels: BTreeMap::from([("zone".to_owned(), "a".to_owned())]),
+        lease_ttl: Duration::from_secs(30),
+    }
+}
+
+fn members_entry(group: &str, reg_id: RegId) -> String {
+    format!("{group}\u{1f}{reg_id}")
+}
+
+async fn text_hash(redis: &TestRedis, key: &str) -> BTreeMap<String, String> {
+    redis.admin().await.hgetall(key).await.unwrap()
+}
+
+async fn scored(redis: &TestRedis, key: &str) -> Vec<(String, i64)> {
+    redis
+        .admin()
+        .await
+        .zrange_withscores(key, 0, -1)
+        .await
+        .unwrap()
+}
+
+async fn expire_time_millis(redis: &TestRedis, key: &str) -> i64 {
+    redis::cmd("PEXPIRETIME")
+        .arg(key)
+        .query_async(&mut redis.admin().await)
+        .await
+        .unwrap()
+}
+
+async fn next_event(events: &mut EventStream) -> Event {
+    let next = std::future::poll_fn(|cx| events.as_mut().poll_next(cx));
+    tokio::time::timeout(Duration::from_secs(5), next)
+        .await
+        .expect("a notification arrives")
+        .expect("the subscription stays open")
+}
+
+fn invalid_detail(error: BackendError) -> String {
+    let BackendError::Invalid { detail } = error else {
+        panic!("expected an invalid request, got {error:?}");
+    };
+    detail
+}
+
+#[tokio::test]
+async fn put_revision_stores_the_contract_under_its_keys() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+
+    backend
+        .put_revision(revision_write(), Seq::ZERO)
+        .await
+        .unwrap();
+
+    let contract = text_hash(&redis, "test:contract:acme.orders.v1").await;
+    let meta: BTreeMap<String, String> = serde_json::from_str(&contract["rev:1:meta"]).unwrap();
+    let pushed_at = backend.revisions(&orders()).await.unwrap()[0].pushed_at;
+    assert_eq!(
+        contract.keys().collect::<Vec<_>>(),
+        ["deleted", "latest", "rev:1:hash", "rev:1:meta"]
+    );
+    assert_eq!(contract["latest"], "1");
+    assert_eq!(contract["deleted"], "0");
+    assert_eq!(contract["rev:1:hash"], HASH);
+    assert_eq!(
+        meta,
+        BTreeMap::from([
+            ("change_summary".to_owned(), "first".to_owned()),
+            ("forced".to_owned(), "0".to_owned()),
+            ("pushed_at".to_owned(), pushed_at.to_string()),
+            ("pushed_by".to_owned(), "admin".to_owned()),
+        ])
+    );
+    let blob: Vec<u8> = redis
+        .admin()
+        .await
+        .get("test:contract:acme.orders.v1:blob:1")
+        .await
+        .unwrap();
+    assert_eq!(blob, [0, 1, 255]);
+    let seq: String = redis.admin().await.get("test:contracts:seq").await.unwrap();
+    assert_eq!(seq, "1");
+    assert_eq!(
+        scored(&redis, "test:contracts:log").await,
+        [(ORDERS.to_owned(), 1)]
+    );
+}
+
+#[tokio::test]
+async fn delete_contract_removes_every_revision_and_descriptor_set_but_keeps_the_revision_number() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    backend
+        .put_revision(revision_write(), Seq::ZERO)
+        .await
+        .unwrap();
+
+    backend
+        .delete_contract(&orders(), Seq::from(1))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        text_hash(&redis, "test:contract:acme.orders.v1").await,
+        BTreeMap::from([
+            ("deleted".to_owned(), "1".to_owned()),
+            ("latest".to_owned(), "1".to_owned()),
+        ])
+    );
+    assert_eq!(
+        stored_keys(&redis).await,
+        [
+            "test:contract:acme.orders.v1",
+            "test:contracts:log",
+            "test:contracts:seq"
+        ]
+    );
+    assert_eq!(
+        scored(&redis, "test:contracts:log").await,
+        [(ORDERS.to_owned(), 2)]
+    );
+}
+
+#[tokio::test]
+async fn a_contracts_sequence_at_the_exact_integer_limit_fails_the_write_and_changes_nothing() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let limit = "9007199254740992";
+    redis
+        .admin()
+        .await
+        .set::<_, _, ()>("test:contracts:seq", limit)
+        .await
+        .unwrap();
+
+    let error = backend
+        .put_revision(revision_write(), Seq::from(9_007_199_254_740_992))
+        .await
+        .unwrap_err();
+
+    assert_eq!(internal_source(&error), &RedisBackendError::SeqExhausted);
+    assert_eq!(stored_keys(&redis).await, ["test:contracts:seq"]);
+}
+
+#[tokio::test]
+async fn a_contract_at_the_last_revision_number_cannot_be_pushed_again() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    redis
+        .admin()
+        .await
+        .hset_multiple::<_, _, _, ()>(
+            "test:contract:acme.orders.v1",
+            &[("latest", "4294967295"), ("deleted", "1")],
+        )
+        .await
+        .unwrap();
+
+    let error = backend
+        .put_revision(revision_write(), Seq::ZERO)
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        internal_source(&error),
+        &RedisBackendError::RevisionsExhausted { package: orders() }
+    );
+    assert_eq!(backend.contracts(Seq::ZERO).await.unwrap().seq, Seq::ZERO);
+}
+
+#[tokio::test]
+async fn node_heartbeat_stores_the_node_its_lease_and_its_node_lease_entry_expiring_natively() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let info = node_info();
+    let node_key = format!("test:node:{}", info.node_id);
+
+    backend
+        .node_heartbeat(&info, Duration::from_secs(15))
+        .await
+        .unwrap();
+
+    let leases = scored(&redis, "test:nodes").await;
+    let [(listed, expires_at)] = leases.as_slice() else {
+        panic!("expected one node lease, got {leases:?}");
+    };
+    assert_eq!(listed, &info.node_id.to_string());
+    assert_eq!(
+        scored(&redis, "test:exp:NodeLease").await,
+        [(info.node_id.to_string(), *expires_at)]
+    );
+    assert_eq!(
+        text_hash(&redis, &node_key).await,
+        BTreeMap::from([
+            ("started_at".to_owned(), "5".to_owned()),
+            ("version".to_owned(), "1.0.0".to_owned()),
+        ])
+    );
+    assert_eq!(
+        expire_time_millis(&redis, &node_key).await,
+        (expires_at + 999) / 1_000
+    );
+}
+
+#[tokio::test]
+async fn register_stores_the_registration_its_members_entries_and_its_listing_entry() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("blue");
+    let reg_key = format!("test:reg:{}", r.reg_id);
+
+    backend.register(r.clone()).await.unwrap();
+
+    let stored = text_hash(&redis, &reg_key).await;
+    let expires_at: i64 = stored["expires_at"].parse().unwrap();
+    assert_eq!(
+        stored,
+        BTreeMap::from([
+            ("advertised_credits".to_owned(), "4".to_owned()),
+            ("capacity".to_owned(), "4".to_owned()),
+            ("expires_at".to_owned(), expires_at.to_string()),
+            ("group".to_owned(), "blue".to_owned()),
+            ("labels".to_owned(), r#"{"zone":"a"}"#.to_owned()),
+            ("lease_ttl".to_owned(), "30000000".to_owned()),
+            ("node".to_owned(), r.node_id.to_string()),
+            (
+                "ops".to_owned(),
+                r#"["acme.orders.v1.Orders\/Create"]"#.to_owned()
+            ),
+            ("session".to_owned(), "s1".to_owned()),
+        ])
+    );
+    assert_eq!(
+        scored(&redis, &format!("test:members:{CREATE}")).await,
+        [(members_entry("blue", r.reg_id), expires_at)]
+    );
+    assert_eq!(
+        scored(&redis, "test:regs").await,
+        [(r.reg_id.to_string(), 0)]
+    );
+    assert_eq!(
+        expire_time_millis(&redis, &reg_key).await,
+        (expires_at + 999) / 1_000
+    );
+}
+
+#[tokio::test]
+async fn deregister_removes_every_key_of_the_registration() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("blue");
+    backend.register(r.clone()).await.unwrap();
+
+    backend.deregister(&r.reg_id).await.unwrap();
+
+    assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_registrations_listing_reads_past_its_first_chunk() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut blue = Vec::new();
+    for _ in 0..150 {
+        let r = registration("blue");
+        blue.push(r.reg_id);
+        backend.register(r).await.unwrap();
+    }
+    let green = registration("green");
+    backend.register(green.clone()).await.unwrap();
+
+    let first = backend
+        .registrations(
+            RegFilter::default(),
+            Page {
+                after: None,
+                limit: NonZeroU32::new(120).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    let rest = backend
+        .registrations(
+            RegFilter::default(),
+            Page {
+                after: first.next.clone(),
+                limit: NonZeroU32::new(120).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    let only_green = backend
+        .registrations(
+            RegFilter {
+                op: None,
+                group: Some(GroupName::try_from("green").unwrap()),
+            },
+            Page {
+                after: None,
+                limit: NonZeroU32::new(1).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut every = blue;
+    every.push(green.reg_id);
+    every.sort();
+    let listed: Vec<RegId> = first
+        .items
+        .iter()
+        .chain(&rest.items)
+        .map(|info| info.registration.reg_id)
+        .collect();
+    assert_eq!(listed, every);
+    assert_eq!(rest.next, None);
+    assert_eq!(
+        only_green
+            .items
+            .iter()
+            .map(|info| info.registration.reg_id)
+            .collect::<Vec<_>>(),
+        [green.reg_id]
+    );
+    assert_eq!(only_green.next, None);
+}
+
+#[tokio::test]
+async fn a_claimed_entry_whose_id_names_no_subject_is_an_internal_error() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    redis
+        .admin()
+        .await
+        .zadd::<_, _, _, ()>("test:exp:NodeLease", "not-a-node", 1)
+        .await
+        .unwrap();
+
+    let error = backend
+        .claim_expired(ExpiryKind::NodeLease, 10, Duration::from_secs(30))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        internal_source(&error),
+        &RedisBackendError::ExpiryIdUnreadable {
+            kind: ExpiryKind::NodeLease,
+            id: "not-a-node".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn argument_errors_are_detailed() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+
+    let no_batch = backend
+        .claim_expired(ExpiryKind::NodeLease, 0, Duration::from_secs(30))
+        .await
+        .unwrap_err();
+    let foreign_cursor = backend
+        .registrations(
+            RegFilter::default(),
+            Page {
+                after: Some("elsewhere".try_into().unwrap()),
+                limit: NonZeroU32::new(1).unwrap(),
+            },
+        )
+        .await
+        .unwrap_err();
+    let no_channels = backend.subscribe(&[]).await.err().unwrap();
+    let unknown_contract = backend
+        .delete_contract(&orders(), Seq::ZERO)
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        invalid_detail(no_batch),
+        "a claim of expired entries needs a batch of at least one"
+    );
+    assert_eq!(
+        invalid_detail(foreign_cursor),
+        "the registrations listing did not hand out cursor elsewhere"
+    );
+    assert_eq!(
+        invalid_detail(no_channels),
+        "a subscription needs at least one channel"
+    );
+    assert_eq!(
+        invalid_detail(unknown_contract),
+        "contract acme.orders.v1 has never had a revision"
+    );
+}
+
+#[tokio::test]
+async fn a_subscription_receives_what_the_scripts_publish() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut events = backend
+        .subscribe(&[Channel::Contracts, Channel::Membership])
+        .await
+        .unwrap();
+
+    backend
+        .put_revision(revision_write(), Seq::ZERO)
+        .await
+        .unwrap();
+    backend.register(registration("blue")).await.unwrap();
+
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::ContractsChanged { seq: Seq::from(1) }
+    );
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::MembershipChanged { op: create() }
+    );
 }
 
 #[cfg(feature = "test-clock")]
@@ -343,6 +816,180 @@ mod test_clock {
     use ostrel_proto::identifiers::Ts;
 
     use super::*;
+
+    const LIMIT: i64 = 9_007_199_254_740_992;
+
+    async fn connect_at(redis: &TestRedis, now: i64) -> (RedisBackend, Arc<ManualClock>) {
+        let clock = Arc::new(ManualClock::new(Ts::try_from(now).unwrap()));
+        let backend = RedisBackend::connect_with_clock(redis.settings(PREFIX), Arc::clone(&clock))
+            .await
+            .unwrap();
+        (backend, clock)
+    }
+
+    #[tokio::test]
+    async fn under_injected_time_nothing_expires_natively() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at(&redis, 1_000).await;
+        let r = registration("blue");
+        let info = node_info();
+
+        backend.register(r.clone()).await.unwrap();
+        backend
+            .node_heartbeat(&info, Duration::from_secs(15))
+            .await
+            .unwrap();
+
+        for key in [
+            format!("test:reg:{}", r.reg_id),
+            format!("test:node:{}", info.node_id),
+        ] {
+            assert_eq!(expire_time_millis(&redis, &key).await, -1, "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn members_prunes_member_entries_whose_lease_has_ended() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        backend.register(registration("blue")).await.unwrap();
+        clock.advance(Duration::from_secs(30)).unwrap();
+
+        assert_eq!(backend.members(&create()).await.unwrap(), Vec::new());
+        assert_eq!(
+            scored(&redis, &format!("test:members:{CREATE}")).await,
+            Vec::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn registering_an_expired_reg_id_in_another_group_replaces_its_members_entry() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        let blue = registration("blue");
+        backend.register(blue.clone()).await.unwrap();
+        clock.advance(Duration::from_secs(30)).unwrap();
+        let green = Registration {
+            group: "green".parse().unwrap(),
+            ..blue.clone()
+        };
+
+        backend.register(green).await.unwrap();
+
+        assert_eq!(
+            scored(&redis, &format!("test:members:{CREATE}")).await,
+            [(members_entry("green", blue.reg_id), 60_001_000)]
+        );
+    }
+
+    #[tokio::test]
+    async fn deregistering_an_expired_registration_removes_its_keys() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, 1_000).await;
+        let r = registration("blue");
+        backend.register(r.clone()).await.unwrap();
+        clock.advance(Duration::from_secs(30)).unwrap();
+
+        backend.deregister(&r.reg_id).await.unwrap();
+
+        assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_ending_beyond_the_exact_integer_limit_is_invalid_and_stores_nothing() {
+        let redis = TestRedis::start().await;
+        let now = LIMIT - 1_000_000;
+        let (backend, _clock) = connect_at(&redis, now).await;
+
+        let error = backend
+            .node_heartbeat(&node_info(), Duration::from_secs(2))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            invalid_detail(error),
+            format!("a ttl of 2s from {now} ends beyond the backend time range")
+        );
+        assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_lease_ending_exactly_at_the_limit_is_kept() {
+        let redis = TestRedis::start().await;
+        let (backend, _clock) = connect_at(&redis, LIMIT - 2_000_000).await;
+        let info = node_info();
+
+        backend
+            .node_heartbeat(&info, Duration::from_secs(2))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            scored(&redis, "test:nodes").await,
+            [(info.node_id.to_string(), LIMIT)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_renewal_ending_beyond_the_limit_is_invalid_and_renews_nothing() {
+        let redis = TestRedis::start().await;
+        let (backend, clock) = connect_at(&redis, LIMIT - 6_000_000).await;
+        let first = Registration {
+            lease_ttl: Duration::from_secs(2),
+            ..registration("blue")
+        };
+        let second = Registration {
+            lease_ttl: Duration::from_secs(5),
+            ..registration("blue")
+        };
+        backend.register(first.clone()).await.unwrap();
+        backend.register(second.clone()).await.unwrap();
+        let renewing_at = clock.advance(Duration::from_millis(1_500)).unwrap();
+        let before = scored(&redis, &format!("test:members:{CREATE}")).await;
+
+        let error = backend
+            .renew(
+                &SessionId::try_from("s1").unwrap(),
+                &[
+                    RegRenewal {
+                        reg_id: first.reg_id,
+                        advertised_credits: 1,
+                    },
+                    RegRenewal {
+                        reg_id: second.reg_id,
+                        advertised_credits: 1,
+                    },
+                ],
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            invalid_detail(error),
+            format!("a ttl of 5s from {renewing_at} ends beyond the backend time range")
+        );
+        assert_eq!(
+            scored(&redis, &format!("test:members:{CREATE}")).await,
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_hiding_entries_beyond_the_limit_is_invalid() {
+        let redis = TestRedis::start().await;
+        let now = LIMIT - 1_000_000;
+        let (backend, _clock) = connect_at(&redis, now).await;
+
+        let error = backend
+            .claim_expired(ExpiryKind::NodeLease, 1, Duration::from_secs(2))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            invalid_detail(error),
+            format!("a ttl of 2s from {now} ends beyond the backend time range")
+        );
+    }
 
     #[tokio::test]
     async fn now_is_the_injected_clock_time() {

@@ -202,3 +202,33 @@ async fn spreads_commands_over_the_pool() {
 
     assert_eq!(used.len(), 2, "{used:?}");
 }
+
+#[tokio::test]
+async fn a_push_connection_hands_published_messages_to_its_sender_outside_the_pool() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, TIMEOUT).await;
+    let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+
+    let mut connection = pool.open_push_connection(sender).await.unwrap();
+    connection.subscribe("news").await.unwrap();
+    redis::cmd("PUBLISH")
+        .arg("news")
+        .arg("hello")
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+
+    let message = loop {
+        let push = tokio::time::timeout(TIMEOUT, received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Some(message) = redis::Msg::from_push_info(push) {
+            break message;
+        }
+    };
+    assert_eq!(message.get_channel_name(), "news");
+    assert_eq!(message.get_payload_bytes(), b"hello");
+    let pooled = pool_client_ids(&pool, 1).await;
+    assert_eq!(pooled.len(), 1, "the pool keeps its own connection");
+}

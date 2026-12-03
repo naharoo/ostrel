@@ -3,9 +3,14 @@ use std::time::Duration;
 
 use super::*;
 use crate::connection::CommandPool;
+use crate::keys::KeyPrefix;
 use crate::settings::RedisTarget;
 use crate::test_support::TestRedis;
 use crate::time::TimeSource;
+
+fn prefix() -> KeyPrefix {
+    KeyPrefix::new("test:").unwrap()
+}
 
 async fn open(redis: &TestRedis) -> CommandPool {
     CommandPool::open(
@@ -46,28 +51,137 @@ async fn redis_time_micros(redis: &TestRedis) -> i64 {
 fn every_script_has_a_distinct_name() {
     let names: Vec<_> = ScriptName::ALL.iter().map(|name| name.as_str()).collect();
 
-    assert_eq!(names, ["now", "migrate"]);
+    assert_eq!(
+        names,
+        [
+            "now",
+            "migrate",
+            "put_revision",
+            "delete_contract",
+            "contracts",
+            "revision",
+            "revisions",
+            "node_heartbeat",
+            "node_leave",
+            "nodes",
+            "register",
+            "renew",
+            "deregister",
+            "members",
+            "registrations",
+            "claim_expired",
+        ]
+    );
 }
 
 #[test]
-fn a_script_is_the_time_prelude_followed_by_its_body() {
-    let scripts = Scripts::new(TimeSource::Redis);
+fn a_script_is_the_time_prelude_the_constants_the_shared_functions_and_its_body() {
+    let scripts = Scripts::new(TimeSource::Redis, &KeyPrefix::new("ab").unwrap());
 
     let now = scripts.script(ScriptName::Now);
 
     assert_eq!(
         now.source,
         format!(
-            "{}\n{}",
+            "{}\nlocal P = \"\\97\\98\"\nlocal MAX_EXACT_INTEGER = 9007199254740992\nlocal MAX_REVISION = 4294967295\n\n{}\n{}",
             include_str!("scripts/time_redis.lua"),
+            include_str!("scripts/shared.lua"),
             include_str!("scripts/now.lua")
         )
     );
 }
 
 #[test]
+fn scripts_built_for_different_prefixes_differ() {
+    let first = Scripts::new(TimeSource::Redis, &KeyPrefix::new("a:").unwrap());
+    let second = Scripts::new(TimeSource::Redis, &KeyPrefix::new("b:").unwrap());
+
+    assert_ne!(
+        first.script(ScriptName::Now).sha,
+        second.script(ScriptName::Now).sha
+    );
+}
+
+#[test]
+fn a_lua_string_literal_escapes_every_byte() {
+    assert_eq!(lua_string_literal(""), "\"\"");
+    assert_eq!(
+        lua_string_literal("a\"\\\n]]"),
+        "\"\\97\\34\\92\\10\\93\\93\""
+    );
+    assert_eq!(lua_string_literal("é"), "\"\\195\\169\"");
+}
+
+#[test]
+fn script_args_are_sent_as_given_and_lists_carry_their_length() {
+    let args = ScriptArgs::new()
+        .text(7)
+        .bytes(&[0, 255])
+        .list(["x", "y"].iter());
+
+    assert_eq!(
+        args.0,
+        [
+            b"7".to_vec(),
+            vec![0, 255],
+            b"2".to_vec(),
+            b"x".to_vec(),
+            b"y".to_vec()
+        ]
+    );
+    assert_eq!(
+        format!("{args:?}"),
+        "[\"7\", \"\\0\u{fffd}\", \"2\", \"x\", \"y\"]"
+    );
+}
+
+#[tokio::test]
+async fn a_prefix_of_any_bytes_names_the_keys_scripts_write() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis).await;
+    let prefix = KeyPrefix::new("q\"uote\\back\nline]]:").unwrap();
+    let scripts = Scripts::new(TimeSource::Redis, &prefix);
+    let mut connection = pool.connection().await.unwrap();
+
+    redis::cmd("ZADD")
+        .arg("q\"uote\\back\nline]]:nodes")
+        .arg(1)
+        .arg("marker")
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+    let removed: redis::Value = scripts
+        .run(
+            &mut connection,
+            ScriptName::NodeLeave,
+            &[],
+            &ScriptArgs::new()
+                .text("marker")
+                .text("NodeLease")
+                .text("marker"),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        removed,
+        redis::Value::Array(vec![redis::Value::BulkString(b"ok".to_vec())])
+    );
+    let keys: Vec<String> = redis::cmd("KEYS")
+        .arg("*")
+        .query_async(&mut redis.admin().await)
+        .await
+        .unwrap();
+    assert_eq!(
+        keys,
+        Vec::<String>::new(),
+        "the script removed the marker it found under the prefix"
+    );
+}
+
+#[test]
 fn a_script_is_identified_by_the_sha1_of_its_source() {
-    let scripts = Scripts::new(TimeSource::Redis);
+    let scripts = Scripts::new(TimeSource::Redis, &prefix());
 
     for name in ScriptName::ALL {
         let script = scripts.script(name);
@@ -80,14 +194,17 @@ fn a_script_is_identified_by_the_sha1_of_its_source() {
 async fn loads_every_script_into_redis() {
     let redis = TestRedis::start().await;
     let pool = open(&redis).await;
-    let scripts = Scripts::new(TimeSource::Redis);
+    let scripts = Scripts::new(TimeSource::Redis, &prefix());
 
     scripts
         .load_all(&mut pool.connection().await.unwrap())
         .await
         .unwrap();
 
-    assert_eq!(loaded(&redis, &scripts).await, [true, true]);
+    assert_eq!(
+        loaded(&redis, &scripts).await,
+        [true; ScriptName::ALL.len()]
+    );
 }
 
 #[tokio::test]
@@ -103,7 +220,7 @@ async fn reports_the_script_redis_refuses_to_load() {
     )
     .await
     .unwrap();
-    let scripts = Scripts::new(TimeSource::Redis);
+    let scripts = Scripts::new(TimeSource::Redis, &prefix());
 
     let error = scripts
         .load_all(&mut pool.connection().await.unwrap())
@@ -124,30 +241,32 @@ async fn reports_the_script_redis_refuses_to_load() {
 async fn reloads_a_script_redis_has_forgotten() {
     let redis = TestRedis::start().await;
     let pool = open(&redis).await;
-    let scripts = Scripts::new(TimeSource::Redis);
+    let scripts = Scripts::new(TimeSource::Redis, &prefix());
     let mut connection = pool.connection().await.unwrap();
     scripts.load_all(&mut connection).await.unwrap();
     flush_scripts(&redis).await;
 
     let now: i64 = scripts
-        .run(&mut connection, ScriptName::Now, &[], &[])
+        .run(&mut connection, ScriptName::Now, &[], &ScriptArgs::new())
         .await
         .unwrap();
 
     assert!(now > 0);
-    assert_eq!(loaded(&redis, &scripts).await, [true, false]);
+    let mut only_now_reloaded = [false; ScriptName::ALL.len()];
+    only_now_reloaded[0] = true;
+    assert_eq!(loaded(&redis, &scripts).await, only_now_reloaded);
 }
 
 #[tokio::test]
 async fn scripts_read_redis_time() {
     let redis = TestRedis::start().await;
     let pool = open(&redis).await;
-    let scripts = Scripts::new(TimeSource::Redis);
+    let scripts = Scripts::new(TimeSource::Redis, &prefix());
     let mut connection = pool.connection().await.unwrap();
 
     let before = redis_time_micros(&redis).await;
     let now: i64 = scripts
-        .run(&mut connection, ScriptName::Now, &[], &[])
+        .run(&mut connection, ScriptName::Now, &[], &ScriptArgs::new())
         .await
         .unwrap();
     let after = redis_time_micros(&redis).await;
@@ -162,12 +281,17 @@ async fn scripts_read_redis_time() {
 async fn under_redis_time_a_time_argument_is_ignored() {
     let redis = TestRedis::start().await;
     let pool = open(&redis).await;
-    let scripts = Scripts::new(TimeSource::Redis);
+    let scripts = Scripts::new(TimeSource::Redis, &prefix());
     let mut connection = pool.connection().await.unwrap();
 
     let before = redis_time_micros(&redis).await;
     let now: i64 = scripts
-        .run(&mut connection, ScriptName::Now, &[], &["42".to_owned()])
+        .run(
+            &mut connection,
+            ScriptName::Now,
+            &[],
+            &ScriptArgs::new().text(42),
+        )
         .await
         .unwrap();
 
@@ -178,11 +302,16 @@ async fn under_redis_time_a_time_argument_is_ignored() {
 async fn a_failing_script_reports_the_redis_error() {
     let redis = TestRedis::start().await;
     let pool = open(&redis).await;
-    let scripts = Scripts::new(TimeSource::Redis);
+    let scripts = Scripts::new(TimeSource::Redis, &prefix());
     let mut connection = pool.connection().await.unwrap();
 
     let error = scripts
-        .run::<Option<String>>(&mut connection, ScriptName::Migrate, &[], &[])
+        .run::<Option<String>>(
+            &mut connection,
+            ScriptName::Migrate,
+            &[],
+            &ScriptArgs::new(),
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -193,7 +322,7 @@ async fn a_failing_script_reports_the_redis_error() {
         error.detail(),
         Some(
             format!(
-                "Lua redis lib command arguments must be strings or integers script: {}, on @user_script:6.",
+                "Lua redis lib command arguments must be strings or integers script: {}, on @user_script:111.",
                 scripts.script(ScriptName::Migrate).sha
             )
             .as_str()
@@ -212,11 +341,11 @@ async fn under_an_injected_clock_scripts_read_the_clock() {
     let redis = TestRedis::start().await;
     let pool = open(&redis).await;
     let clock = Arc::new(ManualClock::new(Ts::try_from(1_000).unwrap()));
-    let scripts = Scripts::new(TimeSource::Injected(clock));
+    let scripts = Scripts::new(TimeSource::Injected(clock), &prefix());
     let mut connection = pool.connection().await.unwrap();
 
     let now: i64 = scripts
-        .run(&mut connection, ScriptName::Now, &[], &[])
+        .run(&mut connection, ScriptName::Now, &[], &ScriptArgs::new())
         .await
         .unwrap();
 

@@ -1,3 +1,5 @@
+use ostrel_backend::types::{Channel, QueueGroup};
+
 use super::*;
 
 #[test]
@@ -30,4 +32,27 @@ fn an_empty_prefix_is_reported_as_such() {
         KeyPrefixError::Empty.to_string(),
         "the Redis key prefix must not be empty"
     );
+}
+
+#[test]
+fn a_notification_channel_is_its_name_under_the_prefix() {
+    let keys = Keys::new(KeyPrefix::new("ostrel:").unwrap());
+    let op = "acme.orders.v1.Orders/Create".parse().unwrap();
+
+    assert_eq!(keys.channel(&Channel::Contracts), "ostrel:contracts");
+    assert_eq!(keys.channel(&Channel::Membership), "ostrel:membership");
+    assert_eq!(
+        keys.channel(&Channel::Queue {
+            op,
+            group: QueueGroup::Unassigned
+        }),
+        "ostrel:queue:acme.orders.v1.Orders/Create:*"
+    );
+}
+
+#[test]
+fn keys_know_their_prefix() {
+    let keys = Keys::new(KeyPrefix::new("tenant-a/").unwrap());
+
+    assert_eq!(keys.prefix(), &KeyPrefix::new("tenant-a/").unwrap());
 }

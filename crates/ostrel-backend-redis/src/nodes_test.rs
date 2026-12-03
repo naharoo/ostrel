@@ -1,0 +1,164 @@
+use ostrel_backend::BackendError;
+use ostrel_proto::identifiers::Ts;
+
+use super::*;
+use crate::error::RedisBackendError;
+
+const FIRST: &str = "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+const SECOND: &str = "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e70";
+
+fn text(value: &str) -> Value {
+    Value::BulkString(value.as_bytes().to_vec())
+}
+
+fn node(id: &str, version: &str, started_at: i64) -> NodeInfo {
+    NodeInfo {
+        node_id: id.parse().unwrap(),
+        version: version.to_owned(),
+        started_at: Ts::try_from(started_at).unwrap(),
+    }
+}
+
+fn invalid_detail(error: BackendError) -> String {
+    let BackendError::Invalid { detail } = error else {
+        panic!("expected an invalid request, got {error:?}");
+    };
+    detail
+}
+
+#[test]
+fn a_heartbeat_sends_the_node_its_ttl_and_its_node_lease_entry() {
+    let info = node(FIRST, "1.0.0", 5);
+
+    let heartbeat = Heartbeat::new(&info, Duration::from_secs(15)).unwrap();
+
+    assert_eq!(
+        heartbeat.args(),
+        ScriptArgs::new()
+            .text(FIRST)
+            .text("1.0.0")
+            .text("5")
+            .text("15000000")
+            .text("NodeLease")
+            .text(FIRST)
+    );
+}
+
+#[test]
+fn a_heartbeat_with_a_ttl_the_backend_cannot_represent_is_invalid() {
+    let info = node(FIRST, "1.0.0", 5);
+
+    let error = Heartbeat::new(&info, Duration::from_nanos(1_500)).unwrap_err();
+
+    assert_eq!(
+        invalid_detail(error),
+        "a ttl of 1.5µs is not a whole number of microseconds"
+    );
+}
+
+#[test]
+fn a_stored_heartbeat_is_ok() {
+    let info = node(FIRST, "1.0.0", 5);
+    let heartbeat = Heartbeat::new(&info, Duration::from_secs(15)).unwrap();
+
+    heartbeat.outcome(Value::Array(vec![text("ok")])).unwrap();
+}
+
+#[test]
+fn a_heartbeat_ending_beyond_the_time_range_is_invalid() {
+    let info = node(FIRST, "1.0.0", 5);
+    let heartbeat = Heartbeat::new(&info, Duration::from_secs(15)).unwrap();
+
+    let error = heartbeat
+        .outcome(Value::Array(vec![text("beyond_time_range"), Value::Int(9)]))
+        .unwrap_err();
+
+    assert_eq!(
+        invalid_detail(error),
+        "a ttl of 15s from 9 ends beyond the backend time range"
+    );
+}
+
+#[test]
+fn an_unknown_heartbeat_outcome_is_unexpected() {
+    let info = node(FIRST, "1.0.0", 5);
+    let heartbeat = Heartbeat::new(&info, Duration::from_secs(15)).unwrap();
+
+    let error = heartbeat
+        .outcome(Value::Array(vec![text("maybe")]))
+        .unwrap_err();
+
+    let BackendError::Internal { source } = &error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    assert_eq!(
+        source.downcast_ref::<RedisBackendError>(),
+        Some(&RedisBackendError::UnexpectedReply {
+            script: "node_heartbeat",
+            expected: "a known reply tag",
+            found: "bulk-string('\"maybe\"')".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_node_leaving_sends_its_id_and_its_node_lease_entry() {
+    assert_eq!(
+        node_leave_args(FIRST.parse().unwrap()),
+        ScriptArgs::new().text(FIRST).text("NodeLease").text(FIRST)
+    );
+}
+
+#[test]
+fn lists_live_nodes_by_node_id() {
+    let reply = Value::Array(vec![
+        Value::Array(vec![text(SECOND), text("1.1.0"), Value::Int(7)]),
+        Value::Array(vec![text(FIRST), text("1.0.0"), Value::Int(5)]),
+    ]);
+
+    assert_eq!(
+        live_nodes(reply).unwrap(),
+        vec![node(FIRST, "1.0.0", 5), node(SECOND, "1.1.0", 7)]
+    );
+}
+
+#[test]
+fn a_node_row_with_extra_fields_is_unexpected() {
+    let reply = Value::Array(vec![Value::Array(vec![
+        text(FIRST),
+        text("1.0.0"),
+        Value::Int(5),
+        text("extra"),
+    ])]);
+
+    let error = live_nodes(reply).unwrap_err();
+
+    let BackendError::Internal { source } = &error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    assert_eq!(
+        source.downcast_ref::<RedisBackendError>(),
+        Some(&RedisBackendError::UnexpectedReply {
+            script: "nodes",
+            expected: "no more fields",
+            found: "bulk-string('\"extra\"')".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_node_list_that_is_not_a_list_of_rows_is_unexpected() {
+    let error = live_nodes(Value::Array(vec![text(FIRST)])).unwrap_err();
+
+    let BackendError::Internal { source } = &error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    assert_eq!(
+        source.downcast_ref::<RedisBackendError>(),
+        Some(&RedisBackendError::UnexpectedReply {
+            script: "nodes",
+            expected: "an array",
+            found: format!("bulk-string('\"{FIRST}\"')"),
+        })
+    );
+}
