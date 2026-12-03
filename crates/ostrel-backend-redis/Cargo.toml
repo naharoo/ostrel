@@ -13,10 +13,13 @@ test-clock = []
 
 [dependencies]
 async-trait = { workspace = true }
+bytes = { workspace = true }
+futures-core = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-proto = { path = "../ostrel-proto" }
 redis = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
@@ -24,7 +27,7 @@ tracing = { workspace = true }
 [dev-dependencies]
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
 testcontainers = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros", "sync"] }
+tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 

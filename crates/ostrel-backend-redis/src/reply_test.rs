@@ -1,0 +1,171 @@
+use ostrel_proto::identifiers::GroupName;
+
+use super::*;
+
+fn text(value: &str) -> Value {
+    Value::BulkString(value.as_bytes().to_vec())
+}
+
+fn fields(values: Vec<Value>) -> Fields {
+    Fields::new(ScriptName::Members, Value::Array(values)).unwrap()
+}
+
+fn unexpected_reply(error: &BackendError) -> &RedisBackendError {
+    let BackendError::Internal { source } = error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    source.downcast_ref::<RedisBackendError>().unwrap()
+}
+
+fn assert_unexpected(error: &BackendError, expected: &'static str, found: &str) {
+    assert_eq!(
+        unexpected_reply(error),
+        &RedisBackendError::UnexpectedReply {
+            script: "members",
+            expected,
+            found: found.to_owned(),
+        }
+    );
+}
+
+#[test]
+fn reads_fields_in_order() {
+    let mut reply = fields(vec![
+        text("blue"),
+        Value::Int(7),
+        Value::BulkString(vec![0, 255]),
+    ]);
+
+    assert_eq!(reply.text().unwrap(), "blue");
+    assert_eq!(reply.int().unwrap(), 7);
+    assert_eq!(reply.bytes().unwrap(), Bytes::from_static(&[0, 255]));
+    assert!(reply.is_empty());
+    reply.finish().unwrap();
+}
+
+#[test]
+fn a_reply_that_is_not_an_array_is_unexpected() {
+    let error = Fields::new(ScriptName::Members, Value::Int(1)).unwrap_err();
+
+    assert_unexpected(&error, "an array", "int(1)");
+}
+
+#[test]
+fn a_missing_field_is_unexpected() {
+    let error = fields(Vec::new()).text().unwrap_err();
+
+    assert_unexpected(&error, "a string", "nil");
+}
+
+#[test]
+fn an_integer_where_text_belongs_is_unexpected() {
+    let error = fields(vec![Value::Int(3)]).bytes().unwrap_err();
+
+    assert_unexpected(&error, "a string", "int(3)");
+}
+
+#[test]
+fn text_where_an_integer_belongs_is_unexpected() {
+    let error = fields(vec![text("3")]).int().unwrap_err();
+
+    assert_unexpected(&error, "an integer", "bulk-string('\"3\"')");
+}
+
+#[test]
+fn text_must_be_utf8() {
+    let error = fields(vec![Value::BulkString(vec![0xff])])
+        .text()
+        .unwrap_err();
+
+    assert_unexpected(&error, "UTF-8 text", "binary-data([255])");
+}
+
+#[test]
+fn parses_text_into_a_value_type() {
+    let group: GroupName = fields(vec![text("blue")]).parse().unwrap();
+
+    assert_eq!(group, GroupName::try_from("blue").unwrap());
+}
+
+#[test]
+fn text_that_does_not_parse_is_unexpected() {
+    let error = fields(vec![text("Blue!")])
+        .parse::<GroupName>()
+        .unwrap_err();
+
+    assert_unexpected(
+        &error,
+        "ostrel_proto::identifiers::group::GroupName",
+        "bulk-string('\"Blue!\"')",
+    );
+}
+
+#[test]
+fn a_number_must_fit_its_type() {
+    let mut reply = fields(vec![Value::Int(4_294_967_295), Value::Int(4_294_967_296)]);
+
+    assert_eq!(reply.number::<u32>().unwrap(), u32::MAX);
+    let error = reply.number::<u32>().unwrap_err();
+    assert_unexpected(&error, "u32", "int(4294967296)");
+}
+
+#[test]
+fn a_backend_time_is_never_before_the_epoch() {
+    let mut reply = fields(vec![Value::Int(5), Value::Int(-1)]);
+
+    assert_eq!(reply.ts().unwrap(), Ts::try_from(5).unwrap());
+    let error = reply.ts().unwrap_err();
+    assert_unexpected(&error, "a backend time", "int(-1)");
+}
+
+#[test]
+fn reads_nested_arrays_as_rows() {
+    let reply = fields(vec![
+        Value::Array(vec![text("blue")]),
+        Value::Array(vec![text("green")]),
+    ]);
+
+    let groups: Vec<String> = reply
+        .rows()
+        .unwrap()
+        .into_iter()
+        .map(|mut row| row.text().unwrap())
+        .collect();
+
+    assert_eq!(groups, ["blue", "green"]);
+}
+
+#[test]
+fn a_row_that_is_not_an_array_is_unexpected() {
+    let error = fields(vec![text("blue")]).rows().unwrap_err();
+
+    assert_unexpected(&error, "an array", "bulk-string('\"blue\"')");
+}
+
+#[test]
+fn fields_left_over_are_unexpected() {
+    let error = fields(vec![text("extra")]).finish().unwrap_err();
+
+    assert_unexpected(&error, "no more fields", "bulk-string('\"extra\"')");
+}
+
+#[test]
+fn an_unknown_tag_is_unexpected() {
+    let error = fields(Vec::new()).unknown_tag("surprise");
+
+    assert_unexpected(&error, "a known reply tag", "bulk-string('\"surprise\"')");
+}
+
+#[test]
+fn an_unexpected_reply_names_the_script_and_what_was_expected() {
+    let error = RedisBackendError::UnexpectedReply {
+        script: "members",
+        expected: "an integer",
+        found: "nil".to_owned(),
+    };
+
+    assert_eq!(
+        error.to_string(),
+        "the `members` script replied nil where the adapter expected an integer"
+    );
+}
