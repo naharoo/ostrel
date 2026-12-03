@@ -15,6 +15,8 @@ mod functions;
 mod identity;
 mod limits;
 mod shape;
+#[cfg(test)]
+mod test_support;
 mod value;
 mod variables;
 

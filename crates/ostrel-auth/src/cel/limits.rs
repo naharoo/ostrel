@@ -65,3 +65,7 @@ impl TryFrom<&ostrel_config::CelLimits> for CelLimits {
         Self::new(max_expression_length, config.max_cost, config.eval_timeout)
     }
 }
+
+#[cfg(test)]
+#[path = "limits_test.rs"]
+mod limits_test;

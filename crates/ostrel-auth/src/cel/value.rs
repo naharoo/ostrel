@@ -274,3 +274,7 @@ pub(crate) fn type_name(value: &Value) -> &'static str {
         Value::Null => "null",
     }
 }
+
+#[cfg(test)]
+#[path = "value_test.rs"]
+mod value_test;

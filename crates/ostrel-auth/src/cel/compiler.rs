@@ -125,17 +125,23 @@ fn unexpected_result(expected: ResultType, found: &Value) -> EvaluationError {
     }
 }
 
+/// The environment every expression is compiled and evaluated in: the standard library without optional values, plus
+/// the `strings` extension.
+#[expect(
+    clippy::expect_used,
+    reason = "registering a bundled extension on a fresh standard environment cannot clash"
+)]
+pub(super) fn dialect_runtime() -> Env {
+    let mut runtime = Env::stdlib().with_optional_support(false);
+    runtime
+        .add_extension(cel::extensions::strings)
+        .expect("the strings extension registers on the standard environment");
+    runtime
+}
+
 impl CelCompiler {
-    #[expect(
-        clippy::expect_used,
-        reason = "registering a bundled extension on a fresh standard environment cannot clash"
-    )]
     pub fn new(limits: CelLimits) -> Self {
-        let mut runtime = Env::stdlib().with_optional_support(false);
-        runtime
-            .add_extension(cel::extensions::strings)
-            .expect("the strings extension registers on the standard environment");
-        let runtime = Arc::new(runtime);
+        let runtime = Arc::new(dialect_runtime());
         Self {
             functions: FunctionCatalogue::new(Arc::clone(&runtime)),
             runtime,
@@ -445,3 +451,7 @@ impl fmt::Debug for CelCompiler {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+#[path = "compiler_test.rs"]
+mod compiler_test;

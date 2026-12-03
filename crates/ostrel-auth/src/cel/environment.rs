@@ -243,3 +243,7 @@ impl fmt::Display for ResultType {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "environment_test.rs"]
+mod environment_test;

@@ -140,3 +140,7 @@ impl ObjectShape {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "shape_test.rs"]
+mod shape_test;

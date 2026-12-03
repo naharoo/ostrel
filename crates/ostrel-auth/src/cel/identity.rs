@@ -87,3 +87,7 @@ impl Claims {
         &self.0
     }
 }
+
+#[cfg(test)]
+#[path = "identity_test.rs"]
+mod identity_test;
