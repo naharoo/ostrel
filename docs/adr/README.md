@@ -72,6 +72,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Proposed |
 | [0046](0046-backend-port-types.md) | Backend port types | Proposed |
 | [0046](0046-backend-port-types.md) | Backend port types | Proposed; amended by 0052 |
+| [0046](0046-backend-port-types.md) | Backend port types | Proposed; amended by 0052, 0055 |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted; amended by 0054 |
 | [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed |
@@ -83,3 +84,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0052](0052-contracts-nodes-and-membership-in-the-backend.md) | Contracts, nodes and membership in the Backend | Proposed |
 | [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Proposed |
 | [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |
+| [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed |
