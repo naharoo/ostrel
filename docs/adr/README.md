@@ -47,7 +47,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0020](0020-documentation-layout.md) | Documentation layout | Accepted |
 | [0021](0021-test-driven-development.md) | Test-driven development | Accepted |
 | [0022](0022-test-taxonomy-and-layout.md) | Test taxonomy and layout | Accepted |
-| [0023](0023-clean-architecture-crate-dependency-rule.md) | Clean Architecture crate dependency rule | Accepted |
+| [0023](0023-clean-architecture-crate-dependency-rule.md) | Clean Architecture crate dependency rule | Accepted; amended by 0056 |
 | [0024](0024-solid-and-dry.md) | SOLID and DRY | Accepted |
 | [0025](0025-comment-policy.md) | Comment policy | Accepted |
 | [0026](0026-workspace-build-and-toolchain.md) | Workspace, build and toolchain | Accepted |
@@ -67,16 +67,16 @@ File names are `NNNN-kebab-case-title.md`.
 | [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted |
 | [0041](0041-protobuf-compilation-and-internal-records.md) | Protobuf compilation and internal records | Accepted |
 | [0042](0042-identifier-and-value-formats.md) | Identifier and value formats | Proposed |
-| [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049; mirrored enums amended by 0054 |
-| [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted |
+| [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049; mirrored enums amended by 0054; secret resolution amended by 0056 |
+| [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted; amended by 0056 |
 | [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Proposed |
 | [0046](0046-backend-port-types.md) | Backend port types | Proposed |
 | [0046](0046-backend-port-types.md) | Backend port types | Proposed; amended by 0052 |
 | [0046](0046-backend-port-types.md) | Backend port types | Proposed; amended by 0052, 0055 |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted; amended by 0054 |
-| [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed; amended by 0054 and 0057 |
-| [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Proposed |
+| [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed; amended by 0054, 0056 and 0057 |
+| [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Proposed; amended by 0056 |
 | [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed |
 | [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed; amended by 0052 |
 | [0051](0051-client-auth-tokens-and-keys.md) | Client auth: tokens, keys and federation | Proposed |
@@ -84,5 +84,6 @@ File names are `NNNN-kebab-case-title.md`.
 | [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Proposed |
 | [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |
 | [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed |
+| [0056](0056-config-value-types-after-the-config-audit.md) | Config value types after the config audit | Proposed |
 | [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems and never-empty error lists | Proposed |
 | [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems, never-empty error lists and caps on unlimited values | Proposed |

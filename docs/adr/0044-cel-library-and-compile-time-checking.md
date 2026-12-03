@@ -1,6 +1,6 @@
 # 0044. CEL library and compile-time checking
 
-- Status: Accepted
+- Status: Accepted. Config limits type renamed by [0056](0056-config-value-types-after-the-config-audit.md)
 - Date: 2026-12-03
 
 ## Context
