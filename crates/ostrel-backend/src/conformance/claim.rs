@@ -375,7 +375,10 @@ pub async fn f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocat
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let create = op("acme.orders.v1.Orders/Create");
-    let r = responder("default", std::slice::from_ref(&create));
+    let r = Registration {
+        lease_ttl: REPLAY_WINDOW * 2,
+        ..responder("default", std::slice::from_ref(&create))
+    };
     backend.register(r.clone()).await?;
     let first = queued_call(backend, &create, "default").await?;
     let second = queued_call(backend, &create, "default").await?;
@@ -559,7 +562,7 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
     let r = responder("default", std::slice::from_ref(&create));
     backend.register(r.clone()).await?;
     let mut call = new_call(&create, conformance_start());
-    call.record.idempotency_key = "order-42".to_owned();
+    "order-42".clone_into(&mut call.record.idempotency_key);
     backend.admit(call.clone()).await?;
     backend
         .dispatch(&call.call_id, dispatch_to(&group("default"), call.deadline))
