@@ -1,0 +1,462 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::BackendError;
+use ostrel_backend::types::{RevisionNumber, Seq};
+use ostrel_proto::identifiers::ContractPackage;
+use prost_reflect::DescriptorPool;
+
+use super::*;
+use crate::contract_descriptor::test_support::{op, package, pool_of};
+use crate::pipeline::test_support::{V1, V1_ADDITIVE, orders_set, rules, rules_of};
+use crate::test_backend::{FakeBackend, revision_write};
+
+const POLL: Duration = Duration::from_secs(10);
+
+fn revision(number: u32) -> RevisionNumber {
+    RevisionNumber::try_from(number).unwrap()
+}
+
+fn shared_package(name: &str) -> ContractPackage {
+    name.parse().unwrap()
+}
+
+/// A contract `package` (`acme.<name>.v1`) whose `Charge` request embeds `acme.common.v1.Money`, declared with
+/// `money_fields`.
+fn contract_with_money(name: &str, money_fields: &str) -> Vec<u8> {
+    pool_of(&[
+        (
+            "acme/common/v1/money.proto",
+            &format!("syntax = \"proto3\";\npackage acme.common.v1;\nmessage Money {{ {money_fields} }}"),
+        ),
+        (
+            &format!("acme/{name}/v1/{name}.proto"),
+            &format!(
+                "syntax = \"proto3\";\npackage acme.{name}.v1;\nimport \"acme/common/v1/money.proto\";\n\
+                 service Payments {{ rpc Charge(acme.common.v1.Money) returns (acme.common.v1.Money); }}"
+            ),
+        ),
+    ])
+    .encode_to_vec()
+}
+
+fn money_fields(pool: &DescriptorPool) -> Vec<String> {
+    pool.get_message_by_name("acme.common.v1.Money")
+        .unwrap()
+        .fields()
+        .map(|field| field.name().to_owned())
+        .collect()
+}
+
+/// Lets spawned tasks run without moving the paused clock, until `done` holds.
+async fn until(mut done: impl FnMut() -> bool) {
+    for _ in 0..1000 {
+        if done() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the condition never held");
+}
+
+#[tokio::test]
+async fn a_new_node_knows_no_contract_at_sequence_zero() {
+    let revisions = LatestRevisions::new(rules());
+
+    assert_eq!(
+        (
+            revisions.seq(),
+            revisions.contract(&package()).is_none(),
+            revisions.invalid_op_count()
+        ),
+        (Seq::ZERO, true, 0)
+    );
+}
+
+#[tokio::test]
+async fn sync_loads_the_latest_revision_of_every_contract() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+
+    let synced = revisions.sync(&backend).await.unwrap();
+    let latest = revisions.contract(&package()).unwrap();
+
+    assert_eq!(
+        (
+            synced,
+            revisions.seq(),
+            latest.meta().revision,
+            latest
+                .ops()
+                .map(|op| op.id().to_string())
+                .collect::<Vec<_>>()
+        ),
+        (
+            Synced {
+                seq: Seq::from(2),
+                failed: vec![],
+            },
+            Seq::from(2),
+            revision(2),
+            vec![
+                "acme.orders.v1.Orders/Create".to_owned(),
+                "acme.orders.v1.Orders/Cancel".to_owned(),
+            ]
+        )
+    );
+}
+
+#[tokio::test]
+async fn each_revision_has_its_own_descriptor_pool() {
+    let backend = FakeBackend::new();
+    let billing = shared_package("acme.billing.v1");
+    let shipping = shared_package("acme.shipping.v1");
+    backend.store(revision_write(
+        &billing,
+        &contract_with_money("billing", "int64 units = 1;"),
+    ));
+    backend.store(revision_write(
+        &shipping,
+        &contract_with_money("shipping", "int64 units = 1; string currency = 2;"),
+    ));
+    let revisions = LatestRevisions::new(rules());
+
+    revisions.sync(&backend).await.unwrap();
+
+    assert_eq!(
+        (
+            money_fields(revisions.contract(&billing).unwrap().pool()),
+            money_fields(revisions.contract(&shipping).unwrap().pool()),
+        ),
+        (
+            vec!["units".to_owned()],
+            vec!["units".to_owned(), "currency".to_owned()]
+        )
+    );
+}
+
+#[tokio::test]
+async fn sync_fetches_only_the_changes_after_the_sequence_it_has_seen() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+    let before = revisions.contract(&package()).unwrap();
+
+    backend.store(revision_write(
+        &shared_package("acme.billing.v1"),
+        &contract_with_money("billing", "int64 units = 1;"),
+    ));
+    revisions.sync(&backend).await.unwrap();
+
+    assert_eq!(
+        (
+            Arc::ptr_eq(&before, &revisions.contract(&package()).unwrap()),
+            revisions
+                .contract(&shared_package("acme.billing.v1"))
+                .is_some(),
+            revisions.seq()
+        ),
+        (true, true, Seq::from(2))
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_contract_is_dropped() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    backend.delete(&package());
+    revisions.sync(&backend).await.unwrap();
+
+    assert_eq!(
+        (revisions.contract(&package()).is_none(), revisions.seq()),
+        (true, Seq::from(2))
+    );
+}
+
+#[tokio::test]
+async fn a_backend_behind_the_seen_sequence_replaces_everything_known() {
+    let first = FakeBackend::new();
+    first.store(revision_write(&package(), &orders_set(V1)));
+    first.store(revision_write(
+        &shared_package("acme.billing.v1"),
+        &contract_with_money("billing", "int64 units = 1;"),
+    ));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&first).await.unwrap();
+    let failed_over = FakeBackend::new();
+    failed_over.store(revision_write(&package(), &orders_set(V1)));
+
+    revisions.sync(&failed_over).await.unwrap();
+
+    assert_eq!(
+        (
+            revisions.contract(&package()).is_some(),
+            revisions
+                .contract(&shared_package("acme.billing.v1"))
+                .is_none(),
+            revisions.seq()
+        ),
+        (true, true, Seq::from(1))
+    );
+}
+
+#[tokio::test]
+async fn a_revision_that_fails_to_load_is_reported_and_its_contract_left_out() {
+    let backend = FakeBackend::new();
+    let mut write = revision_write(&package(), &orders_set(V1));
+    write.descriptor_set = bytes::Bytes::from_static(b"garbage");
+    backend.store(write);
+    let revisions = LatestRevisions::new(rules());
+
+    let synced = revisions.sync(&backend).await.unwrap();
+
+    assert_eq!(
+        (
+            synced
+                .failed
+                .iter()
+                .map(|failed| failed.package.clone())
+                .collect::<Vec<_>>(),
+            revisions.contract(&package()).is_none(),
+            revisions.seq()
+        ),
+        (vec![package()], true, Seq::from(1))
+    );
+}
+
+#[tokio::test]
+async fn invalid_ops_are_counted_across_contracts() {
+    let config = ostrel_config::ClusterConfig::from_yaml(&format!(
+        "{}caps:\n  max_timeout: 1m\n",
+        crate::pipeline::test_support::CLUSTER_YAML
+    ))
+    .unwrap();
+    let slow = r#"
+message M {}
+service Orders { rpc Slow(M) returns (M) { option (ostrel.op) = { timeout: "2m" }; } }
+"#;
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(slow)));
+    let revisions = LatestRevisions::new(rules_of(&config));
+
+    revisions.sync(&backend).await.unwrap();
+
+    assert_eq!(revisions.invalid_op_count(), 1);
+}
+
+#[tokio::test]
+async fn a_sync_that_cannot_read_the_backend_changes_nothing() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.fail_contracts_reads(1);
+    let revisions = LatestRevisions::new(rules());
+
+    let result = revisions.sync(&backend).await;
+
+    assert_eq!(
+        (
+            matches!(result, Err(BackendError::NotExecuted { .. })),
+            revisions.seq(),
+            revisions.contract(&package()).is_none()
+        ),
+        (true, Seq::ZERO, true)
+    );
+}
+
+// Following the Backend.
+
+#[tokio::test(start_paused = true)]
+async fn following_loads_what_is_there_at_once() {
+    let backend = Arc::new(FakeBackend::new());
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let follower = tokio::spawn({
+        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
+        async move { revisions.follow(backend.as_ref(), POLL).await }
+    });
+
+    until(|| revisions.contract(&package()).is_some()).await;
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_notification_updates_the_node_before_the_next_poll() {
+    let backend = Arc::new(FakeBackend::new());
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let follower = tokio::spawn({
+        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
+        async move { revisions.follow(backend.as_ref(), POLL).await }
+    });
+    until(|| backend.contracts_calls() == 1).await;
+    let started = tokio::time::Instant::now();
+
+    backend.store(revision_write(&package(), &orders_set(V1)));
+
+    until(|| revisions.contract(&package()).is_some()).await;
+    assert_eq!(tokio::time::Instant::now(), started);
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_notifications_polling_updates_the_node_within_the_poll_interval() {
+    let backend = Arc::new(FakeBackend::new());
+    backend.drop_notifications();
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let follower = tokio::spawn({
+        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
+        async move { revisions.follow(backend.as_ref(), POLL).await }
+    });
+    until(|| backend.contracts_calls() == 1).await;
+
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    tokio::time::advance(POLL.checked_sub(Duration::from_millis(1)).unwrap()).await;
+    let before_the_poll = revisions.contract(&package()).is_some();
+    tokio::time::advance(Duration::from_millis(1)).await;
+
+    until(|| revisions.contract(&package()).is_some()).await;
+    assert!(!before_the_poll, "nothing was loaded before the poll");
+    follower.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn following_survives_a_backend_that_fails_for_a_while() {
+    let backend = Arc::new(FakeBackend::new());
+    backend.drop_notifications();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.fail_contracts_reads(2);
+    let revisions = Arc::new(LatestRevisions::new(rules()));
+    let follower = tokio::spawn({
+        let (backend, revisions) = (Arc::clone(&backend), Arc::clone(&revisions));
+        async move { revisions.follow(backend.as_ref(), POLL).await }
+    });
+
+    until(|| backend.contracts_calls() == 1).await;
+    tokio::time::advance(POLL).await;
+    until(|| backend.contracts_calls() == 2).await;
+    tokio::time::advance(POLL).await;
+
+    until(|| revisions.contract(&package()).is_some()).await;
+    follower.abort();
+}
+
+// The revision a call snapshotted.
+
+#[tokio::test]
+async fn a_call_on_the_latest_revision_gets_the_loaded_latest_revision() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    let for_call = revisions
+        .revision_for_call(&backend, &package(), revision(1))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(Arc::ptr_eq(
+        &for_call,
+        &revisions.contract(&package()).unwrap()
+    ));
+}
+
+#[tokio::test]
+async fn a_call_on_an_older_revision_still_stored_gets_that_revision() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    let for_call = revisions
+        .revision_for_call(&backend, &package(), revision(1))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        (
+            for_call.meta().revision,
+            for_call.op(&op("acme.orders.v1.Orders/Cancel")).is_none()
+        ),
+        (revision(1), true)
+    );
+}
+
+#[tokio::test]
+async fn an_older_revision_is_loaded_once() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    let first = revisions
+        .revision_for_call(&backend, &package(), revision(1))
+        .await
+        .unwrap()
+        .unwrap();
+    let second = revisions
+        .revision_for_call(&backend, &package(), revision(1))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(Arc::ptr_eq(&first, &second));
+}
+
+#[tokio::test]
+async fn a_call_on_a_revision_that_is_gone_gets_the_latest_revision_of_its_contract() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+
+    let for_call = revisions
+        .revision_for_call(&backend, &package(), revision(7))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(for_call.meta().revision, revision(1));
+}
+
+#[tokio::test]
+async fn a_deleted_contract_drops_the_older_revisions_loaded_for_its_calls() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
+    revisions.sync(&backend).await.unwrap();
+    revisions
+        .revision_for_call(&backend, &package(), revision(1))
+        .await
+        .unwrap();
+    let loaded_before = revisions.older_revision_count();
+
+    backend.delete(&package());
+    revisions.sync(&backend).await.unwrap();
+
+    assert_eq!((loaded_before, revisions.older_revision_count()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_call_on_a_contract_the_node_does_not_know_gets_nothing() {
+    let backend = FakeBackend::new();
+    let revisions = LatestRevisions::new(rules());
+
+    assert_eq!(
+        revisions
+            .revision_for_call(&backend, &package(), revision(1))
+            .await
+            .unwrap()
+            .map(|loaded| loaded.meta().revision),
+        None
+    );
+}

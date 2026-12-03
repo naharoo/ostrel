@@ -1,0 +1,530 @@
+//! A Backend fake for the registry's unit tests: contracts as the Backend port specifies them, membership and
+//! calls as plain fixtures, notifications on the `contracts` channel, and every other method refused.
+//!
+//! The registry may not depend on a Backend adapter, so its tests use this fake instead of the in-memory Backend.
+
+use std::collections::BTreeMap;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_core::Stream;
+use ostrel_backend::types::{
+    Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
+    CallFilter, CallRecord, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimRequest, Completion, ContractChange, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation,
+    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
+    WrappedDek,
+};
+use ostrel_backend::{Backend, BackendError, Result};
+use ostrel_proto::canonical_descriptor_set::canonicalize;
+use ostrel_proto::identifiers::{
+    AttemptRef, CallId, ContractPackage, DekId, GroupName, NodeId, OpId, RegId, Ts,
+};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+const CAPABILITIES: Capabilities = Capabilities {
+    native_expiry: false,
+    notifications: true,
+    durable: false,
+    multi_node: true,
+    max_value_bytes: 16 * 1024 * 1024,
+};
+
+#[derive(Default)]
+pub(crate) struct FakeBackend {
+    state: Mutex<FakeState>,
+}
+
+#[derive(Default)]
+struct FakeState {
+    seq: Seq,
+    /// Every stored revision of each contract, oldest first.
+    revisions: BTreeMap<ContractPackage, Vec<Revision>>,
+    /// The last revision number of each contract, kept after deletion.
+    last_numbers: BTreeMap<ContractPackage, RevisionNumber>,
+    /// The sequence of each contract's last change, a write or a deletion.
+    changed_at: BTreeMap<ContractPackage, Seq>,
+    members: BTreeMap<OpId, Vec<GroupInfo>>,
+    calls: BTreeMap<OpId, Vec<CallState>>,
+    subscribers: Vec<UnboundedSender<Event>>,
+    drop_notifications: bool,
+    unavailable_contracts_reads: u32,
+    /// Revisions another node writes just before each of the next `put_revision` calls.
+    interleaved_writes: Vec<RevisionWrite>,
+    put_revision_calls: u32,
+    contracts_calls: u32,
+}
+
+impl FakeBackend {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stores `write` as another node's push would, publishing its notification.
+    pub(crate) fn store(&self, write: RevisionWrite) -> PutRevision {
+        let mut state = self.state.lock().unwrap();
+        let expect_seq = state.seq;
+        state.put(write, expect_seq)
+    }
+
+    /// Writes `write` from another node just before the next `put_revision`; one write per call, in order.
+    pub(crate) fn interleave_before_put(&self, write: RevisionWrite) {
+        self.state.lock().unwrap().interleaved_writes.push(write);
+    }
+
+    pub(crate) fn delete(&self, package: &ContractPackage) {
+        let mut state = self.state.lock().unwrap();
+        let expect_seq = state.seq;
+        state.delete(package, expect_seq);
+    }
+
+    pub(crate) fn add_member(&self, op: &OpId, group: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .members
+            .entry(op.clone())
+            .or_default()
+            .push(GroupInfo {
+                group: group.parse::<GroupName>().unwrap(),
+                live_registrations: 1,
+                advertised_credits: 1,
+            });
+    }
+
+    pub(crate) fn add_call(&self, op: &OpId, state: CallState) {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .entry(op.clone())
+            .or_default()
+            .push(state);
+    }
+
+    pub(crate) fn drop_notifications(&self) {
+        self.state.lock().unwrap().drop_notifications = true;
+    }
+
+    /// The next `count` reads of `contracts` fail as a Backend outage would.
+    pub(crate) fn fail_contracts_reads(&self, count: u32) {
+        self.state.lock().unwrap().unavailable_contracts_reads = count;
+    }
+
+    pub(crate) fn seq(&self) -> Seq {
+        self.state.lock().unwrap().seq
+    }
+
+    pub(crate) fn put_revision_calls(&self) -> u32 {
+        self.state.lock().unwrap().put_revision_calls
+    }
+
+    pub(crate) fn contracts_calls(&self) -> u32 {
+        self.state.lock().unwrap().contracts_calls
+    }
+
+    pub(crate) fn stored_revisions(&self, package: &ContractPackage) -> Vec<RevisionMeta> {
+        self.state
+            .lock()
+            .unwrap()
+            .revisions
+            .get(package)
+            .map_or_else(Vec::new, |revisions| {
+                revisions
+                    .iter()
+                    .map(|revision| revision.meta.clone())
+                    .collect()
+            })
+    }
+}
+
+/// A write of `descriptor_set`, canonicalised, as `pushed_by` would push it.
+pub(crate) fn revision_write(package: &ContractPackage, descriptor_set: &[u8]) -> RevisionWrite {
+    let canonical = canonicalize(descriptor_set).unwrap();
+    RevisionWrite {
+        package: package.clone(),
+        content_hash: canonical.content_hash().clone(),
+        descriptor_set: Bytes::from(canonical.into_bytes()),
+        pushed_by: "another-node".to_owned(),
+        forced: false,
+        change_summary: String::new(),
+    }
+}
+
+impl FakeState {
+    fn put(&mut self, write: RevisionWrite, expect_seq: Seq) -> PutRevision {
+        let latest = self
+            .revisions
+            .get(&write.package)
+            .and_then(|revisions| revisions.last());
+        if let Some(latest) = latest
+            && latest.meta.content_hash == write.content_hash
+        {
+            return PutRevision::Unchanged {
+                revision: latest.meta.revision,
+            };
+        }
+        if expect_seq != self.seq {
+            return PutRevision::SeqMismatch { current: self.seq };
+        }
+        let revision = self
+            .last_numbers
+            .get(&write.package)
+            .map_or(RevisionNumber::FIRST, |last| last.next().unwrap());
+        let seq = self.seq.next().unwrap();
+        self.seq = seq;
+        self.last_numbers.insert(write.package.clone(), revision);
+        self.changed_at.insert(write.package.clone(), seq);
+        self.revisions
+            .entry(write.package.clone())
+            .or_default()
+            .push(Revision {
+                meta: RevisionMeta {
+                    package: write.package,
+                    revision,
+                    content_hash: write.content_hash,
+                    pushed_by: write.pushed_by,
+                    pushed_at: Ts::UNIX_EPOCH,
+                    forced: write.forced,
+                    change_summary: write.change_summary,
+                },
+                descriptor_set: write.descriptor_set,
+            });
+        self.publish(seq);
+        PutRevision::Written { seq, revision }
+    }
+
+    fn delete(&mut self, package: &ContractPackage, expect_seq: Seq) -> PutRevision {
+        let Some(revisions) = self.revisions.remove(package) else {
+            panic!("the fake deletes only stored contracts");
+        };
+        assert_eq!(
+            expect_seq, self.seq,
+            "the fake deletes at the current sequence"
+        );
+        let seq = self.seq.next().unwrap();
+        self.seq = seq;
+        self.changed_at.insert(package.clone(), seq);
+        self.publish(seq);
+        PutRevision::Written {
+            seq,
+            revision: revisions.last().unwrap().meta.revision,
+        }
+    }
+
+    fn publish(&mut self, seq: Seq) {
+        if self.drop_notifications {
+            return;
+        }
+        self.subscribers
+            .retain(|subscriber| subscriber.send(Event::ContractsChanged { seq }).is_ok());
+    }
+
+    fn changes(&self, since: Seq) -> ContractChanges {
+        let since = if since > self.seq { Seq::ZERO } else { since };
+        let mut changed: Vec<(&ContractPackage, &Seq)> = self
+            .changed_at
+            .iter()
+            .filter(|(_, changed_at)| **changed_at > since)
+            .collect();
+        changed.sort_by_key(|(_, changed_at)| **changed_at);
+        ContractChanges {
+            seq: self.seq,
+            changes: changed
+                .into_iter()
+                .map(|(package, _)| {
+                    self.revisions.get(package).map_or_else(
+                        || ContractChange::Deleted(package.clone()),
+                        |revisions| ContractChange::Latest(revisions.last().unwrap().clone()),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+struct Notifications(UnboundedReceiver<Event>);
+
+impl Stream for Notifications {
+    type Item = Event;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Event>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+fn refused<T>(method: &str) -> Result<T> {
+    Err(BackendError::Invalid {
+        detail: format!("the registry's fake Backend does not implement {method}"),
+    })
+}
+
+#[async_trait::async_trait]
+impl Backend for FakeBackend {
+    fn capabilities(&self) -> &Capabilities {
+        &CAPABILITIES
+    }
+
+    async fn now(&self) -> Result<Ts> {
+        Ok(Ts::UNIX_EPOCH)
+    }
+
+    async fn layout_version(&self) -> Result<Option<u32>> {
+        refused("layout_version")
+    }
+
+    async fn migrate(&self, _to: u32) -> Result<()> {
+        refused("migrate")
+    }
+
+    async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
+        let mut state = self.state.lock().unwrap();
+        state.put_revision_calls += 1;
+        if !state.interleaved_writes.is_empty() {
+            let interleaved = state.interleaved_writes.remove(0);
+            let current = state.seq;
+            state.put(interleaved, current);
+        }
+        Ok(state.put(w, expect_seq))
+    }
+
+    async fn delete_contract(
+        &self,
+        package: &ContractPackage,
+        expect_seq: Seq,
+    ) -> Result<PutRevision> {
+        Ok(self.state.lock().unwrap().delete(package, expect_seq))
+    }
+
+    async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
+        let mut state = self.state.lock().unwrap();
+        state.contracts_calls += 1;
+        if state.unavailable_contracts_reads > 0 {
+            state.unavailable_contracts_reads -= 1;
+            return Err(BackendError::NotExecuted {
+                source: "the fake Backend is unavailable".into(),
+            });
+        }
+        Ok(state.changes(since))
+    }
+
+    async fn revision(
+        &self,
+        package: &ContractPackage,
+        rev: RevisionNumber,
+    ) -> Result<Option<Revision>> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .revisions
+            .get(package)
+            .and_then(|revisions| {
+                revisions
+                    .iter()
+                    .find(|revision| revision.meta.revision == rev)
+                    .cloned()
+            }))
+    }
+
+    async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
+        Ok(self.stored_revisions(package))
+    }
+
+    async fn node_heartbeat(&self, _node: &NodeInfo, _ttl: Duration) -> Result<()> {
+        refused("node_heartbeat")
+    }
+
+    async fn node_leave(&self, _node_id: &NodeId) -> Result<()> {
+        refused("node_leave")
+    }
+
+    async fn nodes(&self) -> Result<Vec<NodeInfo>> {
+        refused("nodes")
+    }
+
+    async fn register(&self, _r: Registration) -> Result<RegId> {
+        refused("register")
+    }
+
+    async fn renew(&self, _session: &SessionId, _regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
+        refused("renew")
+    }
+
+    async fn deregister(&self, _reg_id: &RegId) -> Result<()> {
+        refused("deregister")
+    }
+
+    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .members
+            .get(op)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn registrations(&self, _f: RegFilter, _page: Page) -> Result<Paged<RegistrationInfo>> {
+        refused("registrations")
+    }
+
+    async fn admit(&self, _c: NewCall) -> Result<Admission> {
+        refused("admit")
+    }
+
+    async fn wait(
+        &self,
+        _call: &CallId,
+        _until: Ts,
+        _recheck_at: Option<Ts>,
+    ) -> Result<Transition> {
+        refused("wait")
+    }
+
+    async fn dispatch(&self, _call: &CallId, _d: DispatchSpec) -> Result<Transition> {
+        refused("dispatch")
+    }
+
+    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Vec<Invocation>> {
+        refused("claim_invocations")
+    }
+
+    async fn complete(
+        &self,
+        _a: &AttemptRef,
+        _r: AttemptResult,
+        _next: Next,
+    ) -> Result<Completion> {
+        refused("complete")
+    }
+
+    async fn resolve(&self, _r: Resolve) -> Result<Transition> {
+        refused("resolve")
+    }
+
+    async fn progress(&self, _p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
+        refused("progress")
+    }
+
+    async fn cancel(&self, _s: CallSelector, _c: CancelRequest) -> Result<CancelResult> {
+        refused("cancel")
+    }
+
+    async fn call(&self, _id: &CallId) -> Result<Option<CallRecord>> {
+        refused("call")
+    }
+
+    async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
+        let state = self.state.lock().unwrap();
+        let op = f.op.expect("the registry lists calls of one op");
+        let items: Vec<CallSummary> = state
+            .calls
+            .get(&op)
+            .into_iter()
+            .flatten()
+            .filter(|call_state| f.state.is_none_or(|wanted| wanted.matches(**call_state)))
+            .take(usize::try_from(page.limit.get()).unwrap())
+            .map(|call_state| CallSummary {
+                call_id: "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".parse().unwrap(),
+                op: op.clone(),
+                state: *call_state,
+                tenant: String::new(),
+                scope: String::new(),
+                client_id: String::new(),
+                admitted_at: Ts::UNIX_EPOCH,
+                deadline: Ts::UNIX_EPOCH,
+                outcome: None,
+            })
+            .collect();
+        Ok(Paged { items, next: None })
+    }
+
+    async fn result(&self, _id: &CallId) -> Result<Option<StoredResult>> {
+        refused("result")
+    }
+
+    async fn dedup_record(
+        &self,
+        _op: &OpId,
+        _scope: &str,
+        _key: &str,
+    ) -> Result<Option<DedupRecord>> {
+        refused("dedup_record")
+    }
+
+    async fn grant(&self, _s: &StreamRef, _granted_seq: u64, _granted_bytes: u64) -> Result<()> {
+        refused("grant")
+    }
+
+    async fn stream_state(&self, _s: &StreamRef) -> Result<StreamState> {
+        refused("stream_state")
+    }
+
+    async fn append(&self, _s: &StreamRef, _item: StreamItem) -> Result<AppendResult> {
+        refused("append")
+    }
+
+    async fn read(&self, _s: &StreamRef, _from_seq: u64, _max: u32) -> Result<Vec<StreamItem>> {
+        refused("read")
+    }
+
+    async fn claim_expired(
+        &self,
+        _kind: ExpiryKind,
+        _batch: u32,
+        _claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        refused("claim_expired")
+    }
+
+    async fn ack_expired(&self, _kind: ExpiryKind, _ids: &[ExpiryId]) -> Result<()> {
+        refused("ack_expired")
+    }
+
+    async fn sweep(&self, _kind: SweepKind, _batch: u32) -> Result<u64> {
+        refused("sweep")
+    }
+
+    async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
+        assert_eq!(
+            channels,
+            [Channel::Contracts],
+            "the registry subscribes to contracts only"
+        );
+        let (sender, receiver) = unbounded_channel();
+        self.state.lock().unwrap().subscribers.push(sender);
+        Ok(Box::pin(Notifications(receiver)))
+    }
+
+    async fn unsubscribe(&self, _channels: &[Channel]) -> Result<()> {
+        refused("unsubscribe")
+    }
+
+    async fn notify(&self, _channel: Channel, _event: Event) -> Result<()> {
+        refused("notify")
+    }
+
+    async fn put_dek(&self, _dek: WrappedDek) -> Result<()> {
+        refused("put_dek")
+    }
+
+    async fn dek(&self, _id: &DekId) -> Result<Option<WrappedDek>> {
+        refused("dek")
+    }
+
+    async fn append_audit(&self, _e: AuditEvent) -> Result<()> {
+        refused("append_audit")
+    }
+
+    async fn audit(&self, _f: AuditFilter, _page: Page) -> Result<Paged<AuditEvent>> {
+        refused("audit")
+    }
+}

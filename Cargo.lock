@@ -1873,13 +1873,20 @@ dependencies = [
 name = "ostrel-registry"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-core",
  "ostrel-auth",
+ "ostrel-backend",
  "ostrel-config",
  "ostrel-proto",
  "proptest",
  "prost-reflect",
  "protox",
+ "regex",
  "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
