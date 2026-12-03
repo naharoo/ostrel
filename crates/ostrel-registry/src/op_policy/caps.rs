@@ -77,11 +77,29 @@ impl fmt::Display for Cap {
 /// A value bounded by a cap, in the unit of the field. Durations display in the canonical config form; one
 /// with a sub-millisecond remainder, which no parsed value has, displays exactly (`1.500000001s`) rather
 /// than rounded, so a message never shows a value equal to its cap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitValue {
     Duration(Duration),
     Bytes(ByteSize),
     Count(u64),
+}
+
+impl From<Duration> for LimitValue {
+    fn from(duration: Duration) -> Self {
+        Self::Duration(duration)
+    }
+}
+
+impl From<ByteSize> for LimitValue {
+    fn from(size: ByteSize) -> Self {
+        Self::Bytes(size)
+    }
+}
+
+impl From<u32> for LimitValue {
+    fn from(count: u32) -> Self {
+        Self::Count(count.into())
+    }
 }
 
 impl fmt::Display for LimitValue {
@@ -147,152 +165,114 @@ impl CapsExceeded {
 /// Every value of `policy` above its cap in `caps`, in [`Cap::ALL`] order with per-group limits after the
 /// default limit. "None" and "unlimited" values are bounded by no cap.
 pub(crate) fn cap_violations(policy: &EffectiveOpPolicy, caps: &CapsConfig) -> Vec<CapViolation> {
-    let mut violations = Vec::new();
-    for bound in bounded_fields(policy, caps) {
-        let cap = bound.cap;
-        violations.extend(bound.violation());
-        if cap == Cap::MaxGroupMaxInFlight {
-            violations.extend(
-                policy
-                    .group_max_in_flight
-                    .per_group
-                    .iter()
-                    .filter_map(|(group, limit)| group_limit_violation(group, limit, caps)),
-            );
-        }
-    }
-    violations
+    let [up_to_the_default_group_limit @ .., result_retention] = field_violations(policy, caps);
+    let per_group = policy
+        .group_max_in_flight
+        .per_group
+        .iter()
+        .filter_map(|(group, limit)| group_limit_violation(group, limit, caps));
+    up_to_the_default_group_limit
+        .into_iter()
+        .flatten()
+        .chain(per_group)
+        .chain(result_retention)
+        .collect()
 }
 
-fn bounded_fields(policy: &EffectiveOpPolicy, caps: &CapsConfig) -> [Bounded; 15] {
+/// The violation of each capped field, in [`Cap::ALL`] order.
+fn field_violations(policy: &EffectiveOpPolicy, caps: &CapsConfig) -> [Option<CapViolation>; 15] {
     [
-        Bounded::new(
+        bounded(
             PolicyField::Timeout,
-            duration(&policy.timeout),
+            &policy.timeout,
             Cap::MaxTimeout,
-            LimitValue::Duration(caps.max_timeout),
+            caps.max_timeout,
         ),
-        Bounded::new(
+        bounded_if_set(
             PolicyField::AttemptTimeout,
-            optional_duration(&policy.attempt_timeout),
+            &policy.attempt_timeout,
             Cap::MaxAttemptTimeout,
-            LimitValue::Duration(caps.max_attempt_timeout()),
+            caps.max_attempt_timeout(),
         ),
-        Bounded::new(
+        bounded(
             PolicyField::WaitForResponder,
-            duration(&policy.wait_for_responder),
+            &policy.wait_for_responder,
             Cap::MaxWaitForResponder,
-            LimitValue::Duration(caps.max_wait_for_responder),
+            caps.max_wait_for_responder,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::IdempotencyWindow,
-            duration(&policy.idempotency.window),
+            &policy.idempotency.window,
             Cap::MaxDedupWindow,
-            LimitValue::Duration(caps.max_dedup_window),
+            caps.max_dedup_window,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::IdempotencyMaxCachedResultBytes,
-            bytes(&policy.idempotency.max_cached_result_bytes),
+            &policy.idempotency.max_cached_result_bytes,
             Cap::MaxCachedResultBytes,
-            LimitValue::Bytes(caps.max_cached_result_bytes),
+            caps.max_cached_result_bytes,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::RetryMaxAttempts,
-            count(&policy.retry.max_attempts),
+            &policy.retry.max_attempts,
             Cap::MaxRetryAttempts,
-            LimitValue::Count(caps.max_retry_attempts.into()),
+            caps.max_retry_attempts,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::MaxRedeliveries,
-            count(&policy.max_redeliveries),
+            &policy.max_redeliveries,
             Cap::MaxRedeliveries,
-            LimitValue::Count(caps.max_redeliveries.into()),
+            caps.max_redeliveries,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::StreamWindowItems,
-            count(&policy.stream.window_items),
+            &policy.stream.window_items,
             Cap::MaxStreamWindowItems,
-            LimitValue::Count(caps.max_stream_window_items.into()),
+            caps.max_stream_window_items,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::StreamWindowBytes,
-            bytes(&policy.stream.window_bytes),
+            &policy.stream.window_bytes,
             Cap::MaxStreamWindowBytes,
-            LimitValue::Bytes(caps.max_stream_window_bytes),
+            caps.max_stream_window_bytes,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::StreamMaxItemBytes,
-            bytes(&policy.stream.max_item_bytes),
+            &policy.stream.max_item_bytes,
             Cap::MaxItemBytes,
-            LimitValue::Bytes(caps.max_item_bytes),
+            caps.max_item_bytes,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::StreamIdleTimeout,
-            duration(&policy.stream.idle_timeout),
+            &policy.stream.idle_timeout,
             Cap::MaxIdleTimeout,
-            LimitValue::Duration(caps.max_idle_timeout),
+            caps.max_idle_timeout,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::MaxRequestBytes,
-            bytes(&policy.max_request_bytes),
+            &policy.max_request_bytes,
             Cap::MaxRequestBytes,
-            LimitValue::Bytes(caps.max_request_bytes),
+            caps.max_request_bytes,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::MaxResponseBytes,
-            bytes(&policy.max_response_bytes),
+            &policy.max_response_bytes,
             Cap::MaxResponseBytes,
-            LimitValue::Bytes(caps.max_response_bytes),
+            caps.max_response_bytes,
         ),
-        Bounded::new(
+        bounded_if_set(
             PolicyField::GroupMaxInFlight,
-            optional_count(&policy.group_max_in_flight.default_limit),
+            &policy.group_max_in_flight.default_limit,
             Cap::MaxGroupMaxInFlight,
-            group_max_in_flight_cap(caps),
+            caps.max_group_max_in_flight,
         ),
-        Bounded::new(
+        bounded(
             PolicyField::ResultRetention,
-            duration(&policy.result_retention),
+            &policy.result_retention,
             Cap::MaxResultRetention,
-            LimitValue::Duration(caps.max_result_retention),
+            caps.max_result_retention,
         ),
     ]
-}
-
-/// One resolved value and the cap that bounds it; a `None` value is bounded by no cap.
-struct Bounded {
-    field: PolicyField,
-    value: Sourced<Option<LimitValue>>,
-    cap: Cap,
-    cap_value: LimitValue,
-}
-
-impl Bounded {
-    fn new(
-        field: PolicyField,
-        value: Sourced<Option<LimitValue>>,
-        cap: Cap,
-        cap_value: LimitValue,
-    ) -> Self {
-        Self {
-            field,
-            value,
-            cap,
-            cap_value,
-        }
-    }
-
-    fn violation(self) -> Option<CapViolation> {
-        let value = self.value.value?;
-        (value > self.cap_value).then_some(CapViolation {
-            field: self.field,
-            group: None,
-            value,
-            cap: self.cap,
-            cap_value: self.cap_value,
-            source: self.value.source,
-        })
-    }
 }
 
 /// The violation of a per-group `group_max_in_flight` limit, if it exceeds its cap.
@@ -301,48 +281,51 @@ pub(crate) fn group_limit_violation(
     limit: &Sourced<u32>,
     caps: &CapsConfig,
 ) -> Option<CapViolation> {
-    let value = LimitValue::Count(limit.value.into());
-    let cap_value = group_max_in_flight_cap(caps);
-    (value > cap_value).then(|| CapViolation {
-        field: PolicyField::GroupMaxInFlight,
+    bounded(
+        PolicyField::GroupMaxInFlight,
+        limit,
+        Cap::MaxGroupMaxInFlight,
+        caps.max_group_max_in_flight,
+    )
+    .map(|violation| CapViolation {
         group: Some(group.clone()),
-        value,
-        cap: Cap::MaxGroupMaxInFlight,
-        cap_value,
-        source: limit.source,
+        ..violation
     })
 }
 
-fn group_max_in_flight_cap(caps: &CapsConfig) -> LimitValue {
-    LimitValue::Count(caps.max_group_max_in_flight.into())
-}
-
-fn duration(sourced: &Sourced<Duration>) -> Sourced<Option<LimitValue>> {
-    Sourced::new(Some(LimitValue::Duration(sourced.value)), sourced.source)
-}
-
-fn optional_duration(sourced: &Sourced<Option<Duration>>) -> Sourced<Option<LimitValue>> {
-    Sourced::new(sourced.value.map(LimitValue::Duration), sourced.source)
-}
-
-fn bytes(sourced: &Sourced<ByteSize>) -> Sourced<Option<LimitValue>> {
-    Sourced::new(Some(LimitValue::Bytes(sourced.value)), sourced.source)
-}
-
-fn count(sourced: &Sourced<u32>) -> Sourced<Option<LimitValue>> {
-    Sourced::new(
-        Some(LimitValue::Count(sourced.value.into())),
-        sourced.source,
+/// The violation of `value` if it is above `cap_value`. Both share one type, so a value is never compared
+/// with a cap of another unit.
+fn bounded<T: Ord + Copy + Into<LimitValue>>(
+    field: PolicyField,
+    value: &Sourced<T>,
+    cap: Cap,
+    cap_value: T,
+) -> Option<CapViolation> {
+    bounded_if_set(
+        field,
+        &Sourced::new(Some(value.value), value.source),
+        cap,
+        cap_value,
     )
 }
 
-fn optional_count(sourced: &Sourced<Option<u32>>) -> Sourced<Option<LimitValue>> {
-    Sourced::new(
-        sourced.value.map(|count| LimitValue::Count(count.into())),
-        sourced.source,
-    )
+/// Like [`bounded`] for a field whose `None` means "none" or "unlimited", which no cap bounds.
+fn bounded_if_set<T: Ord + Copy + Into<LimitValue>>(
+    field: PolicyField,
+    value: &Sourced<Option<T>>,
+    cap: Cap,
+    cap_value: T,
+) -> Option<CapViolation> {
+    let set = value.value?;
+    (set > cap_value).then(|| CapViolation {
+        field,
+        group: None,
+        value: set.into(),
+        cap,
+        cap_value: cap_value.into(),
+        source: value.source,
+    })
 }
-
 #[cfg(test)]
 #[path = "caps_test.rs"]
 mod caps_test;
