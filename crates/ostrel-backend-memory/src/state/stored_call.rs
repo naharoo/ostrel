@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallRecord, CallState, CancelMark,
-    CancelResult, Completion, NewCall, SessionId, StoppingMark, StoredResult,
+    AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallRecord, CallState, CallSummary,
+    CancelMark, CancelResult, Completion, NewCall, SessionId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -186,6 +186,22 @@ impl StoredCall {
 
     pub(crate) fn state(&self) -> CallState {
         self.branch.state
+    }
+
+    /// The call as a calls listing shows it.
+    pub(crate) fn summary(&self) -> CallSummary {
+        let init = &self.admitted.record;
+        CallSummary {
+            call_id: self.admitted.call_id,
+            op: self.admitted.op.clone(),
+            state: self.branch.state,
+            tenant: init.tenant.clone(),
+            scope: init.scope.clone(),
+            client_id: init.client_id.clone(),
+            admitted_at: self.record.admitted_at,
+            deadline: self.admitted.deadline,
+            outcome: self.branch.outcome.clone(),
+        }
     }
 
     pub(crate) fn record(&self) -> CallRecord {
