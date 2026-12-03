@@ -16,7 +16,7 @@ const NOW: u64 = 1_800_000_000;
 const WORKER: &str = "system:serviceaccount:payments:billing-worker";
 
 fn compiler() -> CelCompiler {
-    CelCompiler::new(CelLimits::try_from(&ostrel_config::CelLimits::default()).unwrap())
+    CelCompiler::new(CelLimits::try_from(&ostrel_config::CelLimitsConfig::default()).unwrap())
 }
 
 fn policy() -> JwksRefreshPolicy {

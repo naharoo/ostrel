@@ -54,10 +54,10 @@ impl CelLimits {
     }
 }
 
-impl TryFrom<&ostrel_config::CelLimits> for CelLimits {
+impl TryFrom<&ostrel_config::CelLimitsConfig> for CelLimits {
     type Error = CelLimitsError;
 
-    fn try_from(config: &ostrel_config::CelLimits) -> Result<Self, Self::Error> {
+    fn try_from(config: &ostrel_config::CelLimitsConfig) -> Result<Self, Self::Error> {
         // A configured length that does not fit in `usize` exceeds every possible source length, as `usize::MAX`
         // does.
         let max_expression_length =

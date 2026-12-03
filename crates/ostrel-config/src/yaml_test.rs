@@ -93,7 +93,7 @@ fn control_characters_in_a_message_become_spaces() {
     let error = from_yaml_str::<Probe>("\"bo\\agus\\tx\": 1\n").unwrap_err();
     assert_eq!(
         error.message(),
-        "unknown field `bo gus x`, expected `name` or `enabled`"
+        "unknown field `bo gus x`, expected one of name, enabled"
     );
 }
 

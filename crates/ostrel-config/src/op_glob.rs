@@ -28,18 +28,16 @@ impl OpGlob {
     }
 
     pub fn matches(&self, op_id: &str) -> bool {
-        let mut literals = self.0.split('*');
-        let Some(prefix) = literals.next() else {
-            return false;
+        let Some((prefix, after_first_wildcard)) = self.0.split_once('*') else {
+            return op_id == self.0;
         };
+        let (between_wildcards, suffix) = after_first_wildcard
+            .rsplit_once('*')
+            .unwrap_or(("", after_first_wildcard));
         let Some(mut rest) = op_id.strip_prefix(prefix) else {
             return false;
         };
-        let mut literals: Vec<&str> = literals.collect();
-        let Some(suffix) = literals.pop() else {
-            return rest.is_empty();
-        };
-        for literal in literals {
+        for literal in between_wildcards.split('*') {
             match rest.split_once(literal) {
                 Some((_, after)) => rest = after,
                 None => return false,

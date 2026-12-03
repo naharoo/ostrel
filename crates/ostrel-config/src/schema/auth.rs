@@ -16,7 +16,7 @@ pub struct AuthConfig {
     pub user: Option<UserAuthConfig>,
     pub control: Option<ControlAuthConfig>,
     pub authz: AuthzDefaults,
-    pub cel: CelLimits,
+    pub cel: CelLimitsConfig,
 }
 
 /// `auth.authz`: rules for ops whose contract defines none.
@@ -43,14 +43,14 @@ impl Default for AuthzDefaults {
 /// `auth.cel`: limits on every CEL expression.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct CelLimits {
+pub struct CelLimitsConfig {
     pub max_expression_length: u32,
     /// Evaluation cost units.
     pub max_cost: u64,
     pub eval_timeout: ConfigDuration,
 }
 
-impl Default for CelLimits {
+impl Default for CelLimitsConfig {
     fn default() -> Self {
         Self {
             max_expression_length: 4096,
