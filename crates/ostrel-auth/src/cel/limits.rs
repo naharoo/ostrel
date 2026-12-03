@@ -62,7 +62,11 @@ impl TryFrom<&ostrel_config::CelLimits> for CelLimits {
         // does.
         let max_expression_length =
             usize::try_from(config.max_expression_length).unwrap_or(usize::MAX);
-        Self::new(max_expression_length, config.max_cost, config.eval_timeout)
+        Self::new(
+            max_expression_length,
+            config.max_cost,
+            config.eval_timeout.into(),
+        )
     }
 }
 

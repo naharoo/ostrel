@@ -6,13 +6,14 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
-use std::time::Duration;
 
 use ostrel_backend::{Backend, BoxError};
 use ostrel_backend_redis::{
     LAYOUT_VERSION, LayoutCheckError, RedisBackend, RedisSettings, check_layout,
 };
-use ostrel_config::{RedisConfig, RedisMode, RedisTlsConfig, SecretRef, SecretSource};
+use ostrel_config::{
+    ConfigDuration, RedisConfig, RedisMode, RedisTlsConfig, SecretRef, SecretSource,
+};
 use support::Server;
 
 struct Env(HashMap<&'static str, String>);
@@ -36,7 +37,7 @@ fn config() -> RedisConfig {
         key_prefix: "ostrel:".to_owned(),
         pool_size: 4,
         pubsub_connections: 1,
-        command_timeout: Duration::from_secs(2),
+        command_timeout: ConfigDuration::from_secs(2),
     }
 }
 

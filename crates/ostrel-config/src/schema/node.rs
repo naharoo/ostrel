@@ -1,24 +1,20 @@
-use std::time::Duration;
-
 use serde::Deserialize;
 
-use crate::HostPort;
+use crate::{ConfigDuration, HostPort};
 
 /// `node`: graceful drain of one node.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NodeConfig {
-    #[serde(with = "crate::duration")]
-    pub drain_timeout: Duration,
-    #[serde(with = "crate::duration")]
-    pub stream_drain_grace: Duration,
+    pub drain_timeout: ConfigDuration,
+    pub stream_drain_grace: ConfigDuration,
 }
 
 impl Default for NodeConfig {
     fn default() -> Self {
         Self {
-            drain_timeout: Duration::from_secs(30),
-            stream_drain_grace: Duration::from_secs(5),
+            drain_timeout: ConfigDuration::from_secs(30),
+            stream_drain_grace: ConfigDuration::from_secs(5),
         }
     }
 }
@@ -42,43 +38,34 @@ impl Default for OpsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HousekeepingConfig {
-    #[serde(with = "crate::duration")]
-    pub reaper_interval: Duration,
+    pub reaper_interval: ConfigDuration,
     pub reaper_batch: u32,
-    #[serde(with = "crate::duration")]
-    pub sweep_interval: Duration,
+    pub sweep_interval: ConfigDuration,
     pub sweep_batch: u32,
-    #[serde(with = "crate::duration")]
-    pub poll_interval: Duration,
-    #[serde(with = "crate::duration")]
-    pub contracts_poll_interval: Duration,
-    #[serde(with = "crate::duration")]
-    pub dispatch_grace: Duration,
-    #[serde(with = "crate::duration")]
-    pub wait_recheck_interval: Duration,
+    pub poll_interval: ConfigDuration,
+    pub contracts_poll_interval: ConfigDuration,
+    pub dispatch_grace: ConfigDuration,
+    pub wait_recheck_interval: ConfigDuration,
     /// Unset means stopping attempts are held until their handler ends.
-    #[serde(with = "crate::duration::option")]
-    pub stop_grace: Option<Duration>,
-    #[serde(with = "crate::duration")]
-    pub claim_grace: Duration,
-    #[serde(with = "crate::duration")]
-    pub invoke_keepalive_interval: Duration,
+    pub stop_grace: Option<ConfigDuration>,
+    pub claim_grace: ConfigDuration,
+    pub invoke_keepalive_interval: ConfigDuration,
 }
 
 impl Default for HousekeepingConfig {
     fn default() -> Self {
         Self {
-            reaper_interval: Duration::from_secs(1),
+            reaper_interval: ConfigDuration::from_secs(1),
             reaper_batch: 100,
-            sweep_interval: Duration::from_secs(30),
+            sweep_interval: ConfigDuration::from_secs(30),
             sweep_batch: 1000,
-            poll_interval: Duration::from_secs(1),
-            contracts_poll_interval: Duration::from_secs(10),
-            dispatch_grace: Duration::from_secs(5),
-            wait_recheck_interval: Duration::from_secs(2),
+            poll_interval: ConfigDuration::from_secs(1),
+            contracts_poll_interval: ConfigDuration::from_secs(10),
+            dispatch_grace: ConfigDuration::from_secs(5),
+            wait_recheck_interval: ConfigDuration::from_secs(2),
             stop_grace: None,
-            claim_grace: Duration::from_secs(5),
-            invoke_keepalive_interval: Duration::from_secs(30),
+            claim_grace: ConfigDuration::from_secs(5),
+            invoke_keepalive_interval: ConfigDuration::from_secs(30),
         }
     }
 }

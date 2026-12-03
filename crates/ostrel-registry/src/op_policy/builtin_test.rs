@@ -1,7 +1,6 @@
-use ostrel_config::ConfigDuration;
 use std::collections::BTreeMap;
 
-use ostrel_config::{AuthzDefaults, ByteSize, CelExpression};
+use ostrel_config::{AuthzDefaults, ByteSize, CelExpression, ConfigDuration};
 use ostrel_proto::ostrel::collect::Policy as CollectPolicy;
 use ostrel_proto::ostrel::group_selection::Mode as GroupSelectionMode;
 use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, JsonUnknownFields};

@@ -1,7 +1,5 @@
-use crate::ConfigDuration;
-
 use crate::test_support::{valid_config, violation, violations};
-use crate::{ClusterConfig, HousekeepingConfig, ViolationKind};
+use crate::{ClusterConfig, ConfigDuration, HousekeepingConfig, ViolationKind};
 
 fn responders(lease_ttl: ConfigDuration, heartbeat_interval: ConfigDuration) -> ClusterConfig {
     let mut config = valid_config();
@@ -92,11 +90,11 @@ fn rejects_each_zero_housekeeping_interval_and_batch() {
     type SetZero = fn(&mut HousekeepingConfig);
     let cases: [(&str, SetZero); 8] = [
         ("reaper_interval", |h| {
-            h.reaper_interval = ConfigDuration::ZERO
+            h.reaper_interval = ConfigDuration::ZERO;
         }),
         ("reaper_batch", |h| h.reaper_batch = 0),
         ("sweep_interval", |h| {
-            h.sweep_interval = ConfigDuration::ZERO
+            h.sweep_interval = ConfigDuration::ZERO;
         }),
         ("sweep_batch", |h| h.sweep_batch = 0),
         ("poll_interval", |h| h.poll_interval = ConfigDuration::ZERO),

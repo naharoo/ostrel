@@ -1,9 +1,8 @@
-use crate::ConfigDuration;
 use std::path::PathBuf;
 
 use super::*;
 use crate::test_support::{MINIMAL_CONFIG, parse_with};
-use crate::{BackendKind, ListenerKind, Location, SecretRef};
+use crate::{BackendKind, ConfigDuration, ListenerKind, Location, SecretRef};
 
 #[test]
 fn minimal_config_parses_required_sections() {

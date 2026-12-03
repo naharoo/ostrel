@@ -13,10 +13,10 @@ mod timing;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::time::Duration;
 
 use crate::{
-    BackendKind, ClusterConfig, DekScope, KeyProviderKind, ListenerKind, QuotaKind, RedisMode,
+    BackendKind, ClusterConfig, ConfigDuration, DekScope, KeyProviderKind, ListenerKind, QuotaKind,
+    RedisMode,
 };
 
 /// Every structural violation of one cluster config, in file order. Never empty.
@@ -86,12 +86,10 @@ pub enum ViolationKind {
     Duplicate { first_key: String },
     #[error("overlaps the address of `{other_key}`")]
     BindConflict { other_key: String },
-    #[error(
-        "{heartbeat_interval:?} is more than a third of `responders.lease_ttl` ({lease_ttl:?})"
-    )]
+    #[error("{heartbeat_interval} is more than a third of `responders.lease_ttl` ({lease_ttl})")]
     HeartbeatTooLong {
-        heartbeat_interval: Duration,
-        lease_ttl: Duration,
+        heartbeat_interval: ConfigDuration,
+        lease_ttl: ConfigDuration,
     },
     #[error("required when {when}")]
     Required { when: Condition },
@@ -217,7 +215,7 @@ impl Report {
         }
     }
 
-    fn positive_duration(&mut self, key: impl Into<String>, value: Duration) {
+    fn positive_duration(&mut self, key: impl Into<String>, value: ConfigDuration) {
         if value.is_zero() {
             self.push(key, ViolationKind::NotPositive);
         }

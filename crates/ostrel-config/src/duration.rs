@@ -1,10 +1,94 @@
 use std::cmp::Ordering;
 use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 
-use serde::de::{self, Deserialize, Deserializer, Visitor};
+use serde::{Deserialize, Deserializer};
 
-/// Parses a duration as written in config and in contract options.
+/// A length of time in whole milliseconds, as the Ostrel duration grammar writes it in config, contract
+/// options and duration headers. Displays in the grammar's canonical form; convert it into a [`Duration`]
+/// where time is measured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConfigDuration(Duration);
+
+impl ConfigDuration {
+    pub const ZERO: Self = Self(Duration::ZERO);
+    /// The longest duration with no sub-millisecond part.
+    pub const MAX: Self = Self(Duration::new(u64::MAX, 999 * NANOS_PER_MILLISECOND));
+
+    pub const fn from_millis(millis: u64) -> Self {
+        Self(Duration::from_millis(millis))
+    }
+
+    pub const fn from_secs(secs: u64) -> Self {
+        Self(Duration::from_secs(secs))
+    }
+
+    /// Takes a `u32` so that the count in seconds always fits.
+    pub const fn from_mins(mins: u32) -> Self {
+        Self::from_secs(mins as u64 * 60)
+    }
+
+    /// Takes a `u32` so that the count in seconds always fits.
+    pub const fn from_hours(hours: u32) -> Self {
+        Self::from_secs(hours as u64 * 3_600)
+    }
+
+    /// Takes a `u32` so that the count in seconds always fits.
+    pub const fn from_days(days: u32) -> Self {
+        Self::from_secs(days as u64 * 86_400)
+    }
+
+    pub const fn is_zero(self) -> bool {
+        self.0.is_zero()
+    }
+
+    pub const fn as_duration(self) -> Duration {
+        self.0
+    }
+
+    // Whole milliseconds stay whole under addition and multiplication, and no whole number of
+    // milliseconds lies between `MAX` and `Duration::MAX`, so the std checked operations keep the
+    // invariant.
+
+    /// `None` when the product exceeds [`ConfigDuration::MAX`].
+    pub fn checked_mul(self, factor: u32) -> Option<Self> {
+        self.0.checked_mul(factor).map(Self)
+    }
+
+    fn checked_add(self, other: Self) -> Option<Self> {
+        self.0.checked_add(other.0).map(Self)
+    }
+}
+
+impl From<ConfigDuration> for Duration {
+    fn from(duration: ConfigDuration) -> Self {
+        duration.0
+    }
+}
+
+impl fmt::Display for ConfigDuration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&format_duration(*self))
+    }
+}
+
+impl FromStr for ConfigDuration {
+    type Err = DurationError;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        parse_duration(input)
+    }
+}
+
+/// Reads a YAML string through [`parse_duration`]; YAML numbers are rejected.
+impl<'de> Deserialize<'de> for ConfigDuration {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::parsed::from_str(deserializer, "a duration such as \"30s\"")
+    }
+}
+
+/// Parses a duration as written in config, in contract options and in duration headers.
 ///
 /// The grammar is one or more components `<digits><unit>` with nothing between them, where the unit
 /// is `d` (24 hours), `h`, `m` (minutes), `s` or `ms`: `"250ms"`, `"30s"`, `"15m"`, `"1h30m"`, `"7d"`.
@@ -16,11 +100,11 @@ use serde::de::{self, Deserialize, Deserializer, Visitor};
 /// Returns a [`DurationError`] for an empty string, a number without a unit (including a bare
 /// `"0"`), a unit without a number, a unit outside the list above, any other character (signs,
 /// fractions, whitespace, separators), a repeated or ascending unit, and a total beyond
-/// [`Duration::MAX`].
-pub fn parse_duration(input: &str) -> Result<Duration, DurationError> {
+/// [`ConfigDuration::MAX`].
+pub fn parse_duration(input: &str) -> Result<ConfigDuration, DurationError> {
     let mut rest = input;
     let mut previous_unit = None;
-    let mut total = Duration::ZERO;
+    let mut total = ConfigDuration::ZERO;
     loop {
         let (count, after_count) = split_count(input, rest)?;
         let (unit, after_unit) = split_unit(input, after_count)?;
@@ -111,12 +195,12 @@ impl Unit {
         }
     }
 
-    fn times(self, count: u64) -> Option<Duration> {
+    fn times(self, count: u64) -> Option<ConfigDuration> {
         match self {
-            Self::Milliseconds => Some(Duration::from_millis(count)),
+            Self::Milliseconds => Some(ConfigDuration::from_millis(count)),
             Self::Days | Self::Hours | Self::Minutes | Self::Seconds => count
                 .checked_mul(self.milliseconds() / 1_000)
-                .map(Duration::from_secs),
+                .map(ConfigDuration::from_secs),
         }
     }
 }
@@ -124,22 +208,11 @@ impl Unit {
 /// Writes `duration` in the canonical form of the [`parse_duration`] grammar: every non-zero
 /// component from the largest unit to the smallest, so `90` minutes is `"1h30m"` and zero is
 /// `"0s"`. Parsing the result gives back `duration`.
-///
-/// # Errors
-///
-/// Returns [`DurationFormatError::SubMillisecond`] when `duration` is not a whole number of
-/// milliseconds, since the grammar cannot express the rest.
-pub fn format_duration(duration: Duration) -> Result<String, DurationFormatError> {
-    if !duration
-        .subsec_nanos()
-        .is_multiple_of(NANOS_PER_MILLISECOND)
-    {
-        return Err(DurationFormatError::SubMillisecond { duration });
-    }
+pub fn format_duration(duration: ConfigDuration) -> String {
     if duration.is_zero() {
-        return Ok("0s".to_owned());
+        return "0s".to_owned();
     }
-    let mut remaining = duration.as_millis();
+    let mut remaining = duration.0.as_millis();
     let mut text = String::new();
     for unit in Unit::LARGEST_FIRST {
         let length = u128::from(unit.milliseconds());
@@ -150,18 +223,10 @@ pub fn format_duration(duration: Duration) -> Result<String, DurationFormatError
             text.push_str(unit.symbol());
         }
     }
-    Ok(text)
+    text
 }
 
 const NANOS_PER_MILLISECOND: u32 = 1_000_000;
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DurationFormatError {
-    #[error(
-        "duration {duration:?} has a sub-millisecond part, which the duration grammar cannot express"
-    )]
-    SubMillisecond { duration: Duration },
-}
 
 fn split_count<'a>(input: &str, rest: &'a str) -> Result<(u64, &'a str), DurationError> {
     let digits_end = rest
@@ -221,64 +286,6 @@ fn unexpected(input: &str, character: char) -> DurationError {
     DurationError::UnexpectedCharacter {
         input: input.to_owned(),
         character,
-    }
-}
-
-/// Deserializes a config duration; use as `#[serde(with = "crate::duration")]`.
-pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Duration, D::Error> {
-    deserializer.deserialize_str(DurationVisitor)
-}
-
-/// Deserializes an optional config duration, where YAML `null` is `None`; use as
-/// `#[serde(default, with = "crate::duration::option")]`.
-pub(crate) mod option {
-    use std::time::Duration;
-
-    use serde::{Deserialize, Deserializer};
-
-    use super::ConfigDuration;
-
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<Duration>, D::Error> {
-        Ok(Option::<ConfigDuration>::deserialize(deserializer)?
-            .map(|ConfigDuration(duration)| duration))
-    }
-}
-
-struct ConfigDuration(Duration);
-
-impl<'de> Deserialize<'de> for ConfigDuration {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserialize(deserializer).map(Self)
-    }
-}
-
-struct DurationVisitor;
-
-impl Visitor<'_> for DurationVisitor {
-    type Value = Duration;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a duration such as \"30s\"")
-    }
-
-    fn visit_str<E: de::Error>(self, input: &str) -> Result<Duration, E> {
-        parse_duration(input).map_err(|error| {
-            E::invalid_value(de::Unexpected::Str(input), &ExpectedDuration(&error))
-        })
-    }
-}
-
-/// What a rejected duration string was expected to be, followed by why it was rejected.
-struct ExpectedDuration<'a>(&'a DurationError);
-
-impl de::Expected for ExpectedDuration<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        DurationVisitor.expecting(formatter)?;
-        write!(formatter, " ({})", self.0)
     }
 }
 

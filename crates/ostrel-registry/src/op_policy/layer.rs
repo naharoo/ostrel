@@ -1,7 +1,6 @@
-use std::time::Duration;
-
 use ostrel_config::{
-    AuthzDefaults, ByteSize, CelExpression, DurationError, OpPolicyDefaults, parse_duration,
+    AuthzDefaults, ByteSize, CelExpression, ConfigDuration, DurationError, OpPolicyDefaults,
+    parse_duration,
 };
 use ostrel_proto::identifiers::{GroupName, GroupNameError};
 use ostrel_proto::ostrel::{
@@ -18,17 +17,17 @@ pub(crate) struct PolicyLayer {
     pub(crate) source: SourceLayer,
     pub(crate) dispatch: Option<Dispatch>,
     pub(crate) delivery: Option<Delivery>,
-    pub(crate) timeout: Option<Duration>,
-    pub(crate) attempt_timeout: Option<Duration>,
-    pub(crate) wait_for_responder: Option<Duration>,
+    pub(crate) timeout: Option<ConfigDuration>,
+    pub(crate) attempt_timeout: Option<ConfigDuration>,
+    pub(crate) wait_for_responder: Option<ConfigDuration>,
     pub(crate) idempotency_key_source: Option<IdempotencyKeySource>,
-    pub(crate) idempotency_window: Option<Duration>,
+    pub(crate) idempotency_window: Option<ConfigDuration>,
     pub(crate) idempotency_scope: Option<CelExpression>,
     pub(crate) idempotency_max_cached_result_bytes: Option<ByteSize>,
     pub(crate) retry_max_attempts: Option<u32>,
-    pub(crate) retry_backoff_initial: Option<Duration>,
+    pub(crate) retry_backoff_initial: Option<ConfigDuration>,
     pub(crate) retry_backoff_multiplier: Option<f64>,
-    pub(crate) retry_backoff_max: Option<Duration>,
+    pub(crate) retry_backoff_max: Option<ConfigDuration>,
     pub(crate) retry_backoff_jitter: Option<Jitter>,
     pub(crate) retry_on: Vec<RetryOn>,
     pub(crate) retry_prefer_different_responder: Option<bool>,
@@ -47,14 +46,14 @@ pub(crate) struct PolicyLayer {
     pub(crate) stream_window_bytes: Option<ByteSize>,
     pub(crate) stream_max_item_bytes: Option<ByteSize>,
     pub(crate) stream_max_items: Option<u64>,
-    pub(crate) stream_idle_timeout: Option<Duration>,
+    pub(crate) stream_idle_timeout: Option<ConfigDuration>,
     pub(crate) stream_validate_items: Option<bool>,
-    pub(crate) progress_interval: Option<Duration>,
+    pub(crate) progress_interval: Option<ConfigDuration>,
     pub(crate) quotas: Vec<proto::Quota>,
     pub(crate) max_request_bytes: Option<ByteSize>,
     pub(crate) max_response_bytes: Option<ByteSize>,
     pub(crate) group_max_in_flight: Option<u32>,
-    pub(crate) result_retention: Option<Duration>,
+    pub(crate) result_retention: Option<ConfigDuration>,
     pub(crate) encrypt_payloads: Option<bool>,
     pub(crate) inspectable: Option<bool>,
     pub(crate) log_payloads: Option<bool>,
@@ -340,7 +339,7 @@ impl OptionReader {
         NonEmpty::new(self.problems).map_or(Ok(layer), |problems| Err(InvalidOptions { problems }))
     }
 
-    fn duration(&mut self, field: PolicyField, text: Option<&str>) -> Option<Duration> {
+    fn duration(&mut self, field: PolicyField, text: Option<&str>) -> Option<ConfigDuration> {
         let text = text?;
         match parse_duration(text) {
             Ok(duration) => Some(duration),

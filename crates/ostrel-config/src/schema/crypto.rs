@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
 use crate::secret::{SecretKeys, deserialize_checked};
-use crate::{SecretRef, SecretReferenceError};
+use crate::{ConfigDuration, SecretRef, SecretReferenceError};
 
 /// `crypto`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -91,15 +90,14 @@ pub enum DekScope {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DekRotationConfig {
-    #[serde(with = "crate::duration")]
-    pub max_age: Duration,
+    pub max_age: ConfigDuration,
     pub max_uses: u64,
 }
 
 impl Default for DekRotationConfig {
     fn default() -> Self {
         Self {
-            max_age: Duration::from_hours(1),
+            max_age: ConfigDuration::from_hours(1),
             max_uses: 1 << 24,
         }
     }
@@ -109,15 +107,14 @@ impl Default for DekRotationConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct DekCacheConfig {
     pub max_entries: u32,
-    #[serde(with = "crate::duration")]
-    pub ttl: Duration,
+    pub ttl: ConfigDuration,
 }
 
 impl Default for DekCacheConfig {
     fn default() -> Self {
         Self {
             max_entries: 10_000,
-            ttl: Duration::from_mins(5),
+            ttl: ConfigDuration::from_mins(5),
         }
     }
 }

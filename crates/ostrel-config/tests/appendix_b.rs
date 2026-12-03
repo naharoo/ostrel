@@ -1,11 +1,10 @@
 //! The spec's annotated example config must always load.
 
-use ostrel_config::ConfigDuration;
 use std::path::{Path, PathBuf};
 
 use ostrel_config::{
-    BackendKind, ByteSize, CelExpression, ClusterConfig, DekScope, KeyProviderKind, ListenerKind,
-    LoadError, OtlpProtocol, QuotaKind, RedisMode, SecretRef, load_cluster_config,
+    BackendKind, ByteSize, CelExpression, ClusterConfig, ConfigDuration, DekScope, KeyProviderKind,
+    ListenerKind, LoadError, OtlpProtocol, QuotaKind, RedisMode, SecretRef, load_cluster_config,
 };
 
 fn appendix_b_path() -> PathBuf {

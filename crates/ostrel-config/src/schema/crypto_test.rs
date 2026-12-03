@@ -1,9 +1,8 @@
-use crate::ConfigDuration;
 use std::collections::BTreeMap;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
-use crate::{SecretRef, SecretReferenceError};
+use crate::{ConfigDuration, SecretRef, SecretReferenceError};
 
 #[test]
 fn payload_encryption_is_off_by_default() {

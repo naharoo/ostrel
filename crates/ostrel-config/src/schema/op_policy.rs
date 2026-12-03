@@ -2,13 +2,11 @@
 //! contributes the fields it sets; merging the layers and applying caps happen outside this crate.
 //! Enums are the `ostrel/options.proto` enums, spelled like their protobuf values.
 
-use std::time::Duration;
-
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::{self as proto, collect, group_selection};
 use serde::Deserialize;
 
-use crate::{ByteSize, CelExpression};
+use crate::{ByteSize, CelExpression, ConfigDuration};
 
 /// `defaults`.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -27,12 +25,9 @@ pub struct OpPolicyDefaults {
     pub dispatch: Option<proto::Dispatch>,
     #[serde(deserialize_with = "crate::parsed::optional")]
     pub delivery: Option<proto::Delivery>,
-    #[serde(with = "crate::duration::option")]
-    pub timeout: Option<Duration>,
-    #[serde(with = "crate::duration::option")]
-    pub attempt_timeout: Option<Duration>,
-    #[serde(with = "crate::duration::option")]
-    pub wait_for_responder: Option<Duration>,
+    pub timeout: Option<ConfigDuration>,
+    pub attempt_timeout: Option<ConfigDuration>,
+    pub wait_for_responder: Option<ConfigDuration>,
     pub idempotency: IdempotencyDefaults,
     pub retry: RetryDefaults,
     pub max_redeliveries: Option<u32>,
@@ -41,13 +36,11 @@ pub struct OpPolicyDefaults {
     pub group_selection: GroupSelectionDefaults,
     pub collect: CollectDefaults,
     pub stream: StreamDefaults,
-    #[serde(with = "crate::duration::option")]
-    pub progress_interval: Option<Duration>,
+    pub progress_interval: Option<ConfigDuration>,
     pub max_request_bytes: Option<ByteSize>,
     pub max_response_bytes: Option<ByteSize>,
     pub group_max_in_flight: Option<u32>,
-    #[serde(with = "crate::duration::option")]
-    pub result_retention: Option<Duration>,
+    pub result_retention: Option<ConfigDuration>,
     pub encrypt_payloads: Option<bool>,
     pub inspectable: Option<bool>,
     pub log_payloads: Option<bool>,
@@ -59,8 +52,7 @@ pub struct OpPolicyDefaults {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct IdempotencyDefaults {
-    #[serde(with = "crate::duration::option")]
-    pub window: Option<Duration>,
+    pub window: Option<ConfigDuration>,
     pub scope: Option<CelExpression>,
     pub max_cached_result_bytes: Option<ByteSize>,
 }
@@ -79,11 +71,9 @@ pub struct RetryDefaults {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BackoffDefaults {
-    #[serde(with = "crate::duration::option")]
-    pub initial: Option<Duration>,
+    pub initial: Option<ConfigDuration>,
     pub multiplier: Option<f64>,
-    #[serde(with = "crate::duration::option")]
-    pub max: Option<Duration>,
+    pub max: Option<ConfigDuration>,
     #[serde(deserialize_with = "crate::parsed::optional")]
     pub jitter: Option<proto::Jitter>,
 }
@@ -114,8 +104,7 @@ pub struct StreamDefaults {
     pub window_bytes: Option<ByteSize>,
     pub max_item_bytes: Option<ByteSize>,
     pub max_items: Option<u64>,
-    #[serde(with = "crate::duration::option")]
-    pub idle_timeout: Option<Duration>,
+    pub idle_timeout: Option<ConfigDuration>,
     pub validate_items: Option<bool>,
 }
 

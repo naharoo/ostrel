@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
-use ostrel_config::{RedisMode, RedisTlsConfig, SecretRef, SentinelConfig};
+use ostrel_config::{ConfigDuration, RedisMode, RedisTlsConfig, SecretRef, SentinelConfig};
 use redis::{ConnectionAddr, ErrorKind, ProtocolVersion};
 
 use super::*;
@@ -36,7 +36,7 @@ fn standalone_config() -> RedisConfig {
         key_prefix: "ostrel:".to_owned(),
         pool_size: 16,
         pubsub_connections: 1,
-        command_timeout: Duration::from_secs(2),
+        command_timeout: ConfigDuration::from_secs(2),
     }
 }
 
@@ -90,7 +90,7 @@ fn the_config_sets_key_prefix_pool_size_and_command_timeout() {
     let config = RedisConfig {
         key_prefix: "tenant-a:".to_owned(),
         pool_size: 4,
-        command_timeout: Duration::from_millis(500),
+        command_timeout: ConfigDuration::from_millis(500),
         ..standalone_config()
     };
 

@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
-use std::time::Duration;
 
-use ostrel_config::{ByteSize, CelExpression};
+use ostrel_config::{ByteSize, CelExpression, ConfigDuration};
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::{
     Delivery, Dispatch, Jitter, JsonUnknownFields, Quota, RetryOn, collect, group_selection,
@@ -16,10 +15,10 @@ use super::{PolicyField, SourceLayer, Sourced};
 pub struct EffectiveOpPolicy {
     pub dispatch: Sourced<Dispatch>,
     pub delivery: Sourced<Delivery>,
-    pub timeout: Sourced<Duration>,
+    pub timeout: Sourced<ConfigDuration>,
     /// `None`: no per-attempt timeout.
-    pub attempt_timeout: Sourced<Option<Duration>>,
-    pub wait_for_responder: Sourced<Duration>,
+    pub attempt_timeout: Sourced<Option<ConfigDuration>>,
+    pub wait_for_responder: Sourced<ConfigDuration>,
     pub idempotency: EffectiveIdempotency,
     pub retry: EffectiveRetry,
     pub max_redeliveries: Sourced<u32>,
@@ -32,13 +31,13 @@ pub struct EffectiveOpPolicy {
     pub collect: EffectiveCollect,
     pub stream: EffectiveStream,
     /// `None`: no progress requirement.
-    pub progress_interval: Sourced<Option<Duration>>,
+    pub progress_interval: Sourced<Option<ConfigDuration>>,
     /// The op's own quotas as declared; cluster `quotas` apply separately.
     pub quotas: Sourced<Vec<Quota>>,
     pub max_request_bytes: Sourced<ByteSize>,
     pub max_response_bytes: Sourced<ByteSize>,
     pub group_max_in_flight: GroupLimits,
-    pub result_retention: Sourced<Duration>,
+    pub result_retention: Sourced<ConfigDuration>,
     pub encrypt_payloads: Sourced<bool>,
     pub inspectable: Sourced<bool>,
     pub log_payloads: Sourced<bool>,
@@ -59,7 +58,7 @@ pub enum IdempotencyKeySource {
 pub struct EffectiveIdempotency {
     /// `None`: the op is not idempotent.
     pub key_source: Sourced<Option<IdempotencyKeySource>>,
-    pub window: Sourced<Duration>,
+    pub window: Sourced<ConfigDuration>,
     pub scope: Sourced<CelExpression>,
     pub max_cached_result_bytes: Sourced<ByteSize>,
 }
@@ -75,9 +74,9 @@ pub struct EffectiveRetry {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveBackoff {
-    pub initial: Sourced<Duration>,
+    pub initial: Sourced<ConfigDuration>,
     pub multiplier: Sourced<f64>,
-    pub max: Sourced<Duration>,
+    pub max: Sourced<ConfigDuration>,
     pub jitter: Sourced<Jitter>,
 }
 
@@ -109,7 +108,7 @@ pub struct EffectiveStream {
     pub max_item_bytes: Sourced<ByteSize>,
     /// `None`: unlimited.
     pub max_items: Sourced<Option<u64>>,
-    pub idle_timeout: Sourced<Duration>,
+    pub idle_timeout: Sourced<ConfigDuration>,
     pub validate_items: Sourced<bool>,
 }
 

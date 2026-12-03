@@ -1,11 +1,10 @@
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
 use crate::secret::{SecretKeys, deserialize_checked};
-use crate::{HostPort, SecretRef, SecretReferenceError};
+use crate::{ConfigDuration, HostPort, SecretRef, SecretReferenceError};
 
 /// `backend`: which Backend adapter holds the cluster's shared state.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -33,7 +32,7 @@ pub struct RedisConfig {
     pub key_prefix: String,
     pub pool_size: u32,
     pub pubsub_connections: u32,
-    pub command_timeout: Duration,
+    pub command_timeout: ConfigDuration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -73,8 +72,7 @@ struct RedisKeys {
     key_prefix: String,
     pool_size: u32,
     pubsub_connections: u32,
-    #[serde(with = "crate::duration")]
-    command_timeout: Duration,
+    command_timeout: ConfigDuration,
 }
 
 impl Default for RedisKeys {
@@ -89,7 +87,7 @@ impl Default for RedisKeys {
             key_prefix: "ostrel:".to_owned(),
             pool_size: 16,
             pubsub_connections: 1,
-            command_timeout: Duration::from_secs(2),
+            command_timeout: ConfigDuration::from_secs(2),
         }
     }
 }

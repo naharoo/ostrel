@@ -1,11 +1,10 @@
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 
 use crate::secret::{SecretKeys, deserialize_checked};
-use crate::{HostPort, SecretRef, SecretReferenceError};
+use crate::{ConfigDuration, HostPort, SecretRef, SecretReferenceError};
 
 /// `control`: the control port serving the Admin API, UI and MCP endpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -63,10 +62,10 @@ impl Default for McpConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlSessionConfig {
     pub cookie_key: Option<SecretRef>,
-    pub ttl: Duration,
+    pub ttl: ConfigDuration,
 }
 
-const DEFAULT_SESSION_TTL: Duration = Duration::from_hours(8);
+const DEFAULT_SESSION_TTL: ConfigDuration = ConfigDuration::from_hours(8);
 
 impl Default for ControlSessionConfig {
     fn default() -> Self {
@@ -83,8 +82,7 @@ struct ControlSessionKeys {
     cookie_key: Option<IgnoredAny>,
     cookie_key_env: Option<String>,
     cookie_key_file: Option<PathBuf>,
-    #[serde(with = "crate::duration")]
-    ttl: Duration,
+    ttl: ConfigDuration,
 }
 
 impl Default for ControlSessionKeys {

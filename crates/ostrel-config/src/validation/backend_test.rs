@@ -1,8 +1,9 @@
-use crate::ConfigDuration;
 use std::path::PathBuf;
 
 use crate::test_support::{parse_section, valid_config, violation, violations};
-use crate::{BackendKind, ClusterConfig, Condition, RedisConfig, RedisMode, ViolationKind};
+use crate::{
+    BackendKind, ClusterConfig, Condition, ConfigDuration, RedisConfig, RedisMode, ViolationKind,
+};
 
 fn redis(yaml: &str) -> RedisConfig {
     parse_section(yaml)

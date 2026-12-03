@@ -1,9 +1,8 @@
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::{ByteSize, HostPort};
+use crate::{ByteSize, ConfigDuration, HostPort};
 
 /// One entry of `listeners`: a data-plane Listener.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -79,17 +78,15 @@ pub struct ListenerTls {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct KeepaliveConfig {
-    #[serde(with = "crate::duration")]
-    pub interval: Duration,
-    #[serde(with = "crate::duration")]
-    pub timeout: Duration,
+    pub interval: ConfigDuration,
+    pub timeout: ConfigDuration,
 }
 
 impl Default for KeepaliveConfig {
     fn default() -> Self {
         Self {
-            interval: Duration::from_secs(20),
-            timeout: Duration::from_secs(10),
+            interval: ConfigDuration::from_secs(20),
+            timeout: ConfigDuration::from_secs(10),
         }
     }
 }
@@ -97,11 +94,9 @@ impl Default for KeepaliveConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HttpListenerConfig {
-    #[serde(with = "crate::duration")]
-    pub sse_keepalive_interval: Duration,
+    pub sse_keepalive_interval: ConfigDuration,
     /// Sync requests waiting longer are converted to async.
-    #[serde(with = "crate::duration")]
-    pub max_sync_wait: Duration,
+    pub max_sync_wait: ConfigDuration,
     /// Unset means `caps.max_request_bytes`; read it through [`HttpListenerConfig::max_body_bytes`].
     pub max_body_bytes: Option<ByteSize>,
     /// CIDRs whose `X-Forwarded-For` is trusted.
@@ -119,8 +114,8 @@ impl HttpListenerConfig {
 impl Default for HttpListenerConfig {
     fn default() -> Self {
         Self {
-            sse_keepalive_interval: Duration::from_secs(15),
-            max_sync_wait: Duration::from_mins(1),
+            sse_keepalive_interval: ConfigDuration::from_secs(15),
+            max_sync_wait: ConfigDuration::from_mins(1),
             max_body_bytes: None,
             trusted_proxies: Vec::new(),
             cors: None,
@@ -132,8 +127,8 @@ impl Default for HttpListenerConfig {
 #[serde(deny_unknown_fields)]
 pub struct CorsConfig {
     pub allowed_origins: Vec<String>,
-    #[serde(default, with = "crate::duration::option")]
-    pub max_age: Option<Duration>,
+    #[serde(default)]
+    pub max_age: Option<ConfigDuration>,
 }
 
 #[cfg(test)]

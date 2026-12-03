@@ -466,7 +466,7 @@ fn defaults_to_zero() {
 #[test]
 fn orders_by_length() {
     assert!(ConfigDuration::from_millis(999) < ConfigDuration::from_secs(1));
-    assert!(ConfigDuration::from_hours(24) == ConfigDuration::from_days(1));
+    assert_eq!(ConfigDuration::from_hours(24), ConfigDuration::from_days(1));
 }
 
 #[test]

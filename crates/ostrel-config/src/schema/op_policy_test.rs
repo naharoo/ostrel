@@ -1,11 +1,9 @@
-use crate::ConfigDuration;
-
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::{self as proto, collect, group_selection};
 
 use super::*;
 use crate::test_support::{parse_section, parse_with, section_error};
-use crate::{ByteSize, CelExpression, Location};
+use crate::{ByteSize, CelExpression, ConfigDuration, Location};
 
 fn group(name: &str) -> GroupName {
     name.parse().expect("test group name is valid")

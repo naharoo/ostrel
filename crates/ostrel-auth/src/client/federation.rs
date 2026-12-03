@@ -123,7 +123,7 @@ impl Federation {
                 name: entry.name,
                 issuer: entry.issuer,
                 audience: entry.audience,
-                clock_skew: entry.clock_skew,
+                clock_skew: entry.clock_skew.into(),
                 condition,
                 client_id,
                 keys: JwksCache::new(fetch, refresh_policy),

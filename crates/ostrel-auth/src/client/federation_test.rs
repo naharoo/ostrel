@@ -251,7 +251,7 @@ async fn authenticate_rejects_an_assertion_for_another_audience() {
 #[tokio::test]
 async fn authenticate_rejects_an_expired_assertion_using_the_entry_clock_skew() {
     let mut entry = k8s_federation_entry();
-    entry.clock_skew = Duration::from_secs(5);
+    entry.clock_skew = ostrel_config::ConfigDuration::from_secs(5);
     let federation = federation_of(entry);
     assert_eq!(
         authenticate(&federation, &assertion(&with("exp", json!(NOW - 5))), None).await,

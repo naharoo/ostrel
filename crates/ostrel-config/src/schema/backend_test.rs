@@ -1,9 +1,8 @@
-use crate::ConfigDuration;
 use std::path::PathBuf;
 
 use super::*;
 use crate::test_support::{parse_section, section_error};
-use crate::{SecretRef, SecretReferenceError};
+use crate::{ConfigDuration, SecretRef, SecretReferenceError};
 
 #[test]
 fn memory_backend_has_no_redis_section() {
