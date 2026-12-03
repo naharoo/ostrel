@@ -6,5 +6,31 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Scripts take Backend time from the node's injected clock instead of Redis TIME: for the conformance suite only,
+# never built into a product.
+test-clock = []
+
+[dependencies]
+async-trait = { workspace = true }
+ostrel-backend = { path = "../ostrel-backend" }
+ostrel-config = { path = "../ostrel-config" }
+ostrel-proto = { path = "../ostrel-proto" }
+redis = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
+testcontainers = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros", "sync"] }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+
+[[test]]
+name = "conformance"
+required-features = ["test-clock"]
+
 [lints]
 workspace = true

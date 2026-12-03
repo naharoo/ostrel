@@ -1,0 +1,178 @@
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use ostrel_backend::BackendError;
+
+use super::*;
+use crate::error::ConnectError;
+use crate::settings::RedisTarget;
+use crate::test_support::TestRedis;
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+fn size(connections: u32) -> NonZeroU32 {
+    NonZeroU32::new(connections).unwrap()
+}
+
+async fn open(redis: &TestRedis, connections: u32, timeout: Duration) -> CommandPool {
+    CommandPool::open(
+        RedisTarget::standalone(&redis.url).unwrap(),
+        size(connections),
+        timeout,
+    )
+    .await
+    .unwrap()
+}
+
+async fn normal_clients(redis: &TestRedis) -> usize {
+    let clients: String = redis::cmd("CLIENT")
+        .arg("LIST")
+        .arg("TYPE")
+        .arg("normal")
+        .query_async(&mut redis.admin().await)
+        .await
+        .unwrap();
+    clients.lines().count()
+}
+
+async fn kill_pool_connections(redis: &TestRedis) {
+    redis::cmd("CLIENT")
+        .arg("KILL")
+        .arg("TYPE")
+        .arg("normal")
+        .arg("SKIPME")
+        .arg("yes")
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+}
+
+async fn ping(pool: &CommandPool) -> Result<String, BackendError> {
+    let mut connection = pool.connection().await?;
+    connection
+        .query(&redis::cmd("PING"))
+        .await
+        .map_err(crate::error::command_failed)
+}
+
+#[tokio::test]
+async fn opens_every_command_connection_at_startup() {
+    let redis = TestRedis::start().await;
+
+    let _pool = open(&redis, 3, TIMEOUT).await;
+
+    let admin_connection = 1;
+    assert_eq!(normal_clients(&redis).await, 3 + admin_connection);
+}
+
+#[tokio::test]
+async fn runs_commands_over_resp3() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, TIMEOUT).await;
+
+    let mut connection = pool.connection().await.unwrap();
+    let info: String = connection
+        .query(redis::cmd("CLIENT").arg("INFO"))
+        .await
+        .unwrap();
+
+    assert!(info.contains(" resp=3 "), "{info}");
+}
+
+#[tokio::test]
+async fn fails_to_open_when_redis_is_unreachable() {
+    let target = RedisTarget::standalone("redis://127.0.0.1:1").unwrap();
+
+    let error = CommandPool::open(target, size(1), TIMEOUT)
+        .await
+        .err()
+        .unwrap();
+
+    assert!(
+        matches!(error, ConnectError::Unreachable { .. }),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn fails_to_open_when_no_sentinel_is_reachable() {
+    let sentinels = ["127.0.0.1:1".parse().unwrap()];
+    let target =
+        RedisTarget::sentinel("ostrel-master", &sentinels, None, "redis://ignored").unwrap();
+
+    let error = CommandPool::open(target, size(1), TIMEOUT)
+        .await
+        .err()
+        .unwrap();
+
+    assert!(
+        matches!(error, ConnectError::Unreachable { .. }),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn re_establishes_a_connection_redis_dropped() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, TIMEOUT).await;
+    kill_pool_connections(&redis).await;
+
+    let on_the_dropped_connection = ping(&pool).await;
+    let on_a_new_connection = ping(&pool).await;
+
+    assert!(
+        matches!(
+            on_the_dropped_connection,
+            Err(BackendError::Ambiguous { .. })
+        ),
+        "{on_the_dropped_connection:?}"
+    );
+    assert_eq!(on_a_new_connection.unwrap(), "PONG");
+}
+
+#[tokio::test]
+async fn a_connection_that_cannot_be_re_established_did_not_execute_the_command() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, TIMEOUT).await;
+    redis.container.stop().await.unwrap();
+    let _on_the_lost_connection = ping(&pool).await;
+
+    let error = pool.connection().await.err().unwrap();
+
+    assert!(
+        matches!(error, BackendError::NotExecuted { .. }),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_reply_slower_than_the_command_timeout_fails_as_a_timeout() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, Duration::from_millis(100)).await;
+
+    let mut connection = pool.connection().await.unwrap();
+    let error = connection
+        .query::<()>(redis::cmd("BLPOP").arg("never-pushed").arg(1))
+        .await
+        .unwrap_err();
+
+    assert!(error.is_timeout(), "{error:?}");
+}
+
+#[tokio::test]
+async fn spreads_commands_over_the_pool() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 2, TIMEOUT).await;
+
+    let mut client_ids = Vec::new();
+    for _ in 0..2 {
+        let mut connection = pool.connection().await.unwrap();
+        let id: i64 = connection
+            .query(redis::cmd("CLIENT").arg("ID"))
+            .await
+            .unwrap();
+        client_ids.push(id);
+    }
+
+    assert_ne!(client_ids[0], client_ids[1]);
+}
