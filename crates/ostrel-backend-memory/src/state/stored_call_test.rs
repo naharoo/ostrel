@@ -1,14 +1,16 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use ostrel_backend::types::{AppErrorBlob, CancelResult, StoppingMark};
+use ostrel_backend::types::{CancelResult, StoppingMark};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Progress};
 
 use super::*;
 use crate::state::call_effects::{CallEffects, CancelNotice, StoppedAttempt};
 use crate::state::queues::QueuedInvocation;
-use crate::state::test_support::{attempt, create, group, new_call, session, ts};
+use crate::state::test_support::{
+    app_error_result, attempt, create, declared_error, group, new_call, reported, session, ts,
+};
 
 const REASON: &str = "caller gave up";
 
@@ -183,7 +185,7 @@ fn an_ok_completes_the_call_and_ends_its_attempt() {
     let attempt_ref = first(&stored);
     let claimed_attempt = only_attempt(&stored);
 
-    let (completion, effects) = stored.complete_result(&attempt_ref, ok(), ts(150));
+    let (completion, effects) = stored.complete_result(&attempt_ref, reported(ok()), ts(150));
 
     assert_eq!(completion, Completion::Accepted { is_final: true });
     assert_eq!(effects, completed(&attempt_ref));
@@ -214,7 +216,7 @@ fn a_winning_result_of_a_stopping_attempt_replaces_its_pending_outcome() {
     let attempt_ref = first(&stored);
     stored.cancel(mark(120), ts(120));
 
-    let (completion, _effects) = stored.complete_result(&attempt_ref, ok(), ts(150));
+    let (completion, _effects) = stored.complete_result(&attempt_ref, reported(ok()), ts(150));
 
     assert_eq!(completion, Completion::Accepted { is_final: true });
     assert_eq!(
@@ -227,20 +229,23 @@ fn a_winning_result_of_a_stopping_attempt_replaces_its_pending_outcome() {
 #[test]
 fn a_retryable_declared_error_completes_the_call_with_it_executed_no() {
     let (mut stored, _node) = running();
-    let retryable = AttemptResult::AppError {
-        err: AppErrorBlob(Bytes::from_static(b"busy")),
-        retryable: true,
-    };
+    let retryable = app_error_result(true);
 
-    stored.complete_result(&first(&stored), retryable, ts(150));
+    stored.complete_result(&first(&stored), reported(retryable), ts(150));
 
     assert_eq!(
         stored.record().outcome,
-        Some(call_level(&stored, OutcomeCode::AppError, Executed::No, 1))
+        Some(Outcome {
+            app_error: Some(declared_error(true)),
+            ..call_level(&stored, OutcomeCode::AppError, Executed::No, 1)
+        })
     );
     assert_eq!(
         only_attempt(&stored).outcome,
-        Some(of(OutcomeCode::AppError, Executed::No))
+        Some(Outcome {
+            app_error: Some(declared_error(true)),
+            ..of(OutcomeCode::AppError, Executed::No)
+        })
     );
 }
 
@@ -252,7 +257,7 @@ fn a_failure_completes_the_call_responder_failed_with_its_detail() {
         detail_code: "PANIC".to_owned(),
     };
 
-    stored.complete_result(&first(&stored), failed, ts(150));
+    stored.complete_result(&first(&stored), reported(failed), ts(150));
 
     assert_eq!(
         stored.record().outcome,
@@ -273,7 +278,7 @@ fn an_acknowledged_cancel_makes_the_pending_outcome_final() {
     stored.cancel(mark(120), ts(120));
 
     let (completion, effects) =
-        stored.complete_result(&attempt_ref, AttemptResult::Cancelled, ts(150));
+        stored.complete_result(&attempt_ref, reported(AttemptResult::Cancelled), ts(150));
 
     assert_eq!(completion, Completion::Accepted { is_final: true });
     assert_eq!(effects, completed(&attempt_ref));
@@ -301,7 +306,7 @@ fn a_failure_of_a_stopping_attempt_makes_the_pending_outcome_final() {
         detail_code: String::new(),
     };
 
-    stored.complete_result(&first(&stored), failed, ts(150));
+    stored.complete_result(&first(&stored), reported(failed), ts(150));
 
     assert_eq!(
         stored.record().outcome,
@@ -322,10 +327,10 @@ fn a_failure_of_a_stopping_attempt_makes_the_pending_outcome_final() {
 fn an_exact_replay_returns_the_original_completion_and_changes_nothing() {
     let (mut stored, _node) = running();
     let attempt_ref = first(&stored);
-    stored.complete_result(&attempt_ref, ok(), ts(150));
+    stored.complete_result(&attempt_ref, reported(ok()), ts(150));
     let completed_record = stored.record();
 
-    let replayed = stored.complete_result(&attempt_ref, ok(), ts(160));
+    let replayed = stored.complete_result(&attempt_ref, reported(ok()), ts(160));
 
     assert_eq!(
         replayed,
@@ -341,10 +346,10 @@ fn an_exact_replay_returns_the_original_completion_and_changes_nothing() {
 fn another_result_after_the_final_one_is_already_completed() {
     let (mut stored, _node) = running();
     let attempt_ref = first(&stored);
-    stored.complete_result(&attempt_ref, ok(), ts(150));
+    stored.complete_result(&attempt_ref, reported(ok()), ts(150));
     let completed_record = stored.record();
 
-    let late = stored.complete_result(&attempt_ref, AttemptResult::Cancelled, ts(160));
+    let late = stored.complete_result(&attempt_ref, reported(AttemptResult::Cancelled), ts(160));
 
     assert_eq!(late, (Completion::AlreadyCompleted, CallEffects::default()));
     assert_eq!(stored.record(), completed_record);
@@ -363,7 +368,7 @@ fn a_result_for_an_attempt_never_claimed_is_gone() {
 
     for other in others {
         assert_eq!(
-            stored.complete_result(&other, ok(), ts(150)),
+            stored.complete_result(&other, reported(ok()), ts(150)),
             (Completion::Gone, CallEffects::default())
         );
     }
@@ -376,7 +381,7 @@ fn a_result_for_an_ended_attempt_of_a_call_not_final_is_gone() {
     stored.attempts[0].record.ended_at = Some(ts(140));
 
     assert_eq!(
-        stored.complete_result(&first(&stored), ok(), ts(150)),
+        stored.complete_result(&first(&stored), reported(ok()), ts(150)),
         (Completion::Gone, CallEffects::default())
     );
 }
@@ -606,7 +611,7 @@ fn a_stopping_ended_or_unknown_attempt_does_not_stop_again() {
         stored.stop_attempt(&attempt(call_id(&stored), 2), &timed_out, ts(5_000)),
         None
     );
-    stored.complete_result(&attempt_ref, AttemptResult::Cancelled, ts(5_000));
+    stored.complete_result(&attempt_ref, reported(AttemptResult::Cancelled), ts(5_000));
     assert_eq!(
         stored.stop_attempt(&attempt_ref, &timed_out, ts(5_000)),
         None
@@ -748,7 +753,7 @@ fn a_failure_of_a_running_call_stops_it_with_the_failure_pending() {
 #[test]
 fn a_completed_call_does_not_fail() {
     let (mut stored, _node) = running();
-    stored.complete_result(&first(&stored), ok(), ts(150));
+    stored.complete_result(&first(&stored), reported(ok()), ts(150));
     let completed_record = stored.record();
 
     assert_eq!(
@@ -957,7 +962,7 @@ fn a_cancel_after_the_deadline_keeps_the_deadline_outcome_and_forwards_its_reaso
 #[test]
 fn cancelling_a_completed_call_returns_its_outcome_and_changes_nothing() {
     let (mut stored, _node) = running();
-    stored.complete_result(&first(&stored), ok(), ts(150));
+    stored.complete_result(&first(&stored), reported(ok()), ts(150));
     let completed_record = stored.record();
 
     let (result, effects) = stored.cancel(mark(160), ts(160));
@@ -1122,9 +1127,26 @@ fn an_ended_or_unknown_attempt_is_gone() {
         ),
         Renewed::Gone
     );
-    stored.complete_result(&attempt_ref, ok(), ts(150));
+    stored.complete_result(&attempt_ref, reported(ok()), ts(150));
     assert_eq!(
         stored.renew(&attempt_ref, &renewal(node_id, 400, None), ts(160)),
         Renewed::Gone
+    );
+}
+
+#[test]
+fn a_winning_declared_error_completes_the_call_carrying_it() {
+    let (mut stored, _node) = running();
+
+    let (completion, _effects) =
+        stored.complete_result(&first(&stored), reported(app_error_result(false)), ts(150));
+
+    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert_eq!(
+        stored.record().outcome,
+        Some(Outcome {
+            app_error: Some(declared_error(false)),
+            ..call_level(&stored, OutcomeCode::AppError, Executed::Yes, 1)
+        })
     );
 }

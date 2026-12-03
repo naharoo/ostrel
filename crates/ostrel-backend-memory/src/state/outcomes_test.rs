@@ -1,8 +1,11 @@
 use bytes::Bytes;
-use ostrel_backend::types::AppErrorBlob;
+use ostrel_backend::types::AppErrorBlobError;
 use ostrel_proto::identifiers::CallId;
 
 use super::*;
+use crate::state::test_support::{
+    app_error_result, declared_error, malformed_app_error_result, reported,
+};
 
 fn attempt_level(code: OutcomeCode, executed: Executed) -> Outcome {
     Outcome {
@@ -12,11 +15,20 @@ fn attempt_level(code: OutcomeCode, executed: Executed) -> Outcome {
     }
 }
 
-fn app_error(retryable: bool) -> AttemptResult {
-    AttemptResult::AppError {
-        err: AppErrorBlob(Bytes::from_static(b"declared error")),
-        retryable,
-    }
+#[test]
+fn a_result_with_a_malformed_app_error_does_not_parse() {
+    assert_eq!(
+        ReportedResult::parse(malformed_app_error_result()),
+        Err(AppErrorBlobError::Undecodable)
+    );
+}
+
+#[test]
+fn a_parsed_result_keeps_the_result_it_was_parsed_from() {
+    assert_eq!(
+        reported(app_error_result(true)).result(),
+        &app_error_result(true)
+    );
 }
 
 #[test]
@@ -27,7 +39,7 @@ fn an_ok_wins_and_executed() {
 
     for stopping in [false, true] {
         assert_eq!(
-            of_result(&result, stopping),
+            of_result(&reported(result.clone()), stopping),
             ResultOutcome {
                 outcome: attempt_level(OutcomeCode::Ok, Executed::Yes),
                 wins: true,
@@ -39,9 +51,12 @@ fn an_ok_wins_and_executed() {
 #[test]
 fn a_non_retryable_declared_error_wins_and_executed() {
     assert_eq!(
-        of_result(&app_error(false), false),
+        of_result(&reported(app_error_result(false)), false),
         ResultOutcome {
-            outcome: attempt_level(OutcomeCode::AppError, Executed::Yes),
+            outcome: Outcome {
+                app_error: Some(declared_error(false)),
+                ..attempt_level(OutcomeCode::AppError, Executed::Yes)
+            },
             wins: true,
         }
     );
@@ -50,9 +65,12 @@ fn a_non_retryable_declared_error_wins_and_executed() {
 #[test]
 fn a_retryable_declared_error_does_not_win_and_vouches_nothing_executed() {
     assert_eq!(
-        of_result(&app_error(true), false),
+        of_result(&reported(app_error_result(true)), false),
         ResultOutcome {
-            outcome: attempt_level(OutcomeCode::AppError, Executed::No),
+            outcome: Outcome {
+                app_error: Some(declared_error(true)),
+                ..attempt_level(OutcomeCode::AppError, Executed::No)
+            },
             wins: false,
         }
     );
@@ -66,7 +84,7 @@ fn a_failure_does_not_win_and_keeps_its_detail() {
     };
 
     assert_eq!(
-        of_result(&failed, false),
+        of_result(&reported(failed), false),
         ResultOutcome {
             outcome: Outcome {
                 detail: "handler crashed".to_owned(),
@@ -81,7 +99,7 @@ fn a_failure_does_not_win_and_keeps_its_detail() {
 #[test]
 fn a_cancel_acknowledged_by_a_stopping_attempt_is_cancelled() {
     assert_eq!(
-        of_result(&AttemptResult::Cancelled, true),
+        of_result(&reported(AttemptResult::Cancelled), true),
         ResultOutcome {
             outcome: attempt_level(OutcomeCode::Cancelled, Executed::Unknown),
             wins: false,
@@ -92,7 +110,7 @@ fn a_cancel_acknowledged_by_a_stopping_attempt_is_cancelled() {
 #[test]
 fn a_cancel_nobody_requested_is_a_responder_failure() {
     assert_eq!(
-        of_result(&AttemptResult::Cancelled, false),
+        of_result(&reported(AttemptResult::Cancelled), false),
         ResultOutcome {
             outcome: Outcome {
                 detail_code: "UNREQUESTED_CANCEL".to_owned(),

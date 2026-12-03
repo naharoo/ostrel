@@ -4,7 +4,11 @@ use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 use super::*;
-use crate::state::test_support::{LEASE_ENDS, attempt, create, drain, due, new_call, run, ts};
+use ostrel_backend::types::AppErrorBlobError;
+
+use crate::state::test_support::{
+    LEASE_ENDS, attempt, create, drain, due, malformed_app_error_result, new_call, run, ts,
+};
 
 fn ok() -> AttemptResult {
     AttemptResult::Ok {
@@ -138,4 +142,33 @@ fn an_answered_replay_publishes_nothing() {
 
     assert_eq!(replayed, Ok(Completion::Accepted { is_final: true }));
     assert_eq!(drain(&mut events), Vec::new());
+}
+
+#[test]
+fn a_malformed_app_error_is_refused_before_anything_changes() {
+    let mut state = State::default();
+    let call = new_call(&create(), ts(5_000));
+    run(&mut state, &call);
+    let before = state.calls.record(&call.call_id);
+
+    let refused = state.complete(
+        &attempt(call.call_id, 1),
+        malformed_app_error_result(),
+        &Next::Final,
+        ts(20),
+    );
+
+    assert_eq!(
+        refused,
+        Err(CompleteError::AppError(AppErrorBlobError::Undecodable))
+    );
+    assert_eq!(state.calls.record(&call.call_id), before);
+}
+
+#[test]
+fn a_malformed_app_error_is_an_invalid_request() {
+    assert!(matches!(
+        BackendError::from(CompleteError::AppError(AppErrorBlobError::NoType)),
+        BackendError::Invalid { detail } if detail == "an app error blob names no error type"
+    ));
 }
