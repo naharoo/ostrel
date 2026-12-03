@@ -46,9 +46,17 @@ impl BackendFactory for RedisFactory {
 }
 
 mod on_redis {
-    ostrel_backend::run_conformance!(super::RedisFactory::new(super::Server::Redis));
+    ostrel_backend::run_conformance!(
+        super::RedisFactory::new(super::Server::Redis);
+        f1_now_is_monotonic_non_decreasing,
+        f114_migrate_sets_the_layout_version_idempotently,
+    );
 }
 
 mod on_valkey {
-    ostrel_backend::run_conformance!(super::RedisFactory::new(super::Server::Valkey));
+    ostrel_backend::run_conformance!(
+        super::RedisFactory::new(super::Server::Valkey);
+        f1_now_is_monotonic_non_decreasing,
+        f114_migrate_sets_the_layout_version_idempotently,
+    );
 }

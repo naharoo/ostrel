@@ -48,7 +48,7 @@
 - `just test` and `just ready` need a reachable Docker daemon; inside a container that means mounting its socket ([`TESTING.md`](../TESTING.md)). GitHub-hosted Ubuntu runners have one.
 - Redis Cluster stays out of scope ([ADR 0029](0029-redis-cluster-and-multi-region.md)); nothing here hash-tags keys.
 - TLS, which §21.1 lists as supported, follows in its own M1 work package; until then a TLS config fails at startup.
-- The suite currently runs every catalogue entry on Redis. Once the conformance macro can expand a named list of entries, the Redis run lists exactly the entries the adapter implements, until the full suite is green.
+- The Redis run uses the named form `run_conformance!(factory; f1_…, …)` and lists exactly the catalogue entries the adapter implements; each Redis work package adds its entries, and the full form replaces the list once the whole suite is green on Redis.
 
 ## Alternatives considered
 
