@@ -1,7 +1,6 @@
-use std::fmt;
-
 use ostrel_backend::BackendError;
 use ostrel_backend::types::ExpiryKind;
+pub use ostrel_backend::types::UnsupportedFeature;
 use ostrel_proto::identifiers::ContractPackage;
 use redis::{ErrorKind, RedisError, ServerErrorKind};
 
@@ -32,39 +31,6 @@ pub enum RedisBackendError {
     RevisionsExhausted { package: ContractPackage },
     #[error("the {kind} expiry entry {id:?} names no {kind} subject")]
     ExpiryIdUnreadable { kind: ExpiryKind, id: String },
-}
-
-/// What a call, dispatch or transition may ask for that the Redis Backend refuses rather than ignore.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnsupportedFeature {
-    Dedup,
-    ExactQuotas,
-    GroupMaxInFlight,
-    Broadcast,
-    UnassignedQueue,
-    AvoidSession,
-    Retries,
-    Waiting,
-    Streams,
-    /// Sweeping revisions needs the registry's retention, which `sweep` is not given.
-    RevisionRetention,
-}
-
-impl fmt::Display for UnsupportedFeature {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Dedup => "deduplication",
-            Self::ExactQuotas => "EXACT-mode quotas",
-            Self::GroupMaxInFlight => "group_max_in_flight",
-            Self::Broadcast => "Broadcast dispatch",
-            Self::UnassignedQueue => "the unassigned queue",
-            Self::AvoidSession => "avoid_session",
-            Self::Retries => "retries and redelivery",
-            Self::Waiting => "waiting for a live registration",
-            Self::Streams => "streams",
-            Self::RevisionRetention => "revision retention",
-        })
-    }
 }
 
 impl From<RedisBackendError> for BackendError {
