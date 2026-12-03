@@ -96,3 +96,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md) | Redis expiry, sweeping, results, notifications and calls | Proposed |
 | [0070](0070-core-admission-and-its-local-backend-fake.md) | Core admission: its local Backend fake and the choices the spec leaves open | Proposed |
 | [0071](0071-minimal-control-port-contract-check-and-push.md) | Minimal control port: contract check and push | Accepted; amends 0068 |
+| [0072](0072-one-home-for-the-backends-shared-rules.md) | One home for the Backends' shared rules | Proposed |
