@@ -1,4 +1,6 @@
-use ostrel_backend::types::{CallSelector, CancelRequest, CancelResult};
+use ostrel_backend::types::{
+    CallSelector, CancelReason, CancelReasonError, CancelRequest, CancelResult,
+};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -9,16 +11,13 @@ use crate::outcomes::call_outcome;
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
 
-/// The longest cancel reason, in characters, which reaches the responder and the audit log.
-const MAX_REASON_CHARACTERS: usize = 256;
-
 /// Why the Redis Backend refuses a cancel before looking at its call.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CancelError {
     #[error("cancelling needs {feature}, which the Redis backend does not support yet")]
     Unsupported { feature: UnsupportedFeature },
-    #[error("a cancel reason has {characters} characters, more than {MAX_REASON_CHARACTERS}")]
-    ReasonTooLong { characters: usize },
+    #[error(transparent)]
+    Reason(#[from] CancelReasonError),
 }
 
 impl From<CancelError> for BackendError {
@@ -27,9 +26,7 @@ impl From<CancelError> for BackendError {
             CancelError::Unsupported { feature } => {
                 RedisBackendError::Unsupported { feature }.into()
             }
-            CancelError::ReasonTooLong { .. } => Self::Invalid {
-                detail: error.to_string(),
-            },
+            CancelError::Reason(reason) => reason.into(),
         }
     }
 }
@@ -38,7 +35,8 @@ impl From<CancelError> for BackendError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Cancelling<'r> {
     call_id: CallId,
-    request: &'r CancelRequest,
+    reason: CancelReason,
+    by: &'r str,
 }
 
 impl<'r> Cancelling<'r> {
@@ -55,19 +53,21 @@ impl<'r> Cancelling<'r> {
                 });
             }
         };
-        let characters = request.reason.chars().count();
-        if characters > MAX_REASON_CHARACTERS {
-            return Err(CancelError::ReasonTooLong { characters });
-        }
-        Ok(Self { call_id, request })
+        let reason =
+            CancelReason::try_from(request.reason.as_str()).map_err(CancelError::Reason)?;
+        Ok(Self {
+            call_id,
+            reason,
+            by: &request.by,
+        })
     }
 
     /// The call, the cancel's reason and requester, and the outcome a cancel brings.
     pub(crate) fn args(&self) -> ScriptArgs {
         ScriptArgs::new()
             .text(self.call_id)
-            .text(&self.request.reason)
-            .text(&self.request.by)
+            .text(self.reason.as_str())
+            .text(self.by)
             .text(OutcomeCode::Cancelled.as_str_name())
     }
 

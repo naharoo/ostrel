@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use futures_core::Stream;
 use ostrel_backend::types::{
-    CallState, Channel, Event, EventStream, QueueGroup, Seq, StreamDirection, StreamRef,
+    CallState, Channel, Event, EventStream, INBOX_CAPACITY, QueueGroup, Seq, StreamDirection,
+    StreamRef,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef};
@@ -22,10 +23,6 @@ use crate::call_record::{call_state, state_name};
 use crate::connection::{CommandPool, PushConnector};
 use crate::error::command_failed;
 use crate::keys::Keys;
-
-/// How many undelivered notifications a subscription holds before it drops the oldest. Notifications are hints,
-/// so a subscriber that falls behind loses some and converges by polling.
-const INBOX_CAPACITY: usize = 1024;
 
 /// How long a dropped pub/sub connection waits before its second attempt to reopen, doubling after each failed one
 /// up to [`LAST_REOPEN_DELAY`]. The first attempt is immediate.

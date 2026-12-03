@@ -8,7 +8,8 @@ use super::calls::CallState;
 use super::contracts::Seq;
 use super::streams::StreamRef;
 
-/// How many undelivered notifications a subscription holds before it drops the oldest.
+/// How many undelivered notifications a subscription holds before it drops the oldest. Notifications are hints,
+/// so a subscriber that falls behind loses some and converges by polling.
 pub const INBOX_CAPACITY: usize = 1024;
 
 /// A notification channel: where the Backend publishes hints about state changes.

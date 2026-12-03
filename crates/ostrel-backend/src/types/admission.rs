@@ -196,6 +196,9 @@ fn timer(milliseconds: Option<u64>) -> Result<Option<Duration>, ZeroTimer> {
 
 struct ZeroTimer;
 
+/// The longest cancel reason, in characters, which reaches the responder and the audit log.
+const MAX_REASON_CHARACTERS: usize = 256;
+
 /// A cancel reason no longer than 256 Unicode scalar values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CancelReason(String);
@@ -203,7 +206,7 @@ pub struct CancelReason(String);
 /// Why a cancel reason cannot be passed to a Backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CancelReasonError {
-    #[error("a cancel reason has {characters} characters, more than 256")]
+    #[error("a cancel reason has {characters} characters, more than {MAX_REASON_CHARACTERS}")]
     TooLong { characters: usize },
 }
 
@@ -216,8 +219,15 @@ impl From<TtlError> for crate::BackendError {
 }
 
 impl CancelReason {
+    /// The longest cancel reason, in characters, which reaches the responder and the audit log.
+    pub const MAX_CHARACTERS: usize = MAX_REASON_CHARACTERS;
+
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
     }
 }
 
@@ -226,10 +236,26 @@ impl TryFrom<String> for CancelReason {
 
     fn try_from(reason: String) -> Result<Self, Self::Error> {
         let characters = reason.chars().count();
-        if characters > 256 {
+        if characters > Self::MAX_CHARACTERS {
             return Err(CancelReasonError::TooLong { characters });
         }
         Ok(Self(reason))
+    }
+}
+
+impl TryFrom<&str> for CancelReason {
+    type Error = CancelReasonError;
+
+    fn try_from(reason: &str) -> Result<Self, Self::Error> {
+        Self::try_from(reason.to_owned())
+    }
+}
+
+impl From<CancelReasonError> for crate::BackendError {
+    fn from(error: CancelReasonError) -> Self {
+        Self::Invalid {
+            detail: error.to_string(),
+        }
     }
 }
 

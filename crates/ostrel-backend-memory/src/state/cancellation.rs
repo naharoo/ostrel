@@ -1,20 +1,19 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{CallSelector, CancelMark, CancelRequest, CancelResult};
+use ostrel_backend::types::{
+    CallSelector, CancelMark, CancelReason, CancelReasonError, CancelRequest, CancelResult,
+};
 use ostrel_proto::identifiers::Ts;
 
 use super::State;
 use crate::error::{MemoryBackendError, UnsupportedFeature};
-
-/// The longest cancel reason, in characters, which reaches the responder and the audit log.
-const MAX_REASON_CHARACTERS: usize = 256;
 
 /// Why the in-memory Backend refuses a cancel before looking at its call.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CancelError {
     #[error("cancelling needs {feature}, which the memory backend does not support yet")]
     Unsupported { feature: UnsupportedFeature },
-    #[error("a cancel reason has {characters} characters, more than {MAX_REASON_CHARACTERS}")]
-    ReasonTooLong { characters: usize },
+    #[error(transparent)]
+    Reason(#[from] CancelReasonError),
 }
 
 impl From<CancelError> for BackendError {
@@ -23,9 +22,7 @@ impl From<CancelError> for BackendError {
             CancelError::Unsupported { feature } => {
                 MemoryBackendError::Unsupported { feature }.into()
             }
-            CancelError::ReasonTooLong { .. } => Self::Invalid {
-                detail: error.to_string(),
-            },
+            CancelError::Reason(reason) => reason.into(),
         }
     }
 }
@@ -47,16 +44,13 @@ impl State {
                 });
             }
         };
-        let characters = request.reason.chars().count();
-        if characters > MAX_REASON_CHARACTERS {
-            return Err(CancelError::ReasonTooLong { characters });
-        }
+        let reason = CancelReason::try_from(request.reason).map_err(CancelError::Reason)?;
         let Some(stored) = self.calls.get_mut(&call_id, now) else {
             return Ok(CancelResult::NotFound);
         };
         let mark = CancelMark {
             requested_at: now,
-            reason: request.reason,
+            reason: reason.into_string(),
             by: request.by,
         };
         let (result, effects) = stored.cancel(mark, now);
