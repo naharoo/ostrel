@@ -8,12 +8,12 @@ use serde::de::IgnoredAny;
 use super::*;
 
 #[derive(Default)]
-struct FakeSecretSource {
+struct FakeSecrets {
     env: BTreeMap<String, OsString>,
     files: BTreeMap<PathBuf, Vec<u8>>,
 }
 
-impl FakeSecretSource {
+impl FakeSecrets {
     fn with_env(mut self, name: &str, value: &str) -> Self {
         self.env.insert(name.to_owned(), OsString::from(value));
         self
@@ -23,18 +23,19 @@ impl FakeSecretSource {
         self.files.insert(PathBuf::from(path), contents.to_vec());
         self
     }
-}
 
-impl SecretSource for FakeSecretSource {
-    fn env_var(&self, name: &str) -> Option<OsString> {
-        self.env.get(name).cloned()
-    }
-
-    fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.files
-            .get(path)
-            .cloned()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    fn resolve(&self, reference: &SecretRef) -> Result<SecretValue, SecretResolutionError> {
+        let env_var = |name: &str| self.env.get(name).cloned();
+        let read_file = |path: &Path| {
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        };
+        reference.resolve(&SecretSource {
+            env_var: &env_var,
+            read_file: &read_file,
+        })
     }
 }
 
@@ -141,26 +142,26 @@ fn reference_error_messages_name_the_config_keys() {
 
 #[test]
 fn resolves_env_reference() {
-    let source = FakeSecretSource::default().with_env("OSTREL_REDIS_URL", "redis://r:6379/0");
-    let value = SecretRef::Env("OSTREL_REDIS_URL".to_owned())
-        .resolve(&source)
+    let secrets = FakeSecrets::default().with_env("OSTREL_REDIS_URL", "redis://r:6379/0");
+    let value = secrets
+        .resolve(&SecretRef::Env("OSTREL_REDIS_URL".to_owned()))
         .unwrap();
     assert_eq!(value.expose(), b"redis://r:6379/0");
 }
 
 #[test]
 fn resolves_file_reference_with_contents_unmodified() {
-    let source = FakeSecretSource::default().with_file("/run/secrets/key", b"{\"keys\":[]}\n");
-    let value = SecretRef::File(PathBuf::from("/run/secrets/key"))
-        .resolve(&source)
+    let secrets = FakeSecrets::default().with_file("/run/secrets/key", b"{\"keys\":[]}\n");
+    let value = secrets
+        .resolve(&SecretRef::File(PathBuf::from("/run/secrets/key")))
         .unwrap();
     assert_eq!(value.expose(), b"{\"keys\":[]}\n");
 }
 
 #[test]
 fn unset_env_variable_fails_resolution() {
-    let error = SecretRef::Env("OSTREL_MISSING".to_owned())
-        .resolve(&FakeSecretSource::default())
+    let error = FakeSecrets::default()
+        .resolve(&SecretRef::Env("OSTREL_MISSING".to_owned()))
         .unwrap_err();
     assert_eq!(
         error,
@@ -172,9 +173,9 @@ fn unset_env_variable_fails_resolution() {
 
 #[test]
 fn empty_env_variable_fails_resolution() {
-    let source = FakeSecretSource::default().with_env("OSTREL_EMPTY", "");
-    let error = SecretRef::Env("OSTREL_EMPTY".to_owned())
-        .resolve(&source)
+    let error = FakeSecrets::default()
+        .with_env("OSTREL_EMPTY", "")
+        .resolve(&SecretRef::Env("OSTREL_EMPTY".to_owned()))
         .unwrap_err();
     assert_eq!(
         error,
@@ -186,21 +187,23 @@ fn empty_env_variable_fails_resolution() {
 
 #[test]
 fn missing_file_fails_resolution() {
-    let error = SecretRef::File(PathBuf::from("/nope"))
-        .resolve(&FakeSecretSource::default())
+    let error = FakeSecrets::default()
+        .resolve(&SecretRef::File(PathBuf::from("/nope")))
         .unwrap_err();
-    assert!(
-        matches!(&error, SecretResolutionError::FileUnreadable { path, source }
-            if path == Path::new("/nope") && source.kind() == io::ErrorKind::NotFound),
-        "{error:?}"
+    assert_eq!(
+        error,
+        SecretResolutionError::FileUnreadable {
+            path: PathBuf::from("/nope"),
+            source: io::Error::from(io::ErrorKind::NotFound),
+        }
     );
 }
 
 #[test]
 fn empty_file_fails_resolution() {
-    let source = FakeSecretSource::default().with_file("/run/secrets/empty", b"");
-    let error = SecretRef::File(PathBuf::from("/run/secrets/empty"))
-        .resolve(&source)
+    let error = FakeSecrets::default()
+        .with_file("/run/secrets/empty", b"")
+        .resolve(&SecretRef::File(PathBuf::from("/run/secrets/empty")))
         .unwrap_err();
     assert_eq!(
         error,
@@ -212,9 +215,9 @@ fn empty_file_fails_resolution() {
 
 #[test]
 fn secret_value_debug_is_redacted() {
-    let source = FakeSecretSource::default().with_env("OSTREL_COOKIE_KEY", "hunter2");
-    let value = SecretRef::Env("OSTREL_COOKIE_KEY".to_owned())
-        .resolve(&source)
+    let value = FakeSecrets::default()
+        .with_env("OSTREL_COOKIE_KEY", "hunter2")
+        .resolve(&SecretRef::Env("OSTREL_COOKIE_KEY".to_owned()))
         .unwrap();
     let debug = format!("{value:?}");
     assert_eq!(debug, "SecretValue(<redacted>)");
@@ -222,46 +225,111 @@ fn secret_value_debug_is_redacted() {
 
 #[test]
 fn secret_value_exposes_utf8_text() {
-    let source = FakeSecretSource::default().with_env("OSTREL_REDIS_URL", "redis://r");
-    let value = SecretRef::Env("OSTREL_REDIS_URL".to_owned())
-        .resolve(&source)
+    let value = FakeSecrets::default()
+        .with_env("OSTREL_REDIS_URL", "redis://r")
+        .resolve(&SecretRef::Env("OSTREL_REDIS_URL".to_owned()))
         .unwrap();
     assert_eq!(value.expose_str(), Ok("redis://r"));
 }
 
 #[test]
 fn secret_value_rejects_non_utf8_text() {
-    let source = FakeSecretSource::default().with_file("/bin", &[0xff, 0xfe]);
-    let value = SecretRef::File(PathBuf::from("/bin"))
-        .resolve(&source)
+    let value = FakeSecrets::default()
+        .with_file("/bin", &[0xff, 0xfe])
+        .resolve(&SecretRef::File(PathBuf::from("/bin")))
         .unwrap();
     assert!(value.expose_str().is_err());
 }
 
 #[test]
 fn process_source_reads_environment_set_by_the_test_runner() {
-    assert!(ProcessSecretSource.env_var("CARGO_MANIFEST_DIR").is_some());
+    let value = SecretRef::Env("CARGO_MANIFEST_DIR".to_owned())
+        .resolve(&SecretSource::PROCESS)
+        .unwrap();
+    assert_eq!(value.expose(), env!("CARGO_MANIFEST_DIR").as_bytes());
 }
 
 #[test]
 fn process_source_reports_unset_environment_variable() {
+    let error = SecretRef::Env("OSTREL_CONFIG_TEST_VARIABLE_THAT_IS_NEVER_SET".to_owned())
+        .resolve(&SecretSource::PROCESS)
+        .unwrap_err();
     assert_eq!(
-        ProcessSecretSource.env_var("OSTREL_CONFIG_TEST_VARIABLE_THAT_IS_NEVER_SET"),
-        None
+        error,
+        SecretResolutionError::EnvVarNotSet {
+            var: "OSTREL_CONFIG_TEST_VARIABLE_THAT_IS_NEVER_SET".to_owned()
+        }
     );
 }
 
 #[test]
 fn process_source_reads_files() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    let contents = ProcessSecretSource.read_file(&manifest).unwrap();
-    assert!(contents.starts_with(b"[package]"));
+    let value = SecretRef::File(manifest.clone())
+        .resolve(&SecretSource::PROCESS)
+        .unwrap();
+    assert_eq!(value.expose(), std::fs::read(manifest).unwrap());
 }
 
 #[test]
 fn process_source_reports_missing_file() {
-    let error = ProcessSecretSource
-        .read_file(Path::new("/nonexistent/ostrel/secret"))
+    let error = SecretRef::File(PathBuf::from("/nonexistent/ostrel/secret"))
+        .resolve(&SecretSource::PROCESS)
         .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(
+        error,
+        SecretResolutionError::FileUnreadable {
+            path: PathBuf::from("/nonexistent/ostrel/secret"),
+            source: io::Error::from(io::ErrorKind::NotFound),
+        }
+    );
+}
+
+#[test]
+fn resolution_errors_are_equal_only_to_the_same_variant_and_fields() {
+    let env = |var: &str| SecretResolutionError::EnvVarNotSet {
+        var: var.to_owned(),
+    };
+    let unreadable = |kind| SecretResolutionError::FileUnreadable {
+        path: PathBuf::from("/a"),
+        source: io::Error::from(kind),
+    };
+    assert_eq!(env("A"), env("A"));
+    assert_ne!(env("A"), env("B"));
+    assert_ne!(
+        env("A"),
+        SecretResolutionError::EnvVarEmpty {
+            var: "A".to_owned()
+        }
+    );
+    assert_ne!(
+        SecretResolutionError::EnvVarNotUnicode {
+            var: "A".to_owned()
+        },
+        SecretResolutionError::EnvVarEmpty {
+            var: "A".to_owned()
+        }
+    );
+    assert_eq!(
+        unreadable(io::ErrorKind::NotFound),
+        unreadable(io::ErrorKind::NotFound)
+    );
+    assert_ne!(
+        unreadable(io::ErrorKind::NotFound),
+        unreadable(io::ErrorKind::PermissionDenied)
+    );
+    assert_ne!(
+        unreadable(io::ErrorKind::NotFound),
+        SecretResolutionError::FileEmpty {
+            path: PathBuf::from("/a")
+        }
+    );
+    assert_ne!(
+        SecretResolutionError::FileEmpty {
+            path: PathBuf::from("/a")
+        },
+        SecretResolutionError::FileEmpty {
+            path: PathBuf::from("/b")
+        }
+    );
 }
