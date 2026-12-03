@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use ostrel_config::{
     AuthzDefaults, BackoffDefaults, ByteSize, CelExpression, CollectDefaults, CollectPolicy,
-    Delivery, Dispatch, GroupSelectionDefaults, GroupSelectionMode, IdempotencyDefaults, Jitter,
-    JsonUnknownFields, OpPolicyDefaults, RetryDefaults, RetryOn, StreamDefaults,
+    Delivery, Dispatch, DurationError, GroupSelectionDefaults, GroupSelectionMode,
+    IdempotencyDefaults, Jitter, JsonUnknownFields, OpPolicyDefaults, RetryDefaults, RetryOn,
+    StreamDefaults,
 };
 use ostrel_proto::ostrel as proto;
 use proto::{collect, group_selection, idempotency, quota};
@@ -444,12 +445,50 @@ fn invalid_duration_is_rejected_with_its_field_and_text() {
 
     let problem = single_problem(&options);
 
-    assert_eq!(problem.layer, SourceLayer::Op);
-    assert_eq!(problem.field, PolicyField::Timeout);
-    assert!(
-        matches!(&problem.kind, OptionErrorKind::InvalidDuration { text, .. } if text == "soon"),
-        "{problem:?}"
+    assert_eq!(
+        problem,
+        OptionError {
+            layer: SourceLayer::Op,
+            field: PolicyField::Timeout,
+            kind: OptionErrorKind::InvalidDuration {
+                text: "soon".to_owned(),
+                source: DurationError::MissingNumber {
+                    input: "soon".to_owned(),
+                },
+            },
+        }
     );
+}
+
+#[test]
+fn duration_with_spaces_between_components_is_rejected_with_the_config_error() {
+    let options = proto::OpOptions {
+        timeout: Some("1h 30m".to_owned()),
+        ..proto::OpOptions::default()
+    };
+
+    assert_eq!(
+        single_problem(&options).kind,
+        OptionErrorKind::InvalidDuration {
+            text: "1h 30m".to_owned(),
+            source: DurationError::UnexpectedCharacter {
+                input: "1h 30m".to_owned(),
+                character: ' ',
+            },
+        }
+    );
+}
+
+#[test]
+fn canonical_multi_component_duration_is_accepted() {
+    let options = proto::OpOptions {
+        timeout: Some("1h30m".to_owned()),
+        ..proto::OpOptions::default()
+    };
+
+    let layer = op_layer(&options).expect("options are valid");
+
+    assert_eq!(layer.timeout, Some(Duration::from_mins(90)));
 }
 
 #[test]
@@ -462,10 +501,13 @@ fn empty_duration_is_rejected() {
     let problem = single_problem(&options);
 
     assert_eq!(problem.field, PolicyField::ResultRetention);
-    assert!(matches!(
+    assert_eq!(
         problem.kind,
-        OptionErrorKind::InvalidDuration { .. }
-    ));
+        OptionErrorKind::InvalidDuration {
+            text: String::new(),
+            source: DurationError::Empty,
+        }
+    );
 }
 
 #[test]
