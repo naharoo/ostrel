@@ -30,12 +30,13 @@
 | `P reg:{reg_id}` | hash | session, node, group, ops (json), capacity, advertised_credits, labels (json), lease_ttl (µs) [SD], expires_at |
 | `P regs` | zset | every `reg_id`, all scored 0, for listing registrations in `reg_id` order [SD] |
 | `P members:{op}` | zset | `group\x1freg_id` → lease expires_at |
-| `P q:{op}:{group}` | zset | member `inv_id` → score = enqueue time in µs (≤ 2^53, exact as a double); FIFO ties broken by member (inv_id contains a per-node monotonic counter); group `*` = unassigned |
+| `P q:{op}:{group}` | zset | member `inv_id` → score = enqueue time in µs (≤ 2^53, exact as a double); FIFO ties broken by member (an `inv_id` is a 16-digit zero-padded number from `invs:seq`, so ids sort in issue order [SD]); group `*` = unassigned |
+| `P invs:seq` | string | the last `inv_id` issued [SD] |
 | `P inv:{inv_id}` | hash | call_id, branch, attempt, avoid_session, allowed_groups (optional), enqueued_at, expires_at |
 | `P ginflight:{op}:{group}` | zset | member `call_id|branch|attempt` → score = attempt lease expires_at; group concurrency = `ZCARD` after pruning expired members |
-| `P claim:{claim_id}` | string | claimed invocation ids (for idempotent claim replay), TTL 60 s |
+| `P claim:{claim_id}` | string | JSON of the claim for idempotent replay [SD]: `request` (reg_id, session, node, max, lease ttl), `claimed_at`, `lease_expires_at`, `attempts` (`[call_id, branch, attempt]` of each claimed invocation); replayable while Backend time is less than 60 s after `claimed_at`, native TTL at that time |
 | `P admit:{call_id}` | string | admission result of state-changing `admit`s (Admitted, Attached, Conflict) for idempotent replay, TTL 5 min [SD]. `Throttled` is **not** cached (it changes nothing, so re-evaluation is safe and lets in-memory THROTTLED retries with the same call_id succeed once quota frees) |
-| `P call:{call_id}` | hash | scalar fields used by scripts (state, deadline, cancel, current attempt per branch, attempt json per `att:{branch}:{n}`, outcome json, dedup key, quota slot keys json, caller_node, expires_at) + opaque `init` blob |
+| `P call:{call_id}` | hash | scalar fields used by scripts (state, deadline, cancel, current attempt per branch, attempt json per `att:{branch}:{n}`, outcome json, dedup key, quota slot keys json, caller_node, expires_at) + opaque `init` blob. Fields so far [SD]: `op`, `init` (the encoded `CallRecordInit`), `admitted_at`, `deadline`, `dispatch_grace`, `attempt_timeout` and `progress_interval` (µs, absent when the policy sets none), `state`, `outcome`; per branch (`""` for a unicast call) `br:{branch}:state`, `:current_attempt`, `:retries`, `:redeliveries`, `:outcome`, and `:inv` and `:group` of its queued invocation; `att:{branch}:{n}` is JSON of `group`, `reg_id`, `session`, `node`, `labels`, `claimed_at`, `lease_expires_at`; an outcome is JSON of `code`, `executed`, `attempts`. States and outcome codes are stored by their proto names (`QUEUED`, `DEADLINE_EXCEEDED`) |
 | `P call:{call_id}:result` | string | stored result (maybe encrypted) |
 | `P call:{call_id}:s:up` / `:s:down` | stream | stream items with explicit IDs `0-<seq>`; grants in call hash |
 | `P calls:active` | zset | call_id → admitted_at (control plane listing) |
@@ -48,7 +49,7 @@
 | `P dek:{dek_id}` | hash | wrapped key, provider, key ref, created_at, expires_at |
 | `P audit` | stream | audit events (`XADD * MINID ~`) |
 
-Notifications are published on the channel `P` + the channel name (`P contracts`, `P call:{call_id}`, …) as a JSON object of text fields tagged by `event` [SD]. Scripts hold times and sequences as Lua numbers, so the Redis Backend's time range ends at 2^53 µs and its contracts sequence at 2^53 [SD].
+Notifications are published on the channel `P` + the channel name (`P contracts`, `P call:{call_id}`, …) as a JSON object of text fields tagged by `event` [SD]. Scripts hold times and sequences as Lua numbers, so the Redis Backend's time range ends at 2^53 µs (a later deadline or queue expiry is invalid) and its contracts sequence at 2^53 [SD].
 
 Native TTLs (`PEXPIREAT`) are set on: terminal call records/results/streams, completed dedup records, rate keys, DEKs, node/reg hashes — always in addition to explicit `expires_at` and lazy checks (L79). `members:{op}` entries are pruned lazily with `ZREMRANGEBYSCORE … -inf now` inside scripts that read them; `quota:conc:*` entries are **not** pruned by time — only by call state (missing/terminal), as described for `admit` and the `Quotas` sweeper.
 
