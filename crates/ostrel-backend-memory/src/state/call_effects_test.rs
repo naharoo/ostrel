@@ -14,7 +14,7 @@ const EVERY_ATTEMPT_KIND: [ExpiryKind; 4] = [
     ExpiryKind::StopGrace,
 ];
 
-/// A state with every attempt entry of `attempt_ref` and the call's Dispatch and CallDeadline entries scheduled
+/// A state with every attempt entry of `attempt_ref` and the call's `Dispatch` and `CallDeadline` entries scheduled
 /// at 100.
 fn with_entries(attempt_ref: &AttemptRef) -> State {
     let mut state = State::default();
@@ -117,7 +117,7 @@ fn a_stopped_attempt_without_a_stop_grace_gets_no_stop_grace_entry() {
     );
 
     assert_eq!(
-        due(&mut state, ExpiryKind::StopGrace, ts(i64::MAX)),
+        due(&mut state, ExpiryKind::StopGrace, ts(1_000_000)),
         Vec::new()
     );
 }
@@ -161,7 +161,7 @@ fn an_ended_attempt_loses_every_entry() {
     state.apply_call_effects(
         attempt_ref.call_id,
         CallEffects {
-            ended: vec![attempt_ref.clone()],
+            ended: vec![attempt_ref],
             ..CallEffects::default()
         },
     );

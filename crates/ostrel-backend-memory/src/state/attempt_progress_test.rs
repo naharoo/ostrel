@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall};
-use ostrel_proto::identifiers::{CallId, NodeId};
+use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::Progress;
 
 use super::*;
@@ -114,16 +114,15 @@ fn a_heartbeat_leaves_the_progress_entry_where_it_was() {
     let call = reporting_call();
     run(&mut state, &call);
 
-    state
-        .progress(
-            &[heartbeat(
-                attempt(call.call_id, 1),
-                Duration::from_micros(5_000),
-            )],
-            ts(500),
-        )
-        .unwrap();
+    let states = state.progress(
+        &[heartbeat(
+            attempt(call.call_id, 1),
+            Duration::from_micros(5_000),
+        )],
+        ts(50),
+    );
 
+    assert_eq!(states, Ok(vec![AttemptState::Running]));
     assert_eq!(
         due(&mut state, ExpiryKind::Progress, ts(CLAIMED_AT + 1_000)),
         vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]
@@ -146,13 +145,13 @@ fn a_report_moves_the_progress_entry_and_is_published() {
                 attempt(call.call_id, 1),
                 Duration::from_micros(5_000),
             ))],
-            ts(500),
+            ts(50),
         )
         .unwrap();
 
-    assert_eq!(due(&mut state, ExpiryKind::Progress, ts(1_499)), Vec::new());
+    assert_eq!(due(&mut state, ExpiryKind::Progress, ts(1_049)), Vec::new());
     assert_eq!(
-        due(&mut state, ExpiryKind::Progress, ts(1_500)),
+        due(&mut state, ExpiryKind::Progress, ts(1_050)),
         vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]
     );
     assert_eq!(
