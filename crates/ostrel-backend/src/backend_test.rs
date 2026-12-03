@@ -15,10 +15,3 @@ fn backend_futures_are_send(backend: &Arc<dyn Backend>, clock: &Arc<dyn Clock>) 
     assert_send(&backend.subscribe(&[]));
     assert_send(&backend.layout_version());
 }
-
-#[test]
-fn backend_is_usable_as_a_shared_trait_object() {
-    let backend: Option<Arc<dyn Backend>> = None;
-
-    assert!(backend.is_none());
-}
