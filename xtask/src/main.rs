@@ -8,62 +8,75 @@ mod workspace;
 
 use std::env;
 use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, bail};
 
-use crate::check::check;
+use crate::check::{Report, check};
 use crate::rules::{RULES_FILE, Rules};
 use crate::workspace::Workspace;
 
-const USAGE: &str = "usage: cargo xtask arch";
-
-#[expect(
-    clippy::print_stderr,
-    reason = "the command-line error report is this tool's interface"
-)]
 fn main() -> ExitCode {
-    match run(env::args().skip(1)) {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            ExitCode::FAILURE
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let outcome = Task::parse(env::args().skip(1))
+        .map_err(anyhow::Error::from)
+        .and_then(|Task::Arch| {
+            let metadata_json = run_cargo_metadata(cargo_metadata_command(cargo))?;
+            arch(&metadata_json, |path| fs::read_to_string(path))
+        });
+    finish(outcome, &mut io::stdout().lock(), &mut io::stderr().lock())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Task {
+    Arch,
+}
+
+impl Task {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
+        match (args.next().as_deref(), args.next()) {
+            (Some("arch"), None) => Ok(Self::Arch),
+            _ => Err(UsageError),
         }
     }
 }
 
-fn run(mut args: impl Iterator<Item = String>) -> anyhow::Result<ExitCode> {
-    match (args.next().as_deref(), args.next()) {
-        (Some("arch"), None) => arch(),
-        _ => bail!(USAGE),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UsageError;
+
+impl fmt::Display for UsageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("usage: cargo xtask arch")
     }
 }
 
-fn arch() -> anyhow::Result<ExitCode> {
-    let workspace = Workspace::from_metadata_json(&cargo_metadata()?)?;
+impl std::error::Error for UsageError {}
+
+/// Checks the workspace described by `metadata_json` against the rules file at its root, read with `read_to_string`.
+fn arch(
+    metadata_json: &str,
+    read_to_string: impl FnOnce(&Path) -> io::Result<String>,
+) -> anyhow::Result<Report> {
+    let workspace = Workspace::from_metadata_json(metadata_json)?;
     let rules_path = workspace.root().join(RULES_FILE);
-    let text = fs::read_to_string(&rules_path)
+    let text = read_to_string(&rules_path)
         .with_context(|| format!("cannot read {}", rules_path.display()))?;
     let rules = Rules::parse(&text).with_context(|| format!("in {}", rules_path.display()))?;
-
-    let report = check(&rules, &workspace);
-    if report.is_ok() {
-        writeln!(io::stdout().lock(), "{report}")?;
-        Ok(ExitCode::SUCCESS)
-    } else {
-        writeln!(io::stderr().lock(), "{report}")?;
-        Ok(ExitCode::FAILURE)
-    }
+    Ok(check(&rules, &workspace))
 }
 
-fn cargo_metadata() -> anyhow::Result<String> {
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let output = Command::new(cargo)
-        .args(["metadata", "--format-version", "1", "--no-deps"])
-        .output()
-        .context("cannot run cargo metadata")?;
+fn cargo_metadata_command(cargo: OsString) -> Command {
+    let mut command = Command::new(cargo);
+    command.args(["metadata", "--format-version", "1", "--no-deps"]);
+    command
+}
+
+fn run_cargo_metadata(mut command: Command) -> anyhow::Result<String> {
+    let output = command.output().context("cannot run cargo metadata")?;
     if !output.status.success() {
         bail!(
             "cargo metadata failed: {}",
@@ -71,4 +84,28 @@ fn cargo_metadata() -> anyhow::Result<String> {
         );
     }
     String::from_utf8(output.stdout).context("cargo metadata printed invalid UTF-8")
+}
+
+/// Prints a clean report to `stdout` and everything else to `stderr`; the task succeeds only when the report is
+/// clean and was printed.
+fn finish(
+    outcome: anyhow::Result<Report>,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> ExitCode {
+    match outcome {
+        Ok(report) if report.is_ok() => match writeln!(stdout, "{report}") {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(stderr, format_args!("error: {error}")),
+        },
+        Ok(report) => fail(stderr, format_args!("{report}")),
+        Err(error) => fail(stderr, format_args!("error: {error:#}")),
+    }
+}
+
+/// A failure that cannot even be printed still fails the task.
+fn fail(stderr: &mut impl Write, message: fmt::Arguments<'_>) -> ExitCode {
+    match writeln!(stderr, "{message}") {
+        Ok(()) | Err(_) => ExitCode::FAILURE,
+    }
 }
