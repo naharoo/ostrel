@@ -106,7 +106,7 @@ async fn connect_warns_when_the_eviction_policy_cannot_be_verified() {
         PREFIX,
     ))
     .await;
-    assert!(connected.is_ok());
+    assert!(matches!(connected, Ok(_)));
     assert_eq!(
         log.text(),
         " WARN ostrel_backend_redis::backend: cannot verify that Redis maxmemory-policy is noeviction; make sure \
