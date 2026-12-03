@@ -565,13 +565,24 @@ fn content_hash_is_the_hash_of_the_canonical_bytes() {
     );
 }
 
+/// The message of the `prost::DecodeError` a `Decode` error wraps; `None` for any other outcome. `DecodeError` has
+/// no supported public constructor, so tests compare its message rather than the error itself.
+fn decode_error_message(
+    result: &Result<CanonicalDescriptorSet, CanonicalizeError>,
+) -> Option<String> {
+    match result {
+        Err(CanonicalizeError::Decode(error)) => Some(error.to_string()),
+        _ => None,
+    }
+}
+
 #[test]
 fn canonicalize_rejects_bytes_that_are_not_a_descriptor_set() {
     let result = canonicalize(&[0xff, 0xff]);
 
-    assert!(
-        matches!(result, Err(CanonicalizeError::Decode(_))),
-        "{result:?}"
+    assert_eq!(
+        decode_error_message(&result).as_deref(),
+        Some("failed to decode Protobuf message: invalid varint")
     );
 }
 
@@ -582,9 +593,9 @@ fn canonicalize_rejects_a_file_name_that_is_not_utf8() {
 
     let result = canonicalize(&encoded_set_of(&[file]));
 
-    assert!(
-        matches!(result, Err(CanonicalizeError::Decode(_))),
-        "{result:?}"
+    assert_eq!(
+        decode_error_message(&result).as_deref(),
+        Some("failed to decode Protobuf message: invalid string value: data is not UTF-8 encoded")
     );
 }
 
