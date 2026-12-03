@@ -30,7 +30,8 @@ pub struct CapsConfig {
     #[serde(with = "crate::duration")]
     pub max_idle_timeout: Duration,
     pub max_capacity_per_session: u32,
-    pub max_group_max_in_flight: u32,
+    /// Unset means no cap: `group_max_in_flight` may stay unlimited.
+    pub max_group_max_in_flight: Option<u32>,
 }
 
 impl CapsConfig {
@@ -57,7 +58,7 @@ impl Default for CapsConfig {
             max_item_bytes: ByteSize::from_mib(16),
             max_idle_timeout: Duration::from_hours(24),
             max_capacity_per_session: 1024,
-            max_group_max_in_flight: 100_000,
+            max_group_max_in_flight: None,
         }
     }
 }
