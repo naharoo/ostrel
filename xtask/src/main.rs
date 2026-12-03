@@ -109,3 +109,7 @@ fn fail(stderr: &mut impl Write, message: fmt::Arguments<'_>) -> ExitCode {
         Ok(()) | Err(_) => ExitCode::FAILURE,
     }
 }
+
+#[cfg(test)]
+#[path = "main_test.rs"]
+mod main_test;

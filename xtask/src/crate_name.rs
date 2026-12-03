@@ -23,3 +23,7 @@ impl fmt::Display for CrateName {
         f.write_str(&self.0)
     }
 }
+
+#[cfg(test)]
+#[path = "crate_name_test.rs"]
+mod crate_name_test;

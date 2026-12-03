@@ -67,14 +67,27 @@ fn classifies_dependencies_by_kind_and_origin() {
     assert_eq!(core.dependencies, expected);
 }
 
+fn json_source(error: &MetadataError) -> Option<String> {
+    error
+        .source()
+        .and_then(|source| source.downcast_ref::<serde_json::Error>())
+        .map(ToString::to_string)
+}
+
+#[test]
+fn metadata_error_leaves_the_json_detail_to_its_source() {
+    let error = Workspace::from_metadata_json("{ not json").unwrap_err();
+
+    assert_eq!(error.to_string(), "cannot read cargo metadata output");
+}
+
 #[test]
 fn malformed_json_is_an_error() {
     let error = Workspace::from_metadata_json("{ not json").unwrap_err();
 
-    assert!(
-        error
-            .to_string()
-            .starts_with("cannot read cargo metadata output")
+    assert_eq!(
+        json_source(&error).as_deref(),
+        Some("key must be a string at line 1 column 3")
     );
 }
 
@@ -86,5 +99,10 @@ fn unknown_dependency_kind_is_an_error() {
     })
     .to_string();
 
-    assert!(Workspace::from_metadata_json(&json).is_err());
+    let error = Workspace::from_metadata_json(&json).unwrap_err();
+
+    assert_eq!(
+        json_source(&error).as_deref(),
+        Some("unknown variant `weird`, expected `build` or `dev` at line 1 column 45")
+    );
 }

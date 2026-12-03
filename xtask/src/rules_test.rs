@@ -104,19 +104,40 @@ fn crate_without_forbidden_external_inherits_its_layer_list_only() {
     let rules = Rules::parse(VALID).unwrap();
     let backend = rules.crate_rules(&name("ostrel-backend")).unwrap();
 
-    assert!(backend.forbidding_glob(&name("tonic")).is_some());
-    assert!(backend.forbidding_glob(&name("redis")).is_none());
+    assert_eq!(
+        backend
+            .forbidding_glob(&name("tonic"))
+            .map(Glob::to_string)
+            .as_deref(),
+        Some("tonic")
+    );
+    assert_eq!(backend.forbidding_glob(&name("redis")), None);
+}
+
+/// The TOML error a parse error carries as its source; `None` for any other error.
+fn toml_source(error: &RulesError) -> Option<String> {
+    error
+        .source()
+        .and_then(|source| source.downcast_ref::<toml::de::Error>())
+        .map(ToString::to_string)
+}
+
+#[test]
+fn parse_error_leaves_the_toml_detail_to_its_source() {
+    let error = Rules::parse("[crates.ostrel-core\nlayer = ").unwrap_err();
+
+    assert_eq!(error.to_string(), "malformed dependency rules");
 }
 
 #[test]
 fn invalid_toml_is_a_parse_error() {
     let error = Rules::parse("[crates.ostrel-core\nlayer = ").unwrap_err();
 
-    assert!(matches!(error, RulesError::Parse(_)));
-    assert!(
-        error
-            .to_string()
-            .starts_with("malformed dependency rules: ")
+    assert_eq!(
+        toml_source(&error).as_deref(),
+        Some(
+            "TOML parse error at line 1, column 20\n  |\n1 | [crates.ostrel-core\n  |                    ^\nunclosed table, expected `]`\n"
+        )
     );
 }
 
@@ -126,10 +147,11 @@ fn missing_layer_field_is_a_parse_error_naming_the_field() {
 
     let error = Rules::parse(text).unwrap_err();
 
-    assert!(matches!(error, RulesError::Parse(_)));
-    assert!(
-        error.to_string().contains("missing field `layer`"),
-        "{error}"
+    assert_eq!(
+        toml_source(&error).as_deref(),
+        Some(
+            "TOML parse error at line 4, column 1\n  |\n4 | [crates.ostrel-core]\n  | ^^^^^^^^^^^^^^^^^^^^\nmissing field `layer`\n"
+        )
     );
 }
 
@@ -139,18 +161,38 @@ fn misspelled_field_is_a_parse_error_naming_the_field() {
 
     let error = Rules::parse(text).unwrap_err();
 
-    assert!(matches!(error, RulesError::Parse(_)));
-    assert!(error.to_string().contains("may_depends_on"), "{error}");
+    assert_eq!(
+        toml_source(&error).as_deref(),
+        Some(
+            "TOML parse error at line 6, column 1\n  |\n6 | may_depends_on = []\n  | ^^^^^^^^^^^^^^\nunknown field `may_depends_on`, expected one of `layer`, `may_depend_on`, `dev_may_depend_on`, `forbidden_external`, `allowed_external_exceptions`\n"
+        )
+    );
 }
 
 #[test]
 fn file_without_crates_table_is_a_parse_error() {
     let error = Rules::parse("[layers.domain]\ndescription = \"d\"\n").unwrap_err();
 
-    assert!(
-        error.to_string().contains("missing field `crates`"),
-        "{error}"
+    assert_eq!(
+        toml_source(&error).as_deref(),
+        Some(
+            "TOML parse error at line 1, column 1\n  |\n1 | [layers.domain]\n  | ^\nmissing field `crates`\n"
+        )
     );
+}
+
+#[test]
+fn validation_errors_have_no_source() {
+    let empty_description = "[layers.domain]\ndescription = \"\"\n\n[crates]\n";
+    let unknown_layer =
+        "[layers.domain]\ndescription = \"d\"\n\n[crates.ostrel-core]\nlayer = \"domian\"\n";
+    let unknown_crate = "[layers.domain]\ndescription = \"d\"\n\n[crates.ostrel-core]\nlayer = \"domain\"\nmay_depend_on = [\"ostrel-bakend\"]\n";
+
+    for text in [empty_description, unknown_layer, unknown_crate] {
+        let error = Rules::parse(text).unwrap_err();
+
+        assert!(error.source().is_none(), "{error:?}");
+    }
 }
 
 #[test]
@@ -195,13 +237,10 @@ fn dev_may_depend_on_an_unlisted_crate_is_rejected() {
 
     let error = Rules::parse(text).unwrap_err();
 
-    assert!(matches!(
-        error,
-        RulesError::UnknownCrate {
-            field: "dev_may_depend_on",
-            ..
-        }
-    ));
+    assert_eq!(
+        error.to_string(),
+        "crate ostrel-core lists ostrel-testkit in dev_may_depend_on, but ostrel-testkit has no [crates.ostrel-testkit] entry"
+    );
 }
 
 #[test]
