@@ -102,28 +102,20 @@ pub(super) const fn default_clock_skew() -> ConfigDuration {
     ConfigDuration::from_secs(30)
 }
 
-/// JWS algorithms accepted for externally issued tokens. `none` and HMAC algorithms do not exist here
-/// so they cannot be configured.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub enum SigningAlgorithm {
-    #[serde(rename = "RS256")]
-    Rs256,
-    #[serde(rename = "RS384")]
-    Rs384,
-    #[serde(rename = "RS512")]
-    Rs512,
-    #[serde(rename = "PS256")]
-    Ps256,
-    #[serde(rename = "PS384")]
-    Ps384,
-    #[serde(rename = "PS512")]
-    Ps512,
-    #[serde(rename = "ES256")]
-    Es256,
-    #[serde(rename = "ES384")]
-    Es384,
-    #[serde(rename = "EdDSA")]
-    EdDsa,
+config_enum! {
+    /// JWS algorithms accepted for externally issued tokens. `none` and HMAC algorithms do not exist here
+    /// so they cannot be configured.
+    pub enum SigningAlgorithm {
+        Rs256 = "RS256",
+        Rs384 = "RS384",
+        Rs512 = "RS512",
+        Ps256 = "PS256",
+        Ps384 = "PS384",
+        Ps512 = "PS512",
+        Es256 = "ES256",
+        Es384 = "ES384",
+        EdDsa = "EdDSA",
+    }
 }
 
 /// `auth.user.jwks`: key-set fetching for user token issuers.

@@ -30,12 +30,13 @@ pub struct OtlpConfig {
     pub sample_ratio: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OtlpProtocol {
-    #[default]
-    Grpc,
-    Http,
+config_enum! {
+    #[derive(Default)]
+    pub enum OtlpProtocol {
+        #[default]
+        Grpc = "grpc",
+        Http = "http",
+    }
 }
 
 #[derive(Deserialize)]

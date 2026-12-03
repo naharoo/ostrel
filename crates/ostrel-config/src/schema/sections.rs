@@ -123,19 +123,20 @@ pub struct QuotaConfig {
     pub mode: QuotaMode,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum QuotaKind {
-    Rate,
-    Concurrency,
+config_enum! {
+    pub enum QuotaKind {
+        Rate = "rate",
+        Concurrency = "concurrency",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum QuotaMode {
-    #[default]
-    Exact,
-    Local,
+config_enum! {
+    #[derive(Default)]
+    pub enum QuotaMode {
+        #[default]
+        Exact = "exact",
+        Local = "local",
+    }
 }
 
 /// `audit`.

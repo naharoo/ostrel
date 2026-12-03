@@ -15,11 +15,11 @@ pub struct BackendConfig {
     pub redis: Option<RedisConfig>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BackendKind {
-    Memory,
-    Redis,
+config_enum! {
+    pub enum BackendKind {
+        Memory = "memory",
+        Redis = "redis",
+    }
 }
 
 /// `backend.redis`.
@@ -35,12 +35,13 @@ pub struct RedisConfig {
     pub command_timeout: ConfigDuration,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RedisMode {
-    #[default]
-    Standalone,
-    Sentinel,
+config_enum! {
+    #[derive(Default)]
+    pub enum RedisMode {
+        #[default]
+        Standalone = "standalone",
+        Sentinel = "sentinel",
+    }
 }
 
 /// `backend.redis.sentinel`.
