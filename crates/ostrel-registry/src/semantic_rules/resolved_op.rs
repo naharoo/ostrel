@@ -1,0 +1,61 @@
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use prost_reflect::MethodDescriptor;
+
+use crate::op_policy::{EffectiveOpPolicy, SourceLayer};
+
+use super::{SemanticRule, SemanticViolation};
+use crate::contract_descriptor::{ElementPath, exchange_pattern};
+
+/// An op of the contract being checked, with its effective Op Policy.
+#[derive(Debug, Clone)]
+pub struct ResolvedOp<'a> {
+    method: &'a MethodDescriptor,
+    policy: &'a EffectiveOpPolicy,
+    exchange_pattern: ExchangePattern,
+}
+
+impl<'a> ResolvedOp<'a> {
+    pub fn new(method: &'a MethodDescriptor, policy: &'a EffectiveOpPolicy) -> Self {
+        Self {
+            method,
+            policy,
+            exchange_pattern: exchange_pattern(method),
+        }
+    }
+
+    pub fn method(&self) -> &'a MethodDescriptor {
+        self.method
+    }
+
+    pub fn policy(&self) -> &'a EffectiveOpPolicy {
+        self.policy
+    }
+
+    pub fn exchange_pattern(&self) -> ExchangePattern {
+        self.exchange_pattern
+    }
+
+    /// Any exchange pattern but `REQUEST_RESPONSE`.
+    pub fn is_streaming(&self) -> bool {
+        false
+    }
+
+    /// A violation of `rule` at the option `field` of the layer that supplied it.
+    pub(super) fn violation(
+        &self,
+        rule: SemanticRule,
+        field: &str,
+        source: SourceLayer,
+        message: String,
+    ) -> SemanticViolation {
+        SemanticViolation {
+            rule,
+            path: ElementPath::option(self.method, field, source),
+            message,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "resolved_op_test.rs"]
+mod resolved_op_test;
