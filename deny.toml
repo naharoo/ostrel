@@ -3,6 +3,9 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is flagged unmaintained, has no known vulnerability, and is required by cel for CEL timestamps and durations (now); revisit when cel drops chrono" },
+]
 
 [licenses]
 allow = [
