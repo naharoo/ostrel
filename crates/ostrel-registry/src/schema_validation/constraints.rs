@@ -285,22 +285,14 @@ fn check_number(
     }
 }
 
-/// How `value` compares with `bound`; `None` when either is NaN, which satisfies no bound.
+/// How `value` compares with `bound`; `None` when either is NaN, or when they are of different numeric kinds,
+/// which only a contract's own copy of protovalidate can declare, so that such a bound is never satisfied.
 fn compare(value: Number, bound: Number) -> Option<Ordering> {
     match (value, bound) {
         (Number::Int(value), Number::Int(bound)) => Some(value.cmp(&bound)),
         (Number::Float(value), Number::Float(bound)) => value.partial_cmp(&bound),
-        (Number::Int(value), Number::Float(bound)) => as_float(value).partial_cmp(&bound),
-        (Number::Float(value), Number::Int(bound)) => value.partial_cmp(&as_float(bound)),
+        (Number::Int(_), Number::Float(_)) | (Number::Float(_), Number::Int(_)) => None,
     }
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "an integer is compared with a float bound only when a contract mixes them, and the nearest float is the comparison protovalidate makes"
-)]
-fn as_float(number: i128) -> f64 {
-    number as f64
 }
 
 #[cfg(test)]
