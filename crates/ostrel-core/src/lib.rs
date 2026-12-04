@@ -11,6 +11,7 @@ pub mod node_clock;
 pub mod policy_snapshot;
 pub mod responders;
 pub mod stop_grace;
+pub mod subscriptions;
 pub mod supported_semantics;
 
 #[cfg(test)]
