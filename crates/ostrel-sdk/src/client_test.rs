@@ -1,0 +1,560 @@
+use std::io;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use ostrel_proto::ostrel::gateway::v1::{
+    CallStatus, Executed, OutcomeCode, cancel_request, invoke_server_frame::Frame,
+};
+use tonic::Code;
+
+use super::*;
+use crate::backoff::ReconnectBackoff;
+use crate::config::{ClientId, ClientSecret, Credentials};
+use crate::conversation::{KEEPALIVE_INTERVAL, MISSED_KEEPALIVES};
+use crate::gateway::Gateway;
+use crate::outcome::{Completion, Interruption, ProtocolViolation, StreamBroken};
+use crate::test_support::{Answer, FakeGateway, NOW, accepted, at, failed, responded, then_silent};
+use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
+
+const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+const OP: &str = "acme.orders.v1.Orders/Create";
+const DEADLINE: u64 = NOW + 30;
+
+fn call_id() -> CallId {
+    CALL.parse().expect("the test's own call id")
+}
+
+fn create() -> Call {
+    Call::of(
+        OP.parse().expect("the test's own op id"),
+        b"the request".to_vec(),
+    )
+}
+
+fn source(answer: Result<EndpointAnswer, TokenError>) -> TokenSource {
+    TokenSource {
+        read_file: Arc::new(|_path: PathBuf| {
+            Box::pin(async { Err(io::Error::other("no assertion in these tests")) })
+        }),
+        ask: Arc::new(move |_form| {
+            let answer = answer.clone();
+            Box::pin(async move { answer })
+        }),
+    }
+}
+
+fn issuing() -> TokenSource {
+    source(Ok(EndpointAnswer {
+        status: 200,
+        body: br#"{"access_token": "at-1", "expires_in": 900}"#.to_vec(),
+    }))
+}
+
+fn client(fake: &Arc<FakeGateway>, tokens: TokenSource) -> Client {
+    let credentials = Credentials::ClientSecret {
+        client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+    };
+    Client::over(Arc::new(Gateway::new(
+        fake.rpcs(),
+        ClientTokens::new(credentials, tokens),
+        ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
+        Arc::new(|| at(NOW)),
+    )))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_Ostrel_accepts_answers_with_a_handle_on_it() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(vec![Answer::Silent(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client.start(create()).await?;
+
+    let Attachment::Running(handle) = attachment else {
+        panic!("an accepted call is running, got {attachment:?}");
+    };
+    assert_eq!(handle.call_id(), call_id());
+    assert_eq!(handle.deadline(), at(DEADLINE));
+    let headers = fake.headers();
+    assert_eq!(headers.len(), 1);
+    assert_eq!(headers[0].op, OP);
+    assert_eq!(headers[0].payload, Some(b"the request".to_vec()));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_Ostrel_refuses_answers_with_how_it_ended_and_no_handle() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![failed(
+        OutcomeCode::Rejected,
+        Executed::No,
+    )])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client.start(create()).await?;
+
+    let Attachment::Ended(Completion::Failed(failure)) = attachment else {
+        panic!("a refused call ended, got {attachment:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::Rejected);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_stream_breaks_before_Ostrel_accepted_it_is_never_sent_again() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"twice!"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start(create())
+        .await
+        .expect_err("the call may have been admitted, so nothing may be concluded");
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(
+        failure.executed(),
+        Executed::Unknown,
+        "the node may have admitted the call already"
+    );
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Closed
+        })
+    );
+    assert_eq!(fake.headers().len(), 1, "the call was submitted once");
+    assert_eq!(fake.attachments().len(), 0, "and never attached");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_rpc_the_gateway_refuses_is_never_sent_again() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unavailable, "the node is draining"),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"twice!"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start(create())
+        .await
+        .expect_err("a refused invoke may still have reached the node");
+
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc {
+                code: Code::Unavailable,
+                message: "the node is draining".to_owned()
+            }
+        })
+    );
+    assert_eq!(fake.headers().len(), 1, "the call was submitted once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_stream_goes_silent_before_Ostrel_accepted_it_is_never_sent_again() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Silent(Vec::new()),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"twice!"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start(create())
+        .await
+        .expect_err("a stream that says nothing decides nothing");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Silent {
+                without_a_frame: KEEPALIVE_INTERVAL * MISSED_KEEPALIVES
+            }
+        })
+    );
+    assert_eq!(fake.headers().len(), 1, "the call was submitted once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_of_a_caller_that_has_no_token_is_never_sent_at_all() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![responded(b"never")])]);
+    let client = client(
+        &fake,
+        source(Err(TokenError::UnexpectedStatus { status: 503 })),
+    );
+
+    let failure = client
+        .start(create())
+        .await
+        .expect_err("the token endpoint issues nothing");
+
+    assert_eq!(failure.code(), OutcomeCode::Rejected);
+    assert_eq!(
+        failure.executed(),
+        Executed::No,
+        "a call with no token never left the process"
+    );
+    assert_eq!(fake.headers().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_waits_for_how_it_ends_answers_the_response() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        responded(b"the response"),
+    ])]);
+    let client = client(&fake, issuing());
+
+    assert_eq!(
+        client.call(create()).await,
+        Completion::Response(b"the response".to_vec())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_waits_for_how_it_ends_answers_a_refusal_too() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![failed(
+        OutcomeCode::NoResponders,
+        Executed::No,
+    )])]);
+    let client = client(&fake, issuing());
+
+    let completion = client.call(create()).await;
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a call with no responders failed, got {completion:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::NoResponders);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gateway_that_completes_a_call_it_never_accepted_breaks_the_protocol() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![responded(b"the response")])]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start(create())
+        .await
+        .expect_err("a response before an accepted call is no call to hold");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::CompletedBeforeAccepted
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gateway_that_reports_progress_before_it_accepted_a_call_breaks_the_protocol() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        crate::test_support::progress(),
+        accepted(call_id(), at(DEADLINE)),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start(create())
+        .await
+        .expect_err("progress on a call that was not accepted is no call");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(ProtocolViolation::BeforeAccepted {
+            frame: crate::outcome::ServerFrameKind::Progress
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_running_call_answers_with_a_handle_on_it() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Silent(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client.attach(call_id(), None).await?;
+
+    let Attachment::Running(handle) = attachment else {
+        panic!("a running call is attached to, got {attachment:?}");
+    };
+    assert_eq!(handle.call_id(), call_id());
+    let attachments = fake.attachments();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].call_id, CALL);
+    assert_eq!(
+        attachments[0].timeout, None,
+        "no timeout asks for the call's own"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_with_a_timeout_of_its_own_names_it() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Silent(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])]);
+    let client = client(&fake, issuing());
+
+    client
+        .attach(
+            call_id(),
+            Some(CallTimeout::try_from(Duration::from_secs(5)).expect("a timeout")),
+        )
+        .await?;
+
+    assert_eq!(
+        fake.attachments()[0].timeout,
+        Some(prost_types::Duration {
+            seconds: 5,
+            nanos: 0
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_call_that_already_ended_answers_how_it_ended() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new())
+        .attaching(vec![Answer::Closing(vec![responded(b"the response")])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client.attach(call_id(), None).await?;
+
+    assert_eq!(
+        attachment,
+        Attachment::Ended(Completion::Response(b"the response".to_vec()))
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_call_no_node_knows_answers_the_refusal() -> Result<(), Failure> {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![failed(
+        OutcomeCode::Rejected,
+        Executed::Unknown,
+    )])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client.attach(call_id(), None).await?;
+
+    let Attachment::Ended(Completion::Failed(failure)) = attachment else {
+        panic!("a call no node knows is refused, got {attachment:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::Rejected);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_call_by_its_id_reaches_the_gateway() -> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(Vec::new()).reporting(vec![Ok(CallStatus {
+        call_id: CALL.to_owned(),
+        op: OP.to_owned(),
+        state: CallState::Completed.into(),
+        cancel_requested: true,
+        ..CallStatus::default()
+    })]);
+    let client = client(&fake, issuing());
+
+    let snapshot = client
+        .cancel(
+            call_id(),
+            CancelReason::try_from("the user aborted".to_owned()).expect("a reason"),
+        )
+        .await?;
+
+    assert!(snapshot.cancel_requested());
+    assert_eq!(
+        fake.cancels()[0].selector,
+        Some(cancel_request::Selector::CallId(CALL.to_owned()))
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_status_read_asks_for_the_result_only_when_the_caller_wants_it() -> Result<(), RpcFailed>
+{
+    let fake = FakeGateway::answering(Vec::new()).reporting(vec![
+        Ok(CallStatus {
+            call_id: CALL.to_owned(),
+            op: OP.to_owned(),
+            state: CallState::Running.into(),
+            ..CallStatus::default()
+        }),
+        Ok(CallStatus {
+            call_id: CALL.to_owned(),
+            op: OP.to_owned(),
+            state: CallState::Running.into(),
+            ..CallStatus::default()
+        }),
+    ]);
+    let client = client(&fake, issuing());
+
+    client.call_status(call_id(), StatusRead::StateOnly).await?;
+    client
+        .call_status(call_id(), StatusRead::WithResult)
+        .await?;
+
+    let reads = fake.reads.lock().expect("the test's own reads").clone();
+    assert_eq!(reads.len(), 2);
+    assert_eq!(reads[0].call_id, CALL);
+    assert!(!reads[0].include_result);
+    assert!(reads[1].include_result);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_status_read_the_gateway_refuses_reports_the_status_it_answered() {
+    let fake =
+        FakeGateway::answering(Vec::new()).reporting(vec![Err((Code::NotFound, "unknown call"))]);
+    let client = client(&fake, issuing());
+
+    let refused = client
+        .call_status(call_id(), StatusRead::StateOnly)
+        .await
+        .expect_err("no node knows the call");
+
+    assert_eq!(
+        refused,
+        RpcFailed::Refused {
+            code: Code::NotFound,
+            message: "unknown call".to_owned()
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_status_the_gateway_answers_that_breaks_the_protocol_is_reported() {
+    let fake = FakeGateway::answering(Vec::new()).reporting(vec![Ok(CallStatus {
+        call_id: CALL.to_owned(),
+        op: "Orders/Create".to_owned(),
+        state: CallState::Running.into(),
+        ..CallStatus::default()
+    })]);
+    let client = client(&fake, issuing());
+
+    let refused = client
+        .call_status(call_id(), StatusRead::StateOnly)
+        .await
+        .expect_err("the op is no op id");
+
+    assert_eq!(
+        refused,
+        RpcFailed::Violated(ProtocolViolation::StatusOpNotAnOpId {
+            op: "Orders/Create".to_owned()
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_configured_with_no_endpoint_cannot_be_built() {
+    let error = Client::from_env()
+        .await
+        .expect_err("this suite runs without Ostrel's environment variables");
+
+    assert_eq!(
+        error.to_string(),
+        "`OSTREL_ENDPOINT` is required and names the gateway a caller reaches"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_of_a_gateway_whose_certificate_authority_cannot_be_read_cannot_be_built() {
+    let config = Config {
+        endpoint: "https://ostrel.ostrel.svc:7700"
+            .parse()
+            .expect("the test's own endpoint"),
+        token_endpoint: "https://ostrel.ostrel.svc:7700/oauth2/token"
+            .parse()
+            .expect("the test's own endpoint"),
+        credentials: Credentials::ClientSecret {
+            client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+            secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+        },
+        certificate_authority: Some(PathBuf::from("/no/such/authority.pem")),
+    };
+
+    let error = Client::connect(&config)
+        .await
+        .expect_err("the authority file does not exist");
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("cannot read the certificate authority in `/no/such/authority.pem`"),
+        "{error}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_of_a_streaming_call_before_an_accepted_one_breaks_the_protocol() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![Frame::Credits(
+        ostrel_proto::ostrel::gateway::v1::Credits { items: 4, bytes: 0 },
+    )])]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start(create())
+        .await
+        .expect_err("credits are no frame of a request-response call");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::UnexpectedFrame {
+                frame: crate::outcome::ServerFrameKind::Credits
+            }
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_a_draining_node_moves_before_accepting_it_is_never_sent_again() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Closing(vec![crate::test_support::moved("DRAINING")]),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"twice!"),
+        ]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start(create())
+        .await
+        .expect_err("a moved call that was never accepted has no call id to attach by");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Moved {
+                reason: "DRAINING".to_owned()
+            }
+        })
+    );
+    assert_eq!(fake.headers().len(), 1, "the call was submitted once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_names_itself_and_the_features_it_uses_on_every_rpc() {
+    assert_eq!(SDK_NAME, "ostrel-rust");
+    assert_eq!(SDK_VERSION, env!("CARGO_PKG_VERSION"));
+    assert_eq!(CAPABILITIES, "attach,moved,progress");
+}

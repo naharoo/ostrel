@@ -9,6 +9,7 @@ use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, Final, Outcome, Outc
 use crate::token::TokenError;
 
 pub use ostrel_proto::ostrel::gateway::v1::RejectReason;
+pub use tonic::Code;
 
 /// How a request-response call ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -242,8 +243,8 @@ pub enum Interruption {
 /// Why a call's stream carries no more frames, with no outcome of the call on it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StreamBroken {
-    #[error("the gateway ended the call's stream {code}: {message}")]
-    Rpc { code: String, message: String },
+    #[error("the gateway ended the call's stream {code:?}: {message}")]
+    Rpc { code: Code, message: String },
     #[error("the gateway closed the call's stream without a final frame")]
     Closed,
     #[error(

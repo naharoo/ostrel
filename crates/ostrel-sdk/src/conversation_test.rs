@@ -1,11 +1,12 @@
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted as AcceptedFrame, Credits, Item, invoke_server_frame,
+    Accepted as AcceptedFrame, BranchResult, Credits, Executed, Item, OutcomeCode,
 };
+use prost_types::Timestamp;
 use tokio::sync::mpsc::channel;
 use tokio::time::advance;
 
 use super::*;
-use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
+use crate::outcome::{Code, Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::test_support::{
     accepted, at, call_stream, carrying, declared, failed, keepalive, moved, progress, responded,
 };
@@ -40,15 +41,13 @@ async fn an_accepted_call_names_its_id_and_its_deadline() -> Result<(), Ended> {
 
 #[tokio::test(start_paused = true)]
 async fn an_accepted_call_reports_an_attachment_and_a_deprecated_op() -> Result<(), Ended> {
-    let mut conversation = reading(carrying(vec![invoke_server_frame::Frame::Accepted(
-        AcceptedFrame {
-            call_id: CALL.to_owned(),
-            attached: true,
-            deprecated: true,
-            deadline: Some(at(1_800_000_030).into()),
-            ..AcceptedFrame::default()
-        },
-    )]));
+    let mut conversation = reading(carrying(vec![Frame::Accepted(AcceptedFrame {
+        call_id: CALL.to_owned(),
+        attached: true,
+        deprecated: true,
+        deadline: Some(at(1_800_000_030).into()),
+        ..AcceptedFrame::default()
+    })]));
 
     let read = conversation.read().await?;
 
@@ -62,13 +61,11 @@ async fn an_accepted_call_reports_an_attachment_and_a_deprecated_op() -> Result<
 
 #[tokio::test(start_paused = true)]
 async fn an_accepted_call_whose_id_is_no_call_id_breaks_the_protocol() {
-    let mut conversation = reading(carrying(vec![invoke_server_frame::Frame::Accepted(
-        AcceptedFrame {
-            call_id: "not-a-call".to_owned(),
-            deadline: Some(at(1_800_000_030).into()),
-            ..AcceptedFrame::default()
-        },
-    )]));
+    let mut conversation = reading(carrying(vec![Frame::Accepted(AcceptedFrame {
+        call_id: "not-a-call".to_owned(),
+        deadline: Some(at(1_800_000_030).into()),
+        ..AcceptedFrame::default()
+    })]));
 
     assert_eq!(
         conversation.read().await,
@@ -80,13 +77,11 @@ async fn an_accepted_call_whose_id_is_no_call_id_breaks_the_protocol() {
 
 #[tokio::test(start_paused = true)]
 async fn an_accepted_call_without_a_deadline_breaks_the_protocol() {
-    let mut conversation = reading(carrying(vec![invoke_server_frame::Frame::Accepted(
-        AcceptedFrame {
-            call_id: CALL.to_owned(),
-            deadline: None,
-            ..AcceptedFrame::default()
-        },
-    )]));
+    let mut conversation = reading(carrying(vec![Frame::Accepted(AcceptedFrame {
+        call_id: CALL.to_owned(),
+        deadline: None,
+        ..AcceptedFrame::default()
+    })]));
 
     assert_eq!(
         conversation.read().await,
@@ -96,16 +91,14 @@ async fn an_accepted_call_without_a_deadline_breaks_the_protocol() {
 
 #[tokio::test(start_paused = true)]
 async fn an_accepted_call_whose_deadline_is_no_point_in_time_breaks_the_protocol() {
-    let mut conversation = reading(carrying(vec![invoke_server_frame::Frame::Accepted(
-        AcceptedFrame {
-            call_id: CALL.to_owned(),
-            deadline: Some(prost_types::Timestamp {
-                seconds: i64::MIN,
-                nanos: -1,
-            }),
-            ..AcceptedFrame::default()
-        },
-    )]));
+    let mut conversation = reading(carrying(vec![Frame::Accepted(AcceptedFrame {
+        call_id: CALL.to_owned(),
+        deadline: Some(Timestamp {
+            seconds: i64::MIN,
+            nanos: -1,
+        }),
+        ..AcceptedFrame::default()
+    })]));
 
     assert_eq!(
         conversation.read().await,
@@ -180,7 +173,7 @@ async fn a_stream_the_gateway_ends_with_a_status_is_broken() {
     assert_eq!(
         conversation.read().await,
         Err(Ended::Broken(StreamBroken::Rpc {
-            code: "UNAVAILABLE".to_owned(),
+            code: Code::Unavailable,
             message: "the node is draining".to_owned()
         }))
     );
@@ -225,20 +218,18 @@ async fn a_server_frame_that_carries_no_frame_breaks_the_protocol() {
 async fn no_frame_of_a_streaming_call_belongs_on_a_request_response_stream() {
     for (frame, kind) in [
         (
-            invoke_server_frame::Frame::Item(Item {
+            Frame::Item(Item {
                 seq: 1,
                 payload: b"an item".to_vec(),
             }),
             ServerFrameKind::Item,
         ),
         (
-            invoke_server_frame::Frame::Credits(Credits { items: 4, bytes: 0 }),
+            Frame::Credits(Credits { items: 4, bytes: 0 }),
             ServerFrameKind::Credits,
         ),
         (
-            invoke_server_frame::Frame::Branch(
-                ostrel_proto::ostrel::gateway::v1::BranchResult::default(),
-            ),
+            Frame::Branch(BranchResult::default()),
             ServerFrameKind::Branch,
         ),
     ] {

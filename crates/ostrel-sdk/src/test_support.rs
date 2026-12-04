@@ -1,19 +1,24 @@
 //! The call streams and frames the unit tests of this crate build, so each test says only what it is about.
 
+use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted, AppError, Executed, Final, InvokeServerFrame, Keepalive, Moved, Outcome, OutcomeCode,
-    Progress, invoke_server_frame,
+    Accepted, AppError, AttachHeader, CallHeader, CallStatus, CancelRequest, Executed, Final,
+    GetCallRequest, InvokeServerFrame, Keepalive, Moved, Outcome, OutcomeCode, Progress,
+    invoke_server_frame,
 };
 use tokio::sync::mpsc::{Receiver, Sender, channel};
-use tonic::Status;
+use tonic::{Code, Status};
 
-use crate::conversation::ServerFrames;
+use crate::conversation::{AcceptedCall, Conversation, ServerFrames};
+use crate::gateway::GatewayRpcs;
+use crate::token::AccessToken;
 
 /// The point in time the tests of this crate call their wall clock's now.
 pub(crate) const NOW: u64 = 1_800_000_000;
@@ -67,6 +72,30 @@ pub(crate) fn carrying(frames: Vec<invoke_server_frame::Frame>) -> ServerFrames 
     Box::pin(ReceivedFrames(received))
 }
 
+/// A call stream that carries exactly the frames it was given and then carries nothing more, without
+/// closing, as a gateway whose node died does.
+pub(crate) fn then_silent(frames: Vec<invoke_server_frame::Frame>) -> ServerFrames {
+    Box::pin(ThenSilent(
+        frames
+            .into_iter()
+            .map(|frame| InvokeServerFrame { frame: Some(frame) })
+            .collect(),
+    ))
+}
+
+struct ThenSilent(VecDeque<InvokeServerFrame>);
+
+impl Stream for ThenSilent {
+    type Item = Result<InvokeServerFrame, Status>;
+
+    fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match self.get_mut().0.pop_front() {
+            Some(frame) => Poll::Ready(Some(Ok(frame))),
+            None => Poll::Pending,
+        }
+    }
+}
+
 struct ReceivedFrames(Receiver<Result<InvokeServerFrame, Status>>);
 
 impl Stream for ReceivedFrames {
@@ -77,12 +106,191 @@ impl Stream for ReceivedFrames {
     }
 }
 
+/// What a gateway answers one `Invoke` or `Attach` with.
+pub(crate) enum Answer {
+    /// A stream carrying these frames, which then closes.
+    Closing(Vec<invoke_server_frame::Frame>),
+    /// A stream carrying these frames, which then carries nothing more without closing.
+    Silent(Vec<invoke_server_frame::Frame>),
+    /// No stream: the rpc itself failed.
+    Refused(Code, &'static str),
+}
+
+/// A gateway a test programs: the answer of each `Invoke`, `Attach`, `Cancel` and `GetCall`, and everything
+/// it was asked.
+#[derive(Default)]
+pub(crate) struct FakeGateway {
+    invokes: Mutex<VecDeque<Answer>>,
+    attaches: Mutex<VecDeque<Answer>>,
+    statuses: Mutex<VecDeque<Result<CallStatus, (Code, &'static str)>>>,
+    pub(crate) headers: Mutex<Vec<CallHeader>>,
+    pub(crate) attachments: Mutex<Vec<AttachHeader>>,
+    pub(crate) cancels: Mutex<Vec<CancelRequest>>,
+    pub(crate) reads: Mutex<Vec<GetCallRequest>>,
+    pub(crate) tokens: Mutex<Vec<String>>,
+    detachments: Mutex<Vec<Receiver<()>>>,
+}
+
+impl FakeGateway {
+    pub(crate) fn answering(answers: Vec<Answer>) -> Arc<Self> {
+        let gateway = Self::default();
+        *gateway.invokes.lock().expect("the test's own answers") = answers.into();
+        Arc::new(gateway)
+    }
+
+    pub(crate) fn attaching(self: &Arc<Self>, answers: Vec<Answer>) -> Arc<Self> {
+        *self.attaches.lock().expect("the test's own answers") = answers.into();
+        Arc::clone(self)
+    }
+
+    pub(crate) fn reporting(
+        self: &Arc<Self>,
+        statuses: Vec<Result<CallStatus, (Code, &'static str)>>,
+    ) -> Arc<Self> {
+        *self.statuses.lock().expect("the test's own statuses") = statuses.into();
+        Arc::clone(self)
+    }
+
+    pub(crate) fn headers(&self) -> Vec<CallHeader> {
+        self.headers.lock().expect("the test's own headers").clone()
+    }
+
+    pub(crate) fn attachments(&self) -> Vec<AttachHeader> {
+        self.attachments
+            .lock()
+            .expect("the test's own attachments")
+            .clone()
+    }
+
+    pub(crate) fn cancels(&self) -> Vec<CancelRequest> {
+        self.cancels.lock().expect("the test's own cancels").clone()
+    }
+
+    pub(crate) fn tokens(&self) -> Vec<String> {
+        self.tokens.lock().expect("the test's own tokens").clone()
+    }
+
+    /// How many of this gateway's streams their caller detached from.
+    pub(crate) fn detaches(&self) -> usize {
+        let mut detachments = self.detachments.lock().expect("the test's own detachments");
+        let mut detached = 0;
+        for signals in detachments.iter_mut() {
+            if signals.try_recv().is_ok() {
+                detached += 1;
+            }
+        }
+        detached
+    }
+
+    /// The rpcs of this gateway, each recording what it was asked and answering what the test programmed.
+    pub(crate) fn rpcs(self: &Arc<Self>) -> GatewayRpcs {
+        let invoked = Arc::clone(self);
+        let attached = Arc::clone(self);
+        let cancelled = Arc::clone(self);
+        let read = Arc::clone(self);
+        GatewayRpcs {
+            invoke: Arc::new(move |header, token| {
+                let gateway = Arc::clone(&invoked);
+                Box::pin(async move {
+                    gateway
+                        .headers
+                        .lock()
+                        .expect("the test's own headers")
+                        .push(header);
+                    gateway.remember(&token);
+                    gateway.stream(&gateway.invokes)
+                })
+            }),
+            attach: Arc::new(move |header, token| {
+                let gateway = Arc::clone(&attached);
+                Box::pin(async move {
+                    gateway
+                        .attachments
+                        .lock()
+                        .expect("the test's own attachments")
+                        .push(header);
+                    gateway.remember(&token);
+                    gateway.stream(&gateway.attaches)
+                })
+            }),
+            cancel: Arc::new(move |request, token| {
+                let gateway = Arc::clone(&cancelled);
+                Box::pin(async move {
+                    gateway
+                        .cancels
+                        .lock()
+                        .expect("the test's own cancels")
+                        .push(request);
+                    gateway.remember(&token);
+                    gateway.status()
+                })
+            }),
+            call_status: Arc::new(move |request, token| {
+                let gateway = Arc::clone(&read);
+                Box::pin(async move {
+                    gateway
+                        .reads
+                        .lock()
+                        .expect("the test's own reads")
+                        .push(request);
+                    gateway.remember(&token);
+                    gateway.status()
+                })
+            }),
+        }
+    }
+
+    fn remember(&self, token: &AccessToken) {
+        self.tokens
+            .lock()
+            .expect("the test's own tokens")
+            .push(token.expose().to_owned());
+    }
+
+    fn stream(&self, answers: &Mutex<VecDeque<Answer>>) -> Result<Conversation, Status> {
+        let answer = answers
+            .lock()
+            .expect("the test's own answers")
+            .pop_front()
+            .unwrap_or(Answer::Refused(Code::Unavailable, "no answer left"));
+        let frames = match answer {
+            Answer::Closing(frames) => carrying(frames),
+            Answer::Silent(frames) => then_silent(frames),
+            Answer::Refused(code, message) => return Err(Status::new(code, message)),
+        };
+        let (detach, signals) = channel(1);
+        self.detachments
+            .lock()
+            .expect("the test's own detachments")
+            .push(signals);
+        Ok(Conversation::new(frames, detach))
+    }
+
+    fn status(&self) -> Result<CallStatus, Status> {
+        self.statuses
+            .lock()
+            .expect("the test's own statuses")
+            .pop_front()
+            .unwrap_or(Err((Code::Unavailable, "no status left")))
+            .map_err(|(code, message)| Status::new(code, message))
+    }
+}
+
 pub(crate) fn accepted(call_id: CallId, deadline: SystemTime) -> invoke_server_frame::Frame {
-    invoke_server_frame::Frame::Accepted(Accepted {
+    invoke_server_frame::Frame::Accepted(accepted_frame(call_id, deadline))
+}
+
+/// The call a test's own handle waits on, read from the frame a gateway would have sent.
+pub(crate) fn accepted_call(call_id: CallId, deadline: SystemTime) -> AcceptedCall {
+    AcceptedCall::of(accepted_frame(call_id, deadline)).expect("the test's own accepted call")
+}
+
+fn accepted_frame(call_id: CallId, deadline: SystemTime) -> Accepted {
+    Accepted {
         call_id: call_id.to_string(),
         deadline: Some(deadline.into()),
         ..Accepted::default()
-    })
+    }
 }
 
 pub(crate) fn keepalive() -> invoke_server_frame::Frame {

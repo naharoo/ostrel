@@ -1,0 +1,248 @@
+use std::io;
+use std::path::PathBuf;
+
+use ostrel_proto::ostrel::gateway::v1::{CallHeader, CallStatus, CancelRequest, cancel_request};
+use tonic::Code;
+
+use super::*;
+use crate::backoff::ReconnectBackoff;
+use crate::config::{ClientId, ClientSecret, Credentials};
+use crate::test_support::{Answer, FakeGateway, NOW, at, responded};
+use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
+
+/// Every status code the gateway can answer an rpc with, so the ruling on each is stated once.
+const CODES: [Code; 17] = [
+    Code::Ok,
+    Code::Cancelled,
+    Code::Unknown,
+    Code::InvalidArgument,
+    Code::DeadlineExceeded,
+    Code::NotFound,
+    Code::AlreadyExists,
+    Code::PermissionDenied,
+    Code::ResourceExhausted,
+    Code::FailedPrecondition,
+    Code::Aborted,
+    Code::OutOfRange,
+    Code::Unimplemented,
+    Code::Internal,
+    Code::Unavailable,
+    Code::DataLoss,
+    Code::Unauthenticated,
+];
+
+/// A token source that issues a token named after how many it has issued.
+fn issuing_tokens(issued: &Arc<Mutex<u32>>) -> TokenSource {
+    let issued = Arc::clone(issued);
+    TokenSource {
+        read_file: Arc::new(|_path: PathBuf| {
+            Box::pin(async { Err(io::Error::other("no assertion in these tests")) })
+        }),
+        ask: Arc::new(move |_form| {
+            let issued = Arc::clone(&issued);
+            Box::pin(async move {
+                let mut count = issued.lock().expect("the test's own count");
+                *count += 1;
+                Ok(EndpointAnswer {
+                    status: 200,
+                    body: format!(r#"{{"access_token": "at-{count}", "expires_in": 900}}"#)
+                        .into_bytes(),
+                })
+            })
+        }),
+    }
+}
+
+fn no_tokens() -> TokenSource {
+    TokenSource {
+        read_file: Arc::new(|_path: PathBuf| {
+            Box::pin(async { Err(io::Error::other("no assertion in these tests")) })
+        }),
+        ask: Arc::new(|_form| {
+            Box::pin(async { Err(TokenError::UnexpectedStatus { status: 503 }) })
+        }),
+    }
+}
+
+fn credentials() -> Credentials {
+    Credentials::ClientSecret {
+        client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+    }
+}
+
+fn gateway(rpcs: GatewayRpcs, source: TokenSource) -> Gateway {
+    Gateway::new(
+        rpcs,
+        ClientTokens::new(credentials(), source),
+        ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
+        Arc::new(|| at(NOW)),
+    )
+}
+
+fn cancelling() -> CancelRequest {
+    CancelRequest {
+        selector: Some(cancel_request::Selector::CallId(
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+        )),
+        reason: "the user aborted".to_owned(),
+        on_behalf_of: String::new(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_rpc_carries_the_client_s_access_token() -> Result<(), RpcFailed> {
+    let issued = Arc::new(Mutex::new(0));
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![responded(b"the response")])])
+        .reporting(vec![Ok(CallStatus::default())]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
+
+    gateway.invoke(CallHeader::default()).await?;
+    gateway.cancel(cancelling()).await?;
+
+    assert_eq!(fake.tokens(), vec!["at-1".to_owned(), "at-1".to_owned()]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_rpc_the_gateway_answers_unauthenticated_runs_once_more_with_a_renewed_token()
+-> Result<(), RpcFailed> {
+    let issued = Arc::new(Mutex::new(0));
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unauthenticated, "the token expired"),
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
+
+    gateway.invoke(CallHeader::default()).await?;
+
+    assert_eq!(fake.tokens(), vec!["at-1".to_owned(), "at-2".to_owned()]);
+    assert_eq!(*issued.lock().expect("the test's own count"), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_unauthenticated_answer_reaches_the_caller_rather_than_looping() {
+    let issued = Arc::new(Mutex::new(0));
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unauthenticated, "the client is disabled"),
+        Answer::Refused(Code::Unauthenticated, "the client is disabled"),
+        Answer::Closing(vec![responded(b"the response")]),
+    ]);
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
+
+    let refused = gateway
+        .invoke(CallHeader::default())
+        .await
+        .expect_err("the gateway refuses the renewed token too");
+
+    assert_eq!(
+        refused,
+        RpcFailed::Refused {
+            code: Code::Unauthenticated,
+            message: "the client is disabled".to_owned()
+        }
+    );
+    assert_eq!(fake.tokens().len(), 2, "the rpc is started exactly twice");
+    assert_eq!(*issued.lock().expect("the test's own count"), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_rpc_of_a_caller_that_has_no_token_never_reaches_the_gateway() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![responded(b"the response")])]);
+    let gateway = gateway(fake.rpcs(), no_tokens());
+
+    let refused = gateway
+        .invoke(CallHeader::default())
+        .await
+        .expect_err("the token endpoint issues nothing");
+
+    assert_eq!(
+        refused,
+        RpcFailed::NoToken(TokenError::UnexpectedStatus { status: 503 })
+    );
+    assert_eq!(fake.headers().len(), 0, "nothing is sent without a token");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_rpc_the_gateway_refuses_reports_the_status_it_answered() {
+    let fake = FakeGateway::answering(vec![Answer::Refused(
+        Code::Unavailable,
+        "the node is draining",
+    )]);
+    let issued = Arc::new(Mutex::new(0));
+    let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
+
+    let refused = gateway
+        .invoke(CallHeader::default())
+        .await
+        .expect_err("the node is draining");
+
+    assert_eq!(
+        refused,
+        RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "the node is draining".to_owned()
+        }
+    );
+    assert_eq!(
+        refused.to_string(),
+        "the gateway answered Unavailable: the node is draining"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rpc_that_cannot_get_a_token_names_the_reason() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(fake.rpcs(), no_tokens());
+
+    let refused = gateway
+        .cancel(cancelling())
+        .await
+        .expect_err("the token endpoint issues nothing");
+
+    assert_eq!(
+        refused.to_string(),
+        "the caller has no access token: the token endpoint answered 503, which is no token \
+         response"
+    );
+}
+
+#[test]
+fn only_a_status_a_later_attempt_may_pass_is_worth_trying_again() {
+    let transient: Vec<(Code, bool)> = CODES
+        .into_iter()
+        .map(|code| (code, is_transient(code)))
+        .collect();
+
+    assert_eq!(
+        transient,
+        vec![
+            (Code::Ok, false),
+            (Code::Cancelled, false),
+            (Code::Unknown, true),
+            (Code::InvalidArgument, false),
+            (Code::DeadlineExceeded, true),
+            (Code::NotFound, false),
+            (Code::AlreadyExists, false),
+            (Code::PermissionDenied, false),
+            (Code::ResourceExhausted, true),
+            (Code::FailedPrecondition, false),
+            (Code::Aborted, true),
+            (Code::OutOfRange, false),
+            (Code::Unimplemented, false),
+            (Code::Internal, true),
+            (Code::Unavailable, true),
+            (Code::DataLoss, false),
+            (Code::Unauthenticated, false),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gateway_reads_the_time_from_the_clock_it_was_built_with() {
+    let fake = FakeGateway::answering(Vec::new());
+    let issued = Arc::new(Mutex::new(0));
+
+    assert_eq!(gateway(fake.rpcs(), issuing_tokens(&issued)).now(), at(NOW));
+}
