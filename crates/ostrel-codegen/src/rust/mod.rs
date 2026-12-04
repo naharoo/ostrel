@@ -542,15 +542,18 @@ fn declared_error(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<St
         }));
         lines.push("}".to_owned());
     }
-    lines.extend([
-        String::new(),
-        format!("impl fmt::Display for {error} {{"),
-        "    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {".to_owned(),
-    ]);
+    lines.push(String::new());
+    lines.push(format!("impl fmt::Display for {error} {{"));
     if op.declared_errors().is_empty() {
-        lines.push("        match *self {}".to_owned());
+        lines.extend([
+            "    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {".to_owned(),
+            "        match *self {}".to_owned(),
+        ]);
     } else {
-        lines.push("        match self {".to_owned());
+        lines.extend([
+            "    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {".to_owned(),
+            "        match self {".to_owned(),
+        ]);
         for declared in op.declared_errors() {
             lines.extend([
                 format!("            Self::{}(_) => {{", variant_of(declared)),
