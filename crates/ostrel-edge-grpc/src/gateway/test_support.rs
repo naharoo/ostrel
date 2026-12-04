@@ -103,10 +103,7 @@ pub(crate) async fn access_token() -> String {
 
 /// The support window of the fixture's release, whose minor leaves room for every band below it.
 pub(crate) fn support_window() -> SupportWindow {
-    SupportWindow::new(
-        "1.9.0".parse().expect("a version"),
-        &SdkConfig::default(),
-    )
+    SupportWindow::new("1.9.0".parse().expect("a version"), &SdkConfig::default())
 }
 
 pub(crate) fn node_id() -> NodeId {

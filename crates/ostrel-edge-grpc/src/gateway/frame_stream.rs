@@ -70,6 +70,14 @@ impl<T> Stream for FrameStream<T> {
     }
 }
 
+/// A call stream that carries one frame and closes, which an RPC refused before its first client frame
+/// answers with.
+pub async fn single_frame<T>(frame: T) -> FrameStream<T> {
+    let (sink, stream) = frame_channel();
+    sink.end_with(frame).await;
+    stream
+}
+
 /// The next frame of a stream, which `futures_core::Stream` has no method of its own for.
 pub async fn next_frame<S: Stream + Unpin>(frames: &mut S) -> Option<S::Item> {
     std::future::poll_fn(|context| Pin::new(&mut *frames).poll_next(context)).await

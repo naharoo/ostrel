@@ -18,6 +18,10 @@ use crate::admission::custom_metadata::MetadataViolation;
 use crate::policy_snapshot::UnrepresentableDuration;
 use crate::supported_semantics::UnsupportedFeature;
 
+/// What a caller whose SDK this release of Ostrel no longer serves is told. Which SDK it was reaches the
+/// node's log, not the caller, which sent it.
+const SDK_UNSUPPORTED: &str = "the sdk of this request is older than this release of Ostrel serves";
+
 /// Why a call was rejected before it reached the Backend.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rejection {
@@ -28,6 +32,8 @@ pub enum Rejection {
     TenantUnresolved(TenantUnresolved),
     UnknownOp,
     OpNotExposed,
+    /// The SDK the request comes from is older than this release of Ostrel serves.
+    SdkUnsupported,
     OpInvalid,
     ExpressionUncompilable {
         field: PolicyField,
@@ -67,6 +73,7 @@ impl Rejection {
             | Self::UserTokenRequired
             | Self::UserTokenUnsupported => RejectReason::Unauthenticated,
             Self::UnknownOp | Self::OpNotExposed => RejectReason::NotFound,
+            Self::SdkUnsupported => RejectReason::SdkUnsupported,
             Self::OpInvalid
             | Self::ExpressionUncompilable { .. }
             | Self::PolicyUnrepresentable(_) => RejectReason::PolicyInvalid,
@@ -122,6 +129,7 @@ impl Rejection {
             | Self::TenantUnresolved(_)
             | Self::UnknownOp
             | Self::OpNotExposed
+            | Self::SdkUnsupported
             | Self::OpInvalid
             | Self::PayloadMissing
             | Self::PermissionDenied(_)
@@ -147,6 +155,7 @@ impl fmt::Display for Rejection {
             Self::UserTokenUnsupported => f.write_str("user tokens are not supported yet"),
             Self::TenantUnresolved(_) => f.write_str("the caller's tenant could not be resolved"),
             Self::UnknownOp | Self::OpNotExposed => f.write_str("unknown op"),
+            Self::SdkUnsupported => f.write_str(SDK_UNSUPPORTED),
             Self::OpInvalid => f.write_str("the op is invalid under the current configuration"),
             Self::ExpressionUncompilable { field, .. } => write!(
                 f,

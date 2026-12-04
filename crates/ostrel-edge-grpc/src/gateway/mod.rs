@@ -18,20 +18,24 @@ mod test_support;
 use std::time::Duration;
 
 use ostrel_core::admission::caller::Caller;
+use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::CallRefused;
 use ostrel_core::cancellation::CancelResult;
+use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_proto::identifiers::{CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
     AttachClientFrame, CallStatus, CancelRequest, CancelResponse, GetCallRequest,
     InvokeClientFrame, InvokeServerFrame, SessionClientFrame, SessionServerFrame, cancel_request,
 };
+use tonic::metadata::MetadataMap;
 use tonic::{Request, Response, Status, Streaming};
 
 use self::authentication::{AuthenticatedCaller, CallerAuthentication};
 use self::call_status::call_status;
 use self::drain::DrainSignal;
-use self::frame_stream::FrameStream;
+use self::frame_stream::{FrameStream, single_frame};
+use self::frames::final_outcome;
 use self::status::{ProtocolViolation, parse_call_id, parse_cancel_reason, rejection_status};
 use self::use_cases::CallUseCases;
 
@@ -52,6 +56,8 @@ pub struct GatewayService {
     pub calls: CallUseCases,
     pub authentication: CallerAuthentication,
     pub drain: DrainSignal,
+    /// The SDKs this release serves, which every RPC of this Listener is asked for.
+    pub sdks: SupportWindow,
     /// The node that admits the calls of this Listener.
     pub node_id: NodeId,
     /// How often an open call stream carries a `Keepalive`
@@ -67,7 +73,19 @@ pub fn server(service: GatewayService) -> GatewayServer<GatewayService> {
         .max_encoding_message_size(MAX_MESSAGE_BYTES)
 }
 
+/// The metadata every RPC names the SDK it comes from in.
+const SDK: &str = "ostrel-sdk";
+
 impl GatewayService {
+    /// How this release treats the SDK of the RPC, which the core decides and refuses. A metadata value
+    /// this node cannot read names no SDK, which is a release the window cannot be applied to.
+    fn sdk(&self, metadata: &MetadataMap) -> Result<SdkSupport, Rejection> {
+        let named = metadata
+            .get(SDK)
+            .and_then(|identification| identification.to_str().ok());
+        self.sdks.admitted(named)
+    }
+
     /// The party a request acts for, or the status it is refused with.
     fn party(
         &self,
@@ -104,6 +122,9 @@ impl Gateway for GatewayService {
     ) -> Result<Response<Self::InvokeStream>, Status> {
         let (metadata, _extensions, frames) = request.into_parts();
         let authenticated = self.authentication.authenticate(&metadata)?;
+        if let Err(rejection) = self.sdk(&metadata) {
+            return Ok(Response::new(refused_call(rejection).await));
+        }
         let stream = invoke::serve(self, authenticated, Box::pin(frames)).await?;
         Ok(Response::new(stream))
     }
@@ -114,6 +135,9 @@ impl Gateway for GatewayService {
     ) -> Result<Response<Self::AttachStream>, Status> {
         let (metadata, _extensions, frames) = request.into_parts();
         let authenticated = self.authentication.authenticate(&metadata)?;
+        if let Err(rejection) = self.sdk(&metadata) {
+            return Ok(Response::new(refused_call(rejection).await));
+        }
         let stream = attach::serve(self, authenticated, Box::pin(frames)).await?;
         Ok(Response::new(stream))
     }
@@ -126,6 +150,8 @@ impl Gateway for GatewayService {
     ) -> Result<Response<CancelResponse>, Status> {
         let (metadata, _extensions, request) = request.into_parts();
         let authenticated = self.authentication.authenticate(&metadata)?;
+        self.sdk(&metadata)
+            .map_err(|rejection| rejection_status(&rejection))?;
         let party = self.party(&authenticated, &request.on_behalf_of)?;
         let call_id = Self::selected_call(&request)?;
         let reason =
@@ -152,6 +178,8 @@ impl Gateway for GatewayService {
     ) -> Result<Response<CallStatus>, Status> {
         let (metadata, _extensions, request) = request.into_parts();
         let authenticated = self.authentication.authenticate(&metadata)?;
+        self.sdk(&metadata)
+            .map_err(|rejection| rejection_status(&rejection))?;
         let party = self.party(&authenticated, &request.on_behalf_of)?;
         let call_id = parse_call_id(&request.call_id).map_err(|not_a_call| not_a_call.status())?;
         let lookup = (self.calls.look_up)(party, call_id).await;
@@ -168,6 +196,16 @@ impl Gateway for GatewayService {
     ) -> Result<Response<Self::SessionStream>, Status> {
         Err(Status::unimplemented(RESPONDER_SESSIONS))
     }
+}
+
+/// The call stream of an RPC refused before its first client frame: one `Final` frame, and the RPC then
+/// completes `OK` as every call that carries an outcome does.
+async fn refused_call(rejection: Rejection) -> FrameStream<InvokeServerFrame> {
+    single_frame(final_outcome(
+        AdmissionError::Rejected(rejection).outcome(),
+        &[],
+    ))
+    .await
 }
 
 #[cfg(test)]
