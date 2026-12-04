@@ -280,3 +280,10 @@ async fn detaching_tells_the_gateway_the_caller_stops_waiting() {
     assert_eq!(signals.recv().await, Some(()));
     assert_eq!(signals.recv().await, None, "the stream then closes");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_conversation_prints_itself_without_the_frames_it_carries() {
+    let conversation = reading(carrying(Vec::new()));
+
+    assert_eq!(format!("{conversation:?}"), "Conversation");
+}

@@ -1,4 +1,3 @@
-use std::io;
 use std::path::PathBuf;
 
 use ostrel_proto::ostrel::gateway::v1::{CallHeader, CallStatus, CancelRequest, cancel_request};
@@ -7,8 +6,9 @@ use tonic::Code;
 use super::*;
 use crate::backoff::ReconnectBackoff;
 use crate::config::{ClientId, ClientSecret, Credentials};
+use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
 use crate::snapshot::CallState;
-use crate::test_support::{Answer, FakeGateway, NOW, at, responded};
+use crate::test_support::{Answer, FakeGateway, NOW, at, no_assertion, responded};
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
 /// Every status code the gateway can answer an rpc with, so the ruling on each is stated once.
@@ -36,9 +36,7 @@ const CODES: [Code; 17] = [
 fn issuing_tokens(issued: &Arc<Mutex<u32>>) -> TokenSource {
     let issued = Arc::clone(issued);
     TokenSource {
-        read_file: Arc::new(|_path: PathBuf| {
-            Box::pin(async { Err(io::Error::other("no assertion in these tests")) })
-        }),
+        read_file: no_assertion(),
         ask: Arc::new(move |_form| {
             let issued = Arc::clone(&issued);
             Box::pin(async move {
@@ -56,12 +54,18 @@ fn issuing_tokens(issued: &Arc<Mutex<u32>>) -> TokenSource {
 
 fn no_tokens() -> TokenSource {
     TokenSource {
-        read_file: Arc::new(|_path: PathBuf| {
-            Box::pin(async { Err(io::Error::other("no assertion in these tests")) })
-        }),
+        read_file: no_assertion(),
         ask: Arc::new(|_form| {
             Box::pin(async { Err(TokenError::UnexpectedStatus { status: 503 }) })
         }),
+    }
+}
+
+/// A federated client whose assertion no platform projected.
+fn federated() -> Credentials {
+    Credentials::Federation {
+        assertion_file: PathBuf::from("/var/run/secrets/ostrel/token"),
+        client_id: None,
     }
 }
 
@@ -73,9 +77,13 @@ fn credentials() -> Credentials {
 }
 
 fn gateway(rpcs: GatewayRpcs, source: TokenSource) -> Gateway {
+    of_client(rpcs, source, credentials())
+}
+
+fn of_client(rpcs: GatewayRpcs, source: TokenSource, credentials: Credentials) -> Gateway {
     Gateway::new(
         rpcs,
-        ClientTokens::new(credentials(), source),
+        ClientTokens::new(credentials, source),
         ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
         Arc::new(|| at(NOW)),
     )
@@ -251,4 +259,50 @@ async fn a_gateway_reads_the_time_from_the_clock_it_was_built_with() {
     let issued = Arc::new(Mutex::new(0));
 
     assert_eq!(gateway(fake.rpcs(), issuing_tokens(&issued)).now(), at(NOW));
+}
+
+#[test]
+fn every_way_an_rpc_can_fail_before_a_call_was_accepted_says_what_the_caller_may_conclude() {
+    assert_eq!(
+        RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "the node is draining".to_owned()
+        }
+        .before_accepted(),
+        Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc {
+                code: Code::Unavailable,
+                message: "the node is draining".to_owned()
+            }
+        }
+    );
+    assert_eq!(
+        RpcFailed::NoToken(TokenError::UnexpectedStatus { status: 503 }).before_accepted(),
+        Interruption::Unauthenticated {
+            cause: TokenError::UnexpectedStatus { status: 503 }
+        }
+    );
+    assert_eq!(
+        RpcFailed::Violated(ProtocolViolation::EmptyFrame).before_accepted(),
+        Interruption::Protocol(ProtocolViolation::EmptyFrame)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_rpc_of_a_federated_client_whose_assertion_is_not_projected_sends_nothing() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![responded(b"never")])]);
+    let issued = Arc::new(Mutex::new(0));
+    let gateway = of_client(fake.rpcs(), issuing_tokens(&issued), federated());
+
+    let refused = gateway
+        .invoke(CallHeader::default())
+        .await
+        .expect_err("nothing is projected");
+
+    assert_eq!(
+        refused.to_string(),
+        "the caller has no access token: cannot read the client assertion from \
+         `/var/run/secrets/ostrel/token`: entity not found"
+    );
+    assert_eq!(fake.headers().len(), 0);
 }

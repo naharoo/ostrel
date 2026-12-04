@@ -1,5 +1,3 @@
-use std::io;
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use ostrel_proto::ostrel::gateway::v1::{
@@ -18,8 +16,8 @@ use crate::gateway::Gateway;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, StreamBroken};
 use crate::snapshot::CallState;
 use crate::test_support::{
-    Answer, FakeGateway, NOW, accepted, accepted_call, at, carrying, failed, keepalive, moved,
-    progress, responded, then_silent,
+    Answer, FakeGateway, NOW, accepted, accepted_call, at, carrying, failed, keepalive, logging,
+    moved, no_assertion, progress, responded, then_silent,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -39,9 +37,7 @@ fn tokens() -> ClientTokens {
             secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
         },
         TokenSource {
-            read_file: Arc::new(|_path: PathBuf| {
-                Box::pin(async { Err(io::Error::other("no assertion in these tests")) })
-            }),
+            read_file: no_assertion(),
             ask: Arc::new(|_form| {
                 Box::pin(async {
                     Ok(EndpointAnswer {
@@ -61,9 +57,7 @@ fn no_tokens() -> ClientTokens {
             secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
         },
         TokenSource {
-            read_file: Arc::new(|_path: PathBuf| {
-                Box::pin(async { Err(io::Error::other("no assertion in these tests")) })
-            }),
+            read_file: no_assertion(),
             ask: Arc::new(|_form| {
                 Box::pin(async { Err(TokenError::UnexpectedStatus { status: 503 }) })
             }),
@@ -155,6 +149,7 @@ async fn progress_and_keepalives_do_not_end_the_wait() {
 #[tokio::test(start_paused = true)]
 async fn a_call_whose_stream_breaks_after_it_was_accepted_re_attaches_with_the_remaining_deadline()
 {
+    logging();
     let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
         accepted(call_id(), at(DEADLINE)),
         responded(b"the response"),
@@ -266,6 +261,7 @@ async fn a_call_whose_deadline_has_passed_never_re_attaches() {
 
 #[tokio::test(start_paused = true)]
 async fn a_re_attach_the_gateway_refuses_for_a_transient_reason_is_tried_again() {
+    logging();
     let fake = FakeGateway::answering(Vec::new()).attaching(vec![
         Answer::Refused(Code::Unavailable, "the node is draining"),
         Answer::Closing(vec![
@@ -434,4 +430,80 @@ async fn a_call_that_failed_on_its_own_stream_is_not_re_attached() {
     assert_eq!(failure.code(), OutcomeCode::ResponderFailed);
     assert_eq!(failure.interruption(), None, "Ostrel decided it");
     assert_eq!(fake.attachments().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handle_reports_an_attachment_and_a_deprecated_op() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, then_silent(Vec::new()));
+
+    assert!(!handle.attached());
+    assert!(!handle.is_deprecated());
+    assert!(
+        format!("{handle:?}").contains(CALL),
+        "a handle prints the call it is on: {handle:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_re_attach_the_gateway_never_answers_ends_at_the_call_s_deadline() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::NeverAnswers]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    let completion = handle.result().await;
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a re-attach that never answered ended the call, got {completion:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::DeadlineExceeded);
+    assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
+}
+
+#[test]
+fn only_a_refusal_a_later_re_attach_may_pass_is_tried_again() {
+    assert_eq!(
+        retry_of(RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "the node is draining".to_owned()
+        }),
+        Retry::Again
+    );
+    assert_eq!(
+        retry_of(RpcFailed::Refused {
+            code: Code::PermissionDenied,
+            message: "the caller may not attach".to_owned()
+        }),
+        Retry::Never(Interruption::Reattach {
+            cause: StreamBroken::Rpc {
+                code: Code::PermissionDenied,
+                message: "the caller may not attach".to_owned()
+            }
+        })
+    );
+    assert_eq!(
+        retry_of(RpcFailed::NoToken(TokenError::UnexpectedStatus {
+            status: 503
+        })),
+        Retry::Never(Interruption::Unauthenticated {
+            cause: TokenError::UnexpectedStatus { status: 503 }
+        })
+    );
+    assert_eq!(
+        retry_of(RpcFailed::Violated(ProtocolViolation::EmptyFrame)),
+        Retry::Never(Interruption::Protocol(ProtocolViolation::EmptyFrame))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn detaching_from_a_stream_the_gateway_already_closed_affects_nothing() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, signals) = waiting_on(gateway, carrying(Vec::new()));
+    drop(signals);
+
+    handle.detach().await;
+
+    assert_eq!(fake.cancels().len(), 0);
 }

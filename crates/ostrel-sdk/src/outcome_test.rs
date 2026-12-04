@@ -428,3 +428,44 @@ fn a_call_error_that_carries_a_failure_reports_the_execution_of_that_failure() {
          frame of the call's stream carries no frame"
     );
 }
+
+#[test]
+fn a_failure_whose_outcome_said_nothing_more_reports_only_its_code_and_its_execution() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            code: OutcomeCode::Overloaded.into(),
+            executed: Executed::No.into(),
+            ..Outcome::default()
+        },
+        &[],
+    ));
+
+    let Completion::Failed(failure) = completion else {
+        panic!("an overloaded call is a failure, got {completion:?}");
+    };
+    assert_eq!(
+        failure.to_string(),
+        "the call ended OVERLOADED, executed NO"
+    );
+}
+
+#[test]
+fn a_failure_the_sdk_stood_in_for_carries_the_interruption_as_its_source() {
+    let failure = Failure::interrupted(Interruption::DeadlinePassed);
+
+    let source = std::error::Error::source(&failure).expect("the interruption is its source");
+    assert_eq!(
+        source.to_string(),
+        "the call's deadline passed while the sdk was re-attaching to it"
+    );
+}
+
+#[test]
+fn a_failure_ostrel_decided_has_no_source() {
+    let completion = Completion::of_final(ended(outcome(OutcomeCode::Cancelled), &[]));
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a cancelled call is a failure, got {completion:?}");
+    };
+    assert!(std::error::Error::source(&failure).is_none());
+}
