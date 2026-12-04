@@ -24,16 +24,15 @@ impl Switch {
         }
     }
 
-    /// Resolves once the switch is flipped, which is what every loop of the group selects on. A task whose
-    /// switch is gone is gone with it, so it stops too.
+    /// Resolves once the switch is flipped, which is what every loop of the group selects on.
     pub fn signal(&self) -> impl Future<Output = ()> + Send + 'static {
-        let mut flipped = self.stop.subscribe();
-        async move {
-            while !*flipped.borrow_and_update() {
-                if flipped.changed().await.is_err() {
-                    return;
-                }
-            }
+        self.stopper().signal()
+    }
+
+    /// The switch as a loop watches it, which holds no borrow of the switch itself.
+    pub fn stopper(&self) -> Stopper {
+        Stopper {
+            flipped: self.stop.subscribe(),
         }
     }
 
@@ -47,6 +46,13 @@ impl Switch {
         let _was = self.stop.send_replace(true);
     }
 
+    /// Flips the switch and waits for every task of the group, however long they take. The ops port stops
+    /// this way, after the drain, because nothing is waiting for it any more.
+    pub async fn flip_and_join(self) {
+        self.flip();
+        let _in_time = self.joined(Duration::MAX).await;
+    }
+
     /// Waits for every task of the group, at most `within`; answers whether the wait ran out. A task still
     /// running then is abandoned, which is what `within` is for.
     async fn joined(mut self, within: Duration) -> bool {
@@ -55,6 +61,26 @@ impl Switch {
         })
         .await
         .is_err()
+    }
+}
+
+/// One switch as the loops it stops watch it. A loop whose switch is gone is gone with it, so it stops too.
+#[derive(Clone)]
+pub struct Stopper {
+    flipped: watch::Receiver<bool>,
+}
+
+impl Stopper {
+    /// Resolves once the switch is flipped.
+    pub fn signal(self) -> impl Future<Output = ()> + Send + 'static {
+        let mut flipped = self.flipped;
+        async move {
+            while !*flipped.borrow_and_update() {
+                if flipped.changed().await.is_err() {
+                    return;
+                }
+            }
+        }
     }
 }
 
