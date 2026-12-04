@@ -1,0 +1,434 @@
+use std::io;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use ostrel_proto::ostrel::gateway::v1::{
+    Accepted as AcceptedFrame, CallStatus, Executed, OutcomeCode, cancel_request,
+    invoke_server_frame::Frame,
+};
+use tokio::sync::mpsc::{Receiver, channel};
+use tokio::time::Duration;
+use tonic::Code;
+
+use super::*;
+use crate::backoff::{Draw, ReconnectBackoff};
+use crate::config::{ClientId, ClientSecret, Credentials};
+use crate::conversation::{Conversation, KEEPALIVE_INTERVAL, MISSED_KEEPALIVES};
+use crate::gateway::Gateway;
+use crate::outcome::{Completion, Interruption, ProtocolViolation, StreamBroken};
+use crate::test_support::{
+    Answer, FakeGateway, NOW, accepted, accepted_call, at, carrying, failed, keepalive, moved,
+    progress, responded, then_silent,
+};
+use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
+
+const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+const ANOTHER_CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e70";
+/// Thirty seconds after the tests' own now, which is the deadline every accepted call below carries.
+const DEADLINE: u64 = NOW + 30;
+
+fn call_id() -> CallId {
+    CALL.parse().expect("the test's own call id")
+}
+
+fn tokens() -> ClientTokens {
+    ClientTokens::new(
+        Credentials::ClientSecret {
+            client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+            secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+        },
+        TokenSource {
+            read_file: Arc::new(|_path: PathBuf| {
+                Box::pin(async { Err(io::Error::other("no assertion in these tests")) })
+            }),
+            ask: Arc::new(|_form| {
+                Box::pin(async {
+                    Ok(EndpointAnswer {
+                        status: 200,
+                        body: br#"{"access_token": "at-1", "expires_in": 900}"#.to_vec(),
+                    })
+                })
+            }),
+        },
+    )
+}
+
+fn no_tokens() -> ClientTokens {
+    ClientTokens::new(
+        Credentials::ClientSecret {
+            client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+            secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+        },
+        TokenSource {
+            read_file: Arc::new(|_path: PathBuf| {
+                Box::pin(async { Err(io::Error::other("no assertion in these tests")) })
+            }),
+            ask: Arc::new(|_form| {
+                Box::pin(async { Err(TokenError::UnexpectedStatus { status: 503 }) })
+            }),
+        },
+    )
+}
+
+/// A backoff that records the window every wait was drawn below and waits the whole of it.
+fn recording(windows: &Arc<Mutex<Vec<Duration>>>) -> ReconnectBackoff {
+    let seen = Arc::clone(windows);
+    let draw: Draw = Arc::new(move |window| {
+        seen.lock().expect("the test's own windows").push(window);
+        window
+    });
+    ReconnectBackoff::drawn_by(draw)
+}
+
+fn gateway(
+    fake: &Arc<FakeGateway>,
+    backoff: ReconnectBackoff,
+    tokens: ClientTokens,
+) -> Arc<Gateway> {
+    Arc::new(Gateway::new(
+        fake.rpcs(),
+        tokens,
+        backoff,
+        Arc::new(|| at(NOW)),
+    ))
+}
+
+fn no_wait() -> ReconnectBackoff {
+    ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO))
+}
+
+/// A handle on a call Ostrel accepted, waiting on `frames`, with the detaches of that stream.
+fn waiting_on(gateway: Arc<Gateway>, frames: ServerFrames) -> (CallHandle, Receiver<()>) {
+    let (detach, signals) = channel(1);
+    let handle = CallHandle::accepted(
+        gateway,
+        accepted_call(call_id(), at(DEADLINE)),
+        Conversation::new(frames, detach),
+    );
+    (handle, signals)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handle_names_the_call_Ostrel_accepted() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    assert_eq!(handle.call_id(), call_id());
+    assert_eq!(handle.deadline(), at(DEADLINE));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_stream_carries_its_final_frame_answers_with_it() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(vec![responded(b"the response")]));
+
+    assert_eq!(
+        handle.result().await,
+        Completion::Response(b"the response".to_vec())
+    );
+    assert_eq!(fake.attachments().len(), 0, "nothing re-attached");
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_and_keepalives_do_not_end_the_wait() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(
+        gateway,
+        carrying(vec![
+            progress(),
+            keepalive(),
+            progress(),
+            responded(b"the response"),
+        ]),
+    );
+
+    assert_eq!(
+        handle.result().await,
+        Completion::Response(b"the response".to_vec())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_stream_breaks_after_it_was_accepted_re_attaches_with_the_remaining_deadline()
+{
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        responded(b"the response"),
+    ])]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    assert_eq!(
+        handle.result().await,
+        Completion::Response(b"the response".to_vec())
+    );
+    let attachments = fake.attachments();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].call_id, CALL);
+    assert_eq!(
+        attachments[0].timeout,
+        Some(prost_types::Duration {
+            seconds: 30,
+            nanos: 0
+        }),
+        "what is left of the original deadline"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_moved_call_re_attaches_rather_than_failing() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        responded(b"the response"),
+    ])]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(vec![moved("DRAINING")]));
+
+    assert_eq!(
+        handle.result().await,
+        Completion::Response(b"the response".to_vec())
+    );
+    assert_eq!(fake.attachments().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_misses_three_keepalives_re_attaches() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        responded(b"the response"),
+    ])]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, then_silent(Vec::new()));
+
+    assert_eq!(
+        handle.result().await,
+        Completion::Response(b"the response".to_vec())
+    );
+    assert_eq!(
+        fake.attachments().len(),
+        1,
+        "the silence of {MISSED_KEEPALIVES} keepalives of {KEEPALIVE_INTERVAL:?} broke the stream"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_re_attach_of_one_call_waits_in_a_wider_window_than_the_last() {
+    let windows = Arc::new(Mutex::new(Vec::new()));
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![
+        Answer::Closing(Vec::new()),
+        Answer::Closing(Vec::new()),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"the response"),
+        ]),
+    ]);
+    let gateway = gateway(&fake, recording(&windows), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    assert_eq!(
+        handle.result().await,
+        Completion::Response(b"the response".to_vec())
+    );
+    assert_eq!(
+        *windows.lock().expect("the test's own windows"),
+        vec![
+            Duration::from_millis(100),
+            Duration::from_millis(200),
+            Duration::from_millis(400),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_deadline_has_passed_never_re_attaches() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = Arc::new(Gateway::new(
+        fake.rpcs(),
+        tokens(),
+        no_wait(),
+        Arc::new(|| at(DEADLINE)),
+    ));
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    let completion = handle.result().await;
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a call whose deadline passed failed, got {completion:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::DeadlineExceeded);
+    assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
+    assert_eq!(fake.attachments().len(), 0, "nothing was attached");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_re_attach_the_gateway_refuses_for_a_transient_reason_is_tried_again() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![
+        Answer::Refused(Code::Unavailable, "the node is draining"),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"the response"),
+        ]),
+    ]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    assert_eq!(
+        handle.result().await,
+        Completion::Response(b"the response".to_vec())
+    );
+    assert_eq!(fake.attachments().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_re_attach_the_gateway_refuses_for_good_reaches_the_caller() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Refused(
+        Code::PermissionDenied,
+        "the caller may not attach",
+    )]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    let completion = handle.result().await;
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a refused re-attach failed the call, got {completion:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Reattach {
+            cause: StreamBroken::Rpc {
+                code: Code::PermissionDenied,
+                message: "the caller may not attach".to_owned()
+            }
+        })
+    );
+    assert_eq!(fake.attachments().len(), 1, "it was tried once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_cannot_authenticate_a_re_attach_reports_it() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), no_tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    let completion = handle.result().await;
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a re-attach with no token failed the call, got {completion:?}");
+    };
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Unauthenticated {
+            cause: TokenError::UnexpectedStatus { status: 503 }
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gateway_that_accepts_one_call_twice_on_one_stream_breaks_the_protocol() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(vec![accepted(call_id(), at(DEADLINE))]));
+
+    let completion = handle.result().await;
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a call accepted twice failed, got {completion:?}");
+    };
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(ProtocolViolation::AcceptedTwice))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gateway_that_attaches_the_caller_to_another_call_breaks_the_protocol() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+        Frame::Accepted(AcceptedFrame {
+            call_id: ANOTHER_CALL.to_owned(),
+            attached: true,
+            deadline: Some(at(DEADLINE).into()),
+            ..AcceptedFrame::default()
+        }),
+        responded(b"another call's response"),
+    ])]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    let completion = handle.result().await;
+
+    let Completion::Failed(failure) = completion else {
+        panic!("an attachment to another call failed, got {completion:?}");
+    };
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::AttachedAnotherCall {
+                call_id: ANOTHER_CALL.to_owned()
+            }
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_call_reaches_the_gateway_with_the_reason_it_was_given()
+-> Result<(), RpcFailed> {
+    let fake = FakeGateway::answering(Vec::new()).reporting(vec![Ok(CallStatus {
+        call_id: CALL.to_owned(),
+        op: "acme.orders.v1.Orders/Create".to_owned(),
+        state: CallState::Completed.into(),
+        cancel_requested: true,
+        ..CallStatus::default()
+    })]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, then_silent(Vec::new()));
+
+    let snapshot = handle
+        .cancel(CancelReason::try_from("the user aborted".to_owned()).expect("a reason"))
+        .await?;
+
+    assert!(snapshot.cancel_requested());
+    let cancels = fake.cancels();
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(
+        cancels[0].selector,
+        Some(cancel_request::Selector::CallId(CALL.to_owned()))
+    );
+    assert_eq!(cancels[0].reason, "the user aborted");
+    assert_eq!(cancels[0].on_behalf_of, "", "the client token attaches");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn detaching_leaves_the_call_running() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, mut signals) = waiting_on(gateway, then_silent(Vec::new()));
+
+    handle.detach().await;
+
+    assert_eq!(signals.recv().await, Some(()), "the gateway was told");
+    assert_eq!(fake.cancels().len(), 0, "and nothing was cancelled");
+    assert_eq!(fake.attachments().len(), 0, "and nothing re-attached");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_failed_on_its_own_stream_is_not_re_attached() {
+    let fake = FakeGateway::answering(Vec::new());
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) =
+        waiting_on(gateway, carrying(vec![failed(OutcomeCode::ResponderFailed, Executed::Yes)]));
+
+    let completion = handle.result().await;
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a responder that failed is a failed call, got {completion:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::ResponderFailed);
+    assert_eq!(failure.interruption(), None, "Ostrel decided it");
+    assert_eq!(fake.attachments().len(), 0);
+}

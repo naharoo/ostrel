@@ -1966,6 +1966,8 @@ dependencies = [
  "thiserror",
  "tokio",
  "tonic",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

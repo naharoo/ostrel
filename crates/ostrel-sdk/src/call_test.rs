@@ -1,0 +1,264 @@
+use std::time::Duration;
+
+use super::*;
+
+const OP: &str = "acme.orders.v1.Orders/Create";
+
+fn op() -> OpId {
+    OP.parse().expect("the test's own op id")
+}
+
+fn create() -> Call {
+    Call::of(op(), b"the request".to_vec())
+}
+
+fn metadata_name(name: &str) -> MetadataName {
+    name.parse().expect("the test's own metadata name")
+}
+
+fn timeout(seconds: u64) -> CallTimeout {
+    CallTimeout::try_from(Duration::from_secs(seconds)).expect("the test's own timeout is positive")
+}
+
+#[test]
+fn a_call_carries_its_op_and_its_request_in_the_header() {
+    let call = create();
+
+    assert_eq!(call.op(), &op());
+    let header = call.header();
+    assert_eq!(header.op, OP);
+    assert_eq!(header.payload, Some(b"the request".to_vec()));
+}
+
+#[test]
+fn a_call_that_tightens_nothing_leaves_every_option_to_the_op_policy() {
+    let header = create().header();
+
+    assert_eq!(header.on_behalf_of, "");
+    assert_eq!(header.idempotency_key, "");
+    assert_eq!(header.timeout, None);
+    assert_eq!(header.wait_for_responder, None);
+    assert_eq!(header.max_attempts, 0);
+    assert_eq!(header.target_group, "");
+    assert!(header.metadata.is_empty());
+    assert_eq!(header.trace, None);
+    assert_eq!(header.initial_credits, 0);
+    assert_eq!(header.descriptor_hash, "");
+    assert_eq!(header.type_name, "");
+}
+
+#[test]
+fn every_call_names_a_client_request_id_of_its_own() {
+    let one = create();
+    let another = create();
+
+    assert_ne!(one.client_request_id(), another.client_request_id());
+    assert_eq!(
+        one.header().client_request_id,
+        one.client_request_id().to_string()
+    );
+}
+
+#[test]
+fn a_call_made_on_behalf_of_a_user_carries_that_user_s_token() -> Result<(), UserTokenError> {
+    let call = create().on_behalf_of("header.body.signature".parse()?);
+
+    assert_eq!(call.header().on_behalf_of, "header.body.signature");
+    Ok(())
+}
+
+#[test]
+fn a_call_that_tightens_its_timeout_carries_it() {
+    let call = create().timeout(timeout(10));
+
+    assert_eq!(
+        call.header().timeout,
+        Some(prost_types::Duration {
+            seconds: 10,
+            nanos: 0
+        })
+    );
+}
+
+#[test]
+fn a_targeted_call_names_the_group_it_goes_to() -> Result<(), GroupNameError> {
+    let call = create().target_group("billing".parse()?);
+
+    assert_eq!(call.header().target_group, "billing");
+    Ok(())
+}
+
+#[test]
+fn the_metadata_of_a_call_reaches_its_header() {
+    let call = create()
+        .metadata(metadata_name("x-ostrel-meta-region"), "eu".to_owned())
+        .metadata(metadata_name("x-acme-tier"), "gold".to_owned());
+
+    let metadata = call.header().metadata;
+    assert_eq!(metadata.len(), 2);
+    assert_eq!(
+        metadata.get("x-ostrel-meta-region").map(String::as_str),
+        Some("eu")
+    );
+    assert_eq!(
+        metadata.get("x-acme-tier").map(String::as_str),
+        Some("gold")
+    );
+}
+
+#[test]
+fn metadata_set_twice_under_one_name_carries_the_value_set_last() {
+    let call = create()
+        .metadata(metadata_name("x-acme-tier"), "silver".to_owned())
+        .metadata(metadata_name("x-acme-tier"), "gold".to_owned());
+
+    assert_eq!(
+        call.header()
+            .metadata
+            .get("x-acme-tier")
+            .map(String::as_str),
+        Some("gold")
+    );
+}
+
+#[test]
+fn a_call_of_a_generated_stub_names_its_request_type_and_the_contract_it_was_compiled_from()
+-> Result<(), ContentHashError> {
+    let hash: ContentHash =
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000".parse()?;
+    let call = create()
+        .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
+        .compiled_from(hash.clone());
+
+    let header = call.header();
+    assert_eq!(header.type_name, "acme.orders.v1.CreateOrderRequest");
+    assert_eq!(header.descriptor_hash, hash.to_string());
+    Ok(())
+}
+
+#[test]
+fn a_timeout_of_no_time_at_all_is_rejected() {
+    assert_eq!(
+        CallTimeout::try_from(Duration::ZERO),
+        Err(CallTimeoutError::NotPositive)
+    );
+}
+
+#[test]
+fn a_timeout_longer_than_a_protobuf_duration_is_rejected() {
+    assert_eq!(
+        CallTimeout::try_from(Duration::MAX),
+        Err(CallTimeoutError::NotADuration)
+    );
+}
+
+#[test]
+fn a_user_token_that_is_nothing_is_rejected() {
+    assert_eq!("".parse::<UserToken>(), Err(UserTokenError::Empty));
+}
+
+#[test]
+fn a_user_token_with_whitespace_in_it_is_rejected() {
+    assert_eq!(
+        "header.body signature".parse::<UserToken>(),
+        Err(UserTokenError::ContainsWhitespace)
+    );
+    assert_eq!(
+        "header.body.signature\n".parse::<UserToken>(),
+        Err(UserTokenError::ContainsWhitespace)
+    );
+}
+
+#[test]
+fn a_user_token_never_prints_itself() -> Result<(), UserTokenError> {
+    let token: UserToken = "header.body.signature".parse()?;
+
+    assert_eq!(format!("{token:?}"), "UserToken(<redacted>)");
+    Ok(())
+}
+
+#[test]
+fn a_call_never_prints_the_user_token_it_carries() -> Result<(), UserTokenError> {
+    let call = create().on_behalf_of("header.body.signature".parse()?);
+
+    assert!(
+        !format!("{call:?}").contains("signature"),
+        "a call that printed its user token was {call:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_metadata_name_that_is_nothing_is_rejected() {
+    assert_eq!("".parse::<MetadataName>(), Err(MetadataNameError::Empty));
+}
+
+#[test]
+fn a_metadata_name_that_is_not_lowercase_is_rejected() {
+    assert_eq!(
+        "X-Acme-Tier".parse::<MetadataName>(),
+        Err(MetadataNameError::NotLowercase)
+    );
+}
+
+#[test]
+fn a_metadata_name_with_a_character_no_header_name_may_carry_is_rejected() {
+    assert_eq!(
+        "x acme".parse::<MetadataName>(),
+        Err(MetadataNameError::IllegalCharacter { character: ' ' })
+    );
+    assert_eq!(
+        "x:acme".parse::<MetadataName>(),
+        Err(MetadataNameError::IllegalCharacter { character: ':' })
+    );
+}
+
+#[test]
+fn the_metadata_names_Ostrel_reserves_for_itself_are_rejected() {
+    for reserved in [
+        "authorization",
+        "traceparent",
+        "tracestate",
+        "baggage",
+        "ostrel-sdk",
+        "ostrel-capabilities",
+        "grpc-timeout",
+    ] {
+        assert_eq!(
+            reserved.parse::<MetadataName>(),
+            Err(MetadataNameError::Reserved),
+            "{reserved} is reserved"
+        );
+    }
+}
+
+#[test]
+fn a_metadata_name_a_caller_may_choose_is_accepted() -> Result<(), MetadataNameError> {
+    for allowed in ["x-ostrel-meta-region", "x-acme-tier", "acme.tier", "x_acme"] {
+        assert_eq!(allowed.parse::<MetadataName>()?.as_str(), allowed);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cancel_reason_is_at_most_two_hundred_and_fifty_six_characters() -> Result<(), CancelReasonError>
+{
+    assert_eq!(
+        CancelReason::try_from("é".repeat(256))?
+            .as_str()
+            .chars()
+            .count(),
+        256
+    );
+    assert_eq!(
+        CancelReason::try_from("é".repeat(257)),
+        Err(CancelReasonError::TooLong { characters: 257 })
+    );
+    Ok(())
+}
+
+#[test]
+fn a_cancel_reason_may_say_nothing() -> Result<(), CancelReasonError> {
+    assert_eq!(CancelReason::try_from(String::new())?.as_str(), "");
+    Ok(())
+}

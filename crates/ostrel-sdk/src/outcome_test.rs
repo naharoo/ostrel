@@ -324,13 +324,13 @@ fn a_node_that_moved_the_call_elsewhere_names_its_reason() {
 #[test]
 fn a_stream_the_gateway_ended_with_a_status_names_it() {
     let broken = StreamBroken::Rpc {
-        code: "UNAVAILABLE".to_owned(),
+        code: Code::Unavailable,
         message: "the node is draining".to_owned(),
     };
 
     assert_eq!(
         broken.to_string(),
-        "the gateway ended the call's stream UNAVAILABLE: the node is draining"
+        "the gateway ended the call's stream Unavailable: the node is draining"
     );
 }
 
