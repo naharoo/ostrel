@@ -167,7 +167,7 @@ impl Failure {
     /// home of what a caller may conclude from each interruption, the execution above all.
     pub(crate) fn interrupted(interruption: Interruption) -> Self {
         let (code, executed, reject_reason) = match &interruption {
-            Interruption::BeforeAccepted { .. } => (
+            Interruption::BeforeAccepted { .. } | Interruption::Reattach { .. } => (
                 OutcomeCode::Unavailable,
                 Executed::Unknown,
                 RejectReason::Unspecified,
@@ -232,6 +232,8 @@ pub enum Interruption {
          already: {cause}"
     )]
     BeforeAccepted { cause: StreamBroken },
+    #[error("the sdk could not re-attach to the accepted call: {cause}")]
+    Reattach { cause: StreamBroken },
     #[error("the call's deadline passed while the sdk was re-attaching to it")]
     DeadlinePassed,
     #[error("the gateway broke the call protocol: {0}")]
@@ -267,6 +269,10 @@ pub enum ProtocolViolation {
     BeforeAccepted { frame: ServerFrameKind },
     #[error("the gateway accepted the call twice")]
     AcceptedTwice,
+    #[error("the gateway attached the caller to `{call_id}`, which is another call")]
+    AttachedAnotherCall { call_id: String },
+    #[error("the call's stream completed the call before Ostrel accepted it")]
+    CompletedBeforeAccepted,
     #[error("the call `{call_id}` the gateway accepted is no call id")]
     AcceptedNotACallId { call_id: String },
     #[error("the call the gateway accepted carries no deadline")]
@@ -279,6 +285,12 @@ pub enum ProtocolViolation {
     AppErrorWithoutError,
     #[error("its final frame reports an outcome this sdk cannot read")]
     OutcomeUnreadable,
+    #[error("the call `{op}` the gateway reports the status of is of no op id")]
+    StatusOpNotAnOpId { op: String },
+    #[error("the deadline of the call the gateway reports the status of is no point in time")]
+    StatusDeadlineNotATime,
+    #[error("the gateway reports a call in a state this sdk cannot read")]
+    StatusStateUnreadable,
 }
 
 /// The kinds of server frame a call stream carries, so a frame out of place can be named.

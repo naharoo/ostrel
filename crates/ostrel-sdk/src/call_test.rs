@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+use ostrel_proto::canonical_descriptor_set::ContentHashError;
+use ostrel_proto::identifiers::GroupNameError;
+
 use super::*;
 
 const OP: &str = "acme.orders.v1.Orders/Create";
@@ -53,10 +56,8 @@ fn every_call_names_a_client_request_id_of_its_own() {
     let another = create();
 
     assert_ne!(one.client_request_id(), another.client_request_id());
-    assert_eq!(
-        one.header().client_request_id,
-        one.client_request_id().to_string()
-    );
+    let named = *one.client_request_id();
+    assert_eq!(one.header().client_request_id, named.to_string());
 }
 
 #[test]
@@ -214,7 +215,7 @@ fn a_metadata_name_with_a_character_no_header_name_may_carry_is_rejected() {
 }
 
 #[test]
-fn the_metadata_names_Ostrel_reserves_for_itself_are_rejected() {
+fn the_metadata_names_ostrel_reserves_for_itself_are_rejected() {
     for reserved in [
         "authorization",
         "traceparent",

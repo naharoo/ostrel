@@ -116,6 +116,17 @@ pub(crate) enum Answer {
     Refused(Code, &'static str),
 }
 
+/// Whatever a test's own lock holds; nothing in these helpers panics while one is held.
+fn locked<T>(held: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    held.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The next answer a test programmed, in the order it programmed them.
+fn next<T>(answers: &Mutex<VecDeque<T>>) -> Option<T> {
+    locked(answers).pop_front()
+}
+
 /// A gateway a test programs: the answer of each `Invoke`, `Attach`, `Cancel` and `GetCall`, and everything
 /// it was asked.
 #[derive(Default)]
@@ -168,18 +179,6 @@ impl FakeGateway {
 
     pub(crate) fn tokens(&self) -> Vec<String> {
         self.tokens.lock().expect("the test's own tokens").clone()
-    }
-
-    /// How many of this gateway's streams their caller detached from.
-    pub(crate) fn detaches(&self) -> usize {
-        let mut detachments = self.detachments.lock().expect("the test's own detachments");
-        let mut detached = 0;
-        for signals in detachments.iter_mut() {
-            if signals.try_recv().is_ok() {
-                detached += 1;
-            }
-        }
-        detached
     }
 
     /// The rpcs of this gateway, each recording what it was asked and answering what the test programmed.
@@ -241,36 +240,23 @@ impl FakeGateway {
     }
 
     fn remember(&self, token: &AccessToken) {
-        self.tokens
-            .lock()
-            .expect("the test's own tokens")
-            .push(token.expose().to_owned());
+        locked(&self.tokens).push(token.expose().to_owned());
     }
 
     fn stream(&self, answers: &Mutex<VecDeque<Answer>>) -> Result<Conversation, Status> {
-        let answer = answers
-            .lock()
-            .expect("the test's own answers")
-            .pop_front()
-            .unwrap_or(Answer::Refused(Code::Unavailable, "no answer left"));
+        let answer = next(answers).unwrap_or(Answer::Refused(Code::Unavailable, "no answer left"));
         let frames = match answer {
             Answer::Closing(frames) => carrying(frames),
             Answer::Silent(frames) => then_silent(frames),
             Answer::Refused(code, message) => return Err(Status::new(code, message)),
         };
         let (detach, signals) = channel(1);
-        self.detachments
-            .lock()
-            .expect("the test's own detachments")
-            .push(signals);
+        locked(&self.detachments).push(signals);
         Ok(Conversation::new(frames, detach))
     }
 
     fn status(&self) -> Result<CallStatus, Status> {
-        self.statuses
-            .lock()
-            .expect("the test's own statuses")
-            .pop_front()
+        next(&self.statuses)
             .unwrap_or(Err((Code::Unavailable, "no status left")))
             .map_err(|(code, message)| Status::new(code, message))
     }
@@ -282,7 +268,7 @@ pub(crate) fn accepted(call_id: CallId, deadline: SystemTime) -> invoke_server_f
 
 /// The call a test's own handle waits on, read from the frame a gateway would have sent.
 pub(crate) fn accepted_call(call_id: CallId, deadline: SystemTime) -> AcceptedCall {
-    AcceptedCall::of(accepted_frame(call_id, deadline)).expect("the test's own accepted call")
+    AcceptedCall::of(&accepted_frame(call_id, deadline)).expect("the test's own accepted call")
 }
 
 fn accepted_frame(call_id: CallId, deadline: SystemTime) -> Accepted {

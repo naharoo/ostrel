@@ -10,6 +10,7 @@ pub mod handle;
 pub mod outcome;
 pub mod snapshot;
 pub mod token;
+mod transport;
 
 #[cfg(test)]
 mod test_support;
