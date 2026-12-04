@@ -1853,6 +1853,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "bytes",
  "clap",
  "ostrel-auth",
  "ostrel-backend",
@@ -1864,6 +1865,9 @@ dependencies = [
  "ostrel-edge-grpc",
  "ostrel-proto",
  "ostrel-registry",
+ "prost",
+ "prost-types",
+ "protox",
  "reqwest",
  "ring",
  "serde",

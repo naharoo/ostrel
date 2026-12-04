@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package acme.orders.v1;
+
+message CreateRequest {
+  string sku = 1;
+  uint32 quantity = 2;
+}
+
+message CreateResponse {
+  string order_id = 1;
+}
+
+service Orders {
+  rpc Create(CreateRequest) returns (CreateResponse);
+}

@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { workspace = true, features = ["http1", "http2", "json", "tokio"] }
 base64 = { workspace = true }
+bytes = { workspace = true }
 clap = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-backend = { path = "../ostrel-backend" }
@@ -28,6 +29,9 @@ ostrel-core = { path = "../ostrel-core" }
 ostrel-edge-grpc = { path = "../ostrel-edge-grpc" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry" }
+prost = { workspace = true }
+prost-types = { workspace = true }
+protox = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 ring = { workspace = true }
 serde = { workspace = true }
