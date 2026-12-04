@@ -513,6 +513,22 @@ async fn a_targeted_op_pins_the_call_to_the_group_it_computes() {
 }
 
 #[tokio::test]
+async fn a_preferred_op_keeps_the_order_of_the_groups_it_prefers() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Ordered".to_owned();
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        admitted.selection,
+        GroupSelection::Preferred(vec!["eu".parse().unwrap(), "us".parse().unwrap()])
+    );
+}
+
+#[tokio::test]
 async fn a_targeted_op_without_a_target_expression_takes_the_callers_group() {
     let mut fixture = fixture().await;
     fixture.request.op = "acme.orders.v1.Orders/Routed".to_owned();

@@ -283,9 +283,7 @@ async fn a_queue_expiry_whose_invocation_moved_on_acknowledges_its_entry() {
 #[tokio::test]
 async fn a_membership_the_node_cannot_read_leaves_the_entry_to_the_next_reaper() {
     let fixture = queued().await;
-    fixture
-        .backend
-        .script_members([TransitionReply::NotExecuted]);
+    fixture.backend.fail_members(1);
 
     let failed = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt).await;
 

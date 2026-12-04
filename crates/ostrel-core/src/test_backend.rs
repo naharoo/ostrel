@@ -130,7 +130,8 @@ struct FakeState {
     records: BTreeMap<CallId, CallRecord>,
     admit_replies: VecDeque<AdmitReply>,
     members: BTreeMap<OpId, Vec<GroupInfo>>,
-    members_replies: VecDeque<TransitionReply>,
+    /// How many of the next membership reads fail.
+    members_failures: u32,
     dispatch_replies: VecDeque<TransitionReply>,
     resolve_replies: VecDeque<TransitionReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
@@ -168,10 +169,9 @@ impl FakeBackend {
         self.state().admit_replies.extend(replies);
     }
 
-    /// The next `members` calls are answered by `replies`, in order; later calls behave normally. A `Stale`
-    /// reply answers no group, as a membership without a live registration does.
-    pub(crate) fn script_members(&self, replies: impl IntoIterator<Item = TransitionReply>) {
-        self.state().members_replies.extend(replies);
+    /// The next `failures` membership reads fail as never sent; later reads answer normally.
+    pub(crate) fn fail_members(&self, failures: u32) {
+        self.state().members_failures = failures;
     }
 
     /// The next `dispatch` calls are answered by `replies`, in order; later calls behave normally.
@@ -281,16 +281,16 @@ impl FakeBackend {
                 outcome: None,
             },
         );
-        schedule(
+        schedule_call_entry(
             &mut state.expiry,
             ExpiryKind::Dispatch,
-            ExpirySubject::Call(call_id),
+            call_id,
             watchdog_due,
         );
-        schedule(
+        schedule_call_entry(
             &mut state.expiry,
             ExpiryKind::CallDeadline,
-            ExpirySubject::Call(call_id),
+            call_id,
             deadline,
         );
         Ok(Admission::Admitted { call_id })
@@ -300,12 +300,9 @@ impl FakeBackend {
     /// registrations.
     fn apply_members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
         let mut state = self.state();
-        match state.members_replies.pop_front() {
-            Some(TransitionReply::NotExecuted) => {
-                return scripted(|source| BackendError::NotExecuted { source });
-            }
-            Some(TransitionReply::Stale) => return Ok(Vec::new()),
-            None => {}
+        if let Some(left) = state.members_failures.checked_sub(1) {
+            state.members_failures = left;
+            return scripted(|source| BackendError::NotExecuted { source });
         }
         Ok(state.members.get(op).cloned().unwrap_or_default())
     }
@@ -345,10 +342,10 @@ impl FakeBackend {
         state
             .expiry
             .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(call_id)));
-        schedule(
+        schedule_attempt_entry(
             &mut state.expiry,
             ExpiryKind::Queue,
-            ExpirySubject::Attempt(attempt),
+            attempt,
             spec.queue_expires_at,
         );
         Ok(Transition::Applied)
@@ -456,35 +453,40 @@ fn attempt_ref(call_id: CallId, attempt: AttemptNumber) -> AttemptRef {
     }
 }
 
-/// The entry of `kind` about `subject`, identified as the in-memory Backend identifies it.
-fn schedule(
+/// The entry of `kind` about a call, identified as the in-memory Backend identifies it.
+fn schedule_call_entry(
     expiry: &mut HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
     kind: ExpiryKind,
-    subject: ExpirySubject,
+    call_id: CallId,
     due_at: Ts,
 ) {
-    let text = match &subject {
-        ExpirySubject::Call(call_id) => call_id.to_string(),
-        ExpirySubject::Attempt(attempt) => {
-            format!("{}/{}/{}", attempt.call_id, attempt.branch, attempt.attempt)
-        }
-        ExpirySubject::Node(node_id) => node_id.to_string(),
-        ExpirySubject::Branch { call_id, branch } => format!("{call_id}/{branch}"),
-    };
-    let id = ExpiryId::try_from(text).unwrap_or_else(|_empty| {
-        ExpiryId::try_from("expiry").unwrap_or_else(|_empty| unreachable!())
-    });
-    expiry.insert((kind, subject), (id, due_at));
+    let id = ExpiryId::try_from(call_id.to_string()).expect("a call id is never empty");
+    expiry.insert((kind, ExpirySubject::Call(call_id)), (id, due_at));
 }
 
-/// When something due `after` the instant expires. A duration no Backend time can hold leaves the entry at the
-/// largest instant, which the fake's clock never reaches.
+/// The entry of `kind` about an attempt, identified as the in-memory Backend identifies it.
+fn schedule_attempt_entry(
+    expiry: &mut HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
+    kind: ExpiryKind,
+    attempt: AttemptRef,
+    due_at: Ts,
+) {
+    let id = ExpiryId::try_from(format!(
+        "{}/{}/{}",
+        attempt.call_id, attempt.branch, attempt.attempt
+    ))
+    .expect("an attempt entry id starts with a call id");
+    expiry.insert((kind, ExpirySubject::Attempt(attempt)), (id, due_at));
+}
+
+/// When something due `after` the instant expires.
 fn due_at(from: Ts, after: Duration) -> Ts {
-    i64::try_from(after.as_micros())
-        .ok()
-        .and_then(|micros| from.unix_micros().checked_add(micros))
-        .and_then(|micros| Ts::try_from(micros).ok())
-        .unwrap_or_else(|| Ts::try_from(i64::MAX).unwrap_or(Ts::UNIX_EPOCH))
+    let micros = i64::try_from(after.as_micros()).expect("a test duration fits in microseconds");
+    let due_at = from
+        .unix_micros()
+        .checked_add(micros)
+        .expect("a test entry is due inside the backend time range");
+    Ts::try_from(due_at).expect("a test entry is due after the Unix epoch")
 }
 
 /// The checks of F115 that a call without dedup or quotas can fail.

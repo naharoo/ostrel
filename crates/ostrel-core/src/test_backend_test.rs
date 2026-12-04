@@ -461,7 +461,7 @@ async fn the_fake_fails_the_membership_reads_a_test_scripts() {
     let backend = FakeBackend::new(backend_clock());
     let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
     backend.set_members(&op, vec![group("eu", 2, 7)]);
-    backend.script_members([TransitionReply::NotExecuted]);
+    backend.fail_members(1);
 
     let failed = backend.members(&op).await;
 
