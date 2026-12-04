@@ -121,6 +121,16 @@ unassigned queue — and with none of them where `Capabilities::notifications` i
 nothing feeds buys nothing. The polling fallbacks are unconditional either way, which is what
 [§22.6](../spec/22-clustering-reapers.md)'s "notification loss" row asks of a node.
 
+**Each polling fallback stays with the component that waits.** `Attachments::poll` already reads a call every
+`housekeeping.poll_interval` for the parties waiting on it, and `LatestRevisions::follow` already syncs
+contracts every `housekeeping.contracts_poll_interval` whether or not its subscription works; this work
+package drives them rather than duplicating them. The one fallback of
+[§22.4](../spec/22-clustering-reapers.md) that gets no loop here is a registration's claim polling: the
+Session's registrations and credits are state its owner holds and mutates, so the cadence belongs to it
+(`housekeeping.poll_interval`) and the loop to the Session on the gRPC edge, which already has to interleave
+claiming with the frames it reads. The remaining fallbacks — stream reads, blocked senders and `AMO` waiters
+polling `members` — belong to milestones that serve streams and waiting.
+
 ## Consequences
 
 - M1-34 wires the housekeeping of a node: `Reapers::new(backend, dispatcher, &housekeeping,
