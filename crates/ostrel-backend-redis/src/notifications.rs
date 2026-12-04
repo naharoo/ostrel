@@ -143,6 +143,8 @@ pub(crate) fn connection_of(name: &str, count: NonZeroU32) -> usize {
     let hash = name.bytes().fold(OFFSET_BASIS, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(PRIME)
     });
+    // The remainder is below `count`, so it addresses a connection that exists; were a target's `usize`
+    // narrower than the remainder, the first connection would take the channel and the spread alone would suffer.
     usize::try_from(hash % u64::from(count.get())).unwrap_or(0)
 }
 
@@ -158,6 +160,8 @@ impl Notifications {
         let connector = pool.push_connector();
         let changes = Arc::new(tokio::sync::Mutex::new(()));
         let mut connections = Vec::new();
+        // A `u32` count converts wherever a `usize` is at least 32 bits wide, which every target this project
+        // builds for is; the saturated bound would only be reached on a narrower one.
         for index in 0..usize::try_from(count.get()).unwrap_or(usize::MAX) {
             let connection = PubSubConnection::new(index, count);
             connection.open(&connector, &hub, &[]).await?;

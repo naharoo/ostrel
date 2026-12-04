@@ -90,7 +90,8 @@ pub async fn admit_with_retries(
 }
 
 /// How long the node waits before the next try: full jitter over the backoff of the failed tries, the same
-/// for the same call.
+/// for the same call. The window saturates at `u64::MAX` microseconds and is never zero, so the jitter always
+/// has a modulus to divide by.
 pub fn backoff(call_id: &CallId, failed_tries: u32) -> Duration {
     let base = BACKOFF_BASE.saturating_mul(2_u32.saturating_pow(failed_tries.max(1) - 1));
     let micros = u64::try_from(base.as_micros()).unwrap_or(u64::MAX).max(1);

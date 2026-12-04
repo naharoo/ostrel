@@ -56,6 +56,8 @@ pub fn validate_metadata(
     entries: &BTreeMap<String, String>,
     config: &MetadataConfig,
 ) -> Result<CallMetadata, MetadataViolation> {
+    // More entries than a u32 counts are more than any configured maximum, so a saturated count refuses the
+    // call just the same; only the count the refusal names would be imprecise.
     let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
     if count > config.max_entries {
         return Err(MetadataViolation::TooManyEntries {
