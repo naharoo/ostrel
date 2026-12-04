@@ -1,5 +1,182 @@
 //! The reapers of one node: the loops that claim due expiry entries and make the transition each calls for.
 
+use std::future::Future;
+use std::time::Duration;
+
+use ostrel_backend::types::{Expired, ExpiryKind, ExpirySubject};
+use ostrel_backend::{Backend, BackendError};
+use ostrel_config::HousekeepingConfig;
+
+use crate::attempt_lease::{AttemptLeaseEnded, lease_lost};
+use crate::call_deadline::{DeadlineReached, deadline_due};
+use crate::dispatch::{DispatchError, Dispatched, Dispatcher, QueueExpiry, QueueExpiryError};
+use crate::jitter::{IntervalJitter, jittered};
+use crate::stop_grace::{StopGraceEnded, give_up_stopping};
+
+/// How long a claimed entry stays hidden from every other reaper while the node that claimed it handles it.
+/// It bounds how long an entry waits when the node handling it dies, so it is kept well above the time any
+/// handler needs and well below the shortest call deadline an operator would set.
+pub const CLAIM_TTL: Duration = Duration::from_secs(30);
+
+/// What a reaper's handler made of one due entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Handled {
+    Dispatched(Dispatched),
+    QueueExpired(QueueExpiry),
+    DeadlineReached(DeadlineReached),
+    StopGraceEnded(StopGraceEnded),
+    AttemptLeaseEnded(AttemptLeaseEnded),
+    /// The lease of a node that stopped heartbeating was given up.
+    NodeLost,
+}
+
+/// Why a due entry was not handled. The entry stays claimed in every case, so it comes due again after the
+/// claim ttl and another reaper tries it.
+#[derive(Debug, thiserror::Error)]
+pub enum ReaperError {
+    /// An entry of a kind the core loop never creates, which no node of it can handle: it would need
+    /// attempt timeouts, a progress interval, a wait for a responder, retries or streams.
+    #[error("{kind} entries are not part of the core loop")]
+    OutsideTheCoreLoop { kind: ExpiryKind },
+    #[error(transparent)]
+    Dispatch(#[from] DispatchError),
+    #[error(transparent)]
+    QueueExpiry(#[from] QueueExpiryError),
+    #[error(transparent)]
+    Backend(#[from] BackendError),
+}
+
+/// What one pass of one reaper did. Every entry it claimed was handled, except the `failed` ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReaperPass {
+    pub kind: ExpiryKind,
+    pub claimed: usize,
+    pub failed: usize,
+}
+
+/// The reapers of one node: one loop per expiry kind, each claiming a batch of due entries every reaper
+/// interval and driving each of them to the handler that owns its rule.
+pub struct Reapers<'a> {
+    backend: &'a dyn Backend,
+    dispatcher: Dispatcher<'a>,
+    batch: u32,
+    interval: Duration,
+    jitter: IntervalJitter<'a>,
+}
+
+impl<'a> Reapers<'a> {
+    /// The expiry kinds the core loop's calls create, in the order a node starts their reapers.
+    pub const KINDS: [ExpiryKind; 6] = [
+        ExpiryKind::NodeLease,
+        ExpiryKind::Dispatch,
+        ExpiryKind::AttemptLease,
+        ExpiryKind::StopGrace,
+        ExpiryKind::Queue,
+        ExpiryKind::CallDeadline,
+    ];
+
+    pub fn new(
+        backend: &'a dyn Backend,
+        dispatcher: Dispatcher<'a>,
+        housekeeping: &HousekeepingConfig,
+        jitter: IntervalJitter<'a>,
+    ) -> Self {
+        Self {
+            backend,
+            dispatcher,
+            batch: housekeeping.reaper_batch,
+            interval: housekeeping.reaper_interval.as_duration(),
+            jitter,
+        }
+    }
+
+    /// Runs a pass of `kind` every jittered reaper interval until `stop` resolves.
+    ///
+    /// The first wait comes before the first pass, so that the reapers of a cluster whose nodes started
+    /// together spread out before they first claim. Stopping leaves the entries of the pass that already ran
+    /// exactly as the death of a node does: hidden until the claim ttl brings them back for another node.
+    pub async fn run_until(&self, kind: ExpiryKind, stop: impl Future<Output = ()>) {
+        let mut stop = std::pin::pin!(stop);
+        loop {
+            tokio::select! {
+                () = &mut stop => return,
+                () = tokio::time::sleep(jittered(self.interval, &self.jitter)) => {}
+            }
+            match self.pass(kind).await {
+                Ok(pass) => {
+                    tracing::debug!(
+                        kind = %pass.kind,
+                        claimed = pass.claimed,
+                        failed = pass.failed,
+                        "a reaper handled the entries that were due"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %kind, "a reaper could not claim the entries that are due");
+                }
+            }
+        }
+    }
+
+    /// Claims a batch of due entries of `kind` and drives each to its handler.
+    ///
+    /// An entry whose handler fails is counted and left where it is, so that one entry can never keep the
+    /// rest of a batch from being handled; it comes due again after the claim ttl. Only a claim that fails
+    /// ends the pass, because there is nothing to handle then.
+    pub async fn pass(&self, kind: ExpiryKind) -> Result<ReaperPass, BackendError> {
+        let due = self
+            .backend
+            .claim_expired(kind, self.batch, CLAIM_TTL)
+            .await?;
+        let mut failed = 0;
+        for entry in &due {
+            if let Err(error) = self.handle(entry).await {
+                failed += 1;
+                tracing::warn!(
+                    %error,
+                    %kind,
+                    subject = ?entry.subject(),
+                    "a reaper could not handle a due entry; it comes due again"
+                );
+            }
+        }
+        Ok(ReaperPass {
+            kind,
+            claimed: due.len(),
+            failed,
+        })
+    }
+
+    /// Makes the transition the due entry calls for. The handler of each kind owns that kind's rule; what is
+    /// shared is that every transition is stale-checked by the Backend, and that an entry whose subject needs
+    /// no transition any more is acknowledged rather than left to come due again.
+    pub async fn handle(&self, entry: &Expired) -> Result<Handled, ReaperError> {
+        let id = entry.id();
+        Ok(match (entry.kind(), entry.subject()) {
+            (ExpiryKind::NodeLease, ExpirySubject::Node(node_id)) => {
+                crate::node_lease::node_lost(self.backend, id, *node_id).await?;
+                Handled::NodeLost
+            }
+            (ExpiryKind::Dispatch, ExpirySubject::Call(call_id)) => {
+                Handled::Dispatched(self.dispatcher.dispatch_due(id, *call_id).await?)
+            }
+            (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)) => {
+                Handled::DeadlineReached(deadline_due(self.backend, id, *call_id).await?)
+            }
+            (ExpiryKind::Queue, ExpirySubject::Attempt(attempt)) => Handled::QueueExpired(
+                crate::dispatch::expire_unclaimed(self.backend, id, attempt).await?,
+            ),
+            (ExpiryKind::AttemptLease, ExpirySubject::Attempt(attempt)) => {
+                Handled::AttemptLeaseEnded(lease_lost(self.backend, id, attempt).await?)
+            }
+            (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)) => {
+                Handled::StopGraceEnded(give_up_stopping(self.backend, id, attempt).await?)
+            }
+            (kind, _) => return Err(ReaperError::OutsideTheCoreLoop { kind }),
+        })
+    }
+}
+
 #[cfg(test)]
 #[path = "reapers_test.rs"]
 mod reapers_test;

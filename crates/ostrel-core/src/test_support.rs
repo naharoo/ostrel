@@ -29,7 +29,8 @@ use ostrel_proto::identifiers::{
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_proto::ostrel::group_selection;
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
@@ -635,6 +636,11 @@ pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
                 dispatch: Dispatch::Unicast.into(),
                 timeout_ms: milliseconds(settings.timeout),
                 result_retention_ms: milliseconds(settings.result_retention),
+                group_selection: Some(policy_snapshot::GroupSelection {
+                    mode: group_selection::Mode::Any.into(),
+                    preferred: Vec::new(),
+                    target: None,
+                }),
                 ..PolicySnapshot::default()
             }),
             stop_grace_ms: settings.stop_grace.map_or(0, milliseconds),
