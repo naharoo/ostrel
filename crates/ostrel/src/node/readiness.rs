@@ -1,3 +1,106 @@
+//! What a node must be able to say about itself before it is ready to be sent calls.
+
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// How recently the Backend must have answered a `now()` for a node to call it reachable.
+pub const BACKEND_FRESHNESS: Duration = Duration::from_secs(5);
+
+/// One condition a node meets before it answers calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReadinessCheck {
+    /// The Backend answered within [`BACKEND_FRESHNESS`].
+    BackendReachable,
+    ContractsLoaded,
+    SigningKeysLoaded,
+    ConfigValid,
+    NotDraining,
+}
+
+impl ReadinessCheck {
+    /// Every condition, in the order the 503 body lists them.
+    pub const ALL: [Self; 5] = [
+        Self::BackendReachable,
+        Self::ContractsLoaded,
+        Self::SigningKeysLoaded,
+        Self::ConfigValid,
+        Self::NotDraining,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::BackendReachable => "backend_reachable",
+            Self::ContractsLoaded => "contracts_loaded",
+            Self::SigningKeysLoaded => "signing_keys_loaded",
+            Self::ConfigValid => "config_valid",
+            Self::NotDraining => "not_draining",
+        }
+    }
+}
+
+/// The readiness of one node: the conditions its startup has met, and when the Backend last answered.
+///
+/// Every task of the node shares it, so the state is behind a lock that is never held across an await.
+#[derive(Debug, Default)]
+pub struct Readiness {
+    satisfied: Mutex<BTreeSet<ReadinessCheck>>,
+    backend_answered_at: Mutex<Option<Instant>>,
+}
+
+impl Readiness {
+    /// A node at the start of its startup sequence, which meets no condition yet.
+    pub fn starting() -> Self {
+        Self::default()
+    }
+
+    /// Records that the condition holds. Recording it again changes nothing.
+    pub fn satisfy(&self, check: ReadinessCheck) {
+        self.locked().insert(check);
+    }
+
+    /// Records that the condition no longer holds, which is what a drain does to `NotDraining`.
+    pub fn withdraw(&self, check: ReadinessCheck) {
+        self.locked().remove(&check);
+    }
+
+    /// Records that the Backend answered at `at`, which keeps its condition met for the freshness window.
+    pub fn backend_answered(&self, at: Instant) {
+        *self
+            .backend_answered_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(at);
+    }
+
+    /// The conditions that do not hold at `now`, in [`ReadinessCheck::ALL`] order; empty when the node is
+    /// ready.
+    pub fn failing(&self, now: Instant) -> Vec<ReadinessCheck> {
+        let satisfied = self.locked().clone();
+        let answered_at = *self
+            .backend_answered_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let backend_is_fresh =
+            answered_at.is_some_and(|at| now.saturating_duration_since(at) <= BACKEND_FRESHNESS);
+        ReadinessCheck::ALL
+            .into_iter()
+            .filter(|check| {
+                if *check == ReadinessCheck::BackendReachable {
+                    !backend_is_fresh
+                } else {
+                    !satisfied.contains(check)
+                }
+            })
+            .collect()
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, BTreeSet<ReadinessCheck>> {
+        self.satisfied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 #[cfg(test)]
 #[path = "readiness_test.rs"]
 mod readiness_test;
