@@ -26,9 +26,8 @@ use crate::gateway::status::{ProtocolViolation, parse_call_id, parse_cancel_reas
 pub(crate) async fn serve(
     service: &GatewayService,
     authenticated: AuthenticatedCaller,
-    frames: ClientFrames<AttachClientFrame>,
+    mut frames: ClientFrames<AttachClientFrame>,
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
-    let mut frames = frames;
     let header = first_header(&mut frames).await?;
     let call_id = parse_call_id(&header.call_id).map_err(|not_a_call| not_a_call.status())?;
     let (sink, stream) = frame_channel();

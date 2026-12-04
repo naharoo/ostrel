@@ -2,7 +2,6 @@
 
 use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller_options::CallOptions;
-use ostrel_core::admission::rejection::AdmissionError;
 use ostrel_core::attachments::Attachment;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
@@ -24,9 +23,8 @@ use crate::gateway::status::{ProtocolViolation, parse_cancel_reason};
 pub(crate) async fn serve(
     service: &GatewayService,
     authenticated: AuthenticatedCaller,
-    frames: ClientFrames<InvokeClientFrame>,
+    mut frames: ClientFrames<InvokeClientFrame>,
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
-    let mut frames = frames;
     let header = first_header(&mut frames).await?;
     let (sink, stream) = frame_channel();
     let service = service.clone();
@@ -79,7 +77,7 @@ async fn converse(
 ) {
     let admitted = match (service.calls.admit)(admission(service, authenticated, header)).await {
         Ok(admitted) => admitted,
-        Err(refused) => return refuse(sink, &refused).await,
+        Err(refused) => return sink.end_with(final_outcome(refused.outcome(), &[])).await,
     };
     if sink.send(accepted(&admitted)).await.is_err() {
         return;
@@ -126,10 +124,6 @@ fn admission(
 /// empty one, which no option of a call is.
 fn named(value: String) -> Option<String> {
     Some(value).filter(|value| !value.is_empty())
-}
-
-async fn refuse(sink: &FrameSink<InvokeServerFrame>, refused: &AdmissionError) {
-    sink.end_with(final_outcome(refused.outcome(), &[])).await;
 }
 
 #[cfg(test)]
