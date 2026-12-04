@@ -144,7 +144,7 @@ Rules:
 | **Attachment** | One party waiting on a call; has its own deadline. |
 | **Call handle** | What an SDK gives a caller of a call Ostrel accepted: the call id, the deadline, and the wait that re-attaches through a broken stream until the call answers or its deadline passes. |
 | **Completion** | How a request-response call ended as its caller reads it: the response, an error the op declares, or a failure. |
-| **Interruption** | The reason an SDK stood in for Ostrel when no `Final` frame of a call reached the caller; it fixes the outcome and the `executed` the caller is told. |
+| **Interruption** | The reason an SDK stood in for Ostrel when no `Final` frame of a call reached the caller, because the call never left the SDK or the result could not be read; it fixes the outcome and the `executed` the caller is told. |
 | **Idempotency Key** | Caller-provided (field or header) key identifying a logical request. |
 | **Dedup Scope** | String identifying the owner namespace of idempotency keys (e.g. a tenant). |
 | **Dedup Window** | How long a dedup record lives after admission. |

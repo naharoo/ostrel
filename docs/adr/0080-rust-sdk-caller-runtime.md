@@ -42,8 +42,11 @@ interruption fixes exactly one triple:
 | the deadline passed while re-attaching | `DEADLINE_EXCEEDED` | `UNKNOWN` |
 | the gateway broke the call protocol | `INTERNAL` | `UNKNOWN` |
 | the caller has no access token | `REJECTED/UNAUTHENTICATED` | `NO` |
+| the sdk refused the request before sending it | `REJECTED/INVALID_ARGUMENT` | `NO` |
+| the result the responder sent cannot be read | `INTERNAL`, detail code `INVALID_RESPONSE` | `YES` |
+| the responder reported an error the op does not declare | `RESPONDER_FAILED`, detail code `UNDECLARED_ERROR` | `YES` |
 
-Only the last is `NO`: nothing was sent. A failed call still arrives as a `Final` frame on an rpc that
+The last three rows are [ADR 0083](0083-sdk-interruptions-for-unsent-calls-and-unreadable-results.md)'s. Only the two that never sent the call are `NO`. A failed call still arrives as a `Final` frame on an rpc that
 completed `OK` ([§23.1](../spec/23-edge-grpc.md)), and a non-OK status is a transport or protocol failure;
 the two never mix, because the first produces a `Completion` and the second an interruption.
 
