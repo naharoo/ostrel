@@ -68,7 +68,7 @@ async fn open(
     hello: wire::Hello,
     sdk: SdkSupport,
 ) -> Result<Opened, Status> {
-    let token = (service.responders.authenticate)(client_token(authenticated)?)
+    let token = (service.responders.authenticate)(authenticated.client_token().map(str::to_owned))
         .await
         .map_err(|rejection| rejection_status(&rejection))?;
     let instance =
@@ -131,17 +131,6 @@ fn gone(attempts: &[(AttemptRef, ostrel_core::responders::AttemptState)]) -> Vec
         .filter(|(_attempt, state)| matches!(state, ostrel_core::responders::AttemptState::Gone))
         .map(|(attempt, _gone)| attempt.clone())
         .collect()
-}
-
-/// The access token the Session is authenticated by. A Listener that requires no client authentication
-/// serves no Session: a Session is a Client's, and the registrations it holds are that Client's to serve.
-fn client_token(authenticated: &AuthenticatedCaller) -> Result<String, Status> {
-    authenticated
-        .client_token()
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            rejection_status(&ostrel_core::admission::rejection::Rejection::ClientTokenMissing)
-        })
 }
 
 /// The client frame already waiting to be read, if any.

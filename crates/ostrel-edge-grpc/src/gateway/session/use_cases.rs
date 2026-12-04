@@ -29,9 +29,10 @@ type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// What a use case of a Session answers, with the Session it was given back.
 type Answered<T> = Pin<Box<dyn Future<Output = (Session, T)> + Send>>;
 
-/// The access token the Session is authenticated by, read from the one its RPC authenticated with.
+/// The access token the Session is authenticated by, read from the one its RPC carried. A Session is a
+/// Client's, so an RPC that carried none is refused by the rule that says a Client must authenticate.
 pub type AuthenticateSession =
-    Arc<dyn Fn(String) -> Answer<Result<SessionToken, Rejection>> + Send + Sync>;
+    Arc<dyn Fn(Option<String>) -> Answer<Result<SessionToken, Rejection>> + Send + Sync>;
 /// The responder instance of a Session this node opens: the node names it, and the instance labels the
 /// `Hello` carries are parsed once.
 pub type NameInstance = Arc<

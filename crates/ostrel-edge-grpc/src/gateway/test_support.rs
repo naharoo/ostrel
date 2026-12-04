@@ -566,7 +566,7 @@ impl FakeNode {
         Arc::new(move |token| {
             let node = node.clone();
             Box::pin(async move {
-                node.asked().authenticated.push(token);
+                node.asked().authenticated.push(token.unwrap_or_default());
                 node.programmed()
                     .authentications
                     .pop_front()
