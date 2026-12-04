@@ -259,6 +259,31 @@ impl StoredCall {
             .filter(|attempt| attempt.record.ended_at.is_none())
     }
 
+    /// Marks every live attempt stopping for `reason`, or gives one already stopping the later reason: the
+    /// cancel each is sent, and when the stop grace of a call that bounds them runs out. A call with no live
+    /// attempt stops nothing.
+    fn stopping(&mut self, reason: &str, now: Ts) -> Vec<StoppedAttempt> {
+        let call_id = self.call.call_id;
+        let stop_grace = stop_grace_of(self);
+        self.live_attempt()
+            .map(|live| {
+                let started = live.stop(reason, now);
+                StoppedAttempt {
+                    attempt: AttemptRef {
+                        call_id,
+                        branch: Branch::Unicast,
+                        attempt: live.record.attempt,
+                    },
+                    node_id: live.record.node_id,
+                    stop_grace_due: stop_grace
+                        .filter(|_| started)
+                        .and_then(|grace| due_after(now, grace)),
+                }
+            })
+            .into_iter()
+            .collect()
+    }
+
     /// Makes `outcome` the call's final outcome and keeps it, with `response`, for the parties waiting on it.
     fn complete(&mut self, outcome: Outcome, response: &Bytes) {
         self.state = CallState::Completed;
@@ -748,8 +773,7 @@ impl FakeBackend {
         };
         stored.complete(decisive, &response);
         let call_id = attempt_ref.call_id;
-        forget_call_entries(&mut state, call_id, attempt_ref.clone());
-        publish_call_changed(&mut state, call_id, CallState::Completed);
+        forget_completed(&mut state, call_id, attempt_ref.clone());
         Ok(completion)
     }
 
@@ -878,8 +902,7 @@ impl FakeBackend {
         }
         let attempt = attempt_ref(call_id, stored.current_attempt);
         stored.complete(outcome.clone(), &Bytes::new());
-        forget_call_entries(&mut state, call_id, attempt);
-        publish_call_changed(&mut state, call_id, CallState::Completed);
+        forget_completed(&mut state, call_id, attempt);
         Ok(Transition::Applied)
     }
 
@@ -936,7 +959,10 @@ fn resolve_deadline(state: &mut FakeState, call_id: CallId, now: Ts) -> Transiti
         return Transition::Stale;
     }
     if stored.state != CallState::Running {
-        complete_unclaimed(state, call_id, OutcomeCode::DeadlineExceeded);
+        let attempt = attempt_ref(call_id, stored.current_attempt);
+        let outcome = stored.decided(OutcomeCode::DeadlineExceeded);
+        stored.complete(outcome, &Bytes::new());
+        forget_completed(state, call_id, attempt);
         return Transition::Applied;
     }
     if stored.deadline_applied {
@@ -952,6 +978,16 @@ fn resolve_deadline(state: &mut FakeState, call_id: CallId, now: Ts) -> Transiti
     Transition::Applied
 }
 
+/// Whether a stopping attempt has been stopping longer than the grace its call allows it.
+fn gone_by(attempt: &StoredAttempt, stop_grace: Duration, now: Ts) -> bool {
+    attempt
+        .record
+        .stopping
+        .as_ref()
+        .and_then(|stopping| due_after(stopping.since, stop_grace))
+        .is_some_and(|due| now >= due)
+}
+
 /// `resolve(StopGraceExpired)`: an attempt that has been stopping longer than its call's stop grace counts as
 /// gone, and the outcome its call had pending becomes final.
 fn resolve_stop_grace(state: &mut FakeState, attempt: &AttemptRef, now: Ts) -> Transition {
@@ -959,31 +995,26 @@ fn resolve_stop_grace(state: &mut FakeState, attempt: &AttemptRef, now: Ts) -> T
     if attempt.branch != Branch::Unicast {
         return Transition::Stale;
     }
-    let Some(stop_grace) = stop_grace_of(state, call_id) else {
-        return Transition::Stale;
-    };
-    let Some(stored) = state.admitted.get_mut(&call_id) else {
-        return Transition::Stale;
-    };
-    let Some(pending) = stored.pending_outcome.clone() else {
-        return Transition::Stale;
-    };
-    let gone = stored
-        .live_attempt()
-        .filter(|live| live.record.attempt == attempt.attempt)
-        .and_then(|live| live.record.stopping.as_ref().map(|stopping| stopping.since))
-        .and_then(|since| due_after(since, stop_grace))
-        .is_some_and(|due| now >= due);
-    if !gone {
+    let gave_up = state
+        .admitted
+        .get_mut(&call_id)
+        .and_then(|stored| {
+            let stop_grace = stop_grace_of(stored)?;
+            let pending = stored.pending_outcome.clone()?;
+            let of_attempt = as_attempt_outcome(&pending);
+            stored
+                .live_attempt()
+                .filter(|live| live.record.attempt == attempt.attempt)
+                .filter(|live| gone_by(live, stop_grace, now))
+                .map(|live| live.end(of_attempt, now))?;
+            stored.complete(pending, &Bytes::new());
+            Some(())
+        })
+        .is_some();
+    if !gave_up {
         return Transition::Stale;
     }
-    let of_attempt = as_attempt_outcome(&pending);
-    if let Some(live) = stored.live_attempt() {
-        live.end(of_attempt, now);
-    }
-    stored.complete(pending, &Bytes::new());
-    forget_call_entries(state, call_id, attempt.clone());
-    publish_call_changed(state, call_id, CallState::Completed);
+    forget_completed(state, call_id, attempt.clone());
     Transition::Applied
 }
 
@@ -1003,11 +1034,11 @@ fn cancel_call(
     }
     if stored.state != CallState::Running {
         stored.cancel = Some(mark(reason, by, now));
-        let outcome = complete_unclaimed(state, call_id, OutcomeCode::Cancelled);
-        return match outcome {
-            Some(outcome) => CancelResult::Finished { call_id, outcome },
-            None => CancelResult::NotFound,
-        };
+        let attempt = attempt_ref(call_id, stored.current_attempt);
+        let outcome = stored.decided(OutcomeCode::Cancelled);
+        stored.complete(outcome.clone(), &Bytes::new());
+        forget_completed(state, call_id, attempt);
+        return CancelResult::Finished { call_id, outcome };
     }
     if stored.cancel.is_some() {
         return CancelResult::Stopping { call_id };
@@ -1027,62 +1058,50 @@ fn mark(reason: &CancelReason, by: String, now: Ts) -> CancelMark {
     }
 }
 
-/// Completes a call none of whose attempts is live with the outcome `code` makes of it, dropping the invocation
-/// it had queued and every entry it held.
-fn complete_unclaimed(
-    state: &mut FakeState,
-    call_id: CallId,
-    code: OutcomeCode,
-) -> Option<Outcome> {
-    let stored = state.admitted.get_mut(&call_id)?;
-    let outcome = stored.decided(code);
-    let attempt = attempt_ref(call_id, stored.current_attempt);
-    stored.complete(outcome.clone(), &Bytes::new());
+/// Drops every entry a call that completed held, and announces where it ended up.
+fn forget_completed(state: &mut FakeState, call_id: CallId, attempt: AttemptRef) {
     forget_call_entries(state, call_id, attempt);
     publish_call_changed(state, call_id, CallState::Completed);
-    Some(outcome)
 }
 
 /// Marks the call's live attempt stopping for `reason` and sends it a cancel. An attempt that starts stopping
 /// gets a `StopGrace` entry when its call was admitted with a stop grace; the value is the call's own, never
 /// the configuration of the node that handles the stop.
 fn stop_live_attempt(state: &mut FakeState, call_id: CallId, reason: &str, now: Ts) {
-    let stop_grace = stop_grace_of(state, call_id);
-    let Some(stored) = state.admitted.get_mut(&call_id) else {
-        return;
-    };
-    let Some(live) = stored.live_attempt() else {
-        return;
-    };
-    let node_id = live.record.node_id;
-    let attempt = attempt_ref(call_id, live.record.attempt);
-    let started = live.stop(reason, now);
-    let bounded = stop_grace
-        .filter(|_| started)
-        .and_then(|grace| due_after(now, grace));
-    if let Some(due) = bounded {
-        schedule_attempt_entry(
-            &mut state.expiry,
-            ExpiryKind::StopGrace,
-            attempt.clone(),
-            due,
-        );
+    let stopped = state
+        .admitted
+        .get_mut(&call_id)
+        .map_or_else(Vec::new, |stored| stored.stopping(reason, now));
+    for stopped in stopped {
+        if let Some(due) = stopped.stop_grace_due {
+            schedule_attempt_entry(
+                &mut state.expiry,
+                ExpiryKind::StopGrace,
+                stopped.attempt.clone(),
+                due,
+            );
+        }
+        state.published.push((
+            Channel::Node(stopped.node_id),
+            Event::CancelAttempt {
+                attempt: stopped.attempt,
+                reason: reason.to_owned(),
+            },
+        ));
     }
-    state.published.push((
-        Channel::Node(node_id),
-        Event::CancelAttempt {
-            attempt,
-            reason: reason.to_owned(),
-        },
-    ));
+}
+
+/// An attempt a transition marked stopping: the cancel to send its node, and when its grace runs out if its
+/// call bounds it.
+struct StoppedAttempt {
+    attempt: AttemptRef,
+    node_id: NodeId,
+    stop_grace_due: Option<Ts>,
 }
 
 /// The stop grace the admission copied onto the call record; `None` for the strict bound.
-fn stop_grace_of(state: &FakeState, call_id: CallId) -> Option<Duration> {
-    state
-        .admitted
-        .get(&call_id)
-        .map(|stored| stored.call.record.stop_grace_ms)
+fn stop_grace_of(stored: &StoredCall) -> Option<Duration> {
+    Some(stored.call.record.stop_grace_ms)
         .filter(|milliseconds| *milliseconds > 0)
         .map(Duration::from_millis)
 }
@@ -1315,23 +1334,22 @@ fn outcome_of_result(result: &AttemptResult, stopping: bool) -> ReportedOutcome 
         executed: executed.into(),
         ..Outcome::default()
     };
-    let declared = |executed| {
-        let AttemptResult::AppError { err, retryable } = result else {
-            return of_attempt(OutcomeCode::AppError, executed);
-        };
-        Outcome {
-            app_error: err.app_error(*retryable).ok(),
-            ..of_attempt(OutcomeCode::AppError, executed)
-        }
-    };
     let (outcome, wins) = match result {
         AttemptResult::Ok { .. } => (of_attempt(OutcomeCode::Ok, Executed::Yes), true),
-        AttemptResult::AppError {
-            retryable: false, ..
-        } => (declared(Executed::Yes), true),
-        AttemptResult::AppError {
-            retryable: true, ..
-        } => (declared(Executed::No), false),
+        AttemptResult::AppError { err, retryable } => {
+            let executed = if *retryable {
+                Executed::No
+            } else {
+                Executed::Yes
+            };
+            (
+                Outcome {
+                    app_error: err.app_error(*retryable).ok(),
+                    ..of_attempt(OutcomeCode::AppError, executed)
+                },
+                !*retryable,
+            )
+        }
         AttemptResult::Failed {
             detail,
             detail_code,
