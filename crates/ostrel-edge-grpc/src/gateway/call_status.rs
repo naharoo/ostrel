@@ -1,7 +1,7 @@
 //! Where a call stands, as `GetCall` and `Cancel` answer it.
 
 use ostrel_core::attachments::{CallLookup, CallRefused, CallState, Finished, InProgress};
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{CallState as WireState, CallStatus, Outcome};
 use tonic::Status;
 
@@ -23,15 +23,26 @@ pub fn call_status(
     include_result: bool,
 ) -> Result<CallStatus, Status> {
     match lookup {
-        Ok(CallLookup::InProgress(progress)) => Ok(in_progress(call_id, progress)),
-        Ok(CallLookup::Finished(finished)) => Ok(completed(call_id, finished, include_result)),
+        Ok(CallLookup::InProgress { op, progress }) => Ok(in_progress(call_id, &op, progress)),
+        Ok(CallLookup::Finished {
+            op,
+            finished,
+            cancel_requested,
+        }) => Ok(completed(
+            call_id,
+            &op,
+            finished,
+            cancel_requested,
+            include_result,
+        )),
         Err(refused) => refused_status(call_id, &refused),
     }
 }
 
-fn in_progress(call_id: CallId, progress: InProgress) -> CallStatus {
+fn in_progress(call_id: CallId, op: &OpId, progress: InProgress) -> CallStatus {
     CallStatus {
         call_id: call_id.to_string(),
+        op: op.to_string(),
         state: wire_state(progress.state).into(),
         cancel_requested: progress.cancel_requested,
         deadline: Some(timestamp(progress.deadline)),
@@ -41,10 +52,18 @@ fn in_progress(call_id: CallId, progress: InProgress) -> CallStatus {
     }
 }
 
-fn completed(call_id: CallId, finished: Finished, include_result: bool) -> CallStatus {
+fn completed(
+    call_id: CallId,
+    op: &OpId,
+    finished: Finished,
+    cancel_requested: bool,
+    include_result: bool,
+) -> CallStatus {
     CallStatus {
         call_id: call_id.to_string(),
+        op: op.to_string(),
         state: WireState::Completed.into(),
+        cancel_requested,
         outcome: Some(finished.outcome),
         payload: if include_result {
             finished.response.to_vec()
@@ -66,7 +85,8 @@ fn refused_status(call_id: CallId, refused: &CallRefused) -> Result<CallStatus, 
         CallRefused::NotFound { .. }
         | CallRefused::NotYetSupported { .. }
         | CallRefused::Deadline { .. } => Err(rejected(&refused.outcome())),
-        CallRefused::NoPolicySnapshot { .. }
+        CallRefused::OpNotAnOpId { .. }
+        | CallRefused::NoPolicySnapshot { .. }
         | CallRefused::ZeroTimeout { .. }
         | CallRefused::UnknownDispatch { .. }
         | CallRefused::NoUnicastBranch { .. }

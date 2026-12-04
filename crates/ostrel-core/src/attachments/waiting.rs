@@ -38,8 +38,8 @@ pub(crate) fn step(
     poll_interval: Duration,
 ) -> Step {
     let progress = match found {
-        Found::Completed(outcome) => return Step::Completed(outcome.clone()),
-        Found::InProgress(progress) => progress,
+        Found::Completed { outcome, .. } => return Step::Completed(outcome.clone()),
+        Found::InProgress { progress, .. } => progress,
     };
     if let Some(decided) = &progress.pending_outcome {
         return Step::Decided(decided.clone());

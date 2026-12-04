@@ -5,7 +5,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{CallRecord, StoredResult};
-use ostrel_proto::identifiers::{Branch, CallId, Ts};
+use ostrel_proto::identifiers::{Branch, CallId, OpId, OpIdError, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress, RejectReason};
 
@@ -15,20 +15,31 @@ pub use ostrel_backend::types::{CallState, TtlError, UnsupportedFeature};
 /// Backend that failed.
 const INTERNAL: &str = "internal error";
 
-/// A call as a lookup finds it.
+/// A call as a lookup finds it, with the op it is of.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallLookup {
-    /// Terminal, with the outcome and the response it kept.
-    Finished(Finished),
+    /// Terminal, with the outcome and the response it kept, and whether a cancel of it was requested.
+    Finished {
+        op: OpId,
+        finished: Finished,
+        cancel_requested: bool,
+    },
     /// Not terminal, as a status read and a party waiting on it see it.
-    InProgress(InProgress),
+    InProgress { op: OpId, progress: InProgress },
 }
 
 /// A call as its record alone describes it, before the result of a terminal one is read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Found {
-    Completed(Outcome),
-    InProgress(InProgress),
+    Completed {
+        op: OpId,
+        outcome: Outcome,
+        cancel_requested: bool,
+    },
+    InProgress {
+        op: OpId,
+        progress: InProgress,
+    },
 }
 
 /// A call that has not finished.
@@ -81,6 +92,8 @@ pub enum CallRefused {
         call_id: CallId,
         feature: UnsupportedFeature,
     },
+    #[error("the record of call {call_id} names no op id")]
+    OpNotAnOpId { call_id: CallId },
     #[error("the record of call {call_id} has no policy snapshot")]
     NoPolicySnapshot { call_id: CallId },
     #[error("the policy snapshot of call {call_id} has a zero timeout")]
@@ -122,7 +135,8 @@ impl CallRefused {
                 call_id: call_id.to_string(),
                 ..Outcome::default()
             },
-            Self::NoPolicySnapshot { call_id }
+            Self::OpNotAnOpId { call_id }
+            | Self::NoPolicySnapshot { call_id }
             | Self::ZeroTimeout { call_id }
             | Self::UnknownDispatch { call_id, .. }
             | Self::NoUnicastBranch { call_id }
@@ -160,6 +174,7 @@ impl PartialEq for CallRefused {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::NotFound { call_id: ours }, Self::NotFound { call_id: theirs })
+            | (Self::OpNotAnOpId { call_id: ours }, Self::OpNotAnOpId { call_id: theirs })
             | (
                 Self::NoPolicySnapshot { call_id: ours },
                 Self::NoPolicySnapshot { call_id: theirs },
@@ -240,6 +255,7 @@ impl Found {
         record: Option<&CallRecord>,
     ) -> Result<Self, CallRefused> {
         let record = record.ok_or(CallRefused::NotFound { call_id })?;
+        let op = op_of(call_id, &record.init.op_id)?;
         let snapshot = record
             .init
             .policy
@@ -269,21 +285,35 @@ impl Found {
             return record
                 .outcome
                 .clone()
-                .map(Self::Completed)
+                .map(|outcome| Self::Completed {
+                    op,
+                    outcome,
+                    cancel_requested: record.cancel.is_some(),
+                })
                 .ok_or(CallRefused::NoFinalOutcome { call_id });
         }
         let timeout = Some(Duration::from_millis(snapshot.timeout_ms))
             .filter(|timeout| !timeout.is_zero())
             .ok_or(CallRefused::ZeroTimeout { call_id })?;
-        Ok(Self::InProgress(InProgress {
-            state: record.state,
-            deadline: record.deadline,
-            timeout,
-            cancel_requested: record.cancel.is_some(),
-            progress: record.progress.clone(),
-            pending_outcome: branch.pending_outcome.clone(),
-        }))
+        Ok(Self::InProgress {
+            op,
+            progress: InProgress {
+                state: record.state,
+                deadline: record.deadline,
+                timeout,
+                cancel_requested: record.cancel.is_some(),
+                progress: record.progress.clone(),
+                pending_outcome: branch.pending_outcome.clone(),
+            },
+        })
     }
+}
+
+/// The op the record names. Every reader of a record parses it once, so nothing deeper reads it as text.
+fn op_of(call_id: CallId, op_id: &str) -> Result<OpId, CallRefused> {
+    op_id
+        .parse()
+        .map_err(|_not_an_op_id: OpIdError| CallRefused::OpNotAnOpId { call_id })
 }
 
 impl Finished {
