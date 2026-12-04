@@ -3,6 +3,7 @@
 pub mod backend;
 pub mod cli;
 pub mod config_check;
+pub mod contract;
 pub mod entry;
 pub mod io;
 pub mod keygen;
