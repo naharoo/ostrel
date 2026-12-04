@@ -15,6 +15,8 @@ pub enum UnsupportedFeature {
     AtLeastOnceDelivery,
     WaitForResponder,
     Retries,
+    /// The op's policy sets a `progress_interval`, so its attempts are expected to report progress.
+    ProgressRequirement,
     Idempotency,
     Quotas,
     PayloadEncryption,
@@ -34,6 +36,7 @@ impl fmt::Display for UnsupportedFeature {
             Self::AtLeastOnceDelivery => f.write_str("AT_LEAST_ONCE delivery is not supported yet"),
             Self::WaitForResponder => f.write_str("waiting for responders is not supported yet"),
             Self::Retries => f.write_str("retries are not supported yet"),
+            Self::ProgressRequirement => f.write_str("progress requirements are not supported yet"),
             Self::Idempotency => f.write_str("idempotency is not supported yet"),
             Self::Quotas => f.write_str("quotas are not supported yet"),
             Self::PayloadEncryption => f.write_str("payload encryption is not supported yet"),
@@ -62,6 +65,9 @@ pub fn check_supported_semantics(
     }
     if policy.retry.max_attempts.value > 1 {
         return Err(UnsupportedFeature::Retries);
+    }
+    if policy.progress_interval.value.is_some() {
+        return Err(UnsupportedFeature::ProgressRequirement);
     }
     if policy.idempotency.key_source.value.is_some() {
         return Err(UnsupportedFeature::Idempotency);

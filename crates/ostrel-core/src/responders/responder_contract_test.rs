@@ -47,6 +47,7 @@ fn a_canonical_descriptor_set_reads_as_the_contract_it_hashes_to() {
             &op("acme.orders.v1.Orders/Guarded"),
             &op("acme.orders.v1.Orders/Lookup"),
             &op("acme.orders.v1.Orders/Patient"),
+            &op("acme.orders.v1.Orders/Reporting"),
             &op("acme.orders.v1.Orders/Slow"),
             &op("acme.orders.v1.Orders/Unservable"),
             &op("acme.orders.v1.Orders/Watch"),
