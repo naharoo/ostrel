@@ -51,6 +51,9 @@ Rules:
 | **Principal** | An authenticated identity (a client, an end user, or a control-plane user). |
 | **Session** | A responder process's long-lived `Session` stream to one node. |
 | **Responder instance** | One Session; identified by `session_id`; carries instance labels. |
+| **Instance label** | A name and value a responder instance declares in its `Hello` (`version`, `zone`, `pod`, …); shown in the UI and kept on every attempt the instance claims. |
+| **Resume** | A reconnecting responder re-binding its registrations and its in-flight attempts to a new Session, keeping each `reg_id`. |
+| **Re-auth** | A responder renewing its Session's access token before it expires; a token not renewed by then closes the Session `UNAUTHENTICATED`. |
 
 ## Contracts
 
@@ -73,6 +76,7 @@ Rules:
 | **Rule code** | The immutable name of a semantic or breaking-change rule, reported with every violation of it; never renamed, renumbered or reused. |
 | **Group override** | An entry of `groups.overrides` that sets `group_max_in_flight` for one group of the ops its op globs match. |
 | **Declared error** | An application error message type listed in an op's `errors` option. |
+| **Undeclared error** | An application error a responder returns whose type the op does not declare; it ends the attempt `RESPONDER_FAILED/UNDECLARED_ERROR`. |
 | **Breaking change** | A difference from one revision of a contract to the next that a breaking-change rule (`FIELD_DELETED`, `RPC_TYPES_CHANGED`, …) forbids within a major version; reported with its rule code and element path. |
 | **Reachable type** | A message or enum reached from an op's request, response or declared errors, directly or through fields; only reachable types are compared for breaking changes. |
 | **Element path** | Where in a contract something is, written with descriptor element names: `acme.orders.v1.Order.id`, `acme.orders.v1.State.STATE_OPEN`, `acme.orders.v1.Orders/Create`, `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`. |
@@ -95,6 +99,7 @@ Rules:
 | **Lease** | Time-bounded liveness of a registration or an attempt, renewed by heartbeats. |
 | **Heartbeat** | Periodic Session frame renewing leases and reporting in-flight attempts. |
 | **Credits** | Number of additional invocations (or stream items) a receiver is willing to accept. |
+| **Advertised credits** | The credits a registration last reported, kept by the node holding its Session and stored by `renew`; `members()` sums them per group for group selection and `OVERLOADED` decisions, and they are approximate by design. |
 | **Dispatch** | How a call is routed: **Unicast** (one responder in one group) or **Broadcast** (one responder in each group of a membership snapshot). |
 | **Group selection** | For unicast: how the group is chosen: `ANY`, `PREFERRED`, `TARGETED`. |
 | **Pinned group** | The group a `TARGETED` call is fixed to at admission, from the op's CEL target or the caller's `target_group` option; kept on the call record, so every node, a reaper included, dispatches the call to that same group. |
@@ -166,6 +171,7 @@ Rules:
 | **Policy snapshot** | The effective Op Policy after caller tightening, stored in the call record at admission; every later decision about the call uses it. |
 | **Admission** | The steps a call passes before it runs: the caller is authenticated, the op is resolved, the payload and the metadata are checked, the op's rules are evaluated, the policy is tightened and the call is admitted in the Backend. |
 | **Detail code** | Machine-readable refinement of an outcome, e.g. `ATTEMPT_TIMEOUT`, `PROGRESS_TIMEOUT`, `INVALID_RESPONSE`. |
+| **Sanitized detail** | A human-readable string from a responder as a caller may see it: control characters removed, then cut to 1 KiB at a character boundary, so no stack trace survives. |
 | **Expiry entry** | A record in the backend's claimable expiry index that must cause an action when its time passes; one per `ExpiryKind`. |
 | **Reaper** | Node task that claims due expiry entries of one kind and performs the resulting transition (active expiry). |
 | **Stored result** | What a completed call keeps for attachments until `result_retention` has passed since it completed: its final outcome, with the response of an `OK`; `StoredResult` in code, read with `result`. |
