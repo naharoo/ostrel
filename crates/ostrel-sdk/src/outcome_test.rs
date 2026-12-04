@@ -469,3 +469,119 @@ fn a_failure_ostrel_decided_has_no_source() {
     };
     assert!(std::error::Error::source(&failure).is_none());
 }
+
+#[test]
+fn a_request_the_sdk_refused_to_send_never_ran_its_call() {
+    let failure = Failure::interrupted(Interruption::InvalidRequest {
+        detail: "the idempotency key field `order_id` of `acme.orders.v1.Orders/Create` is empty"
+            .to_owned(),
+    });
+
+    assert_eq!(failure.code(), OutcomeCode::Rejected);
+    assert_eq!(failure.reject_reason(), RejectReason::InvalidArgument);
+    assert_eq!(
+        failure.executed(),
+        Executed::No,
+        "a request the sdk refused is never sent"
+    );
+    assert_eq!(failure.detail_code(), "");
+    assert_eq!(
+        failure.to_string(),
+        "the call ended REJECTED, executed NO: the sdk refused the request before sending it: the \
+         idempotency key field `order_id` of `acme.orders.v1.Orders/Create` is empty"
+    );
+}
+
+#[test]
+fn a_result_the_sdk_cannot_read_was_produced_by_a_handler_that_ran() {
+    let failure = Failure::interrupted(Interruption::UnreadableResponse {
+        reason: "the response does not decode".to_owned(),
+    });
+
+    assert_eq!(failure.code(), OutcomeCode::Internal);
+    assert_eq!(failure.reject_reason(), RejectReason::Unspecified);
+    assert_eq!(failure.detail_code(), "INVALID_RESPONSE");
+    assert_eq!(
+        failure.executed(),
+        Executed::Yes,
+        "the handler returned the result the sdk cannot read"
+    );
+    assert_eq!(
+        failure.to_string(),
+        "the call ended INTERNAL, executed YES: the result the responder sent cannot be read: the \
+         response does not decode"
+    );
+}
+
+#[test]
+fn an_error_the_op_does_not_declare_was_reported_by_a_handler_that_ran() {
+    let failure = Failure::interrupted(Interruption::UndeclaredError {
+        type_name: "acme.orders.v1.Teapot".to_owned(),
+    });
+
+    assert_eq!(failure.code(), OutcomeCode::ResponderFailed);
+    assert_eq!(failure.reject_reason(), RejectReason::Unspecified);
+    assert_eq!(failure.detail_code(), "UNDECLARED_ERROR");
+    assert_eq!(failure.executed(), Executed::Yes);
+    assert_eq!(
+        failure.to_string(),
+        "the call ended RESPONDER_FAILED, executed YES: the responder reported \
+         `acme.orders.v1.Teapot`, which the op does not declare"
+    );
+}
+
+#[test]
+fn a_failure_of_each_new_interruption_names_it_and_chains_it_as_its_source() {
+    for interruption in [
+        Interruption::InvalidRequest {
+            detail: "the key is empty".to_owned(),
+        },
+        Interruption::UnreadableResponse {
+            reason: "the response does not decode".to_owned(),
+        },
+        Interruption::UndeclaredError {
+            type_name: "acme.orders.v1.Teapot".to_owned(),
+        },
+    ] {
+        let message = interruption.to_string();
+        let failure = Failure::interrupted(interruption);
+
+        assert_eq!(
+            std::error::Error::source(&failure)
+                .expect("the interruption is its source")
+                .to_string(),
+            message
+        );
+        assert_eq!(failure.detail(), message);
+        assert_eq!(failure.attempts(), 0);
+        assert_eq!(failure.retry_after(), None);
+    }
+}
+
+#[test]
+fn a_call_error_reports_the_execution_of_every_interruption_that_stood_in_for_a_result() {
+    for (interruption, executed) in [
+        (
+            Interruption::InvalidRequest {
+                detail: "the key is empty".to_owned(),
+            },
+            Executed::No,
+        ),
+        (
+            Interruption::UnreadableResponse {
+                reason: "the response does not decode".to_owned(),
+            },
+            Executed::Yes,
+        ),
+        (
+            Interruption::UndeclaredError {
+                type_name: "acme.orders.v1.Teapot".to_owned(),
+            },
+            Executed::Yes,
+        ),
+    ] {
+        let error: CallError<&str> = CallError::Ostrel(Failure::interrupted(interruption));
+
+        assert_eq!(error.executed(), executed);
+    }
+}
