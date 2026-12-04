@@ -72,7 +72,9 @@ pub struct AdmittedCall {
     pub effective_timeout: Duration,
     pub effective_wait_for_responder: Duration,
     pub effective_max_attempts: u32,
-    /// Whether the call joined an existing one by its idempotency key.
+    /// Whether the call joined an existing one by its idempotency key. Always false while admission sends no
+    /// Dedup Record, as a Backend answers `Attached` only for a call that carries one; filling it from the
+    /// `Admission` waits for deduplication.
     pub attached: bool,
     pub deprecated: bool,
     /// The group the call is pinned to, if the op selects targets.
