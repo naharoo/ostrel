@@ -13,9 +13,10 @@ use tonic::Code;
 use super::*;
 use crate::backoff::{Draw, ReconnectBackoff};
 use crate::config::{ClientId, ClientSecret, Credentials};
-use crate::conversation::{Conversation, KEEPALIVE_INTERVAL, MISSED_KEEPALIVES};
+use crate::conversation::{Conversation, KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ServerFrames};
 use crate::gateway::Gateway;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, StreamBroken};
+use crate::snapshot::CallState;
 use crate::test_support::{
     Answer, FakeGateway, NOW, accepted, accepted_call, at, carrying, failed, keepalive, moved,
     progress, responded, then_silent,
@@ -109,7 +110,7 @@ fn waiting_on(gateway: Arc<Gateway>, frames: ServerFrames) -> (CallHandle, Recei
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_handle_names_the_call_Ostrel_accepted() {
+async fn a_handle_names_the_call_ostrel_accepted() {
     let fake = FakeGateway::answering(Vec::new());
     let gateway = gateway(&fake, no_wait(), tokens());
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
@@ -420,8 +421,10 @@ async fn detaching_leaves_the_call_running() {
 async fn a_call_that_failed_on_its_own_stream_is_not_re_attached() {
     let fake = FakeGateway::answering(Vec::new());
     let gateway = gateway(&fake, no_wait(), tokens());
-    let (handle, _signals) =
-        waiting_on(gateway, carrying(vec![failed(OutcomeCode::ResponderFailed, Executed::Yes)]));
+    let (handle, _signals) = waiting_on(
+        gateway,
+        carrying(vec![failed(OutcomeCode::ResponderFailed, Executed::Yes)]),
+    );
 
     let completion = handle.result().await;
 

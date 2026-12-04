@@ -1,0 +1,247 @@
+//! How the sdk reaches a gateway over the network: one connection the Gateway service is called on, and the
+//! HTTP request a token is asked for with.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use futures_core::Stream;
+use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+use ostrel_proto::ostrel::gateway::v1::{
+    AttachClientFrame, AttachHeader, CancelRequest, Detach, GetCallRequest, InvokeClientFrame,
+    attach_client_frame, invoke_client_frame,
+};
+use tokio::sync::mpsc::{Receiver, channel};
+use tonic::metadata::MetadataValue;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig};
+use tonic::{Request, Status};
+
+use crate::client::{CAPABILITIES, SDK_NAME, SDK_VERSION};
+use crate::config::Endpoint;
+use crate::conversation::Conversation;
+use crate::gateway::GatewayRpcs;
+use crate::token::{
+    AccessToken, AskForToken, EndpointAnswer, ReadFile, TokenError, TokenForm, TokenSource,
+};
+
+/// How many detaches of one call stream fit in its channel; a caller detaches once.
+const DETACHES: usize = 1;
+
+const AUTHORIZATION: &str = "authorization";
+const SDK: &str = "ostrel-sdk";
+const CAPABILITIES_OF_SDK: &str = "ostrel-capabilities";
+
+/// Why a client cannot be connected to its gateway.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectError {
+    #[error("`{endpoint}` is no address this sdk can connect to")]
+    EndpointUnusable { endpoint: Endpoint },
+    #[error(
+        "cannot read the certificate authority in `{}`: {}",
+        path.display(),
+        io::Error::from(*kind)
+    )]
+    AuthorityUnreadable { path: PathBuf, kind: io::ErrorKind },
+    #[error("the certificate authority in `{}` cannot verify a gateway", path.display())]
+    AuthorityUnusable { path: PathBuf },
+}
+
+/// One connection pool to a gateway listener. It connects when the first rpc needs it and reconnects by
+/// itself, so a caller whose node went away reaches the next one the listener's address resolves to.
+pub(crate) struct Connection(Channel);
+
+impl Connection {
+    /// The connection to `endpoint`, verified against `authority` when the endpoint is a TLS one and the
+    /// authority was named, and against the system roots otherwise.
+    pub(crate) async fn to(
+        endpoint: &Endpoint,
+        authority: Option<&Path>,
+    ) -> Result<Self, ConnectError> {
+        let unusable = || ConnectError::EndpointUnusable {
+            endpoint: endpoint.clone(),
+        };
+        let mut channel = tonic::transport::Endpoint::from_shared(endpoint.as_str().to_owned())
+            .map_err(|_no_endpoint| unusable())?;
+        if endpoint.is_tls() {
+            channel = channel
+                .tls_config(tls(authority).await?)
+                .map_err(|_no_tls| unusable())?;
+        }
+        Ok(Self(channel.connect_lazy()))
+    }
+
+    /// The rpcs of the Gateway service over this connection. Each carries the caller's access token, the sdk
+    /// it comes from and the optional features it uses, which §23.1 asks of every rpc.
+    pub(crate) fn rpcs(self) -> GatewayRpcs {
+        let invoking = self.0.clone();
+        let attaching = self.0.clone();
+        let cancelling = self.0.clone();
+        let reading = self.0;
+        GatewayRpcs {
+            invoke: Arc::new(move |header, token| {
+                let mut client = GatewayClient::new(invoking.clone());
+                Box::pin(async move {
+                    let (detach, signals) = channel(DETACHES);
+                    let frames = ClientFrames::new(
+                        invoke_frame(invoke_client_frame::Frame::Header(header)),
+                        invoke_frame(invoke_client_frame::Frame::Detach(Detach {})),
+                        signals,
+                    );
+                    let answer = client.invoke(identified(frames, &token)?).await?;
+                    Ok(Conversation::new(Box::pin(answer.into_inner()), detach))
+                })
+            }),
+            attach: Arc::new(move |header: AttachHeader, token| {
+                let mut client = GatewayClient::new(attaching.clone());
+                Box::pin(async move {
+                    let (detach, signals) = channel(DETACHES);
+                    let frames = ClientFrames::new(
+                        attach_frame(attach_client_frame::Frame::Header(header)),
+                        attach_frame(attach_client_frame::Frame::Detach(Detach {})),
+                        signals,
+                    );
+                    let answer = client.attach(identified(frames, &token)?).await?;
+                    Ok(Conversation::new(Box::pin(answer.into_inner()), detach))
+                })
+            }),
+            cancel: Arc::new(move |request: CancelRequest, token| {
+                let mut client = GatewayClient::new(cancelling.clone());
+                Box::pin(async move {
+                    let answer = client.cancel(identified(request, &token)?).await?;
+                    answer
+                        .into_inner()
+                        .status
+                        .ok_or_else(|| Status::internal("a cancel answered no call status"))
+                })
+            }),
+            call_status: Arc::new(move |request: GetCallRequest, token| {
+                let mut client = GatewayClient::new(reading.clone());
+                Box::pin(async move {
+                    let answer = client.get_call(identified(request, &token)?).await?;
+                    Ok(answer.into_inner())
+                })
+            }),
+        }
+    }
+}
+
+fn invoke_frame(frame: invoke_client_frame::Frame) -> InvokeClientFrame {
+    InvokeClientFrame { frame: Some(frame) }
+}
+
+fn attach_frame(frame: attach_client_frame::Frame) -> AttachClientFrame {
+    AttachClientFrame { frame: Some(frame) }
+}
+
+/// The roots a TLS gateway's certificate is verified against.
+async fn tls(authority: Option<&Path>) -> Result<ClientTlsConfig, ConnectError> {
+    let Some(path) = authority else {
+        return Ok(ClientTlsConfig::new().with_native_roots());
+    };
+    let pem = tokio::fs::read(path)
+        .await
+        .map_err(|error| ConnectError::AuthorityUnreadable {
+            path: path.to_path_buf(),
+            kind: error.kind(),
+        })?;
+    if pem.is_empty() {
+        return Err(ConnectError::AuthorityUnusable {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem)))
+}
+
+/// The request of one rpc, naming the caller's token, the sdk and the features it uses.
+fn identified<T>(message: T, token: &AccessToken) -> Result<Request<T>, Status> {
+    let mut request = Request::new(message);
+    let metadata = request.metadata_mut();
+    metadata.insert(AUTHORIZATION, value(&format!("Bearer {}", token.expose()))?);
+    metadata.insert(SDK, value(&format!("{SDK_NAME}/{SDK_VERSION}"))?);
+    metadata.insert(CAPABILITIES_OF_SDK, value(CAPABILITIES)?);
+    Ok(request)
+}
+
+/// A metadata value, or the refusal of an rpc whose token holds bytes no header may carry.
+fn value(text: &str) -> Result<MetadataValue<tonic::metadata::Ascii>, Status> {
+    MetadataValue::try_from(text)
+        .map_err(|_not_a_value| Status::invalid_argument("the access token is no metadata value"))
+}
+
+/// The client frames of one call stream: the frame that opens it, then its detach frame once the caller
+/// stops waiting, which closes the stream.
+struct ClientFrames<F> {
+    opening: Option<F>,
+    detaching: Option<F>,
+    signals: Receiver<()>,
+}
+
+impl<F> ClientFrames<F> {
+    fn new(opening: F, detaching: F, signals: Receiver<()>) -> Self {
+        Self {
+            opening: Some(opening),
+            detaching: Some(detaching),
+            signals,
+        }
+    }
+}
+
+impl<F: Unpin> Stream for ClientFrames<F> {
+    type Item = F;
+
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let frames = self.get_mut();
+        if let Some(opening) = frames.opening.take() {
+            return Poll::Ready(Some(opening));
+        }
+        match frames.signals.poll_recv(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(())) => Poll::Ready(frames.detaching.take()),
+            Poll::Ready(None) => Poll::Ready(None),
+        }
+    }
+}
+
+/// Where the access tokens of a client configured for `endpoint` come from: its projected assertion file and
+/// one HTTP request per grant.
+pub(crate) fn token_source(endpoint: &Endpoint) -> TokenSource {
+    TokenSource {
+        read_file: read_file(),
+        ask: ask_endpoint(endpoint),
+    }
+}
+
+fn read_file() -> ReadFile {
+    Arc::new(|path: PathBuf| Box::pin(async move { tokio::fs::read(path).await }))
+}
+
+fn ask_endpoint(endpoint: &Endpoint) -> AskForToken {
+    let endpoint = endpoint.as_str().to_owned();
+    Arc::new(move |form: TokenForm| {
+        let endpoint = endpoint.clone();
+        Box::pin(async move { post(&endpoint, &form).await })
+    })
+}
+
+async fn post(endpoint: &str, form: &TokenForm) -> Result<EndpointAnswer, TokenError> {
+    let client = reqwest::Client::builder()
+        .build()
+        .map_err(TokenError::endpoint_unreachable)?;
+    let answer = client
+        .post(endpoint)
+        .form(form.fields())
+        .send()
+        .await
+        .map_err(TokenError::endpoint_unreachable)?;
+    let status = answer.status().as_u16();
+    let body = answer
+        .bytes()
+        .await
+        .map_err(TokenError::endpoint_unreachable)?;
+    Ok(EndpointAnswer {
+        status,
+        body: body.to_vec(),
+    })
+}

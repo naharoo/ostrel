@@ -12,11 +12,12 @@ http = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }
 prost-types = { workspace = true }
 rand = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time"] }
-tonic = { workspace = true, features = ["codegen"] }
+tokio = { workspace = true, features = ["fs", "sync", "time"] }
+tonic = { workspace = true, features = ["channel", "codegen", "tls-native-roots", "tls-ring"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 

@@ -1,6 +1,7 @@
 //! One `Invoke` or `Attach` stream as a request-response caller reads it: the frames it acts on, the
 //! keepalives that only prove the gateway is alive, and the reasons the stream carries nothing more.
 
+use std::fmt;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::time::SystemTime;
@@ -50,6 +51,12 @@ pub(crate) enum Ended {
     Violated(ProtocolViolation),
 }
 
+impl fmt::Debug for Conversation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Conversation")
+    }
+}
+
 impl Conversation {
     pub(crate) fn new(frames: ServerFrames, detach: Sender<()>) -> Self {
         Self { frames, detach }
@@ -80,7 +87,7 @@ impl Conversation {
                 None => return Err(Ended::Violated(ProtocolViolation::EmptyFrame)),
                 Some(Frame::Keepalive(_alive)) => {}
                 Some(Frame::Accepted(accepted)) => {
-                    return AcceptedCall::of(accepted)
+                    return AcceptedCall::of(&accepted)
                         .map(Read::Accepted)
                         .map_err(Ended::Violated);
                 }
@@ -142,7 +149,7 @@ impl AcceptedCall {
         self.deprecated
     }
 
-    pub(crate) fn of(frame: AcceptedFrame) -> Result<Self, ProtocolViolation> {
+    pub(crate) fn of(frame: &AcceptedFrame) -> Result<Self, ProtocolViolation> {
         let call_id =
             frame
                 .call_id

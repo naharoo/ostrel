@@ -7,6 +7,7 @@ use tonic::Code;
 use super::*;
 use crate::backoff::ReconnectBackoff;
 use crate::config::{ClientId, ClientSecret, Credentials};
+use crate::snapshot::CallState;
 use crate::test_support::{Answer, FakeGateway, NOW, at, responded};
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -94,7 +95,12 @@ fn cancelling() -> CancelRequest {
 async fn every_rpc_carries_the_client_s_access_token() -> Result<(), RpcFailed> {
     let issued = Arc::new(Mutex::new(0));
     let fake = FakeGateway::answering(vec![Answer::Closing(vec![responded(b"the response")])])
-        .reporting(vec![Ok(CallStatus::default())]);
+        .reporting(vec![Ok(CallStatus {
+            call_id: "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+            op: "acme.orders.v1.Orders/Create".to_owned(),
+            state: CallState::Completed.into(),
+            ..CallStatus::default()
+        })]);
     let gateway = gateway(fake.rpcs(), issuing_tokens(&issued));
 
     gateway.invoke(CallHeader::default()).await?;

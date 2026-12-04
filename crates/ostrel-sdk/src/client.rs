@@ -1,4 +1,223 @@
-//! The client a caller reaches Ostrel through.
+//! The client a caller reaches Ostrel through: one connection to a gateway listener, the client's access
+//! tokens, and the calls made over them.
+
+use std::fmt;
+use std::sync::Arc;
+
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    AttachHeader, CancelRequest, GetCallRequest, cancel_request,
+};
+
+use crate::backoff::ReconnectBackoff;
+use crate::call::{Call, CallTimeout, CancelReason};
+use crate::config::{Config, ConfigError};
+use crate::conversation::{Conversation, Ended, Read};
+use crate::gateway::{Gateway, RpcFailed};
+use crate::handle::CallHandle;
+use crate::outcome::{Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind};
+use crate::snapshot::CallSnapshot;
+use crate::token::{ClientTokens, TokenError};
+use crate::transport::{ConnectError, Connection};
+
+/// What every rpc of this runtime names itself with in the `ostrel-sdk` metadata.
+pub const SDK_NAME: &str = "ostrel-rust";
+/// The version of this runtime, which a release applies its support window to.
+pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The optional features of the Gateway protocol this caller runtime uses, in the `ostrel-capabilities`
+/// metadata of every rpc.
+pub const CAPABILITIES: &str = "attach,moved,progress";
+
+/// The client a caller reaches Ostrel through. Cloning it shares the connection and the access token.
+#[derive(Clone)]
+pub struct Client {
+    gateway: Arc<Gateway>,
+}
+
+/// Why a client cannot be built.
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Connect(#[from] ConnectError),
+    #[error(transparent)]
+    Token(#[from] TokenError),
+}
+
+/// What a caller that joined a call holds: the handle it waits on, or how the call had already ended.
+#[derive(Debug)]
+pub enum Attachment {
+    Running(CallHandle),
+    Ended(Completion),
+}
+
+/// Whether a status read asks for the result a finished call kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusRead {
+    StateOnly,
+    WithResult,
+}
+
+impl StatusRead {
+    fn wants_result(self) -> bool {
+        matches!(self, Self::WithResult)
+    }
+}
+
+impl Client {
+    /// The client this process's environment configures, with its first access token fetched.
+    pub async fn from_env() -> Result<Self, ClientError> {
+        Self::connect(&Config::from_env()?).await
+    }
+
+    /// The client a configuration describes, with its first access token fetched, so a caller learns of a
+    /// credential the token endpoint refuses before its first call.
+    pub async fn connect(config: &Config) -> Result<Self, ClientError> {
+        let connection =
+            Connection::to(&config.endpoint, config.certificate_authority.as_deref()).await?;
+        let tokens = ClientTokens::new(
+            config.credentials.clone(),
+            crate::transport::token_source(&config.token_endpoint),
+        );
+        tokens.token().await?;
+        Ok(Self::over(Arc::new(Gateway::new(
+            connection.rpcs(),
+            tokens,
+            ReconnectBackoff::uniform(),
+            Arc::new(std::time::SystemTime::now),
+        ))))
+    }
+
+    pub(crate) fn over(gateway: Arc<Gateway>) -> Self {
+        Self { gateway }
+    }
+
+    /// Submits the call and answers once Ostrel accepted it, or with how it ended before that.
+    ///
+    /// A call whose stream broke before Ostrel accepted it is **never submitted again**: the node may have
+    /// admitted it, so a second submission could run the caller's op twice. The failure says
+    /// `UNAVAILABLE` with an execution of `UNKNOWN`, and the caller decides.
+    pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
+        let stream = self
+            .gateway
+            .invoke(call.header())
+            .await
+            .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
+        self.joined(stream, None).await
+    }
+
+    /// Submits the call and waits for how it ends, re-attaching through whatever breaks for as long as the
+    /// call's deadline leaves room.
+    pub async fn call(&self, call: Call) -> Completion {
+        match self.start(call).await {
+            Ok(Attachment::Running(handle)) => handle.result().await,
+            Ok(Attachment::Ended(completion)) => completion,
+            Err(failure) => Completion::Failed(failure),
+        }
+    }
+
+    /// Attaches to a call another stream or another process started. Without a timeout the attachment asks
+    /// for the call's own, which the op's policy tightens anyway.
+    pub async fn attach(
+        &self,
+        call_id: CallId,
+        timeout: Option<CallTimeout>,
+    ) -> Result<Attachment, Failure> {
+        let stream = self
+            .gateway
+            .attach(AttachHeader {
+                call_id: call_id.to_string(),
+                timeout: timeout.map(CallTimeout::into_wire),
+                trace: None,
+                on_behalf_of: String::new(),
+            })
+            .await
+            .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
+        self.joined(stream, Some(call_id)).await
+    }
+
+    /// Asks Ostrel to stop the call, for every party waiting on it, and answers where it stands afterwards.
+    pub async fn cancel(
+        &self,
+        call_id: CallId,
+        reason: CancelReason,
+    ) -> Result<CallSnapshot, RpcFailed> {
+        self.gateway
+            .cancel(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: reason.as_str().to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await
+    }
+
+    /// Where the call stands, without waiting on it.
+    pub async fn call_status(
+        &self,
+        call_id: CallId,
+        read: StatusRead,
+    ) -> Result<CallSnapshot, RpcFailed> {
+        self.gateway
+            .call_status(GetCallRequest {
+                call_id: call_id.to_string(),
+                include_result: read.wants_result(),
+                on_behalf_of: String::new(),
+            })
+            .await
+    }
+
+    /// Reads the first frame of a stream that was to join a call: the accepted call, or how the call had
+    /// already ended. `joining` is the call an attachment named, which the gateway must answer about.
+    async fn joined(
+        &self,
+        mut stream: Conversation,
+        joining: Option<CallId>,
+    ) -> Result<Attachment, Failure> {
+        match stream.read().await {
+            Ok(Read::Accepted(accepted))
+                if joining.is_some_and(|named| named != accepted.call_id()) =>
+            {
+                Err(Failure::interrupted(Interruption::Protocol(
+                    ProtocolViolation::AttachedAnotherCall {
+                        call_id: accepted.call_id().to_string(),
+                    },
+                )))
+            }
+            Ok(Read::Accepted(accepted)) => Ok(Attachment::Running(CallHandle::accepted(
+                Arc::clone(&self.gateway),
+                accepted,
+                stream,
+            ))),
+            Ok(Read::Completed(Completion::Failed(failure))) => {
+                Ok(Attachment::Ended(Completion::Failed(failure)))
+            }
+            Ok(Read::Completed(completion)) if joining.is_some() => {
+                Ok(Attachment::Ended(completion))
+            }
+            Ok(Read::Completed(_response)) => Err(Failure::interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Ok(Read::Progress) => Err(Failure::interrupted(Interruption::Protocol(
+                ProtocolViolation::BeforeAccepted {
+                    frame: ServerFrameKind::Progress,
+                },
+            ))),
+            Err(Ended::Broken(cause)) => {
+                Err(Failure::interrupted(Interruption::BeforeAccepted { cause }))
+            }
+            Err(Ended::Violated(violation)) => {
+                Err(Failure::interrupted(Interruption::Protocol(violation)))
+            }
+        }
+    }
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Client")
+    }
+}
 
 #[cfg(test)]
 #[path = "client_test.rs"]

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ostrel_proto::ostrel::gateway::v1::{
-    CallStatus, Executed, OutcomeCode, cancel_request, invoke_server_frame::Frame,
+    CallStatus, Credits, Executed, OutcomeCode, cancel_request, invoke_server_frame::Frame,
 };
 use tonic::Code;
 
@@ -12,8 +12,11 @@ use crate::backoff::ReconnectBackoff;
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{KEEPALIVE_INTERVAL, MISSED_KEEPALIVES};
 use crate::gateway::Gateway;
-use crate::outcome::{Completion, Interruption, ProtocolViolation, StreamBroken};
-use crate::test_support::{Answer, FakeGateway, NOW, accepted, at, failed, responded, then_silent};
+use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
+use crate::snapshot::CallState;
+use crate::test_support::{
+    Answer, FakeGateway, NOW, accepted, at, failed, moved, progress, responded,
+};
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
@@ -64,7 +67,7 @@ fn client(fake: &Arc<FakeGateway>, tokens: TokenSource) -> Client {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_Ostrel_accepts_answers_with_a_handle_on_it() -> Result<(), Failure> {
+async fn a_call_ostrel_accepts_answers_with_a_handle_on_it() -> Result<(), Failure> {
     let fake = FakeGateway::answering(vec![Answer::Silent(vec![accepted(
         call_id(),
         at(DEADLINE),
@@ -86,7 +89,7 @@ async fn a_call_Ostrel_accepts_answers_with_a_handle_on_it() -> Result<(), Failu
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_Ostrel_refuses_answers_with_how_it_ended_and_no_handle() -> Result<(), Failure> {
+async fn a_call_ostrel_refuses_answers_with_how_it_ended_and_no_handle() -> Result<(), Failure> {
     let fake = FakeGateway::answering(vec![Answer::Closing(vec![failed(
         OutcomeCode::Rejected,
         Executed::No,
@@ -103,7 +106,7 @@ async fn a_call_Ostrel_refuses_answers_with_how_it_ended_and_no_handle() -> Resu
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_whose_stream_breaks_before_Ostrel_accepted_it_is_never_sent_again() {
+async fn a_call_whose_stream_breaks_before_ostrel_accepted_it_is_never_sent_again() {
     let fake = FakeGateway::answering(vec![
         Answer::Closing(Vec::new()),
         Answer::Closing(vec![
@@ -164,7 +167,7 @@ async fn a_call_whose_rpc_the_gateway_refuses_is_never_sent_again() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_whose_stream_goes_silent_before_Ostrel_accepted_it_is_never_sent_again() {
+async fn a_call_whose_stream_goes_silent_before_ostrel_accepted_it_is_never_sent_again() {
     let fake = FakeGateway::answering(vec![
         Answer::Silent(Vec::new()),
         Answer::Closing(vec![
@@ -263,7 +266,7 @@ async fn a_gateway_that_completes_a_call_it_never_accepted_breaks_the_protocol()
 #[tokio::test(start_paused = true)]
 async fn a_gateway_that_reports_progress_before_it_accepted_a_call_breaks_the_protocol() {
     let fake = FakeGateway::answering(vec![Answer::Closing(vec![
-        crate::test_support::progress(),
+        progress(),
         accepted(call_id(), at(DEADLINE)),
     ])]);
     let client = client(&fake, issuing());
@@ -276,7 +279,7 @@ async fn a_gateway_that_reports_progress_before_it_accepted_a_call_breaks_the_pr
     assert_eq!(
         failure.interruption(),
         Some(&Interruption::Protocol(ProtocolViolation::BeforeAccepted {
-            frame: crate::outcome::ServerFrameKind::Progress
+            frame: ServerFrameKind::Progress
         }))
     );
 }
@@ -338,10 +341,10 @@ async fn attaching_to_a_call_that_already_ended_answers_how_it_ended() -> Result
 
     let attachment = client.attach(call_id(), None).await?;
 
-    assert_eq!(
-        attachment,
-        Attachment::Ended(Completion::Response(b"the response".to_vec()))
-    );
+    let Attachment::Ended(completion) = attachment else {
+        panic!("a finished call is answered its result, got {attachment:?}");
+    };
+    assert_eq!(completion, Completion::Response(b"the response".to_vec()));
     Ok(())
 }
 
@@ -505,9 +508,10 @@ async fn a_client_of_a_gateway_whose_certificate_authority_cannot_be_read_cannot
 
 #[tokio::test(start_paused = true)]
 async fn a_frame_of_a_streaming_call_before_an_accepted_one_breaks_the_protocol() {
-    let fake = FakeGateway::answering(vec![Answer::Closing(vec![Frame::Credits(
-        ostrel_proto::ostrel::gateway::v1::Credits { items: 4, bytes: 0 },
-    )])]);
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![Frame::Credits(Credits {
+        items: 4,
+        bytes: 0,
+    })])]);
     let client = client(&fake, issuing());
 
     let failure = client
@@ -519,7 +523,7 @@ async fn a_frame_of_a_streaming_call_before_an_accepted_one_breaks_the_protocol(
         failure.interruption(),
         Some(&Interruption::Protocol(
             ProtocolViolation::UnexpectedFrame {
-                frame: crate::outcome::ServerFrameKind::Credits
+                frame: ServerFrameKind::Credits
             }
         ))
     );
@@ -528,7 +532,7 @@ async fn a_frame_of_a_streaming_call_before_an_accepted_one_breaks_the_protocol(
 #[tokio::test(start_paused = true)]
 async fn a_call_a_draining_node_moves_before_accepting_it_is_never_sent_again() {
     let fake = FakeGateway::answering(vec![
-        Answer::Closing(vec![crate::test_support::moved("DRAINING")]),
+        Answer::Closing(vec![moved("DRAINING")]),
         Answer::Closing(vec![
             accepted(call_id(), at(DEADLINE)),
             responded(b"twice!"),

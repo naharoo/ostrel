@@ -1,5 +1,204 @@
 //! The gateway listener a client reaches, and the rules every rpc on it follows.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use ostrel_proto::ostrel::gateway::v1::{
+    AttachHeader, CallHeader, CallStatus, CancelRequest, GetCallRequest,
+};
+use tokio::time::Duration;
+use tonic::{Code, Status};
+
+use crate::backoff::ReconnectBackoff;
+use crate::conversation::Conversation;
+use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
+use crate::snapshot::CallSnapshot;
+use crate::token::{AccessToken, ClientTokens, TokenError};
+
+/// Reads the current time; `SystemTime::now` in production.
+pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+
+/// One rpc on the gateway, as the call lifecycle asks for it.
+type Rpc<Request, Answer> = Arc<
+    dyn Fn(Request, AccessToken) -> Pin<Box<dyn Future<Output = Result<Answer, Status>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// What a caller does on one gateway listener. The runtime binds each to the Gateway service of its
+/// connection; a test answers them directly.
+#[derive(Clone)]
+pub(crate) struct GatewayRpcs {
+    pub(crate) invoke: Rpc<CallHeader, Conversation>,
+    pub(crate) attach: Rpc<AttachHeader, Conversation>,
+    pub(crate) cancel: Rpc<CancelRequest, CallStatus>,
+    pub(crate) call_status: Rpc<GetCallRequest, CallStatus>,
+}
+
+/// Why an rpc on the gateway answered no result.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RpcFailed {
+    #[error("the gateway answered {code:?}: {message}")]
+    Refused { code: Code, message: String },
+    #[error("the caller has no access token: {0}")]
+    NoToken(TokenError),
+    #[error("the gateway broke the call protocol: {0}")]
+    Violated(ProtocolViolation),
+}
+
+impl RpcFailed {
+    /// What the sdk stood in for Ostrel with when the rpc that was to accept a call failed. The execution
+    /// stays unknown for every refusal: a node that refused the rpc may still have admitted the call.
+    pub(crate) fn before_accepted(self) -> Interruption {
+        match self {
+            Self::NoToken(cause) => Interruption::Unauthenticated { cause },
+            Self::Refused { code, message } => Interruption::BeforeAccepted {
+                cause: StreamBroken::Rpc { code, message },
+            },
+            Self::Violated(violation) => Interruption::Protocol(violation),
+        }
+    }
+}
+
+/// Whether an rpc the gateway refused with `code` is worth another attempt, which decides whether a
+/// re-attach waits and tries again or reports the refusal to the caller.
+pub(crate) fn is_transient(code: Code) -> bool {
+    match code {
+        Code::Unknown
+        | Code::DeadlineExceeded
+        | Code::ResourceExhausted
+        | Code::Aborted
+        | Code::Internal
+        | Code::Unavailable => true,
+        Code::Ok
+        | Code::Cancelled
+        | Code::InvalidArgument
+        | Code::NotFound
+        | Code::AlreadyExists
+        | Code::PermissionDenied
+        | Code::FailedPrecondition
+        | Code::OutOfRange
+        | Code::Unimplemented
+        | Code::DataLoss
+        | Code::Unauthenticated => false,
+    }
+}
+
+/// One gateway listener as a client speaks to it: its rpcs, the client's access tokens, the waits between a
+/// call's streams and the clock every deadline is measured against.
+pub(crate) struct Gateway {
+    rpcs: GatewayRpcs,
+    tokens: ClientTokens,
+    backoff: ReconnectBackoff,
+    now: WallClock,
+    /// Guards the one renewal of a token the gateway refused, so two racing rpcs renew once.
+    renewing: Mutex<()>,
+}
+
+impl Gateway {
+    pub(crate) fn new(
+        rpcs: GatewayRpcs,
+        tokens: ClientTokens,
+        backoff: ReconnectBackoff,
+        now: WallClock,
+    ) -> Self {
+        Self {
+            rpcs,
+            tokens,
+            backoff,
+            now,
+            renewing: Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn now(&self) -> SystemTime {
+        (self.now)()
+    }
+
+    pub(crate) fn backoff(&self) -> &ReconnectBackoff {
+        &self.backoff
+    }
+
+    /// Opens the call's `Invoke` stream.
+    pub(crate) async fn invoke(&self, header: CallHeader) -> Result<Conversation, RpcFailed> {
+        self.authenticated(|token| (self.rpcs.invoke)(header.clone(), token))
+            .await
+    }
+
+    /// Opens an `Attach` stream on the call the header names.
+    pub(crate) async fn attach(&self, header: AttachHeader) -> Result<Conversation, RpcFailed> {
+        self.authenticated(|token| (self.rpcs.attach)(header.clone(), token))
+            .await
+    }
+
+    /// Asks that the call the request selects stop, and answers where it stands afterwards.
+    pub(crate) async fn cancel(&self, request: CancelRequest) -> Result<CallSnapshot, RpcFailed> {
+        let status = self
+            .authenticated(|token| (self.rpcs.cancel)(request.clone(), token))
+            .await?;
+        CallSnapshot::of(status).map_err(RpcFailed::Violated)
+    }
+
+    /// Where the call the request names stands.
+    pub(crate) async fn call_status(
+        &self,
+        request: GetCallRequest,
+    ) -> Result<CallSnapshot, RpcFailed> {
+        let status = self
+            .authenticated(|token| (self.rpcs.call_status)(request.clone(), token))
+            .await?;
+        CallSnapshot::of(status).map_err(RpcFailed::Violated)
+    }
+
+    /// Runs one rpc with the client's token, and once more with a renewed token when the gateway answered
+    /// `UNAUTHENTICATED`. A second `UNAUTHENTICATED` reaches the caller, so no token the gateway keeps
+    /// refusing can make the sdk loop.
+    async fn authenticated<Answer, Start, Running>(&self, start: Start) -> Result<Answer, RpcFailed>
+    where
+        Start: Fn(AccessToken) -> Running,
+        Running: Future<Output = Result<Answer, Status>>,
+    {
+        let token = self.token().await?;
+        match start(token).await {
+            Ok(answer) => Ok(answer),
+            Err(status) if status.code() == Code::Unauthenticated => {
+                self.renew();
+                let renewed = self.token().await?;
+                start(renewed).await.map_err(|status| refused(&status))
+            }
+            Err(status) => Err(refused(&status)),
+        }
+    }
+
+    async fn token(&self) -> Result<AccessToken, RpcFailed> {
+        self.tokens.token().await.map_err(RpcFailed::NoToken)
+    }
+
+    /// Drops the held token. The lock keeps two rpcs that were refused together from each dropping the
+    /// other's renewal, and is never held across an await.
+    fn renew(&self) {
+        let _renewing = self.renewing.lock();
+        self.tokens.renew();
+    }
+}
+
+fn refused(status: &Status) -> RpcFailed {
+    RpcFailed::Refused {
+        code: status.code(),
+        message: status.message().to_owned(),
+    }
+}
+
+/// How long is left of a deadline, or nothing once it has passed.
+pub(crate) fn remaining(deadline: SystemTime, now: &SystemTime) -> Option<Duration> {
+    deadline
+        .duration_since(*now)
+        .ok()
+        .filter(|left| !left.is_zero())
+}
+
 #[cfg(test)]
 #[path = "gateway_test.rs"]
 mod gateway_test;
