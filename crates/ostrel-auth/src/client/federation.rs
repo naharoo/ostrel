@@ -84,10 +84,6 @@ impl ClientAssertion {
 impl Federation {
     /// Compiles every entry's `condition` and `client_id` and pairs it with the function that fetches its issuer's
     /// keys.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the setup failure names the CEL error that caused it"
-    )]
     pub fn new(
         entries: Vec<(FederationEntry, FetchKeySet)>,
         compiler: &CelCompiler,

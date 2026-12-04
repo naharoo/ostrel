@@ -35,10 +35,6 @@ pub enum OwnershipError {
 }
 
 impl Ownership {
-    #[expect(
-        clippy::result_large_err,
-        reason = "the refusal names the CEL error that caused it"
-    )]
     pub fn compile(rules: &[OwnershipRule], cel: &CelCompiler) -> Result<Self, OwnershipRuleError> {
         let rules = rules
             .iter()
