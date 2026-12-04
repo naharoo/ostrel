@@ -6,7 +6,8 @@ use ostrel_core::attachments::{
 };
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachClientFrame, AttachHeader, CancelCall, attach_client_frame,
+    AttachClientFrame, AttachHeader, CancelCall, Detach, InvokeServerFrame, attach_client_frame,
+    invoke_server_frame::Frame,
 };
 use tonic::Code;
 

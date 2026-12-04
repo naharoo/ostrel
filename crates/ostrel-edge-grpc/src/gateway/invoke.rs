@@ -1,3 +1,137 @@
+//! One `Invoke`: the call its header asks for, admitted and answered with the frames of its stream.
+
+use ostrel_core::admission::caller_options::CallOptions;
+use ostrel_core::admission::rejection::AdmissionError;
+use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
+use ostrel_core::attachments::Attachment;
+use ostrel_proto::ostrel::gateway::v1::{
+    CallHeader, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
+};
+use tonic::Status;
+
+use crate::gateway::GatewayService;
+use crate::gateway::accepted_call::{self, Request};
+use crate::gateway::authentication::AuthenticatedCaller;
+use crate::gateway::frame_stream::{
+    ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
+};
+use crate::gateway::frames::{accepted, final_outcome};
+use crate::gateway::status::{ProtocolViolation, parse_cancel_reason};
+
+/// Serves one `Invoke` of a caller the node authenticated: it reads the call header, admits the call and
+/// answers with the frames of its stream. Only a frame the protocol does not allow fails the RPC; every
+/// refusal of the call itself travels in a `Final` frame.
+pub(crate) async fn serve(
+    service: &GatewayService,
+    authenticated: AuthenticatedCaller,
+    frames: ClientFrames<InvokeClientFrame>,
+) -> Result<FrameStream<InvokeServerFrame>, Status> {
+    let mut frames = frames;
+    let header = first_header(&mut frames).await?;
+    let (sink, stream) = frame_channel();
+    let service = service.clone();
+    tokio::spawn(async move { converse(&service, &authenticated, header, frames, &sink).await });
+    Ok(stream)
+}
+
+/// What a client frame of an accepted `Invoke` asks for: a request-response call takes a cancel or a detach
+/// and nothing else, so every other frame of the pattern is refused by name.
+pub(crate) fn asked_of_invoke(frame: InvokeClientFrame) -> Result<Request, ProtocolViolation> {
+    match frame.frame {
+        Some(invoke_client_frame::Frame::Cancel(cancel)) => {
+            Ok(Request::Cancel(parse_cancel_reason(&cancel.reason)?))
+        }
+        Some(invoke_client_frame::Frame::Detach(_)) => Ok(Request::Detach),
+        Some(
+            invoke_client_frame::Frame::Header(_)
+            | invoke_client_frame::Frame::Item(_)
+            | invoke_client_frame::Frame::Credits(_)
+            | invoke_client_frame::Frame::HalfClose(_),
+        )
+        | None => Err(ProtocolViolation::FrameAfterAccepted),
+    }
+}
+
+async fn first_header(frames: &mut ClientFrames<InvokeClientFrame>) -> Result<CallHeader, Status> {
+    match next_frame(frames).await {
+        None => Err(ProtocolViolation::NoHeader.status()),
+        Some(Err(status)) => Err(status),
+        Some(Ok(frame)) => match frame.frame {
+            Some(invoke_client_frame::Frame::Header(header)) => Ok(header),
+            Some(
+                invoke_client_frame::Frame::Item(_)
+                | invoke_client_frame::Frame::Credits(_)
+                | invoke_client_frame::Frame::HalfClose(_)
+                | invoke_client_frame::Frame::Cancel(_)
+                | invoke_client_frame::Frame::Detach(_),
+            )
+            | None => Err(ProtocolViolation::FirstFrameNotHeader.status()),
+        },
+    }
+}
+
+async fn converse(
+    service: &GatewayService,
+    authenticated: &AuthenticatedCaller,
+    header: CallHeader,
+    frames: ClientFrames<InvokeClientFrame>,
+    sink: &FrameSink<InvokeServerFrame>,
+) {
+    let admitted = match (service.calls.admit)(admission(service, authenticated, header)).await {
+        Ok(admitted) => admitted,
+        Err(refused) => return refuse(sink, &refused).await,
+    };
+    if sink.send(accepted(&admitted)).await.is_err() {
+        return;
+    }
+    accepted_call::serve(
+        service,
+        authenticated.caller(),
+        Attachment::of_caller(&admitted),
+        frames,
+        asked_of_invoke,
+        sink,
+    )
+    .await;
+}
+
+/// The call the header asks for, as the core decides about it. The admission authenticates the caller and
+/// applies every rule, so the header's own values travel unchanged.
+fn admission(
+    service: &GatewayService,
+    authenticated: &AuthenticatedCaller,
+    header: CallHeader,
+) -> AdmissionRequest {
+    AdmissionRequest {
+        op: header.op,
+        listener: service.authentication.listener().clone(),
+        client_token: authenticated.client_token().map(str::to_owned),
+        user_token: named(header.on_behalf_of),
+        payload: header.payload,
+        type_name: named(header.type_name),
+        metadata: header.metadata.into_iter().collect(),
+        options: CallOptions {
+            timeout: header.timeout,
+            wait_for_responder: header.wait_for_responder,
+            max_attempts: Some(header.max_attempts),
+            target_group: named(header.target_group),
+            idempotency_key: named(header.idempotency_key),
+        },
+        node_id: service.node_id,
+        trace: header.trace.unwrap_or_default(),
+    }
+}
+
+/// The value a header carries, or none where it leaves the field empty: proto3 writes an unset string as an
+/// empty one, which no option of a call is.
+fn named(value: String) -> Option<String> {
+    Some(value).filter(|value| !value.is_empty())
+}
+
+async fn refuse(sink: &FrameSink<InvokeServerFrame>, refused: &AdmissionError) {
+    sink.end_with(final_outcome(refused.outcome(), &[])).await;
+}
+
 #[cfg(test)]
 #[path = "invoke_test.rs"]
 mod invoke_test;

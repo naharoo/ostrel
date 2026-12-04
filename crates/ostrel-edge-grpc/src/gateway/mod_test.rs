@@ -1,0 +1,365 @@
+use std::time::Duration;
+
+use ostrel_core::attachments::{CallLookup, CallRefused, CallState, Finished, InProgress};
+use ostrel_core::cancellation::{CancelReason, CancelResult};
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    CallState as WireState, CancelRequest, GetCallRequest, KeySelector, SessionClientFrame,
+    cancel_request,
+};
+use tonic::{Code, Request};
+
+use super::*;
+use crate::gateway::test_support::{CLIENT, FakeNode, bearer_metadata, deadline, ok_outcome};
+
+fn running() -> CallLookup {
+    CallLookup::InProgress(InProgress {
+        state: CallState::Running,
+        deadline: deadline(),
+        timeout: Duration::from_secs(30),
+        cancel_requested: false,
+        progress: None,
+        pending_outcome: None,
+    })
+}
+
+fn finished() -> CallLookup {
+    CallLookup::Finished(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+    })
+}
+
+async fn authenticated<T>(message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    *request.metadata_mut() = bearer_metadata().await;
+    request
+}
+
+#[tokio::test]
+async fn a_status_read_answers_where_the_call_stands() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_look_up(Ok(running()));
+
+    let status = node
+        .service()
+        .get_call(
+            authenticated(GetCallRequest {
+                call_id: call_id.to_string(),
+                include_result: false,
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("a running call has a status")
+        .into_inner();
+
+    assert_eq!(status.call_id, call_id.to_string());
+    assert_eq!(status.state, i32::from(WireState::Running));
+    assert_eq!(
+        node.asked().looked_up,
+        vec![(CLIENT.to_owned(), call_id)],
+        "the party asking is the client the rpc authenticated"
+    );
+}
+
+#[tokio::test]
+async fn a_status_read_carries_the_result_when_it_asks_for_it() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_look_up(Ok(finished()));
+
+    let status = node
+        .service()
+        .get_call(
+            authenticated(GetCallRequest {
+                call_id: call_id.to_string(),
+                include_result: true,
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("a finished call has a status")
+        .into_inner();
+
+    assert_eq!(status.payload, b"the response".to_vec());
+    assert_eq!(status.outcome, Some(ok_outcome()));
+}
+
+#[tokio::test]
+async fn a_status_read_without_a_token_is_unauthenticated_and_reads_nothing() {
+    let node = FakeNode::new();
+
+    let refusal = node
+        .service()
+        .get_call(Request::new(GetCallRequest {
+            call_id: CallId::generate().to_string(),
+            include_result: false,
+            on_behalf_of: String::new(),
+        }))
+        .await
+        .expect_err("an rpc without a token is refused");
+
+    assert_eq!(refusal.code(), Code::Unauthenticated);
+    assert_eq!(refusal.message(), "the client access token is missing");
+    assert!(
+        node.asked().looked_up.is_empty(),
+        "an unauthenticated rpc reaches no call"
+    );
+}
+
+#[tokio::test]
+async fn a_status_read_that_names_no_call_is_refused() {
+    let node = FakeNode::new();
+
+    let refusal = node
+        .service()
+        .get_call(
+            authenticated(GetCallRequest {
+                call_id: "not-a-call-id".to_owned(),
+                include_result: false,
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("a malformed call id is refused");
+
+    assert_eq!(refusal.code(), Code::InvalidArgument);
+    assert_eq!(
+        refusal.message(),
+        "the frame names no call: identifier must start with `c_`"
+    );
+    assert!(node.asked().looked_up.is_empty());
+}
+
+#[tokio::test]
+async fn a_status_read_that_names_a_user_is_refused_while_user_auth_is_unsupported() {
+    let node = FakeNode::new();
+
+    let refusal = node
+        .service()
+        .get_call(
+            authenticated(GetCallRequest {
+                call_id: CallId::generate().to_string(),
+                include_result: false,
+                on_behalf_of: "a.user.jwt".to_owned(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("a user token is refused");
+
+    assert_eq!(refusal.code(), Code::Unauthenticated);
+    assert_eq!(refusal.message(), "user tokens are not supported yet");
+    assert!(node.asked().looked_up.is_empty());
+}
+
+#[tokio::test]
+async fn a_status_read_of_a_call_no_party_may_have_is_not_found() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_look_up(Err(CallRefused::NotFound { call_id }));
+
+    let refusal = node
+        .service()
+        .get_call(
+            authenticated(GetCallRequest {
+                call_id: call_id.to_string(),
+                include_result: false,
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("an unknown call is refused");
+
+    assert_eq!(refusal.code(), Code::NotFound);
+    assert_eq!(refusal.message(), "unknown call");
+}
+
+#[tokio::test]
+async fn a_cancel_answers_where_the_call_stands_after_it() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(CancelResult::Stopping { call_id }))
+        .will_look_up(Ok(running()));
+
+    let answer = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "no longer needed".to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("a cancelled call has a status")
+        .into_inner();
+
+    assert_eq!(
+        answer.status.expect("a status").state,
+        i32::from(WireState::Running)
+    );
+    assert_eq!(
+        node.asked().cancelled,
+        vec![(
+            CLIENT.to_owned(),
+            call_id,
+            CancelReason::try_from("no longer needed").expect("a reason")
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_finished_call_answers_the_outcome_it_kept() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(CancelResult::Finished {
+        call_id,
+        outcome: ok_outcome(),
+    }))
+    .will_look_up(Ok(finished()));
+
+    let answer = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: String::new(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("a finished call has a status")
+        .into_inner();
+
+    let status = answer.status.expect("a status");
+    assert_eq!(status.state, i32::from(WireState::Completed));
+    assert_eq!(status.outcome, Some(ok_outcome()));
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_call_no_party_may_have_is_not_found() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(CancelResult::NotFound));
+
+    let refusal = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: String::new(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("an unknown call is refused");
+
+    assert_eq!(refusal.code(), Code::NotFound);
+    assert_eq!(refusal.message(), "unknown call");
+}
+
+#[tokio::test]
+async fn a_cancel_by_idempotency_key_needs_deduplication() {
+    let node = FakeNode::new();
+
+    let refusal = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::Key(KeySelector {
+                    op: "acme.orders.v1.Orders/Create".to_owned(),
+                    idempotency_key: "order-17".to_owned(),
+                })),
+                reason: String::new(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("cancelling by key is refused");
+
+    assert_eq!(refusal.code(), Code::Unimplemented);
+    assert_eq!(
+        refusal.message(),
+        "cancelling by idempotency key needs deduplication, which the core loop does not support yet"
+    );
+    assert!(node.asked().cancelled.is_empty());
+}
+
+#[tokio::test]
+async fn a_cancel_that_names_no_call_is_refused() {
+    let node = FakeNode::new();
+
+    let refusal = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: None,
+                reason: String::new(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("a cancel without a selector is refused");
+
+    assert_eq!(refusal.code(), Code::InvalidArgument);
+    assert_eq!(refusal.message(), "the cancel request names no call");
+    assert!(node.asked().cancelled.is_empty());
+}
+
+#[tokio::test]
+async fn a_cancel_whose_reason_a_call_cannot_keep_is_refused() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+
+    let refusal = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "x".repeat(CancelReason::MAX_CHARACTERS + 1),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("a reason that long is refused");
+
+    assert_eq!(refusal.code(), Code::InvalidArgument);
+    assert_eq!(
+        refusal.message(),
+        "the cancel reason is not one a call keeps: a cancel reason has 257 characters, more than 256"
+    );
+    assert!(node.asked().cancelled.is_empty());
+}
+
+#[tokio::test]
+async fn a_cancel_without_a_token_is_unauthenticated_and_cancels_nothing() {
+    let node = FakeNode::new();
+
+    let refusal = node
+        .service()
+        .cancel(Request::new(CancelRequest {
+            selector: Some(cancel_request::Selector::CallId(
+                CallId::generate().to_string(),
+            )),
+            reason: String::new(),
+            on_behalf_of: String::new(),
+        }))
+        .await
+        .expect_err("an rpc without a token is refused");
+
+    assert_eq!(refusal.code(), Code::Unauthenticated);
+    assert!(node.asked().cancelled.is_empty());
+}

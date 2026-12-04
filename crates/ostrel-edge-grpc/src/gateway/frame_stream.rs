@@ -46,6 +46,13 @@ impl<T> FrameSink<T> {
             .map_err(|_gone| CallerGone)
     }
 
+    /// Writes the last frame of the call stream, which the client reads before the RPC completes `OK`.
+    pub async fn end_with(&self, frame: T) {
+        if self.send(frame).await.is_err() {
+            tracing::debug!("a call stream ended after its caller stopped reading");
+        }
+    }
+
     /// Ends the call stream with a status instead of a frame. A caller that stopped reading needs no
     /// answer, so a status nobody reads is dropped.
     pub async fn fail(&self, status: Status) {

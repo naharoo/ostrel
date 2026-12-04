@@ -125,6 +125,14 @@ fn a_cancel_reason_longer_than_a_call_keeps_is_refused_with_what_is_wrong_with_i
 }
 
 #[test]
+fn a_cancel_request_that_names_no_call_is_refused() {
+    let status = ProtocolViolation::NoSelector.status();
+
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(status.message(), "the cancel request names no call");
+}
+
+#[test]
 fn the_call_a_frame_names_is_parsed_once() {
     let call_id = CallId::generate();
 
