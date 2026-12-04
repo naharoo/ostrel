@@ -470,6 +470,7 @@ fn call_record_init_round_trips_with_its_policy_snapshot() {
         tenant: "acme".to_owned(),
         request: vec![1, 2, 3],
         stop_grace_ms: 10_000,
+        pinned_group: "tenant-acme".to_owned(),
         ..CallRecordInit::default()
     };
 

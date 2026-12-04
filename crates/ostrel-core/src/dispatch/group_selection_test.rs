@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use ostrel_proto::identifiers::GroupNameError;
+use ostrel_proto::identifiers::{GroupName, GroupNameError};
 use ostrel_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
@@ -233,38 +233,51 @@ fn snapshot(
 }
 
 #[test]
-fn a_snapshot_of_any_selects_any_group() {
-    let read = GroupSelection::of_snapshot(&snapshot(Mode::Any, &[], None));
+fn a_record_of_any_selects_any_group() {
+    let read = GroupSelection::of_record(&snapshot(Mode::Any, &[], None), None);
 
     assert_eq!(read, Ok(GroupSelection::Any));
 }
 
 #[test]
-fn a_snapshot_of_preferred_keeps_the_order_of_its_groups() {
-    let read = GroupSelection::of_snapshot(&snapshot(Mode::Preferred, &["us", "eu"], None));
+fn a_record_of_preferred_keeps_the_order_of_its_groups() {
+    let read = GroupSelection::of_record(&snapshot(Mode::Preferred, &["us", "eu"], None), None);
 
     assert_eq!(read, Ok(preferred(&["us", "eu"])));
 }
 
 #[test]
-fn a_snapshot_of_targeted_does_not_keep_the_group_the_call_was_pinned_to() {
-    let computed = GroupSelection::of_snapshot(&snapshot(Mode::Targeted, &[], Some("'eu'")));
-    let from_the_caller = GroupSelection::of_snapshot(&snapshot(Mode::Targeted, &[], None));
+fn a_record_of_targeted_selects_the_group_it_is_pinned_to() {
+    let pinned: GroupName = "tenant-acme".parse().expect("the test group name is valid");
 
-    assert_eq!(computed, Err(GroupSelectionError::TargetGroupUnknown));
-    assert_eq!(
-        from_the_caller,
-        Err(GroupSelectionError::TargetGroupUnknown)
+    let computed = GroupSelection::of_record(
+        &snapshot(Mode::Targeted, &[], Some("'tenant-' + tenant")),
+        Some(pinned.clone()),
     );
+    let from_the_caller =
+        GroupSelection::of_record(&snapshot(Mode::Targeted, &[], None), Some(pinned.clone()));
+
+    assert_eq!(computed, Ok(GroupSelection::Targeted(pinned.clone())));
+    assert_eq!(from_the_caller, Ok(GroupSelection::Targeted(pinned)));
 }
 
 #[test]
-fn a_snapshot_without_a_known_mode_is_refused() {
-    let unspecified = GroupSelection::of_snapshot(&snapshot(Mode::Unspecified, &[], None));
-    let unknown = GroupSelection::of_snapshot(&policy_snapshot::GroupSelection {
-        mode: 77,
-        ..snapshot(Mode::Any, &[], None)
-    });
+fn a_record_of_targeted_that_names_no_pinned_group_is_refused() {
+    let read = GroupSelection::of_record(&snapshot(Mode::Targeted, &[], Some("'eu'")), None);
+
+    assert_eq!(read, Err(GroupSelectionError::TargetGroupUnknown));
+}
+
+#[test]
+fn a_record_without_a_known_mode_is_refused() {
+    let unspecified = GroupSelection::of_record(&snapshot(Mode::Unspecified, &[], None), None);
+    let unknown = GroupSelection::of_record(
+        &policy_snapshot::GroupSelection {
+            mode: 77,
+            ..snapshot(Mode::Any, &[], None)
+        },
+        None,
+    );
 
     assert_eq!(
         unspecified,
@@ -274,9 +287,9 @@ fn a_snapshot_without_a_known_mode_is_refused() {
 }
 
 #[test]
-fn a_snapshot_that_prefers_something_that_is_not_a_group_name_is_refused() {
+fn a_record_that_prefers_something_that_is_not_a_group_name_is_refused() {
     let read =
-        GroupSelection::of_snapshot(&snapshot(Mode::Preferred, &["eu", "Not A Group"], None));
+        GroupSelection::of_record(&snapshot(Mode::Preferred, &["eu", "Not A Group"], None), None);
 
     assert_eq!(
         read,
