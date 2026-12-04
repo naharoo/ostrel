@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use cel::{Context, Env, ExecutionError, Program, Value};
-use prost_reflect::{DynamicMessage, ReflectMessage};
+use prost_reflect::{DynamicMessage, MessageDescriptor, ReflectMessage};
 
 use super::budget::{EvaluationBudget, Exhaustion};
 use super::checker::Checker;
@@ -393,14 +393,7 @@ impl<T: ExpressionResult> CompiledExpression<T> {
             ("control", attributes_value(&Attributes::default())),
         ];
         if let Some(RequestSchema::Message(message)) = self.environment.request_schema() {
-            let request =
-                request_value(&DynamicMessage::new(message.clone())).map_err(|error| {
-                    CompileError::ProbeFailed {
-                        message: error.to_string(),
-                        source: error,
-                    }
-                })?;
-            bindings.push(("request", request));
+            bindings.push(("request", default_request_value(message)));
         }
         match self.execute(bindings) {
             Ok(_) | Err(EvaluationError::MissingValue { .. }) => Ok(()),
@@ -410,6 +403,16 @@ impl<T: ExpressionResult> CompiledExpression<T> {
             }),
         }
     }
+}
+
+/// The default request of `message`: every field at its default, whose values are always in range.
+#[expect(
+    clippy::expect_used,
+    reason = "a default request's timestamp and duration fields are in range"
+)]
+fn default_request_value(message: &MessageDescriptor) -> Value {
+    request_value(&DynamicMessage::new(message.clone()))
+        .expect("a default request's timestamp and duration fields are in range")
 }
 
 fn probe_failure(error: &EvaluationError) -> String {
