@@ -1582,3 +1582,231 @@ async fn the_fake_knows_no_attempt_of_a_branch_a_unicast_call_has_not() {
 
     assert_eq!(states, vec![AttemptState::Gone]);
 }
+
+/// The cancel of the test Client, as the core passes it on.
+fn cancel_request() -> CancelRequest {
+    CancelRequest {
+        reason: "the caller went away".to_owned(),
+        by: "orders-app".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_cancel_that_selects_a_call_by_idempotency_key() {
+    let backend = FakeBackend::new(backend_clock());
+
+    let refused = backend
+        .cancel(
+            CallSelector::IdempotencyKey {
+                op: "acme.orders.v1.Orders/Create".parse().unwrap(),
+                scope: "tenant:acme".to_owned(),
+                key: "key-1".to_owned(),
+            },
+            cancel_request(),
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Internal { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_cancel_reason_longer_than_the_limit() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, _) = running(&backend).await;
+
+    let refused = backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "x".repeat(257),
+                ..cancel_request()
+            },
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_deadline_that_resolves_an_attempt() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, attempt) = running(&backend).await;
+
+    let refused = backend
+        .resolve(Resolve {
+            reason: ResolveReason::Deadline,
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::Final,
+        })
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Internal { .. })),
+        "a call's deadline resolves the call, not one of its attempts: {refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_stop_grace_that_resolves_a_call() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, _) = running(&backend).await;
+
+    let refused = backend
+        .resolve(Resolve {
+            reason: ResolveReason::StopGraceExpired,
+            target: ResolveTarget::Call(call.call_id),
+            next: Next::Final,
+        })
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Internal { .. })),
+        "a stop grace resolves the attempt it bounds: {refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_keeps_the_result_of_a_completed_call_and_answers_no_result_before() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+
+    let before = backend.result(&call.call_id).await.unwrap();
+    backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+    let after = backend.result(&call.call_id).await.unwrap();
+
+    assert_eq!(before, None, "a call keeps a result only once it completed");
+    assert_eq!(
+        after,
+        Some(ostrel_backend::types::StoredResult {
+            outcome: Some(Outcome {
+                code: OutcomeCode::Ok.into(),
+                executed: Executed::Yes.into(),
+                attempts: 1,
+                call_id: call.call_id.to_string(),
+                ..Outcome::default()
+            }),
+            payload: b"done".to_vec(),
+            branches: Vec::new(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_fake_completes_a_stopping_call_with_the_outcome_it_decided() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+    backend
+        .cancel(CallSelector::CallId(call.call_id), cancel_request())
+        .await
+        .unwrap();
+
+    backend
+        .complete(
+            &attempt,
+            AttemptResult::Failed {
+                detail: "it broke".to_owned(),
+                detail_code: String::new(),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        backend.outcome_of(&call.call_id),
+        Some(Outcome {
+            code: OutcomeCode::Cancelled.into(),
+            executed: Executed::Unknown.into(),
+            attempts: 1,
+            call_id: call.call_id.to_string(),
+            ..Outcome::default()
+        }),
+        "a result that does not win leaves the decided outcome in place"
+    );
+    assert_eq!(
+        backend.attempt_of(&call.call_id).and_then(|a| a.outcome),
+        Some(Outcome {
+            code: OutcomeCode::ResponderFailed.into(),
+            executed: Executed::Unknown.into(),
+            detail: "it broke".to_owned(),
+            ..Outcome::default()
+        }),
+        "the attempt keeps the outcome its own result made of it"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_lets_a_winning_result_beat_the_outcome_a_cancel_decided() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+    backend
+        .cancel(CallSelector::CallId(call.call_id), cancel_request())
+        .await
+        .unwrap();
+
+    backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        backend.outcome_of(&call.call_id),
+        Some(Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            call_id: call.call_id.to_string(),
+            ..Outcome::default()
+        }),
+        "a handler that ignored the cancel and succeeded still wins"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_publishes_the_state_a_transition_left_the_call_in() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+
+    backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::new(),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        backend.published(),
+        vec![(
+            Channel::Call(call.call_id),
+            Event::CallChanged {
+                call_id: call.call_id,
+                state: CallState::Completed,
+            }
+        )]
+    );
+}
