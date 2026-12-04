@@ -219,13 +219,13 @@ fn a_contract_call_rule_is_probed_against_the_default_request() {
         Some(CompileError::ProbeFailed {
             message: "Error executing function 'int': string parse error: cannot parse integer from empty string"
                 .to_owned(),
-            source: EvaluationError::Failed {
+            source: Box::new(EvaluationError::Failed {
                 message: "Error executing function 'int': string parse error: cannot parse integer from empty string"
                     .to_owned(),
                 source: EvaluationFailure::invalid_value(
                     "Error executing function 'int': string parse error: cannot parse integer from empty string",
                 ),
-            },
+            }),
         })
     );
 }
@@ -316,10 +316,10 @@ fn a_contract_serve_rule_is_probed() {
         .err(),
         Some(CompileError::ProbeFailed {
             message: "Division by zero of Int(1)".to_owned(),
-            source: EvaluationError::Failed {
+            source: Box::new(EvaluationError::Failed {
                 message: "Division by zero of Int(1)".to_owned(),
                 source: EvaluationFailure::invalid_value("Division by zero of Int(1)"),
-            },
+            }),
         })
     );
 }
