@@ -203,16 +203,16 @@ impl Failure {
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let code = self.code.as_str_name();
+        let executed = self.executed.as_str_name();
+        if self.detail.is_empty() {
+            return write!(f, "the call ended {code}, executed {executed}");
+        }
         write!(
             f,
-            "the call ended {}, executed {}",
-            self.code.as_str_name(),
-            self.executed.as_str_name()
-        )?;
-        if self.detail.is_empty() {
-            return Ok(());
-        }
-        write!(f, ": {}", self.detail)
+            "the call ended {code}, executed {executed}: {}",
+            self.detail
+        )
     }
 }
 

@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -80,13 +81,14 @@ impl Client {
             config.credentials.clone(),
             crate::transport::token_source(&config.token_endpoint),
         );
-        tokens.token().await?;
-        Ok(Self::over(Arc::new(Gateway::new(
+        let client = Self::over(Arc::new(Gateway::new(
             connection.rpcs(),
             tokens,
             ReconnectBackoff::uniform(),
-            Arc::new(std::time::SystemTime::now),
-        ))))
+            Arc::new(SystemTime::now),
+        )));
+        client.gateway.authenticate().await?;
+        Ok(client)
     }
 
     pub(crate) fn over(gateway: Arc<Gateway>) -> Self {
