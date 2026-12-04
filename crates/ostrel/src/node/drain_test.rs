@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend as _, SystemClock};
@@ -33,8 +33,11 @@ struct Draining {
 impl Draining {
     fn new() -> Self {
         let readiness = Readiness::starting();
+        readiness.backend_answered(Instant::now());
         for check in ReadinessCheck::ALL {
-            readiness.satisfy(check);
+            if check != ReadinessCheck::BackendReachable {
+                readiness.satisfy(check);
+            }
         }
         Self {
             readiness,
@@ -48,9 +51,9 @@ impl Draining {
     /// Runs a task on each switch that ends as soon as its switch is flipped.
     fn with_obedient_tasks(mut self) -> Self {
         let listening = self.listeners.signal();
-        self.listeners.run(async move { listening.await });
+        self.listeners.run(listening);
         let housekeeping = self.housekeeping.signal();
-        self.housekeeping.run(async move { housekeeping.await });
+        self.housekeeping.run(housekeeping);
         self
     }
 
@@ -123,7 +126,7 @@ async fn a_drain_waits_no_longer_than_the_drain_timeout_for_its_connections() {
     node.listeners.run(std::future::pending());
     let timeout = Duration::from_secs(30);
 
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let (steps, _readiness, _backend) = node.drained(timeout).await;
 
     assert!(
