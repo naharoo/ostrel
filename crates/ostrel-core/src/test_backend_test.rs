@@ -2,25 +2,29 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    Admission, AttemptResult, AuditEvent, AuditFilter, CallFilter, CallSelector, CancelRequest,
-    Capabilities, Channel, ClaimRequest, DedupSpec, DispatchSpec, Event, ExpiryKind, NewCall, Next,
-    NodeInfo, Page, RegFilter, Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber,
-    RevisionWrite, Seq, SessionId, StreamItem, StreamRef, SweepKind, WrappedDek,
+    Admission, AttemptResult, AuditEvent, AuditFilter, CallFilter, CallSelector, CallState,
+    CancelRequest, Capabilities, Channel, ClaimRequest, DedupSpec, DispatchSpec, Event, ExpiryKind,
+    ExpirySubject, GroupInfo, NewCall, Next, NodeInfo, Page, RegFilter, Registration, Resolve,
+    ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StreamItem,
+    StreamRef, SweepKind, Target, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
-use super::FakeBackend;
-use crate::test_support::{ORDERS_CONTRACT, backend_clock, orders_revision};
+use super::{FakeBackend, TransitionReply};
+use crate::test_support::{
+    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, orders_revision,
+};
 
 fn call_id() -> CallId {
     CallId::generate()
@@ -111,24 +115,8 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, register(registration));
     refuses!(backend, renew(&session_id(), &[]));
     refuses!(backend, deregister(&RegId::generate()));
-    refuses!(backend, members(&op));
     refuses!(backend, registrations(RegFilter::default(), page()));
     refuses!(backend, wait(&call_id(), Ts::UNIX_EPOCH, None));
-    refuses!(
-        backend,
-        dispatch(
-            &call_id(),
-            DispatchSpec {
-                target: ostrel_backend::types::Target::Unassigned {
-                    allowed_groups: None,
-                },
-                attempt: AttemptNumber::FIRST,
-                queue_expires_at: Ts::UNIX_EPOCH,
-                avoid_session: None,
-                collect: None,
-            }
-        )
-    );
     refuses!(
         backend,
         claim_invocations(ClaimRequest {
@@ -150,14 +138,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
             Next::Final
         )
     );
-    refuses!(
-        backend,
-        resolve(Resolve {
-            reason: ResolveReason::AttemptLost,
-            target: ResolveTarget::Call(call_id()),
-            next: Next::Final,
-        })
-    );
     refuses!(backend, progress(&[]));
     refuses!(
         backend,
@@ -169,7 +149,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
             }
         )
     );
-    refuses!(backend, call(&call_id()));
     refuses!(backend, calls(CallFilter::default(), page()));
     refuses!(backend, result(&call_id()));
     refuses!(backend, dedup_record(&op, "tenant:acme", "key-1"));
@@ -190,7 +169,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
         backend,
         claim_expired(ExpiryKind::CallDeadline, 1, Duration::from_secs(30))
     );
-    refuses!(backend, ack_expired(ExpiryKind::CallDeadline, &[]));
     refuses!(backend, sweep(SweepKind::Calls, 1));
     refuses!(backend, subscribe(&[Channel::Contracts]));
     refuses!(backend, unsubscribe(&[Channel::Contracts]));
@@ -428,6 +406,360 @@ async fn the_fake_refuses_a_call_with_a_dedup_record() {
         matches!(refused, Err(BackendError::Internal { .. })),
         "{refused:?}"
     );
+}
+
+/// A call the fake accepts whose deadline is an hour after its admission.
+fn dispatchable_call() -> NewCall {
+    let call = admitted_call();
+    NewCall {
+        deadline: Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).unwrap(),
+        ..call
+    }
+}
+
+fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
+    GroupInfo {
+        group: name.parse().unwrap(),
+        live_registrations,
+        advertised_credits,
+    }
+}
+
+fn spec(group: &str, queue_expires_at: Ts) -> DispatchSpec {
+    DispatchSpec {
+        target: Target::Group {
+            branch: Branch::Unicast,
+            group: group.parse().unwrap(),
+        },
+        attempt: AttemptNumber::FIRST,
+        queue_expires_at,
+        avoid_session: None,
+        collect: None,
+    }
+}
+
+fn no_responders() -> Outcome {
+    Outcome {
+        code: OutcomeCode::NoResponders.into(),
+        ..Outcome::default()
+    }
+}
+
+#[tokio::test]
+async fn the_fake_answers_the_membership_a_test_sets() {
+    let backend = FakeBackend::new(backend_clock());
+    let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
+    let other: OpId = "acme.orders.v1.Orders/Ship".parse().unwrap();
+    backend.set_members(&op, vec![group("eu", 2, 7)]);
+
+    assert_eq!(backend.members(&op).await.unwrap(), vec![group("eu", 2, 7)]);
+    assert_eq!(backend.members(&other).await.unwrap(), Vec::new());
+}
+
+#[tokio::test]
+async fn the_fake_fails_the_membership_reads_a_test_scripts() {
+    let backend = FakeBackend::new(backend_clock());
+    let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
+    backend.set_members(&op, vec![group("eu", 2, 7)]);
+    backend.script_members([TransitionReply::NotExecuted]);
+
+    let failed = backend.members(&op).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(backend.members(&op).await.unwrap(), vec![group("eu", 2, 7)]);
+}
+
+#[tokio::test]
+async fn the_fake_queues_an_admitted_call_and_drops_its_dispatch_watchdog() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    let expires_at = Ts::try_from(LOCAL_START_MICROS + 10_000_000).unwrap();
+
+    let applied = backend
+        .dispatch(&call.call_id, spec("eu", expires_at))
+        .await
+        .unwrap();
+
+    assert_eq!(applied, Transition::Applied);
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Queued));
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id)),
+        None
+    );
+    let queued = backend.expiry_entry(
+        ExpiryKind::Queue,
+        &ExpirySubject::Attempt(AttemptRef {
+            call_id: call.call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        }),
+    );
+    assert_eq!(queued.map(|(_, due_at)| due_at), Some(expires_at));
+}
+
+#[tokio::test]
+async fn the_fake_arms_the_dispatch_watchdog_at_the_dispatch_grace() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+
+    backend.admit(call.clone()).await.unwrap();
+
+    let admitted_at =
+        Ts::try_from(LOCAL_START_MICROS + i64::try_from(BACKEND_AHEAD.as_micros()).unwrap())
+            .unwrap();
+    let watchdog = backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id));
+    assert_eq!(
+        watchdog.map(|(_, due_at)| due_at.unix_micros()),
+        Some(admitted_at.unix_micros() + 5_000_000)
+    );
+    assert_eq!(
+        backend
+            .expiry_entry(ExpiryKind::CallDeadline, &ExpirySubject::Call(call.call_id))
+            .map(|(_, due_at)| due_at),
+        Some(call.deadline)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_dispatches_a_call_only_while_it_is_admitted() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    let expires_at = Ts::try_from(LOCAL_START_MICROS + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", expires_at))
+        .await
+        .unwrap();
+
+    let again = backend
+        .dispatch(&call.call_id, spec("eu", expires_at))
+        .await
+        .unwrap();
+    let unknown = backend
+        .dispatch(&call_id(), spec("eu", expires_at))
+        .await
+        .unwrap();
+
+    assert_eq!(again, Transition::Stale);
+    assert_eq!(unknown, Transition::Stale);
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_dispatch_to_anything_but_one_group_of_a_unicast_call() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    let refused = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                target: Target::Unassigned {
+                    allowed_groups: None,
+                },
+                ..spec("eu", call.deadline)
+            },
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Internal { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+#[tokio::test]
+async fn the_fake_completes_a_call_whose_attempt_failed_before_any_claim() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    let applied = backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders(),
+            },
+            target: ResolveTarget::Call(call.call_id),
+            next: Next::Final,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(applied, Transition::Applied);
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
+    assert_eq!(backend.outcome_of(&call.call_id), Some(no_responders()));
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id)),
+        None
+    );
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::CallDeadline, &ExpirySubject::Call(call.call_id)),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_fake_expires_a_queued_invocation_only_before_the_deadline() {
+    let expiry = |call_id| Resolve {
+        reason: ResolveReason::QueueExpired {
+            outcome: no_responders(),
+        },
+        target: ResolveTarget::Attempt(AttemptRef {
+            call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        }),
+        next: Next::Final,
+    };
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+
+    let before = backend.resolve(expiry(call.call_id)).await.unwrap();
+    clock.advance(Duration::from_secs(3_600)).unwrap();
+    let after = backend.resolve(expiry(call.call_id)).await.unwrap();
+
+    assert_eq!(before, Transition::Applied);
+    assert_eq!(after, Transition::Stale);
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_resolution_of_something_other_than_a_pre_claim_outcome() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    let refusals = [
+        (
+            "an attempt that was lost",
+            Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Call(call.call_id),
+                next: Next::Final,
+            },
+        ),
+        (
+            "a continuation other than Next::Final",
+            Resolve {
+                reason: ResolveReason::Fail {
+                    outcome: no_responders(),
+                },
+                target: ResolveTarget::Call(call.call_id),
+                next: Next::RetryAt(call.deadline),
+            },
+        ),
+        (
+            "a pre-claim failure of a branch",
+            Resolve {
+                reason: ResolveReason::Fail {
+                    outcome: no_responders(),
+                },
+                target: ResolveTarget::Branch {
+                    call_id: call.call_id,
+                    branch: Branch::Unicast,
+                },
+                next: Next::Final,
+            },
+        ),
+    ];
+
+    for (what, resolve) in refusals {
+        let refused = backend.resolve(resolve).await;
+
+        assert!(
+            matches!(refused, Err(BackendError::Internal { .. })),
+            "{what}: {refused:?}"
+        );
+    }
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+#[tokio::test]
+async fn the_fake_answers_the_transitions_a_test_scripts() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend.script_dispatches([TransitionReply::Stale, TransitionReply::NotExecuted]);
+    backend.script_resolves([TransitionReply::Stale]);
+
+    let stale = backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+    let failed = backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await;
+    let unresolved = backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders(),
+            },
+            target: ResolveTarget::Call(call.call_id),
+            next: Next::Final,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(stale, Transition::Stale);
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(unresolved, Transition::Stale);
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+#[tokio::test]
+async fn the_fake_acknowledges_the_entries_a_reaper_names() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    let (watchdog, _) = backend
+        .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id))
+        .unwrap();
+
+    backend
+        .ack_expired(ExpiryKind::CallDeadline, &[watchdog.clone()])
+        .await
+        .unwrap();
+    let kept = backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id));
+    backend
+        .ack_expired(ExpiryKind::Dispatch, &[watchdog])
+        .await
+        .unwrap();
+
+    assert!(kept.is_some(), "another kind's entry stays");
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id)),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_fake_reads_the_record_of_a_call_it_admitted() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    let unknown = backend.call(&call_id()).await.unwrap();
+
+    assert_eq!(record.init, call.record);
+    assert_eq!(record.deadline, call.deadline);
+    assert_eq!(record.state, CallState::Admitted);
+    assert_eq!(record.branches.len(), 1);
+    assert_eq!(record.branches[0].branch, Branch::Unicast);
+    assert_eq!(record.branches[0].current_attempt, AttemptNumber::FIRST);
+    assert_eq!(unknown, None);
 }
 
 #[tokio::test]

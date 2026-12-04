@@ -1,6 +1,7 @@
 //! The use cases of the call lifecycle.
 
 pub mod admission;
+pub mod dispatch;
 pub mod node_clock;
 pub mod policy_snapshot;
 
