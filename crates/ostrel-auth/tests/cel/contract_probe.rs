@@ -70,10 +70,10 @@ fn probe_rejects_a_result_of_the_wrong_type() {
             .map(drop),
         Err(CompileError::ProbeFailed {
             message: "expected a string result, found int".to_owned(),
-            source: EvaluationError::UnexpectedResultType {
+            source: Box::new(EvaluationError::UnexpectedResultType {
                 expected: ResultType::String,
                 found: "int".to_owned(),
-            },
+            }),
         })
     );
 }
