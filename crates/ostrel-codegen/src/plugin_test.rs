@@ -1,11 +1,13 @@
 use std::io::{self, Read, Write};
 
-use prost::Message as _;
+use prost_types::compiler::CodeGeneratorResponse;
 use prost_types::compiler::code_generator_response::Feature;
-use prost_types::compiler::{CodeGeneratorRequest, CodeGeneratorResponse};
+use prost_types::compiler::code_generator_response::File;
 
 use super::*;
-use crate::test_support::orders_request;
+use crate::test_support::{
+    ORDERS_FILE, PARAMETER, encoded_request, encoded_request_of, orders_descriptor_set,
+};
 
 const ONE_OP: &str = r"
 message M {}
@@ -14,24 +16,28 @@ service Orders {
 }
 ";
 
-fn response_to(request: &CodeGeneratorRequest) -> CodeGeneratorResponse {
-    let written = respond(&request.encode_to_vec()).expect("the request decodes");
+fn response_to(request: &[u8]) -> CodeGeneratorResponse {
+    let written = respond(request).expect("the request decodes");
     CodeGeneratorResponse::decode(written.as_slice()).expect("the answer is a response")
 }
 
-fn request_with(parameter: &str) -> CodeGeneratorRequest {
-    let mut request = orders_request(ONE_OP);
-    request.parameter = Some(parameter.to_owned());
-    request
+fn request_with(parameter: &str) -> Vec<u8> {
+    encoded_request_of(&[ORDERS_FILE], parameter, &orders_descriptor_set(ONE_OP))
 }
 
 #[test]
 fn a_request_is_answered_with_the_files_of_its_contract() {
-    let response = response_to(&orders_request(ONE_OP));
+    let response = response_to(&encoded_request(ONE_OP));
 
     assert_eq!(response.error, None);
-    let names: Vec<&str> = response.file.iter().map(|file| file.name()).collect();
-    assert_eq!(names, ["acme.orders.v1.ostrel.rs"]);
+    let names: Vec<&str> = response.file.iter().map(File::name).collect();
+    assert_eq!(
+        names,
+        [
+            "acme.orders.v1.ostrel.rs",
+            "acme.orders.v1.ostrel.descriptor.rs"
+        ]
+    );
     assert!(
         response.file[0]
             .content()
@@ -43,7 +49,7 @@ fn a_request_is_answered_with_the_files_of_its_contract() {
 
 #[test]
 fn the_plugin_tells_protoc_it_reads_proto3_optional() {
-    let response = response_to(&orders_request(ONE_OP));
+    let response = response_to(&encoded_request(ONE_OP));
 
     assert_eq!(
         response.supported_features,
@@ -53,7 +59,7 @@ fn the_plugin_tells_protoc_it_reads_proto3_optional() {
 
 #[test]
 fn the_answer_is_one_response_and_nothing_else() {
-    let answer = respond(&orders_request(ONE_OP).encode_to_vec()).expect("the request decodes");
+    let answer = respond(&encoded_request(ONE_OP)).expect("the request decodes");
 
     let response =
         CodeGeneratorResponse::decode(answer.as_slice()).expect("the answer is one response");
@@ -79,10 +85,11 @@ fn a_parameter_the_plugin_does_not_know_is_reported_in_the_response() {
 
 #[test]
 fn a_contract_the_plugin_cannot_read_is_reported_in_the_response() {
-    let mut request = orders_request(ONE_OP);
-    request.file_to_generate.clear();
-
-    let response = response_to(&request);
+    let response = response_to(&encoded_request_of(
+        &[],
+        PARAMETER,
+        &orders_descriptor_set(ONE_OP),
+    ));
 
     assert_eq!(
         response.error,
@@ -93,7 +100,7 @@ fn a_contract_the_plugin_cannot_read_is_reported_in_the_response() {
 
 #[test]
 fn a_contract_the_plugin_cannot_write_in_rust_is_reported_in_the_response() {
-    let request = orders_request(
+    let response = response_to(&encoded_request(
         r"
 message M {}
 service Orders {
@@ -101,9 +108,7 @@ service Orders {
   rpc CREATE(M) returns (M);
 }
 ",
-    );
-
-    let response = response_to(&request);
+    ));
 
     assert_eq!(
         response.error,
@@ -128,7 +133,7 @@ fn a_request_that_does_not_decode_is_no_response_at_all() {
 
 #[test]
 fn running_the_plugin_writes_the_response_and_nothing_else() {
-    let request = orders_request(ONE_OP).encode_to_vec();
+    let request = encoded_request(ONE_OP);
     let mut written = Vec::new();
 
     run(&mut request.as_slice(), &mut written).expect("the plugin runs");
@@ -143,7 +148,7 @@ fn running_the_plugin_on_an_undecodable_request_writes_nothing() {
     let error = run(&mut b"\xff\xff\xff\xff".as_slice(), &mut written)
         .expect_err("the request does not decode");
 
-    assert_eq!(written, []);
+    assert_eq!(written, [] as [u8; 0]);
     assert_eq!(
         error.to_string(),
         "the plugin's stdin carries no CodeGeneratorRequest"
@@ -164,7 +169,7 @@ fn a_request_that_cannot_be_read_is_reported() {
 
     let error = run(&mut Unreadable, &mut written).expect_err("the request cannot be read");
 
-    assert_eq!(written, []);
+    assert_eq!(written, [] as [u8; 0]);
     assert_eq!(error.to_string(), "the plugin could not read its request");
 }
 
@@ -182,7 +187,7 @@ fn a_response_that_cannot_be_written_is_reported() {
         }
     }
 
-    let request = orders_request(ONE_OP).encode_to_vec();
+    let request = encoded_request(ONE_OP);
 
     let error =
         run(&mut request.as_slice(), &mut Unwritable).expect_err("the response cannot be written");

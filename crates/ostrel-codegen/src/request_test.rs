@@ -1,6 +1,5 @@
 use ostrel_proto::ostrel::{Dispatch, OpOptions};
-use prost::Message as _;
-use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor, ReflectMessage as _};
+use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor};
 
 use super::*;
 use crate::test_support::{ORDERS_FILE, encoded_request, orders_descriptor_set};
@@ -76,7 +75,7 @@ fn a_request_a_build_script_makes_carries_what_it_was_given() {
 #[test]
 fn a_request_without_a_parameter_carries_none() {
     let mut encoded = DynamicMessage::decode(
-        prost_types::compiler::CodeGeneratorRequest::default().descriptor(),
+        CodeGeneratorRequest::default().descriptor(),
         encoded_request(BROADCAST_OP).as_slice(),
     )
     .expect("the request decodes");
@@ -102,5 +101,5 @@ fn a_request_without_files_carries_an_empty_descriptor_set() {
     let request = Request::of(Vec::new(), String::new(), &[]);
 
     assert_eq!(request.file_to_generate(), [] as [String; 0]);
-    assert_eq!(request.descriptor_set(), []);
+    assert_eq!(request.descriptor_set(), [] as [u8; 0]);
 }

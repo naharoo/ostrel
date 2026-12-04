@@ -2,7 +2,11 @@ use ostrel_proto::identifiers::OpId;
 
 use super::*;
 use crate::contract::Contract;
-use crate::test_support::{orders_contract, orders_request, orders_stub, rust_parameters};
+use crate::request::Request;
+use crate::test_support::{
+    ORDERS_FILE, PARAMETER, orders_contract, orders_descriptor_set, orders_stub, reversed,
+    rust_parameters,
+};
 
 const ONE_OP: &str = r"
 message CreateOrderRequest { string order_id = 1; }
@@ -108,7 +112,7 @@ service Orders {
 }
 ",
         ),
-        "    pub fn create(&self, request: M) -> OrdersCreateCall {",
+        "    pub fn create(&self, request: crate::pb::M) -> OrdersCreateCall {",
     );
 }
 
@@ -174,8 +178,8 @@ service Orders {
     );
     assert_declares(
         &stub,
-        "        \"acme.orders.v1.InsufficientStock\" => \
-         crate::pb::InsufficientStock::decode(error.payload())\n            \
+        "        \"acme.orders.v1.InsufficientStock\" => {\n            \
+         crate::pb::InsufficientStock::decode(error.payload())\n                \
          .map(OrdersCreateError::InsufficientStock)",
     );
 }
@@ -370,9 +374,17 @@ fn the_same_contract_generates_byte_identical_stubs() {
 
 #[test]
 fn the_order_of_the_files_in_the_request_does_not_change_the_stub() {
-    let request = orders_request(ONE_OP);
-    let mut reversed = request.clone();
-    reversed.proto_file.reverse();
+    let descriptor_set = orders_descriptor_set(ONE_OP);
+    let request = Request::of(
+        vec![ORDERS_FILE.to_owned()],
+        PARAMETER.to_owned(),
+        &descriptor_set,
+    );
+    let backwards_request = Request::of(
+        vec![ORDERS_FILE.to_owned()],
+        PARAMETER.to_owned(),
+        &reversed(&descriptor_set),
+    );
 
     let forwards = generate(
         &Contract::of_request(&request).expect("the contract reads"),
@@ -380,7 +392,7 @@ fn the_order_of_the_files_in_the_request_does_not_change_the_stub() {
     )
     .expect("the stub generates");
     let backwards = generate(
-        &Contract::of_request(&reversed).expect("the contract reads"),
+        &Contract::of_request(&backwards_request).expect("the contract reads"),
         &rust_parameters(),
     )
     .expect("the stub generates");
@@ -470,7 +482,6 @@ service Orders {
         generate(&contract, &rust_parameters()).expect_err("the clash is refused"),
         RustStubError::ClashingDeclaredErrors {
             op: op("acme.orders.v1.Orders/Create"),
-            variant: "InsufficientStock".to_owned(),
             first: "acme.orders.v1.InsufficientStock".to_owned(),
             second: "acme.orders.v1.M.InsufficientStock".to_owned(),
         }
@@ -492,7 +503,6 @@ fn every_rust_stub_error_says_what_to_change() {
     assert_eq!(
         RustStubError::ClashingDeclaredErrors {
             op: op("acme.orders.v1.Orders/Create"),
-            variant: "InsufficientStock".to_owned(),
             first: "acme.orders.v1.InsufficientStock".to_owned(),
             second: "acme.orders.v1.M.InsufficientStock".to_owned(),
         }
