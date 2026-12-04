@@ -381,7 +381,9 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Complete { .. }
             | FakeCall::Progress(_)
             | FakeCall::Resolve(_)
+            | FakeCall::Cancel { .. }
             | FakeCall::Call { .. }
+            | FakeCall::Result { .. }
             | FakeCall::AckExpired { .. }
             | FakeCall::Refused(_) => None,
         })

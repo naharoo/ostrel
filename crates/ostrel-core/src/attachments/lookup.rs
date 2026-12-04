@@ -1,3 +1,312 @@
+//! What a node finds when it looks a call up for a party that wants to wait on it, or to see where it stands.
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use ostrel_backend::BackendError;
+use ostrel_backend::types::{CallRecord, CallState, StoredResult, TtlError, UnsupportedFeature};
+use ostrel_proto::identifiers::{Branch, CallId, Ts};
+use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress, RejectReason};
+
+/// The detail a caller gets instead of anything the node knows about a record it cannot read, or about a
+/// Backend that failed.
+const INTERNAL: &str = "internal error";
+
+/// A call as a lookup finds it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallLookup {
+    /// Terminal, with the outcome its record keeps. The response, if the call still keeps one, is in its
+    /// stored result.
+    Completed(Outcome),
+    /// Not terminal, as a status read and a party waiting on it see it.
+    InProgress(InProgress),
+}
+
+/// A call that has not finished.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InProgress {
+    pub state: CallState,
+    pub deadline: Ts,
+    /// The call's own timeout, which tightens the timeout a new attachment asks for.
+    pub timeout: Duration,
+    pub cancel_requested: bool,
+    pub progress: Option<Progress>,
+    /// The outcome Ostrel decided while the call's attempts stop; a party waiting on the call gets it without
+    /// waiting for them to end.
+    pub pending_outcome: Option<Outcome>,
+}
+
+/// The outcome a party waiting on a finished call gets, with the response an `OK` kept.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finished {
+    pub outcome: Outcome,
+    pub response: Bytes,
+}
+
+/// Why no party can wait on a call, or see where it stands.
+#[derive(Debug, thiserror::Error)]
+pub enum AttachRefused {
+    /// No record: an unknown call id, or a call whose record the Backend no longer keeps.
+    #[error("call {call_id} has no record")]
+    NotFound { call_id: CallId },
+    /// The call finished, but it no longer keeps the result that would answer the attachment. What its
+    /// outcome said survives: the code it ended with, whether it executed and how many attempts it made.
+    #[error("call {call_id} no longer keeps the result of its {code:?} outcome")]
+    ResultExpired {
+        call_id: CallId,
+        code: OutcomeCode,
+        executed: Executed,
+        attempts: u32,
+    },
+    /// The timeout the party asked to wait is not one an attachment can have.
+    #[error("the attachment to call {call_id} cannot have a deadline: {error}")]
+    Deadline { call_id: CallId, error: TtlError },
+    /// Backend time, as this node reads it, is beyond the largest instant it holds, so the node cannot say
+    /// when any attachment of its own runs out.
+    #[error("backend time is out of range, so no attachment to call {call_id} has a deadline")]
+    BackendTimeOutOfRange { call_id: CallId },
+    #[error("call {call_id} needs {feature}, which the core loop does not support yet")]
+    NotYetSupported {
+        call_id: CallId,
+        feature: UnsupportedFeature,
+    },
+    #[error("the record of call {call_id} has no policy snapshot")]
+    NoPolicySnapshot { call_id: CallId },
+    #[error("the policy snapshot of call {call_id} has a zero timeout")]
+    ZeroTimeout { call_id: CallId },
+    #[error("the policy snapshot of call {call_id} has no known dispatch: {value}")]
+    UnknownDispatch { call_id: CallId, value: i32 },
+    #[error("the record of call {call_id} has no unicast branch")]
+    NoUnicastBranch { call_id: CallId },
+    #[error("the record of call {call_id} is terminal without an outcome")]
+    NoFinalOutcome { call_id: CallId },
+    #[error("the stored result of call {call_id} has no outcome")]
+    NoStoredOutcome { call_id: CallId },
+    #[error("the backend could not be read: {0}")]
+    Backend(BackendError),
+}
+
+impl AttachRefused {
+    /// The outcome the party gets. A refusal says what the spec allows and nothing more: what is wrong with a
+    /// record stays on the node, which logs it with the call id.
+    pub fn outcome(&self) -> Outcome {
+        match self {
+            Self::NotFound { .. } => rejected(RejectReason::NotFound, "unknown call".to_owned()),
+            Self::NotYetSupported { feature, .. } => {
+                rejected(RejectReason::Unsupported, feature.to_string())
+            }
+            Self::Deadline { error, .. } => {
+                rejected(RejectReason::InvalidArgument, error.to_string())
+            }
+            Self::ResultExpired {
+                call_id,
+                code,
+                executed,
+                attempts,
+            } => Outcome {
+                code: OutcomeCode::ResultExpired.into(),
+                executed: (*executed).into(),
+                detail_code: code.as_str_name().to_owned(),
+                attempts: *attempts,
+                call_id: call_id.to_string(),
+                ..Outcome::default()
+            },
+            Self::NoPolicySnapshot { call_id }
+            | Self::ZeroTimeout { call_id }
+            | Self::UnknownDispatch { call_id, .. }
+            | Self::NoUnicastBranch { call_id }
+            | Self::NoFinalOutcome { call_id }
+            | Self::NoStoredOutcome { call_id }
+            | Self::BackendTimeOutOfRange { call_id } => internal(call_id.to_string()),
+            Self::Backend(_) => internal(String::new()),
+        }
+    }
+}
+
+fn rejected(reason: RejectReason, detail: String) -> Outcome {
+    Outcome {
+        code: OutcomeCode::Rejected.into(),
+        executed: Executed::No.into(),
+        reject_reason: reason.into(),
+        detail,
+        ..Outcome::default()
+    }
+}
+
+fn internal(call_id: String) -> Outcome {
+    Outcome {
+        code: OutcomeCode::Internal.into(),
+        executed: Executed::Unknown.into(),
+        detail: INTERNAL.to_owned(),
+        call_id,
+        ..Outcome::default()
+    }
+}
+
+impl PartialEq for AttachRefused {
+    /// A Backend error carries an adapter's own cause, which no two of them share, so no two of them are
+    /// equal; every other refusal compares by what it holds.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::NotFound { call_id: ours }, Self::NotFound { call_id: theirs })
+            | (
+                Self::NoPolicySnapshot { call_id: ours },
+                Self::NoPolicySnapshot { call_id: theirs },
+            )
+            | (Self::ZeroTimeout { call_id: ours }, Self::ZeroTimeout { call_id: theirs })
+            | (
+                Self::NoUnicastBranch { call_id: ours },
+                Self::NoUnicastBranch { call_id: theirs },
+            )
+            | (Self::NoFinalOutcome { call_id: ours }, Self::NoFinalOutcome { call_id: theirs })
+            | (
+                Self::NoStoredOutcome { call_id: ours },
+                Self::NoStoredOutcome { call_id: theirs },
+            ) => ours == theirs,
+            (
+                Self::ResultExpired {
+                    call_id: ours,
+                    code: our_code,
+                    executed: our_executed,
+                    attempts: our_attempts,
+                },
+                Self::ResultExpired {
+                    call_id: theirs,
+                    code: their_code,
+                    executed: their_executed,
+                    attempts: their_attempts,
+                },
+            ) => {
+                ours == theirs
+                    && our_code == their_code
+                    && our_executed == their_executed
+                    && our_attempts == their_attempts
+            }
+            (
+                Self::Deadline {
+                    call_id: ours,
+                    error: our_error,
+                },
+                Self::Deadline {
+                    call_id: theirs,
+                    error: their_error,
+                },
+            ) => ours == theirs && our_error == their_error,
+            (
+                Self::NotYetSupported {
+                    call_id: ours,
+                    feature: our_feature,
+                },
+                Self::NotYetSupported {
+                    call_id: theirs,
+                    feature: their_feature,
+                },
+            ) => ours == theirs && our_feature == their_feature,
+            (
+                Self::UnknownDispatch {
+                    call_id: ours,
+                    value: our_value,
+                },
+                Self::UnknownDispatch {
+                    call_id: theirs,
+                    value: their_value,
+                },
+            ) => ours == theirs && our_value == their_value,
+            _ => false,
+        }
+    }
+}
+
+impl CallLookup {
+    /// The call as its record describes it, read once. A record that describes a call the core loop cannot
+    /// wait on is refused by the name of what it needs rather than answered partly.
+    pub fn of_record(call_id: CallId, record: Option<&CallRecord>) -> Result<Self, AttachRefused> {
+        let record = record.ok_or(AttachRefused::NotFound { call_id })?;
+        let snapshot = record
+            .init
+            .policy
+            .as_ref()
+            .ok_or(AttachRefused::NoPolicySnapshot { call_id })?;
+        match Dispatch::try_from(snapshot.dispatch) {
+            Ok(Dispatch::Unicast) => {}
+            Ok(Dispatch::Broadcast) => {
+                return Err(AttachRefused::NotYetSupported {
+                    call_id,
+                    feature: UnsupportedFeature::Broadcast,
+                });
+            }
+            Ok(Dispatch::Unspecified) | Err(_) => {
+                return Err(AttachRefused::UnknownDispatch {
+                    call_id,
+                    value: snapshot.dispatch,
+                });
+            }
+        }
+        let branch = record
+            .branches
+            .iter()
+            .find(|branch| branch.branch == Branch::Unicast)
+            .ok_or(AttachRefused::NoUnicastBranch { call_id })?;
+        if record.state.is_terminal() {
+            return record
+                .outcome
+                .clone()
+                .map(Self::Completed)
+                .ok_or(AttachRefused::NoFinalOutcome { call_id });
+        }
+        let timeout = Some(Duration::from_millis(snapshot.timeout_ms))
+            .filter(|timeout| !timeout.is_zero())
+            .ok_or(AttachRefused::ZeroTimeout { call_id })?;
+        Ok(Self::InProgress(InProgress {
+            state: record.state,
+            deadline: record.deadline,
+            timeout,
+            cancel_requested: record.cancel.is_some(),
+            progress: record.progress.clone(),
+            pending_outcome: branch.pending_outcome.clone(),
+        }))
+    }
+}
+
+impl Finished {
+    /// What the result a completed call kept delivers. A call that keeps none reports `RESULT_EXPIRED`,
+    /// carrying the code and the execution of the outcome it ended with.
+    pub fn of_stored(
+        call_id: CallId,
+        completed: &Outcome,
+        result: Option<StoredResult>,
+    ) -> Result<Self, AttachRefused> {
+        let result = result.ok_or_else(|| AttachRefused::ResultExpired {
+            call_id,
+            code: completed.code(),
+            executed: completed.executed(),
+            attempts: completed.attempts,
+        })?;
+        if !result.branches.is_empty() {
+            return Err(AttachRefused::NotYetSupported {
+                call_id,
+                feature: UnsupportedFeature::Broadcast,
+            });
+        }
+        let outcome = result
+            .outcome
+            .ok_or(AttachRefused::NoStoredOutcome { call_id })?;
+        Ok(Self {
+            outcome,
+            response: Bytes::from(result.payload),
+        })
+    }
+
+    /// The outcome alone, as every end of a call other than a winning result delivers it.
+    pub(super) fn of_outcome(outcome: Outcome) -> Self {
+        Self {
+            outcome,
+            response: Bytes::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "lookup_test.rs"]
 mod lookup_test;

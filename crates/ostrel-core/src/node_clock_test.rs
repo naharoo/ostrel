@@ -161,7 +161,7 @@ fn backend_time_is_refreshed_every_ten_seconds() {
 }
 
 /// The largest instant Backend time holds.
-const LAST_MICROS: i64 = 253_402_300_799_999_999;
+const LAST_MICROS: i64 = i64::MAX;
 
 #[test]
 fn an_instant_after_a_duration_counts_its_whole_microseconds() {
@@ -186,7 +186,10 @@ fn an_instant_after_no_time_at_all_is_the_instant_itself() {
 
 #[test]
 fn an_instant_beyond_the_backend_time_range_is_no_instant() {
-    assert_eq!(instant_after(ts(LAST_MICROS), Duration::from_micros(1)), None);
+    assert_eq!(
+        instant_after(ts(LAST_MICROS), Duration::from_micros(1)),
+        None
+    );
     assert_eq!(
         instant_after(ts(LOCAL_START_MICROS), Duration::from_secs(u64::MAX)),
         None,

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    BranchRecord, CallRecord, CallState, StoredResult, UnsupportedFeature,
+    BranchRecord, CallRecord, CallState, StoredResult, TtlError, UnsupportedFeature,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
@@ -282,7 +282,9 @@ fn a_finished_call_that_keeps_no_result_reports_the_outcome_it_had() {
         refused,
         AttachRefused::ResultExpired {
             call_id,
-            original: original.clone()
+            code: OutcomeCode::Ok,
+            executed: Executed::Yes,
+            attempts: 1,
         }
     );
     assert_eq!(
@@ -326,7 +328,7 @@ fn a_stored_result_of_branches_is_refused_by_the_name_of_what_it_needs() {
         call_id,
         &outcome,
         Some(StoredResult {
-            outcome: Some(outcome),
+            outcome: Some(outcome.clone()),
             payload: Vec::new(),
             branches: vec![BranchResult::default()],
         }),
@@ -386,7 +388,7 @@ fn an_attachment_deadline_that_does_not_read_is_rejected_as_an_invalid_argument(
     let call_id = CallId::generate();
     let refused = AttachRefused::Deadline {
         call_id,
-        error: ostrel_backend::types::TtlError::Zero,
+        error: TtlError::Zero,
     };
 
     assert_eq!(

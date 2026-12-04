@@ -451,6 +451,7 @@ pub(crate) struct CallFixture {
     pub(crate) attempt: AttemptRef,
     pub(crate) session: SessionId,
     pub(crate) node_id: NodeId,
+    reg_id: RegId,
 }
 
 impl CallFixture {
@@ -477,7 +478,7 @@ impl CallFixture {
             .backend
             .claim_invocations(ClaimRequest {
                 claim_id: ClaimId::try_from("claim-1").expect("the test claim id is not empty"),
-                reg_id: RegId::generate(),
+                reg_id: fixture.reg_id,
                 session_id: fixture.session.clone(),
                 node_id: fixture.node_id,
                 max: 1,
@@ -553,6 +554,7 @@ impl CallFixture {
             },
             session,
             node_id,
+            reg_id,
         }
     }
 

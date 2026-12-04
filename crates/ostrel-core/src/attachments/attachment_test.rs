@@ -10,7 +10,7 @@ use crate::dispatch::GroupSelection;
 
 const NOW_MICROS: i64 = 1_800_000_000_000_000;
 /// The largest instant Backend time holds.
-const LAST_MICROS: i64 = 253_402_300_799_999_999;
+const LAST_MICROS: i64 = i64::MAX;
 
 fn ts(micros: i64) -> Ts {
     Ts::try_from(micros).expect("the test instant is valid")

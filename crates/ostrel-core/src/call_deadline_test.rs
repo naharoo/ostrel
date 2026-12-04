@@ -1,9 +1,9 @@
 use std::time::Duration;
 
+use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     CallState, Channel, Event, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget,
 };
-use ostrel_backend::BackendError;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 

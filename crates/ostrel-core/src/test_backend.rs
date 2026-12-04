@@ -22,13 +22,13 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallRecord, CallSelector, CallState,
-    CallSummary, CancelRequest, CancelResult, Capabilities, Channel, ClaimId, ClaimRequest,
-    Completion, ContractChange, ContractChanges, DedupRecord, DispatchSpec, Event, EventStream,
-    Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    Seq, SessionId, StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Target, Transition, WrappedDek, expires_at,
+    CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities, Channel,
+    ClaimId, ClaimRequest, Completion, ContractChange, ContractChanges, DedupRecord, DispatchSpec,
+    Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation,
+    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta,
+    RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult, StreamItem,
+    StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
@@ -88,7 +88,14 @@ pub(crate) enum FakeCall {
     },
     Progress(Vec<AttemptProgress>),
     Resolve(Resolve),
+    Cancel {
+        selector: CallSelector,
+        request: CancelRequest,
+    },
     Call {
+        call_id: CallId,
+    },
+    Result {
         call_id: CallId,
     },
     AckExpired {
@@ -107,6 +114,7 @@ pub(crate) enum FailingMethod {
     Renew,
     ClaimInvocations,
     Progress,
+    Cancel,
     Call,
 }
 
@@ -159,10 +167,110 @@ struct StoredCall {
     state: CallState,
     current_attempt: AttemptNumber,
     outcome: Option<Outcome>,
+    /// The outcome decided while the call's attempt stops, which becomes final when it ends.
+    pending_outcome: Option<Outcome>,
+    cancel: Option<CancelMark>,
+    /// The call's deadline was applied once, so a second deadline leaves its stopping attempt alone.
+    deadline_applied: bool,
+    /// What the call keeps for the parties waiting on it once it completed.
+    result: Option<StoredResult>,
     /// The group its invocation waits in while the call is `QUEUED`, and when the invocation leaves the queue.
     queued_in: Option<(GroupName, Ts)>,
     /// The attempt a responder claimed; a call of the core loop has at most one.
     attempt: Option<StoredAttempt>,
+}
+
+impl StoredAttempt {
+    /// Marks the attempt stopping for `reason`; one already stopping keeps the instant it started at and takes
+    /// the later reason. Whether it started stopping now.
+    fn stop(&mut self, reason: &str, now: Ts) -> bool {
+        if let Some(stopping) = &mut self.record.stopping {
+            reason.clone_into(&mut stopping.reason);
+            return false;
+        }
+        self.record.stopping = Some(StoppingMark {
+            reason: reason.to_owned(),
+            since: now,
+        });
+        true
+    }
+
+    fn end(&mut self, outcome: Outcome, now: Ts) {
+        self.record.outcome = Some(outcome);
+        self.record.ended_at = Some(now);
+    }
+}
+
+impl StoredCall {
+    /// How many attempts the call made: none before its first dispatch, else up to its current attempt, as an
+    /// attempt that was dispatched but never claimed still ended with an outcome of its own.
+    fn attempts_made(&self) -> u32 {
+        match self.state {
+            CallState::Admitted | CallState::Waiting => 0,
+            CallState::Queued | CallState::Running | CallState::Backoff | CallState::Completed => {
+                self.current_attempt.get()
+            }
+        }
+    }
+
+    /// Whether the call executed: a live attempt may be running the handler, so nothing but an attempt that
+    /// never existed makes it `NO`.
+    fn executed(&self) -> Executed {
+        match self.attempt.as_ref() {
+            None => Executed::No,
+            Some(attempt) => attempt
+                .record
+                .outcome
+                .as_ref()
+                .map_or(Executed::Unknown, Outcome::executed),
+        }
+    }
+
+    /// An outcome the fake decided for the call itself, with the parts only a Backend knows: the call id, the
+    /// attempts made and whether the call executed.
+    fn decided(&self, code: OutcomeCode) -> Outcome {
+        self.decided_outcome(&Outcome {
+            code: code.into(),
+            ..Outcome::default()
+        })
+    }
+
+    /// `source` as an outcome of the call rather than of one attempt.
+    fn decided_outcome(&self, source: &Outcome) -> Outcome {
+        Outcome {
+            executed: self.executed().into(),
+            attempts: self.attempts_made(),
+            call_id: self.call.call_id.to_string(),
+            ..source.clone()
+        }
+    }
+
+    /// The first outcome decided for the call wins, so `code` becomes the pending outcome only if there is
+    /// none.
+    fn offer_pending(&mut self, code: OutcomeCode) {
+        if self.pending_outcome.is_none() {
+            self.pending_outcome = Some(self.decided(code));
+        }
+    }
+
+    fn live_attempt(&mut self) -> Option<&mut StoredAttempt> {
+        self.attempt
+            .as_mut()
+            .filter(|attempt| attempt.record.ended_at.is_none())
+    }
+
+    /// Makes `outcome` the call's final outcome and keeps it, with `response`, for the parties waiting on it.
+    fn complete(&mut self, outcome: Outcome, response: &Bytes) {
+        self.state = CallState::Completed;
+        self.pending_outcome = None;
+        self.queued_in = None;
+        self.result = Some(StoredResult {
+            outcome: Some(outcome.clone()),
+            payload: response.to_vec(),
+            branches: Vec::new(),
+        });
+        self.outcome = Some(outcome);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -202,6 +310,8 @@ struct FakeState {
     complete_replies: VecDeque<CompleteReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
     expiry: HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
+    /// What the transitions published, in order, on the channels that carry it.
+    published: Vec<(Channel, Event)>,
 }
 
 pub(crate) struct FakeBackend {
@@ -292,6 +402,19 @@ impl FakeBackend {
             .admitted
             .get(call_id)
             .and_then(|stored| stored.outcome.clone())
+    }
+
+    /// The outcome decided for the call while its attempt stops, before it becomes final.
+    pub(crate) fn pending_outcome_of(&self, call_id: &CallId) -> Option<Outcome> {
+        self.state()
+            .admitted
+            .get(call_id)
+            .and_then(|stored| stored.pending_outcome.clone())
+    }
+
+    /// What the transitions published so far, in order.
+    pub(crate) fn published(&self) -> Vec<(Channel, Event)> {
+        self.state().published.clone()
     }
 
     /// The entry of `kind` about `subject` and when it is due, while the index holds one.
@@ -389,6 +512,10 @@ impl FakeBackend {
                 state: CallState::Admitted,
                 current_attempt: AttemptNumber::FIRST,
                 outcome: None,
+                pending_outcome: None,
+                cancel: None,
+                deadline_applied: false,
+                result: None,
                 queued_in: None,
                 attempt: None,
             },
@@ -608,16 +735,21 @@ impl FakeBackend {
                 Completion::AlreadyCompleted
             });
         }
-        let outcome = outcome_of_result(&result, attempt.record.stopping.is_some());
+        let reported = outcome_of_result(&result, attempt.record.stopping.is_some());
         let completion = Completion::Accepted { is_final: true };
+        let response = response_of(&result);
         attempt.accepted = Some((result, completion));
-        attempt.record.outcome = Some(outcome.clone());
+        attempt.record.outcome = Some(reported.outcome.clone());
         attempt.record.ended_at = Some(now);
-        stored.state = CallState::Completed;
-        stored.outcome = Some(outcome);
-        stored.queued_in = None;
+        let decided = stored.decided_outcome(&reported.outcome);
+        let decisive = match stored.pending_outcome.clone() {
+            Some(pending) if !reported.wins => pending,
+            Some(_) | None => decided,
+        };
+        stored.complete(decisive, &response);
         let call_id = attempt_ref.call_id;
         forget_call_entries(&mut state, call_id, attempt_ref.clone());
+        publish_call_changed(&mut state, call_id, CallState::Completed);
         Ok(completion)
     }
 
@@ -713,9 +845,16 @@ impl FakeBackend {
             (ResolveReason::QueueExpired { outcome }, ResolveTarget::Attempt(attempt)) => {
                 (outcome, Some(attempt))
             }
+            (ResolveReason::Deadline, ResolveTarget::Call(call_id)) => {
+                return Ok(resolve_deadline(&mut state, *call_id, now));
+            }
+            (ResolveReason::StopGraceExpired, ResolveTarget::Attempt(attempt)) => {
+                return Ok(resolve_stop_grace(&mut state, attempt, now));
+            }
             _ => {
                 drop(state);
-                return self.refused("resolve of something other than a unicast pre-claim outcome");
+                return self
+                    .refused("resolve of something other than a deadline, a stop grace or a unicast pre-claim outcome");
             }
         };
         let call_id = match &resolve.target {
@@ -737,11 +876,10 @@ impl FakeBackend {
                 return Ok(Transition::Stale);
             }
         }
-        stored.state = CallState::Completed;
-        stored.outcome = Some(outcome.clone());
-        stored.queued_in = None;
         let attempt = attempt_ref(call_id, stored.current_attempt);
+        stored.complete(outcome.clone(), &Bytes::new());
         forget_call_entries(&mut state, call_id, attempt);
+        publish_call_changed(&mut state, call_id, CallState::Completed);
         Ok(Transition::Applied)
     }
 
@@ -760,7 +898,7 @@ impl FakeBackend {
             deadline: stored.call.deadline,
             wait_until: None,
             state: stored.state,
-            cancel: None,
+            cancel: stored.cancel.clone(),
             collect: None,
             branches: vec![BranchRecord {
                 branch: Branch::Unicast,
@@ -768,7 +906,7 @@ impl FakeBackend {
                 current_attempt: stored.current_attempt,
                 retries: 0,
                 redeliveries: 0,
-                pending_outcome: None,
+                pending_outcome: stored.pending_outcome.clone(),
                 outcome: stored.outcome.clone(),
                 attempts: stored
                     .attempt
@@ -782,6 +920,203 @@ impl FakeBackend {
             expires_at: None,
         })
     }
+}
+
+/// The stop reason a call's own deadline gives the attempt it stops.
+const DEADLINE: &str = "DEADLINE";
+
+/// `resolve(Deadline)` of a unicast call: a call with no live attempt completes `DEADLINE_EXCEEDED`, a running
+/// one keeps running with that outcome pending while its attempt stops. Applied once, and only from the instant
+/// the Backend's own clock has reached the deadline.
+fn resolve_deadline(state: &mut FakeState, call_id: CallId, now: Ts) -> Transition {
+    let Some(stored) = state.admitted.get_mut(&call_id) else {
+        return Transition::Stale;
+    };
+    if stored.state.is_terminal() || now < stored.call.deadline {
+        return Transition::Stale;
+    }
+    if stored.state != CallState::Running {
+        complete_unclaimed(state, call_id, OutcomeCode::DeadlineExceeded);
+        return Transition::Applied;
+    }
+    if stored.deadline_applied {
+        return Transition::Stale;
+    }
+    stored.deadline_applied = true;
+    stored.offer_pending(OutcomeCode::DeadlineExceeded);
+    state
+        .expiry
+        .remove(&(ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)));
+    stop_live_attempt(state, call_id, DEADLINE, now);
+    publish_call_changed(state, call_id, CallState::Running);
+    Transition::Applied
+}
+
+/// `resolve(StopGraceExpired)`: an attempt that has been stopping longer than its call's stop grace counts as
+/// gone, and the outcome its call had pending becomes final.
+fn resolve_stop_grace(state: &mut FakeState, attempt: &AttemptRef, now: Ts) -> Transition {
+    let call_id = attempt.call_id;
+    if attempt.branch != Branch::Unicast {
+        return Transition::Stale;
+    }
+    let Some(stop_grace) = stop_grace_of(state, call_id) else {
+        return Transition::Stale;
+    };
+    let Some(stored) = state.admitted.get_mut(&call_id) else {
+        return Transition::Stale;
+    };
+    let Some(pending) = stored.pending_outcome.clone() else {
+        return Transition::Stale;
+    };
+    let gone = stored
+        .live_attempt()
+        .filter(|live| live.record.attempt == attempt.attempt)
+        .and_then(|live| live.record.stopping.as_ref().map(|stopping| stopping.since))
+        .and_then(|since| due_after(since, stop_grace))
+        .is_some_and(|due| now >= due);
+    if !gone {
+        return Transition::Stale;
+    }
+    let of_attempt = as_attempt_outcome(&pending);
+    if let Some(live) = stored.live_attempt() {
+        live.end(of_attempt, now);
+    }
+    stored.complete(pending, &Bytes::new());
+    forget_call_entries(state, call_id, attempt.clone());
+    publish_call_changed(state, call_id, CallState::Completed);
+    Transition::Applied
+}
+
+/// `cancel` of a unicast call selected by its call id.
+fn cancel_call(
+    state: &mut FakeState,
+    call_id: CallId,
+    reason: &CancelReason,
+    by: String,
+    now: Ts,
+) -> CancelResult {
+    let Some(stored) = state.admitted.get_mut(&call_id) else {
+        return CancelResult::NotFound;
+    };
+    if let Some(outcome) = stored.outcome.clone() {
+        return CancelResult::Finished { call_id, outcome };
+    }
+    if stored.state != CallState::Running {
+        stored.cancel = Some(mark(reason, by, now));
+        let outcome = complete_unclaimed(state, call_id, OutcomeCode::Cancelled);
+        return match outcome {
+            Some(outcome) => CancelResult::Finished { call_id, outcome },
+            None => CancelResult::NotFound,
+        };
+    }
+    if stored.cancel.is_some() {
+        return CancelResult::Stopping { call_id };
+    }
+    stored.cancel = Some(mark(reason, by, now));
+    stored.offer_pending(OutcomeCode::Cancelled);
+    stop_live_attempt(state, call_id, reason.as_str(), now);
+    publish_call_changed(state, call_id, CallState::Running);
+    CancelResult::Stopping { call_id }
+}
+
+fn mark(reason: &CancelReason, by: String, now: Ts) -> CancelMark {
+    CancelMark {
+        requested_at: now,
+        reason: reason.as_str().to_owned(),
+        by,
+    }
+}
+
+/// Completes a call none of whose attempts is live with the outcome `code` makes of it, dropping the invocation
+/// it had queued and every entry it held.
+fn complete_unclaimed(
+    state: &mut FakeState,
+    call_id: CallId,
+    code: OutcomeCode,
+) -> Option<Outcome> {
+    let stored = state.admitted.get_mut(&call_id)?;
+    let outcome = stored.decided(code);
+    let attempt = attempt_ref(call_id, stored.current_attempt);
+    stored.complete(outcome.clone(), &Bytes::new());
+    forget_call_entries(state, call_id, attempt);
+    publish_call_changed(state, call_id, CallState::Completed);
+    Some(outcome)
+}
+
+/// Marks the call's live attempt stopping for `reason` and sends it a cancel. An attempt that starts stopping
+/// gets a `StopGrace` entry when its call was admitted with a stop grace; the value is the call's own, never
+/// the configuration of the node that handles the stop.
+fn stop_live_attempt(state: &mut FakeState, call_id: CallId, reason: &str, now: Ts) {
+    let stop_grace = stop_grace_of(state, call_id);
+    let Some(stored) = state.admitted.get_mut(&call_id) else {
+        return;
+    };
+    let Some(live) = stored.live_attempt() else {
+        return;
+    };
+    let node_id = live.record.node_id;
+    let attempt = attempt_ref(call_id, live.record.attempt);
+    let started = live.stop(reason, now);
+    let bounded = stop_grace
+        .filter(|_| started)
+        .and_then(|grace| due_after(now, grace));
+    if let Some(due) = bounded {
+        schedule_attempt_entry(
+            &mut state.expiry,
+            ExpiryKind::StopGrace,
+            attempt.clone(),
+            due,
+        );
+    }
+    state.published.push((
+        Channel::Node(node_id),
+        Event::CancelAttempt {
+            attempt,
+            reason: reason.to_owned(),
+        },
+    ));
+}
+
+/// The stop grace the admission copied onto the call record; `None` for the strict bound.
+fn stop_grace_of(state: &FakeState, call_id: CallId) -> Option<Duration> {
+    state
+        .admitted
+        .get(&call_id)
+        .map(|stored| stored.call.record.stop_grace_ms)
+        .filter(|milliseconds| *milliseconds > 0)
+        .map(Duration::from_millis)
+}
+
+/// The response a result carries, which a call that completed keeps for the parties waiting on it; a declared
+/// error carries none.
+fn response_of(result: &AttemptResult) -> Bytes {
+    match result {
+        AttemptResult::Ok { result } => result.clone(),
+        AttemptResult::AppError { .. }
+        | AttemptResult::Failed { .. }
+        | AttemptResult::Cancelled => Bytes::new(),
+    }
+}
+
+/// `source` as the outcome of one attempt: what the call knows about itself is not the attempt's.
+fn as_attempt_outcome(source: &Outcome) -> Outcome {
+    Outcome {
+        executed: Executed::Unknown.into(),
+        attempts: 0,
+        call_id: String::new(),
+        ..source.clone()
+    }
+}
+
+/// Announces the state a transition left the call in on the call's own channel.
+fn publish_call_changed(state: &mut FakeState, call_id: CallId, call_state: CallState) {
+    state.published.push((
+        Channel::Call(call_id),
+        Event::CallChanged {
+            call_id,
+            state: call_state,
+        },
+    ));
 }
 
 fn attempt_ref(call_id: CallId, attempt: AttemptNumber) -> AttemptRef {
@@ -966,42 +1301,60 @@ fn renew_attempt(
     state_of_attempt
 }
 
-/// What a responder's result makes of its attempt, with the `executed` the outcome catalogue gives it.
-fn outcome_of_result(result: &AttemptResult, stopping: bool) -> Outcome {
+/// What a responder's result makes of its attempt, and whether it wins the call whatever else is pending.
+struct ReportedOutcome {
+    outcome: Outcome,
+    wins: bool,
+}
+
+/// What a responder's result makes of its attempt, with the `executed` the outcome catalogue gives it. An `OK`
+/// and a non-retryable declared error win the call even while another outcome is pending.
+fn outcome_of_result(result: &AttemptResult, stopping: bool) -> ReportedOutcome {
     let of_attempt = |code: OutcomeCode, executed: Executed| Outcome {
         code: code.into(),
         executed: executed.into(),
         ..Outcome::default()
     };
-    match result {
-        AttemptResult::Ok { .. } => of_attempt(OutcomeCode::Ok, Executed::Yes),
-        AttemptResult::AppError { err, retryable } => {
-            let executed = if *retryable {
-                Executed::No
-            } else {
-                Executed::Yes
-            };
-            Outcome {
-                app_error: err.app_error(*retryable).ok(),
-                ..of_attempt(OutcomeCode::AppError, executed)
-            }
+    let declared = |executed| {
+        let AttemptResult::AppError { err, retryable } = result else {
+            return of_attempt(OutcomeCode::AppError, executed);
+        };
+        Outcome {
+            app_error: err.app_error(*retryable).ok(),
+            ..of_attempt(OutcomeCode::AppError, executed)
         }
+    };
+    let (outcome, wins) = match result {
+        AttemptResult::Ok { .. } => (of_attempt(OutcomeCode::Ok, Executed::Yes), true),
+        AttemptResult::AppError {
+            retryable: false, ..
+        } => (declared(Executed::Yes), true),
+        AttemptResult::AppError {
+            retryable: true, ..
+        } => (declared(Executed::No), false),
         AttemptResult::Failed {
             detail,
             detail_code,
-        } => Outcome {
-            detail: detail.clone(),
-            detail_code: detail_code.clone(),
-            ..of_attempt(OutcomeCode::ResponderFailed, Executed::Unknown)
-        },
+        } => (
+            Outcome {
+                detail: detail.clone(),
+                detail_code: detail_code.clone(),
+                ..of_attempt(OutcomeCode::ResponderFailed, Executed::Unknown)
+            },
+            false,
+        ),
         AttemptResult::Cancelled if stopping => {
-            of_attempt(OutcomeCode::Cancelled, Executed::Unknown)
+            (of_attempt(OutcomeCode::Cancelled, Executed::Unknown), false)
         }
-        AttemptResult::Cancelled => Outcome {
-            detail_code: "UNREQUESTED_CANCEL".to_owned(),
-            ..of_attempt(OutcomeCode::ResponderFailed, Executed::Unknown)
-        },
-    }
+        AttemptResult::Cancelled => (
+            Outcome {
+                detail_code: "UNREQUESTED_CANCEL".to_owned(),
+                ..of_attempt(OutcomeCode::ResponderFailed, Executed::Unknown)
+            },
+            false,
+        ),
+    };
+    ReportedOutcome { outcome, wins }
 }
 
 /// Drops every expiry entry of a call that has become terminal.
@@ -1010,7 +1363,11 @@ fn forget_call_entries(state: &mut FakeState, call_id: CallId, attempt: AttemptR
         (ExpiryKind::Dispatch, ExpirySubject::Call(call_id)),
         (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)),
         (ExpiryKind::Queue, ExpirySubject::Attempt(attempt.clone())),
-        (ExpiryKind::AttemptLease, ExpirySubject::Attempt(attempt)),
+        (
+            ExpiryKind::AttemptLease,
+            ExpirySubject::Attempt(attempt.clone()),
+        ),
+        (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)),
     ] {
         state.expiry.remove(&entry);
     }
@@ -1044,12 +1401,15 @@ fn schedule_attempt_entry(
 
 /// When something due `after` the instant expires.
 fn due_at(from: Ts, after: Duration) -> Ts {
-    let micros = i64::try_from(after.as_micros()).expect("a test duration fits in microseconds");
-    let due_at = from
-        .unix_micros()
-        .checked_add(micros)
-        .expect("a test entry is due inside the backend time range");
-    Ts::try_from(due_at).expect("a test entry is due after the Unix epoch")
+    due_after(from, after).expect("a test entry is due inside the backend time range")
+}
+
+/// When a timer started at `from` comes due; `None` when Backend time does not reach that far.
+fn due_after(from: Ts, after: Duration) -> Option<Ts> {
+    i64::try_from(after.as_micros())
+        .ok()
+        .and_then(|micros| from.unix_micros().checked_add(micros))
+        .and_then(|micros| Ts::try_from(micros).ok())
 }
 
 /// The checks of F115 that a call without dedup or quotas can fail.
@@ -1258,8 +1618,23 @@ impl Backend for FakeBackend {
         self.apply_progress(p)
     }
 
-    async fn cancel(&self, _s: CallSelector, _c: CancelRequest) -> Result<CancelResult> {
-        self.refused("cancel")
+    async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult> {
+        self.record(FakeCall::Cancel {
+            selector: s.clone(),
+            request: c.clone(),
+        });
+        let CallSelector::CallId(call_id) = s else {
+            return self.refused("cancel of a call selected by its idempotency key");
+        };
+        let reason = CancelReason::try_from(c.reason).map_err(|error| BackendError::Invalid {
+            detail: error.to_string(),
+        })?;
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::Cancel) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        Ok(cancel_call(&mut state, call_id, &reason, c.by, now))
     }
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
@@ -1274,8 +1649,13 @@ impl Backend for FakeBackend {
         self.refused("calls")
     }
 
-    async fn result(&self, _id: &CallId) -> Result<Option<StoredResult>> {
-        self.refused("result")
+    async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
+        self.record(FakeCall::Result { call_id: *id });
+        Ok(self
+            .state()
+            .admitted
+            .get(id)
+            .and_then(|stored| stored.result.clone()))
     }
 
     async fn dedup_record(
