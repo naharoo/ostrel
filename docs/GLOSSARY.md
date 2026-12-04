@@ -92,6 +92,16 @@ Rules:
 | **Schema validation** | Checking a payload against its message type of the call's revision: its size limit, its decoding and the enforced subset of the `buf.validate` (protovalidate) rules on its fields; rules outside the subset are ignored with a push warning. |
 | **Responder compatibility** | Whether a responder's contract can serve the ops it registers: each exists in both it and the latest revision, and one of the two is free of breaking changes towards the other. |
 
+## Codegen
+
+| Term | Definition |
+|---|---|
+| **Codegen plugin** | `protoc-gen-ostrel`, the `protoc` and `buf` plugin that writes a contract's Stubs from a `CodeGeneratorRequest`; one invocation writes the Stubs of one contract. |
+| **Stub** | The code the codegen plugin writes for one contract: a client per Service, the Error Union of every op, the op constants a Responder names its subset with, and the embedded Canonical descriptor set with its Content hash. Written per language; never edited by hand. |
+| **Error Union** | The generated type holding every Declared error of one op, plus the result the Stub cannot read (an Undeclared error, or a payload that does not decode as the type it names). |
+| **Messages path** | Where the standard message generator of a language put a contract's message types, which a Stub names its request, response and Declared error types through (`rust_messages_path` for Rust). |
+| **Runtime requirement** | The range of SDK versions a Stub declares it was generated for, within the one version line the binary and every SDK share. |
+
 ## Routing
 
 | Term | Definition |
