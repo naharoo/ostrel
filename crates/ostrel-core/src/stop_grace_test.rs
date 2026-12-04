@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AttemptResult, CallState, CancelReason, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget,
+    AttemptResult, CallState, CancelReason, CancelResult, ExpiryKind, Next, Resolve, ResolveReason,
+    ResolveTarget,
 };
 use ostrel_backend::{BackendError, Clock as _};
 use ostrel_proto::identifiers::Ts;
@@ -9,14 +10,30 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::call_deadline::reach_deadline;
-use crate::cancellation::cancel;
+use crate::admission::caller::Caller;
+use crate::attachments::CallRefused;
+use crate::call_authz::CallAuthz;
+use crate::cancellation::Cancellations;
 use crate::test_backend::{FakeCall, TransitionReply};
-use crate::test_support::{CallFixture, CallSettings};
+use crate::test_support::{
+    CallFixture, CallSettings, authz_defaults, calling_client, cel_compiler,
+};
 
-const BY: &str = "orders-app";
 const WENT_AWAY: &str = "the caller went away";
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const PAST_THE_DEADLINE: Duration = Duration::from_secs(31);
+
+/// Cancels the fixture's call as `party`, with the cluster's own rules.
+async fn cancel_as(fixture: &CallFixture, party: &Caller) -> Result<CancelResult, CallRefused> {
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    Cancellations::new(
+        &fixture.backend,
+        CallAuthz::new(&fixture.latest, &cel, &defaults),
+    )
+    .cancel(party, fixture.call_id, &reason())
+    .await
+}
 
 fn reason() -> CancelReason {
     CancelReason::try_from(WENT_AWAY).expect("the test reason is short enough")
@@ -40,7 +57,7 @@ fn cancelled(executed: Executed) -> Outcome {
 /// A running call whose cancel its handler ignores, bounded by `settings`.
 async fn ignoring_the_cancel(settings: CallSettings) -> CallFixture {
     let fixture = CallFixture::running(settings).await;
-    cancel(&fixture.backend, fixture.call_id, &reason(), BY)
+    cancel_as(&fixture, &calling_client())
         .await
         .expect("the cancel stops the attempt");
     fixture.backend.take_calls();
@@ -106,7 +123,7 @@ async fn a_cancel_bounds_a_stopping_attempt_by_the_calls_own_stop_grace() {
     let fixture = CallFixture::running(bounded()).await;
     let cancelled_at = fixture.clock.now();
 
-    cancel(&fixture.backend, fixture.call_id, &reason(), BY)
+    cancel_as(&fixture, &calling_client())
         .await
         .expect("the cancel stops the attempt");
 

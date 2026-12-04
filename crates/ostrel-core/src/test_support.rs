@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use ostrel_auth::authz::AuthzDefaultRules;
-use ostrel_auth::cel::{CelCompiler, CelLimits};
+use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits, ClientIdentity};
 use ostrel_auth::client::{
     AccessTokenSettings, AccessTokens, ClientAuth, ClientRegistry, Federation, JwksRefreshPolicy,
     SigningKeySet,
@@ -39,6 +39,7 @@ use protox::file::{
 };
 use serde_json::json;
 
+use crate::admission::caller::Caller;
 use crate::test_backend::FakeBackend;
 
 /// The local clock of the node under test: 2027-01-15T08:00:00Z.
@@ -441,9 +442,39 @@ impl Default for CallSettings {
 /// The op every call of the lifecycle fixtures invokes.
 pub(crate) const CREATE: &str = "acme.orders.v1.Orders/Create";
 
+/// The Client the lifecycle fixtures admit their call for.
+pub(crate) const CALLING_CLIENT: &str = "orders-app";
+
+/// The dedup scope the default scope expression gives that Client, whose `tenant` label is `acme`.
+pub(crate) const CALLING_SCOPE: &str = "tenant:acme";
+
+/// A party as the core identifies it, with the `tenant` label its tenant comes from.
+pub(crate) fn caller(client_id: &str, tenant: &str) -> Caller {
+    let labels = if tenant.is_empty() {
+        BTreeMap::new()
+    } else {
+        BTreeMap::from([("tenant".to_owned(), tenant.to_owned())])
+    };
+    Caller {
+        client: ClientIdentity {
+            id: client_id.to_owned(),
+            labels,
+        },
+        user: Attributes::default(),
+        tenant: tenant.to_owned(),
+    }
+}
+
+/// The Client the lifecycle fixtures admit their call for, which its rules therefore let attach and cancel.
+pub(crate) fn calling_client() -> Caller {
+    caller(CALLING_CLIENT, "acme")
+}
+
 /// A call of `Create` the Backend holds, with the group and Session a responder claims it from.
 pub(crate) struct CallFixture {
     pub(crate) backend: FakeBackend,
+    /// The revisions the node loaded, which the call's op is resolved against.
+    pub(crate) latest: Arc<LatestRevisions>,
     /// The Backend's clock, which a test advances to reach a deadline or a grace.
     pub(crate) clock: Arc<ManualClock>,
     pub(crate) call_id: CallId,
@@ -519,6 +550,8 @@ impl CallFixture {
     async fn new(settings: CallSettings) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
+        backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+        let latest = synced_revisions(&backend).await;
         let session = SessionId::try_from("session-1").expect("the test session id is not empty");
         let node_id = NodeId::generate();
         let reg_id = RegId::generate();
@@ -544,6 +577,7 @@ impl CallFixture {
             .expect("the test call is admitted");
         Self {
             backend,
+            latest,
             clock,
             call_id,
             deadline,
@@ -595,6 +629,8 @@ pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
             contract: "acme.orders.v1".to_owned(),
             revision: 1,
             exchange_pattern: ExchangePattern::RequestResponse.into(),
+            client_id: CALLING_CLIENT.to_owned(),
+            scope: CALLING_SCOPE.to_owned(),
             policy: Some(PolicySnapshot {
                 dispatch: Dispatch::Unicast.into(),
                 timeout_ms: milliseconds(settings.timeout),
