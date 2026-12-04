@@ -44,8 +44,8 @@ const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
 const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
 
 /// Listener `internal` (grpc) serves `internal`, `public` (http) serves `public`, `anonymous` (grpc) serves
-/// `internal` without client auth. Calls are allowed to `orders-app` by default; the tenant comes from the
-/// Client's `tenant` label. Timeouts are capped at one minute.
+/// `internal` without client auth. Calling and serving are allowed to `orders-app` by default; the tenant
+/// comes from the Client's `tenant` label. Timeouts are capped at one minute.
 pub(crate) const CLUSTER_YAML: &str = r#"
 cluster:
   name: test
@@ -74,6 +74,7 @@ caps:
 auth:
   authz:
     default_call: "client.id == 'orders-app'"
+    default_serve: "client.id == 'orders-app'"
 metadata:
   allowed_prefixes: ["x-acme-"]
   max_entries: 3
@@ -110,6 +111,30 @@ service Orders {
     option (ostrel.op) = { group_selection: { mode: PREFERRED, preferred: ["eu", "us"] } };
   }
   rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
+}
+"#;
+
+/// The `acme.orders.v1` contract a responder registers for. Every op's options read, which the responder
+/// compatibility check needs of both contracts it compares. `Slow` exceeds the timeout cap and is therefore
+/// INVALID, `Watch` is a server-stream and `Patient` waits for a responder, so the core loop serves neither,
+/// only `billing-app` may serve `Guarded`, and `Unservable`'s serve rule names a function no node has, so it
+/// no longer compiles.
+pub(crate) const SERVED_CONTRACT: &str = r#"
+message CreateOrder { string sku = 1; uint32 quantity = 2; }
+message Order { string id = 1; }
+message OutOfStock { string sku = 1; }
+service Orders {
+  rpc Create(CreateOrder) returns (Order) { option (ostrel.op) = { errors: ["acme.orders.v1.OutOfStock"] }; }
+  rpc Lookup(CreateOrder) returns (Order);
+  rpc Watch(CreateOrder) returns (stream Order);
+  rpc Slow(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m" }; }
+  rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
+  rpc Guarded(CreateOrder) returns (Order) {
+    option (ostrel.op) = { authz: { serve: "client.id == 'billing-app'" } };
+  }
+  rpc Unservable(CreateOrder) returns (Order) {
+    option (ostrel.op) = { authz: { serve: "serves(group)" } };
+  }
 }
 "#;
 
@@ -401,6 +426,5 @@ pub(crate) fn backend_clock() -> Arc<ManualClock> {
 }
 
 pub(crate) fn system_time(ts: Ts) -> SystemTime {
-    SystemTime::UNIX_EPOCH
-        + Duration::from_micros(u64::try_from(ts.unix_micros()).expect("test time is positive"))
+    crate::node_clock::system_time(ts)
 }

@@ -4,6 +4,7 @@ pub mod admission;
 pub mod dispatch;
 pub mod node_clock;
 pub mod policy_snapshot;
+pub mod responders;
 
 #[cfg(test)]
 mod test_backend;

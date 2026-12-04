@@ -1,0 +1,1104 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    AttemptProgress, ExpiryKind, ExpirySubject, GroupInfo, LeaseState, RegRenewal,
+};
+use ostrel_backend::{Clock, ManualClock};
+use ostrel_config::{CapsConfig, RespondersConfig};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
+use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+
+use super::*;
+use crate::responders::credits::{Granted, UnknownRegistration};
+use crate::responders::registration::RegistrationRequest;
+use crate::responders::result::ReportedResult;
+use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
+use crate::test_support::{
+    LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults, backend_clock, cel_compiler,
+    client_auth, config, local_clock, op, orders_revision, synced_revisions, system_time,
+};
+
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+const LOOKUP: &str = "acme.orders.v1.Orders/Lookup";
+const ORDER: &str = "acme.orders.v1.Order";
+const LEASE_TTL: Duration = Duration::from_secs(30);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// A node a responder opened a Session with.
+struct Fixture {
+    backend: FakeBackend,
+    latest: Arc<LatestRevisions>,
+    clock: NodeClock,
+    node_id: NodeId,
+    instance: ResponderInstance,
+}
+
+async fn fixture() -> Fixture {
+    let backend = FakeBackend::new(backend_clock());
+    backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let clock = NodeClock::sync(local_clock() as Arc<dyn Clock>, &backend)
+        .await
+        .expect("the fake Backend answers its time");
+    backend.take_calls();
+    Fixture {
+        backend,
+        latest,
+        clock,
+        node_id: NodeId::generate(),
+        instance: instance("session-1", "orders-app"),
+    }
+}
+
+fn instance(session: &str, client_id: &str) -> ResponderInstance {
+    ResponderInstance::new(
+        SessionId::try_from(session).expect("the test session id is not empty"),
+        authenticated(client_id),
+        BTreeMap::from([("zone".to_owned(), "eu-west-1a".to_owned())]),
+    )
+    .expect("one short instance label is within the bounds")
+}
+
+/// The Client a responder's `Hello` authenticated as.
+fn authenticated(client_id: &str) -> SessionToken {
+    let at = system_time(Ts::try_from(LOCAL_START_MICROS).expect("the test instant is valid"));
+    let auth = client_auth();
+    let token = access_token(client_id, at);
+    SessionToken::new(
+        &auth
+            .validate_access_token(&token, at)
+            .expect("the test token is valid"),
+    )
+}
+
+fn responders() -> RespondersConfig {
+    RespondersConfig {
+        lease_ttl: ostrel_config::ConfigDuration::from_secs(30),
+        heartbeat_interval: ostrel_config::ConfigDuration::from_secs(10),
+        max_registrations_per_session: 4,
+    }
+}
+
+fn caps() -> CapsConfig {
+    CapsConfig {
+        max_capacity_per_session: 16,
+        ..config().caps
+    }
+}
+
+fn sessions<'a>(
+    fixture: &'a Fixture,
+    cel: &'a CelCompiler,
+    defaults: &'a AuthzDefaultRules,
+) -> ResponderSessions<'a> {
+    let cluster = config();
+    ResponderSessions::new(
+        &fixture.backend,
+        &fixture.latest,
+        Arc::new(ClusterPolicy::from_config(&cluster).expect("the test cluster policy is valid")),
+        &fixture.clock,
+        cel,
+        defaults,
+        &responders(),
+        &caps(),
+        &cluster.quotas,
+        fixture.node_id,
+    )
+}
+
+/// Runs `body` with the node's responder use cases, which borrow the compiled rules.
+macro_rules! with_sessions {
+    ($fixture:expr, |$sessions:ident| $body:block) => {{
+        let cel = cel_compiler();
+        let defaults = authz_defaults();
+        let $sessions = sessions($fixture, &cel, &defaults);
+        $body
+    }};
+}
+
+fn request(ops: &[&str]) -> RegistrationRequest {
+    let revision = orders_revision(SERVED_CONTRACT, 1);
+    RegistrationRequest {
+        reg_id: None,
+        group: "eu".to_owned(),
+        ops: ops.iter().map(|op| (*op).to_owned()).collect(),
+        capacity: 4,
+        descriptor_set: revision.descriptor_set.to_vec(),
+        descriptor_hash: revision.meta.content_hash.to_string(),
+    }
+}
+
+fn backend_now(fixture: &Fixture) -> Ts {
+    fixture
+        .clock
+        .backend_now()
+        .expect("the test clock stays in range")
+}
+
+fn lease_end(fixture: &Fixture) -> Ts {
+    Ts::try_from(backend_now(fixture).unix_micros() + 30_000_000).expect("the lease end is valid")
+}
+
+#[tokio::test]
+async fn the_node_tells_a_responder_the_leases_and_cadence_it_configured() {
+    let fixture = fixture().await;
+
+    let terms = with_sessions!(&fixture, |sessions| { sessions.terms() });
+
+    assert_eq!(
+        terms,
+        SessionTerms {
+            lease_ttl: LEASE_TTL,
+            heartbeat_interval: HEARTBEAT_INTERVAL,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_registration_reaches_the_backend_bound_to_the_session_and_its_node() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE, LOOKUP]))
+            .await
+            .expect("the registration is accepted")
+    });
+
+    assert_eq!(registered.ops, vec![op(CREATE), op(LOOKUP)]);
+    assert_eq!(registered.capacity.get(), 4);
+    assert_eq!(registered.lease_expires_at, lease_end(&fixture));
+    let (stored, credits, expires_at) = fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds the registration");
+    assert_eq!(stored.session_id, fixture.instance.session_id);
+    assert_eq!(stored.node_id, fixture.node_id);
+    assert_eq!(stored.group, "eu".parse().unwrap());
+    assert_eq!(stored.ops, vec![op(CREATE), op(LOOKUP)]);
+    assert_eq!(stored.capacity, 4);
+    assert_eq!(
+        stored.labels,
+        BTreeMap::from([("zone".to_owned(), "eu-west-1a".to_owned())])
+    );
+    assert_eq!(stored.lease_ttl, LEASE_TTL);
+    assert_eq!(credits, 4, "a new registration advertises its capacity");
+    assert_eq!(expires_at, registered.lease_expires_at);
+}
+
+#[tokio::test]
+async fn a_registration_the_session_holds_starts_with_no_credits() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+
+    assert!(held.holds(&registered.reg_id));
+    assert_eq!(held.count(), 1);
+    assert_eq!(
+        held.renewals(),
+        vec![RegRenewal {
+            reg_id: registered.reg_id,
+            advertised_credits: 0
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_registration_writes_nothing_and_the_session_holds_nothing() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let elsewhere = instance("session-2", "billing-app");
+
+    let refused = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&elsewhere, &mut held, request(&[CREATE]))
+            .await
+            .expect_err("the cluster default allows only orders-app")
+    });
+
+    assert!(
+        matches!(
+            refused,
+            RegisterError::Refused(RegisterRefused::ServeDenied { .. })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+    assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_registration_the_backend_refuses_leaves_the_session_holding_nothing() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.fail(FailingMethod::Register, 1);
+
+    let failed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect_err("the Backend was never written to")
+    });
+
+    assert!(matches!(failed, RegisterError::Backend(_)), "{failed:?}");
+    assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_resume_rebinds_the_registration_to_the_new_session_and_node() {
+    let first = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&first, |sessions| {
+        sessions
+            .register(&first.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    let elsewhere = Fixture {
+        instance: instance("session-2", "orders-app"),
+        node_id: NodeId::generate(),
+        ..first
+    };
+    let mut resumed_held = SessionRegistrations::default();
+
+    let resumed = with_sessions!(&elsewhere, |sessions| {
+        sessions
+            .resume(
+                &elsewhere.instance,
+                &mut resumed_held,
+                ResumeRequest {
+                    registrations: vec![RegistrationRequest {
+                        reg_id: Some(registered.reg_id.to_string()),
+                        capacity: 8,
+                        ..request(&[CREATE])
+                    }],
+                    in_flight: Vec::new(),
+                },
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+
+    assert_eq!(resumed.registrations.len(), 1);
+    let rebound = resumed.registrations[0]
+        .as_ref()
+        .expect("the registration is re-bound");
+    assert_eq!(rebound.reg_id, registered.reg_id);
+    let (stored, credits, _) = elsewhere
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds it");
+    assert_eq!(stored.session_id, elsewhere.instance.session_id);
+    assert_eq!(stored.node_id, elsewhere.node_id);
+    assert_eq!(stored.capacity, 8);
+    assert_eq!(
+        credits, 4,
+        "the re-bound registration keeps the credits it advertised"
+    );
+    assert_eq!(resumed_held.count(), 1);
+}
+
+#[tokio::test]
+async fn a_resume_refuses_one_registration_without_refusing_the_others() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let resumed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &fixture.instance,
+                &mut held,
+                ResumeRequest {
+                    registrations: vec![
+                        request(&[CREATE]),
+                        RegistrationRequest {
+                            capacity: 0,
+                            ..request(&[LOOKUP])
+                        },
+                    ],
+                    in_flight: Vec::new(),
+                },
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+
+    assert!(resumed.registrations[0].is_ok());
+    assert!(
+        matches!(&resumed.registrations[1], Err(RegisterRefused::Capacity(_))),
+        "{:?}",
+        resumed.registrations[1]
+    );
+    assert_eq!(held.count(), 1);
+}
+
+/// A node whose responder claimed one attempt, with the call and the attempt's ref.
+struct Running {
+    fixture: Fixture,
+    held: SessionRegistrations,
+    reg_id: RegId,
+    call_id: CallId,
+    attempt: AttemptRef,
+}
+
+async fn running() -> Running {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 4)
+        .expect("the Session holds it");
+    let call_id = queued_call(&fixture).await;
+    let invocations = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect("the claim is answered")
+    });
+    let attempt = invocations
+        .first()
+        .expect("the claim takes the queued invocation")
+        .attempt_ref
+        .clone();
+    Running {
+        fixture,
+        held,
+        reg_id: registered.reg_id,
+        call_id,
+        attempt,
+    }
+}
+
+/// Admits and dispatches one call of `Create` to the `eu` queue, as the admission and the dispatch do.
+async fn queued_call(fixture: &Fixture) -> CallId {
+    use ostrel_backend::types::{DispatchSpec, NewCall, Target};
+    use ostrel_proto::ostrel::Dispatch;
+    use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+    use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+
+    let call_id = CallId::generate();
+    let deadline =
+        Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the test deadline is valid");
+    fixture
+        .backend
+        .admit(NewCall {
+            call_id,
+            op: op(CREATE),
+            record: CallRecordInit {
+                call_id: call_id.to_string(),
+                op_id: CREATE.to_owned(),
+                contract: "acme.orders.v1".to_owned(),
+                revision: 1,
+                exchange_pattern: ExchangePattern::RequestResponse.into(),
+                policy: Some(PolicySnapshot {
+                    dispatch: Dispatch::Unicast.into(),
+                    max_response_bytes: 1024,
+                    ..PolicySnapshot::default()
+                }),
+                ..CallRecordInit::default()
+            },
+            deadline,
+            dispatch_grace: Duration::from_secs(5),
+            dedup: None,
+            quotas: Vec::new(),
+        })
+        .await
+        .expect("the test call is admitted");
+    fixture
+        .backend
+        .dispatch(
+            &call_id,
+            DispatchSpec {
+                target: Target::Group {
+                    branch: Branch::Unicast,
+                    group: "eu".parse().expect("the test group name is valid"),
+                },
+                attempt: AttemptNumber::FIRST,
+                queue_expires_at: deadline,
+                avoid_session: None,
+                collect: None,
+            },
+        )
+        .await
+        .expect("the test call is queued");
+    call_id
+}
+
+#[tokio::test]
+async fn a_registration_without_credits_claims_nothing_and_reaches_no_backend() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    queued_call(&fixture).await;
+    fixture.backend.take_calls();
+
+    let claimed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect("a claim of nothing is no failure")
+    });
+
+    assert_eq!(claimed, Vec::new());
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn the_node_claims_only_as_many_invocations_as_the_registration_has_credits() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    queued_call(&fixture).await;
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect("the claim is answered")
+    });
+
+    let claims: Vec<u32> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some(request.max)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(claims, vec![2]);
+}
+
+#[tokio::test]
+async fn a_claimed_invocation_spends_a_credit_and_counts_as_in_flight() {
+    let mut running = running().await;
+
+    assert_eq!(
+        running.held.renewals(),
+        vec![RegRenewal {
+            reg_id: running.reg_id,
+            advertised_credits: 3
+        }]
+    );
+    assert_eq!(
+        running.held.grant_more(&running.reg_id, 4),
+        Ok(Granted {
+            credits: 3,
+            refused: 4
+        }),
+        "the attempt in flight leaves room for three credits"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_for_a_registration_the_session_does_not_hold_is_refused() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let reg_id = RegId::generate();
+
+    let refused = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the Session holds no such registration")
+    });
+
+    assert!(
+        matches!(
+            refused,
+            RegistrationError::UnknownRegistration(UnknownRegistration { reg_id: named })
+                if named == reg_id
+        ),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_the_node_repeats_after_a_failure_carries_the_same_claim_id() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    queued_call(&fixture).await;
+    fixture.backend.fail(FailingMethod::ClaimInvocations, 1);
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect_err("the claim was never sent");
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect("the repeated claim is answered");
+    });
+
+    let claim_ids: Vec<String> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some(request.claim_id.to_string())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(claim_ids.len(), 2);
+    assert_eq!(claim_ids[0], claim_ids[1]);
+}
+
+#[tokio::test]
+async fn a_heartbeat_renews_the_leases_of_the_sessions_registrations_with_the_credits_they_advertise()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 3)
+        .expect("the Session holds it");
+
+    let leases = with_sessions!(&fixture, |sessions| {
+        sessions
+            .renew(&fixture.instance, &mut held)
+            .await
+            .expect("the renewal is answered")
+    });
+
+    assert_eq!(
+        leases,
+        vec![(
+            registered.reg_id,
+            LeaseState::Ok {
+                expires_at: lease_end(&fixture)
+            }
+        )]
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .registration(&registered.reg_id)
+            .expect("the Backend holds it")
+            .1,
+        3,
+        "the credits the ledger holds are the ones the Backend advertises"
+    );
+}
+
+#[tokio::test]
+async fn the_credits_a_renewal_reports_are_the_ones_the_membership_returns() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 3)
+        .expect("the Session holds it");
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .renew(&fixture.instance, &mut held)
+            .await
+            .expect("the renewal is answered")
+    });
+
+    let members = fixture
+        .backend
+        .members(&op(CREATE))
+        .await
+        .expect("the fake answers its membership");
+
+    assert_eq!(
+        members,
+        vec![GroupInfo {
+            group: "eu".parse().unwrap(),
+            live_registrations: 1,
+            advertised_credits: 3,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_registration_the_backend_lost_leaves_the_session() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    fixture
+        .backend
+        .deregister(&registered.reg_id)
+        .await
+        .expect("the fake forgets it");
+
+    let leases = with_sessions!(&fixture, |sessions| {
+        sessions
+            .renew(&fixture.instance, &mut held)
+            .await
+            .expect("the renewal is answered")
+    });
+
+    assert_eq!(leases, vec![(registered.reg_id, LeaseState::Gone)]);
+    assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_session_with_no_registration_renews_nothing_and_reaches_no_backend() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+
+    let leases = with_sessions!(&fixture, |sessions| {
+        sessions
+            .renew(&fixture.instance, &mut held)
+            .await
+            .expect("there is nothing to renew")
+    });
+
+    assert_eq!(leases, Vec::new());
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_deregistration_removes_the_registration_from_the_backend_and_the_session() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .deregister(&mut held, &registered.reg_id)
+            .await
+            .expect("the registration is removed");
+    });
+
+    assert_eq!(held.count(), 0);
+    assert_eq!(fixture.backend.registration(&registered.reg_id), None);
+}
+
+#[tokio::test]
+async fn a_deregistration_of_a_registration_the_session_does_not_hold_is_refused() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let reg_id = RegId::generate();
+
+    let refused = with_sessions!(&fixture, |sessions| {
+        sessions
+            .deregister(&mut held, &reg_id)
+            .await
+            .expect_err("the Session holds no such registration")
+    });
+
+    assert!(
+        matches!(refused, RegistrationError::UnknownRegistration(_)),
+        "{refused:?}"
+    );
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_heartbeat_rebinds_an_in_flight_attempt_to_the_session_that_reports_it() {
+    let mut running = running().await;
+    let elsewhere = instance("session-2", "orders-app");
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &elsewhere,
+                &mut running.held,
+                std::slice::from_ref(&running.attempt),
+            )
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    assert_eq!(
+        states,
+        vec![(running.attempt.clone(), AttemptState::Running)]
+    );
+    let record = running
+        .fixture
+        .backend
+        .attempt_of(&running.call_id)
+        .expect("the attempt is claimed");
+    assert_eq!(record.session_id, elsewhere.session_id);
+    assert_eq!(record.node_id, running.fixture.node_id);
+    assert_eq!(record.lease_expires_at, lease_end(&running.fixture));
+}
+
+#[tokio::test]
+async fn a_resume_rebinds_the_in_flight_attempts_and_reports_the_ones_that_are_gone() {
+    let mut running = running().await;
+    let gone = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    let elsewhere = instance("session-2", "orders-app");
+
+    let resumed = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .resume(
+                &elsewhere,
+                &mut running.held,
+                ResumeRequest {
+                    registrations: Vec::new(),
+                    in_flight: vec![running.attempt.clone(), gone.clone()],
+                },
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+
+    assert_eq!(
+        resumed.attempts,
+        vec![
+            (running.attempt.clone(), AttemptState::Running),
+            (gone, AttemptState::Gone)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_a_heartbeat_reports_gone_frees_the_capacity_it_held() {
+    let mut running = running().await;
+    running
+        .fixture
+        .backend
+        .deregister(&running.reg_id)
+        .await
+        .expect("the fake forgets the registration");
+    let ended = AttemptRef {
+        attempt: AttemptNumber::try_from(2).expect("two is an attempt number"),
+        ..running.attempt.clone()
+    };
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &running.fixture.instance,
+                &mut running.held,
+                std::slice::from_ref(&ended),
+            )
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    assert_eq!(states, vec![(ended, AttemptState::Gone)]);
+}
+
+#[tokio::test]
+async fn a_heartbeat_without_attempts_reaches_no_backend() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(&running.fixture.instance, &mut running.held, &[])
+            .await
+            .expect("there is nothing to renew")
+    });
+
+    assert_eq!(states, Vec::new());
+    assert_eq!(running.fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_heartbeat_never_carries_a_progress_report() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &running.fixture.instance,
+                &mut running.held,
+                std::slice::from_ref(&running.attempt),
+            )
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    let reports: Vec<AttemptProgress> = running
+        .fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Progress(entries) = call {
+                Some(entries)
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .collect();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].progress, None,
+        "progress reports are not carried yet"
+    );
+    assert_eq!(reports[0].lease_ttl, LEASE_TTL);
+}
+
+#[tokio::test]
+async fn a_result_completes_the_attempt_and_frees_the_capacity_it_held() {
+    let mut running = running().await;
+    let response = order_payload("o-1");
+
+    let accepted = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .complete(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+                ReportedResult::Response(response),
+            )
+            .await
+    });
+
+    assert_eq!(accepted, Ok(()));
+    let outcome = running
+        .fixture
+        .backend
+        .attempt_of(&running.call_id)
+        .and_then(|attempt| attempt.outcome)
+        .expect("the attempt ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::Ok));
+    assert_eq!(outcome.executed, i32::from(Executed::Yes));
+    assert_eq!(
+        running.held.grant_more(&running.reg_id, 4),
+        Ok(Granted {
+            credits: 4,
+            refused: 3
+        }),
+        "the ended attempt gave its capacity back"
+    );
+}
+
+#[tokio::test]
+async fn an_unauthenticated_session_leaves_its_attempts_and_registrations_alone() {
+    let running = running().await;
+    let expires_at = running.fixture.instance.token.expires_at();
+    running.fixture.backend.take_calls();
+
+    let closed = running.fixture.instance.token.check(expires_at);
+
+    assert_eq!(
+        closed,
+        Err(Unauthenticated::TokenExpired { expires_at }),
+        "the Session is closed UNAUTHENTICATED"
+    );
+    assert_eq!(
+        running.fixture.backend.take_calls(),
+        Vec::new(),
+        "nothing ends the attempts a closed Session claimed"
+    );
+    assert_eq!(
+        running
+            .fixture
+            .backend
+            .expiry_entry(
+                ExpiryKind::AttemptLease,
+                &ExpirySubject::Attempt(running.attempt.clone())
+            )
+            .map(|(_, due_at)| due_at),
+        Some(lease_end(&running.fixture)),
+        "the attempt keeps the lease that ends it if its handler never reports"
+    );
+    assert!(
+        running
+            .fixture
+            .backend
+            .registration(&running.reg_id)
+            .is_some(),
+        "the registration keeps its lease too, so a resume can re-bind it"
+    );
+}
+
+/// An encoded `Order` with the id.
+fn order_payload(id: &str) -> Vec<u8> {
+    let revision = orders_revision(SERVED_CONTRACT, 1);
+    let pool = prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref())
+        .expect("the test descriptor set decodes");
+    let mut message = prost_reflect::DynamicMessage::new(
+        pool.get_message_by_name(ORDER).expect("Order is declared"),
+    );
+    message.set_field_by_name("id", prost_reflect::Value::String(id.to_owned()));
+    prost::Message::encode_to_vec(&message)
+}
+
+#[test]
+fn an_instance_whose_labels_break_their_bounds_opens_no_session() {
+    let refused = ResponderInstance::new(
+        SessionId::try_from("session-1").expect("the session id is not empty"),
+        authenticated("orders-app"),
+        BTreeMap::from([("zone".to_owned(), "z".repeat(300))]),
+    )
+    .expect_err("the label is over the size bound");
+
+    assert_eq!(
+        refused,
+        InstanceLabelsError::LabelTooLong {
+            name: "zone".to_owned(),
+            bytes: 304,
+            max: 256,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_resume_the_backend_refuses_is_carried_out_for_nothing() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.fail(FailingMethod::Register, 1);
+
+    let failed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &fixture.instance,
+                &mut held,
+                ResumeRequest {
+                    registrations: vec![request(&[CREATE]), request(&[LOOKUP])],
+                    in_flight: Vec::new(),
+                },
+            )
+            .await
+            .expect_err("the first registration was never written")
+    });
+
+    assert!(matches!(failed, RegisterError::Backend(_)), "{failed:?}");
+    assert_eq!(
+        held.count(),
+        0,
+        "a resume the Backend refuses leaves the Session holding nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_lease_that_would_end_beyond_backend_time_refuses_the_registration() {
+    let backend = FakeBackend::new(Arc::new(ManualClock::new(
+        Ts::try_from(i64::MAX).expect("the largest instant is valid"),
+    )));
+    backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let local = local_clock();
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .expect("the fake Backend answers its time");
+    let fixture = Fixture {
+        backend,
+        latest,
+        clock,
+        node_id: NodeId::generate(),
+        instance: instance("session-1", "orders-app"),
+    };
+    let mut held = SessionRegistrations::default();
+
+    let no_room_for_the_lease = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect_err("the lease ends past the largest instant")
+    });
+    local
+        .advance(Duration::from_micros(
+            u64::try_from(LOCAL_START_MICROS).expect("the test instant is positive") + 1,
+        ))
+        .expect("the local clock stays in range");
+    let no_room_for_backend_time = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect_err("backend time itself is past the largest instant")
+    });
+
+    for refused in [no_room_for_the_lease, no_room_for_backend_time] {
+        assert!(
+            matches!(refused, RegisterError::LeaseUnrepresentable),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_result_the_node_could_not_record_keeps_the_capacity_its_attempt_holds() {
+    let mut running = running().await;
+    running
+        .fixture
+        .backend
+        .script_completes(vec![crate::test_backend::CompleteReply::NotExecuted]);
+
+    let refused = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .complete(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+                ReportedResult::Cancelled,
+            )
+            .await
+            .expect_err("the Backend was never written to")
+    });
+
+    assert_eq!(refused.ack(), ResultAck::DELIVER_AGAIN);
+    assert_eq!(
+        running.held.grant_more(&running.reg_id, 4),
+        Ok(Granted {
+            credits: 3,
+            refused: 4
+        }),
+        "the attempt is still in flight, so its capacity stays held"
+    );
+}

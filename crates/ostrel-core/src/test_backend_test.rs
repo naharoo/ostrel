@@ -1,4 +1,4 @@
-//! The fake Backend refuses every method that admission does not need, loudly.
+//! The fake Backend refuses every method the core's use cases do not need, loudly.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -7,21 +7,24 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    Admission, AttemptResult, AuditEvent, AuditFilter, CallFilter, CallSelector, CallState,
-    CancelRequest, Capabilities, Channel, ClaimRequest, DedupSpec, DispatchSpec, Event, ExpiryKind,
-    ExpirySubject, GroupInfo, NewCall, Next, NodeInfo, Page, RegFilter, Registration, Resolve,
-    ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StreamItem,
-    StreamRef, SweepKind, Target, Transition, WrappedDek,
+    Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
+    CallFilter, CallSelector, CallState, CancelRequest, Capabilities, Channel, ClaimId,
+    ClaimRequest, Completion, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject, GroupInfo,
+    Invocation, LeaseState, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal, Registration,
+    Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId,
+    StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
 };
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, Outcome, OutcomeCode, Progress, TraceContext,
+};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
-use super::{FakeBackend, TransitionReply};
+use super::{CompleteReply, FailingMethod, FakeBackend, TransitionReply};
 use crate::test_support::{
     BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, orders_revision,
 };
@@ -34,8 +37,9 @@ fn session_id() -> SessionId {
     SessionId::try_from("session-1").unwrap()
 }
 
-fn claim_id() -> ostrel_backend::types::ClaimId {
-    ostrel_backend::types::ClaimId::try_from("claim-1").unwrap()
+/// Backend time as the fake's clock reads it.
+fn backend_now() -> Ts {
+    backend_clock().now()
 }
 
 fn attempt_ref() -> AttemptRef {
@@ -66,10 +70,6 @@ macro_rules! refuses {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one call per method the fake does not implement"
-)]
 async fn every_method_the_fake_does_not_implement_is_refused() {
     let backend = FakeBackend::new(backend_clock());
     let package: ContractPackage = "acme.orders.v1".parse().unwrap();
@@ -89,16 +89,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
         version: "0.1.0".to_owned(),
         started_at: Ts::UNIX_EPOCH,
     };
-    let registration = Registration {
-        reg_id: RegId::generate(),
-        session_id: session_id(),
-        node_id: NodeId::generate(),
-        group: "default".parse().unwrap(),
-        ops: vec![op.clone()],
-        capacity: 1,
-        labels: BTreeMap::new(),
-        lease_ttl: Duration::from_secs(30),
-    };
     let stream = StreamRef {
         call_id: call_id(),
         direction: ostrel_backend::types::StreamDirection::Up,
@@ -112,33 +102,8 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, node_heartbeat(&node, Duration::from_secs(30)));
     refuses!(backend, node_leave(&node.node_id));
     refuses!(backend, nodes());
-    refuses!(backend, register(registration));
-    refuses!(backend, renew(&session_id(), &[]));
-    refuses!(backend, deregister(&RegId::generate()));
     refuses!(backend, registrations(RegFilter::default(), page()));
     refuses!(backend, wait(&call_id(), Ts::UNIX_EPOCH, None));
-    refuses!(
-        backend,
-        claim_invocations(ClaimRequest {
-            claim_id: claim_id(),
-            reg_id: RegId::generate(),
-            session_id: session_id(),
-            node_id: NodeId::generate(),
-            max: 1,
-            lease_ttl: Duration::from_secs(30),
-        })
-    );
-    refuses!(
-        backend,
-        complete(
-            &attempt_ref(),
-            AttemptResult::Ok {
-                result: Bytes::new()
-            },
-            Next::Final
-        )
-    );
-    refuses!(backend, progress(&[]));
     refuses!(
         backend,
         cancel(
@@ -461,7 +426,7 @@ async fn the_fake_fails_the_membership_reads_a_test_scripts() {
     let backend = FakeBackend::new(backend_clock());
     let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
     backend.set_members(&op, vec![group("eu", 2, 7)]);
-    backend.fail_members(1);
+    backend.fail(FailingMethod::Members, 1);
 
     let failed = backend.members(&op).await;
 
@@ -779,4 +744,841 @@ async fn the_fake_reads_the_revisions_it_stores() {
 
     assert_eq!(stored, Some(revision));
     assert_eq!(unknown, None);
+}
+
+const LEASE_TTL: Duration = Duration::from_secs(30);
+
+fn create() -> OpId {
+    "acme.orders.v1.Orders/Create".parse().unwrap()
+}
+
+/// A registration of `ops` in `group` with `capacity`, bound to `session`.
+fn registration(
+    reg_id: RegId,
+    session: &SessionId,
+    group: &str,
+    ops: Vec<OpId>,
+    capacity: u32,
+) -> Registration {
+    Registration {
+        reg_id,
+        session_id: session.clone(),
+        node_id: NodeId::generate(),
+        group: group.parse().unwrap(),
+        ops,
+        capacity,
+        labels: BTreeMap::new(),
+        lease_ttl: LEASE_TTL,
+    }
+}
+
+fn claim(reg_id: RegId, session: &SessionId, claim: &str, max: u32) -> ClaimRequest {
+    ClaimRequest {
+        claim_id: ClaimId::try_from(claim).unwrap(),
+        reg_id,
+        session_id: session.clone(),
+        node_id: NodeId::generate(),
+        max,
+        lease_ttl: LEASE_TTL,
+    }
+}
+
+/// A call queued in `group`, with the registration whose Session may claim it.
+async fn queued(backend: &FakeBackend, group: &str) -> (NewCall, Registration) {
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, group, vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec(group, call.deadline))
+        .await
+        .unwrap();
+    (call, registration)
+}
+
+#[tokio::test]
+async fn the_fake_registers_a_registration_advertising_its_whole_capacity() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+
+    let reg_id = backend.register(registration.clone()).await.unwrap();
+
+    assert_eq!(reg_id, registration.reg_id);
+    let (stored, credits, expires_at) = backend.registration(&reg_id).unwrap();
+    assert_eq!(stored, registration);
+    assert_eq!(credits, 4);
+    assert_eq!(
+        expires_at.unix_micros(),
+        backend_now().unix_micros() + 30_000_000
+    );
+}
+
+#[tokio::test]
+async fn the_fake_rebinds_a_live_registration_and_keeps_its_advertised_credits() {
+    let backend = FakeBackend::new(backend_clock());
+    let reg_id = RegId::generate();
+    let first = session_id();
+    let second = SessionId::try_from("session-2").unwrap();
+    backend
+        .register(registration(reg_id, &first, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+    backend
+        .renew(
+            &first,
+            &[RegRenewal {
+                reg_id,
+                advertised_credits: 1,
+            }],
+        )
+        .await
+        .unwrap();
+
+    let rebound = registration(reg_id, &second, "eu", vec![create()], 8);
+    backend.register(rebound.clone()).await.unwrap();
+
+    let (stored, credits, _) = backend.registration(&reg_id).unwrap();
+    assert_eq!(stored, rebound);
+    assert_eq!(credits, 1);
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_live_registration_redefined_with_another_group_or_other_ops() {
+    let backend = FakeBackend::new(backend_clock());
+    let reg_id = RegId::generate();
+    let session = session_id();
+    backend
+        .register(registration(reg_id, &session, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+
+    let regrouped = backend
+        .register(registration(reg_id, &session, "us", vec![create()], 4))
+        .await;
+    let reopped = backend
+        .register(registration(
+            reg_id,
+            &session,
+            "eu",
+            vec!["acme.orders.v1.Orders/Lookup".parse().unwrap()],
+            4,
+        ))
+        .await;
+
+    assert!(
+        matches!(regrouped, Err(BackendError::Conflict { .. })),
+        "{regrouped:?}"
+    );
+    assert!(
+        matches!(reopped, Err(BackendError::Conflict { .. })),
+        "{reopped:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_registration_without_ops_or_with_a_repeated_op() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+
+    let no_ops = backend
+        .register(registration(
+            RegId::generate(),
+            &session,
+            "eu",
+            Vec::new(),
+            4,
+        ))
+        .await;
+    let repeated = backend
+        .register(registration(
+            RegId::generate(),
+            &session,
+            "eu",
+            vec![create(), create()],
+            4,
+        ))
+        .await;
+
+    assert!(
+        matches!(no_ops, Err(BackendError::Invalid { .. })),
+        "{no_ops:?}"
+    );
+    assert!(
+        matches!(repeated, Err(BackendError::Invalid { .. })),
+        "{repeated:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_renews_only_the_registrations_the_renewing_session_holds() {
+    let backend = FakeBackend::new(backend_clock());
+    let held = RegId::generate();
+    let foreign = RegId::generate();
+    let session = session_id();
+    let other = SessionId::try_from("session-2").unwrap();
+    backend
+        .register(registration(held, &session, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+    backend
+        .register(registration(foreign, &other, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+
+    let leases = backend
+        .renew(
+            &session,
+            &[
+                RegRenewal {
+                    reg_id: held,
+                    advertised_credits: 2,
+                },
+                RegRenewal {
+                    reg_id: foreign,
+                    advertised_credits: 2,
+                },
+                RegRenewal {
+                    reg_id: RegId::generate(),
+                    advertised_credits: 2,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    let expires_at = Ts::try_from(backend_now().unix_micros() + 30_000_000).unwrap();
+    assert_eq!(
+        leases,
+        vec![
+            LeaseState::Ok { expires_at },
+            LeaseState::Gone,
+            LeaseState::Gone
+        ]
+    );
+    assert_eq!(backend.registration(&held).unwrap().1, 2);
+    assert_eq!(backend.registration(&foreign).unwrap().1, 4);
+}
+
+#[tokio::test]
+async fn the_fake_makes_an_expired_registration_absent_to_every_read() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let reg_id = RegId::generate();
+    let session = session_id();
+    backend
+        .register(registration(reg_id, &session, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+
+    clock.advance(LEASE_TTL).unwrap();
+
+    assert_eq!(backend.members(&create()).await.unwrap(), Vec::new());
+    assert_eq!(
+        backend
+            .renew(
+                &session,
+                &[RegRenewal {
+                    reg_id,
+                    advertised_credits: 2
+                }]
+            )
+            .await
+            .unwrap(),
+        vec![LeaseState::Gone]
+    );
+}
+
+#[tokio::test]
+async fn the_fake_derives_the_membership_from_its_live_registrations() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+    let other = SessionId::try_from("session-2").unwrap();
+    backend
+        .register(registration(
+            RegId::generate(),
+            &session,
+            "eu",
+            vec![create()],
+            4,
+        ))
+        .await
+        .unwrap();
+    backend
+        .register(registration(
+            RegId::generate(),
+            &other,
+            "eu",
+            vec![create()],
+            3,
+        ))
+        .await
+        .unwrap();
+    backend
+        .register(registration(
+            RegId::generate(),
+            &other,
+            "us",
+            vec![create()],
+            1,
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        backend.members(&create()).await.unwrap(),
+        vec![group("eu", 2, 7), group("us", 1, 1)]
+    );
+}
+
+#[tokio::test]
+async fn the_fake_forgets_a_deregistered_registration() {
+    let backend = FakeBackend::new(backend_clock());
+    let reg_id = RegId::generate();
+    let session = session_id();
+    backend
+        .register(registration(reg_id, &session, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+
+    backend.deregister(&reg_id).await.unwrap();
+
+    assert_eq!(backend.registration(&reg_id), None);
+    assert_eq!(backend.members(&create()).await.unwrap(), Vec::new());
+}
+
+#[tokio::test]
+async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, registration) = queued(&backend, "eu").await;
+
+    let invocations = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            4,
+        ))
+        .await
+        .unwrap();
+
+    let lease_expires_at = Ts::try_from(backend_now().unix_micros() + 30_000_000).unwrap();
+    assert_eq!(
+        invocations,
+        vec![Invocation {
+            attempt_ref: AttemptRef {
+                call_id: call.call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::FIRST,
+            },
+            op: call.op.clone(),
+            revision: RevisionNumber::try_from(1).unwrap(),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            deadline: call.deadline,
+            idempotency_key: None,
+            payload: Bytes::new(),
+            metadata: Bytes::new(),
+            forward: Bytes::new(),
+            trace: TraceContext::default(),
+            lease_expires_at,
+        }]
+    );
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
+    assert_eq!(
+        backend
+            .attempt_of(&call.call_id)
+            .map(|attempt| attempt.group),
+        Some("eu".parse().unwrap())
+    );
+    let attempt = AttemptRef {
+        call_id: call.call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(attempt.clone())),
+        None
+    );
+    assert_eq!(
+        backend
+            .expiry_entry(ExpiryKind::AttemptLease, &ExpirySubject::Attempt(attempt))
+            .map(|(_, due_at)| due_at),
+        Some(lease_expires_at)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_replays_a_claim_by_its_claim_id() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, registration) = queued(&backend, "eu").await;
+    let request = claim(registration.reg_id, &registration.session_id, "c-1", 4);
+
+    let first = backend.claim_invocations(request.clone()).await.unwrap();
+    let replay = backend.claim_invocations(request).await.unwrap();
+
+    assert_eq!(first.len(), 1);
+    assert_eq!(replay, first);
+}
+
+#[tokio::test]
+async fn the_fake_claims_nothing_for_another_group_another_session_or_a_passed_queue_expiry() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_, in_eu) = queued(&backend, "eu").await;
+    let in_us = registration(
+        RegId::generate(),
+        &in_eu.session_id,
+        "us",
+        vec![create()],
+        4,
+    );
+    backend.register(in_us.clone()).await.unwrap();
+
+    let other_group = backend
+        .claim_invocations(claim(in_us.reg_id, &in_us.session_id, "c-1", 4))
+        .await
+        .unwrap();
+    let other_session = backend
+        .claim_invocations(claim(
+            in_eu.reg_id,
+            &SessionId::try_from("session-2").unwrap(),
+            "c-2",
+            4,
+        ))
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(3_600)).unwrap();
+    let expired = backend
+        .claim_invocations(claim(in_eu.reg_id, &in_eu.session_id, "c-3", 4))
+        .await
+        .unwrap();
+
+    assert_eq!(other_group, Vec::new());
+    assert_eq!(other_session, Vec::new());
+    assert_eq!(expired, Vec::new());
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_claim_of_no_invocation() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, registration) = queued(&backend, "eu").await;
+
+    let refused = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            0,
+        ))
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+}
+
+/// A call whose attempt one responder claimed, with that attempt's ref.
+async fn running(backend: &FakeBackend) -> (NewCall, AttemptRef) {
+    let (call, registration) = queued(backend, "eu").await;
+    let invocations = backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            4,
+        ))
+        .await
+        .unwrap();
+    let attempt = invocations
+        .first()
+        .expect("the claim takes the queued invocation")
+        .attempt_ref
+        .clone();
+    (call, attempt)
+}
+
+#[tokio::test]
+async fn the_fake_completes_an_attempt_with_the_outcome_its_result_makes_of_it() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+
+    let completion = backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
+    assert_eq!(
+        backend.attempt_of(&call.call_id).and_then(|a| a.outcome),
+        Some(Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            ..Outcome::default()
+        })
+    );
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::AttemptLease, &ExpirySubject::Attempt(attempt)),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_fake_replays_an_exact_result_and_refuses_a_second_one() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, attempt) = running(&backend).await;
+    let result = AttemptResult::Ok {
+        result: Bytes::from_static(b"done"),
+    };
+    backend
+        .complete(&attempt, result.clone(), Next::Final)
+        .await
+        .unwrap();
+
+    let replay = backend
+        .complete(&attempt, result, Next::Final)
+        .await
+        .unwrap();
+    let second = backend
+        .complete(&attempt, AttemptResult::Cancelled, Next::Final)
+        .await
+        .unwrap();
+
+    assert_eq!(replay, Completion::Accepted { is_final: true });
+    assert_eq!(second, Completion::AlreadyCompleted);
+}
+
+#[tokio::test]
+async fn the_fake_reports_an_unknown_attempt_as_gone() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, attempt) = running(&backend).await;
+    let result = || AttemptResult::Cancelled;
+
+    let unknown_call = backend
+        .complete(&attempt_ref(), result(), Next::Final)
+        .await
+        .unwrap();
+    let unknown_attempt = backend
+        .complete(
+            &AttemptRef {
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                ..attempt.clone()
+            },
+            result(),
+            Next::Final,
+        )
+        .await
+        .unwrap();
+    let unknown_branch = backend
+        .complete(
+            &AttemptRef {
+                branch: "eu".parse().unwrap(),
+                ..attempt
+            },
+            result(),
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(unknown_call, Completion::Gone);
+    assert_eq!(unknown_attempt, Completion::Gone);
+    assert_eq!(unknown_branch, Completion::Gone);
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_completion_with_a_continuation_other_than_final() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+
+    let refused = backend
+        .complete(
+            &attempt,
+            AttemptResult::Cancelled,
+            Next::RetryAt(call.deadline),
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Internal { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_declared_error_whose_blob_does_not_read() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, attempt) = running(&backend).await;
+
+    let refused = backend
+        .complete(
+            &attempt,
+            AttemptResult::AppError {
+                err: AppErrorBlob(Bytes::from_static(b"\xff\xff")),
+                retryable: false,
+            },
+            Next::Final,
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_answers_the_completions_a_test_scripts() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, attempt) = running(&backend).await;
+    backend.script_completes(vec![
+        CompleteReply::NotExecuted,
+        CompleteReply::Internal,
+        CompleteReply::Answer(Completion::Gone),
+    ]);
+
+    let not_executed = backend
+        .complete(&attempt, AttemptResult::Cancelled, Next::Final)
+        .await;
+    let internal = backend
+        .complete(&attempt, AttemptResult::Cancelled, Next::Final)
+        .await;
+    let answered = backend
+        .complete(&attempt, AttemptResult::Cancelled, Next::Final)
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(not_executed, Err(BackendError::NotExecuted { .. })),
+        "{not_executed:?}"
+    );
+    assert!(
+        matches!(internal, Err(BackendError::Internal { .. })),
+        "{internal:?}"
+    );
+    assert_eq!(answered, Completion::Gone);
+}
+
+#[tokio::test]
+async fn the_fake_renews_an_attempt_lease_and_rehomes_the_attempt() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+    let session = SessionId::try_from("session-2").unwrap();
+    let node = NodeId::generate();
+
+    let states = backend
+        .progress(&[AttemptProgress {
+            attempt_ref: attempt.clone(),
+            session_id: session.clone(),
+            node_id: node,
+            lease_ttl: Duration::from_secs(60),
+            progress: None,
+        }])
+        .await
+        .unwrap();
+
+    assert_eq!(states, vec![AttemptState::Running]);
+    let record = backend.attempt_of(&call.call_id).unwrap();
+    assert_eq!(record.session_id, session);
+    assert_eq!(record.node_id, node);
+    let lease_expires_at = Ts::try_from(backend_now().unix_micros() + 60_000_000).unwrap();
+    assert_eq!(record.lease_expires_at, lease_expires_at);
+    assert_eq!(
+        backend
+            .expiry_entry(ExpiryKind::AttemptLease, &ExpirySubject::Attempt(attempt))
+            .map(|(_, due_at)| due_at),
+        Some(lease_expires_at)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_reports_a_stopping_attempt_as_cancel_requested_and_an_ended_one_as_gone() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+    backend.stop_attempt(&call.call_id, "CANCELLED");
+    let heartbeat = |attempt: AttemptRef| AttemptProgress {
+        attempt_ref: attempt,
+        session_id: session_id(),
+        node_id: NodeId::generate(),
+        lease_ttl: LEASE_TTL,
+        progress: None,
+    };
+
+    let stopping = backend
+        .progress(&[heartbeat(attempt.clone())])
+        .await
+        .unwrap();
+    backend
+        .complete(&attempt, AttemptResult::Cancelled, Next::Final)
+        .await
+        .unwrap();
+    let ended = backend
+        .progress(&[heartbeat(attempt), heartbeat(attempt_ref())])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        stopping,
+        vec![AttemptState::CancelRequested {
+            reason: "CANCELLED".to_owned()
+        }]
+    );
+    assert_eq!(ended, vec![AttemptState::Gone, AttemptState::Gone]);
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_heartbeat_carrying_a_progress_report() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, attempt) = running(&backend).await;
+
+    let refused = backend
+        .progress(&[AttemptProgress {
+            attempt_ref: attempt,
+            session_id: session_id(),
+            node_id: NodeId::generate(),
+            lease_ttl: LEASE_TTL,
+            progress: Some(Progress::default()),
+        }])
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Internal { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_fails_the_calls_of_each_method_a_test_scripts() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+    let reg_id = RegId::generate();
+    backend.fail(FailingMethod::Register, 1);
+    backend.fail(FailingMethod::Renew, 1);
+    backend.fail(FailingMethod::ClaimInvocations, 1);
+    backend.fail(FailingMethod::Progress, 1);
+    backend.fail(FailingMethod::Call, 1);
+
+    let failures: Vec<bool> = vec![
+        backend
+            .register(registration(reg_id, &session, "eu", vec![create()], 4))
+            .await
+            .is_err(),
+        backend.renew(&session, &[]).await.is_err(),
+        backend
+            .claim_invocations(claim(reg_id, &session, "c-1", 1))
+            .await
+            .is_err(),
+        backend.progress(&[]).await.is_err(),
+        backend.call(&call_id()).await.is_err(),
+    ];
+
+    assert_eq!(failures, vec![true; 5]);
+    backend
+        .register(registration(reg_id, &session, "eu", vec![create()], 4))
+        .await
+        .expect("a later call answers normally");
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_lease_that_cannot_become_a_lease_end() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+    let reg_id = RegId::generate();
+    let forever = Registration {
+        lease_ttl: Duration::MAX,
+        ..registration(reg_id, &session, "eu", vec![create()], 4)
+    };
+
+    let registered = backend.register(forever).await;
+    backend
+        .register(registration(reg_id, &session, "eu", vec![create()], 4))
+        .await
+        .expect("a usable lease is accepted");
+    let claimed = backend
+        .claim_invocations(ClaimRequest {
+            lease_ttl: Duration::MAX,
+            ..claim(reg_id, &session, "c-1", 1)
+        })
+        .await;
+    let reported = backend
+        .progress(&[AttemptProgress {
+            attempt_ref: attempt_ref(),
+            session_id: session.clone(),
+            node_id: NodeId::generate(),
+            lease_ttl: Duration::MAX,
+            progress: None,
+        }])
+        .await;
+
+    for refused in [registered.err(), claimed.err(), reported.err()] {
+        assert!(
+            matches!(refused, Some(BackendError::Invalid { .. })),
+            "{refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_renewal_whose_lease_would_end_past_the_largest_instant() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let session = session_id();
+    let reg_id = RegId::generate();
+    // The lease fits now and no longer fits once the clock has moved on.
+    let almost_forever = Duration::from_secs(9_200_000_000_000);
+    backend
+        .register(Registration {
+            lease_ttl: almost_forever,
+            ..registration(reg_id, &session, "eu", vec![create()], 4)
+        })
+        .await
+        .expect("the lease still fits");
+    clock
+        .advance(Duration::from_secs(100_000_000_000))
+        .expect("the clock stays in range");
+
+    let refused = backend
+        .renew(
+            &session,
+            &[RegRenewal {
+                reg_id,
+                advertised_credits: 1,
+            }],
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_knows_no_attempt_of_a_branch_a_unicast_call_has_not() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_, attempt) = running(&backend).await;
+
+    let states = backend
+        .progress(&[AttemptProgress {
+            attempt_ref: AttemptRef {
+                branch: "eu".parse().unwrap(),
+                ..attempt
+            },
+            session_id: session_id(),
+            node_id: NodeId::generate(),
+            lease_ttl: LEASE_TTL,
+            progress: None,
+        }])
+        .await
+        .unwrap();
+
+    assert_eq!(states, vec![AttemptState::Gone]);
 }
