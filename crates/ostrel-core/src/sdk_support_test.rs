@@ -98,6 +98,7 @@ fn an_sdk_this_node_cannot_read_is_unknown() {
         "ostrel-java",
         "/1.9.0",
         "ostrel-java/",
+        "ostrel-java/1",
         "ostrel-java/1.9",
         "ostrel-java/1.9.0.1",
         "ostrel-java/one.nine.zero",
