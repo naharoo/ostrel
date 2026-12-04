@@ -120,8 +120,10 @@ pub struct TokenSource {
 /// Why a client has no access token.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TokenError {
-    #[error("cannot read the client assertion from `{}`", path.display())]
+    #[error("cannot read the client assertion from `{}`: {}", path.display(), io::Error::from(*kind))]
     AssertionUnreadable { path: PathBuf, kind: io::ErrorKind },
+    #[error("the client assertion in `{}` is not text", path.display())]
+    AssertionNotText { path: PathBuf },
     #[error("the client assertion in `{}` is empty", path.display())]
     AssertionEmpty { path: PathBuf },
     #[error("the token endpoint cannot be reached: {detail}")]
@@ -246,7 +248,7 @@ impl ClientTokens {
                 kind: error.kind(),
             })?;
         let assertion = String::from_utf8(contents)
-            .map_err(|_not_text| TokenError::AssertionEmpty { path: path.clone() })?;
+            .map_err(|_not_text| TokenError::AssertionNotText { path: path.clone() })?;
         if assertion.trim().is_empty() {
             return Err(TokenError::AssertionEmpty { path });
         }
