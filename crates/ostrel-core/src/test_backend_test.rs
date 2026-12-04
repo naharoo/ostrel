@@ -84,11 +84,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
         forced: false,
         change_summary: String::new(),
     };
-    let node = NodeInfo {
-        node_id: NodeId::generate(),
-        version: "0.1.0".to_owned(),
-        started_at: Ts::UNIX_EPOCH,
-    };
     let stream = StreamRef {
         call_id: call_id(),
         direction: ostrel_backend::types::StreamDirection::Up,
@@ -99,9 +94,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, put_revision(write, Seq::ZERO));
     refuses!(backend, delete_contract(&package, Seq::ZERO));
     refuses!(backend, revisions(&package));
-    refuses!(backend, node_heartbeat(&node, Duration::from_secs(30)));
-    refuses!(backend, node_leave(&node.node_id));
-    refuses!(backend, nodes());
     refuses!(backend, registrations(RegFilter::default(), page()));
     refuses!(backend, wait(&call_id(), Ts::UNIX_EPOCH, None));
     refuses!(backend, calls(CallFilter::default(), page()));
@@ -143,15 +135,129 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
 async fn the_fake_names_the_method_it_refuses() {
     let backend = FakeBackend::new(backend_clock());
 
-    let refused = backend.nodes().await;
+    let refused = backend.layout_version().await;
 
     assert!(
         matches!(
             &refused,
             Err(BackendError::Internal { source })
-                if source.to_string().contains("nodes")
+                if source.to_string().contains("layout_version")
         ),
         "{refused:?}"
+    );
+}
+
+/// A node as its heartbeat reports it.
+fn node_info() -> NodeInfo {
+    NodeInfo {
+        node_id: NodeId::generate(),
+        version: "0.1.0".to_owned(),
+        started_at: Ts::UNIX_EPOCH,
+    }
+}
+
+#[tokio::test]
+async fn the_fake_lists_a_node_that_heartbeated_until_its_lease_runs_out() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let node = node_info();
+
+    backend
+        .node_heartbeat(&node, Duration::from_secs(15))
+        .await
+        .unwrap();
+
+    assert_eq!(backend.nodes().await.unwrap(), vec![node.clone()]);
+    clock.advance(Duration::from_secs(15)).unwrap();
+    assert_eq!(backend.nodes().await.unwrap(), Vec::new());
+}
+
+#[tokio::test]
+async fn the_fake_moves_the_lease_of_a_node_that_heartbeats_again() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let node = node_info();
+    let ttl = Duration::from_secs(15);
+    backend.node_heartbeat(&node, ttl).await.unwrap();
+    clock.advance(Duration::from_secs(5)).unwrap();
+
+    backend.node_heartbeat(&node, ttl).await.unwrap();
+
+    let (_, due_at) = backend
+        .expiry_entry(ExpiryKind::NodeLease, &ExpirySubject::Node(node.node_id))
+        .expect("a node that heartbeated has a lease");
+    assert_eq!(
+        due_at.unix_micros(),
+        clock.now().unix_micros() + 15_000_000,
+        "the lease runs from the last heartbeat"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_heartbeat_whose_lease_leaves_the_backend_time_range() {
+    let backend = FakeBackend::new(backend_clock());
+
+    let refused = backend.node_heartbeat(&node_info(), Duration::MAX).await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_brings_the_lease_of_a_node_that_left_forward() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let node = node_info();
+    backend
+        .node_heartbeat(&node, Duration::from_secs(15))
+        .await
+        .unwrap();
+
+    backend.node_leave(&node.node_id).await.unwrap();
+
+    assert_eq!(backend.nodes().await.unwrap(), Vec::new());
+    let (_, due_at) = backend
+        .expiry_entry(ExpiryKind::NodeLease, &ExpirySubject::Node(node.node_id))
+        .expect("the lease of a node that left is still claimable");
+    assert_eq!(due_at, clock.now());
+}
+
+#[tokio::test]
+async fn the_fake_lets_a_node_that_never_heartbeated_leave() {
+    let backend = FakeBackend::new(backend_clock());
+
+    backend.node_leave(&NodeId::generate()).await.unwrap();
+
+    assert_eq!(backend.nodes().await.unwrap(), Vec::new());
+}
+
+#[tokio::test]
+async fn the_fake_fails_the_heartbeats_and_the_acknowledgements_a_test_makes_fail() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.fail(FailingMethod::NodeHeartbeat, 1);
+    backend.fail(FailingMethod::AckExpired, 1);
+
+    let heartbeat = backend
+        .node_heartbeat(&node_info(), Duration::from_secs(15))
+        .await;
+    let acknowledgement = backend.ack_expired(ExpiryKind::NodeLease, &[]).await;
+
+    assert!(
+        matches!(heartbeat, Err(BackendError::NotExecuted { .. })),
+        "{heartbeat:?}"
+    );
+    assert!(
+        matches!(acknowledgement, Err(BackendError::NotExecuted { .. })),
+        "{acknowledgement:?}"
+    );
+    assert!(
+        backend
+            .node_heartbeat(&node_info(), Duration::from_secs(15))
+            .await
+            .is_ok(),
+        "only the failures a test asked for"
     );
 }
 
