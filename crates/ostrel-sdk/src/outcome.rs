@@ -1,6 +1,339 @@
 //! How a request-response call ends: the response, an error the op declares, or the outcome Ostrel decided —
 //! which the sdk stands in for when no `Final` frame of the gateway ever reached the caller.
 
+use std::fmt;
+use std::time::Duration;
+
+use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, Final, Outcome, OutcomeCode};
+
+use crate::token::TokenError;
+
+pub use ostrel_proto::ostrel::gateway::v1::RejectReason;
+
+/// How a request-response call ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Completion {
+    /// The op's response, as the responder encoded it.
+    Response(Vec<u8>),
+    /// An error the op declares, which a generated stub decodes into the op's own error type.
+    Declared(DeclaredError),
+    /// The call ended with no response.
+    Failed(Failure),
+}
+
+impl Completion {
+    /// What the `Final` frame of a call stream says the call ended with. The frame is the only place an
+    /// outcome comes from, so this is the one home of the reading.
+    pub(crate) fn of_final(frame: Final) -> Self {
+        let Some(outcome) = frame.outcome else {
+            return Self::violated(ProtocolViolation::FinalWithoutOutcome);
+        };
+        match outcome.code() {
+            OutcomeCode::Ok => Self::Response(frame.payload),
+            OutcomeCode::AppError => match outcome.app_error {
+                Some(declared) => Self::Declared(DeclaredError::of(declared)),
+                None => Self::violated(ProtocolViolation::AppErrorWithoutError),
+            },
+            OutcomeCode::Unspecified => Self::violated(ProtocolViolation::OutcomeUnreadable),
+            OutcomeCode::Rejected
+            | OutcomeCode::Throttled
+            | OutcomeCode::Overloaded
+            | OutcomeCode::NoResponders
+            | OutcomeCode::Unavailable
+            | OutcomeCode::ResponderLost
+            | OutcomeCode::ResponderFailed
+            | OutcomeCode::DeadlineExceeded
+            | OutcomeCode::Cancelled
+            | OutcomeCode::StreamInterrupted
+            | OutcomeCode::Incomplete
+            | OutcomeCode::IdempotencyConflict
+            | OutcomeCode::ResultExpired
+            | OutcomeCode::Internal => Self::Failed(Failure::of_outcome(&outcome)),
+        }
+    }
+
+    fn violated(violation: ProtocolViolation) -> Self {
+        Self::Failed(Failure::interrupted(Interruption::Protocol(violation)))
+    }
+}
+
+/// An error an op declares, as the responder reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredError {
+    type_name: String,
+    payload: Vec<u8>,
+    retryable: bool,
+    message: String,
+}
+
+impl DeclaredError {
+    /// The fully-qualified protobuf type of the error, which a generated stub matches to decode the payload.
+    pub fn type_name(&self) -> &str {
+        &self.type_name
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    /// Whether the responder marked the error worth another attempt.
+    pub fn is_retryable(&self) -> bool {
+        self.retryable
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    fn of(error: AppError) -> Self {
+        Self {
+            type_name: error.r#type,
+            payload: error.payload,
+            retryable: error.retryable,
+            message: error.message,
+        }
+    }
+}
+
+/// How a call ended without a response: the outcome it carries, and what the sdk stood in for Ostrel with
+/// when no `Final` frame decided it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Failure {
+    code: OutcomeCode,
+    executed: Executed,
+    reject_reason: RejectReason,
+    detail: String,
+    detail_code: String,
+    attempts: u32,
+    retry_after: Option<Duration>,
+    interruption: Option<Interruption>,
+}
+
+impl Failure {
+    pub fn code(&self) -> OutcomeCode {
+        self.code
+    }
+
+    /// Whether the op's handler ran, which decides whether the caller may repeat the call.
+    pub fn executed(&self) -> Executed {
+        self.executed
+    }
+
+    /// Why a `REJECTED` call was refused; `REJECT_REASON_UNSPECIFIED` for every other outcome.
+    pub fn reject_reason(&self) -> RejectReason {
+        self.reject_reason
+    }
+
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// The spec's stable name for what happened, such as `ATTEMPT_TIMEOUT`; empty when the outcome has none.
+    pub fn detail_code(&self) -> &str {
+        &self.detail_code
+    }
+
+    pub fn attempts(&self) -> u32 {
+        self.attempts
+    }
+
+    /// How long a `THROTTLED` caller should wait before calling again.
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.retry_after
+    }
+
+    /// What the sdk stood in for Ostrel with; nothing when a `Final` frame of the gateway decided the call.
+    pub fn interruption(&self) -> Option<&Interruption> {
+        self.interruption.as_ref()
+    }
+
+    fn of_outcome(outcome: &Outcome) -> Self {
+        Self {
+            code: outcome.code(),
+            executed: outcome.executed(),
+            reject_reason: outcome.reject_reason(),
+            detail: outcome.detail.clone(),
+            detail_code: outcome.detail_code.clone(),
+            attempts: outcome.attempts,
+            retry_after: outcome
+                .retry_after
+                .and_then(|wait| Duration::try_from(wait).ok()),
+            interruption: None,
+        }
+    }
+
+    /// The failure the sdk reports when no `Final` frame of the gateway reached the caller. This is the one
+    /// home of what a caller may conclude from each interruption, the execution above all.
+    pub(crate) fn interrupted(interruption: Interruption) -> Self {
+        let (code, executed, reject_reason) = match &interruption {
+            Interruption::BeforeAccepted { .. } => (
+                OutcomeCode::Unavailable,
+                Executed::Unknown,
+                RejectReason::Unspecified,
+            ),
+            Interruption::DeadlinePassed => (
+                OutcomeCode::DeadlineExceeded,
+                Executed::Unknown,
+                RejectReason::Unspecified,
+            ),
+            Interruption::Protocol(_) => (
+                OutcomeCode::Internal,
+                Executed::Unknown,
+                RejectReason::Unspecified,
+            ),
+            Interruption::Unauthenticated { .. } => (
+                OutcomeCode::Rejected,
+                Executed::No,
+                RejectReason::Unauthenticated,
+            ),
+        };
+        Self {
+            code,
+            executed,
+            reject_reason,
+            detail: interruption.to_string(),
+            detail_code: String::new(),
+            attempts: 0,
+            retry_after: None,
+            interruption: Some(interruption),
+        }
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the call ended {}, executed {}",
+            self.code.as_str_name(),
+            self.executed.as_str_name()
+        )?;
+        if self.detail.is_empty() {
+            return Ok(());
+        }
+        write!(f, ": {}", self.detail)
+    }
+}
+
+impl std::error::Error for Failure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.interruption
+            .as_ref()
+            .map(|interruption| interruption as &(dyn std::error::Error + 'static))
+    }
+}
+
+/// What the sdk stood in for the `Final` frame the gateway never sent.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Interruption {
+    #[error(
+        "the call's stream broke before Ostrel accepted the call, which may have admitted it \
+         already: {cause}"
+    )]
+    BeforeAccepted { cause: StreamBroken },
+    #[error("the call's deadline passed while the sdk was re-attaching to it")]
+    DeadlinePassed,
+    #[error("the gateway broke the call protocol: {0}")]
+    Protocol(ProtocolViolation),
+    #[error("the caller has no access token: {cause}")]
+    Unauthenticated { cause: TokenError },
+}
+
+/// Why a call's stream carries no more frames, with no outcome of the call on it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StreamBroken {
+    #[error("the gateway ended the call's stream {code}: {message}")]
+    Rpc { code: String, message: String },
+    #[error("the gateway closed the call's stream without a final frame")]
+    Closed,
+    #[error(
+        "the call's stream carried no frame for {}s, so the gateway serving it is gone",
+        without_a_frame.as_secs()
+    )]
+    Silent { without_a_frame: Duration },
+    #[error("the node serving the call moved it elsewhere: {reason}")]
+    Moved { reason: String },
+}
+
+/// How the gateway's frames fail to form a request-response call a caller can follow.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProtocolViolation {
+    #[error("a server frame of the call's stream carries no frame")]
+    EmptyFrame,
+    #[error("a request-response call's stream carried {frame}")]
+    UnexpectedFrame { frame: ServerFrameKind },
+    #[error("the call's stream carried {frame} before Ostrel accepted the call")]
+    BeforeAccepted { frame: ServerFrameKind },
+    #[error("the gateway accepted the call twice")]
+    AcceptedTwice,
+    #[error("the call `{call_id}` the gateway accepted is no call id")]
+    AcceptedNotACallId { call_id: String },
+    #[error("the call the gateway accepted carries no deadline")]
+    AcceptedWithoutDeadline,
+    #[error("the deadline of the call the gateway accepted is no point in time")]
+    AcceptedDeadlineNotATime,
+    #[error("its final frame carries no outcome")]
+    FinalWithoutOutcome,
+    #[error("its final frame reports an error the op declares and no error")]
+    AppErrorWithoutError,
+    #[error("its final frame reports an outcome this sdk cannot read")]
+    OutcomeUnreadable,
+}
+
+/// The kinds of server frame a call stream carries, so a frame out of place can be named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerFrameKind {
+    Accepted,
+    Item,
+    Credits,
+    Progress,
+    Branch,
+    Final,
+    Moved,
+    Keepalive,
+}
+
+impl ServerFrameKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "an accepted call",
+            Self::Item => "an item",
+            Self::Credits => "credits",
+            Self::Progress => "progress",
+            Self::Branch => "a branch result",
+            Self::Final => "a final frame",
+            Self::Moved => "a moved call",
+            Self::Keepalive => "a keepalive",
+        }
+    }
+}
+
+impl fmt::Display for ServerFrameKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why a call of a generated stub did not answer with its response: an error the op declares, decoded into
+/// the op's own error type, or the outcome Ostrel ended the call with.
+#[derive(Debug, thiserror::Error)]
+pub enum CallError<E> {
+    #[error("the op reported an error it declares: {0}")]
+    App(E),
+    #[error(transparent)]
+    Ostrel(Failure),
+}
+
+impl<E> CallError<E> {
+    /// Whether the op's handler ran. An error the op declares is one its handler decided, so it ran.
+    pub fn executed(&self) -> Executed {
+        match self {
+            Self::App(_) => Executed::Yes,
+            Self::Ostrel(failure) => failure.executed(),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "outcome_test.rs"]
 mod outcome_test;
