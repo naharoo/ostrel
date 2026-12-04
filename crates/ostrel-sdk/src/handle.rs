@@ -29,14 +29,13 @@ struct Attachment {
 pub struct CallHandle {
     gateway: Arc<Gateway>,
     call: AcceptedCall,
-    attachment: Option<Attachment>,
+    attachment: Attachment,
 }
 
 impl fmt::Debug for CallHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CallHandle")
             .field("call", &self.call)
-            .field("attached", &self.attachment.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -50,10 +49,10 @@ impl CallHandle {
         Self {
             gateway,
             call,
-            attachment: Some(Attachment {
+            attachment: Attachment {
                 stream,
                 accepted: true,
-            }),
+            },
         }
     }
 
@@ -80,27 +79,33 @@ impl CallHandle {
     /// How the call ended. A stream that breaks is re-attached to by call id with what is left of the
     /// original deadline, in a window that widens with every failure, until the call answers or its deadline
     /// passes.
-    pub async fn result(mut self) -> Completion {
+    pub async fn result(self) -> Completion {
+        let Self {
+            gateway,
+            call,
+            attachment,
+        } = self;
+        let mut open = Some(attachment);
         let mut failures = 0_u32;
         loop {
-            if let Some(attachment) = self.attachment.as_mut() {
-                match follow(attachment, self.call.call_id()).await {
+            if let Some(attachment) = open.as_mut() {
+                match follow(attachment, call.call_id()).await {
                     Ok(completion) => return completion,
                     Err(Ended::Violated(violation)) => {
                         return failed(Interruption::Protocol(violation));
                     }
                     Err(Ended::Broken(broken)) => {
                         tracing::debug!(
-                            call_id = %self.call.call_id(),
+                            call_id = %call.call_id(),
                             "re-attaching to a call whose stream broke: {broken}"
                         );
-                        self.attachment = None;
+                        open = None;
                     }
                 }
             }
             failures = failures.saturating_add(1);
-            match self.re_attach(failures).await {
-                Ok(attachment) => self.attachment = Some(attachment),
+            match re_attach(&gateway, &call, failures).await {
+                Ok(attachment) => open = Some(attachment),
                 Err(Retry::Again) => {}
                 Err(Retry::Never(interruption)) => return failed(interruption),
             }
@@ -124,42 +129,41 @@ impl CallHandle {
     /// Stops waiting for the call without affecting it: it keeps running, and another attachment can wait
     /// for it.
     pub async fn detach(self) {
-        if let Some(attachment) = self.attachment {
-            attachment.stream.detach().await;
-        }
+        self.attachment.stream.detach().await;
     }
+}
 
-    /// Opens a new stream on the call after `failures` of them have broken, having waited the window the
-    /// backoff drew. Nothing is ever submitted again: a re-attach names the call Ostrel accepted.
-    async fn re_attach(&self, failures: u32) -> Result<Attachment, Retry> {
-        let left = self.remaining()?;
-        let drawn = NonZeroU32::new(failures)
-            .map_or(Duration::ZERO, |failures| {
-                self.gateway.backoff().after(failures)
-            })
-            .min(left);
-        sleep(drawn).await;
-        let left = self.remaining()?;
-        let header = AttachHeader {
-            call_id: self.call.call_id().to_string(),
-            timeout: prost_types::Duration::try_from(left).ok(),
-            trace: None,
-            on_behalf_of: String::new(),
-        };
-        match timeout(left, self.gateway.attach(header)).await {
-            Err(_elapsed) => Err(Retry::Never(Interruption::DeadlinePassed)),
-            Ok(Ok(stream)) => Ok(Attachment {
-                stream,
-                accepted: false,
-            }),
-            Ok(Err(failed)) => Err(retry_of(failed)),
-        }
+/// Opens a new stream on the call after `failures` of them have broken, having waited the window the backoff
+/// drew. Nothing is ever submitted again: a re-attach names the call Ostrel accepted.
+async fn re_attach(
+    gateway: &Gateway,
+    call: &AcceptedCall,
+    failures: u32,
+) -> Result<Attachment, Retry> {
+    let left = left_of(gateway, call)?;
+    let drawn = NonZeroU32::new(failures)
+        .map_or(Duration::ZERO, |failures| gateway.backoff().after(failures))
+        .min(left);
+    sleep(drawn).await;
+    let left = left_of(gateway, call)?;
+    let header = AttachHeader {
+        call_id: call.call_id().to_string(),
+        timeout: prost_types::Duration::try_from(left).ok(),
+        trace: None,
+        on_behalf_of: String::new(),
+    };
+    match timeout(left, gateway.attach(header)).await {
+        Err(_elapsed) => Err(Retry::Never(Interruption::DeadlinePassed)),
+        Ok(Ok(stream)) => Ok(Attachment {
+            stream,
+            accepted: false,
+        }),
+        Ok(Err(failed)) => Err(retry_of(failed)),
     }
+}
 
-    fn remaining(&self) -> Result<Duration, Retry> {
-        remaining(self.call.deadline(), &self.gateway.now())
-            .ok_or(Retry::Never(Interruption::DeadlinePassed))
-    }
+fn left_of(gateway: &Gateway, call: &AcceptedCall) -> Result<Duration, Retry> {
+    remaining(call.deadline(), &gateway.now()).ok_or(Retry::Never(Interruption::DeadlinePassed))
 }
 
 /// Whether a re-attach that did not open a stream is worth another one.
