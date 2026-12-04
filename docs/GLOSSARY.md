@@ -49,7 +49,7 @@ Rules:
 | **Responder** | Role: a client serving operations. A process may be both caller and responder. |
 | **Handler** | Responder code that executes one operation. |
 | **Principal** | An authenticated identity (a client, an end user, or a control-plane user). |
-| **Session** | A responder process's long-lived `Session` stream to one node (§18). |
+| **Session** | A responder process's long-lived `Session` stream to one node. |
 | **Responder instance** | One Session; identified by `session_id`; carries instance labels. |
 
 ## Contracts
@@ -65,7 +65,7 @@ Rules:
 | **Service** | A protobuf `service` in a contract. |
 | **Operation (op)** | One `rpc` in a service. Identified by **OpId** `<package>.<Service>/<Method>`. |
 | **Exchange Pattern** | `REQUEST_RESPONSE` (unary), `REQUEST_STREAM` (server-stream), `STREAM_REQUEST` (client-stream), `CHANNEL` (bidi). Derived from the `stream` keywords. Prose form: request-response, request-stream, stream-request, channel. |
-| **Op Policy** | The effective settings of an op, resolved from layers (§7.2). |
+| **Op Policy** | The effective settings of an op, resolved from layers. |
 | **Policy layer** | One source of Op Policy values: built-in defaults, cluster defaults, service defaults, op options, group overrides or caller options, merged in that order; a higher layer wins for every field it sets. |
 | **Source layer** | The policy layer that supplied a field of an effective Op Policy (`builtin`, `cluster`, `service`, `op`, `group_override`, `caller`), shown in the UI and Admin API. |
 | **Cap** | A hard upper bound in `config.caps` on an Op Policy field or Responder setting; a value above it is rejected, never clamped. |
@@ -76,7 +76,7 @@ Rules:
 | **Breaking change** | A difference from one revision of a contract to the next that a breaking-change rule (`FIELD_DELETED`, `RPC_TYPES_CHANGED`, …) forbids within a major version; reported with its rule code and element path. |
 | **Reachable type** | A message or enum reached from an op's request, response or declared errors, directly or through fields; only reachable types are compared for breaking changes. |
 | **Element path** | Where in a contract something is, written with descriptor element names: `acme.orders.v1.Order.id`, `acme.orders.v1.State.STATE_OPEN`, `acme.orders.v1.Orders/Create`, `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`. |
-| **Contract pipeline** | The steps a contract check or push runs in order (parse and link, ownership, naming, options, semantic rules, CEL, caps, servability, breaking-change check, then the write for a push), stopping at the first that fails (§9.5). |
+| **Contract pipeline** | The steps a contract check or push runs in order (parse and link, ownership, naming, options, semantic rules, CEL, caps, servability, breaking-change check, then the write for a push), stopping at the first that fails. |
 | **Ownership rule** | An entry of `registry.ownership`: a package prefix and a CEL `allow` over the `control` identity; the rule of the longest prefix a package starts with decides who besides an admin may push it. |
 | **Control role** | A control-plane principal's role (`viewer`, `operator`, `admin`), resolved from `auth.control.roles`; only an admin pushes without an ownership rule, forces a push or deletes a contract. |
 | **Forced push** | A push by an admin with `force: true` that overrides the breaking changes of the new revision, except removing an op in use; stored with the revision's `forced` flag. |
@@ -111,9 +111,9 @@ Rules:
 | **Attempt** | A numbered invocation of a call/branch: `attempt = 1, 2, …`. Identified by **AttemptRef** `(call_id, branch, attempt)`; `branch` is the group name for broadcast and `""` for unicast. |
 | **Retry** | A new attempt started by Ostrel because of the outcome of a previous attempt, per the op's retry policy. |
 | **Redelivery** | A new attempt started because the previous attempt's lease expired (`AT_LEAST_ONCE` only). |
-| **Current attempt** | The attempt of a call/branch whose number equals `current_attempt`, the number most recently assigned by first dispatch, a retry schedule or a redelivery (§11.7, §13.5). |
-| **Stopping** | State of a running attempt that Ostrel has decided to end (deadline, cancel, attempt/progress timeout, collect satisfied): cancel sent; ends when the handler stops or its lease is lost, optionally bounded by `stop_grace` (§11.10–§11.11). |
-| **Outcome** | How an attempt, a branch, or a call ended (§12). |
+| **Current attempt** | The attempt of a call/branch whose number equals `current_attempt`, the number most recently assigned by first dispatch, a retry schedule or a redelivery. |
+| **Stopping** | State of a running attempt that Ostrel has decided to end (deadline, cancel, attempt/progress timeout, collect satisfied): cancel sent; ends when the handler stops or its lease is lost, optionally bounded by `stop_grace`. |
+| **Outcome** | How an attempt, a branch, or a call ended. |
 | **Executed** | Whether a handler ran: `NO`, `YES`, `UNKNOWN`. |
 | **Deadline** | Absolute time by which a call must complete: `admitted_at + timeout`. |
 | **Attach** | Joining an existing call (by `call_id`, or via the dedup record of an idempotency key). |
@@ -145,37 +145,37 @@ Rules:
 | **Secret reference** | A `*_env` (environment variable) or `*_file` (file path) config key naming where a secret is read from; raw secrets never appear in the config file. |
 | **Tenant** | String attribute resolved per call by a configurable CEL expression. `""` if none. |
 | **Authorization rule** | A CEL bool expression deciding whether a party may call (`authz.call`), serve (`authz.serve`) or cancel (`authz.cancel`) an op; absent from the contract, the `auth.authz.default_*` rule applies. A rule that cannot be evaluated denies. |
-| **Attach rule** | The fixed rule for `Attach` and `GetCall`: the creating client, or a party in the call's non-empty dedup scope (§17.4). |
+| **Attach rule** | The fixed rule for `Attach` and `GetCall`: the creating client, or a party in the call's non-empty dedup scope. |
 | **Anonymous caller** | A caller with neither a client id nor a dedup scope; denied attach and cancel whatever the rules say. |
-| **DEK** | Data encryption key: a random key that encrypts payloads at rest, stored in the Backend wrapped by a master key and identified by `dek_id` [SD: `d_` + UUIDv7] (§27). |
-| **CEL environment** | Where a CEL expression appears (attribute mapping, `authz.call`, `idempotency.scope`, …); it fixes the expression's variables, result type and what an evaluation error means (§25.6). |
+| **DEK** | Data encryption key: a random key that encrypts payloads at rest, stored in the Backend wrapped by a master key and identified by `dek_id` [SD: `d_` + UUIDv7]. |
+| **CEL environment** | Where a CEL expression appears (attribute mapping, `authz.call`, `idempotency.scope`, …); it fixes the expression's variables, result type and what an evaluation error means. |
 | **Contract expression** | A CEL expression from a contract's IDL options (`authz.*`, `idempotency.scope`, `group_selection.target`, quota `key`), compiled at contract push; the others are config expressions, compiled at config load. |
-| **Default-request probe** | The one evaluation of a contract expression at push, against a request with every field at its default and empty identities, that surfaces type errors the compile-time check cannot see (§25.6.4). |
+| **Default-request probe** | The one evaluation of a contract expression at push, against a request with every field at its default and empty identities, that surfaces type errors the compile-time check cannot see. |
 
 ## Lifecycle mechanics
 
 | Term | Definition |
 |---|---|
 | **Live attempt** | An attempt that has been claimed and has not ended (current or not, stopping or not). |
-| **Pending outcome** | The outcome Ostrel has decided for a call/branch while one of its attempts is still live (stopping). It becomes the final outcome when no live attempt remains (§11.10). |
-| **Decided outcome** | Broadcast only: the call-level outcome fixed as soon as the Collect Policy's condition holds. From then on the call is finished for callers, although branch cleanup may continue (§15.4). |
-| **Policy snapshot** | The effective Op Policy after caller tightening, stored in the call record at admission; every later decision about the call uses it (§10.2). |
-| **Admission** | The steps a call passes before it runs: the caller is authenticated, the op is resolved, the payload and the metadata are checked, the op's rules are evaluated, the policy is tightened and the call is admitted in the Backend (§11.1). |
-| **Detail code** | Machine-readable refinement of an outcome, e.g. `ATTEMPT_TIMEOUT`, `PROGRESS_TIMEOUT`, `INVALID_RESPONSE` (§12). |
-| **Expiry entry** | A record in the backend's claimable expiry index that must cause an action when its time passes; one per `ExpiryKind` (§19.4). |
-| **Reaper** | Node task that claims due expiry entries of one kind and performs the resulting transition (active expiry, §22.2). |
+| **Pending outcome** | The outcome Ostrel has decided for a call/branch while one of its attempts is still live (stopping). It becomes the final outcome when no live attempt remains. |
+| **Decided outcome** | Broadcast only: the call-level outcome fixed as soon as the Collect Policy's condition holds. From then on the call is finished for callers, although branch cleanup may continue. |
+| **Policy snapshot** | The effective Op Policy after caller tightening, stored in the call record at admission; every later decision about the call uses it. |
+| **Admission** | The steps a call passes before it runs: the caller is authenticated, the op is resolved, the payload and the metadata are checked, the op's rules are evaluated, the policy is tightened and the call is admitted in the Backend. |
+| **Detail code** | Machine-readable refinement of an outcome, e.g. `ATTEMPT_TIMEOUT`, `PROGRESS_TIMEOUT`, `INVALID_RESPONSE`. |
+| **Expiry entry** | A record in the backend's claimable expiry index that must cause an action when its time passes; one per `ExpiryKind`. |
+| **Reaper** | Node task that claims due expiry entries of one kind and performs the resulting transition (active expiry). |
 | **Stored result** | What a completed call keeps for attachments until `result_retention` has passed since it completed: its final outcome, with the response of an `OK`; `StoredResult` in code, read with `result`. |
-| **Sweeper** | Node task that deletes records past their `expires_at` (passive expiry; an optimization, never needed for correctness, §22.3). |
-| **Dispatch watchdog** | The `Dispatch` expiry entry created at admission so a call can never stay `ADMITTED` if its node dies (§11.5). |
-| **Notification** | A hint published by the Backend on a channel when state changes. Never the source of truth; every consumer also polls (§22.4). |
+| **Sweeper** | Node task that deletes records past their `expires_at` (passive expiry; an optimization, never needed for correctness). |
+| **Dispatch watchdog** | The `Dispatch` expiry entry created at admission so a call can never stay `ADMITTED` if its node dies. |
+| **Notification** | A hint published by the Backend on a channel when state changes. Never the source of truth; every consumer also polls. |
 | **Notification channel** | Where the Backend publishes notifications: `Contracts`, `Membership`, `Queue{op, group}`, `Call(call_id)` or `Node(node_id)`; `Channel` in code. Not to be confused with a stream channel or the `CHANNEL` exchange pattern. |
 | **Clock** | The port that gives Backend time to adapters without a clock of their own (the in-memory Backend): `SystemClock` in production, `ManualClock` in tests, which only moves forward. |
-| **Capabilities** | Flags a Backend adapter declares (`native_expiry`, `notifications`, `durable`, `multi_node`, `max_value_bytes`); they degrade behaviour gracefully, never change semantics (§19.2). |
-| **Conformance suite** | The executable specification of Backend behaviour; an adapter is correct iff it passes it (§19.6, Appendix F). |
+| **Capabilities** | Flags a Backend adapter declares (`native_expiry`, `notifications`, `durable`, `multi_node`, `max_value_bytes`); they degrade behaviour gracefully, never change semantics. |
+| **Conformance suite** | The executable specification of Backend behaviour; an adapter is correct iff it passes it (Appendix F). |
 | **Backend factory** | What an adapter gives the conformance suite to create a fresh Backend, reading time from an injected `ManualClock`, for every conformance test; `BackendFactory` in code. |
 | **Fault injection** | Making a Backend fail the way networks and nodes do (unavailable for N calls, duplicated calls, claims whose claimer dies, dropped notifications) so the conformance suite can test recovery; done by `FaultyBackend`, a decorator around any adapter. |
-| **Layout version** | Version of the Backend's data layout, written by `ostrel migrate` and checked at node startup (§6.4). |
-| **Stream channel** | Per-direction (`up`: caller → responder, `down`: responder → caller), ordered, bounded log of a streaming call's items in the Backend (§16.2). |
+| **Layout version** | Version of the Backend's data layout, written by `ostrel migrate` and checked at node startup. |
+| **Stream channel** | Per-direction (`up`: caller → responder, `down`: responder → caller), ordered, bounded log of a streaming call's items in the Backend. |
 | **Item** | One message on a stream channel, numbered by a contiguous `seq` starting at 1 per direction. |
 | **Half-close** | One side ending its sending direction of a stream (an `END` marker on its channel). |
-| **Drain** | Graceful shutdown of a node (or a responder SDK): stop accepting work, move clients elsewhere, then exit (§6.5, §18.1). |
+| **Drain** | Graceful shutdown of a node (or a responder SDK): stop accepting work, move clients elsewhere, then exit. |
