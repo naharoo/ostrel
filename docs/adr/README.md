@@ -101,3 +101,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0074](0074-core-dispatch-and-group-selection.md) | Core dispatch: group selection, pre-claim outcomes and the reaper-driven path | Proposed |
 | [0075](0075-core-responder-sessions-and-completion.md) | Core responder sessions: registration, credits and the result a responder reports | Proposed |
 | [0076](0076-core-attachments-deadlines-cancel-and-stopping.md) | Core attachments, the call deadline, cancel and the bound on a stop | Proposed |
+| [0077](0077-core-reapers-sweepers-and-the-node-lease.md) | Core reapers, sweepers, the node lease and the housekeeping loops | Proposed |
