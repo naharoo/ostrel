@@ -16,3 +16,7 @@ pub fn install(format: LogFormat, level: LogLevel) -> Result<(), SetGlobalDefaul
         LogFormat::Text => tracing::subscriber::set_global_default(logs.finish()),
     }
 }
+
+#[cfg(test)]
+#[path = "telemetry_test.rs"]
+mod telemetry_test;

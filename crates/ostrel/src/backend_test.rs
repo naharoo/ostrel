@@ -161,3 +161,21 @@ async fn migrating_twice_migrates_once() {
     assert_eq!(first, LAYOUT_VERSION);
     assert_eq!(again, first);
 }
+
+#[tokio::test]
+async fn a_redis_backend_without_its_own_section_is_refused() {
+    let without = BackendConfig {
+        kind: BackendKind::Redis,
+        redis: None,
+    };
+
+    let error = open(&without, &NOTHING)
+        .await
+        .err()
+        .expect("there are no settings to connect with");
+
+    assert_eq!(
+        error.to_string(),
+        "`backend.kind` is redis but the `backend.redis` section is missing"
+    );
+}
