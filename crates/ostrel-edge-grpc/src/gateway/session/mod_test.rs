@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::responders::{
@@ -17,9 +18,13 @@ use tonic::metadata::MetadataMap;
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
-    FakeNode, SESSION, attempt_of, hello, hello_resuming, node_id, open_session, refused, reg_id,
-    register, registered as registration, session_frame, session_token,
+    FakeNode, SESSION, attempt_of, hello, hello_resuming, node_id, open_broken_session,
+    open_session, refused, reg_id, register, registered as registration, session_frame,
+    session_token,
 };
+
+/// Long enough for the claims of a Session to come due several times over.
+const FOUR_CLAIM_INTERVALS: Duration = Duration::from_secs(4);
 
 /// A `Hello` of a responder that named no SDK and carries the instance labels `labels`.
 fn hello_labelled(labels: BTreeMap<String, String>) -> wire::SessionClientFrame {
@@ -328,5 +333,34 @@ fn a_session_of_an_sdk_this_release_no_longer_serves_is_refused() {
             Code::FailedPrecondition,
             "the sdk of this request is older than this release of Ostrel serves"
         )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_stream_breaks_behind_its_hello_carries_the_status_it_broke_with() {
+    let node = FakeNode::new();
+
+    let broken = open_broken_session(&node, Status::unavailable("the connection broke"))
+        .await
+        .refusal();
+
+    assert_eq!(
+        refused(&broken),
+        (Code::Unavailable, "the connection broke")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_responder_never_read_its_welcome_is_over() {
+    let node = FakeNode::new();
+    let mut session = open_session(&node, hello(), &[]).await;
+
+    session.stop_reading();
+    tokio::time::sleep(FOUR_CLAIM_INTERVALS).await;
+
+    assert_eq!(
+        node.asked().claimed,
+        Vec::new(),
+        "a session whose welcome reached nobody claims nothing"
     );
 }

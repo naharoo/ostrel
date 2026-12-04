@@ -209,6 +209,17 @@ pub(crate) fn session_token() -> SessionToken {
     })
 }
 
+/// An access token that expired a moment before the fixtures' clock stands.
+pub(crate) fn spent_token() -> SessionToken {
+    SessionToken::new(&AuthenticatedClient {
+        identity: ClientIdentity {
+            id: CLIENT.to_owned(),
+            labels: BTreeMap::new(),
+        },
+        expires_at: now() - Duration::from_secs(1),
+    })
+}
+
 /// The leases and the heartbeat cadence the fixtures' node opens every Session on.
 pub(crate) fn session_terms() -> SessionTerms {
     let responders = RespondersConfig::default();
@@ -480,6 +491,11 @@ impl FakeNode {
 
     pub(crate) fn will_resume(&self, answer: Result<Resumed, RegisterError>) -> &Self {
         self.programmed().resumes.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_deregister(&self, answer: Result<(), RegistrationError>) -> &Self {
+        self.programmed().deregisters.push_back(answer);
         self
     }
 
@@ -863,6 +879,21 @@ pub(crate) async fn open_session(
     ResponderSession { client, server }
 }
 
+/// Opens a Session whose stream breaks right behind its `Hello`, as a transport failure does.
+pub(crate) async fn open_broken_session(node: &FakeNode, status: Status) -> ResponderSession {
+    let (client, frames) = frame_channel::<SessionClientFrame>();
+    client.send(hello()).await.expect("the conversation reads");
+    client.fail(status).await;
+    let server = crate::gateway::session::serve(
+        &node.service(),
+        authenticated_client().await,
+        supported_sdk(),
+        Box::pin(frames),
+    )
+    .await;
+    ResponderSession { client, server }
+}
+
 /// The SDK metadata of a Session the support window admits.
 pub(crate) fn supported_sdk() -> MetadataSdk {
     MetadataSdk {
@@ -919,6 +950,16 @@ impl ResponderSession {
     pub(crate) fn hang_up(&mut self) {
         let (client, _frames) = frame_channel::<SessionClientFrame>();
         self.client = client;
+    }
+
+    /// Stops reading, as a responder whose connection ends mid-stream does.
+    pub(crate) fn stop_reading(&mut self) {
+        self.server = Err(Status::cancelled("the test stopped reading"));
+    }
+
+    /// Breaks the stream the responder sends on, as a transport failure does.
+    pub(crate) async fn break_stream(&self, status: Status) {
+        self.client.fail(status).await;
     }
 
     pub(crate) fn refusal(self) -> Status {
