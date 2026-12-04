@@ -30,7 +30,7 @@ The bar: write every change as if Robert C. Martin and Martin Fowler will review
 - **Errors are values**: library crates return typed errors (one error enum per operation or module, `thiserror`), preserving the source chain; `anyhow` is acceptable only in the binary and `xtask`. No `unwrap`/`expect`/`panic!` in production paths except where an invariant makes failure impossible, stated in the `expect` message. Map errors at boundaries (backend → outcome, outcome → HTTP status) in one place each.
 - **Fail loudly**: an illegal argument, an unknown enum value, an unsupported case returns an error or is rejected. Never silently clamp, default or ignore unless the spec says so.
 - **Async**: never block the runtime; never hold a lock across `.await`; every spawned task has an owner that awaits or cancels it.
-- **Observability**: log with `tracing`, never `println!`; log fields follow spec §28.2; never log payloads or tokens.
+- **Observability**: log with `tracing`, never `println!`; log fields follow spec [§28.2](spec/28-observability.md); never log payloads or tokens.
 - **Dependencies**: add an external crate only when the work needs it, in `[workspace.dependencies]`, within the licence policy and the crates the dependency rule allows. Read the locked version's API before using it.
 
 ## Comments
