@@ -1,9 +1,180 @@
-//! The dispatch of a call.
+//! The dispatch of a call: the group its invocation goes to, the queue it waits in, and how its attempt ends
+//! when no responder can take it.
 
 pub mod dispatchable_call;
 pub mod group_selection;
 pub mod pre_claim;
 pub mod queue_expiry;
+
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason,
+    ResolveTarget, Target, Transition,
+};
+use ostrel_backend::{Backend, BackendError};
+use ostrel_config::HousekeepingConfig;
+use ostrel_proto::identifiers::{Branch, CallId, GroupName, OpId, OpIdError, Ts};
+
+pub use self::dispatchable_call::{DispatchableCall, NotDispatchable};
+pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
+pub use self::pre_claim::PreClaimOutcome;
+pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
+use crate::node_clock::NodeClock;
+
+/// What the dispatch of a call's attempt did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dispatched {
+    /// The invocation of the attempt waits in the group's queue until the instant.
+    Queued {
+        group: GroupName,
+        queue_expires_at: Ts,
+    },
+    /// No responder could take the attempt, which ended with its pre-claim outcome.
+    Failed(PreClaimOutcome),
+    /// The call has moved on: another node or reaper is dispatching it. Nothing changed.
+    Stale,
+}
+
+/// Why a call's attempt was not dispatched. The call keeps its `Dispatch` watchdog entry, so a reaper on any
+/// node finishes the dispatch and the caller simply keeps waiting.
+#[derive(Debug, thiserror::Error)]
+pub enum DispatchError {
+    #[error(transparent)]
+    NotDispatchable(#[from] NotDispatchable),
+    #[error("the queue expiry of call {call_id} is beyond the largest instant Backend time holds")]
+    QueueExpiryUnrepresentable { call_id: CallId },
+    #[error(transparent)]
+    Backend(#[from] BackendError),
+}
+
+/// The dispatch of a node: it selects the group of a call and enqueues the invocation of its attempt there.
+pub struct Dispatcher<'a> {
+    backend: &'a dyn Backend,
+    clock: &'a NodeClock,
+    claim_grace: Duration,
+    draw: GroupDraw<'a>,
+}
+
+impl<'a> Dispatcher<'a> {
+    pub fn new(
+        backend: &'a dyn Backend,
+        clock: &'a NodeClock,
+        housekeeping: &HousekeepingConfig,
+        draw: GroupDraw<'a>,
+    ) -> Self {
+        Self {
+            backend,
+            clock,
+            claim_grace: housekeeping.claim_grace.as_duration(),
+            draw,
+        }
+    }
+
+    /// Enqueues the invocation of the call's attempt in the group that was selected, or ends the attempt with
+    /// the pre-claim outcome of a membership that cannot take it.
+    pub async fn dispatch(&self, call: &DispatchableCall) -> Result<Dispatched, DispatchError> {
+        let members = self.backend.members(call.op()).await?;
+        let Some(selected) = call.selection().select(&members, &self.draw) else {
+            return self.fail(call, PreClaimOutcome::NoResponders).await;
+        };
+        if selected.advertised_credits == 0 {
+            return self.fail(call, PreClaimOutcome::Overloaded).await;
+        }
+        let group = selected.group.clone();
+        let queue_expires_at = self.queue_expires_at(call)?;
+        let spec = DispatchSpec {
+            target: Target::Group {
+                branch: Branch::Unicast,
+                group: group.clone(),
+            },
+            attempt: call.attempt(),
+            queue_expires_at,
+            avoid_session: None,
+            collect: None,
+        };
+        match self.backend.dispatch(&call.call_id(), spec).await? {
+            Transition::Applied => Ok(Dispatched::Queued {
+                group,
+                queue_expires_at,
+            }),
+            Transition::Stale => Ok(Dispatched::Stale),
+        }
+    }
+
+    /// The `Dispatch` watchdog: dispatches a call whose admitting node died or stalled before it did, so that
+    /// no call stays `ADMITTED`. The entry is acknowledged only when the call has moved on, because the
+    /// transition out of `ADMITTED` removes the entry itself.
+    pub async fn dispatch_due(
+        &self,
+        entry: &ExpiryId,
+        call_id: CallId,
+    ) -> Result<Dispatched, DispatchError> {
+        let Some(record) = self.backend.call(&call_id).await? else {
+            return self.acknowledge(entry).await;
+        };
+        if record.state != CallState::Admitted {
+            return self.acknowledge(entry).await;
+        }
+        let call = DispatchableCall::of_record(call_id, &record)?;
+        self.dispatch(&call).await
+    }
+
+    /// Ends the attempt with its pre-claim outcome. A call of the core loop has one attempt, so the outcome is
+    /// final; with more attempts the retry algorithm decides the continuation instead.
+    async fn fail(
+        &self,
+        call: &DispatchableCall,
+        outcome: PreClaimOutcome,
+    ) -> Result<Dispatched, DispatchError> {
+        let failed = Resolve {
+            reason: ResolveReason::Fail {
+                outcome: outcome.outcome(),
+            },
+            target: ResolveTarget::Call(call.call_id()),
+            next: Next::Final,
+        };
+        match self.backend.resolve(failed).await? {
+            Transition::Applied => Ok(Dispatched::Failed(outcome)),
+            Transition::Stale => Ok(Dispatched::Stale),
+        }
+    }
+
+    async fn acknowledge(&self, entry: &ExpiryId) -> Result<Dispatched, DispatchError> {
+        self.backend
+            .ack_expired(ExpiryKind::Dispatch, std::slice::from_ref(entry))
+            .await?;
+        Ok(Dispatched::Stale)
+    }
+
+    /// When an unclaimed invocation leaves its queue: a claim grace from now, and never before the call's wait
+    /// for a responder is over. Advertised credits are approximate, and the grace is what keeps a stale zero
+    /// from ending the attempt `OVERLOADED`.
+    fn queue_expires_at(&self, call: &DispatchableCall) -> Result<Ts, DispatchError> {
+        let unrepresentable = || DispatchError::QueueExpiryUnrepresentable {
+            call_id: call.call_id(),
+        };
+        let now = self
+            .clock
+            .backend_now()
+            .map_err(|_out_of_range| unrepresentable())?;
+        let claimable_until = after(now, self.claim_grace).ok_or_else(unrepresentable)?;
+        Ok(call.wait_until().max(claimable_until))
+    }
+}
+
+/// The op of a call as its record names it.
+fn op_of(record: &CallRecord) -> Result<OpId, OpIdError> {
+    record.init.op_id.parse()
+}
+
+/// The instant `duration` after `from`, or `None` when Backend time does not reach that far.
+fn after(from: Ts, duration: Duration) -> Option<Ts> {
+    i64::try_from(duration.as_micros())
+        .ok()
+        .and_then(|micros| from.unix_micros().checked_add(micros))
+        .and_then(|micros| Ts::try_from(micros).ok())
+}
 
 #[cfg(test)]
 #[path = "mod_test.rs"]

@@ -5,15 +5,17 @@ use std::time::Duration;
 use ostrel_backend::types::{
     CallState, ExpirySubject, GroupInfo, Next, Resolve, ResolveReason, ResolveTarget,
 };
-use ostrel_backend::{Backend as _, Clock, ManualClock};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, OpId, Ts};
+use ostrel_backend::{Clock, ManualClock};
+use ostrel_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, NodeId, OpId, OpIdError, Ts,
+};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
 
 use super::*;
 use crate::admission::caller::CallerAuth;
 use crate::admission::caller_options::CallOptions;
 use crate::admission::{AdmissionPipeline, AdmissionRequest};
-use crate::dispatch::{Dispatched, Dispatcher, GroupDraw};
+use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
@@ -321,12 +323,14 @@ async fn a_queue_expiry_of_a_record_whose_op_is_not_an_op_id_is_refused() {
 
     let refused = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt).await;
 
-    assert_eq!(
-        refused,
-        Err(QueueExpiryError::OpNotAnOpId {
-            call_id: fixture.call_id,
-            named: "Orders".to_owned(),
-            error: ostrel_proto::identifiers::OpIdError::MissingMethodSeparator,
-        })
+    assert!(
+        matches!(
+            &refused,
+            Err(QueueExpiryError::OpNotAnOpId { call_id, named, error })
+                if *call_id == fixture.call_id
+                    && named == "Orders"
+                    && *error == OpIdError::MissingMethodSeparator
+        ),
+        "{refused:?}"
     );
 }

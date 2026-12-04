@@ -506,7 +506,10 @@ async fn a_targeted_op_pins_the_call_to_the_group_it_computes() {
         .await
         .unwrap();
 
-    assert_eq!(admitted.target_group, Some("tenant-acme".parse().unwrap()));
+    assert_eq!(
+        admitted.selection,
+        GroupSelection::Targeted("tenant-acme".parse().unwrap())
+    );
 }
 
 #[tokio::test]
@@ -520,7 +523,10 @@ async fn a_targeted_op_without_a_target_expression_takes_the_callers_group() {
         .await
         .unwrap();
 
-    assert_eq!(admitted.target_group, Some("tenant-acme".parse().unwrap()));
+    assert_eq!(
+        admitted.selection,
+        GroupSelection::Targeted("tenant-acme".parse().unwrap())
+    );
 }
 
 #[tokio::test]

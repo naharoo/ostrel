@@ -728,7 +728,7 @@ async fn the_fake_acknowledges_the_entries_a_reaper_names() {
         .unwrap();
 
     backend
-        .ack_expired(ExpiryKind::CallDeadline, &[watchdog.clone()])
+        .ack_expired(ExpiryKind::CallDeadline, std::slice::from_ref(&watchdog))
         .await
         .unwrap();
     let kept = backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id));

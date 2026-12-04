@@ -382,9 +382,8 @@ impl FakeBackend {
             }
         };
         let call_id = match &resolve.target {
-            ResolveTarget::Call(call_id) => *call_id,
             ResolveTarget::Attempt(attempt) => attempt.call_id,
-            ResolveTarget::Branch { call_id, .. } => *call_id,
+            ResolveTarget::Call(call_id) | ResolveTarget::Branch { call_id, .. } => *call_id,
         };
         let Some(stored) = state
             .admitted

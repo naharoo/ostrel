@@ -79,18 +79,19 @@ pub fn tighten_caller_options(
     })
 }
 
-/// The target group of the call: the op's computed target, or the caller's when the op computes none.
+/// The target group of the call: the op's computed target, or the caller's when the op computes none. A
+/// TARGETED op always has one, so a call that names neither is rejected.
 pub fn match_target_group(
     computed: Option<&GroupName>,
     requested: Option<&GroupName>,
-) -> Result<Option<GroupName>, Rejection> {
+) -> Result<GroupName, Rejection> {
     match (computed, requested) {
-        (Some(computed), None) => Ok(Some(computed.clone())),
-        (Some(computed), Some(requested)) if computed == requested => Ok(Some(computed.clone())),
+        (Some(computed), None) => Ok(computed.clone()),
+        (Some(computed), Some(requested)) if computed == requested => Ok(computed.clone()),
         (Some(_), Some(requested)) => Err(Rejection::TargetGroupMismatch {
             requested: requested.clone(),
         }),
-        (None, Some(requested)) => Ok(Some(requested.clone())),
+        (None, Some(requested)) => Ok(requested.clone()),
         (None, None) => Err(Rejection::TargetGroupMissing),
     }
 }
