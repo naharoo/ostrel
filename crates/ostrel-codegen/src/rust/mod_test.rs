@@ -201,7 +201,7 @@ fn an_op_without_declared_errors_has_an_error_union_nothing_can_construct() {
     assert_declares(
         &stub,
         "impl fmt::Display for OrdersCreateError {\n    \
-         fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {\n        \
+         fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {\n        \
          match *self {}\n    }\n}",
     );
     assert_declares(
