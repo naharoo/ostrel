@@ -123,7 +123,12 @@ fn appendix_b_auth() {
     assert_eq!(user.issuers[0].required_attributes, ["subject"]);
     let control = config.auth.control.as_ref().expect("control auth");
     assert_eq!(control.issuers.len(), 2);
-    assert!(control.roles.admin.is_some());
+    assert_eq!(
+        control.roles.admin,
+        Some(CelExpression::new(
+            "has(control.groups) && 'ostrel-admins' in control.groups"
+        ))
+    );
     let ui = control.ui.as_ref().expect("ui login");
     assert_eq!(
         ui.client_secret,

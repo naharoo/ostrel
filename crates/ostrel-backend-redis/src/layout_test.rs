@@ -94,7 +94,10 @@ fn a_stored_layout_that_is_not_a_positive_decimal_number_is_unreadable() {
 
 #[test]
 fn migrating_to_the_supported_layout_is_allowed() {
-    assert!(matches!(check_migration_target(LAYOUT_VERSION), Ok(())));
+    assert_eq!(
+        check_migration_target(LAYOUT_VERSION).map_err(|error| error.to_string()),
+        Ok(())
+    );
 }
 
 #[test]
@@ -114,12 +117,18 @@ fn migrating_to_any_other_layout_is_invalid() {
 
 #[test]
 fn a_migration_that_wrote_the_layout_succeeds() {
-    assert!(matches!(migration_outcome(None, 1), Ok(())));
+    assert_eq!(
+        migration_outcome(None, 1).map_err(|error| error.to_string()),
+        Ok(())
+    );
 }
 
 #[test]
 fn a_migration_to_the_layout_already_there_succeeds() {
-    assert!(matches!(migration_outcome(Some(1), 1), Ok(())));
+    assert_eq!(
+        migration_outcome(Some(1), 1).map_err(|error| error.to_string()),
+        Ok(())
+    );
 }
 
 #[test]
