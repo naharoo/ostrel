@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use ostrel_core::admission::rejection::Rejection;
-use ostrel_core::responders::{AttemptState, RegisterRefused, Resumed};
+use ostrel_core::responders::{
+    AttemptState, BackendError, RegisterError, RegisterRefused, Resumed,
+};
 use ostrel_core::sdk_support::SdkSupport;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -10,6 +12,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use prost_types::Timestamp;
 use tonic::Code;
+use tonic::metadata::MetadataMap;
 
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
@@ -257,15 +260,13 @@ async fn a_registration_a_resume_could_not_re_bind_is_answered_as_a_register_is(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_resume_the_node_could_not_write_closes_the_session() {
+async fn a_resume_the_node_could_not_write_refuses_the_session() {
     let node = FakeNode::new();
-    node.will_resume(Err(ostrel_core::responders::RegisterError::Backend(
-        ostrel_core::responders::BackendError::Conflict {
-            detail: "the backend is out of step".to_owned(),
-        },
-    )));
+    node.will_resume(Err(RegisterError::Backend(BackendError::Conflict {
+        detail: "the backend is out of step".to_owned(),
+    })));
 
-    let mut session = open_session(
+    let refusal = open_session(
         &node,
         hello_resuming(Resume {
             previous_session_id: "s_before".to_owned(),
@@ -274,12 +275,10 @@ async fn a_resume_the_node_could_not_write_closes_the_session() {
         }),
         &[],
     )
-    .await;
+    .await
+    .refusal();
 
-    assert_eq!(
-        refused(&session.closed().await),
-        (Code::Internal, "internal error")
-    );
+    assert_eq!(refused(&refusal), (Code::Internal, "internal error"));
 }
 
 #[tokio::test(start_paused = true)]

@@ -6,7 +6,7 @@ use prost_types::Timestamp;
 
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
-use crate::gateway::test_support::{CLIENT, attempt_of, invocation as claimed};
+use crate::gateway::test_support::{CLIENT, attempt_of, forwarded, invocation as claimed};
 
 fn delivered(claimed: &Invocation) -> wire::Invocation {
     let Some(Frame::Invocation(invocation)) = invocation(claimed)

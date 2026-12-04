@@ -13,7 +13,7 @@ use crate::gateway::test_support::{
     session_terms, session_token,
 };
 
-fn welcomed(sdk: SdkSupport, gone: Vec<AttemptRef>) -> Welcome {
+fn welcomed(sdk: SdkSupport, gone: &[AttemptRef]) -> Welcome {
     let Some(Frame::Welcome(welcome)) =
         welcome(&responder_instance(), node_id(), session_terms(), sdk, gone).frame
     else {
@@ -25,7 +25,7 @@ fn welcomed(sdk: SdkSupport, gone: Vec<AttemptRef>) -> Welcome {
 #[test]
 fn a_welcome_carries_the_session_the_node_and_the_terms_of_its_leases() {
     assert_eq!(
-        welcomed(SdkSupport::Supported, Vec::new()),
+        welcomed(SdkSupport::Supported, &[]),
         Welcome {
             session_id: SESSION.to_owned(),
             node_id: node_id().to_string(),
@@ -48,7 +48,7 @@ fn a_welcome_carries_the_session_the_node_and_the_terms_of_its_leases() {
 #[test]
 fn a_welcome_of_a_deprecated_sdk_says_so() {
     assert_eq!(
-        welcomed(SdkSupport::Deprecated, Vec::new()).sdk_status,
+        welcomed(SdkSupport::Deprecated, &[]).sdk_status,
         i32::from(SdkStatus::Deprecated)
     );
 }
@@ -56,7 +56,7 @@ fn a_welcome_of_a_deprecated_sdk_says_so() {
 #[test]
 fn a_welcome_of_an_sdk_this_node_cannot_read_leaves_its_status_unspecified() {
     assert_eq!(
-        welcomed(SdkSupport::Unknown, Vec::new()).sdk_status,
+        welcomed(SdkSupport::Unknown, &[]).sdk_status,
         i32::from(SdkStatus::Unspecified)
     );
 }
@@ -66,7 +66,7 @@ fn a_welcome_names_the_resumed_attempts_that_have_ended() {
     let attempt = attempt_of(CallId::generate());
 
     assert_eq!(
-        welcomed(SdkSupport::Supported, vec![attempt.clone()]).gone,
+        welcomed(SdkSupport::Supported, std::slice::from_ref(&attempt)).gone,
         vec![wire_attempt(&attempt)]
     );
 }

@@ -6,11 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::{CallState as WireState, CallStatus, Outc
 use tonic::Status;
 
 use crate::gateway::frames::timestamp;
-use crate::gateway::status::code_of;
-
-/// The detail a caller gets instead of anything the node knows about a record it cannot read; the node logs
-/// the rest with the call id.
-const INTERNAL: &str = "internal error";
+use crate::gateway::status::{INTERNAL_DETAIL, code_of};
 
 /// Where the call a party asked about stands, or the status its question is refused with.
 ///
@@ -95,7 +91,7 @@ fn refused_status(call_id: CallId, refused: &CallRefused) -> Result<CallStatus, 
         | CallRefused::BackendTimeOutOfRange { .. }
         | CallRefused::Backend(_) => {
             tracing::warn!(%call_id, reason = %refused, "a question about a call could not be answered");
-            Err(Status::internal(INTERNAL))
+            Err(Status::internal(INTERNAL_DETAIL))
         }
     }
 }

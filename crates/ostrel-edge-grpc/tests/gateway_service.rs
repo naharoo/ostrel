@@ -6,7 +6,7 @@ use std::error::Error;
 use std::future::poll_fn;
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use axum::body::{Body, HttpBody};
@@ -35,7 +35,7 @@ use ostrel_core::responders::{
 };
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
-use ostrel_edge_grpc::gateway::drain::Drain;
+use ostrel_edge_grpc::gateway::drain::{Drain, DrainSignal};
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
@@ -45,7 +45,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     Outcome, OutcomeCode, RejectReason, SessionClientFrame, SessionServerFrame,
     invoke_client_frame, invoke_server_frame, session_client_frame, session_server_frame,
 };
-use prost::Message as _;
 use tonic::Code;
 use tower::ServiceExt as _;
 
@@ -227,13 +226,13 @@ impl Node {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
             },
-            responders: responder_use_cases(),
+            responders: responder_use_cases()?,
             authentication: CallerAuthentication::new(
                 listener(),
                 caller_auth()?,
                 Arc::new(|| at(NOW)),
             ),
-            drain: Drain::new().signal(),
+            drain: drain_signal(),
             sdks: SupportWindow::new(RELEASE.parse()?, &SdkConfig::default()),
             node_id: NODE.parse()?,
             keepalive_interval: Duration::from_secs(30),
@@ -242,10 +241,18 @@ impl Node {
     }
 }
 
+/// The drain switch of the fixture node, held for as long as the tests run: a node whose switch is gone
+/// counts as draining, and every stream it serves would be moved at once.
+fn drain_signal() -> DrainSignal {
+    static DRAIN: OnceLock<Drain> = OnceLock::new();
+    DRAIN.get_or_init(Drain::new).signal()
+}
+
 /// Responder use cases that open a Session and serve nothing further: these tests read the handshake a gRPC
 /// client sees, and every rule of a Session is tested where it lives.
-fn responder_use_cases() -> ResponderUseCases {
-    ResponderUseCases {
+fn responder_use_cases() -> Fixture<ResponderUseCases> {
+    let session_id = SessionId::try_from(SESSION)?;
+    Ok(ResponderUseCases {
         terms: SessionTerms {
             lease_ttl: Duration::from_secs(30),
             heartbeat_interval: Duration::from_secs(10),
@@ -257,16 +264,12 @@ fn responder_use_cases() -> ResponderUseCases {
                         id: CLIENT.to_owned(),
                         labels: BTreeMap::new(),
                     },
-                    expires_at: at(NOW) + Duration::from_secs(900),
+                    expires_at: at(NOW) + Duration::from_mins(15),
                 }))
             })
         }),
-        instance: Arc::new(|token, labels| {
-            ResponderInstance::new(
-                SessionId::try_from(SESSION).expect("a session id"),
-                token,
-                labels,
-            )
+        instance: Arc::new(move |token, labels| {
+            ResponderInstance::new(session_id.clone(), token, labels)
         }),
         renew_token: Arc::new(|held, _token| Box::pin(async move { Ok(held) })),
         register: Arc::new(|session, _request| {
@@ -290,7 +293,7 @@ fn responder_use_cases() -> ResponderUseCases {
         complete: Arc::new(|session, _attempt, _reported| {
             Box::pin(async move { (session, Ok(())) })
         }),
-    }
+    })
 }
 
 fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
@@ -606,23 +609,6 @@ async fn a_status_read_of_an_unknown_call_is_not_found() -> Fixture<()> {
 
     assert_eq!(answer.code, Code::NotFound);
     assert_eq!(answer.message, "unknown call");
-    Ok(())
-}
-
-#[tokio::test]
-async fn responder_sessions_are_not_served_yet() -> Fixture<()> {
-    let token = access_token().await?;
-
-    let answer = call(
-        Node::default().service()?,
-        "Session",
-        &[InvokeClientFrame { frame: None }],
-        Some(&token),
-    )
-    .await?;
-
-    assert_eq!(answer.code, Code::Unimplemented);
-    assert_eq!(answer.message, "responder sessions are not served yet");
     Ok(())
 }
 

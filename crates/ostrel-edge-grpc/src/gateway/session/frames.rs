@@ -1,3 +1,157 @@
+//! The server frames of a Session: what a node tells a responder about its Session, its registrations and
+//! its attempts.
+
+use std::time::SystemTime;
+
+use ostrel_core::responders::{
+    AttemptState, LeaseState, RegisterRefused, Registered, ResponderInstance, ResultAck,
+    SessionTerms,
+};
+use ostrel_core::sdk_support::SdkSupport;
+use ostrel_proto::identifiers::{AttemptRef, NodeId, RegId};
+use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
+use prost_types::Timestamp;
+
+use crate::gateway::frames::{DRAINING, timestamp, wire_duration};
+
+/// The optional features of the Gateway protocol this release serves on a Session. A responder uses one only
+/// where its own `Hello` listed it too.
+const CAPABILITIES: [&str; 1] = ["resume"];
+
+/// What a node tells a responder about the Session it just opened, with the attempts of a resume that have
+/// already ended.
+pub fn welcome(
+    instance: &ResponderInstance,
+    node_id: NodeId,
+    terms: SessionTerms,
+    sdk: SdkSupport,
+    gone: &[AttemptRef],
+) -> wire::SessionServerFrame {
+    frame(Frame::Welcome(wire::Welcome {
+        session_id: instance.session_id.to_string(),
+        node_id: node_id.to_string(),
+        capabilities: CAPABILITIES.iter().map(|&name| name.to_owned()).collect(),
+        lease_ttl: Some(wire_duration(terms.lease_ttl)),
+        heartbeat_interval: Some(wire_duration(terms.heartbeat_interval)),
+        token_expires_at: Some(Timestamp::from(instance.token.expires_at())),
+        sdk_status: sdk_status(sdk).into(),
+        gone: gone.iter().map(wire_attempt).collect(),
+    }))
+}
+
+/// A registration the node holds, answered with the reference the responder's own `Register` chose.
+pub fn registered(reg_ref: String, registration: &Registered) -> wire::SessionServerFrame {
+    frame(Frame::Registered(wire::Registered {
+        reg_ref,
+        reg_id: registration.reg_id.to_string(),
+        lease_expires_at: Some(timestamp(registration.lease_expires_at)),
+    }))
+}
+
+/// A registration the node refused, with the reason and the violations the core decided.
+pub fn register_failed(reg_ref: String, refused: &RegisterRefused) -> wire::SessionServerFrame {
+    frame(Frame::RegisterFailed(wire::RegisterFailed {
+        reg_ref,
+        reason: refused.reason().into(),
+        violations: refused.violations(),
+    }))
+}
+
+/// What one heartbeat renewed: the lease of every registration the Session holds and the state of every
+/// attempt it reported in flight.
+pub fn heartbeat_ack(
+    registrations: &[(RegId, LeaseState)],
+    attempts: &[(AttemptRef, AttemptState)],
+) -> wire::SessionServerFrame {
+    frame(Frame::HeartbeatAck(wire::HeartbeatAck {
+        registrations: registrations
+            .iter()
+            .map(|&(reg_id, lease)| reg_state(reg_id, lease))
+            .collect(),
+        attempts: attempts
+            .iter()
+            .map(|(attempt, state)| attempt_state(attempt, state))
+            .collect(),
+    }))
+}
+
+pub fn result_ack(attempt: &AttemptRef, ack: ResultAck) -> wire::SessionServerFrame {
+    frame(Frame::ResultAck(wire::ResultAck {
+        r#ref: Some(wire_attempt(attempt)),
+        accepted: ack.accepted,
+        retry: ack.retry,
+    }))
+}
+
+pub fn reauth_ok(expires_at: SystemTime) -> wire::SessionServerFrame {
+    frame(Frame::ReauthOk(wire::ReAuthOk {
+        expires_at: Some(Timestamp::from(expires_at)),
+    }))
+}
+
+/// Why a node lets a Session go: it is draining, and the responder serves on from another node. It names no
+/// wait, because another node is ready now.
+pub fn go_away() -> wire::SessionServerFrame {
+    frame(Frame::GoAway(wire::GoAway {
+        reason: DRAINING.to_owned(),
+        reconnect_after: None,
+    }))
+}
+
+/// The attempt a frame names.
+pub fn wire_attempt(attempt: &AttemptRef) -> wire::AttemptRef {
+    wire::AttemptRef {
+        call_id: attempt.call_id.to_string(),
+        branch: attempt.branch.to_string(),
+        attempt: attempt.attempt.get(),
+    }
+}
+
+/// How this release treats the SDK of a Session. An SDK it no longer serves refuses the Session before its
+/// `Hello` is read, and one this node cannot read is a release no window was applied to.
+fn sdk_status(sdk: SdkSupport) -> wire::SdkStatus {
+    match sdk {
+        SdkSupport::Supported => wire::SdkStatus::Supported,
+        SdkSupport::Deprecated => wire::SdkStatus::Deprecated,
+        SdkSupport::Unsupported | SdkSupport::Unknown => wire::SdkStatus::Unspecified,
+    }
+}
+
+fn reg_state(reg_id: RegId, lease: LeaseState) -> wire::RegState {
+    match lease {
+        LeaseState::Ok { expires_at } => wire::RegState {
+            reg_id: reg_id.to_string(),
+            live: true,
+            lease_expires_at: Some(timestamp(expires_at)),
+        },
+        LeaseState::Gone => wire::RegState {
+            reg_id: reg_id.to_string(),
+            live: false,
+            lease_expires_at: None,
+        },
+    }
+}
+
+fn attempt_state(attempt: &AttemptRef, state: &AttemptState) -> wire::AttemptState {
+    let (state, cancel_reason) = match state {
+        AttemptState::Running => (wire::attempt_state::State::Running, String::new()),
+        AttemptState::CancelRequested { reason } => {
+            (wire::attempt_state::State::CancelRequested, reason.clone())
+        }
+        AttemptState::Gone => (wire::attempt_state::State::Gone, String::new()),
+    };
+    wire::AttemptState {
+        r#ref: Some(wire_attempt(attempt)),
+        state: state.into(),
+        cancel_reason,
+    }
+}
+
+fn frame(frame: Frame) -> wire::SessionServerFrame {
+    wire::SessionServerFrame { frame: Some(frame) }
+}
+
 #[cfg(test)]
 #[path = "frames_test.rs"]
 mod frames_test;

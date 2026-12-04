@@ -37,6 +37,8 @@ use self::call_status::call_status;
 use self::drain::DrainSignal;
 use self::frame_stream::{FrameStream, single_frame};
 use self::frames::final_outcome;
+use self::session::hello::MetadataSdk;
+use self::session::use_cases::ResponderUseCases;
 use self::status::{ProtocolViolation, parse_call_id, parse_cancel_reason, rejection_status};
 use self::use_cases::CallUseCases;
 
@@ -47,14 +49,13 @@ pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 /// What a cancel by idempotency key needs, which the core loop does not have yet.
 const CANCEL_BY_KEY: &str =
     "cancelling by idempotency key needs deduplication, which the core loop does not support yet";
-/// What a responder is told until the Session is served.
-const RESPONDER_SESSIONS: &str = "responder sessions are not served yet";
 
 /// What one gRPC Listener serves the Gateway service with. The composition root binds each use case to
 /// `ostrel-core`, which owns every rule a call passes.
 #[derive(Clone)]
 pub struct GatewayService {
     pub calls: CallUseCases,
+    pub responders: ResponderUseCases,
     pub authentication: CallerAuthentication,
     pub drain: DrainSignal,
     /// The SDKs this release serves, which every RPC of this Listener is asked for.
@@ -65,6 +66,10 @@ pub struct GatewayService {
     /// (`housekeeping.invoke_keepalive_interval`), so that an SDK behind a proxy that answers the
     /// connection's own pings still notices a node that stopped answering.
     pub keepalive_interval: Duration,
+    /// How often an open Session claims the invocations its credits allow
+    /// (`housekeeping.poll_interval`), which is what makes a responder with credits prompt without a
+    /// notification, and what bounds how long a Session whose access token ran out stays open.
+    pub claim_interval: Duration,
 }
 
 /// The Gateway service as a gRPC server, which the composition root serves on the Listener's port.
@@ -77,14 +82,30 @@ pub fn server(service: GatewayService) -> GatewayServer<GatewayService> {
 /// The metadata every RPC names the SDK it comes from in.
 const SDK: &str = "ostrel-sdk";
 
+/// The SDK the RPC's metadata names, as far as this node can read the value at all.
+fn named_sdk(metadata: &MetadataMap) -> Option<&str> {
+    metadata
+        .get(SDK)
+        .and_then(|identification| identification.to_str().ok())
+}
+
 impl GatewayService {
     /// How this release treats the SDK of the RPC, which the core decides and refuses. A metadata value
     /// this node cannot read names no SDK, which is a release the window cannot be applied to.
     fn sdk(&self, metadata: &MetadataMap) -> Result<SdkSupport, Rejection> {
-        let named = metadata
-            .get(SDK)
-            .and_then(|identification| identification.to_str().ok());
-        self.sdks.admitted(named)
+        self.sdks.admitted(named_sdk(metadata))
+    }
+
+    /// The SDK a Session's RPC named, with how this release treats it. A Session reads it twice over: the
+    /// window decides whether the Session runs, and the `Hello` must name the same SDK.
+    pub(crate) fn metadata_sdk(&self, metadata: &MetadataMap) -> Result<MetadataSdk, Status> {
+        let support = self
+            .sdk(metadata)
+            .map_err(|rejection| rejection_status(&rejection))?;
+        Ok(MetadataSdk {
+            support,
+            named: named_sdk(metadata).and_then(|named| named.parse().ok()),
+        })
     }
 
     /// The party a request acts for, or the status it is refused with.
@@ -191,11 +212,17 @@ impl Gateway for GatewayService {
         )?))
     }
 
+    /// Serves one responder instance's Session: the registrations it holds, the invocations its credits
+    /// claim, and the results it reports.
     async fn session(
         &self,
-        _request: Request<Streaming<SessionClientFrame>>,
+        request: Request<Streaming<SessionClientFrame>>,
     ) -> Result<Response<Self::SessionStream>, Status> {
-        Err(Status::unimplemented(RESPONDER_SESSIONS))
+        let (metadata, _extensions, frames) = request.into_parts();
+        let authenticated = self.authentication.authenticate(&metadata)?;
+        let sdk = self.metadata_sdk(&metadata)?;
+        let stream = session::serve(self, authenticated, sdk, Box::pin(frames)).await?;
+        Ok(Response::new(stream))
     }
 }
 

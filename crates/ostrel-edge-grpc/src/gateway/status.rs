@@ -5,9 +5,15 @@ use std::fmt;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::cancellation::{CancelReason, CancelReasonError};
-use ostrel_proto::identifiers::{CallId, IdError};
+use ostrel_core::responders::InstanceLabelsError;
+use ostrel_core::sdk_support::SdkError;
+use ostrel_proto::identifiers::{AttemptNumberError, CallId, GroupNameError, IdError};
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
 use tonic::{Code, Status};
+
+/// What a client gets instead of anything the node knows about a record or a write it could not read or
+/// carry out; the node logs the rest with the call or the Session it was about.
+pub const INTERNAL_DETAIL: &str = "internal error";
 
 /// A client frame the gateway protocol does not allow. It is the client's own mistake, never a call's
 /// outcome, so it fails the RPC instead of ending it with a `Final` frame.
@@ -19,6 +25,36 @@ pub enum ProtocolViolation {
     NotACallId(IdError),
     ReasonNotAReason(CancelReasonError),
     NoSelector,
+    FirstFrameNotHello,
+    NoHello,
+    FrameBeforeWelcome,
+    SecondHello,
+    NoSessionFrame,
+    /// The `Hello` and the `ostrel-sdk` metadata of one Session name two SDKs.
+    SdkDisagrees {
+        hello: String,
+        metadata: String,
+    },
+    MetadataNamesNoSdk {
+        hello: String,
+    },
+    HelloNamesNoSdk(SdkError),
+    InstanceLabels(InstanceLabelsError),
+    NoAttempt,
+    NotAnAttempt(AttemptRefError),
+    NotARegistration(IdError),
+    NoResult,
+}
+
+/// Why the attempt a Session frame names is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AttemptRefError {
+    #[error(transparent)]
+    NotACallId(IdError),
+    #[error(transparent)]
+    NotABranch(GroupNameError),
+    #[error(transparent)]
+    NotAnAttemptNumber(AttemptNumberError),
 }
 
 impl ProtocolViolation {
@@ -42,6 +78,31 @@ impl fmt::Display for ProtocolViolation {
             Self::ReasonNotAReason(error) => {
                 write!(f, "the cancel reason is not one a call keeps: {error}")
             }
+            Self::FirstFrameNotHello => {
+                f.write_str("the first frame of a session must be its hello")
+            }
+            Self::NoHello => f.write_str("the session stream ended before its hello frame"),
+            Self::FrameBeforeWelcome => f.write_str("a session sends no frame before its welcome"),
+            Self::SecondHello => f.write_str("a session is opened by one hello"),
+            Self::NoSessionFrame => f.write_str("the session frame carries no frame"),
+            Self::SdkDisagrees { hello, metadata } => write!(
+                f,
+                "the hello names the sdk {hello} and the ostrel-sdk metadata names {metadata}"
+            ),
+            Self::MetadataNamesNoSdk { hello } => write!(
+                f,
+                "the hello names the sdk {hello} and the ostrel-sdk metadata names none"
+            ),
+            Self::HelloNamesNoSdk(error) => {
+                write!(f, "the hello does not name an sdk: {error}")
+            }
+            Self::InstanceLabels(error) => write!(f, "{error}"),
+            Self::NoAttempt => f.write_str("the frame names no attempt"),
+            Self::NotAnAttempt(error) => write!(f, "the frame names no attempt: {error}"),
+            Self::NotARegistration(error) => {
+                write!(f, "the frame names no registration: {error}")
+            }
+            Self::NoResult => f.write_str("the result frame carries no result"),
         }
     }
 }

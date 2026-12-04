@@ -1,3 +1,59 @@
+//! A claimed invocation as its responder reads it.
+
+use ostrel_core::responders::Invocation;
+use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
+use ostrel_proto::ostrel::internal::v1::{CallMetadata, ForwardBlob};
+use prost::Message as _;
+
+use crate::gateway::frames::timestamp;
+use crate::gateway::session::frames::wire_attempt;
+
+/// Why a node can deliver nothing of a call it claimed an attempt of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UnreadableInvocation {
+    #[error("the call's custom metadata does not decode")]
+    Metadata,
+    #[error("the call's forwarded identities do not decode")]
+    Identities,
+    #[error("the token the call forwards is not text")]
+    ForwardedToken,
+}
+
+/// The invocation of one claimed attempt, as its responder reads it.
+///
+/// The fields no claim carries are left unset: `tenant`, `declared_errors`, `request_type`, `response_type`
+/// and `attempt_deadline` are not in what the Backend answers a claim with, and `progress_interval`,
+/// `initial_credits` and `stream` belong to progress requirements and streams, which the core loop does not
+/// serve.
+pub fn invocation(claimed: &Invocation) -> Result<wire::SessionServerFrame, UnreadableInvocation> {
+    let metadata = CallMetadata::decode(claimed.metadata.clone())
+        .map_err(|_undecodable| UnreadableInvocation::Metadata)?;
+    let forward = ForwardBlob::decode(claimed.forward.clone())
+        .map_err(|_undecodable| UnreadableInvocation::Identities)?;
+    let forwarded_token = String::from_utf8(forward.token)
+        .map_err(|_not_text| UnreadableInvocation::ForwardedToken)?;
+    Ok(wire::SessionServerFrame {
+        frame: Some(Frame::Invocation(wire::Invocation {
+            r#ref: Some(wire_attempt(&claimed.attempt_ref)),
+            op: claimed.op.to_string(),
+            revision: claimed.revision.get(),
+            exchange_pattern: claimed.exchange_pattern.into(),
+            deadline: Some(timestamp(claimed.deadline)),
+            attempt: claimed.attempt_ref.attempt.get(),
+            idempotency_key: claimed.idempotency_key.clone().unwrap_or_default(),
+            payload: Some(claimed.payload.to_vec()),
+            metadata: metadata.entries,
+            trace: Some(claimed.trace.clone()),
+            client: forward.client,
+            user: forward.user,
+            lease_expires_at: Some(timestamp(claimed.lease_expires_at)),
+            forwarded_token,
+            ..wire::Invocation::default()
+        })),
+    })
+}
+
 #[cfg(test)]
 #[path = "invocations_test.rs"]
 mod invocations_test;

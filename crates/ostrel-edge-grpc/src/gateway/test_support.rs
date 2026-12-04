@@ -47,7 +47,11 @@ use crate::gateway::drain::Drain;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
-use crate::gateway::session::use_cases::{ResponderUseCases, Session};
+use crate::gateway::session::use_cases::{
+    AuthenticateSession, ClaimInvocations, CompleteAttempt, Deregister as DeregisterUseCase,
+    NameInstance, RebindAttempts, Register as RegisterUseCase, RenewRegistrations,
+    RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session,
+};
 use crate::gateway::use_cases::CallUseCases;
 use crate::oauth::test_support::{NOW, at, client_auth};
 
@@ -60,7 +64,7 @@ pub(crate) const SESSION: &str = "s_0192f8a4-7b3c-7d2e-9f10-aabbccddeeff";
 /// The SDK every responder fixture comes from, within the fixtures' support window.
 pub(crate) const SDK_NAMED: &str = "ostrel-rust/1.9.0";
 /// How long the fixtures' access tokens last.
-const TOKEN_LIFETIME: Duration = Duration::from_secs(15 * 60);
+const TOKEN_LIFETIME: Duration = Duration::from_mins(15);
 
 pub(crate) fn listener() -> ListenerConfig {
     ListenerConfig {
@@ -223,11 +227,11 @@ fn instance_of(
     token: SessionToken,
     labels: BTreeMap<String, String>,
 ) -> Result<ResponderInstance, InstanceLabelsError> {
-    ResponderInstance::new(
-        SessionId::try_from(SESSION).expect("a session id"),
-        token,
-        labels,
-    )
+    ResponderInstance::new(session_id(), token, labels)
+}
+
+fn session_id() -> SessionId {
+    SessionId::try_from(SESSION).expect("a session id")
 }
 
 pub(crate) fn reg_id() -> RegId {
@@ -479,11 +483,6 @@ impl FakeNode {
         self
     }
 
-    pub(crate) fn will_deregister(&self, answer: Result<(), RegistrationError>) -> &Self {
-        self.programmed().deregisters.push_back(answer);
-        self
-    }
-
     pub(crate) fn will_renew(
         &self,
         answer: Result<Vec<(RegId, LeaseState)>, BackendError>,
@@ -544,141 +543,172 @@ impl FakeNode {
         }
     }
 
-    /// A node whose Sessions claim the invocations their credits allow every `interval`.
-    pub(crate) fn claiming_every(interval: Duration) -> Self {
-        Self {
-            claim_interval: interval,
-            ..Self::default()
+    /// The responder use cases of this node. Each answers what the test programmed, except the two that
+    /// read no Backend: a Session is authenticated by the fixtures' token and names the fixtures' instance.
+    fn responder_use_cases(&self) -> ResponderUseCases {
+        ResponderUseCases {
+            terms: session_terms(),
+            authenticate: self.authenticating(),
+            instance: self.naming(),
+            renew_token: self.renewing_token(),
+            register: self.registering(),
+            resume: self.resuming(),
+            deregister: self.deregistering(),
+            renew: self.renewing(),
+            rebind: self.rebinding(),
+            claim: self.claiming(),
+            complete: self.completing(),
         }
     }
 
-    /// The responder use cases of this node. Each answers what the test programmed, except the two that
-    /// read no Backend: a Session is authenticated by the fixtures' token and names the fixtures' instance.
-    /// A claim answers only what the registration's credits allow, and spends them, as the core does.
-    fn responder_use_cases(&self) -> ResponderUseCases {
-        let authenticating = self.clone();
-        let naming = self.clone();
-        let renewing_token = self.clone();
-        let registering = self.clone();
-        let resuming = self.clone();
-        let deregistering = self.clone();
-        let renewing = self.clone();
-        let rebinding = self.clone();
-        let claiming = self.clone();
-        let completing = self.clone();
-        ResponderUseCases {
-            terms: session_terms(),
-            authenticate: Arc::new(move |token| {
-                let node = authenticating.clone();
-                Box::pin(async move {
-                    node.asked().authenticated.push(token);
-                    node.programmed()
-                        .authentications
-                        .pop_front()
-                        .unwrap_or_else(|| Ok(session_token()))
-                })
-            }),
-            instance: Arc::new(move |token, labels| {
-                naming.asked().named.push(labels.clone());
-                instance_of(token, labels)
-            }),
-            renew_token: Arc::new(move |_held, token| {
-                let node = renewing_token.clone();
-                Box::pin(async move {
-                    node.asked().token_renewals.push(token);
-                    node.programmed()
-                        .token_renewals
-                        .pop_front()
-                        .expect("the test programmed a token renewal")
-                })
-            }),
-            register: Arc::new(move |session, request| {
-                let node = registering.clone();
-                Box::pin(async move {
-                    node.asked().registered.push(request);
-                    let answer = node
-                        .programmed()
-                        .registers
-                        .pop_front()
-                        .expect("the test programmed a registration");
-                    (held(session, &answer), answer)
-                })
-            }),
-            resume: Arc::new(move |session, request| {
-                let node = resuming.clone();
-                Box::pin(async move {
-                    node.asked().resumed.push(request);
-                    let answer = node
-                        .programmed()
-                        .resumes
-                        .pop_front()
-                        .expect("the test programmed a resume");
-                    (resumed(session, &answer), answer)
-                })
-            }),
-            deregister: Arc::new(move |mut session, reg_id| {
-                let node = deregistering.clone();
-                Box::pin(async move {
-                    node.asked().deregistered.push(reg_id);
-                    let answer = node.programmed().deregisters.pop_front().unwrap_or(Ok(()));
-                    if answer.is_ok() {
-                        let _released = session.registrations.release(&reg_id);
-                    }
-                    (session, answer)
-                })
-            }),
-            renew: Arc::new(move |session| {
-                let node = renewing.clone();
-                Box::pin(async move {
-                    node.asked().renewed += 1;
-                    let answer = node
-                        .programmed()
-                        .renewals
-                        .pop_front()
-                        .unwrap_or_else(|| Ok(Vec::new()));
-                    (session, answer)
-                })
-            }),
-            rebind: Arc::new(move |session, attempts| {
-                let node = rebinding.clone();
-                Box::pin(async move {
-                    node.asked().rebound.push(attempts);
-                    let answer = node
-                        .programmed()
-                        .rebindings
-                        .pop_front()
-                        .unwrap_or_else(|| Ok(Vec::new()));
-                    (session, answer)
-                })
-            }),
-            claim: Arc::new(move |session, reg_id| {
-                let node = claiming.clone();
-                Box::pin(async move {
-                    node.asked().claimed.push(reg_id);
-                    let answer = node
-                        .programmed()
-                        .claims
-                        .pop_front()
-                        .unwrap_or_else(|| Ok(Vec::new()));
-                    claimed(session, reg_id, answer)
-                })
-            }),
-            complete: Arc::new(move |mut session, attempt, reported| {
-                let node = completing.clone();
-                Box::pin(async move {
-                    node.asked().completed.push((attempt.clone(), reported));
-                    let answer = node
-                        .programmed()
-                        .completions
-                        .pop_front()
-                        .expect("the test programmed a completion");
-                    if answer.is_ok() {
-                        let _ended = session.registrations.ended(&attempt);
-                    }
-                    (session, answer)
-                })
-            }),
-        }
+    fn authenticating(&self) -> AuthenticateSession {
+        let node = self.clone();
+        Arc::new(move |token| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().authenticated.push(token);
+                node.programmed()
+                    .authentications
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(session_token()))
+            })
+        })
+    }
+
+    fn naming(&self) -> NameInstance {
+        let node = self.clone();
+        Arc::new(move |token, labels| {
+            node.asked().named.push(labels.clone());
+            instance_of(token, labels)
+        })
+    }
+
+    fn renewing_token(&self) -> RenewSessionToken {
+        let node = self.clone();
+        Arc::new(move |_held, token| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().token_renewals.push(token);
+                node.programmed()
+                    .token_renewals
+                    .pop_front()
+                    .expect("the test programmed a token renewal")
+            })
+        })
+    }
+
+    fn registering(&self) -> RegisterUseCase {
+        let node = self.clone();
+        Arc::new(move |session, request| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().registered.push(request);
+                let answer = node
+                    .programmed()
+                    .registers
+                    .pop_front()
+                    .expect("the test programmed a registration");
+                (held(session, &answer), answer)
+            })
+        })
+    }
+
+    fn resuming(&self) -> ResumeUseCase {
+        let node = self.clone();
+        Arc::new(move |session, request| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().resumed.push(request);
+                let answer = node
+                    .programmed()
+                    .resumes
+                    .pop_front()
+                    .expect("the test programmed a resume");
+                (resumed(session, &answer), answer)
+            })
+        })
+    }
+
+    fn deregistering(&self) -> DeregisterUseCase {
+        let node = self.clone();
+        Arc::new(move |mut session, reg_id| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().deregistered.push(reg_id);
+                let answer = node.programmed().deregisters.pop_front().unwrap_or(Ok(()));
+                if answer.is_ok() {
+                    let _released = session.registrations.release(&reg_id);
+                }
+                (session, answer)
+            })
+        })
+    }
+
+    fn renewing(&self) -> RenewRegistrations {
+        let node = self.clone();
+        Arc::new(move |session| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().renewed += 1;
+                let answer = node
+                    .programmed()
+                    .renewals
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(Vec::new()));
+                (session, answer)
+            })
+        })
+    }
+
+    fn rebinding(&self) -> RebindAttempts {
+        let node = self.clone();
+        Arc::new(move |session, attempts| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().rebound.push(attempts);
+                let answer = node
+                    .programmed()
+                    .rebindings
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(Vec::new()));
+                (session, answer)
+            })
+        })
+    }
+
+    fn claiming(&self) -> ClaimInvocations {
+        let node = self.clone();
+        Arc::new(move |session, reg_id| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().claimed.push(reg_id);
+                let answer = node
+                    .programmed()
+                    .claims
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(Vec::new()));
+                claimed(session, reg_id, answer)
+            })
+        })
+    }
+
+    fn completing(&self) -> CompleteAttempt {
+        let node = self.clone();
+        Arc::new(move |mut session, attempt, reported| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().completed.push((attempt.clone(), reported));
+                let answer = node
+                    .programmed()
+                    .completions
+                    .pop_front()
+                    .expect("the test programmed a completion");
+                if answer.is_ok() {
+                    let _ended = session.registrations.ended(&attempt);
+                }
+                (session, answer)
+            })
+        })
     }
 
     fn use_cases(&self) -> CallUseCases {
