@@ -207,7 +207,9 @@ async fn authenticate(
                 forbidden(NO_ROLE_DETAIL.to_owned())
             }
             ControlAuthError::Token(_) | ControlAuthError::MissingSubject => {
-                unauthorized(format!("the bearer token is not valid: {error}"))
+                let actor = Actor::unauthenticated(ip);
+                audit::record_control_denied(&actor, &error.to_string());
+                unauthorized(INVALID_TOKEN_DETAIL.to_owned())
             }
         }),
     }
@@ -215,6 +217,11 @@ async fn authenticate(
 
 /// The message a request whose token grants no role is refused with.
 const NO_ROLE_DETAIL: &str = "the bearer token grants no control role";
+
+/// The message a request whose bearer token does not verify is refused with. Naming what refused the token
+/// would tell a caller that cannot authenticate which issuers the port trusts, which attributes it requires and
+/// whether a token merely expired, so the cause reaches the audit log alone.
+const INVALID_TOKEN_DETAIL: &str = "the bearer token is not valid";
 
 fn bearer_token(request: &Request) -> Result<BearerToken, String> {
     let Some(header) = request.headers().get(AUTHORIZATION) else {

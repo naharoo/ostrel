@@ -15,6 +15,17 @@ pub(super) struct Actor {
     pub ip: Option<String>,
 }
 
+impl Actor {
+    /// The actor of a request refused before its token named a subject. No subject is known, so the peer's
+    /// address alone identifies it and the audit line carries an empty subject.
+    pub(super) fn unauthenticated(ip: Option<String>) -> Self {
+        Self {
+            subject: String::new(),
+            ip,
+        }
+    }
+}
+
 /// Records an accepted push.
 pub(super) fn record_push(actor: &Actor, target: &str, details: &str) {
     record("contract.pushed", actor, target, "accepted", details);
