@@ -1,0 +1,407 @@
+use std::time::Duration;
+
+use ostrel_core::admission::rejection::{AdmissionError, Rejection};
+use ostrel_core::attachments::{
+    Attached, Attachment, CallRefused, Finished, UnsupportedFeature, Waiting,
+};
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    AttachClientFrame, AttachHeader, CancelCall, attach_client_frame,
+};
+use tonic::Code;
+
+use super::*;
+use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
+use crate::gateway::frames::{attached, final_outcome};
+use crate::gateway::test_support::{CLIENT, FakeNode, authenticated_client, deadline, ok_outcome};
+
+/// One `Attach`: the client frames the test sends, and what the conversation answered.
+struct Attach {
+    client: FrameSink<AttachClientFrame>,
+    server: Result<FrameStream<InvokeServerFrame>, Status>,
+}
+
+async fn attach(node: &FakeNode, first: Option<AttachClientFrame>) -> Attach {
+    let (client, frames) = frame_channel::<AttachClientFrame>();
+    if let Some(frame) = first {
+        client.send(frame).await.expect("the conversation reads");
+    }
+    let server = serve(
+        &node.service(),
+        authenticated_client().await,
+        Box::pin(frames),
+    )
+    .await;
+    Attach { client, server }
+}
+
+fn header(header: AttachHeader) -> AttachClientFrame {
+    AttachClientFrame {
+        frame: Some(attach_client_frame::Frame::Header(header)),
+    }
+}
+
+fn to_call(call_id: CallId) -> AttachHeader {
+    AttachHeader {
+        call_id: call_id.to_string(),
+        ..AttachHeader::default()
+    }
+}
+
+impl Attach {
+    fn stream(&mut self) -> &mut FrameStream<InvokeServerFrame> {
+        self.server.as_mut().expect("the attach was accepted")
+    }
+
+    async fn next_frame(&mut self) -> InvokeServerFrame {
+        next_frame(self.stream())
+            .await
+            .expect("a server frame")
+            .expect("a frame, not a status")
+    }
+
+    async fn ended(&mut self) -> bool {
+        next_frame(self.stream()).await.is_none()
+    }
+
+    fn refusal(self) -> Status {
+        self.server.err().expect("the attach was refused")
+    }
+}
+
+#[tokio::test]
+async fn the_first_frame_of_an_attach_must_be_its_header() {
+    let node = FakeNode::new();
+
+    let refused = attach(
+        &node,
+        Some(AttachClientFrame {
+            frame: Some(attach_client_frame::Frame::Cancel(CancelCall {
+                reason: "before any header".to_owned(),
+            })),
+        }),
+    )
+    .await;
+
+    let status = refused.refusal();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the first frame of a call stream must be its header"
+    );
+    assert!(
+        node.asked().attached.is_empty(),
+        "a broken protocol attaches to nothing"
+    );
+}
+
+#[tokio::test]
+async fn an_attach_that_ends_before_its_header_is_refused() {
+    let node = FakeNode::new();
+
+    let refused = attach(&node, None).await;
+
+    assert_eq!(
+        refused.refusal().message(),
+        "the call stream ended before its header frame"
+    );
+}
+
+#[tokio::test]
+async fn an_attach_whose_header_names_no_call_is_refused() {
+    let node = FakeNode::new();
+
+    let refused = attach(
+        &node,
+        Some(header(AttachHeader {
+            call_id: "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+            ..AttachHeader::default()
+        })),
+    )
+    .await;
+
+    let status = refused.refusal();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the frame names no call: identifier must start with `c_`"
+    );
+    assert!(node.asked().attached.is_empty());
+}
+
+#[tokio::test]
+async fn an_attachment_to_a_running_call_is_accepted_and_then_final() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "the response".into(),
+        })));
+
+    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+
+    assert_eq!(
+        attach.next_frame().await,
+        attached(&Attachment::new(call_id, deadline()))
+    );
+    assert_eq!(
+        attach.next_frame().await,
+        final_outcome(ok_outcome(), b"the response")
+    );
+    assert!(attach.ended().await, "the rpc completes OK after its final");
+    assert_eq!(
+        node.asked().attached,
+        vec![(CLIENT.to_owned(), call_id, None)]
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_to_a_finished_call_gets_its_final_at_once() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Finished(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+    })));
+
+    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+
+    assert_eq!(
+        attach.next_frame().await,
+        final_outcome(ok_outcome(), b"the response"),
+        "a finished call needs no accepted frame"
+    );
+    assert!(attach.ended().await, "the rpc completes OK after its final");
+}
+
+#[tokio::test]
+async fn a_refused_party_and_an_unknown_call_are_answered_alike() {
+    let call_id = CallId::generate();
+    let refused_party = FakeNode::new();
+    refused_party.will_attach(Err(CallRefused::NotFound { call_id }));
+    let unknown_call = FakeNode::new();
+    unknown_call.will_attach(Err(CallRefused::NotFound {
+        call_id: CallId::generate(),
+    }));
+
+    let mut refused = attach(&refused_party, Some(header(to_call(call_id)))).await;
+    let mut unknown = attach(&unknown_call, Some(header(to_call(call_id)))).await;
+
+    let to_the_refused = refused.next_frame().await;
+    assert_eq!(to_the_refused, unknown.next_frame().await);
+    assert_eq!(
+        to_the_refused,
+        final_outcome(CallRefused::NotFound { call_id }.outcome(), &[])
+    );
+    assert!(refused.ended().await, "the rpc completes OK");
+    assert!(unknown.ended().await, "the rpc completes OK");
+}
+
+#[tokio::test]
+async fn an_attachment_to_a_call_the_core_loop_cannot_wait_on_names_what_it_needs() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Err(CallRefused::NotYetSupported {
+        call_id,
+        feature: UnsupportedFeature::Broadcast,
+    }));
+
+    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+    let frame = attach.next_frame().await;
+
+    let Some(Frame::Final(ending)) = frame.frame else {
+        panic!("a refused attach ends with a final frame, got {frame:?}");
+    };
+    assert_eq!(
+        ending.outcome.expect("an outcome").detail,
+        "Broadcast dispatch"
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_waits_the_timeout_its_header_asks_for() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+        })));
+
+    let mut attach = attach(
+        &node,
+        Some(header(AttachHeader {
+            call_id: call_id.to_string(),
+            timeout: Some(prost_types::Duration {
+                seconds: 5,
+                nanos: 500_000_000,
+            }),
+            ..AttachHeader::default()
+        })),
+    )
+    .await;
+    attach.next_frame().await;
+
+    assert_eq!(
+        node.asked().attached,
+        vec![(
+            CLIENT.to_owned(),
+            call_id,
+            Some(Duration::from_millis(5_500))
+        )]
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_timeout_that_is_not_positive_is_refused() {
+    let call_id = CallId::generate();
+    let refused = [
+        prost_types::Duration {
+            seconds: 0,
+            nanos: 0,
+        },
+        prost_types::Duration {
+            seconds: -1,
+            nanos: 0,
+        },
+    ];
+
+    for timeout in refused {
+        let node = FakeNode::new();
+
+        let mut attach = attach(
+            &node,
+            Some(header(AttachHeader {
+                call_id: call_id.to_string(),
+                timeout: Some(timeout),
+                ..AttachHeader::default()
+            })),
+        )
+        .await;
+
+        assert_eq!(
+            attach.next_frame().await,
+            final_outcome(
+                AdmissionError::Rejected(Rejection::TimeoutNotPositive).outcome(),
+                &[]
+            ),
+            "{timeout:?} is no wait at all"
+        );
+        assert!(
+            node.asked().attached.is_empty(),
+            "{timeout:?} attaches to nothing"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_attach_that_names_a_user_is_refused_while_user_auth_is_unsupported() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+
+    let mut attach = attach(
+        &node,
+        Some(header(AttachHeader {
+            call_id: call_id.to_string(),
+            on_behalf_of: "a.user.jwt".to_owned(),
+            ..AttachHeader::default()
+        })),
+    )
+    .await;
+
+    assert_eq!(
+        attach.next_frame().await,
+        final_outcome(
+            AdmissionError::Rejected(Rejection::UserTokenUnsupported).outcome(),
+            &[]
+        )
+    );
+    assert!(
+        node.asked().attached.is_empty(),
+        "a user token attaches to nothing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attachment_takes_a_cancel_from_its_own_stream() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_cancel(Ok(ostrel_core::cancellation::CancelResult::Stopping {
+            call_id,
+        }))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+        })));
+
+    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+    attach.next_frame().await;
+    attach
+        .client
+        .send(AttachClientFrame {
+            frame: Some(attach_client_frame::Frame::Cancel(CancelCall {
+                reason: "no longer needed".to_owned(),
+            })),
+        })
+        .await
+        .expect("the conversation reads");
+    attach.next_frame().await;
+
+    assert_eq!(
+        node.asked().cancelled.first().expect("one cancel").0,
+        CLIENT
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_takes_a_detach_from_its_own_stream() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_keep_waiting(Duration::from_secs(1), 10);
+
+    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+    attach.next_frame().await;
+    attach
+        .client
+        .send(AttachClientFrame {
+            frame: Some(attach_client_frame::Frame::Detach(
+                ostrel_proto::ostrel::gateway::v1::Detach {},
+            )),
+        })
+        .await
+        .expect("the conversation reads");
+
+    assert!(attach.ended().await, "a detached stream closes");
+}
+
+#[tokio::test]
+async fn an_attachment_refuses_a_second_header_on_its_own_stream() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_keep_waiting(Duration::from_secs(1), 10);
+
+    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+    attach.next_frame().await;
+    attach
+        .client
+        .send(header(to_call(call_id)))
+        .await
+        .expect("the conversation reads");
+
+    let status = next_frame(attach.stream())
+        .await
+        .expect("a status")
+        .expect_err("the stream fails");
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "an accepted request-response call takes only a cancel or a detach frame"
+    );
+}

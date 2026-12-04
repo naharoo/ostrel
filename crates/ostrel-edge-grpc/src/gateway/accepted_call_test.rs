@@ -1,0 +1,284 @@
+use std::time::Duration;
+
+use ostrel_core::attachments::{Attachment, CallRefused, Finished, Waiting};
+use ostrel_core::cancellation::{CancelReason, CancelResult};
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    CancelCall, Detach, Executed, HalfClose, InvokeClientFrame, Item, OutcomeCode, RejectReason,
+    invoke_client_frame,
+};
+use tonic::Code;
+
+use super::*;
+use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel};
+use crate::gateway::invoke::asked_of_invoke;
+use crate::gateway::test_support::{CLIENT, FakeNode, calling_client, deadline, ok_outcome};
+
+/// One accepted call: the client frames the test sends, and the server frames it reads.
+struct Call {
+    client: FrameSink<InvokeClientFrame>,
+    server: FrameStream<InvokeServerFrame>,
+}
+
+fn invoke_frame(frame: invoke_client_frame::Frame) -> InvokeClientFrame {
+    InvokeClientFrame { frame: Some(frame) }
+}
+
+/// Serves an accepted call of `node` in its own task, as the Gateway service does.
+fn serve_call(node: &FakeNode, call_id: CallId) -> Call {
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    let (sink, server) = frame_channel::<InvokeServerFrame>();
+    let service = node.service();
+    tokio::spawn(async move {
+        serve(
+            &service,
+            &calling_client(),
+            Attachment::new(call_id, deadline()),
+            Box::pin(frames),
+            asked_of_invoke,
+            &sink,
+        )
+        .await;
+    });
+    Call { client, server }
+}
+
+impl Call {
+    async fn next(&mut self) -> Option<Result<InvokeServerFrame, Status>> {
+        next_frame(&mut self.server).await
+    }
+
+    async fn next_frame(&mut self) -> InvokeServerFrame {
+        self.next()
+            .await
+            .expect("a server frame")
+            .expect("a frame, not a status")
+    }
+
+    async fn send(&self, frame: invoke_client_frame::Frame) {
+        self.client
+            .send(invoke_frame(frame))
+            .await
+            .expect("the conversation reads");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_accepted_call_ends_with_the_outcome_it_waited_for() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+    })));
+
+    let mut call = serve_call(&node, call_id);
+
+    assert_eq!(
+        call.next_frame().await,
+        final_outcome(ok_outcome(), b"the response")
+    );
+    assert!(
+        call.next().await.is_none(),
+        "the final frame is the last one, and the rpc completes OK"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_the_node_can_no_longer_read_ends_with_what_the_refusal_says() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll(Err(CallRefused::NotFound { call_id }));
+
+    let mut call = serve_call(&node, call_id);
+
+    let frame = call.next_frame().await;
+    let Some(Frame::Final(ending)) = frame.frame else {
+        panic!("the call ends with a final frame, got {frame:?}");
+    };
+    let outcome = ending.outcome.expect("an outcome");
+    assert_eq!(outcome.code(), OutcomeCode::Rejected);
+    assert_eq!(outcome.reject_reason(), RejectReason::NotFound);
+    assert_eq!(outcome.detail, "unknown call");
+    assert!(call.next().await.is_none(), "the rpc completes OK");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_open_call_stream_carries_a_keepalive_every_interval() {
+    let call_id = CallId::generate();
+    let node = FakeNode::keeping_alive_every(Duration::from_secs(30));
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+
+    let mut call = serve_call(&node, call_id);
+
+    assert_eq!(call.next_frame().await, keepalive());
+    assert_eq!(call.next_frame().await, keepalive());
+    assert_eq!(call.next_frame().await, keepalive());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_draining_node_moves_an_open_call_stream_and_closes_it() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_keep_waiting(Duration::from_secs(1), 10);
+
+    let mut call = serve_call(&node, call_id);
+    tokio::task::yield_now().await;
+    node.drain();
+
+    assert_eq!(call.next_frame().await, moved());
+    assert!(
+        call.next().await.is_none(),
+        "a moved stream closes without a final frame"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_cancels_its_call_waits_for_the_outcome_of_the_cancel() {
+    let call_id = CallId::generate();
+    let cancelled = Outcome {
+        code: OutcomeCode::Cancelled.into(),
+        executed: Executed::No.into(),
+        ..Outcome::default()
+    };
+    let node = FakeNode::new();
+    node.will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_cancel(Ok(CancelResult::Finished {
+        call_id,
+        outcome: cancelled.clone(),
+    }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: cancelled.clone(),
+        response: "".into(),
+    })));
+
+    let mut call = serve_call(&node, call_id);
+    call.send(invoke_client_frame::Frame::Cancel(CancelCall {
+        reason: "the caller changed its mind".to_owned(),
+    }))
+    .await;
+
+    assert_eq!(call.next_frame().await, final_outcome(cancelled, &[]));
+    assert_eq!(
+        node.asked().cancelled,
+        vec![(
+            CLIENT.to_owned(),
+            call_id,
+            CancelReason::try_from("the caller changed its mind").expect("a reason")
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_detaches_stops_waiting_without_touching_the_call() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_keep_waiting(Duration::from_secs(1), 10);
+
+    let mut call = serve_call(&node, call_id);
+    call.send(invoke_client_frame::Frame::Detach(Detach {}))
+        .await;
+
+    assert!(
+        call.next().await.is_none(),
+        "a detached stream closes without a final frame"
+    );
+    assert!(
+        node.asked().cancelled.is_empty(),
+        "a detach cancels nothing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_closes_its_stream_detaches() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_keep_waiting(Duration::from_secs(1), 10);
+
+    let mut call = serve_call(&node, call_id);
+    drop(call.client);
+
+    assert!(call.next().await.is_none(), "the stream closes");
+    assert!(
+        node.asked().cancelled.is_empty(),
+        "a closed stream cancels nothing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_accepted_request_response_call_refuses_every_other_frame() {
+    let others = [
+        invoke_client_frame::Frame::Item(Item {
+            seq: 1,
+            payload: b"an item".to_vec(),
+        }),
+        invoke_client_frame::Frame::Credits(Credits { items: 1, bytes: 0 }),
+        invoke_client_frame::Frame::HalfClose(HalfClose {}),
+        invoke_client_frame::Frame::Header(CallHeader::default()),
+    ];
+
+    for other in others {
+        let call_id = CallId::generate();
+        let node = FakeNode::new();
+        node.will_keep_waiting(Duration::from_secs(1), 10);
+
+        let mut call = serve_call(&node, call_id);
+        call.send(other.clone()).await;
+
+        let status = call
+            .next()
+            .await
+            .expect("a status")
+            .expect_err("the stream fails");
+        assert_eq!(status.code(), Code::InvalidArgument, "{other:?}");
+        assert_eq!(
+            status.message(),
+            "an accepted request-response call takes only a cancel or a detach frame"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_reason_longer_than_a_call_keeps_fails_the_stream() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_keep_waiting(Duration::from_secs(1), 10);
+
+    let mut call = serve_call(&node, call_id);
+    call.send(invoke_client_frame::Frame::Cancel(CancelCall {
+        reason: "x".repeat(CancelReason::MAX_CHARACTERS + 1),
+    }))
+    .await;
+
+    let status = call
+        .next()
+        .await
+        .expect("a status")
+        .expect_err("the stream fails");
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the cancel reason is not one a call keeps: a cancel reason has 257 characters, more than 256"
+    );
+    assert!(node.asked().cancelled.is_empty(), "nothing was cancelled");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_attachment_of_the_waiting_party_is_the_one_that_is_read() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "".into(),
+    })));
+
+    let mut call = serve_call(&node, call_id);
+    call.next_frame().await;
+
+    assert_eq!(
+        node.asked().polled,
+        vec![Attachment::new(call_id, deadline())]
+    );
+}

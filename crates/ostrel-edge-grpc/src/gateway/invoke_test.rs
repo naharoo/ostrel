@@ -1,0 +1,442 @@
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use ostrel_core::admission::rejection::{AdmissionError, Rejection};
+use ostrel_core::attachments::{Finished, Waiting};
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    Credits, Detach, Item, OutcomeCode, RejectReason, TraceContext, invoke_client_frame,
+};
+use tonic::Code;
+
+use super::*;
+use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
+use crate::gateway::frames::{accepted, final_outcome};
+use crate::gateway::test_support::{
+    CLIENT, FakeNode, admitted_call, authenticated_client, listener, node_id, ok_outcome,
+};
+
+/// One `Invoke`: the client frames the test sends, and what the conversation answered.
+struct Invoke {
+    client: FrameSink<InvokeClientFrame>,
+    server: Result<FrameStream<InvokeServerFrame>, Status>,
+}
+
+async fn invoke(node: &FakeNode, first: Option<InvokeClientFrame>) -> Invoke {
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    if let Some(frame) = first {
+        client.send(frame).await.expect("the conversation reads");
+    } else {
+        drop(client.clone());
+    }
+    let server = serve(
+        &node.service(),
+        authenticated_client().await,
+        Box::pin(frames),
+    )
+    .await;
+    Invoke { client, server }
+}
+
+fn header(header: CallHeader) -> InvokeClientFrame {
+    InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Header(header)),
+    }
+}
+
+fn create() -> CallHeader {
+    CallHeader {
+        op: "acme.orders.v1.Orders/Create".to_owned(),
+        payload: Some(b"the request".to_vec()),
+        ..CallHeader::default()
+    }
+}
+
+impl Invoke {
+    fn stream(&mut self) -> &mut FrameStream<InvokeServerFrame> {
+        self.server.as_mut().expect("the invoke was accepted")
+    }
+
+    async fn next_frame(&mut self) -> InvokeServerFrame {
+        next_frame(self.stream())
+            .await
+            .expect("a server frame")
+            .expect("a frame, not a status")
+    }
+
+    async fn ended(&mut self) -> bool {
+        next_frame(self.stream()).await.is_none()
+    }
+
+    fn refusal(self) -> Status {
+        self.server.err().expect("the invoke was refused")
+    }
+}
+
+#[tokio::test]
+async fn the_first_frame_of_an_invoke_must_be_its_call_header() {
+    let node = FakeNode::new();
+
+    let refused = invoke(
+        &node,
+        Some(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Item(Item {
+                seq: 1,
+                payload: b"an item".to_vec(),
+            })),
+        }),
+    )
+    .await;
+
+    let status = refused.refusal();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the first frame of a call stream must be its header"
+    );
+    assert!(
+        node.asked().admitted.is_empty(),
+        "a broken protocol reaches no admission"
+    );
+}
+
+#[tokio::test]
+async fn an_invoke_whose_first_frame_carries_nothing_must_still_carry_its_header() {
+    let node = FakeNode::new();
+
+    let refused = invoke(&node, Some(InvokeClientFrame { frame: None })).await;
+
+    assert_eq!(
+        refused.refusal().message(),
+        "the first frame of a call stream must be its header"
+    );
+}
+
+#[tokio::test]
+async fn an_invoke_that_ends_before_its_header_is_refused() {
+    let node = FakeNode::new();
+
+    let refused = invoke(&node, None).await;
+
+    let status = refused.refusal();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the call stream ended before its header frame"
+    );
+    assert!(node.asked().admitted.is_empty());
+}
+
+#[tokio::test]
+async fn an_invoke_whose_client_stream_fails_carries_the_failure() {
+    let node = FakeNode::new();
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    client.fail(Status::cancelled("the caller hung up")).await;
+
+    let refused = serve(
+        &node.service(),
+        authenticated_client().await,
+        Box::pin(frames),
+    )
+    .await
+    .err()
+    .expect("the invoke was refused");
+
+    assert_eq!(refused.code(), Code::Cancelled);
+    assert_eq!(refused.message(), "the caller hung up");
+}
+
+#[tokio::test]
+async fn the_call_header_becomes_the_admission_the_core_decides_on() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+        })));
+    let trace = TraceContext {
+        traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
+        tracestate: "congo=t61rcWkgMzE".to_owned(),
+        baggage: "userId=alice".to_owned(),
+    };
+
+    let mut invoke = invoke(
+        &node,
+        Some(header(CallHeader {
+            op: "acme.orders.v1.Orders/Create".to_owned(),
+            payload: Some(b"the request".to_vec()),
+            idempotency_key: "order-17".to_owned(),
+            timeout: Some(prost_types::Duration {
+                seconds: 5,
+                nanos: 0,
+            }),
+            wait_for_responder: Some(prost_types::Duration {
+                seconds: 2,
+                nanos: 0,
+            }),
+            max_attempts: 3,
+            target_group: "eu".to_owned(),
+            metadata: HashMap::from([
+                ("x-ostrel-meta-tenant".to_owned(), "acme".to_owned()),
+                ("x-ostrel-meta-trace".to_owned(), "deep".to_owned()),
+            ]),
+            trace: Some(trace.clone()),
+            type_name: "acme.orders.v1.CreateRequest".to_owned(),
+            ..CallHeader::default()
+        })),
+    )
+    .await;
+    invoke.next_frame().await;
+
+    let admitted = node.asked();
+    let request = admitted.admitted.first().expect("one admission");
+    assert_eq!(request.op, "acme.orders.v1.Orders/Create");
+    assert_eq!(request.payload, Some(b"the request".to_vec()));
+    assert_eq!(
+        request.type_name.as_deref(),
+        Some("acme.orders.v1.CreateRequest")
+    );
+    assert_eq!(request.listener, listener());
+    assert_eq!(request.node_id, node_id());
+    assert_eq!(request.trace, trace);
+    assert_eq!(request.user_token, None);
+    assert_eq!(
+        request.metadata,
+        BTreeMap::from([
+            ("x-ostrel-meta-tenant".to_owned(), "acme".to_owned()),
+            ("x-ostrel-meta-trace".to_owned(), "deep".to_owned()),
+        ]),
+        "the metadata of a call header reaches the admission unchanged"
+    );
+    assert_eq!(
+        request.options.timeout,
+        Some(prost_types::Duration {
+            seconds: 5,
+            nanos: 0
+        })
+    );
+    assert_eq!(
+        request.options.wait_for_responder,
+        Some(prost_types::Duration {
+            seconds: 2,
+            nanos: 0
+        })
+    );
+    assert_eq!(request.options.max_attempts, Some(3));
+    assert_eq!(request.options.target_group.as_deref(), Some("eu"));
+    assert_eq!(request.options.idempotency_key.as_deref(), Some("order-17"));
+}
+
+#[tokio::test]
+async fn a_header_that_sets_no_option_leaves_the_ops_policy() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+        })));
+
+    let mut invoke = invoke(&node, Some(header(create()))).await;
+    invoke.next_frame().await;
+
+    let admitted = node.asked();
+    let request = admitted.admitted.first().expect("one admission");
+    assert_eq!(request.options.timeout, None);
+    assert_eq!(request.options.wait_for_responder, None);
+    assert_eq!(request.options.max_attempts, Some(0));
+    assert_eq!(request.options.target_group, None);
+    assert_eq!(request.options.idempotency_key, None);
+    assert_eq!(request.type_name, None);
+    assert_eq!(request.metadata, BTreeMap::new());
+}
+
+#[tokio::test]
+async fn a_user_token_a_header_names_reaches_the_admission_that_refuses_it() {
+    let node = FakeNode::new();
+    node.will_admit(Err(AdmissionError::Rejected(
+        Rejection::UserTokenUnsupported,
+    )));
+
+    let mut invoke = invoke(
+        &node,
+        Some(header(CallHeader {
+            on_behalf_of: "a.user.jwt".to_owned(),
+            ..create()
+        })),
+    )
+    .await;
+    let frame = invoke.next_frame().await;
+
+    assert_eq!(
+        node.asked()
+            .admitted
+            .first()
+            .expect("one admission")
+            .user_token
+            .as_deref(),
+        Some("a.user.jwt")
+    );
+    assert_eq!(
+        frame,
+        final_outcome(
+            AdmissionError::Rejected(Rejection::UserTokenUnsupported).outcome(),
+            &[]
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_admitted_call_is_accepted_and_then_final() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "the response".into(),
+        })));
+
+    let mut invoke = invoke(&node, Some(header(create()))).await;
+
+    assert_eq!(invoke.next_frame().await, accepted(&admitted_call(call_id)));
+    assert_eq!(
+        invoke.next_frame().await,
+        final_outcome(ok_outcome(), b"the response")
+    );
+    assert!(invoke.ended().await, "the rpc completes OK after its final");
+}
+
+#[tokio::test]
+async fn every_call_the_admission_refuses_gets_a_final_without_an_accepted() {
+    let call_id = CallId::generate();
+    let refusals = [
+        AdmissionError::Rejected(Rejection::PayloadMissing),
+        AdmissionError::Rejected(Rejection::IdempotencyKeyNotAccepted),
+        AdmissionError::Unavailable,
+        AdmissionError::BackendAmbiguous { call_id },
+        AdmissionError::BackendContradicted { call_id },
+    ];
+
+    for refusal in refusals {
+        let node = FakeNode::new();
+        node.will_admit(Err(refusal.clone()));
+
+        let mut invoke = invoke(&node, Some(header(create()))).await;
+
+        assert_eq!(
+            invoke.next_frame().await,
+            final_outcome(refusal.outcome(), &[]),
+            "{refusal:?} reaches the caller as a final frame"
+        );
+        assert!(
+            invoke.ended().await,
+            "{refusal:?} ends the rpc with status OK"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_call_names_what_was_wrong_with_it() {
+    let node = FakeNode::new();
+    node.will_admit(Err(AdmissionError::Rejected(Rejection::UnknownOp)));
+
+    let mut invoke = invoke(&node, Some(header(create()))).await;
+    let frame = invoke.next_frame().await;
+
+    let Some(Frame::Final(ending)) = frame.frame else {
+        panic!("a refused call ends with a final frame, got {frame:?}");
+    };
+    let outcome = ending.outcome.expect("an outcome");
+    assert_eq!(outcome.code(), OutcomeCode::Rejected);
+    assert_eq!(outcome.reject_reason(), RejectReason::NotFound);
+    assert_eq!(outcome.detail, "unknown op");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_accepted_call_takes_a_cancel_from_its_own_stream() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_cancel(Ok(ostrel_core::cancellation::CancelResult::Stopping {
+            call_id,
+        }))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+        })));
+
+    let mut invoke = invoke(&node, Some(header(create()))).await;
+    invoke.next_frame().await;
+    invoke
+        .client
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Cancel(
+                ostrel_proto::ostrel::gateway::v1::CancelCall {
+                    reason: "no longer needed".to_owned(),
+                },
+            )),
+        })
+        .await
+        .expect("the conversation reads");
+    invoke.next_frame().await;
+
+    assert_eq!(
+        node.asked().cancelled.first().expect("one cancel").0,
+        CLIENT
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_call_refuses_an_item_on_its_own_stream() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_keep_waiting(Duration::from_secs(1), 10);
+
+    let mut invoke = invoke(&node, Some(header(create()))).await;
+    invoke.next_frame().await;
+    invoke
+        .client
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Credits(Credits {
+                items: 1,
+                bytes: 0,
+            })),
+        })
+        .await
+        .expect("the conversation reads");
+
+    let status = next_frame(invoke.stream())
+        .await
+        .expect("a status")
+        .expect_err("the stream fails");
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "an accepted request-response call takes only a cancel or a detach frame"
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_call_takes_a_detach_from_its_own_stream() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_keep_waiting(Duration::from_secs(1), 10);
+
+    let mut invoke = invoke(&node, Some(header(create()))).await;
+    invoke.next_frame().await;
+    invoke
+        .client
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Detach(Detach {})),
+        })
+        .await
+        .expect("the conversation reads");
+
+    assert!(invoke.ended().await, "a detached stream closes");
+}
