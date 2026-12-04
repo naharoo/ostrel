@@ -8,6 +8,9 @@ use ostrel_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
 
 use crate::token::TokenError;
 
+const INVALID_RESPONSE: &str = "INVALID_RESPONSE";
+const UNDECLARED_ERROR: &str = "UNDECLARED_ERROR";
+
 pub use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
 pub use tonic::Code;
 
@@ -163,29 +166,52 @@ impl Failure {
         }
     }
 
-    /// The failure the sdk reports when no `Final` frame of the gateway reached the caller. This is the one
-    /// home of what a caller may conclude from each interruption, the execution above all.
-    pub(crate) fn interrupted(interruption: Interruption) -> Self {
-        let (code, executed, reject_reason) = match &interruption {
+    /// The failure the sdk reports when no `Final` frame of the gateway reached the caller, or when the sdk
+    /// stands in for a call it never sent or a result it cannot read. This is the one home of what a caller
+    /// may conclude from each interruption, the execution above all.
+    pub fn interrupted(interruption: Interruption) -> Self {
+        let (code, executed, reject_reason, detail_code) = match &interruption {
             Interruption::BeforeAccepted { .. } | Interruption::Reattach { .. } => (
                 OutcomeCode::Unavailable,
                 Executed::Unknown,
                 RejectReason::Unspecified,
+                "",
             ),
             Interruption::DeadlinePassed => (
                 OutcomeCode::DeadlineExceeded,
                 Executed::Unknown,
                 RejectReason::Unspecified,
+                "",
             ),
             Interruption::Protocol(_) => (
                 OutcomeCode::Internal,
                 Executed::Unknown,
                 RejectReason::Unspecified,
+                "",
             ),
             Interruption::Unauthenticated { .. } => (
                 OutcomeCode::Rejected,
                 Executed::No,
                 RejectReason::Unauthenticated,
+                "",
+            ),
+            Interruption::InvalidRequest { .. } => (
+                OutcomeCode::Rejected,
+                Executed::No,
+                RejectReason::InvalidArgument,
+                "",
+            ),
+            Interruption::UnreadableResponse { .. } => (
+                OutcomeCode::Internal,
+                Executed::Yes,
+                RejectReason::Unspecified,
+                INVALID_RESPONSE,
+            ),
+            Interruption::UndeclaredError { .. } => (
+                OutcomeCode::ResponderFailed,
+                Executed::Yes,
+                RejectReason::Unspecified,
+                UNDECLARED_ERROR,
             ),
         };
         Self {
@@ -193,7 +219,7 @@ impl Failure {
             executed,
             reject_reason,
             detail: interruption.to_string(),
-            detail_code: String::new(),
+            detail_code: detail_code.to_owned(),
             attempts: 0,
             retry_after: None,
             interruption: Some(interruption),
@@ -224,7 +250,8 @@ impl std::error::Error for Failure {
     }
 }
 
-/// What the sdk stood in for the `Final` frame the gateway never sent.
+/// What the sdk stood in for: the `Final` frame the gateway never sent, or the call or result it could not
+/// pass on.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Interruption {
     #[error(
@@ -240,6 +267,15 @@ pub enum Interruption {
     Protocol(ProtocolViolation),
     #[error("the caller has no access token: {cause}")]
     Unauthenticated { cause: TokenError },
+    #[error("the sdk refused the request before sending it: {detail}")]
+    InvalidRequest { detail: String },
+    /// The responder's handler returned a result, a response or an error the op declares, whose payload the
+    /// caller's revision of the contract cannot decode. `reason` is the decoder's own message: the sdk
+    /// carries payloads as bytes and has no codec to take an error from.
+    #[error("the result the responder sent cannot be read: {reason}")]
+    UnreadableResponse { reason: String },
+    #[error("the responder reported `{type_name}`, which the op does not declare")]
+    UndeclaredError { type_name: String },
 }
 
 /// Why a call's stream carries no more frames, with no outcome of the call on it.
