@@ -531,30 +531,11 @@ fn resolve_key_field(path: &str, request: &MessageDescriptor) -> Result<KeyField
             path: path.to_owned(),
         });
     }
+    let (through, leaf_name) = path.rsplit_once('.').unwrap_or(("", path));
     let mut messages = Vec::new();
     let mut holder = request.clone();
-    let mut segments = path.split('.').peekable();
-    while let Some(segment) = segments.next() {
-        let field =
-            holder
-                .get_field_by_name(segment)
-                .ok_or_else(|| KeyFieldError::FieldUnknown {
-                    message: holder.full_name().to_owned(),
-                    field: segment.to_owned(),
-                })?;
-        if field.is_list() || field.is_map() {
-            return Err(KeyFieldError::NotSingular {
-                field: segment.to_owned(),
-            });
-        }
-        if segments.peek().is_none() {
-            return Ok(KeyField {
-                path: path.to_owned(),
-                messages,
-                leaf: leaf_of(&field)?,
-            });
-        }
-        let Kind::Message(nested) = field.kind() else {
+    for segment in through.split('.').filter(|segment| !segment.is_empty()) {
+        let Kind::Message(nested) = singular_field(&holder, segment)?.kind() else {
             return Err(KeyFieldError::NotAMessage {
                 field: segment.to_owned(),
             });
@@ -562,7 +543,31 @@ fn resolve_key_field(path: &str, request: &MessageDescriptor) -> Result<KeyField
         messages.push(segment.to_owned());
         holder = nested;
     }
-    Err(KeyFieldError::Empty)
+    Ok(KeyField {
+        path: path.to_owned(),
+        messages,
+        leaf: leaf_of(&singular_field(&holder, leaf_name)?)?,
+    })
+}
+
+/// The field `name` of `holder`, which an idempotency key path may only walk through or end at when it
+/// holds a single value.
+fn singular_field(
+    holder: &MessageDescriptor,
+    name: &str,
+) -> Result<FieldDescriptor, KeyFieldError> {
+    let field = holder
+        .get_field_by_name(name)
+        .ok_or_else(|| KeyFieldError::FieldUnknown {
+            message: holder.full_name().to_owned(),
+            field: name.to_owned(),
+        })?;
+    if field.is_list() || field.is_map() {
+        return Err(KeyFieldError::NotSingular {
+            field: name.to_owned(),
+        });
+    }
+    Ok(field)
 }
 
 fn leaf_of(field: &FieldDescriptor) -> Result<KeyFieldLeaf, KeyFieldError> {

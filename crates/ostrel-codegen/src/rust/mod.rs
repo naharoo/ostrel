@@ -844,15 +844,15 @@ fn variant_of_name(full_name: &str) -> String {
 /// The Rust path of a message type, through the modules `prost-build` nests it in.
 fn type_path(messages: &MessagesPath, message: &MessageType) -> String {
     let mut path = messages.as_str().to_owned();
-    let Some((name, parents)) = message.nesting().split_last() else {
-        return path;
-    };
-    for parent in parents {
+    let holders = message.nesting().len().saturating_sub(1);
+    for parent in message.nesting().iter().take(holders) {
         path.push_str("::");
         path.push_str(&names::snake(parent));
     }
-    path.push_str("::");
-    path.push_str(&names::upper_camel(name));
+    if let Some(name) = message.nesting().last() {
+        path.push_str("::");
+        path.push_str(&names::upper_camel(name));
+    }
     path
 }
 
