@@ -9,7 +9,8 @@ use std::pin::Pin;
 
 use ostrel_sdk::identifiers::{GroupName, OpId, OpIdError};
 use ostrel_sdk::{
-    Call, CallError, CallTimeout, Client, Completion, DeclaredError, MetadataName, UserToken,
+    Call, CallError, CallTimeout, Client, Completion, DeclaredError, Failure, Interruption,
+    MetadataName, UserToken,
 };
 use prost::Message as _;
 
@@ -47,95 +48,36 @@ impl CallOptions {
     }
 }
 
-/// A result an op answered with that this stub cannot read: the caller and the responder hold
-/// different revisions of the contract, or a payload does not decode as the type it names.
-#[derive(Debug)]
-pub enum UnreadableResult {
-    UndeclaredError {
-        type_name: String,
-    },
-    ErrorPayload {
-        type_name: String,
-        source: prost::DecodeError,
-    },
-    Response {
-        source: prost::DecodeError,
-    },
+/// The outcome the sdk stands in for when it cannot pass on a call or a result.
+fn interrupted<E>(interruption: Interruption) -> CallError<E> {
+    CallError::Ostrel(Failure::interrupted(interruption))
 }
 
-impl fmt::Display for UnreadableResult {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UndeclaredError { type_name } => write!(
-                formatter,
-                "the responder reported `{type_name}`, which the op does not declare"
-            ),
-            Self::ErrorPayload { type_name, .. } => write!(
-                formatter,
-                "the error the responder reported is no `{type_name}`"
-            ),
-            Self::Response { .. } => {
-                formatter.write_str("the response the responder sent does not decode")
-            }
-        }
-    }
+/// What awaiting a call answers when the op's idempotency key field is empty.
+fn missing_idempotency_key<E>(op: &str, field: &str) -> CallError<E> {
+    interrupted(Interruption::InvalidRequest {
+        detail: format!("the idempotency key field `{field}` of `{op}` is empty"),
+    })
 }
-
-impl std::error::Error for UnreadableResult {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::UndeclaredError { .. } => None,
-            Self::ErrorPayload { source, .. } | Self::Response { source } => Some(source),
-        }
-    }
-}
-
-/// Why a call was not prepared: the op's idempotency key
-/// field is empty, and Ostrel would refuse the call for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MissingIdempotencyKey {
-    op: &'static str,
-    field: &'static str,
-}
-
-impl MissingIdempotencyKey {
-    pub fn op(self) -> &'static str {
-        self.op
-    }
-
-    /// The field path of the op's `idempotency.key_field`.
-    pub fn field(self) -> &'static str {
-        self.field
-    }
-}
-
-impl fmt::Display for MissingIdempotencyKey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "the idempotency key field `{}` of `{}` is empty",
-            self.field, self.op
-        )
-    }
-}
-
-impl std::error::Error for MissingIdempotencyKey {}
 
 /// The op's response, the error it declares, or the outcome Ostrel ended the call with.
 fn completed<R, E>(
     completion: Completion,
-    declared: fn(&DeclaredError) -> Result<E, UnreadableResult>,
-    unreadable: fn(UnreadableResult) -> E,
+    declared: fn(&DeclaredError) -> Result<E, Interruption>,
 ) -> Result<R, CallError<E>>
 where
     R: prost::Message + Default,
 {
     match completion {
-        Completion::Response(payload) => R::decode(payload.as_slice())
-            .map_err(|source| CallError::App(unreadable(UnreadableResult::Response { source }))),
-        Completion::Declared(error) => {
-            Err(CallError::App(declared(&error).unwrap_or_else(unreadable)))
-        }
+        Completion::Response(payload) => R::decode(payload.as_slice()).map_err(|source| {
+            interrupted(Interruption::UnreadableResponse {
+                reason: format!("the response does not decode: {source}"),
+            })
+        }),
+        Completion::Declared(error) => match declared(&error) {
+            Ok(app) => Err(CallError::App(app)),
+            Err(interruption) => Err(interrupted(interruption)),
+        },
         Completion::Failed(failure) => Err(CallError::Ostrel(failure)),
     }
 }
@@ -178,25 +120,13 @@ impl OrdersClient {
         })
     }
 
-    /// # Errors
-    ///
-    /// Returns `MissingIdempotencyKey` when `order_id`, the op's idempotency key field, is empty.
-    pub fn create(
-        &self,
-        request: crate::pb::CreateOrderRequest,
-    ) -> Result<OrdersCreateCall, MissingIdempotencyKey> {
-        if request.order_id.is_empty() {
-            return Err(MissingIdempotencyKey {
-                op: Orders::CREATE,
-                field: "order_id",
-            });
-        }
-        Ok(OrdersCreateCall {
+    pub fn create(&self, request: crate::pb::CreateOrderRequest) -> OrdersCreateCall {
+        OrdersCreateCall {
             ostrel: self.ostrel.clone(),
             op: self.create.clone(),
             request,
             options: CallOptions::default(),
-        })
+        }
     }
 
     #[deprecated(note = "the contract deprecates `acme.orders.v1.Orders/Cancel`")]
@@ -209,47 +139,22 @@ impl OrdersClient {
         }
     }
 
-    /// # Errors
-    ///
-    /// Returns `MissingIdempotencyKey` when `reservation_id`, the op's idempotency key field, is
-    /// empty.
-    pub fn reserve(
-        &self,
-        request: crate::pb::ReserveRequest,
-    ) -> Result<OrdersReserveCall, MissingIdempotencyKey> {
-        if request.reservation_id.as_deref().unwrap_or_default().is_empty() {
-            return Err(MissingIdempotencyKey {
-                op: Orders::RESERVE,
-                field: "reservation_id",
-            });
-        }
-        Ok(OrdersReserveCall {
+    pub fn reserve(&self, request: crate::pb::ReserveRequest) -> OrdersReserveCall {
+        OrdersReserveCall {
             ostrel: self.ostrel.clone(),
             op: self.reserve.clone(),
             request,
             options: CallOptions::default(),
-        })
+        }
     }
 
-    /// # Errors
-    ///
-    /// Returns `MissingIdempotencyKey` when `sequence`, the op's idempotency key field, is empty.
-    pub fn track(
-        &self,
-        request: crate::pb::TrackRequest,
-    ) -> Result<OrdersTrackCall, MissingIdempotencyKey> {
-        if request.sequence == 0 {
-            return Err(MissingIdempotencyKey {
-                op: Orders::TRACK,
-                field: "sequence",
-            });
-        }
-        Ok(OrdersTrackCall {
+    pub fn track(&self, request: crate::pb::TrackRequest) -> OrdersTrackCall {
+        OrdersTrackCall {
             ostrel: self.ostrel.clone(),
             op: self.track.clone(),
             request,
             options: CallOptions::default(),
-        })
+        }
     }
 
     pub fn r#move(&self, request: crate::pb::CancelOrderRequest) -> OrdersMoveCall {
@@ -267,8 +172,6 @@ impl OrdersClient {
 pub enum OrdersCreateError {
     InsufficientStock(crate::pb::InsufficientStock),
     OrderAlreadyExists(crate::pb::OrderAlreadyExists),
-    /// A result of the op this stub cannot read.
-    Unreadable(UnreadableResult),
 }
 
 impl fmt::Display for OrdersCreateError {
@@ -280,45 +183,42 @@ impl fmt::Display for OrdersCreateError {
             Self::OrderAlreadyExists(_) => {
                 formatter.write_str("the op reported `acme.orders.v1.OrderAlreadyExists`")
             }
-            Self::Unreadable(unreadable) => unreadable.fmt(formatter),
         }
     }
 }
 
-impl std::error::Error for OrdersCreateError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::InsufficientStock(_) | Self::OrderAlreadyExists(_) => None,
-            Self::Unreadable(unreadable) => Some(unreadable),
-        }
-    }
-}
+impl std::error::Error for OrdersCreateError {}
 
-fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, UnreadableResult> {
+fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Interruption> {
     match error.type_name() {
         "acme.orders.v1.InsufficientStock" => {
             crate::pb::InsufficientStock::decode(error.payload())
                 .map(OrdersCreateError::InsufficientStock)
-                .map_err(|source| UnreadableResult::ErrorPayload {
-                    type_name: error.type_name().to_owned(),
-                    source,
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                    ),
                 })
         }
         "acme.orders.v1.OrderAlreadyExists" => {
             crate::pb::OrderAlreadyExists::decode(error.payload())
                 .map(OrdersCreateError::OrderAlreadyExists)
-                .map_err(|source| UnreadableResult::ErrorPayload {
-                    type_name: error.type_name().to_owned(),
-                    source,
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.OrderAlreadyExists` does not decode: {source}"
+                    ),
                 })
         }
-        type_name => Err(UnreadableResult::UndeclaredError {
+        type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
         }),
     }
 }
 
 /// The call of `acme.orders.v1.Orders/Create` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `order_id`, the op's idempotency key field, is empty.
 #[derive(Debug)]
 pub struct OrdersCreateCall {
     ostrel: Client,
@@ -356,12 +256,14 @@ impl IntoFuture for OrdersCreateCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            if self.request.order_id.is_empty() {
+                return Err(missing_idempotency_key(Orders::CREATE, "order_id"));
+            }
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
             completed(
                 self.ostrel.call(self.options.apply(call)).await,
                 orders_create_error,
-                OrdersCreateError::Unreadable,
             )
         })
     }
@@ -369,29 +271,18 @@ impl IntoFuture for OrdersCreateCall {
 
 /// The errors `acme.orders.v1.Orders/Cancel` declares.
 #[derive(Debug)]
-pub enum OrdersCancelError {
-    /// A result of the op this stub cannot read.
-    Unreadable(UnreadableResult),
-}
+pub enum OrdersCancelError {}
 
 impl fmt::Display for OrdersCancelError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreadable(unreadable) => unreadable.fmt(formatter),
-        }
+        match *self {}
     }
 }
 
-impl std::error::Error for OrdersCancelError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Unreadable(unreadable) => Some(unreadable),
-        }
-    }
-}
+impl std::error::Error for OrdersCancelError {}
 
-fn orders_cancel_error(error: &DeclaredError) -> Result<OrdersCancelError, UnreadableResult> {
-    Err(UnreadableResult::UndeclaredError {
+fn orders_cancel_error(error: &DeclaredError) -> Result<OrdersCancelError, Interruption> {
+    Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
     })
 }
@@ -439,7 +330,6 @@ impl IntoFuture for OrdersCancelCall {
             completed(
                 self.ostrel.call(self.options.apply(call)).await,
                 orders_cancel_error,
-                OrdersCancelError::Unreadable,
             )
         })
     }
@@ -447,34 +337,26 @@ impl IntoFuture for OrdersCancelCall {
 
 /// The errors `acme.orders.v1.Orders/Reserve` declares.
 #[derive(Debug)]
-pub enum OrdersReserveError {
-    /// A result of the op this stub cannot read.
-    Unreadable(UnreadableResult),
-}
+pub enum OrdersReserveError {}
 
 impl fmt::Display for OrdersReserveError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreadable(unreadable) => unreadable.fmt(formatter),
-        }
+        match *self {}
     }
 }
 
-impl std::error::Error for OrdersReserveError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Unreadable(unreadable) => Some(unreadable),
-        }
-    }
-}
+impl std::error::Error for OrdersReserveError {}
 
-fn orders_reserve_error(error: &DeclaredError) -> Result<OrdersReserveError, UnreadableResult> {
-    Err(UnreadableResult::UndeclaredError {
+fn orders_reserve_error(error: &DeclaredError) -> Result<OrdersReserveError, Interruption> {
+    Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
     })
 }
 
 /// The call of `acme.orders.v1.Orders/Reserve` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `reservation_id`, the op's idempotency key field, is empty.
 #[derive(Debug)]
 pub struct OrdersReserveCall {
     ostrel: Client,
@@ -512,12 +394,14 @@ impl IntoFuture for OrdersReserveCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            if self.request.reservation_id.as_deref().unwrap_or_default().is_empty() {
+                return Err(missing_idempotency_key(Orders::RESERVE, "reservation_id"));
+            }
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.ReserveRequest".to_owned());
             completed(
                 self.ostrel.call(self.options.apply(call)).await,
                 orders_reserve_error,
-                OrdersReserveError::Unreadable,
             )
         })
     }
@@ -525,34 +409,26 @@ impl IntoFuture for OrdersReserveCall {
 
 /// The errors `acme.orders.v1.Orders/Track` declares.
 #[derive(Debug)]
-pub enum OrdersTrackError {
-    /// A result of the op this stub cannot read.
-    Unreadable(UnreadableResult),
-}
+pub enum OrdersTrackError {}
 
 impl fmt::Display for OrdersTrackError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreadable(unreadable) => unreadable.fmt(formatter),
-        }
+        match *self {}
     }
 }
 
-impl std::error::Error for OrdersTrackError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Unreadable(unreadable) => Some(unreadable),
-        }
-    }
-}
+impl std::error::Error for OrdersTrackError {}
 
-fn orders_track_error(error: &DeclaredError) -> Result<OrdersTrackError, UnreadableResult> {
-    Err(UnreadableResult::UndeclaredError {
+fn orders_track_error(error: &DeclaredError) -> Result<OrdersTrackError, Interruption> {
+    Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
     })
 }
 
 /// The call of `acme.orders.v1.Orders/Track` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `sequence`, the op's idempotency key field, is empty.
 #[derive(Debug)]
 pub struct OrdersTrackCall {
     ostrel: Client,
@@ -590,12 +466,14 @@ impl IntoFuture for OrdersTrackCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            if self.request.sequence == 0 {
+                return Err(missing_idempotency_key(Orders::TRACK, "sequence"));
+            }
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.TrackRequest".to_owned());
             completed(
                 self.ostrel.call(self.options.apply(call)).await,
                 orders_track_error,
-                OrdersTrackError::Unreadable,
             )
         })
     }
@@ -603,29 +481,18 @@ impl IntoFuture for OrdersTrackCall {
 
 /// The errors `acme.orders.v1.Orders/Move` declares.
 #[derive(Debug)]
-pub enum OrdersMoveError {
-    /// A result of the op this stub cannot read.
-    Unreadable(UnreadableResult),
-}
+pub enum OrdersMoveError {}
 
 impl fmt::Display for OrdersMoveError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreadable(unreadable) => unreadable.fmt(formatter),
-        }
+        match *self {}
     }
 }
 
-impl std::error::Error for OrdersMoveError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Unreadable(unreadable) => Some(unreadable),
-        }
-    }
-}
+impl std::error::Error for OrdersMoveError {}
 
-fn orders_move_error(error: &DeclaredError) -> Result<OrdersMoveError, UnreadableResult> {
-    Err(UnreadableResult::UndeclaredError {
+fn orders_move_error(error: &DeclaredError) -> Result<OrdersMoveError, Interruption> {
+    Err(Interruption::UndeclaredError {
         type_name: error.type_name().to_owned(),
     })
 }
@@ -673,7 +540,6 @@ impl IntoFuture for OrdersMoveCall {
             completed(
                 self.ostrel.call(self.options.apply(call)).await,
                 orders_move_error,
-                OrdersMoveError::Unreadable,
             )
         })
     }
@@ -708,25 +574,13 @@ impl QuotesClient {
         })
     }
 
-    /// # Errors
-    ///
-    /// Returns `MissingIdempotencyKey` when `line.sku`, the op's idempotency key field, is empty.
-    pub fn create(
-        &self,
-        request: crate::pb::Quote,
-    ) -> Result<QuotesCreateCall, MissingIdempotencyKey> {
-        if request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
-            return Err(MissingIdempotencyKey {
-                op: Quotes::CREATE,
-                field: "line.sku",
-            });
-        }
-        Ok(QuotesCreateCall {
+    pub fn create(&self, request: crate::pb::Quote) -> QuotesCreateCall {
+        QuotesCreateCall {
             ostrel: self.ostrel.clone(),
             op: self.create.clone(),
             request,
             options: CallOptions::default(),
-        })
+        }
     }
 
     pub fn price(&self, request: crate::pb::quote::Line) -> QuotesPriceCall {
@@ -743,8 +597,6 @@ impl QuotesClient {
 #[derive(Debug)]
 pub enum QuotesCreateError {
     InsufficientStock(crate::pb::InsufficientStock),
-    /// A result of the op this stub cannot read.
-    Unreadable(UnreadableResult),
 }
 
 impl fmt::Display for QuotesCreateError {
@@ -753,37 +605,33 @@ impl fmt::Display for QuotesCreateError {
             Self::InsufficientStock(_) => {
                 formatter.write_str("the op reported `acme.orders.v1.InsufficientStock`")
             }
-            Self::Unreadable(unreadable) => unreadable.fmt(formatter),
         }
     }
 }
 
-impl std::error::Error for QuotesCreateError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::InsufficientStock(_) => None,
-            Self::Unreadable(unreadable) => Some(unreadable),
-        }
-    }
-}
+impl std::error::Error for QuotesCreateError {}
 
-fn quotes_create_error(error: &DeclaredError) -> Result<QuotesCreateError, UnreadableResult> {
+fn quotes_create_error(error: &DeclaredError) -> Result<QuotesCreateError, Interruption> {
     match error.type_name() {
         "acme.orders.v1.InsufficientStock" => {
             crate::pb::InsufficientStock::decode(error.payload())
                 .map(QuotesCreateError::InsufficientStock)
-                .map_err(|source| UnreadableResult::ErrorPayload {
-                    type_name: error.type_name().to_owned(),
-                    source,
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                    ),
                 })
         }
-        type_name => Err(UnreadableResult::UndeclaredError {
+        type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
         }),
     }
 }
 
 /// The call of `acme.orders.v1.Quotes/Create` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `line.sku`, the op's idempotency key field, is empty.
 #[derive(Debug)]
 pub struct QuotesCreateCall {
     ostrel: Client,
@@ -828,12 +676,14 @@ impl IntoFuture for QuotesCreateCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
+            if self.request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
+                return Err(missing_idempotency_key(Quotes::CREATE, "line.sku"));
+            }
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Quote".to_owned());
             completed(
                 self.ostrel.call(self.options.apply(call)).await,
                 quotes_create_error,
-                QuotesCreateError::Unreadable,
             )
         })
     }
@@ -843,8 +693,6 @@ impl IntoFuture for QuotesCreateCall {
 #[derive(Debug)]
 pub enum QuotesPriceError {
     InsufficientStock(crate::pb::InsufficientStock),
-    /// A result of the op this stub cannot read.
-    Unreadable(UnreadableResult),
 }
 
 impl fmt::Display for QuotesPriceError {
@@ -853,31 +701,24 @@ impl fmt::Display for QuotesPriceError {
             Self::InsufficientStock(_) => {
                 formatter.write_str("the op reported `acme.orders.v1.InsufficientStock`")
             }
-            Self::Unreadable(unreadable) => unreadable.fmt(formatter),
         }
     }
 }
 
-impl std::error::Error for QuotesPriceError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::InsufficientStock(_) => None,
-            Self::Unreadable(unreadable) => Some(unreadable),
-        }
-    }
-}
+impl std::error::Error for QuotesPriceError {}
 
-fn quotes_price_error(error: &DeclaredError) -> Result<QuotesPriceError, UnreadableResult> {
+fn quotes_price_error(error: &DeclaredError) -> Result<QuotesPriceError, Interruption> {
     match error.type_name() {
         "acme.orders.v1.InsufficientStock" => {
             crate::pb::InsufficientStock::decode(error.payload())
                 .map(QuotesPriceError::InsufficientStock)
-                .map_err(|source| UnreadableResult::ErrorPayload {
-                    type_name: error.type_name().to_owned(),
-                    source,
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                    ),
                 })
         }
-        type_name => Err(UnreadableResult::UndeclaredError {
+        type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
         }),
     }
@@ -933,7 +774,6 @@ impl IntoFuture for QuotesPriceCall {
             completed(
                 self.ostrel.call(self.options.apply(call)).await,
                 quotes_price_error,
-                QuotesPriceError::Unreadable,
             )
         })
     }
