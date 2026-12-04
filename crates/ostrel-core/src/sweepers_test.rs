@@ -1,0 +1,291 @@
+use std::sync::Barrier;
+use std::time::Duration;
+
+use ostrel_backend::Backend as _;
+use ostrel_backend::types::{AttemptResult, Capabilities, SweepKind};
+use ostrel_config::{ConfigDuration, HousekeepingConfig};
+
+use super::*;
+use crate::jitter::IntervalJitter;
+use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
+use crate::test_support::{CallFixture, CallSettings, config};
+
+/// The result retention of the fixtures' calls, after which their records are swept.
+const RESULT_RETENTION: Duration = Duration::from_secs(3600);
+
+fn housekeeping() -> HousekeepingConfig {
+    config().housekeeping
+}
+
+/// A jitter that always answers the shortest wait, a fifth less than the interval.
+fn shortest() -> IntervalJitter<'static> {
+    IntervalJitter { below: &|_bound| 0 }
+}
+
+/// A jitter that always answers the longest wait, a fifth more than the interval.
+fn longest() -> IntervalJitter<'static> {
+    IntervalJitter {
+        below: &|bound| bound.get() - 1,
+    }
+}
+
+fn capabilities(native_expiry: bool) -> Capabilities {
+    Capabilities {
+        native_expiry,
+        notifications: false,
+        durable: false,
+        multi_node: false,
+        max_value_bytes: 1024,
+    }
+}
+
+/// A call that completed and is past its retention, with the Backend that holds it.
+async fn swept() -> CallFixture {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    fixture
+        .backend
+        .complete(
+            &fixture.attempt,
+            AttemptResult::Ok {
+                result: bytes::Bytes::from_static(b"done"),
+            },
+            ostrel_backend::types::Next::Final,
+        )
+        .await
+        .expect("the responder's result is recorded");
+    fixture
+        .clock
+        .advance(RESULT_RETENTION)
+        .expect("the test clock stays in range");
+    fixture.backend.take_calls();
+    fixture
+}
+
+fn sweepers<'a>(backend: &'a FakeBackend, jitter: IntervalJitter<'a>) -> Sweepers<'a> {
+    Sweepers::new(backend, &housekeeping(), jitter)
+}
+
+#[test]
+fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
+    assert_eq!(
+        SWEPT,
+        [
+            SweepKind::Calls,
+            SweepKind::Results,
+            SweepKind::Registrations,
+            SweepKind::Nodes,
+        ]
+    );
+    assert_eq!(
+        SweepKind::ALL
+            .into_iter()
+            .filter(|kind| !SWEPT.contains(kind))
+            .collect::<Vec<_>>(),
+        vec![
+            SweepKind::Dedup,
+            SweepKind::Streams,
+            SweepKind::Revisions,
+            SweepKind::Deks,
+            SweepKind::Audit,
+            SweepKind::Quotas,
+        ],
+        "Dedup Records, stream channels, DEKs, audit events and quota keys arrive with the milestones that \
+         create them, and no sweep is given the retention revisions would be measured against"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_sweeps_every_record_family_with_the_sweep_batch() {
+    let fixture = swept().await;
+
+    let pass = sweepers(&fixture.backend, shortest()).pass().await;
+
+    assert_eq!(
+        pass,
+        SweepPass {
+            deleted: 3,
+            failed: Vec::new(),
+        },
+        "the call's record, the result it kept, and the registration of the responder that served it"
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        SWEPT
+            .into_iter()
+            .map(|kind| FakeCall::Sweep {
+                kind,
+                batch: housekeeping().sweep_batch,
+            })
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .call(&fixture.call_id)
+            .await
+            .expect("the fake Backend answers the read"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_pass_run_twice_leaves_the_same_state_behind() {
+    let fixture = swept().await;
+    let sweepers = sweepers(&fixture.backend, shortest());
+
+    let first = sweepers.pass().await;
+    let second = sweepers.pass().await;
+
+    assert_eq!(first.deleted, 3);
+    assert_eq!(
+        second,
+        SweepPass {
+            deleted: 0,
+            failed: Vec::new(),
+        },
+        "sweeping is idempotent"
+    );
+}
+
+#[test]
+fn two_passes_at_once_leave_the_same_state_behind() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a test runtime starts");
+    let fixture = runtime.block_on(swept());
+    let start = Barrier::new(2);
+
+    let passes: Vec<SweepPass> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .build()
+                        .expect("a sweeper runtime starts");
+                    runtime.block_on(async {
+                        let sweepers = sweepers(&fixture.backend, shortest());
+                        start.wait();
+                        sweepers.pass().await
+                    })
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().expect("the sweeper thread finishes"))
+            .collect()
+    });
+
+    assert_eq!(
+        passes.iter().map(|pass| pass.deleted).sum::<u64>(),
+        3,
+        "every record is deleted once, whichever node got to it: {passes:?}"
+    );
+    assert!(
+        passes.iter().all(|pass| pass.failed.is_empty()),
+        "{passes:?}"
+    );
+    assert_eq!(
+        runtime
+            .block_on(fixture.backend.call(&fixture.call_id))
+            .expect("the fake Backend answers the read"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_record_family_the_backend_could_not_sweep_is_reported_and_the_rest_are_swept() {
+    let fixture = swept().await;
+    fixture.backend.fail(FailingMethod::Sweep, 1);
+
+    let pass = sweepers(&fixture.backend, shortest()).pass().await;
+
+    assert_eq!(
+        pass,
+        SweepPass {
+            deleted: 2,
+            failed: vec![SweepKind::Calls],
+        },
+        "one kind failing never keeps the others from being swept"
+    );
+}
+
+#[tokio::test]
+async fn a_sweep_whose_batch_is_zero_is_refused_by_the_backend() {
+    let fixture = swept().await;
+    let batchless = HousekeepingConfig {
+        sweep_batch: 0,
+        ..housekeeping()
+    };
+
+    let pass = Sweepers::new(&fixture.backend, &batchless, shortest())
+        .pass()
+        .await;
+
+    assert_eq!(
+        pass,
+        SweepPass {
+            deleted: 0,
+            failed: SWEPT.to_vec(),
+        }
+    );
+}
+
+#[test]
+fn a_backend_that_expires_its_own_records_is_swept_a_tenth_as_often() {
+    let housekeeping = HousekeepingConfig {
+        sweep_interval: ConfigDuration::from_secs(30),
+        ..housekeeping()
+    };
+
+    assert_eq!(
+        sweep_interval(&capabilities(false), &housekeeping),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        sweep_interval(&capabilities(true), &housekeeping),
+        Duration::from_secs(300),
+        "deleting is only an optimisation where the Backend expires its own records"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sweeper_passes_once_a_jittered_sweep_interval() {
+    let fixture = swept().await;
+
+    sweepers(&fixture.backend, shortest())
+        .run_until(tokio::time::sleep(Duration::from_secs(25)))
+        .await;
+
+    assert_eq!(
+        sweeps(&fixture.backend),
+        SWEPT.len(),
+        "one pass, a fifth of the thirty second interval early"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_sweepers_with_different_jitters_do_not_pass_together() {
+    let fixture = swept().await;
+
+    sweepers(&fixture.backend, longest())
+        .run_until(tokio::time::sleep(Duration::from_secs(25)))
+        .await;
+
+    assert_eq!(
+        sweeps(&fixture.backend),
+        0,
+        "this sweeper's wait is a fifth of the interval late, so it has not passed where the other had"
+    );
+}
+
+/// How many sweeps the Backend received.
+fn sweeps(backend: &FakeBackend) -> usize {
+    backend
+        .take_calls()
+        .iter()
+        .filter(|call| matches!(call, FakeCall::Sweep { .. }))
+        .count()
+}

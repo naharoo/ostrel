@@ -16,6 +16,7 @@ pub mod responders;
 pub mod stop_grace;
 pub mod subscriptions;
 pub mod supported_semantics;
+pub mod sweepers;
 
 #[cfg(test)]
 mod test_backend;
