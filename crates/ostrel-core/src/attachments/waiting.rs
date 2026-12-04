@@ -6,11 +6,11 @@ use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 use super::attachment::Attachment;
-use super::lookup::CallLookup;
+use super::lookup::Found;
 
 /// What an attachment does with the call it just read.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Step {
+pub(crate) enum Step {
     /// The call is terminal: the result it kept completes the answer.
     Completed(Outcome),
     /// Ostrel decided the call's outcome while its attempts stop; the attachment takes it without waiting for
@@ -31,10 +31,15 @@ pub enum Step {
 /// what makes the end of a call prompt for everyone; it does so before giving up on its own deadline, because
 /// an outcome the Backend decided beats one this party would have to invent. A decided outcome beats both: the
 /// first outcome decided for a call is the one every party gets.
-pub fn step(found: &CallLookup, attachment: &Attachment, now: Ts, poll_interval: Duration) -> Step {
+pub(crate) fn step(
+    found: &Found,
+    attachment: &Attachment,
+    now: Ts,
+    poll_interval: Duration,
+) -> Step {
     let progress = match found {
-        CallLookup::Completed(outcome) => return Step::Completed(outcome.clone()),
-        CallLookup::InProgress(progress) => progress,
+        Found::Completed(outcome) => return Step::Completed(outcome.clone()),
+        Found::InProgress(progress) => progress,
     };
     if let Some(decided) = &progress.pending_outcome {
         return Step::Decided(decided.clone());

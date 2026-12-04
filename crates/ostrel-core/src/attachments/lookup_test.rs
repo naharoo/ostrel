@@ -75,9 +75,9 @@ fn of_code(code: OutcomeCode, executed: Executed) -> Outcome {
 fn a_call_no_backend_holds_a_record_of_is_not_found() {
     let call_id = CallId::generate();
 
-    let refused = CallLookup::of_record(call_id, None).expect_err("there is nothing to wait on");
+    let refused = Found::of_record(call_id, None).expect_err("there is nothing to wait on");
 
-    assert_eq!(refused, AttachRefused::NotFound { call_id });
+    assert_eq!(refused, CallRefused::NotFound { call_id });
 }
 
 #[test]
@@ -103,11 +103,11 @@ fn a_call_in_progress_reports_what_a_status_read_shows() {
         ..record(call_id, CallState::Running)
     };
 
-    let found = CallLookup::of_record(call_id, Some(&running)).expect("the call can be waited on");
+    let found = Found::of_record(call_id, Some(&running)).expect("the call can be waited on");
 
     assert_eq!(
         found,
-        CallLookup::InProgress(InProgress {
+        Found::InProgress(InProgress {
             state: CallState::Running,
             deadline: ts(NOW_MICROS + 30_000_000),
             timeout: Duration::from_secs(30),
@@ -122,12 +122,12 @@ fn a_call_in_progress_reports_what_a_status_read_shows() {
 fn a_call_nobody_cancelled_reports_no_cancel_and_no_decided_outcome() {
     let call_id = CallId::generate();
 
-    let found = CallLookup::of_record(call_id, Some(&record(call_id, CallState::Queued)))
+    let found = Found::of_record(call_id, Some(&record(call_id, CallState::Queued)))
         .expect("the call can be waited on");
 
     assert_eq!(
         found,
-        CallLookup::InProgress(InProgress {
+        Found::InProgress(InProgress {
             state: CallState::Queued,
             deadline: ts(NOW_MICROS + 30_000_000),
             timeout: Duration::from_secs(30),
@@ -143,20 +143,20 @@ fn a_terminal_call_reports_the_outcome_it_ended_with() {
     let call_id = CallId::generate();
     let outcome = of_code(OutcomeCode::Ok, Executed::Yes);
 
-    let found = CallLookup::of_record(call_id, Some(&completed(call_id, outcome.clone())))
+    let found = Found::of_record(call_id, Some(&completed(call_id, outcome.clone())))
         .expect("the call can be waited on");
 
-    assert_eq!(found, CallLookup::Completed(outcome));
+    assert_eq!(found, Found::Completed(outcome));
 }
 
 #[test]
 fn a_terminal_call_without_an_outcome_is_a_record_no_node_can_read() {
     let call_id = CallId::generate();
 
-    let refused = CallLookup::of_record(call_id, Some(&record(call_id, CallState::Completed)))
+    let refused = Found::of_record(call_id, Some(&record(call_id, CallState::Completed)))
         .expect_err("a terminal call always has its outcome");
 
-    assert_eq!(refused, AttachRefused::NoFinalOutcome { call_id });
+    assert_eq!(refused, CallRefused::NoFinalOutcome { call_id });
 }
 
 #[test]
@@ -170,12 +170,12 @@ fn a_broadcast_call_is_refused_by_the_name_of_what_it_needs() {
         .expect("the test record has a policy snapshot")
         .dispatch = Dispatch::Broadcast.into();
 
-    let refused = CallLookup::of_record(call_id, Some(&broadcast))
+    let refused = Found::of_record(call_id, Some(&broadcast))
         .expect_err("the core loop waits on unicast calls only");
 
     assert_eq!(
         refused,
-        AttachRefused::NotYetSupported {
+        CallRefused::NotYetSupported {
             call_id,
             feature: UnsupportedFeature::Broadcast,
         }
@@ -194,12 +194,9 @@ fn a_call_whose_dispatch_no_node_knows_is_refused() {
         .dispatch = 47;
 
     let refused =
-        CallLookup::of_record(call_id, Some(&unknown)).expect_err("the dispatch does not read");
+        Found::of_record(call_id, Some(&unknown)).expect_err("the dispatch does not read");
 
-    assert_eq!(
-        refused,
-        AttachRefused::UnknownDispatch { call_id, value: 47 }
-    );
+    assert_eq!(refused, CallRefused::UnknownDispatch { call_id, value: 47 });
 }
 
 #[test]
@@ -208,10 +205,10 @@ fn a_call_without_a_policy_snapshot_is_a_record_no_node_can_read() {
     let mut without = record(call_id, CallState::Running);
     without.init.policy = None;
 
-    let refused = CallLookup::of_record(call_id, Some(&without))
+    let refused = Found::of_record(call_id, Some(&without))
         .expect_err("a call's own timeout comes from its snapshot");
 
-    assert_eq!(refused, AttachRefused::NoPolicySnapshot { call_id });
+    assert_eq!(refused, CallRefused::NoPolicySnapshot { call_id });
 }
 
 #[test]
@@ -225,10 +222,9 @@ fn a_call_whose_snapshot_has_no_timeout_is_a_record_no_node_can_read() {
         .expect("the test record has a policy snapshot")
         .timeout_ms = 0;
 
-    let refused =
-        CallLookup::of_record(call_id, Some(&without)).expect_err("every call has a timeout");
+    let refused = Found::of_record(call_id, Some(&without)).expect_err("every call has a timeout");
 
-    assert_eq!(refused, AttachRefused::ZeroTimeout { call_id });
+    assert_eq!(refused, CallRefused::ZeroTimeout { call_id });
 }
 
 #[test]
@@ -237,10 +233,10 @@ fn a_call_without_a_unicast_branch_is_a_record_no_node_can_read() {
     let mut without = record(call_id, CallState::Running);
     without.branches.clear();
 
-    let refused = CallLookup::of_record(call_id, Some(&without))
+    let refused = Found::of_record(call_id, Some(&without))
         .expect_err("a unicast call has exactly one branch");
 
-    assert_eq!(refused, AttachRefused::NoUnicastBranch { call_id });
+    assert_eq!(refused, CallRefused::NoUnicastBranch { call_id });
 }
 
 #[test]
@@ -281,7 +277,7 @@ fn a_finished_call_that_keeps_no_result_reports_the_outcome_it_had() {
 
     assert_eq!(
         refused,
-        AttachRefused::ResultExpired {
+        CallRefused::ResultExpired {
             call_id,
             code: OutcomeCode::Ok,
             executed: Executed::Yes,
@@ -317,7 +313,7 @@ fn a_stored_result_without_an_outcome_is_a_record_no_node_can_read() {
     )
     .expect_err("a stored result always carries the outcome it is of");
 
-    assert_eq!(refused, AttachRefused::NoStoredOutcome { call_id });
+    assert_eq!(refused, CallRefused::NoStoredOutcome { call_id });
 }
 
 #[test]
@@ -338,7 +334,7 @@ fn a_stored_result_of_branches_is_refused_by_the_name_of_what_it_needs() {
 
     assert_eq!(
         refused,
-        AttachRefused::NotYetSupported {
+        CallRefused::NotYetSupported {
             call_id,
             feature: UnsupportedFeature::Broadcast,
         }
@@ -347,7 +343,7 @@ fn a_stored_result_of_branches_is_refused_by_the_name_of_what_it_needs() {
 
 #[test]
 fn a_call_that_is_not_found_is_rejected_without_naming_a_call() {
-    let refused = AttachRefused::NotFound {
+    let refused = CallRefused::NotFound {
         call_id: CallId::generate(),
     };
 
@@ -367,7 +363,7 @@ fn a_call_that_is_not_found_is_rejected_without_naming_a_call() {
 #[test]
 fn an_attachment_a_call_cannot_take_is_rejected_as_unsupported() {
     let call_id = CallId::generate();
-    let refused = AttachRefused::NotYetSupported {
+    let refused = CallRefused::NotYetSupported {
         call_id,
         feature: UnsupportedFeature::Broadcast,
     };
@@ -387,7 +383,7 @@ fn an_attachment_a_call_cannot_take_is_rejected_as_unsupported() {
 #[test]
 fn an_attachment_deadline_that_does_not_read_is_rejected_as_an_invalid_argument() {
     let call_id = CallId::generate();
-    let refused = AttachRefused::Deadline {
+    let refused = CallRefused::Deadline {
         call_id,
         error: TtlError::Zero,
     };
@@ -407,7 +403,7 @@ fn an_attachment_deadline_that_does_not_read_is_rejected_as_an_invalid_argument(
 #[test]
 fn a_record_no_node_can_read_is_an_internal_error_naming_the_call() {
     let call_id = CallId::generate();
-    let refused = AttachRefused::NoPolicySnapshot { call_id };
+    let refused = CallRefused::NoPolicySnapshot { call_id };
 
     assert_eq!(
         refused.outcome(),
@@ -424,7 +420,7 @@ fn a_record_no_node_can_read_is_an_internal_error_naming_the_call() {
 
 #[test]
 fn a_backend_the_node_could_not_read_is_an_internal_error_naming_no_call() {
-    let refused = AttachRefused::Backend(BackendError::Invalid {
+    let refused = CallRefused::Backend(BackendError::Invalid {
         detail: "the record does not decode".to_owned(),
     });
 
@@ -445,7 +441,7 @@ fn two_refusals_of_different_kinds_are_never_equal() {
     let call_id = CallId::generate();
 
     assert_ne!(
-        AttachRefused::NotFound { call_id },
-        AttachRefused::NoPolicySnapshot { call_id }
+        CallRefused::NotFound { call_id },
+        CallRefused::NoPolicySnapshot { call_id }
     );
 }

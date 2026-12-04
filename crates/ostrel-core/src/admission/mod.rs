@@ -169,7 +169,7 @@ impl<'a> AdmissionPipeline<'a> {
         let snapshot = policy_snapshot(&policy, op.exchange_pattern)
             .map_err(Rejection::PolicyUnrepresentable)?;
         let deadline = deadline(admitted_at, tightened.timeout)?;
-        let scope = resolve_scope(&policy, &context, self.cel)?;
+        let scope = resolve_scope(&policy, &caller, &op.id, self.cel)?;
         let selection = self.selection(&policy, &context, &tightened)?;
         let call_id = CallId::generate();
         let new_call = self.new_call(

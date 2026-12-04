@@ -9,10 +9,10 @@ use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
-use crate::call_deadline::reach_deadline;
 use crate::admission::caller::Caller;
 use crate::attachments::CallRefused;
 use crate::call_authz::CallAuthz;
+use crate::call_deadline::reach_deadline;
 use crate::cancellation::Cancellations;
 use crate::test_backend::{FakeCall, TransitionReply};
 use crate::test_support::{

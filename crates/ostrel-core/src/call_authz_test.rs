@@ -121,7 +121,8 @@ fn cancel_default(expression: &str) -> AuthzDefaultRules {
 macro_rules! with_authz {
     ($latest:expr, $defaults:expr, |$authz:ident| $body:block) => {{
         let cel = cel_compiler();
-        let $authz = CallAuthz::new($latest, &cel, $defaults);
+        let defaults = $defaults;
+        let $authz = CallAuthz::new($latest, &cel, &defaults);
         $body
     }};
 }
@@ -131,7 +132,7 @@ async fn the_client_that_made_the_call_may_attach_to_it() {
     let latest = latest().await;
     let call_id = CallId::generate();
 
-    let allowed = with_authz!(&latest, &authz_defaults(), |authz| {
+    let allowed = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_attach(
             &caller("orders-app", "acme"),
             call_id,
@@ -148,7 +149,7 @@ async fn a_party_of_the_calls_own_dedup_scope_may_attach_to_it() {
     let call_id = CallId::generate();
     let another = record(call_id, CREATE, "someone-else", "tenant:acme");
 
-    let allowed = with_authz!(&latest, &authz_defaults(), |authz| {
+    let allowed = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_attach(&caller("orders-app", "acme"), call_id, &another)
     });
 
@@ -164,7 +165,7 @@ async fn a_party_that_neither_made_the_call_nor_shares_its_scope_may_not_attach(
     let latest = latest().await;
     let call_id = CallId::generate();
 
-    let refused = with_authz!(&latest, &authz_defaults(), |authz| {
+    let refused = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_attach(&caller("billing-app", ""), call_id, &of_orders_app(call_id))
     });
 
@@ -183,7 +184,7 @@ async fn an_anonymous_party_may_not_attach_to_any_call() {
     let call_id = CallId::generate();
     let unidentified = record(call_id, CREATE, "", "");
 
-    let refused = with_authz!(&latest, &authz_defaults(), |authz| {
+    let refused = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_attach(&caller("", ""), call_id, &unidentified)
     });
 
@@ -202,7 +203,7 @@ async fn the_client_that_made_the_call_may_cancel_it_under_the_clusters_own_rule
     let latest = latest().await;
     let call_id = CallId::generate();
 
-    let allowed = with_authz!(&latest, &authz_defaults(), |authz| {
+    let allowed = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_cancel(
             &caller("orders-app", "acme"),
             call_id,
@@ -219,7 +220,7 @@ async fn a_party_the_clusters_own_rule_does_not_allow_may_not_cancel() {
     let latest = latest().await;
     let call_id = CallId::generate();
 
-    let refused = with_authz!(&latest, &authz_defaults(), |authz| {
+    let refused = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_cancel(
             &caller("billing-app", ""),
             call_id,
@@ -242,7 +243,7 @@ async fn an_anonymous_party_may_not_cancel_any_call() {
     let latest = latest().await;
     let call_id = CallId::generate();
 
-    let refused = with_authz!(&latest, &authz_defaults(), |authz| {
+    let refused = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_cancel(
             &caller("", ""),
             call_id,
@@ -266,7 +267,7 @@ async fn a_cluster_that_denies_every_cancel_denies_the_client_that_made_the_call
     let latest = latest().await;
     let call_id = CallId::generate();
 
-    let refused = with_authz!(&latest, &cancel_default("false"), |authz| {
+    let refused = with_authz!(&latest, cancel_default("false"), |authz| {
         authz.authorize_cancel(
             &caller("orders-app", "acme"),
             call_id,
@@ -290,7 +291,7 @@ async fn a_cluster_that_denies_every_cancel_still_lets_the_client_that_made_the_
     let latest = latest().await;
     let call_id = CallId::generate();
 
-    let allowed = with_authz!(&latest, &cancel_default("false"), |authz| {
+    let allowed = with_authz!(&latest, cancel_default("false"), |authz| {
         authz.authorize_attach(
             &caller("orders-app", "acme"),
             call_id,
@@ -311,7 +312,7 @@ async fn an_ops_own_cancel_rule_wins_over_the_clusters() {
     let call_id = CallId::generate();
     let billing_only = record(call_id, BILLING_ONLY, "orders-app", "tenant:acme");
 
-    let answers = with_authz!(&latest, &authz_defaults(), |authz| {
+    let answers = with_authz!(&latest, authz_defaults(), |authz| {
         [
             authz.authorize_cancel(&caller("billing-app", ""), call_id, &billing_only, now()),
             authz.authorize_cancel(&caller("orders-app", "acme"), call_id, &billing_only, now()),
@@ -337,7 +338,7 @@ async fn an_op_that_lets_nobody_cancel_refuses_every_party() {
     let call_id = CallId::generate();
     let sealed = record(call_id, SEALED, "orders-app", "tenant:acme");
 
-    let refused = with_authz!(&latest, &authz_defaults(), |authz| {
+    let refused = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_cancel(&caller("orders-app", "acme"), call_id, &sealed, now())
     });
 
@@ -356,7 +357,7 @@ async fn a_cancel_rule_that_no_longer_compiles_refuses_the_cancel() {
     let call_id = CallId::generate();
     let garbled = record(call_id, GARBLED_CANCEL, "orders-app", "tenant:acme");
 
-    let refused = with_authz!(&latest, &authz_defaults(), |authz| {
+    let refused = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_cancel(&caller("orders-app", "acme"), call_id, &garbled, now())
     });
 
@@ -372,7 +373,7 @@ async fn a_call_whose_record_names_no_op_id_is_never_authorized() {
     let call_id = CallId::generate();
     let nameless = record(call_id, "Orders", "orders-app", "tenant:acme");
 
-    let refused = with_authz!(&latest, &authz_defaults(), |authz| {
+    let refused = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_attach(&caller("orders-app", "acme"), call_id, &nameless)
     });
 
@@ -397,7 +398,7 @@ async fn a_call_of_an_op_this_node_holds_no_policy_for_is_never_authorized() {
         "tenant:acme",
     );
 
-    let refused = with_authz!(&latest, &authz_defaults(), |authz| {
+    let refused = with_authz!(&latest, authz_defaults(), |authz| {
         authz.authorize_attach(&caller("orders-app", "acme"), call_id, &unknown)
     });
 

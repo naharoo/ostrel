@@ -114,7 +114,13 @@ async fn cancelling_before_any_claim_completes_the_call_without_executing() {
     );
     assert_eq!(
         fixture.backend.take_calls(),
-        vec![requested(fixture.call_id)]
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            requested(fixture.call_id),
+        ],
+        "the call is read to apply the rule, then cancelled"
     );
     assert_eq!(
         fixture.backend.state_of(&fixture.call_id),
@@ -252,8 +258,13 @@ async fn cancelling_a_call_that_already_finished_changes_nothing() {
     );
     assert_eq!(
         fixture.backend.take_calls(),
-        vec![requested(fixture.call_id)],
-        "nothing but the cancel itself reached the Backend"
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            requested(fixture.call_id),
+        ],
+        "nothing but the read the rule needs and the cancel itself reached the Backend"
     );
 }
 
@@ -378,7 +389,10 @@ async fn a_cancel_the_backend_did_not_take_is_reported() {
     let failed = cancel_as(&fixture, &calling_client()).await;
 
     assert!(
-        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        matches!(
+            failed,
+            Err(CallRefused::Backend(BackendError::NotExecuted { .. }))
+        ),
         "{failed:?}"
     );
     assert_eq!(

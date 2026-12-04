@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::attachments::attachment::Attachment;
-use crate::attachments::lookup::{CallLookup, InProgress};
+use crate::attachments::lookup::{Found, InProgress};
 
 const NOW_MICROS: i64 = 1_800_000_000_000_000;
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -25,8 +25,8 @@ fn call_deadline() -> Ts {
 }
 
 /// A running call whose deadline is 30 s from the test's `now`.
-fn running(pending_outcome: Option<Outcome>) -> CallLookup {
-    CallLookup::InProgress(InProgress {
+fn running(pending_outcome: Option<Outcome>) -> Found {
+    Found::InProgress(InProgress {
         state: CallState::Running,
         deadline: call_deadline(),
         timeout: CALL_TIMEOUT,
@@ -101,7 +101,7 @@ fn an_attachment_of_a_terminal_call_takes_its_final_outcome() {
     };
 
     let step = step(
-        &CallLookup::Completed(outcome.clone()),
+        &Found::Completed(outcome.clone()),
         &of_the_caller(),
         now(),
         POLL_INTERVAL,

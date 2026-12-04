@@ -107,10 +107,13 @@ pub fn resolve_target(
     Ok(Some(target))
 }
 
-/// The dedup scope of the call.
+/// The dedup scope of a call of `op` the party makes, which is also the scope the attach and cancel rules read
+/// the party's own identity by. It never reads the request, so a party that names a call rather than making
+/// one has a scope too.
 pub fn resolve_scope(
     policy: &EffectiveOpPolicy,
-    context: &CallContext<'_>,
+    caller: &Caller,
+    op: &OpId,
     compiler: &CelCompiler,
 ) -> Result<String, Rejection> {
     let default_scope = CelExpression::new(DEFAULT_SCOPE_EXPRESSION);
@@ -129,10 +132,10 @@ pub fn resolve_scope(
     })?;
     expression
         .evaluate(&Variables::Scope {
-            client: &context.caller.client,
-            user: &context.caller.user,
-            tenant: &context.caller.tenant,
-            op: context.op,
+            client: &caller.client,
+            user: &caller.user,
+            tenant: &caller.tenant,
+            op,
         })
         .map_err(Rejection::ScopeUnresolved)
 }
