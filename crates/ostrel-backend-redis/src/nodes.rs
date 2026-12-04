@@ -21,7 +21,7 @@ impl<'node> Heartbeat<'node> {
     pub(crate) fn new(node: &'node NodeInfo, ttl: Duration) -> Result<Self> {
         Ok(Self {
             node,
-            ttl: Ttl::new(ttl)?,
+            ttl: crate::ttl::ttl(ttl)?,
         })
     }
 
@@ -40,7 +40,7 @@ impl<'node> Heartbeat<'node> {
         let tag = reply.text()?;
         match tag.as_str() {
             "ok" => reply.finish(),
-            "beyond_time_range" => Err(self.ttl.beyond_range(&mut reply)),
+            "beyond_time_range" => Err(crate::ttl::beyond_range(self.ttl, &mut reply)),
             _ => Err(reply.unknown_tag(&tag)),
         }
     }
