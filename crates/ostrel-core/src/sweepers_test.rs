@@ -1,7 +1,6 @@
 use std::sync::Barrier;
 use std::time::Duration;
 
-use ostrel_backend::Backend as _;
 use ostrel_backend::types::{AttemptResult, Capabilities, SweepKind};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
 
@@ -103,10 +102,10 @@ async fn a_pass_sweeps_every_record_family_with_the_sweep_batch() {
     assert_eq!(
         pass,
         SweepPass {
-            deleted: 3,
+            deleted: 2,
             failed: Vec::new(),
         },
-        "the call's record, the result it kept, and the registration of the responder that served it"
+        "the call's record with the result it kept, and the registration of the responder that served it"
     );
     assert_eq!(
         fixture.backend.take_calls(),
@@ -136,7 +135,7 @@ async fn a_pass_run_twice_leaves_the_same_state_behind() {
     let first = sweepers.pass().await;
     let second = sweepers.pass().await;
 
-    assert_eq!(first.deleted, 3);
+    assert_eq!(first.deleted, 2);
     assert_eq!(
         second,
         SweepPass {
@@ -180,7 +179,7 @@ fn two_passes_at_once_leave_the_same_state_behind() {
 
     assert_eq!(
         passes.iter().map(|pass| pass.deleted).sum::<u64>(),
-        3,
+        2,
         "every record is deleted once, whichever node got to it: {passes:?}"
     );
     assert!(
