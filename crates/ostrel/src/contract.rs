@@ -1,3 +1,266 @@
+//! `ostrel contract check` and `ostrel contract push`: validating a contract against a cluster, or against
+//! the config alone.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use bytes::Bytes;
+use ostrel_auth::cel::Attributes;
+use ostrel_auth::control::{ControlPrincipal, ControlRole};
+use ostrel_backend::SystemClock;
+use ostrel_backend_memory::MemoryBackend;
+use ostrel_config::SecretSource;
+use ostrel_control::admin_api::{CONTRACT_CHECK_PATH, CONTRACT_PUSH_PATH};
+use ostrel_registry::ContractRules;
+use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_registry::pipeline::{
+    ContractPipeline, OwnershipRuleError, PipelineError, PushMode, PushRequest,
+};
+use prost::Message as _;
+use prost_types::FileDescriptorSet;
+use serde_json::{Value, json};
+
+use crate::config_check::{self, ConfigProblems, Secrets};
+
+/// Which of the two contract endpoints a run addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractEndpoint {
+    Check,
+    Push,
+}
+
+impl ContractEndpoint {
+    /// The path the Admin API serves it under.
+    fn path(self) -> &'static str {
+        match self {
+            Self::Check => CONTRACT_CHECK_PATH,
+            Self::Push => CONTRACT_PUSH_PATH,
+        }
+    }
+}
+
+/// Why the files a contract subcommand was given are not a contract.
+#[derive(Debug, thiserror::Error)]
+pub enum ContractInputError {
+    #[error("cannot read `{}`", path.display())]
+    Unreadable { path: PathBuf },
+    #[error("`{}` is not an encoded FileDescriptorSet", path.display())]
+    NotADescriptorSet { path: PathBuf },
+    #[error("the proto sources do not compile: {0}")]
+    Uncompilable(String),
+    #[error("a contract is read from `.proto` sources or from descriptor sets, never from both")]
+    MixedInput,
+}
+
+/// Why a contract subcommand did not answer what the contract is worth.
+#[derive(Debug, thiserror::Error)]
+pub enum ContractRefused {
+    #[error(transparent)]
+    Input(#[from] ContractInputError),
+    #[error("{0}")]
+    Config(#[from] ConfigProblems),
+    #[error("{0}")]
+    Rejected(#[from] PipelineError),
+    #[error("{0}")]
+    Reported(Problems),
+    #[error("the control plane at `{url}` cannot be reached")]
+    Unreachable { url: String },
+    #[error("the control plane answered {status}: {body}")]
+    Unexpected { status: u16, body: String },
+    #[error("a contract push needs a bearer token in the `{var}` environment variable")]
+    NoToken { var: &'static str },
+    #[error("registry.ownership: {0}")]
+    Ownership(#[from] OwnershipRuleError),
+}
+
+/// Every problem a cluster found with a contract, one per line.
+#[derive(Debug)]
+pub struct Problems(Vec<String>);
+
+impl std::fmt::Display for Problems {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut problems = self.0.iter();
+        if let Some(first) = problems.next() {
+            write!(f, "{first}")?;
+        }
+        problems.try_for_each(|problem| write!(f, "\n{problem}"))
+    }
+}
+
+impl std::error::Error for Problems {}
+
+/// The whole dependency closure of the contract the files hold.
+///
+/// A file that decodes as a `FileDescriptorSet` is one; anything else is compiled as a `.proto` source,
+/// against the `--proto-path` directories, so that a contract can be checked without a `protoc`.
+pub fn descriptor_set(
+    files: &[PathBuf],
+    proto_paths: &[PathBuf],
+) -> Result<Bytes, ContractInputError> {
+    let mut sets = Vec::new();
+    let mut sources = Vec::new();
+    for path in files {
+        let read = std::fs::read(path)
+            .map_err(|_unreadable| ContractInputError::Unreadable { path: path.clone() })?;
+        if is_proto_source(path) {
+            sources.push(path.clone());
+        } else {
+            FileDescriptorSet::decode(read.as_slice()).map_err(|_undecodable| {
+                ContractInputError::NotADescriptorSet { path: path.clone() }
+            })?;
+            sets.push(read);
+        }
+    }
+    match (sets.len(), sources.is_empty()) {
+        (0, false) => compiled(&sources, proto_paths),
+        (1, true) => Ok(Bytes::from(sets.swap_remove(0))),
+        (_, _) => Err(ContractInputError::MixedInput),
+    }
+}
+
+fn is_proto_source(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "proto")
+}
+
+/// Compiles `.proto` sources with their imports resolved against `proto_paths`.
+fn compiled(sources: &[PathBuf], proto_paths: &[PathBuf]) -> Result<Bytes, ContractInputError> {
+    let compiled = protox::compile(sources, proto_paths)
+        .map_err(|error| ContractInputError::Uncompilable(error.to_string()))?;
+    Ok(Bytes::from(compiled.encode_to_vec()))
+}
+
+/// The body the Admin API reads a contract upload from.
+fn upload(package: &str, descriptor_set: &Bytes, mode: PushMode) -> Value {
+    json!({
+        "package": package,
+        "descriptor_set": BASE64.encode(descriptor_set),
+        "force": mode == PushMode::Force,
+    })
+}
+
+/// What a cluster made of the contract, or every problem it found with it.
+fn accepted(status: u16, answered: &Value) -> Result<String, ContractRefused> {
+    let accepted = answered.get("ok").and_then(Value::as_bool);
+    if accepted != Some(true) && status >= 400 {
+        let problems: Vec<String> = answered
+            .get("errors")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |errors| errors.iter().map(problem).collect());
+        if problems.is_empty() {
+            return Err(ContractRefused::Unexpected {
+                status,
+                body: answered.to_string(),
+            });
+        }
+        return Err(ContractRefused::Reported(Problems(problems)));
+    }
+    let hash = answered
+        .get("content_hash")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let summary = answered
+        .get("diff_summary")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match answered.get("revision").and_then(Value::as_u64) {
+        Some(revision) => Ok(format!("revision {revision} ({hash}): {summary}")),
+        None => Ok(format!("{hash}: {summary}")),
+    }
+}
+
+fn problem(reported: &Value) -> String {
+    let field = |name: &str| {
+        reported
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    format!("{}: {}: {}", field("path"), field("code"), field("message"))
+}
+
+/// Who an offline check runs as.
+///
+/// There is no authenticated subject offline and nothing is written, so the check runs as an admin and
+/// leaves the ownership rules to the push that reaches the cluster, which is the only one that can apply
+/// them to a real principal.
+fn offline_principal() -> ControlPrincipal {
+    ControlPrincipal {
+        subject: "offline".to_owned(),
+        control: Attributes::default(),
+        role: ControlRole::Admin,
+    }
+}
+
+/// Checks the contract against the config alone: every step but the breaking-change check, which needs the
+/// revisions a cluster holds.
+pub async fn offline(
+    config: &Path,
+    package: &str,
+    descriptor_set: &Bytes,
+    secrets: &SecretSource<'_>,
+) -> Result<String, ContractRefused> {
+    let checked = config_check::checked(config, Secrets::Skip, secrets)?;
+    let rules = Arc::new(ContractRules::new(
+        checked.policy,
+        checked.cel,
+        checked.config.listeners.clone(),
+    ));
+    let pipeline = ContractPipeline::new(Arc::clone(&rules), &checked.config.registry.ownership)
+        .map_err(ContractRefused::Ownership)?;
+    let backend = MemoryBackend::new(Arc::new(SystemClock));
+    let latest = LatestRevisions::new(rules);
+    let report = pipeline
+        .check(
+            &backend,
+            &latest,
+            &offline_principal(),
+            &PushRequest {
+                package: package.to_owned(),
+                descriptor_set: descriptor_set.clone(),
+                mode: PushMode::Normal,
+            },
+        )
+        .await?;
+    Ok(format!(
+        "{}: {}",
+        report.content_hash.as_str(),
+        report.change_summary()
+    ))
+}
+
+/// Calls the Admin API of the cluster at `url`.
+pub async fn through_control(
+    url: &str,
+    endpoint: ContractEndpoint,
+    package: &str,
+    descriptor_set: &Bytes,
+    mode: PushMode,
+    token: &str,
+) -> Result<String, ContractRefused> {
+    let endpoint_url = format!("{}{}", url.trim_end_matches('/'), endpoint.path());
+    let answered = reqwest::Client::new()
+        .post(&endpoint_url)
+        .bearer_auth(token)
+        .json(&upload(package, descriptor_set, mode))
+        .send()
+        .await
+        .map_err(|_unreachable| ContractRefused::Unreachable {
+            url: endpoint_url.clone(),
+        })?;
+    let status = answered.status().as_u16();
+    let body = answered
+        .text()
+        .await
+        .map_err(|_unreadable| ContractRefused::Unreachable { url: endpoint_url })?;
+    let answered: Value = serde_json::from_str(&body)
+        .map_err(|_not_json| ContractRefused::Unexpected { status, body })?;
+    accepted(status, &answered)
+}
+
 #[cfg(test)]
 #[path = "contract_test.rs"]
 mod contract_test;
