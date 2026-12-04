@@ -117,25 +117,24 @@ impl<'a> Attachments<'a> {
     /// attachment simply reads again.
     pub async fn poll(&self, attachment: &Attachment) -> Result<Waiting, AttachRefused> {
         let call_id = attachment.call_id();
-        match self.read(attachment).await? {
-            Step::ReachDeadline => {
-                let reached = reach_deadline(self.backend, call_id)
-                    .await
-                    .map_err(AttachRefused::Backend)?;
-                if reached == DeadlineReached::Stale {
-                    return Ok(self.read_again());
-                }
-                match self.read(attachment).await? {
-                    Step::ReachDeadline | Step::GaveUp | Step::Poll { .. } => Ok(self.read_again()),
-                    decided @ (Step::Completed(_) | Step::Decided(_)) => {
-                        self.answer(call_id, decided).await
-                    }
-                }
-            }
-            read @ (Step::Completed(_) | Step::Decided(_) | Step::GaveUp | Step::Poll { .. }) => {
-                self.answer(call_id, read).await
-            }
+        let read = self.read(attachment).await?;
+        if let Some(answer) = self.answer(call_id, &read).await? {
+            return Ok(Waiting::Answered(answer));
         }
+        if let Step::Poll { after } = read {
+            return Ok(Waiting::Poll { after });
+        }
+        let reached = reach_deadline(self.backend, call_id)
+            .await
+            .map_err(AttachRefused::Backend)?;
+        if reached == DeadlineReached::Stale {
+            return Ok(self.read_again());
+        }
+        let decided = self.read(attachment).await?;
+        Ok(match self.answer(call_id, &decided).await? {
+            Some(answer) => Waiting::Answered(answer),
+            None => self.read_again(),
+        })
     }
 
     /// Waits until the attachment has its answer.
@@ -155,14 +154,18 @@ impl<'a> Attachments<'a> {
         Ok(step(&found, attachment, now, self.poll_interval))
     }
 
-    /// The answer a step produced, reading the call's stored result where the answer is its response.
-    async fn answer(&self, call_id: CallId, step: Step) -> Result<Waiting, AttachRefused> {
+    /// What the step tells the attachment, reading the call's stored result where the answer is its response;
+    /// `None` while nothing answers it yet.
+    async fn answer(
+        &self,
+        call_id: CallId,
+        step: &Step,
+    ) -> Result<Option<Finished>, AttachRefused> {
         Ok(match step {
-            Step::Completed(outcome) => Waiting::Answered(self.finished(call_id, &outcome).await?),
-            Step::Decided(outcome) => Waiting::Answered(Finished::of_outcome(outcome)),
-            Step::GaveUp => Waiting::Answered(Finished::of_outcome(gave_up(call_id))),
-            Step::Poll { after } => Waiting::Poll { after },
-            Step::ReachDeadline => self.read_again(),
+            Step::Completed(outcome) => Some(self.finished(call_id, outcome).await?),
+            Step::Decided(outcome) => Some(Finished::of_outcome(outcome.clone())),
+            Step::GaveUp => Some(Finished::of_outcome(gave_up(call_id))),
+            Step::Poll { .. } | Step::ReachDeadline => None,
         })
     }
 
