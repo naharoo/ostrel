@@ -98,3 +98,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0071](0071-minimal-control-port-contract-check-and-push.md) | Minimal control port: contract check and push | Accepted; amends 0068; amended by 0073 |
 | [0072](0072-one-home-for-the-backends-shared-rules.md) | One home for the Backends' shared rules | Proposed |
 | [0073](0073-hardening-after-the-review-of-the-merged-m1-code.md) | Hardening after the review of the merged core, control and Redis code | Proposed; amends 0069 and 0071 |
+| [0074](0074-core-dispatch-and-group-selection.md) | Core dispatch: group selection, pre-claim outcomes and the reaper-driven path | Proposed |

@@ -97,6 +97,7 @@ Rules:
 | **Credits** | Number of additional invocations (or stream items) a receiver is willing to accept. |
 | **Dispatch** | How a call is routed: **Unicast** (one responder in one group) or **Broadcast** (one responder in each group of a membership snapshot). |
 | **Group selection** | For unicast: how the group is chosen: `ANY`, `PREFERRED`, `TARGETED`. |
+| **Candidate group** | A group that group selection may choose for a call: one its mode admits with ≥1 live registration, and with advertised credits > 0 unless no admitted group has any. |
 | **Branch** | In a broadcast, the part of the call delivered to one group. |
 | **Collect Policy** | How broadcast branch results determine call completion: `ALL`, `FIRST_OK`, `QUORUM(n)`. |
 | **Membership snapshot** | The set of groups with ≥1 live registration for an op at dispatch time. |
@@ -114,6 +115,8 @@ Rules:
 | **Current attempt** | The attempt of a call/branch whose number equals `current_attempt`, the number most recently assigned by first dispatch, a retry schedule or a redelivery. |
 | **Stopping** | State of a running attempt that Ostrel has decided to end (deadline, cancel, attempt/progress timeout, collect satisfied): cancel sent; ends when the handler stops or its lease is lost, optionally bounded by `stop_grace`. |
 | **Outcome** | How an attempt, a branch, or a call ended. |
+| **Pre-claim outcome** | The outcome of an attempt no responder claimed — `NO_RESPONDERS` or `OVERLOADED` — decided at dispatch, at queue expiry or at wait expiry. It is the attempt's outcome, which the retry algorithm then decides on. |
+| **Queue expiry** | When an unclaimed invocation leaves its queue (`queue_expires_at`), after which its attempt ends with a pre-claim outcome, unless the call's deadline has passed first. |
 | **Executed** | Whether a handler ran: `NO`, `YES`, `UNKNOWN`. |
 | **Deadline** | Absolute time by which a call must complete: `admitted_at + timeout`. |
 | **Attach** | Joining an existing call (by `call_id`, or via the dedup record of an idempotency key). |
