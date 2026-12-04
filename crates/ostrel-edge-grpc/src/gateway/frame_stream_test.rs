@@ -75,6 +75,31 @@ async fn a_caller_that_stopped_reading_is_gone() {
 }
 
 #[tokio::test]
+async fn the_last_frame_of_a_call_stream_reaches_the_caller_and_closes_it() {
+    let (sink, mut stream) = frame_channel::<InvokeServerFrame>();
+
+    sink.end_with(keepalive()).await;
+    drop(sink);
+
+    assert_eq!(
+        next_frame(&mut stream)
+            .await
+            .expect("a frame")
+            .expect("a frame, not a status"),
+        keepalive()
+    );
+    assert!(next_frame(&mut stream).await.is_none());
+}
+
+#[tokio::test]
+async fn the_last_frame_of_a_call_stream_whose_caller_is_gone_is_dropped() {
+    let (sink, stream) = frame_channel::<InvokeServerFrame>();
+    drop(stream);
+
+    sink.end_with(keepalive()).await;
+}
+
+#[tokio::test]
 async fn failing_a_call_stream_whose_caller_is_gone_changes_nothing() {
     let (sink, stream) = frame_channel::<InvokeServerFrame>();
     drop(stream);
