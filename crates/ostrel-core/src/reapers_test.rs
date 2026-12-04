@@ -4,26 +4,23 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::types::{
-    CallSelector, CallState, CancelRequest, Channel, Event, Expired, ExpiryId, ExpirySubject,
-    NodeInfo,
+    CallSelector, CallState, CancelRequest, Expired, ExpiryId, ExpirySubject, NodeInfo,
 };
-use ostrel_backend::{Backend as _, BackendError, Clock as _, ManualClock};
+use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, Ts};
+use ostrel_proto::identifiers::{Branch, CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::attachments::{Attachment, Attachments, Finished};
 use crate::call_authz::CallAuthz;
-use crate::call_deadline::DeadlineReached;
-use crate::dispatch::{Dispatched, PreClaimOutcome, QueueExpiry};
-use crate::jitter::IntervalJitter;
+use crate::dispatch::GroupDraw;
 use crate::node_clock::NodeClock;
 use crate::node_lease::{LEASE_TTL, NodeLease};
-use crate::stop_grace::StopGraceEnded;
-use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
+use crate::subscriptions::Subscriptions;
+use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
-    CREATE, CallFixture, CallSettings, authz_defaults, cel_compiler, config, local_clock, op,
+    CallFixture, CallSettings, authz_defaults, cel_compiler, config, local_clock, new_call,
 };
 
 /// The dispatch grace of the fixture's call, after which its watchdog is due.
@@ -281,13 +278,12 @@ async fn the_queue_reaper_ends_the_attempt_of_an_invocation_nobody_claimed() {
     assert_eq!(pass.failed, 0);
     assert_eq!(
         node.outcome(),
-        Some(outcome_of(
-            OutcomeCode::Overloaded,
-            Executed::No,
-            1,
-            node.call_id()
-        )),
-        "a group that could have claimed it has a live registration"
+        Some(Outcome {
+            code: OutcomeCode::Overloaded.into(),
+            ..Outcome::default()
+        }),
+        "a group that could have claimed it has a live registration; the Backend fills in the call id, \
+         the attempts made and whether the call executed"
     );
     assert_eq!(node.fixture.attempt_entry(ExpiryKind::Queue), None);
 }
@@ -401,10 +397,7 @@ async fn a_pass_claims_at_most_the_reaper_batch_and_hides_what_it_claimed() {
     let node = Node::admitted(CallSettings::default()).await;
     node.fixture
         .backend
-        .admit(crate::test_support::new_call(
-            CallSettings::default(),
-            node.fixture.clock.now(),
-        ))
+        .admit(new_call(CallSettings::default(), node.fixture.clock.now()))
         .await
         .expect("the second test call is admitted");
     node.advance(PAST_THE_DEADLINE);
@@ -624,16 +617,13 @@ async fn a_pass_counts_the_entry_it_could_not_handle_and_handles_the_rest() {
     let node = Node::admitted(CallSettings::default()).await;
     node.fixture
         .backend
-        .admit(crate::test_support::new_call(
-            CallSettings::default(),
-            node.fixture.clock.now(),
-        ))
+        .admit(new_call(CallSettings::default(), node.fixture.clock.now()))
         .await
         .expect("the second test call is admitted");
     node.advance(PAST_THE_DEADLINE);
     node.fixture
         .backend
-        .script_resolves([crate::test_backend::TransitionReply::NotExecuted]);
+        .script_resolves([TransitionReply::NotExecuted]);
 
     let pass = node
         .reapers()
@@ -794,7 +784,8 @@ async fn every_expiry_fires_and_a_waiting_party_converges_without_any_notificati
         "the watchdog dispatched the call and the queue expiry ended it, with nothing but polling"
     );
     assert_eq!(
-        node.fixture.backend.published(),
-        Vec::<(Channel, Event)>::new()
+        Subscriptions::of_node(node.fixture.backend.capabilities(), node.fixture.node_id).always(),
+        Vec::new(),
+        "a node on this Backend subscribes to nothing, so only its own reads can reach it"
     );
 }
