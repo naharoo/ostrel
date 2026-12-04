@@ -1,10 +1,14 @@
 //! The use cases of the call lifecycle.
 
 pub mod admission;
+pub mod attachments;
+pub mod call_deadline;
+pub mod cancellation;
 pub mod dispatch;
 pub mod node_clock;
 pub mod policy_snapshot;
 pub mod responders;
+pub mod stop_grace;
 pub mod supported_semantics;
 
 #[cfg(test)]

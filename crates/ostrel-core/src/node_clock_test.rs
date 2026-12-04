@@ -159,3 +159,37 @@ async fn follow_refreshes_every_interval_and_survives_a_failed_refresh() {
 fn backend_time_is_refreshed_every_ten_seconds() {
     assert_eq!(BACKEND_TIME_REFRESH_INTERVAL, Duration::from_secs(10));
 }
+
+/// The largest instant Backend time holds.
+const LAST_MICROS: i64 = 253_402_300_799_999_999;
+
+#[test]
+fn an_instant_after_a_duration_counts_its_whole_microseconds() {
+    assert_eq!(
+        instant_after(ts(LOCAL_START_MICROS), Duration::from_millis(1500)),
+        Some(ts(LOCAL_START_MICROS + 1_500_000))
+    );
+    assert_eq!(
+        instant_after(ts(LOCAL_START_MICROS), Duration::from_nanos(1999)),
+        Some(ts(LOCAL_START_MICROS + 1)),
+        "a fraction of a microsecond is not time the Backend can hold"
+    );
+}
+
+#[test]
+fn an_instant_after_no_time_at_all_is_the_instant_itself() {
+    assert_eq!(
+        instant_after(ts(LOCAL_START_MICROS), Duration::ZERO),
+        Some(ts(LOCAL_START_MICROS))
+    );
+}
+
+#[test]
+fn an_instant_beyond_the_backend_time_range_is_no_instant() {
+    assert_eq!(instant_after(ts(LAST_MICROS), Duration::from_micros(1)), None);
+    assert_eq!(
+        instant_after(ts(LOCAL_START_MICROS), Duration::from_secs(u64::MAX)),
+        None,
+        "a duration whose microseconds no instant can hold reaches beyond the range too"
+    );
+}

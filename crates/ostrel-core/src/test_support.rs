@@ -13,15 +13,23 @@ use ostrel_auth::client::{
     SigningKeySet,
 };
 use ostrel_auth::tenancy::TenantExpression;
-use ostrel_backend::ManualClock;
-use ostrel_backend::types::{Revision, RevisionMeta, RevisionNumber};
+use ostrel_backend::types::{
+    CallRecord, ClaimId, ClaimRequest, DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, NewCall,
+    Registration, Revision, RevisionMeta, RevisionNumber, SessionId, Target,
+};
+use ostrel_backend::{Backend as _, Clock as _, ManualClock};
 use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
     ClusterConfig, ConfigDuration, ListenerConfig, SecretRef, SecretSource,
 };
 use ostrel_proto::canonical_descriptor_set::canonicalize;
-use ostrel_proto::identifiers::{OpId, Ts};
+use ostrel_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
+};
+use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
@@ -408,6 +416,210 @@ pub(crate) fn tenant_expression() -> TenantExpression {
 pub(crate) fn authz_defaults() -> AuthzDefaultRules {
     AuthzDefaultRules::compile(&cel_compiler(), &config().auth.authz)
         .expect("test authz defaults compile")
+}
+
+/// The settings of a test call that the lifecycle after its admission reads from its record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CallSettings {
+    pub(crate) timeout: Duration,
+    /// How long a stopping attempt of the call may run before it counts as gone; none for the strict bound.
+    pub(crate) stop_grace: Option<Duration>,
+    pub(crate) result_retention: Duration,
+}
+
+impl Default for CallSettings {
+    /// A call with the built-in timeout, no stop grace and a result kept for an hour.
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+            stop_grace: None,
+            result_retention: Duration::from_secs(3600),
+        }
+    }
+}
+
+/// The op every call of the lifecycle fixtures invokes.
+pub(crate) const CREATE: &str = "acme.orders.v1.Orders/Create";
+
+/// A call of `Create` the Backend holds, with the group and Session a responder claims it from.
+pub(crate) struct CallFixture {
+    pub(crate) backend: FakeBackend,
+    /// The Backend's clock, which a test advances to reach a deadline or a grace.
+    pub(crate) clock: Arc<ManualClock>,
+    pub(crate) call_id: CallId,
+    pub(crate) deadline: Ts,
+    pub(crate) attempt: AttemptRef,
+    pub(crate) session: SessionId,
+    pub(crate) node_id: NodeId,
+}
+
+impl CallFixture {
+    /// A call the Backend admitted and nothing dispatched yet.
+    pub(crate) async fn admitted(settings: CallSettings) -> Self {
+        let fixture = Self::new(settings).await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// A call whose invocation waits in the queue of `eu`, unclaimed.
+    pub(crate) async fn queued(settings: CallSettings) -> Self {
+        let fixture = Self::new(settings).await;
+        fixture.enqueue().await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// A call whose attempt a responder claimed and still holds.
+    pub(crate) async fn running(settings: CallSettings) -> Self {
+        let fixture = Self::new(settings).await;
+        fixture.enqueue().await;
+        let invocations = fixture
+            .backend
+            .claim_invocations(ClaimRequest {
+                claim_id: ClaimId::try_from("claim-1").expect("the test claim id is not empty"),
+                reg_id: RegId::generate(),
+                session_id: fixture.session.clone(),
+                node_id: fixture.node_id,
+                max: 1,
+                lease_ttl: Duration::from_secs(30),
+            })
+            .await
+            .expect("the test claim is answered");
+        assert_eq!(
+            invocations.len(),
+            1,
+            "the responder claims the queued invocation"
+        );
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// The entry of `kind` about the call, while the expiry index holds one.
+    pub(crate) fn call_entry(&self, kind: ExpiryKind) -> Option<(ExpiryId, Ts)> {
+        self.backend
+            .expiry_entry(kind, &ExpirySubject::Call(self.call_id))
+    }
+
+    /// The entry of `kind` about the call's attempt, while the expiry index holds one.
+    pub(crate) fn attempt_entry(&self, kind: ExpiryKind) -> Option<(ExpiryId, Ts)> {
+        self.backend
+            .expiry_entry(kind, &ExpirySubject::Attempt(self.attempt.clone()))
+    }
+
+    /// The call's record, as every node reads it.
+    pub(crate) async fn record(&self) -> CallRecord {
+        self.backend
+            .call(&self.call_id)
+            .await
+            .expect("the fake Backend answers the record")
+            .expect("the test call has a record")
+    }
+
+    async fn new(settings: CallSettings) -> Self {
+        let clock = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&clock));
+        let session = SessionId::try_from("session-1").expect("the test session id is not empty");
+        let node_id = NodeId::generate();
+        let reg_id = RegId::generate();
+        backend
+            .register(Registration {
+                reg_id,
+                session_id: session.clone(),
+                node_id,
+                group: group(),
+                ops: vec![op(CREATE)],
+                capacity: 1,
+                labels: BTreeMap::new(),
+                lease_ttl: Duration::from_secs(30),
+            })
+            .await
+            .expect("the test registration is accepted");
+        let call = new_call(settings, clock.now());
+        let call_id = call.call_id;
+        let deadline = call.deadline;
+        backend
+            .admit(call)
+            .await
+            .expect("the test call is admitted");
+        Self {
+            backend,
+            clock,
+            call_id,
+            deadline,
+            attempt: AttemptRef {
+                call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::FIRST,
+            },
+            session,
+            node_id,
+        }
+    }
+
+    async fn enqueue(&self) {
+        self.backend
+            .dispatch(
+                &self.call_id,
+                DispatchSpec {
+                    target: Target::Group {
+                        branch: Branch::Unicast,
+                        group: group(),
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at: self.deadline,
+                    avoid_session: None,
+                    collect: None,
+                },
+            )
+            .await
+            .expect("the test call is queued");
+    }
+}
+
+/// The one group the lifecycle fixtures serve `Create` from.
+pub(crate) fn group() -> GroupName {
+    "eu".parse().expect("the test group name is valid")
+}
+
+/// A call of `Create` as the Backend stores it, admitted at `admitted_at` with `settings`.
+pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
+    let call_id = CallId::generate();
+    NewCall {
+        call_id,
+        op: op(CREATE),
+        record: CallRecordInit {
+            call_id: call_id.to_string(),
+            op_id: CREATE.to_owned(),
+            contract: "acme.orders.v1".to_owned(),
+            revision: 1,
+            exchange_pattern: ExchangePattern::RequestResponse.into(),
+            policy: Some(PolicySnapshot {
+                dispatch: Dispatch::Unicast.into(),
+                timeout_ms: milliseconds(settings.timeout),
+                result_retention_ms: milliseconds(settings.result_retention),
+                ..PolicySnapshot::default()
+            }),
+            stop_grace_ms: settings.stop_grace.map_or(0, milliseconds),
+            ..CallRecordInit::default()
+        },
+        deadline: Ts::try_from(
+            admitted_at
+                .unix_micros()
+                .checked_add(
+                    i64::try_from(settings.timeout.as_micros())
+                        .expect("the test timeout fits in microseconds"),
+                )
+                .expect("the test deadline stays in range"),
+        )
+        .expect("the test deadline is valid"),
+        dispatch_grace: Duration::from_secs(5),
+        dedup: None,
+        quotas: Vec::new(),
+    }
+}
+
+fn milliseconds(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).expect("a test duration fits in milliseconds")
 }
 
 pub(crate) fn local_clock() -> Arc<ManualClock> {
