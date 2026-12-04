@@ -9,10 +9,9 @@ pub mod op_expressions;
 pub mod op_resolution;
 pub mod rejection;
 pub mod request_payload;
-pub mod supported_semantics;
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
@@ -41,10 +40,10 @@ use crate::admission::op_expressions::{
 use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolve_op};
 use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_payload::validate_request;
-use crate::admission::supported_semantics::check_supported_semantics;
 use crate::dispatch::GroupSelection;
-use crate::node_clock::NodeClock;
+use crate::node_clock::{NodeClock, system_time};
 use crate::policy_snapshot::policy_snapshot;
+use crate::supported_semantics::check_supported_semantics;
 
 /// A call as the edge hands it to the core.
 #[derive(Clone)]
@@ -309,17 +308,6 @@ fn deadline(admitted_at: Ts, timeout: Duration) -> Result<Ts, AdmissionError> {
         .and_then(|micros| Ts::try_from(micros).ok())
         .ok_or(Rejection::DeadlineUnrepresentable)?;
     Ok(deadline)
-}
-
-/// The system time of a Backend time instant.
-#[expect(
-    clippy::expect_used,
-    reason = "Ts::try_from rejects an instant before the Unix epoch, so its micros are never negative"
-)]
-fn system_time(ts: Ts) -> SystemTime {
-    let micros = u64::try_from(ts.unix_micros())
-        .expect("a Ts is never before the Unix epoch, which its only constructor rejects");
-    SystemTime::UNIX_EPOCH + Duration::from_micros(micros)
 }
 
 #[cfg(test)]
