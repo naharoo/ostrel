@@ -1,0 +1,548 @@
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use tokio::time::{Duration, advance};
+
+use super::*;
+use crate::config::ClientSecret;
+
+const ASSERTION_FILE: &str = "/var/run/secrets/ostrel/token";
+const CLIENT: &str = "legacy-batch";
+
+/// A token endpoint and an assertion file a test programs: what each fetch reads and answers, and what it was
+/// asked.
+#[derive(Default)]
+struct FakeEndpoint {
+    files: Mutex<BTreeMap<PathBuf, io::Result<Vec<u8>>>>,
+    answers: Mutex<Vec<Result<EndpointAnswer, TokenError>>>,
+    reads: Mutex<Vec<PathBuf>>,
+    grants: Mutex<Vec<TokenForm>>,
+}
+
+impl FakeEndpoint {
+    fn projecting(self, path: &str, assertion: &str) -> Self {
+        self.files
+            .lock()
+            .expect("the test's own files")
+            .insert(PathBuf::from(path), Ok(assertion.as_bytes().to_vec()));
+        self
+    }
+
+    fn refusing_to_read(self, path: &str, error: io::ErrorKind) -> Self {
+        self.files
+            .lock()
+            .expect("the test's own files")
+            .insert(PathBuf::from(path), Err(io::Error::from(error)));
+        self
+    }
+
+    /// The answers the endpoint gives, in order; the last one is repeated once they run out.
+    fn answering(self, answers: Vec<Result<EndpointAnswer, TokenError>>) -> Self {
+        *self.answers.lock().expect("the test's own answers") = answers;
+        self
+    }
+
+    fn issuing(self, token: &str, lifetime_seconds: u64) -> Self {
+        self.answering(vec![Ok(issued(token, lifetime_seconds))])
+    }
+
+    fn grants(&self) -> Vec<TokenForm> {
+        self.grants.lock().expect("the test's own grants").clone()
+    }
+
+    fn reads(&self) -> Vec<PathBuf> {
+        self.reads.lock().expect("the test's own reads").clone()
+    }
+
+    fn source(self: Arc<Self>) -> TokenSource {
+        let files = Arc::clone(&self);
+        let endpoint = self;
+        TokenSource {
+            read_file: Arc::new(move |path| {
+                let files = Arc::clone(&files);
+                Box::pin(async move {
+                    files
+                        .reads
+                        .lock()
+                        .expect("the test's own reads")
+                        .push(path.clone());
+                    match files.files.lock().expect("the test's own files").get(&path) {
+                        Some(Ok(contents)) => Ok(contents.clone()),
+                        Some(Err(error)) => Err(io::Error::from(error.kind())),
+                        None => Err(io::Error::from(io::ErrorKind::NotFound)),
+                    }
+                })
+            }),
+            ask: Arc::new(move |form| {
+                let endpoint = Arc::clone(&endpoint);
+                Box::pin(async move {
+                    endpoint
+                        .grants
+                        .lock()
+                        .expect("the test's own grants")
+                        .push(form);
+                    let mut answers = endpoint.answers.lock().expect("the test's own answers");
+                    let answer = if answers.len() > 1 {
+                        answers.remove(0)
+                    } else {
+                        answers
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| Err(TokenError::UnexpectedStatus { status: 503 }))
+                    };
+                    answer
+                })
+            }),
+        }
+    }
+}
+
+fn issued(token: &str, lifetime_seconds: u64) -> EndpointAnswer {
+    answered(
+        200,
+        &format!(
+            r#"{{"access_token": "{token}", "token_type": "Bearer", "expires_in": {lifetime_seconds}}}"#
+        ),
+    )
+}
+
+fn answered(status: u16, body: &str) -> EndpointAnswer {
+    EndpointAnswer {
+        status,
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+fn client_secret_credentials() -> Credentials {
+    Credentials::ClientSecret {
+        client_id: CLIENT.parse().expect("the test's own client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("the test's own secret"),
+    }
+}
+
+fn federated_credentials(client_id: Option<&str>) -> Credentials {
+    Credentials::Federation {
+        assertion_file: PathBuf::from(ASSERTION_FILE),
+        client_id: client_id.map(|id| id.parse().expect("the test's own client id")),
+    }
+}
+
+fn tokens(credentials: Credentials, endpoint: &Arc<FakeEndpoint>) -> ClientTokens {
+    ClientTokens::new(credentials, Arc::clone(endpoint).source())
+}
+
+fn fields(form: &TokenForm) -> Vec<(&'static str, String)> {
+    form.fields().to_vec()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_fetches_its_token_before_its_first_rpc() -> Result<(), TokenError> {
+    let endpoint = Arc::new(FakeEndpoint::default().issuing("at-1", 900));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    let token = tokens.token().await?;
+
+    assert_eq!(token.expose(), "at-1");
+    assert_eq!(endpoint.grants().len(), 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_keeps_its_token_until_two_thirds_of_its_lifetime_have_passed()
+-> Result<(), TokenError> {
+    let endpoint = Arc::new(
+        FakeEndpoint::default().answering(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]),
+    );
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    assert_eq!(tokens.token().await?.expose(), "at-1");
+    advance(Duration::from_secs(599)).await;
+    assert_eq!(tokens.token().await?.expose(), "at-1", "599s of 900s");
+    assert_eq!(endpoint.grants().len(), 1, "one fetch before two thirds");
+
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(tokens.token().await?.expose(), "at-2", "600s of 900s");
+    assert_eq!(endpoint.grants().len(), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renewed_token_is_kept_for_its_own_lifetime() -> Result<(), TokenError> {
+    let endpoint = Arc::new(FakeEndpoint::default().answering(vec![
+        Ok(issued("at-1", 900)),
+        Ok(issued("at-2", 30)),
+        Ok(issued("at-3", 30)),
+    ]));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    assert_eq!(tokens.token().await?.expose(), "at-1");
+    advance(Duration::from_secs(600)).await;
+    assert_eq!(tokens.token().await?.expose(), "at-2");
+    advance(Duration::from_secs(19)).await;
+    assert_eq!(tokens.token().await?.expose(), "at-2", "19s of 30s");
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(tokens.token().await?.expose(), "at-3", "20s of 30s");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_federated_client_reads_its_assertion_at_every_fetch() -> Result<(), TokenError> {
+    let endpoint = Arc::new(
+        FakeEndpoint::default()
+            .projecting(ASSERTION_FILE, "projected-1")
+            .answering(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]),
+    );
+    let tokens = tokens(federated_credentials(None), &endpoint);
+
+    tokens.token().await?;
+    let reprojected = Arc::clone(&endpoint).projecting(ASSERTION_FILE, "projected-2");
+    advance(Duration::from_secs(600)).await;
+    tokens.token().await?;
+
+    assert_eq!(
+        reprojected.reads(),
+        vec![PathBuf::from(ASSERTION_FILE), PathBuf::from(ASSERTION_FILE)]
+    );
+    let grants = reprojected.grants();
+    assert_eq!(
+        fields(&grants[0]),
+        vec![
+            ("grant_type", "client_credentials".to_owned()),
+            (
+                "client_assertion_type",
+                "urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_owned()
+            ),
+            ("client_assertion", "projected-1".to_owned()),
+        ]
+    );
+    assert_eq!(
+        fields(&grants[1]),
+        vec![
+            ("grant_type", "client_credentials".to_owned()),
+            (
+                "client_assertion_type",
+                "urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_owned()
+            ),
+            ("client_assertion", "projected-2".to_owned()),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_federated_client_that_names_itself_sends_its_client_id() -> Result<(), TokenError> {
+    let endpoint = Arc::new(
+        FakeEndpoint::default()
+            .projecting(ASSERTION_FILE, "projected")
+            .issuing("at-1", 900),
+    );
+    let tokens = tokens(federated_credentials(Some(CLIENT)), &endpoint);
+
+    tokens.token().await?;
+
+    assert_eq!(
+        fields(&endpoint.grants()[0]),
+        vec![
+            ("grant_type", "client_credentials".to_owned()),
+            (
+                "client_assertion_type",
+                "urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_owned()
+            ),
+            ("client_assertion", "projected".to_owned()),
+            ("client_id", CLIENT.to_owned()),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_with_a_secret_sends_its_id_and_its_secret() -> Result<(), TokenError> {
+    let endpoint = Arc::new(FakeEndpoint::default().issuing("at-1", 900));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    tokens.token().await?;
+
+    assert_eq!(
+        fields(&endpoint.grants()[0]),
+        vec![
+            ("grant_type", "client_credentials".to_owned()),
+            ("client_id", CLIENT.to_owned()),
+            ("client_secret", "s3cr3t".to_owned()),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_grant_prints_the_fields_it_carries_and_none_of_their_values() -> Result<(), TokenError> {
+    let endpoint = Arc::new(FakeEndpoint::default().issuing("at-1", 900));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    tokens.token().await?;
+
+    let printed = format!("{:?}", endpoint.grants()[0]);
+    assert_eq!(
+        printed,
+        "TokenForm([\"grant_type\", \"client_id\", \"client_secret\"])"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_assertion_that_cannot_be_read_is_reported_with_the_file_it_was_read_from() {
+    let endpoint = Arc::new(
+        FakeEndpoint::default()
+            .refusing_to_read(ASSERTION_FILE, io::ErrorKind::PermissionDenied)
+            .issuing("at-1", 900),
+    );
+    let tokens = tokens(federated_credentials(None), &endpoint);
+
+    let refused = tokens
+        .token()
+        .await
+        .expect_err("the assertion is unreadable");
+
+    assert_eq!(
+        refused.to_string(),
+        "cannot read the client assertion from `/var/run/secrets/ostrel/token`"
+    );
+    assert_eq!(endpoint.grants().len(), 0, "nothing is sent");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_assertion_that_is_empty_is_reported() {
+    let endpoint = Arc::new(
+        FakeEndpoint::default()
+            .projecting(ASSERTION_FILE, "")
+            .issuing("at-1", 900),
+    );
+    let tokens = tokens(federated_credentials(None), &endpoint);
+
+    let refused = tokens.token().await.expect_err("the assertion is empty");
+
+    assert_eq!(
+        refused.to_string(),
+        "the client assertion in `/var/run/secrets/ostrel/token` is empty"
+    );
+    assert_eq!(endpoint.grants().len(), 0, "nothing is sent");
+}
+
+#[tokio::test(start_paused = true)]
+async fn credentials_the_endpoint_refuses_are_reported_with_its_reason() {
+    let endpoint = Arc::new(FakeEndpoint::default().answering(vec![Ok(answered(
+        401,
+        r#"{"error": "invalid_client", "error_description": "the client is unknown"}"#,
+    ))]));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    let refused = tokens
+        .token()
+        .await
+        .expect_err("the credentials are refused");
+
+    assert_eq!(
+        refused.to_string(),
+        "the token endpoint refused the client's credentials: invalid_client: the client is unknown"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_without_a_description_is_reported_by_its_error_alone() {
+    let endpoint = Arc::new(
+        FakeEndpoint::default()
+            .answering(vec![Ok(answered(400, r#"{"error": "invalid_request"}"#))]),
+    );
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    let refused = tokens.token().await.expect_err("the request is refused");
+
+    assert_eq!(
+        refused.to_string(),
+        "the token endpoint refused the client's credentials: invalid_request"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_that_names_no_error_is_reported_by_its_status() {
+    let endpoint =
+        Arc::new(FakeEndpoint::default().answering(vec![Ok(answered(400, "Bad Request"))]));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    let refused = tokens.token().await.expect_err("the request is refused");
+
+    assert_eq!(
+        refused,
+        TokenError::UnexpectedStatus { status: 400 },
+        "{refused}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_status_that_is_no_token_answer_is_reported() {
+    let endpoint =
+        Arc::new(FakeEndpoint::default().answering(vec![Ok(answered(503, "Service Unavailable"))]));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    let refused = tokens.token().await.expect_err("503 issues no token");
+
+    assert_eq!(refused, TokenError::UnexpectedStatus { status: 503 });
+    assert_eq!(
+        refused.to_string(),
+        "the token endpoint answered 503, which is no token response"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_the_sdk_cannot_read_is_reported_without_quoting_it() {
+    let endpoint =
+        Arc::new(FakeEndpoint::default().answering(vec![Ok(answered(200, "at-1 is the token"))]));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    let refused = tokens.token().await.expect_err("the answer is unreadable");
+
+    assert_eq!(
+        refused,
+        TokenError::Malformed(MalformedTokenResponse::Unreadable)
+    );
+    assert_eq!(
+        refused.to_string(),
+        "the token endpoint's answer is no token response: it cannot be read as one"
+    );
+    assert!(
+        !refused.to_string().contains("at-1"),
+        "an answer holds a token, so its text never reaches an error: {refused}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_with_no_access_token_is_reported() {
+    let endpoint = Arc::new(
+        FakeEndpoint::default().answering(vec![Ok(answered(200, r#"{"expires_in": 900}"#))]),
+    );
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    assert_eq!(
+        tokens.token().await.expect_err("there is no token"),
+        TokenError::Malformed(MalformedTokenResponse::NoAccessToken)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_with_an_empty_access_token_is_reported() {
+    let endpoint = Arc::new(FakeEndpoint::default().answering(vec![Ok(answered(
+        200,
+        r#"{"access_token": "", "expires_in": 900}"#,
+    ))]));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    assert_eq!(
+        tokens.token().await.expect_err("the token is empty"),
+        TokenError::Malformed(MalformedTokenResponse::EmptyAccessToken)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_says_nothing_about_a_lifetime_is_reported() {
+    let endpoint = Arc::new(
+        FakeEndpoint::default().answering(vec![Ok(answered(200, r#"{"access_token": "at-1"}"#))]),
+    );
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    assert_eq!(
+        tokens
+            .token()
+            .await
+            .expect_err("nothing says when to renew"),
+        TokenError::Malformed(MalformedTokenResponse::NoLifetime)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_whose_token_lives_for_no_time_is_reported() {
+    let endpoint = Arc::new(FakeEndpoint::default().answering(vec![Ok(answered(
+        200,
+        r#"{"access_token": "at-1", "expires_in": 0}"#,
+    ))]));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    assert_eq!(
+        tokens.token().await.expect_err("the token is expired"),
+        TokenError::Malformed(MalformedTokenResponse::ZeroLifetime)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_carrying_more_than_a_token_response_needs_is_accepted() -> Result<(), TokenError>
+{
+    let endpoint = Arc::new(FakeEndpoint::default().answering(vec![Ok(answered(
+        200,
+        r#"{"access_token": "at-1", "token_type": "Bearer", "expires_in": 900, "scope": "all"}"#,
+    ))]));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    assert_eq!(tokens.token().await?.expose(), "at-1");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreachable_token_endpoint_is_reported() {
+    let endpoint = Arc::new(FakeEndpoint::default().answering(vec![Err(
+        TokenError::endpoint_unreachable(io::Error::from(io::ErrorKind::ConnectionRefused)),
+    )]));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    let refused = tokens
+        .token()
+        .await
+        .expect_err("the endpoint is unreachable");
+
+    assert_eq!(
+        refused.to_string(),
+        "the token endpoint cannot be reached: connection refused"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn renewing_a_token_makes_the_next_ask_fetch_one() -> Result<(), TokenError> {
+    let endpoint = Arc::new(
+        FakeEndpoint::default().answering(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]),
+    );
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    assert_eq!(tokens.token().await?.expose(), "at-1");
+    tokens.renew();
+
+    assert_eq!(tokens.token().await?.expose(), "at-2");
+    assert_eq!(endpoint.grants().len(), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_access_token_never_prints_itself() -> Result<(), TokenError> {
+    let endpoint = Arc::new(FakeEndpoint::default().issuing("at-1", 900));
+    let tokens = tokens(client_secret_credentials(), &endpoint);
+
+    let token = tokens.token().await?;
+
+    assert_eq!(format!("{token:?}"), "AccessToken(<redacted>)");
+    Ok(())
+}
+
+#[test]
+fn a_token_is_renewed_once_two_thirds_of_its_lifetime_have_passed() {
+    assert_eq!(
+        renew_after(Duration::from_secs(900)),
+        Duration::from_secs(600)
+    );
+    assert_eq!(renew_after(Duration::from_secs(3)), Duration::from_secs(2));
+    assert_eq!(
+        renew_after(Duration::from_secs(1)),
+        Duration::from_millis(666)
+    );
+    assert_eq!(renew_after(Duration::ZERO), Duration::ZERO);
+    assert_eq!(
+        renew_after(Duration::MAX),
+        Duration::MAX / 3 * 2,
+        "the longest lifetime has a renewal point of its own"
+    );
+}
