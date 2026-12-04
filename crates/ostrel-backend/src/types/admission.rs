@@ -188,6 +188,14 @@ pub enum CancelReasonError {
     TooLong { characters: usize },
 }
 
+impl From<TtlError> for crate::BackendError {
+    fn from(error: TtlError) -> Self {
+        Self::Invalid {
+            detail: error.to_string(),
+        }
+    }
+}
+
 impl CancelReason {
     pub fn as_str(&self) -> &str {
         &self.0
@@ -217,8 +225,12 @@ pub enum TtlError {
     Zero,
     #[error("a ttl of {ttl:?} is not a whole number of microseconds")]
     NotWholeMicroseconds { ttl: Duration },
+    #[error("a ttl of {ttl:?} is longer than the backend time range")]
+    TooLong { ttl: Duration },
     #[error("a ttl of {ttl:?} from {from} ends beyond the backend time range")]
     OutOfRange { from: Ts, ttl: Duration },
+    #[error("a ttl of {ttl:?} from {from} ends beyond the backend time range")]
+    EndsBeyondRange { from: Ts, ttl: Duration },
 }
 
 impl Ttl {
@@ -234,6 +246,18 @@ impl Ttl {
 
     pub fn micros(self) -> u128 {
         self.0.as_micros()
+    }
+
+    pub fn within_range(ttl: Duration, maximum_micros: u128) -> Result<Self, TtlError> {
+        let ttl = Self::new(ttl)?;
+        if ttl.micros() > maximum_micros {
+            return Err(TtlError::TooLong { ttl: ttl.0 });
+        }
+        Ok(ttl)
+    }
+
+    pub fn duration(self) -> Duration {
+        self.0
     }
 }
 

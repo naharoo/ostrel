@@ -94,7 +94,7 @@ impl ExpiryClaim {
         Ok(Self {
             kind,
             batch,
-            claim_ttl: Ttl::new(claim_ttl)?,
+            claim_ttl: crate::ttl::ttl(claim_ttl)?,
         })
     }
 
@@ -119,7 +119,7 @@ impl ExpiryClaim {
                 }
                 Ok(claimed)
             }
-            "beyond_time_range" => Err(self.claim_ttl.beyond_range(&mut reply)),
+            "beyond_time_range" => Err(crate::ttl::beyond_range(self.claim_ttl, &mut reply)),
             _ => Err(reply.unknown_tag(&tag)),
         }
     }

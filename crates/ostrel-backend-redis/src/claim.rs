@@ -49,7 +49,7 @@ impl<'r> Claiming<'r> {
         }
         Ok(Self {
             request,
-            lease_ttl: Ttl::new(request.lease_ttl)?,
+            lease_ttl: crate::ttl::ttl(request.lease_ttl)?,
         })
     }
 
@@ -85,7 +85,7 @@ impl<'r> Claiming<'r> {
                 claim_id: self.request.claim_id.clone(),
             }
             .into()),
-            "beyond_time_range" => Err(self.lease_ttl.beyond_range(&mut reply)),
+            "beyond_time_range" => Err(crate::ttl::beyond_range(self.lease_ttl, &mut reply)),
             _ => Err(reply.unknown_tag(&tag)),
         }
     }

@@ -64,7 +64,7 @@ impl<'r> Registering<'r> {
         }
         Ok(Self {
             registration,
-            lease_ttl: Ttl::new(registration.lease_ttl)?,
+            lease_ttl: crate::ttl::ttl(registration.lease_ttl)?,
         })
     }
 
@@ -95,7 +95,7 @@ impl<'r> Registering<'r> {
                 reg_id: self.registration.reg_id,
             }
             .into()),
-            "beyond_time_range" => Err(self.lease_ttl.beyond_range(&mut reply)),
+            "beyond_time_range" => Err(crate::ttl::beyond_range(self.lease_ttl, &mut reply)),
             _ => Err(reply.unknown_tag(&tag)),
         }
     }

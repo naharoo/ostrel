@@ -18,7 +18,7 @@ impl<'e> Renewing<'e> {
     pub(crate) fn new(entries: &'e [AttemptProgress]) -> Result<Self, TtlError> {
         let lease_ttls = entries
             .iter()
-            .map(|entry| Ttl::new(entry.lease_ttl))
+            .map(|entry| crate::ttl::ttl(entry.lease_ttl))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             entries,
@@ -75,7 +75,7 @@ impl<'e> Renewing<'e> {
                     .ok_or_else(|| {
                         reply.unexpected("the number of a heartbeat entry", &Value::Int(number))
                     })?;
-                Err(lease_ttl.beyond_range(&mut reply))
+                Err(crate::ttl::beyond_range(*lease_ttl, &mut reply))
             }
             _ => Err(reply.unknown_tag(&tag)),
         }

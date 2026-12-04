@@ -132,7 +132,7 @@ impl<'c> Admitting<'c> {
             });
         }
         let dispatch_grace =
-            Ttl::new(call.dispatch_grace).map_err(AdmissionError::DispatchGrace)?;
+            crate::ttl::ttl(call.dispatch_grace).map_err(AdmissionError::DispatchGrace)?;
         Ok(Self {
             call,
             dispatch_grace,
@@ -191,7 +191,7 @@ impl<'c> Admitting<'c> {
                     Err(AdmissionError::Reused { call_id }.into())
                 }
             }
-            "beyond_time_range" => Err(self.dispatch_grace.beyond_range(&mut reply)),
+            "beyond_time_range" => Err(crate::ttl::beyond_range(self.dispatch_grace, &mut reply)),
             _ => Err(reply.unknown_tag(&tag)),
         }
     }
