@@ -1,0 +1,430 @@
+use std::time::Duration;
+
+use ostrel_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
+
+use super::*;
+
+fn outcome(code: OutcomeCode) -> Outcome {
+    Outcome {
+        code: code.into(),
+        executed: Executed::Unknown.into(),
+        attempts: 1,
+        ..Outcome::default()
+    }
+}
+
+fn ended(outcome: Outcome, payload: &[u8]) -> Final {
+    Final {
+        outcome: Some(outcome),
+        payload: payload.to_vec(),
+        branches: Vec::new(),
+    }
+}
+
+fn insufficient_stock() -> AppError {
+    AppError {
+        r#type: "acme.orders.v1.InsufficientStock".to_owned(),
+        payload: b"the error".to_vec(),
+        retryable: true,
+        message: "only 2 left".to_owned(),
+    }
+}
+
+/// Every outcome code that is neither a response nor an error the op declares.
+const FAILURES: [OutcomeCode; 14] = [
+    OutcomeCode::Rejected,
+    OutcomeCode::Throttled,
+    OutcomeCode::Overloaded,
+    OutcomeCode::NoResponders,
+    OutcomeCode::Unavailable,
+    OutcomeCode::ResponderLost,
+    OutcomeCode::ResponderFailed,
+    OutcomeCode::DeadlineExceeded,
+    OutcomeCode::Cancelled,
+    OutcomeCode::StreamInterrupted,
+    OutcomeCode::Incomplete,
+    OutcomeCode::IdempotencyConflict,
+    OutcomeCode::ResultExpired,
+    OutcomeCode::Internal,
+];
+
+#[test]
+fn a_final_frame_of_an_ok_call_is_its_response() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            ..Outcome::default()
+        },
+        b"the response",
+    ));
+
+    assert_eq!(completion, Completion::Response(b"the response".to_vec()));
+}
+
+#[test]
+fn a_final_frame_of_an_app_error_is_the_error_the_op_declares() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            code: OutcomeCode::AppError.into(),
+            executed: Executed::Yes.into(),
+            app_error: Some(insufficient_stock()),
+            attempts: 1,
+            ..Outcome::default()
+        },
+        &[],
+    ));
+
+    let Completion::Declared(declared) = completion else {
+        panic!("an app error is a declared error, got {completion:?}");
+    };
+    assert_eq!(declared.type_name(), "acme.orders.v1.InsufficientStock");
+    assert_eq!(declared.payload(), b"the error");
+    assert!(declared.is_retryable());
+    assert_eq!(declared.message(), "only 2 left");
+}
+
+#[test]
+fn a_final_frame_of_an_app_error_that_carries_no_error_is_a_broken_protocol() {
+    let completion = Completion::of_final(ended(outcome(OutcomeCode::AppError), &[]));
+
+    let Completion::Failed(failure) = completion else {
+        panic!("an app error with no error is a failure, got {completion:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::Internal);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        failure.to_string(),
+        "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: \
+         its final frame reports an error the op declares and no error"
+    );
+}
+
+#[test]
+fn a_final_frame_without_an_outcome_is_a_broken_protocol() {
+    let completion = Completion::of_final(Final::default());
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a final frame with no outcome is a failure, got {completion:?}");
+    };
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::FinalWithoutOutcome
+        ))
+    );
+}
+
+#[test]
+fn a_final_frame_of_an_outcome_this_sdk_cannot_read_is_a_broken_protocol() {
+    let completion = Completion::of_final(ended(outcome(OutcomeCode::Unspecified), &[]));
+
+    let Completion::Failed(failure) = completion else {
+        panic!("an unspecified outcome is a failure, got {completion:?}");
+    };
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::OutcomeUnreadable
+        ))
+    );
+}
+
+#[test]
+fn a_final_frame_of_a_failure_carries_every_field_of_its_outcome() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            code: OutcomeCode::Rejected.into(),
+            executed: Executed::No.into(),
+            reject_reason: RejectReason::PermissionDenied.into(),
+            detail: "the caller may not call this op".to_owned(),
+            detail_code: "AUTHZ_CALL".to_owned(),
+            attempts: 0,
+            retry_after: None,
+            call_id: "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
+            ..Outcome::default()
+        },
+        &[],
+    ));
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a rejected call is a failure, got {completion:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::Rejected);
+    assert_eq!(failure.executed(), Executed::No);
+    assert_eq!(failure.reject_reason(), RejectReason::PermissionDenied);
+    assert_eq!(failure.detail(), "the caller may not call this op");
+    assert_eq!(failure.detail_code(), "AUTHZ_CALL");
+    assert_eq!(failure.attempts(), 0);
+    assert_eq!(failure.retry_after(), None);
+    assert_eq!(failure.interruption(), None, "Ostrel decided this call");
+    assert_eq!(
+        failure.to_string(),
+        "the call ended REJECTED, executed NO: the caller may not call this op"
+    );
+}
+
+#[test]
+fn a_throttled_call_reports_the_wait_the_gateway_asked_for() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            code: OutcomeCode::Throttled.into(),
+            executed: Executed::No.into(),
+            retry_after: Some(prost_types::Duration {
+                seconds: 2,
+                nanos: 500_000_000,
+            }),
+            ..Outcome::default()
+        },
+        &[],
+    ));
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a throttled call is a failure, got {completion:?}");
+    };
+    assert_eq!(failure.retry_after(), Some(Duration::from_millis(2500)));
+}
+
+#[test]
+fn a_wait_the_gateway_asked_for_that_is_no_duration_is_no_wait() {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            code: OutcomeCode::Throttled.into(),
+            retry_after: Some(prost_types::Duration {
+                seconds: -1,
+                nanos: 0,
+            }),
+            ..Outcome::default()
+        },
+        &[],
+    ));
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a throttled call is a failure, got {completion:?}");
+    };
+    assert_eq!(failure.retry_after(), None);
+}
+
+#[test]
+fn every_outcome_that_is_neither_a_response_nor_a_declared_error_is_a_failure() {
+    for code in FAILURES {
+        let completion = Completion::of_final(ended(outcome(code), &[]));
+
+        let Completion::Failed(failure) = completion else {
+            panic!("{code:?} is a failure");
+        };
+        assert_eq!(failure.code(), code);
+        assert_eq!(failure.interruption(), None, "{code:?} came from Ostrel");
+    }
+}
+
+#[test]
+fn a_stream_that_broke_before_the_call_was_accepted_never_says_the_call_did_not_run() {
+    let failure = Failure::interrupted(Interruption::BeforeAccepted {
+        cause: StreamBroken::Closed,
+    });
+
+    assert_eq!(failure.code(), OutcomeCode::Unavailable);
+    assert_eq!(
+        failure.executed(),
+        Executed::Unknown,
+        "the node may have admitted the call already"
+    );
+    assert_eq!(
+        failure.to_string(),
+        "the call ended UNAVAILABLE, executed UNKNOWN: the call's stream broke before Ostrel \
+         accepted the call, which may have admitted it already: the gateway closed the call's \
+         stream without a final frame"
+    );
+}
+
+#[test]
+fn a_deadline_that_passed_while_re_attaching_ends_the_call_deadline_exceeded() {
+    let failure = Failure::interrupted(Interruption::DeadlinePassed);
+
+    assert_eq!(failure.code(), OutcomeCode::DeadlineExceeded);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(
+        failure.to_string(),
+        "the call ended DEADLINE_EXCEEDED, executed UNKNOWN: the call's deadline passed while the \
+         sdk was re-attaching to it"
+    );
+}
+
+#[test]
+fn a_caller_that_cannot_authenticate_never_ran_its_call() {
+    let failure = Failure::interrupted(Interruption::Unauthenticated {
+        cause: TokenError::UnexpectedStatus { status: 503 },
+    });
+
+    assert_eq!(failure.code(), OutcomeCode::Rejected);
+    assert_eq!(failure.reject_reason(), RejectReason::Unauthenticated);
+    assert_eq!(
+        failure.executed(),
+        Executed::No,
+        "a call with no token is never sent"
+    );
+    assert_eq!(
+        failure.to_string(),
+        "the call ended REJECTED, executed NO: the caller has no access token: the token endpoint \
+         answered 503, which is no token response"
+    );
+}
+
+#[test]
+fn a_failure_the_sdk_stood_in_for_names_what_interrupted_the_call() {
+    let failure =
+        Failure::interrupted(Interruption::Protocol(ProtocolViolation::UnexpectedFrame {
+            frame: ServerFrameKind::Item,
+        }));
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::UnexpectedFrame {
+                frame: ServerFrameKind::Item
+            }
+        ))
+    );
+    assert_eq!(
+        failure.to_string(),
+        "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: a \
+         request-response call's stream carried an item"
+    );
+}
+
+#[test]
+fn a_stream_that_went_silent_names_how_long_it_carried_nothing() {
+    let failure = Failure::interrupted(Interruption::BeforeAccepted {
+        cause: StreamBroken::Silent {
+            without_a_frame: Duration::from_mins(1) + Duration::from_secs(30),
+        },
+    });
+
+    assert_eq!(
+        failure.detail(),
+        "the call's stream broke before Ostrel accepted the call, which may have admitted it \
+         already: the call's stream carried no frame for 90s, so the gateway serving it is gone"
+    );
+}
+
+#[test]
+fn a_node_that_moved_the_call_elsewhere_names_its_reason() {
+    let broken = StreamBroken::Moved {
+        reason: "DRAINING".to_owned(),
+    };
+
+    assert_eq!(
+        broken.to_string(),
+        "the node serving the call moved it elsewhere: DRAINING"
+    );
+}
+
+#[test]
+fn a_stream_the_gateway_ended_with_a_status_names_it() {
+    let broken = StreamBroken::Rpc {
+        code: "UNAVAILABLE".to_owned(),
+        message: "the node is draining".to_owned(),
+    };
+
+    assert_eq!(
+        broken.to_string(),
+        "the gateway ended the call's stream UNAVAILABLE: the node is draining"
+    );
+}
+
+#[test]
+fn every_protocol_violation_of_a_call_stream_names_what_was_wrong() {
+    for (violation, message) in [
+        (
+            ProtocolViolation::EmptyFrame,
+            "a server frame of the call's stream carries no frame",
+        ),
+        (
+            ProtocolViolation::UnexpectedFrame {
+                frame: ServerFrameKind::Credits,
+            },
+            "a request-response call's stream carried credits",
+        ),
+        (
+            ProtocolViolation::BeforeAccepted {
+                frame: ServerFrameKind::Progress,
+            },
+            "the call's stream carried progress before Ostrel accepted the call",
+        ),
+        (
+            ProtocolViolation::AcceptedTwice,
+            "the gateway accepted the call twice",
+        ),
+        (
+            ProtocolViolation::AcceptedNotACallId {
+                call_id: "not-a-call".to_owned(),
+            },
+            "the call `not-a-call` the gateway accepted is no call id",
+        ),
+        (
+            ProtocolViolation::AcceptedWithoutDeadline,
+            "the call the gateway accepted carries no deadline",
+        ),
+        (
+            ProtocolViolation::AcceptedDeadlineNotATime,
+            "the deadline of the call the gateway accepted is no point in time",
+        ),
+        (
+            ProtocolViolation::FinalWithoutOutcome,
+            "its final frame carries no outcome",
+        ),
+        (
+            ProtocolViolation::AppErrorWithoutError,
+            "its final frame reports an error the op declares and no error",
+        ),
+        (
+            ProtocolViolation::OutcomeUnreadable,
+            "its final frame reports an outcome this sdk cannot read",
+        ),
+    ] {
+        assert_eq!(violation.to_string(), message);
+    }
+}
+
+#[test]
+fn every_kind_of_server_frame_reads_back_its_name() {
+    for (kind, name) in [
+        (ServerFrameKind::Accepted, "an accepted call"),
+        (ServerFrameKind::Item, "an item"),
+        (ServerFrameKind::Credits, "credits"),
+        (ServerFrameKind::Progress, "progress"),
+        (ServerFrameKind::Branch, "a branch result"),
+        (ServerFrameKind::Final, "a final frame"),
+        (ServerFrameKind::Moved, "a moved call"),
+        (ServerFrameKind::Keepalive, "a keepalive"),
+    ] {
+        assert_eq!(kind.to_string(), name);
+    }
+}
+
+#[test]
+fn an_error_the_op_declares_means_its_handler_ran() {
+    let declared: CallError<&str> = CallError::App("only 2 left");
+
+    assert_eq!(declared.executed(), Executed::Yes);
+    assert_eq!(
+        declared.to_string(),
+        "the op reported an error it declares: only 2 left"
+    );
+}
+
+#[test]
+fn a_call_error_that_carries_a_failure_reports_the_execution_of_that_failure() {
+    let refused: CallError<&str> = CallError::Ostrel(Failure::interrupted(Interruption::Protocol(
+        ProtocolViolation::EmptyFrame,
+    )));
+
+    assert_eq!(refused.executed(), Executed::Unknown);
+    assert_eq!(
+        refused.to_string(),
+        "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: a server \
+         frame of the call's stream carries no frame"
+    );
+}
