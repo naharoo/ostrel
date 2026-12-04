@@ -4,8 +4,7 @@ use ostrel_core::attachments::{CallLookup, CallRefused, CallState, Finished, InP
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, CancelRequest, GetCallRequest, KeySelector, SessionClientFrame,
-    cancel_request,
+    CallState as WireState, CancelRequest, GetCallRequest, KeySelector, cancel_request,
 };
 use tonic::{Code, Request};
 
