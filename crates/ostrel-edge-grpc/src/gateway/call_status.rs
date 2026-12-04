@@ -1,3 +1,100 @@
+//! Where a call stands, as `GetCall` and `Cancel` answer it.
+
+use ostrel_core::attachments::{CallLookup, CallRefused, CallState, Finished, InProgress};
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{CallState as WireState, CallStatus, Outcome};
+use tonic::Status;
+
+use crate::gateway::frames::timestamp;
+use crate::gateway::status::code_of;
+
+/// The detail a caller gets instead of anything the node knows about a record it cannot read; the node logs
+/// the rest with the call id.
+const INTERNAL: &str = "internal error";
+
+/// Where the call a party asked about stands, or the status its question is refused with.
+///
+/// A call whose result the node no longer keeps still has a status: `RESULT_EXPIRED`, with the code the call
+/// ended with. Every other refusal is answered with a status, and the one a call no party may have gets says
+/// no more than that it is unknown.
+pub fn call_status(
+    call_id: CallId,
+    lookup: Result<CallLookup, CallRefused>,
+    include_result: bool,
+) -> Result<CallStatus, Status> {
+    match lookup {
+        Ok(CallLookup::InProgress(progress)) => Ok(in_progress(call_id, progress)),
+        Ok(CallLookup::Finished(finished)) => Ok(completed(call_id, finished, include_result)),
+        Err(refused) => refused_status(call_id, &refused),
+    }
+}
+
+fn in_progress(call_id: CallId, progress: InProgress) -> CallStatus {
+    CallStatus {
+        call_id: call_id.to_string(),
+        state: wire_state(progress.state).into(),
+        cancel_requested: progress.cancel_requested,
+        deadline: Some(timestamp(progress.deadline)),
+        progress: progress.progress,
+        outcome: progress.pending_outcome,
+        ..CallStatus::default()
+    }
+}
+
+fn completed(call_id: CallId, finished: Finished, include_result: bool) -> CallStatus {
+    CallStatus {
+        call_id: call_id.to_string(),
+        state: WireState::Completed.into(),
+        outcome: Some(finished.outcome),
+        payload: if include_result {
+            finished.response.to_vec()
+        } else {
+            Vec::new()
+        },
+        ..CallStatus::default()
+    }
+}
+
+fn refused_status(call_id: CallId, refused: &CallRefused) -> Result<CallStatus, Status> {
+    match refused {
+        CallRefused::ResultExpired { .. } => Ok(CallStatus {
+            call_id: call_id.to_string(),
+            state: WireState::Completed.into(),
+            outcome: Some(refused.outcome()),
+            ..CallStatus::default()
+        }),
+        CallRefused::NotFound { .. }
+        | CallRefused::NotYetSupported { .. }
+        | CallRefused::Deadline { .. } => Err(rejected(&refused.outcome())),
+        CallRefused::NoPolicySnapshot { .. }
+        | CallRefused::ZeroTimeout { .. }
+        | CallRefused::UnknownDispatch { .. }
+        | CallRefused::NoUnicastBranch { .. }
+        | CallRefused::NoFinalOutcome { .. }
+        | CallRefused::NoStoredOutcome { .. }
+        | CallRefused::BackendTimeOutOfRange { .. }
+        | CallRefused::Backend(_) => {
+            tracing::warn!(%call_id, reason = %refused, "a question about a call could not be answered");
+            Err(Status::internal(INTERNAL))
+        }
+    }
+}
+
+fn rejected(outcome: &Outcome) -> Status {
+    Status::new(code_of(outcome.reject_reason()), outcome.detail.clone())
+}
+
+fn wire_state(state: CallState) -> WireState {
+    match state {
+        CallState::Admitted => WireState::Admitted,
+        CallState::Waiting => WireState::Waiting,
+        CallState::Queued => WireState::Queued,
+        CallState::Running => WireState::Running,
+        CallState::Backoff => WireState::Backoff,
+        CallState::Completed => WireState::Completed,
+    }
+}
+
 #[cfg(test)]
 #[path = "call_status_test.rs"]
 mod call_status_test;
