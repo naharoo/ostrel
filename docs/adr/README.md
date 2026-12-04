@@ -102,3 +102,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0075](0075-core-responder-sessions-and-completion.md) | Core responder sessions: registration, credits and the result a responder reports | Proposed |
 | [0076](0076-core-attachments-deadlines-cancel-and-stopping.md) | Core attachments, the call deadline, cancel and the bound on a stop | Proposed |
 | [0077](0077-core-reapers-sweepers-and-the-node-lease.md) | Core reapers, sweepers, the node lease and the housekeeping loops | Proposed |
+| [0078](0078-grpc-edge-for-callers.md) | The gRPC edge for callers: frames, statuses and the shape of the Gateway service | Proposed |
