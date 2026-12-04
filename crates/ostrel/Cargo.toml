@@ -15,6 +15,7 @@ name = "ostrel"
 path = "src/main.rs"
 
 [dependencies]
+axum = { workspace = true, features = ["http1", "http2", "json", "tokio"] }
 base64 = { workspace = true }
 clap = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
@@ -26,13 +27,15 @@ ostrel-core = { path = "../ostrel-core" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry" }
 ring = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+tower = { workspace = true, features = ["util"] }
 
 [lints]
 workspace = true
