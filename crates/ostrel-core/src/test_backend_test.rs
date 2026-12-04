@@ -8,11 +8,11 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallSelector, CallState, CancelRequest, Capabilities, Channel, ClaimId,
-    ClaimRequest, Completion, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject, GroupInfo,
-    Invocation, LeaseState, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal, Registration,
-    Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId,
-    StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
+    CallFilter, CallSelector, CallState, CancelRequest, CancelResult, Capabilities, Channel,
+    ClaimId, ClaimRequest, Completion, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject,
+    GroupInfo, Invocation, LeaseState, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal,
+    Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq,
+    SessionId, StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{
@@ -1827,4 +1827,16 @@ async fn the_fake_leaves_the_stop_grace_of_a_broadcast_branch_alone() {
         "a unicast call has no branch of its own to give up on"
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
+}
+
+#[tokio::test]
+async fn the_fake_reports_no_call_for_a_cancel_of_one_it_never_admitted() {
+    let backend = FakeBackend::new(backend_clock());
+
+    let result = backend
+        .cancel(CallSelector::CallId(call_id()), cancel_request())
+        .await
+        .unwrap();
+
+    assert_eq!(result, CancelResult::NotFound);
 }
