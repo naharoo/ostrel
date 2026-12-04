@@ -23,9 +23,6 @@ waiting are told.
 Several points of §11.9, §11.10 and §17.4 are `[SD]`, silent, or not answerable from the state the port
 exposes:
 
-- [§11.9](../spec/11-call-lifecycle.md) gives a party whose own deadline passes `DEADLINE_EXCEEDED` "with the
-  call's current `executed`", but [§12.5](../spec/12-outcomes.md) defines `executed` only for a call's **final**
-  outcome, and the port has no read for a non-terminal one.
 - [§11.9](../spec/11-call-lifecycle.md) has "any node whose attachment timer fires at the call deadline itself"
   invoke the transition, which does not say what a party whose own deadline is earlier or later does when it
   notices the call deadline, nor what happens when the Backend took the transition but still shows no outcome.
