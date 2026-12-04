@@ -1,0 +1,236 @@
+use std::time::Duration;
+
+use ostrel_core::admission::AdmittedCall;
+use ostrel_core::attachments::Attachment;
+use ostrel_core::dispatch::GroupSelection;
+use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+
+use super::*;
+
+fn admitted() -> AdmittedCall {
+    AdmittedCall {
+        call_id: CallId::generate(),
+        op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
+        revision: 7,
+        admitted_at: Ts::try_from(1_800_000_000_000_000).expect("an instant"),
+        deadline: Ts::try_from(1_800_000_030_000_000).expect("an instant"),
+        effective_timeout: Duration::from_secs(30),
+        effective_wait_for_responder: Duration::ZERO,
+        effective_max_attempts: 1,
+        attached: false,
+        deprecated: true,
+        selection: GroupSelection::Any,
+    }
+}
+
+fn outcome() -> Outcome {
+    Outcome {
+        code: OutcomeCode::Ok.into(),
+        executed: Executed::Yes.into(),
+        attempts: 1,
+        ..Outcome::default()
+    }
+}
+
+#[test]
+fn accepted_carries_what_the_admission_decided() {
+    let admitted = admitted();
+
+    let frame = accepted(&admitted);
+
+    assert_eq!(
+        frame,
+        InvokeServerFrame {
+            frame: Some(Frame::Accepted(Accepted {
+                call_id: admitted.call_id.to_string(),
+                attached: false,
+                deprecated: true,
+                revision: 7,
+                deadline: Some(Timestamp {
+                    seconds: 1_800_000_030,
+                    nanos: 0
+                }),
+                effective_timeout: Some(prost_types::Duration {
+                    seconds: 30,
+                    nanos: 0
+                }),
+                effective_max_attempts: 1,
+                effective_wait_for_responder: Some(prost_types::Duration {
+                    seconds: 0,
+                    nanos: 0
+                }),
+            }))
+        }
+    );
+}
+
+#[test]
+fn accepted_says_when_a_call_joined_an_existing_one() {
+    let joined = AdmittedCall {
+        attached: true,
+        ..admitted()
+    };
+
+    let frame = accepted(&joined);
+
+    assert_eq!(
+        frame.frame,
+        Some(Frame::Accepted(Accepted {
+            call_id: joined.call_id.to_string(),
+            attached: true,
+            deprecated: true,
+            revision: 7,
+            deadline: Some(Timestamp {
+                seconds: 1_800_000_030,
+                nanos: 0
+            }),
+            effective_timeout: Some(prost_types::Duration {
+                seconds: 30,
+                nanos: 0
+            }),
+            effective_max_attempts: 1,
+            effective_wait_for_responder: Some(prost_types::Duration {
+                seconds: 0,
+                nanos: 0
+            }),
+        }))
+    );
+}
+
+#[test]
+fn an_attachment_joins_an_existing_call_with_its_own_deadline() {
+    let call_id = CallId::generate();
+    let attachment = Attachment::new(
+        call_id,
+        Ts::try_from(1_800_000_012_500_000).expect("an instant"),
+    );
+
+    let frame = attached(&attachment);
+
+    assert_eq!(
+        frame,
+        InvokeServerFrame {
+            frame: Some(Frame::Accepted(Accepted {
+                call_id: call_id.to_string(),
+                attached: true,
+                deprecated: false,
+                revision: 0,
+                deadline: Some(Timestamp {
+                    seconds: 1_800_000_012,
+                    nanos: 500_000_000
+                }),
+                effective_timeout: None,
+                effective_max_attempts: 0,
+                effective_wait_for_responder: None,
+            }))
+        }
+    );
+}
+
+#[test]
+fn a_final_frame_carries_the_outcome_and_the_response() {
+    let frame = final_outcome(outcome(), b"the response");
+
+    assert_eq!(
+        frame,
+        InvokeServerFrame {
+            frame: Some(Frame::Final(Final {
+                outcome: Some(outcome()),
+                payload: b"the response".to_vec(),
+                branches: Vec::new(),
+            }))
+        }
+    );
+}
+
+#[test]
+fn a_final_frame_of_a_call_without_a_response_carries_no_payload() {
+    let refused = Outcome {
+        code: OutcomeCode::Rejected.into(),
+        executed: Executed::No.into(),
+        detail: "unknown op".to_owned(),
+        ..Outcome::default()
+    };
+
+    let frame = final_outcome(refused.clone(), &[]);
+
+    assert_eq!(
+        frame.frame,
+        Some(Frame::Final(Final {
+            outcome: Some(refused),
+            payload: Vec::new(),
+            branches: Vec::new(),
+        }))
+    );
+}
+
+#[test]
+fn a_moved_frame_says_the_node_is_draining() {
+    assert_eq!(
+        moved().frame,
+        Some(Frame::Moved(Moved {
+            reason: "DRAINING".to_owned()
+        }))
+    );
+}
+
+#[test]
+fn a_keepalive_frame_carries_nothing() {
+    assert_eq!(keepalive().frame, Some(Frame::Keepalive(Keepalive {})));
+}
+
+#[test]
+fn an_instant_on_the_wire_counts_from_the_unix_epoch() {
+    assert_eq!(
+        timestamp(Ts::UNIX_EPOCH),
+        Timestamp {
+            seconds: 0,
+            nanos: 0
+        }
+    );
+}
+
+#[test]
+fn an_instant_on_the_wire_keeps_its_microseconds() {
+    assert_eq!(
+        timestamp(Ts::try_from(1_800_000_000_000_001).expect("an instant")),
+        Timestamp {
+            seconds: 1_800_000_000,
+            nanos: 1_000
+        }
+    );
+}
+
+#[test]
+fn a_duration_on_the_wire_keeps_its_whole_and_fractional_seconds() {
+    assert_eq!(
+        wire_duration(Duration::from_millis(1_500)),
+        prost_types::Duration {
+            seconds: 1,
+            nanos: 500_000_000
+        }
+    );
+}
+
+#[test]
+fn a_zero_duration_on_the_wire_is_zero() {
+    assert_eq!(
+        wire_duration(Duration::ZERO),
+        prost_types::Duration {
+            seconds: 0,
+            nanos: 0
+        }
+    );
+}
+
+#[test]
+fn a_duration_longer_than_the_wire_holds_is_reported_as_the_longest_one() {
+    assert_eq!(
+        wire_duration(Duration::new(u64::MAX, 999_999_999)),
+        prost_types::Duration {
+            seconds: i64::MAX,
+            nanos: 999_999_999
+        }
+    );
+}

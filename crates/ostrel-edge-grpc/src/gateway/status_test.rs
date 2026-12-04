@@ -1,0 +1,146 @@
+use ostrel_core::admission::rejection::Rejection;
+use ostrel_proto::identifiers::{CallId, IdError};
+
+use super::*;
+
+#[test]
+fn every_reject_reason_has_a_status_code() {
+    assert_eq!(
+        code_of(RejectReason::Unauthenticated),
+        Code::Unauthenticated
+    );
+    assert_eq!(
+        code_of(RejectReason::PermissionDenied),
+        Code::PermissionDenied
+    );
+    assert_eq!(
+        code_of(RejectReason::InvalidArgument),
+        Code::InvalidArgument
+    );
+    assert_eq!(code_of(RejectReason::NotFound), Code::NotFound);
+    assert_eq!(
+        code_of(RejectReason::PayloadTooLarge),
+        Code::ResourceExhausted
+    );
+    assert_eq!(code_of(RejectReason::Unsupported), Code::Unimplemented);
+    assert_eq!(
+        code_of(RejectReason::PolicyInvalid),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        code_of(RejectReason::IncompatibleContract),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        code_of(RejectReason::SdkUnsupported),
+        Code::FailedPrecondition
+    );
+}
+
+#[test]
+fn a_reject_reason_a_caller_never_sends_is_internal() {
+    assert_eq!(code_of(RejectReason::Unspecified), Code::Internal);
+}
+
+#[test]
+fn a_caller_without_a_client_token_is_unauthenticated() {
+    let status = rejection_status(&Rejection::ClientTokenMissing);
+
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(status.message(), "the client access token is missing");
+}
+
+#[test]
+fn a_question_about_an_unknown_op_is_not_found() {
+    let status = rejection_status(&Rejection::UnknownOp);
+
+    assert_eq!(status.code(), Code::NotFound);
+    assert_eq!(status.message(), "unknown op");
+}
+
+#[test]
+fn a_user_token_is_refused_while_user_auth_is_unsupported() {
+    let status = rejection_status(&Rejection::UserTokenUnsupported);
+
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(status.message(), "user tokens are not supported yet");
+}
+
+#[test]
+fn a_call_stream_whose_first_frame_is_not_the_header_is_refused() {
+    let status = ProtocolViolation::FirstFrameNotHeader.status();
+
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the first frame of a call stream must be its header"
+    );
+}
+
+#[test]
+fn a_call_stream_that_ends_before_its_header_is_refused() {
+    let status = ProtocolViolation::NoHeader.status();
+
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the call stream ended before its header frame"
+    );
+}
+
+#[test]
+fn an_accepted_request_response_call_takes_only_cancel_and_detach() {
+    let status = ProtocolViolation::FrameAfterAccepted.status();
+
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "an accepted request-response call takes only a cancel or a detach frame"
+    );
+}
+
+#[test]
+fn a_frame_that_names_no_call_id_is_refused_with_what_is_wrong_with_it() {
+    let status = ProtocolViolation::NotACallId(IdError::Empty).status();
+
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the frame names no call: identifier is empty"
+    );
+}
+
+#[test]
+fn a_cancel_reason_longer_than_a_call_keeps_is_refused_with_what_is_wrong_with_it() {
+    let too_long = CancelReason::try_from("x".repeat(CancelReason::MAX_CHARACTERS + 1))
+        .expect_err("a reason that long is refused");
+
+    let status = ProtocolViolation::ReasonNotAReason(too_long).status();
+
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the cancel reason is not one a call keeps: a cancel reason has 257 characters, more than 256"
+    );
+}
+
+#[test]
+fn the_call_a_frame_names_is_parsed_once() {
+    let call_id = CallId::generate();
+
+    assert_eq!(
+        parse_call_id(&call_id.to_string()).expect("a call id"),
+        call_id
+    );
+}
+
+#[test]
+fn a_call_a_frame_names_with_the_wrong_prefix_is_no_call_id() {
+    let violation = parse_call_id("n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f")
+        .expect_err("a node id is no call id");
+
+    assert_eq!(
+        violation.status().message(),
+        "the frame names no call: identifier must start with `c_`"
+    );
+}
