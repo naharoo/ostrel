@@ -8,7 +8,7 @@
 The core owns the call lifecycle: the admission pipeline of [§11.1](../spec/11-call-lifecycle.md), the policy snapshot of [§10.2](../spec/10-op-policy.md), the caller
 tightening of [§10.3](../spec/10-op-policy.md) and the retry budget of [§19.5](../spec/19-backend-abstraction.md). The core may not depend on a Backend adapter, not even as a
 dev-dependency: `ostrel-registry` has the same rule and tests itself against a local fake of the Backend port
-([ADR 0068](../0068-contract-push-pipeline-revisions-and-schema-validation.md)). The dependency rules name no
+([ADR 0068](0068-contract-push-pipeline-revisions-and-schema-validation.md)). The dependency rules name no
 dev-dependency for `ostrel-core`, so the core's unit tests need a fake of their own.
 
 Four points of the admission are not settled by the spec:
@@ -50,7 +50,7 @@ deadline is the only cap the core has.
 op's policy carries. The expression of an idempotent op is the op's own.
 
 **The core compiles the op's rules when it evaluates them.** The registry chooses the rule and its source layer
-([ADR 0062](../0062-authorization-decisions-and-tenant-resolution.md)); the core compiles a rule that a contract
+([ADR 0062](0062-authorization-decisions-and-tenant-resolution.md)); the core compiles a rule that a contract
 supplied against the op's request type and evaluates it, and uses the compiled default of the cluster for a rule
 that the built-in or cluster layer supplied.
 

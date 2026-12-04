@@ -21,7 +21,7 @@ It has **no static type checker and no cost estimator**: `Env::compile` only par
 
 **Library.** `cel` 0.16.1 is used with only its `regex` and `chrono` features. One `cel::Env` serves the whole process: the standard library with optional-value syntax disabled, plus the `strings` extension. Compiled expressions share it.
 
-**Dialect** [SD reading of §25.6.1]. Expressions may call:
+**Dialect** [SD reading of [§25.6.1](../spec/25-auth.md)]. Expressions may call:
 
 - the CEL standard library, without the `optional` library;
 - exactly the `strings` extension functions the spec lists: `split`, `lowerAscii`, `upperAscii`, `replace`, `trim` and `join`;
