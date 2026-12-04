@@ -7,7 +7,7 @@
 
 pub mod attachment;
 pub mod lookup;
-pub mod waiting;
+mod waiting;
 
 use std::time::Duration;
 
@@ -17,8 +17,11 @@ use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
-pub use self::lookup::{AttachRefused, CallLookup, Finished, InProgress};
-pub use self::waiting::{Step, step};
+use self::lookup::Found;
+pub use self::lookup::{CallLookup, CallRefused, Finished, InProgress};
+use self::waiting::{Step, step};
+use crate::admission::caller::Caller;
+use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
 use crate::call_deadline::{DeadlineReached, reach_deadline};
 use crate::node_clock::NodeClock;
 
@@ -49,6 +52,7 @@ pub enum Waiting {
 pub struct Attachments<'a> {
     backend: &'a dyn Backend,
     clock: &'a NodeClock,
+    authz: CallAuthz<'a>,
     poll_interval: Duration,
 }
 
@@ -56,11 +60,13 @@ impl<'a> Attachments<'a> {
     pub fn new(
         backend: &'a dyn Backend,
         clock: &'a NodeClock,
+        authz: CallAuthz<'a>,
         housekeeping: &HousekeepingConfig,
     ) -> Self {
         Self {
             backend,
             clock,
+            authz,
             poll_interval: housekeeping.poll_interval.as_duration(),
         }
     }
@@ -69,43 +75,56 @@ impl<'a> Attachments<'a> {
     /// with a deadline of its own, `timeout` tightened to the call's own.
     pub async fn attach(
         &self,
+        party: &Caller,
         call_id: CallId,
         timeout: Option<Duration>,
-    ) -> Result<Attached, AttachRefused> {
-        match self.look_up(call_id).await? {
-            CallLookup::Completed(outcome) => {
-                Ok(Attached::Finished(self.finished(call_id, &outcome).await?))
-            }
+    ) -> Result<Attached, CallRefused> {
+        match self.look_up(party, call_id).await? {
+            CallLookup::Finished(finished) => Ok(Attached::Finished(finished)),
             CallLookup::InProgress(progress) => {
                 let now = self.backend_now(call_id)?;
                 let deadline = attachment_deadline(now, timeout, progress.timeout)
-                    .map_err(|error| AttachRefused::Deadline { call_id, error })?;
+                    .map_err(|error| CallRefused::Deadline { call_id, error })?;
                 Ok(Attached::Waiting(Attachment::new(call_id, deadline)))
             }
         }
     }
 
-    /// The call as a status read finds it.
-    pub async fn look_up(&self, call_id: CallId) -> Result<CallLookup, AttachRefused> {
+    /// The call as a status read finds it, with the result a finished one kept, for a party the attach rule
+    /// allows.
+    pub async fn look_up(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+    ) -> Result<CallLookup, CallRefused> {
         let record = self
             .backend
             .call(&call_id)
             .await
-            .map_err(AttachRefused::Backend)?;
-        CallLookup::of_record(call_id, record.as_ref())
+            .map_err(CallRefused::Backend)?
+            .ok_or(CallRefused::NotFound { call_id })?;
+        self.authz
+            .authorize_attach(party, call_id, &record)
+            .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
+        Ok(match Found::of_record(call_id, Some(&record))? {
+            Found::Completed(outcome) => {
+                CallLookup::Finished(self.finished(call_id, &outcome).await?)
+            }
+            Found::InProgress(progress) => CallLookup::InProgress(progress),
+        })
     }
 
     /// The result a finished call kept, which answers every party waiting on it.
-    pub async fn finished(
+    async fn finished(
         &self,
         call_id: CallId,
         completed: &Outcome,
-    ) -> Result<Finished, AttachRefused> {
+    ) -> Result<Finished, CallRefused> {
         let result = self
             .backend
             .result(&call_id)
             .await
-            .map_err(AttachRefused::Backend)?;
+            .map_err(CallRefused::Backend)?;
         Finished::of_stored(call_id, completed, result)
     }
 
@@ -115,7 +134,7 @@ impl<'a> Attachments<'a> {
     /// what makes the end of a call prompt for every party instead of waiting for the `CallDeadline` reaper. An
     /// answer of `Stale` means the Backend's own clock disagrees or another node is handling it, so the
     /// attachment simply reads again.
-    pub async fn poll(&self, attachment: &Attachment) -> Result<Waiting, AttachRefused> {
+    pub async fn poll(&self, attachment: &Attachment) -> Result<Waiting, CallRefused> {
         let call_id = attachment.call_id();
         let read = self.read(attachment).await?;
         if let Some(answer) = self.answer(call_id, &read).await? {
@@ -126,7 +145,7 @@ impl<'a> Attachments<'a> {
         }
         let reached = reach_deadline(self.backend, call_id)
             .await
-            .map_err(AttachRefused::Backend)?;
+            .map_err(CallRefused::Backend)?;
         if reached == DeadlineReached::Stale {
             return Ok(self.read_again());
         }
@@ -138,7 +157,7 @@ impl<'a> Attachments<'a> {
     }
 
     /// Waits until the attachment has its answer.
-    pub async fn wait(&self, attachment: &Attachment) -> Result<Finished, AttachRefused> {
+    pub async fn wait(&self, attachment: &Attachment) -> Result<Finished, CallRefused> {
         loop {
             match self.poll(attachment).await? {
                 Waiting::Answered(finished) => return Ok(finished),
@@ -147,20 +166,23 @@ impl<'a> Attachments<'a> {
         }
     }
 
-    /// What the attachment does with its call as this node reads both.
-    async fn read(&self, attachment: &Attachment) -> Result<Step, AttachRefused> {
-        let found = self.look_up(attachment.call_id()).await?;
-        let now = self.backend_now(attachment.call_id())?;
+    /// What the attachment does with its call as this node reads both. Holding the attachment is the proof
+    /// that the rules let this party wait on the call, so a read does not apply them again.
+    async fn read(&self, attachment: &Attachment) -> Result<Step, CallRefused> {
+        let call_id = attachment.call_id();
+        let record = self
+            .backend
+            .call(&call_id)
+            .await
+            .map_err(CallRefused::Backend)?;
+        let found = Found::of_record(call_id, record.as_ref())?;
+        let now = self.backend_now(call_id)?;
         Ok(step(&found, attachment, now, self.poll_interval))
     }
 
     /// What the step tells the attachment, reading the call's stored result where the answer is its response;
     /// `None` while nothing answers it yet.
-    async fn answer(
-        &self,
-        call_id: CallId,
-        step: &Step,
-    ) -> Result<Option<Finished>, AttachRefused> {
+    async fn answer(&self, call_id: CallId, step: &Step) -> Result<Option<Finished>, CallRefused> {
         Ok(match step {
             Step::Completed(outcome) => Some(self.finished(call_id, outcome).await?),
             Step::Decided(outcome) => Some(Finished::of_outcome(outcome.clone())),
@@ -178,11 +200,17 @@ impl<'a> Attachments<'a> {
 
     /// Backend time as this node reads it. A node whose clock leaves the Backend's range cannot say when any
     /// attachment runs out, so it refuses rather than guess.
-    fn backend_now(&self, call_id: CallId) -> Result<Ts, AttachRefused> {
+    fn backend_now(&self, call_id: CallId) -> Result<Ts, CallRefused> {
         self.clock
             .backend_now()
-            .map_err(|_out_of_range| AttachRefused::BackendTimeOutOfRange { call_id })
+            .map_err(|_out_of_range| CallRefused::BackendTimeOutOfRange { call_id })
     }
+}
+
+/// The answer a party the rules refused gets: the one a call that does not exist gets.
+fn refusing(call_id: CallId, not_authorized: &NotAuthorized) -> CallRefused {
+    log_refusal(not_authorized);
+    CallRefused::NotFound { call_id }
 }
 
 #[cfg(test)]

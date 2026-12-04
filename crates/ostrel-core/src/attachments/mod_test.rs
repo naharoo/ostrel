@@ -17,6 +17,7 @@ use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 
 use crate::call_authz::CallAuthz;
+use crate::cancellation::Cancellations;
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
@@ -26,7 +27,6 @@ use crate::test_support::{
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const PAST_THE_DEADLINE: Duration = Duration::from_secs(31);
-const BY: &str = "orders-app";
 
 /// A node whose attachments read the call from the fixture's Backend.
 struct Node {
@@ -127,7 +127,11 @@ async fn a_re_attach_that_asks_for_less_time_keeps_its_own_deadline() {
 
     let attached = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), Some(Duration::from_secs(5)))
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            Some(Duration::from_secs(5)),
+        )
         .await
         .expect("the call takes an attachment");
 
@@ -148,7 +152,11 @@ async fn a_re_attach_that_asks_for_more_time_than_the_op_allows_is_tightened() {
 
     let attached = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), Some(Duration::from_secs(300)))
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            Some(Duration::from_secs(300)),
+        )
         .await
         .expect("the call takes an attachment");
 
@@ -587,11 +595,14 @@ async fn an_attachment_waits_for_the_result_of_its_call() {
 async fn an_attachment_of_a_cancelled_call_gets_its_outcome_without_waiting_for_the_handler() {
     let node = Node::running().await;
     let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
-    crate::cancellation::cancel(
+    Cancellations::new(
         &node.fixture.backend,
+        CallAuthz::new(&node.fixture.latest, &node.cel, &node.defaults),
+    )
+    .cancel(
+        &calling_client(),
         node.call_id(),
         &CancelReason::try_from("the caller went away").expect("the test reason is short enough"),
-        BY,
     )
     .await
     .expect("the cancel stops the attempt");

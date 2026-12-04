@@ -16,10 +16,16 @@ const INTERNAL: &str = "internal error";
 /// A call as a lookup finds it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallLookup {
-    /// Terminal, with the outcome its record keeps. The response, if the call still keeps one, is in its
-    /// stored result.
-    Completed(Outcome),
+    /// Terminal, with the outcome and the response it kept.
+    Finished(Finished),
     /// Not terminal, as a status read and a party waiting on it see it.
+    InProgress(InProgress),
+}
+
+/// A call as its record alone describes it, before the result of a terminal one is read.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Found {
+    Completed(Outcome),
     InProgress(InProgress),
 }
 
@@ -46,9 +52,11 @@ pub struct Finished {
 
 /// Why no party can wait on a call, or see where it stands.
 #[derive(Debug, thiserror::Error)]
-pub enum AttachRefused {
-    /// No record: an unknown call id, or a call whose record the Backend no longer keeps.
-    #[error("call {call_id} has no record")]
+pub enum CallRefused {
+    /// Nothing the party may have: an unknown call id, a call whose record the Backend no longer keeps, or a
+    /// call the rules do not let this party touch. One answer for all three, so no party learns from a
+    /// refusal that a call id is real; the node logs which it was.
+    #[error("call {call_id} is not one this party may have")]
     NotFound { call_id: CallId },
     /// The call finished, but it no longer keeps the result that would answer the attachment. What its
     /// outcome said survives: the code it ended with, whether it executed and how many attempts it made.
@@ -87,7 +95,7 @@ pub enum AttachRefused {
     Backend(BackendError),
 }
 
-impl AttachRefused {
+impl CallRefused {
     /// The outcome the party gets. A refusal says what the spec allows and nothing more: what is wrong with a
     /// record stays on the node, which logs it with the call id.
     pub fn outcome(&self) -> Outcome {
@@ -144,7 +152,7 @@ fn internal(call_id: String) -> Outcome {
     }
 }
 
-impl PartialEq for AttachRefused {
+impl PartialEq for CallRefused {
     /// A Backend error carries an adapter's own cause, which no two of them share, so no two of them are
     /// equal; every other refusal compares by what it holds.
     fn eq(&self, other: &Self) -> bool {
@@ -222,26 +230,29 @@ impl PartialEq for AttachRefused {
     }
 }
 
-impl CallLookup {
+impl Found {
     /// The call as its record describes it, read once. A record that describes a call the core loop cannot
     /// wait on is refused by the name of what it needs rather than answered partly.
-    pub fn of_record(call_id: CallId, record: Option<&CallRecord>) -> Result<Self, AttachRefused> {
-        let record = record.ok_or(AttachRefused::NotFound { call_id })?;
+    pub(crate) fn of_record(
+        call_id: CallId,
+        record: Option<&CallRecord>,
+    ) -> Result<Self, CallRefused> {
+        let record = record.ok_or(CallRefused::NotFound { call_id })?;
         let snapshot = record
             .init
             .policy
             .as_ref()
-            .ok_or(AttachRefused::NoPolicySnapshot { call_id })?;
+            .ok_or(CallRefused::NoPolicySnapshot { call_id })?;
         match Dispatch::try_from(snapshot.dispatch) {
             Ok(Dispatch::Unicast) => {}
             Ok(Dispatch::Broadcast) => {
-                return Err(AttachRefused::NotYetSupported {
+                return Err(CallRefused::NotYetSupported {
                     call_id,
                     feature: UnsupportedFeature::Broadcast,
                 });
             }
             Ok(Dispatch::Unspecified) | Err(_) => {
-                return Err(AttachRefused::UnknownDispatch {
+                return Err(CallRefused::UnknownDispatch {
                     call_id,
                     value: snapshot.dispatch,
                 });
@@ -251,17 +262,17 @@ impl CallLookup {
             .branches
             .iter()
             .find(|branch| branch.branch == Branch::Unicast)
-            .ok_or(AttachRefused::NoUnicastBranch { call_id })?;
+            .ok_or(CallRefused::NoUnicastBranch { call_id })?;
         if record.state.is_terminal() {
             return record
                 .outcome
                 .clone()
                 .map(Self::Completed)
-                .ok_or(AttachRefused::NoFinalOutcome { call_id });
+                .ok_or(CallRefused::NoFinalOutcome { call_id });
         }
         let timeout = Some(Duration::from_millis(snapshot.timeout_ms))
             .filter(|timeout| !timeout.is_zero())
-            .ok_or(AttachRefused::ZeroTimeout { call_id })?;
+            .ok_or(CallRefused::ZeroTimeout { call_id })?;
         Ok(Self::InProgress(InProgress {
             state: record.state,
             deadline: record.deadline,
@@ -280,22 +291,22 @@ impl Finished {
         call_id: CallId,
         completed: &Outcome,
         result: Option<StoredResult>,
-    ) -> Result<Self, AttachRefused> {
-        let result = result.ok_or_else(|| AttachRefused::ResultExpired {
+    ) -> Result<Self, CallRefused> {
+        let result = result.ok_or_else(|| CallRefused::ResultExpired {
             call_id,
             code: completed.code(),
             executed: completed.executed(),
             attempts: completed.attempts,
         })?;
         if !result.branches.is_empty() {
-            return Err(AttachRefused::NotYetSupported {
+            return Err(CallRefused::NotYetSupported {
                 call_id,
                 feature: UnsupportedFeature::Broadcast,
             });
         }
         let outcome = result
             .outcome
-            .ok_or(AttachRefused::NoStoredOutcome { call_id })?;
+            .ok_or(CallRefused::NoStoredOutcome { call_id })?;
         Ok(Self {
             outcome,
             response: Bytes::from(result.payload),

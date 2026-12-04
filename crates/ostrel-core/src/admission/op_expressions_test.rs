@@ -261,9 +261,7 @@ fn a_target_expression_that_fails_to_evaluate_rejects_the_call() {
 }
 
 fn scope(policy: &EffectiveOpPolicy, caller: &Caller) -> Result<String, Rejection> {
-    let op = create();
-    let request = create_order(2);
-    resolve_scope(policy, &context(&op, caller, &request), &cel_compiler())
+    resolve_scope(policy, caller, &create(), &cel_compiler())
 }
 
 #[test]
