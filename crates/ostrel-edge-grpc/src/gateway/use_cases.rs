@@ -1,0 +1,41 @@
+//! The use cases of the call lifecycle the Gateway service drives.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_core::admission::caller::Caller;
+use ostrel_core::admission::rejection::AdmissionError;
+use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
+use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, Waiting};
+use ostrel_core::cancellation::{CancelReason, CancelResult};
+use ostrel_proto::identifiers::CallId;
+
+/// What a use case answers once it has read the Backend.
+type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+pub type Admit =
+    Arc<dyn Fn(AdmissionRequest) -> Answer<Result<AdmittedCall, AdmissionError>> + Send + Sync>;
+pub type AttachToCall = Arc<
+    dyn Fn(Caller, CallId, Option<Duration>) -> Answer<Result<Attached, CallRefused>> + Send + Sync,
+>;
+pub type PollAttachment =
+    Arc<dyn Fn(Attachment) -> Answer<Result<Waiting, CallRefused>> + Send + Sync>;
+pub type LookUpCall =
+    Arc<dyn Fn(Caller, CallId) -> Answer<Result<CallLookup, CallRefused>> + Send + Sync>;
+pub type RequestCancel = Arc<
+    dyn Fn(Caller, CallId, CancelReason) -> Answer<Result<CancelResult, CallRefused>> + Send + Sync,
+>;
+
+/// The call lifecycle as the gRPC listener drives it: one function per use case, so the listener holds
+/// neither the Backend nor the node's own configuration. The composition root binds each of them to
+/// `ostrel-core`, which owns every rule they apply.
+#[derive(Clone)]
+pub struct CallUseCases {
+    pub admit: Admit,
+    pub attach: AttachToCall,
+    pub poll: PollAttachment,
+    pub look_up: LookUpCall,
+    pub cancel: RequestCancel,
+}

@@ -93,7 +93,7 @@ fn a_call_whose_attempts_stop_reports_the_outcome_it_decided() {
 
 #[test]
 fn every_state_a_call_passes_has_one_on_the_wire() {
-    let states = [
+    let on_the_wire = [
         (CallState::Admitted, WireState::Admitted),
         (CallState::Waiting, WireState::Waiting),
         (CallState::Queued, WireState::Queued),
@@ -102,7 +102,7 @@ fn every_state_a_call_passes_has_one_on_the_wire() {
         (CallState::Completed, WireState::Completed),
     ];
 
-    for (state, wire) in states {
+    for (state, wire) in on_the_wire {
         let status = call_status(
             CallId::generate(),
             Ok(CallLookup::InProgress(InProgress { state, ..running() })),
