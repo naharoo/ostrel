@@ -265,6 +265,10 @@ pub async fn f39_every_final_end_of_a_running_call_releases_its_expiry_entries<
 }
 
 /// A call with an attempt timeout, a progress interval and a stop grace, so its attempt has every entry.
+#[expect(
+    clippy::expect_used,
+    reason = "a sample call always has a policy snapshot"
+)]
 async fn call_with_every_attempt_entry<B: Backend>(
     backend: &FaultyBackend<B>,
 ) -> Result<NewCall, ConformanceError> {

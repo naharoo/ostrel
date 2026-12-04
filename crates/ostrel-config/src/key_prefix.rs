@@ -28,6 +28,13 @@ impl KeyPrefix {
     }
 }
 
+impl Default for KeyPrefix {
+    /// The prefix a Redis cluster uses when the config does not name one.
+    fn default() -> Self {
+        Self("ostrel:".to_owned())
+    }
+}
+
 impl FromStr for KeyPrefix {
     type Err = KeyPrefixError;
 

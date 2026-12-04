@@ -555,6 +555,10 @@ async fn an_attempt_timeout_stops_the_attempt_without_a_stop_grace<F: BackendFac
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a sample call always has a policy snapshot"
+)]
 pub async fn f121_the_deadline_of_a_running_call_stops_its_attempt_with_deadline_exceeded_pending<
     F: BackendFactory,
 >(

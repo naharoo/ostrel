@@ -151,6 +151,10 @@ struct Validated {
 }
 
 impl ContractPipeline {
+    #[expect(
+        clippy::result_large_err,
+        reason = "the refusal names the CEL error that caused it"
+    )]
     pub fn new(
         rules: Arc<ContractRules>,
         ownership: &[OwnershipRule],

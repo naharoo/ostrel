@@ -59,7 +59,7 @@ fn a_factory_error_keeps_its_cause() {
 
     assert_eq!(error.to_string(), "the backend factory failed");
     assert_eq!(
-        error.source().map(|source| source.to_string()),
+        error.source().map(ToString::to_string),
         Some("cannot advance by 1ns: backend time has whole microseconds only".to_owned())
     );
 }

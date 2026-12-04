@@ -204,6 +204,10 @@ pub async fn f32_two_claimers_never_get_the_same_invocation<F: BackendFactory>(
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a sample call always has a policy snapshot"
+)]
 pub async fn f33_claim_creates_the_attempt_lease_attempt_timeout_and_progress_entries<
     F: BackendFactory,
 >(
