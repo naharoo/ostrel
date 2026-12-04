@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use axum::body::{Body, Bytes, HttpBody};
+use axum::body::{Body, HttpBody};
 use axum::http::{HeaderMap, Request, header};
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::{CelCompiler, CelLimits};
@@ -31,7 +31,7 @@ use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::Drain;
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
-use ostrel_proto::identifiers::{CallId, NodeId, Ts};
+use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, Executed, GetCallRequest, InvokeClientFrame, InvokeServerFrame, Item, Outcome,
     OutcomeCode, invoke_client_frame, invoke_server_frame,
@@ -54,6 +54,8 @@ const NOW: u64 = 1_800_000_000;
 const GRPC_STATUS: &str = "grpc-status";
 const GRPC_MESSAGE: &str = "grpc-message";
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
+/// The compression flag and the big-endian length every gRPC message is prefixed with.
+const PREFIX_BYTES: usize = 5;
 
 fn at(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
@@ -269,7 +271,27 @@ fn grpc_body<M: prost::Message>(messages: &[M]) -> Body {
 struct Answer {
     code: Code,
     message: String,
-    frames: Vec<InvokeServerFrame>,
+    payload: Vec<u8>,
+}
+
+impl Answer {
+    /// The server frames of a call stream the answer carried.
+    fn frames(&self) -> Vec<InvokeServerFrame> {
+        let mut frames = Vec::new();
+        let mut rest = self.payload.as_slice();
+        while rest.len() >= PREFIX_BYTES {
+            let (prefix, body) = rest.split_at(PREFIX_BYTES);
+            let length = usize::try_from(u32::from_be_bytes([
+                prefix[1], prefix[2], prefix[3], prefix[4],
+            ]))
+            .expect("a message length fits")
+            .min(body.len());
+            let (message, remaining) = body.split_at(length);
+            frames.push(InvokeServerFrame::decode(message).expect("a server frame"));
+            rest = remaining;
+        }
+        frames
+    }
 }
 
 async fn call<M: prost::Message>(
@@ -314,7 +336,7 @@ async fn read_answer(headers: &HeaderMap, body: Body) -> Answer {
     Answer {
         code: status_code(headers, &trailers),
         message: status_message(headers, &trailers),
-        frames: decode_frames(&payload),
+        payload,
     }
 }
 
@@ -342,23 +364,6 @@ fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
 /// gRPC percent-encodes the status message; only the escapes these tests produce are decoded.
 fn percent_decoded(value: &str) -> String {
     value.replace("%20", " ").replace("%2C", ",")
-}
-
-fn decode_frames(payload: &[u8]) -> Vec<InvokeServerFrame> {
-    let mut frames = Vec::new();
-    let mut rest = payload;
-    while rest.len() >= 5 {
-        let (prefix, body) = rest.split_at(5);
-        let length = usize::from(
-            u32::from_be_bytes([prefix[1], prefix[2], prefix[3], prefix[4]])
-                .try_into()
-                .map_or(u16::MAX, |length: u16| length),
-        );
-        let (message, remaining) = body.split_at(length.min(body.len()));
-        frames.push(InvokeServerFrame::decode(message).expect("a server frame"));
-        rest = remaining;
-    }
-    frames
 }
 
 fn header(header: CallHeader) -> InvokeClientFrame {
@@ -391,13 +396,14 @@ async fn an_admitted_call_is_accepted_then_final_and_the_rpc_completes_ok() {
     let answer = call(node.service(), "Invoke", &[header(create())], Some(&token)).await;
 
     assert_eq!(answer.code, Code::Ok);
-    assert_eq!(answer.frames.len(), 2, "accepted, then final");
-    let Some(invoke_server_frame::Frame::Accepted(accepted)) = &answer.frames[0].frame else {
-        panic!("the first frame is accepted, got {:?}", answer.frames[0]);
+    let frames = answer.frames();
+    assert_eq!(frames.len(), 2, "accepted, then final");
+    let Some(invoke_server_frame::Frame::Accepted(accepted)) = &frames[0].frame else {
+        panic!("the first frame is accepted, got {:?}", frames[0]);
     };
     assert_eq!(accepted.call_id, call_id.to_string());
-    let Some(invoke_server_frame::Frame::Final(ending)) = &answer.frames[1].frame else {
-        panic!("the last frame is final, got {:?}", answer.frames[1]);
+    let Some(invoke_server_frame::Frame::Final(ending)) = &frames[1].frame else {
+        panic!("the last frame is final, got {:?}", frames[1]);
     };
     assert_eq!(ending.outcome, Some(ok_outcome()));
     assert_eq!(ending.payload, b"the response".to_vec());
@@ -414,9 +420,10 @@ async fn a_failed_call_is_a_successful_rpc_carrying_its_final_frame() {
     let answer = call(node.service(), "Invoke", &[header(create())], Some(&token)).await;
 
     assert_eq!(answer.code, Code::Ok, "a refused call is a completed rpc");
-    assert_eq!(answer.frames.len(), 1, "a final frame, with no accepted");
-    let Some(invoke_server_frame::Frame::Final(ending)) = &answer.frames[0].frame else {
-        panic!("the only frame is final, got {:?}", answer.frames[0]);
+    let frames = answer.frames();
+    assert_eq!(frames.len(), 1, "a final frame, with no accepted");
+    let Some(invoke_server_frame::Frame::Final(ending)) = &frames[0].frame else {
+        panic!("the only frame is final, got {:?}", frames[0]);
     };
     let outcome = ending.outcome.clone().expect("an outcome");
     assert_eq!(outcome.code(), OutcomeCode::Rejected);
@@ -445,7 +452,7 @@ async fn a_broken_protocol_fails_the_rpc_and_carries_no_frame() {
         answer.message,
         "the first frame of a call stream must be its header"
     );
-    assert!(answer.frames.is_empty());
+    assert!(answer.frames().is_empty());
 }
 
 #[tokio::test]
@@ -454,7 +461,7 @@ async fn an_unauthenticated_call_fails_before_any_frame() {
 
     assert_eq!(answer.code, Code::Unauthenticated);
     assert_eq!(answer.message, "the client access token is missing");
-    assert!(answer.frames.is_empty());
+    assert!(answer.frames().is_empty());
 }
 
 #[tokio::test]
@@ -462,7 +469,7 @@ async fn an_unauthenticated_attach_fails_before_any_frame() {
     let answer = call(Node::new().service(), "Attach", &[header(create())], None).await;
 
     assert_eq!(answer.code, Code::Unauthenticated);
-    assert!(answer.frames.is_empty());
+    assert!(answer.frames().is_empty());
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use ostrel_core::attachments::{
 };
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachClientFrame, AttachHeader, CancelCall, Detach, InvokeServerFrame, attach_client_frame,
+    AttachClientFrame, AttachHeader, CancelCall, InvokeServerFrame, attach_client_frame,
     invoke_server_frame::Frame,
 };
 use tonic::Code;
@@ -22,11 +22,9 @@ struct Attach {
     server: Result<FrameStream<InvokeServerFrame>, Status>,
 }
 
-async fn attach(node: &FakeNode, first: Option<AttachClientFrame>) -> Attach {
+async fn attach(node: &FakeNode, first: AttachClientFrame) -> Attach {
     let (client, frames) = frame_channel::<AttachClientFrame>();
-    if let Some(frame) = first {
-        client.send(frame).await.expect("the conversation reads");
-    }
+    client.send(first).await.expect("the conversation reads");
     let server = serve(
         &node.service(),
         authenticated_client().await,
@@ -34,6 +32,20 @@ async fn attach(node: &FakeNode, first: Option<AttachClientFrame>) -> Attach {
     )
     .await;
     Attach { client, server }
+}
+
+/// An `Attach` whose client closes its stream without sending anything.
+async fn attach_without_frames(node: &FakeNode) -> Status {
+    let (client, frames) = frame_channel::<AttachClientFrame>();
+    drop(client);
+    serve(
+        &node.service(),
+        authenticated_client().await,
+        Box::pin(frames),
+    )
+    .await
+    .err()
+    .expect("the attach was refused")
 }
 
 fn header(header: AttachHeader) -> AttachClientFrame {
@@ -76,11 +88,11 @@ async fn the_first_frame_of_an_attach_must_be_its_header() {
 
     let refused = attach(
         &node,
-        Some(AttachClientFrame {
+        AttachClientFrame {
             frame: Some(attach_client_frame::Frame::Cancel(CancelCall {
                 reason: "before any header".to_owned(),
             })),
-        }),
+        },
     )
     .await;
 
@@ -100,10 +112,10 @@ async fn the_first_frame_of_an_attach_must_be_its_header() {
 async fn an_attach_that_ends_before_its_header_is_refused() {
     let node = FakeNode::new();
 
-    let refused = attach(&node, None).await;
+    let refused = attach_without_frames(&node).await;
 
     assert_eq!(
-        refused.refusal().message(),
+        refused.message(),
         "the call stream ended before its header frame"
     );
 }
@@ -114,10 +126,10 @@ async fn an_attach_whose_header_names_no_call_is_refused() {
 
     let refused = attach(
         &node,
-        Some(header(AttachHeader {
+        header(AttachHeader {
             call_id: "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f".to_owned(),
             ..AttachHeader::default()
-        })),
+        }),
     )
     .await;
 
@@ -140,7 +152,7 @@ async fn an_attachment_to_a_running_call_is_accepted_and_then_final() {
             response: "the response".into(),
         })));
 
-    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+    let mut attach = attach(&node, header(to_call(call_id))).await;
 
     assert_eq!(
         attach.next_frame().await,
@@ -166,7 +178,7 @@ async fn an_attachment_to_a_finished_call_gets_its_final_at_once() {
         response: "the response".into(),
     })));
 
-    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+    let mut attach = attach(&node, header(to_call(call_id))).await;
 
     assert_eq!(
         attach.next_frame().await,
@@ -186,8 +198,8 @@ async fn a_refused_party_and_an_unknown_call_are_answered_alike() {
         call_id: CallId::generate(),
     }));
 
-    let mut refused = attach(&refused_party, Some(header(to_call(call_id)))).await;
-    let mut unknown = attach(&unknown_call, Some(header(to_call(call_id)))).await;
+    let mut refused = attach(&refused_party, header(to_call(call_id))).await;
+    let mut unknown = attach(&unknown_call, header(to_call(call_id))).await;
 
     let to_the_refused = refused.next_frame().await;
     assert_eq!(to_the_refused, unknown.next_frame().await);
@@ -208,7 +220,7 @@ async fn an_attachment_to_a_call_the_core_loop_cannot_wait_on_names_what_it_need
         feature: UnsupportedFeature::Broadcast,
     }));
 
-    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+    let mut attach = attach(&node, header(to_call(call_id))).await;
     let frame = attach.next_frame().await;
 
     let Some(Frame::Final(ending)) = frame.frame else {
@@ -232,14 +244,14 @@ async fn an_attachment_waits_the_timeout_its_header_asks_for() {
 
     let mut attach = attach(
         &node,
-        Some(header(AttachHeader {
+        header(AttachHeader {
             call_id: call_id.to_string(),
             timeout: Some(prost_types::Duration {
                 seconds: 5,
                 nanos: 500_000_000,
             }),
             ..AttachHeader::default()
-        })),
+        }),
     )
     .await;
     attach.next_frame().await;
@@ -273,11 +285,11 @@ async fn an_attachment_timeout_that_is_not_positive_is_refused() {
 
         let mut attach = attach(
             &node,
-            Some(header(AttachHeader {
+            header(AttachHeader {
                 call_id: call_id.to_string(),
                 timeout: Some(timeout),
                 ..AttachHeader::default()
-            })),
+            }),
         )
         .await;
 
@@ -303,11 +315,11 @@ async fn an_attach_that_names_a_user_is_refused_while_user_auth_is_unsupported()
 
     let mut attach = attach(
         &node,
-        Some(header(AttachHeader {
+        header(AttachHeader {
             call_id: call_id.to_string(),
             on_behalf_of: "a.user.jwt".to_owned(),
             ..AttachHeader::default()
-        })),
+        }),
     )
     .await;
 
@@ -340,7 +352,7 @@ async fn an_attachment_takes_a_cancel_from_its_own_stream() {
             response: "".into(),
         })));
 
-    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+    let mut attach = attach(&node, header(to_call(call_id))).await;
     attach.next_frame().await;
     attach
         .client
@@ -366,7 +378,7 @@ async fn an_attachment_takes_a_detach_from_its_own_stream() {
     node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
         .will_keep_waiting(Duration::from_secs(1), 10);
 
-    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+    let mut attach = attach(&node, header(to_call(call_id))).await;
     attach.next_frame().await;
     attach
         .client
@@ -388,7 +400,7 @@ async fn an_attachment_refuses_a_second_header_on_its_own_stream() {
     node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
         .will_keep_waiting(Duration::from_secs(1), 10);
 
-    let mut attach = attach(&node, Some(header(to_call(call_id)))).await;
+    let mut attach = attach(&node, header(to_call(call_id))).await;
     attach.next_frame().await;
     attach
         .client
