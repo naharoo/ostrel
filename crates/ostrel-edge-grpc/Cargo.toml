@@ -23,6 +23,7 @@ tonic = { workspace = true, features = ["codegen"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+prost = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 tonic-prost = { workspace = true }
 tower = { workspace = true, features = ["util"] }

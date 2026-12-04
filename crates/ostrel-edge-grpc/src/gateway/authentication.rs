@@ -42,6 +42,11 @@ impl CallerAuthentication {
         }
     }
 
+    /// The Listener the callers reach this node on, which the admission of every call reads.
+    pub fn listener(&self) -> &ListenerConfig {
+        &self.listener
+    }
+
     /// The Client the RPC's metadata authenticates, or the status it is refused with before any frame of it
     /// is read.
     pub fn authenticate(&self, metadata: &MetadataMap) -> Result<AuthenticatedCaller, Status> {

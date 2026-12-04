@@ -4,8 +4,9 @@ use ostrel_core::attachments::{Attachment, CallRefused, Finished, Waiting};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CancelCall, Detach, Executed, HalfClose, InvokeClientFrame, Item, OutcomeCode, RejectReason,
-    invoke_client_frame,
+    CallHeader, CancelCall, Credits, Detach, Executed, HalfClose, InvokeClientFrame,
+    InvokeServerFrame, Item, Outcome, OutcomeCode, RejectReason, invoke_client_frame,
+    invoke_server_frame::Frame,
 };
 use tonic::Code;
 
@@ -197,10 +198,10 @@ async fn a_caller_that_closes_its_stream_detaches() {
     let node = FakeNode::new();
     node.will_keep_waiting(Duration::from_secs(1), 10);
 
-    let mut call = serve_call(&node, call_id);
-    drop(call.client);
+    let Call { client, mut server } = serve_call(&node, call_id);
+    drop(client);
 
-    assert!(call.next().await.is_none(), "the stream closes");
+    assert!(next_frame(&mut server).await.is_none(), "the stream closes");
     assert!(
         node.asked().cancelled.is_empty(),
         "a closed stream cancels nothing"

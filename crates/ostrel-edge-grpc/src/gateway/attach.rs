@@ -1,3 +1,139 @@
+//! One `Attach`: a party joining a call that already exists, answered with the frames of its stream.
+
+use std::time::Duration;
+
+use ostrel_core::admission::caller::Caller;
+use ostrel_core::admission::rejection::{AdmissionError, Rejection};
+use ostrel_core::attachments::Attached;
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    AttachClientFrame, AttachHeader, InvokeServerFrame, attach_client_frame,
+};
+use tonic::Status;
+
+use crate::gateway::GatewayService;
+use crate::gateway::accepted_call::{self, Request};
+use crate::gateway::authentication::AuthenticatedCaller;
+use crate::gateway::frame_stream::{
+    ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
+};
+use crate::gateway::frames::{attached, final_outcome};
+use crate::gateway::status::{ProtocolViolation, parse_call_id, parse_cancel_reason};
+
+/// Serves one `Attach` of a caller the node authenticated: it reads the attach header and waits on the call
+/// it names for the party, with a deadline of the attachment's own. Only a frame the protocol does not allow
+/// fails the RPC; every refusal of the attachment travels in a `Final` frame.
+pub(crate) async fn serve(
+    service: &GatewayService,
+    authenticated: AuthenticatedCaller,
+    frames: ClientFrames<AttachClientFrame>,
+) -> Result<FrameStream<InvokeServerFrame>, Status> {
+    let mut frames = frames;
+    let header = first_header(&mut frames).await?;
+    let call_id = parse_call_id(&header.call_id).map_err(|not_a_call| not_a_call.status())?;
+    let (sink, stream) = frame_channel();
+    let service = service.clone();
+    tokio::spawn(async move {
+        converse(&service, &authenticated, header, call_id, frames, &sink).await;
+    });
+    Ok(stream)
+}
+
+/// What a client frame of an attachment asks for: a cancel or a detach and nothing else.
+fn asked_of_attach(frame: AttachClientFrame) -> Result<Request, ProtocolViolation> {
+    match frame.frame {
+        Some(attach_client_frame::Frame::Cancel(cancel)) => {
+            Ok(Request::Cancel(parse_cancel_reason(&cancel.reason)?))
+        }
+        Some(attach_client_frame::Frame::Detach(_)) => Ok(Request::Detach),
+        Some(attach_client_frame::Frame::Header(_)) | None => {
+            Err(ProtocolViolation::FrameAfterAccepted)
+        }
+    }
+}
+
+async fn first_header(
+    frames: &mut ClientFrames<AttachClientFrame>,
+) -> Result<AttachHeader, Status> {
+    match next_frame(frames).await {
+        None => Err(ProtocolViolation::NoHeader.status()),
+        Some(Err(status)) => Err(status),
+        Some(Ok(frame)) => match frame.frame {
+            Some(attach_client_frame::Frame::Header(header)) => Ok(header),
+            Some(attach_client_frame::Frame::Cancel(_) | attach_client_frame::Frame::Detach(_))
+            | None => Err(ProtocolViolation::FirstFrameNotHeader.status()),
+        },
+    }
+}
+
+async fn converse(
+    service: &GatewayService,
+    authenticated: &AuthenticatedCaller,
+    header: AttachHeader,
+    call_id: CallId,
+    frames: ClientFrames<AttachClientFrame>,
+    sink: &FrameSink<InvokeServerFrame>,
+) {
+    let party = match service
+        .authentication
+        .party(authenticated, &header.on_behalf_of)
+    {
+        Ok(party) => party,
+        Err(rejection) => return refuse(sink, rejection).await,
+    };
+    let timeout = match attachment_timeout(header.timeout) {
+        Ok(timeout) => timeout,
+        Err(rejection) => return refuse(sink, rejection).await,
+    };
+    wait(service, party, call_id, timeout, frames, sink).await;
+}
+
+async fn wait(
+    service: &GatewayService,
+    party: Caller,
+    call_id: CallId,
+    timeout: Option<Duration>,
+    frames: ClientFrames<AttachClientFrame>,
+    sink: &FrameSink<InvokeServerFrame>,
+) {
+    match (service.calls.attach)(party.clone(), call_id, timeout).await {
+        Ok(Attached::Finished(finished)) => {
+            sink.end_with(final_outcome(finished.outcome, &finished.response))
+                .await;
+        }
+        Ok(Attached::Waiting(attachment)) => {
+            if sink.send(attached(&attachment)).await.is_err() {
+                return;
+            }
+            accepted_call::serve(service, &party, attachment, frames, asked_of_attach, sink).await;
+        }
+        Err(refused) => sink.end_with(final_outcome(refused.outcome(), &[])).await,
+    }
+}
+
+/// How long the attachment asks to wait; none asks for the call's own timeout, which tightens any other.
+/// A timeout that is not positive is no wait at all, which is refused as a caller's own timeout is.
+fn attachment_timeout(
+    timeout: Option<prost_types::Duration>,
+) -> Result<Option<Duration>, Rejection> {
+    match timeout {
+        None => Ok(None),
+        Some(timeout) => Duration::try_from(timeout)
+            .ok()
+            .filter(|timeout| !timeout.is_zero())
+            .map(Some)
+            .ok_or(Rejection::TimeoutNotPositive),
+    }
+}
+
+async fn refuse(sink: &FrameSink<InvokeServerFrame>, rejection: Rejection) {
+    sink.end_with(final_outcome(
+        AdmissionError::Rejected(rejection).outcome(),
+        &[],
+    ))
+    .await;
+}
+
 #[cfg(test)]
 #[path = "attach_test.rs"]
 mod attach_test;

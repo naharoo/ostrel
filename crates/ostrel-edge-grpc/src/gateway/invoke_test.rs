@@ -3,9 +3,11 @@ use std::time::Duration;
 
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{Finished, Waiting};
+use ostrel_core::cancellation::CancelResult;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    Credits, Detach, Item, OutcomeCode, RejectReason, TraceContext, invoke_client_frame,
+    CallHeader, CancelCall, Credits, Detach, InvokeClientFrame, InvokeServerFrame, Item,
+    OutcomeCode, RejectReason, TraceContext, invoke_client_frame, invoke_server_frame::Frame,
 };
 use tonic::Code;
 
@@ -22,13 +24,9 @@ struct Invoke {
     server: Result<FrameStream<InvokeServerFrame>, Status>,
 }
 
-async fn invoke(node: &FakeNode, first: Option<InvokeClientFrame>) -> Invoke {
+async fn invoke(node: &FakeNode, first: InvokeClientFrame) -> Invoke {
     let (client, frames) = frame_channel::<InvokeClientFrame>();
-    if let Some(frame) = first {
-        client.send(frame).await.expect("the conversation reads");
-    } else {
-        drop(client.clone());
-    }
+    client.send(first).await.expect("the conversation reads");
     let server = serve(
         &node.service(),
         authenticated_client().await,
@@ -38,10 +36,26 @@ async fn invoke(node: &FakeNode, first: Option<InvokeClientFrame>) -> Invoke {
     Invoke { client, server }
 }
 
+/// An `Invoke` whose client closes its stream without sending anything.
+async fn invoke_without_frames(node: &FakeNode) -> Status {
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    drop(client);
+    serve(
+        &node.service(),
+        authenticated_client().await,
+        Box::pin(frames),
+    )
+    .await
+    .err()
+    .expect("the invoke was refused")
+}
+
+fn frame(frame: invoke_client_frame::Frame) -> InvokeClientFrame {
+    InvokeClientFrame { frame: Some(frame) }
+}
+
 fn header(header: CallHeader) -> InvokeClientFrame {
-    InvokeClientFrame {
-        frame: Some(invoke_client_frame::Frame::Header(header)),
-    }
+    frame(invoke_client_frame::Frame::Header(header))
 }
 
 fn create() -> CallHeader {
@@ -68,6 +82,13 @@ impl Invoke {
         next_frame(self.stream()).await.is_none()
     }
 
+    async fn send(&self, frame: invoke_client_frame::Frame) {
+        self.client
+            .send(InvokeClientFrame { frame: Some(frame) })
+            .await
+            .expect("the conversation reads");
+    }
+
     fn refusal(self) -> Status {
         self.server.err().expect("the invoke was refused")
     }
@@ -79,12 +100,10 @@ async fn the_first_frame_of_an_invoke_must_be_its_call_header() {
 
     let refused = invoke(
         &node,
-        Some(InvokeClientFrame {
-            frame: Some(invoke_client_frame::Frame::Item(Item {
-                seq: 1,
-                payload: b"an item".to_vec(),
-            })),
-        }),
+        frame(invoke_client_frame::Frame::Item(Item {
+            seq: 1,
+            payload: b"an item".to_vec(),
+        })),
     )
     .await;
 
@@ -104,7 +123,7 @@ async fn the_first_frame_of_an_invoke_must_be_its_call_header() {
 async fn an_invoke_whose_first_frame_carries_nothing_must_still_carry_its_header() {
     let node = FakeNode::new();
 
-    let refused = invoke(&node, Some(InvokeClientFrame { frame: None })).await;
+    let refused = invoke(&node, InvokeClientFrame { frame: None }).await;
 
     assert_eq!(
         refused.refusal().message(),
@@ -116,12 +135,11 @@ async fn an_invoke_whose_first_frame_carries_nothing_must_still_carry_its_header
 async fn an_invoke_that_ends_before_its_header_is_refused() {
     let node = FakeNode::new();
 
-    let refused = invoke(&node, None).await;
+    let refused = invoke_without_frames(&node).await;
 
-    let status = refused.refusal();
-    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(refused.code(), Code::InvalidArgument);
     assert_eq!(
-        status.message(),
+        refused.message(),
         "the call stream ended before its header frame"
     );
     assert!(node.asked().admitted.is_empty());
@@ -163,7 +181,7 @@ async fn the_call_header_becomes_the_admission_the_core_decides_on() {
 
     let mut invoke = invoke(
         &node,
-        Some(header(CallHeader {
+        header(CallHeader {
             op: "acme.orders.v1.Orders/Create".to_owned(),
             payload: Some(b"the request".to_vec()),
             idempotency_key: "order-17".to_owned(),
@@ -184,13 +202,13 @@ async fn the_call_header_becomes_the_admission_the_core_decides_on() {
             trace: Some(trace.clone()),
             type_name: "acme.orders.v1.CreateRequest".to_owned(),
             ..CallHeader::default()
-        })),
+        }),
     )
     .await;
     invoke.next_frame().await;
 
-    let admitted = node.asked();
-    let request = admitted.admitted.first().expect("one admission");
+    let asked = node.asked();
+    let request = asked.admitted.first().expect("one admission");
     assert_eq!(request.op, "acme.orders.v1.Orders/Create");
     assert_eq!(request.payload, Some(b"the request".to_vec()));
     assert_eq!(
@@ -238,11 +256,11 @@ async fn a_header_that_sets_no_option_leaves_the_ops_policy() {
             response: "".into(),
         })));
 
-    let mut invoke = invoke(&node, Some(header(create()))).await;
+    let mut invoke = invoke(&node, header(create())).await;
     invoke.next_frame().await;
 
-    let admitted = node.asked();
-    let request = admitted.admitted.first().expect("one admission");
+    let asked = node.asked();
+    let request = asked.admitted.first().expect("one admission");
     assert_eq!(request.options.timeout, None);
     assert_eq!(request.options.wait_for_responder, None);
     assert_eq!(request.options.max_attempts, Some(0));
@@ -261,10 +279,10 @@ async fn a_user_token_a_header_names_reaches_the_admission_that_refuses_it() {
 
     let mut invoke = invoke(
         &node,
-        Some(header(CallHeader {
+        header(CallHeader {
             on_behalf_of: "a.user.jwt".to_owned(),
             ..create()
-        })),
+        }),
     )
     .await;
     let frame = invoke.next_frame().await;
@@ -297,7 +315,7 @@ async fn an_admitted_call_is_accepted_and_then_final() {
             response: "the response".into(),
         })));
 
-    let mut invoke = invoke(&node, Some(header(create()))).await;
+    let mut invoke = invoke(&node, header(create())).await;
 
     assert_eq!(invoke.next_frame().await, accepted(&admitted_call(call_id)));
     assert_eq!(
@@ -322,7 +340,7 @@ async fn every_call_the_admission_refuses_gets_a_final_without_an_accepted() {
         let node = FakeNode::new();
         node.will_admit(Err(refusal.clone()));
 
-        let mut invoke = invoke(&node, Some(header(create()))).await;
+        let mut invoke = invoke(&node, header(create())).await;
 
         assert_eq!(
             invoke.next_frame().await,
@@ -341,7 +359,7 @@ async fn a_rejected_call_names_what_was_wrong_with_it() {
     let node = FakeNode::new();
     node.will_admit(Err(AdmissionError::Rejected(Rejection::UnknownOp)));
 
-    let mut invoke = invoke(&node, Some(header(create()))).await;
+    let mut invoke = invoke(&node, header(create())).await;
     let frame = invoke.next_frame().await;
 
     let Some(Frame::Final(ending)) = frame.frame else {
@@ -361,27 +379,19 @@ async fn an_accepted_call_takes_a_cancel_from_its_own_stream() {
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
-        .will_cancel(Ok(ostrel_core::cancellation::CancelResult::Stopping {
-            call_id,
-        }))
+        .will_cancel(Ok(CancelResult::Stopping { call_id }))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "".into(),
         })));
 
-    let mut invoke = invoke(&node, Some(header(create()))).await;
+    let mut invoke = invoke(&node, header(create())).await;
     invoke.next_frame().await;
     invoke
-        .client
-        .send(InvokeClientFrame {
-            frame: Some(invoke_client_frame::Frame::Cancel(
-                ostrel_proto::ostrel::gateway::v1::CancelCall {
-                    reason: "no longer needed".to_owned(),
-                },
-            )),
-        })
-        .await
-        .expect("the conversation reads");
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer needed".to_owned(),
+        }))
+        .await;
     invoke.next_frame().await;
 
     assert_eq!(
@@ -390,25 +400,21 @@ async fn an_accepted_call_takes_a_cancel_from_its_own_stream() {
     );
 }
 
-#[tokio::test]
-async fn an_accepted_call_refuses_an_item_on_its_own_stream() {
+#[tokio::test(start_paused = true)]
+async fn an_accepted_call_refuses_a_credit_grant_on_its_own_stream() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_admit(Ok(admitted_call(call_id)))
         .will_keep_waiting(Duration::from_secs(1), 10);
 
-    let mut invoke = invoke(&node, Some(header(create()))).await;
+    let mut invoke = invoke(&node, header(create())).await;
     invoke.next_frame().await;
     invoke
-        .client
-        .send(InvokeClientFrame {
-            frame: Some(invoke_client_frame::Frame::Credits(Credits {
-                items: 1,
-                bytes: 0,
-            })),
-        })
-        .await
-        .expect("the conversation reads");
+        .send(invoke_client_frame::Frame::Credits(Credits {
+            items: 1,
+            bytes: 0,
+        }))
+        .await;
 
     let status = next_frame(invoke.stream())
         .await
@@ -421,22 +427,18 @@ async fn an_accepted_call_refuses_an_item_on_its_own_stream() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_accepted_call_takes_a_detach_from_its_own_stream() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_admit(Ok(admitted_call(call_id)))
         .will_keep_waiting(Duration::from_secs(1), 10);
 
-    let mut invoke = invoke(&node, Some(header(create()))).await;
+    let mut invoke = invoke(&node, header(create())).await;
     invoke.next_frame().await;
     invoke
-        .client
-        .send(InvokeClientFrame {
-            frame: Some(invoke_client_frame::Frame::Detach(Detach {})),
-        })
-        .await
-        .expect("the conversation reads");
+        .send(invoke_client_frame::Frame::Detach(Detach {}))
+        .await;
 
     assert!(invoke.ended().await, "a detached stream closes");
 }
