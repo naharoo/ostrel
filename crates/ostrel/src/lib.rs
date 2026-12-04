@@ -1,8 +1,11 @@
 //! The Ostrel binary: its command line, its subcommands, and the node they wire together.
 
+pub mod backend;
 pub mod cli;
+pub mod config_check;
 pub mod io;
 pub mod keygen;
 pub mod run;
 pub mod secret_hash;
+pub mod secrets;
 pub mod version;

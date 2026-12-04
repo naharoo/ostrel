@@ -1,0 +1,144 @@
+use std::ffi::OsString;
+use std::io;
+
+use ostrel_backend::Backend as _;
+use ostrel_backend_redis::LAYOUT_VERSION;
+use ostrel_config::{BackendConfig, BackendKind, ClusterConfig, SecretSource};
+
+use super::*;
+
+fn memory() -> BackendConfig {
+    BackendConfig {
+        kind: BackendKind::Memory,
+        redis: None,
+    }
+}
+
+/// A node whose Redis URL is a reference, so a test decides what it reads.
+fn redis() -> BackendConfig {
+    ClusterConfig::from_yaml(
+        "\
+cluster:
+  name: test-cluster
+backend:
+  kind: redis
+  redis:
+    url_env: OSTREL_REDIS_URL
+    command_timeout: 100ms
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+",
+    )
+    .expect("the fixture's config parses")
+    .backend
+}
+
+fn redis_config() -> RedisConfig {
+    redis().redis.expect("the fixture configures redis")
+}
+
+/// The config key the fixture's Redis URL is read from.
+const URL_VAR: &str = "OSTREL_REDIS_URL";
+
+/// Reads nothing at all: no variable is set and no file can be read.
+const NOTHING: SecretSource<'static> = SecretSource {
+    env_var: &|_| None,
+    read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+};
+
+/// A Redis reached without TLS, on a port nothing listens on.
+const PLAIN_URL: SecretSource<'static> = SecretSource {
+    env_var: &|name| match name {
+        URL_VAR => Some(OsString::from("redis://127.0.0.1:1/")),
+        _ => None,
+    },
+    read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+};
+
+/// The same Redis, reached over TLS.
+const TLS_URL: SecretSource<'static> = SecretSource {
+    env_var: &|name| match name {
+        URL_VAR => Some(OsString::from("rediss://127.0.0.1:1/")),
+        _ => None,
+    },
+    read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+};
+
+#[tokio::test]
+async fn the_in_memory_backend_is_opened_at_the_layout_this_node_requires() {
+    let opened = open(&memory(), &NOTHING)
+        .await
+        .expect("the in-memory backend opens");
+
+    assert_eq!(opened.kind, BackendKind::Memory);
+    assert_eq!(
+        opened.backend.layout_version().await,
+        Ok(Some(LAYOUT_VERSION)),
+        "its layout lives in this process, so opening it writes the layout"
+    );
+}
+
+#[tokio::test]
+async fn a_redis_whose_url_cannot_be_read_is_refused_before_a_connection_is_tried() {
+    let error = open(&redis(), &NOTHING)
+        .await
+        .expect_err("the url cannot be read");
+
+    assert_eq!(
+        error.to_string(),
+        "the backend settings are unusable: the url secret: environment variable `OSTREL_REDIS_URL` is not set"
+    );
+}
+
+#[tokio::test]
+async fn a_redis_nothing_listens_on_cannot_be_reached() {
+    let error = open(&redis(), &PLAIN_URL)
+        .await
+        .expect_err("nothing listens there");
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("the backend cannot be reached:"),
+        "{error} names the unreachable backend"
+    );
+}
+
+#[test]
+fn a_redis_without_tls_is_set_up_with_the_warning_that_says_so() {
+    let (_settings, warning) =
+        redis_settings(&redis_config(), &PLAIN_URL).expect("the url reads");
+
+    assert_eq!(
+        warning,
+        Some("Redis connections are not encrypted; enable backend.redis.tls")
+    );
+}
+
+#[test]
+fn a_redis_over_tls_is_set_up_without_a_warning() {
+    let (_settings, warning) =
+        redis_settings(&redis_config(), &TLS_URL).expect("the url reads");
+
+    assert_eq!(warning, None);
+}
+
+#[tokio::test]
+async fn migrating_leaves_the_backend_at_the_layout_this_node_requires() {
+    let opened = open(&memory(), &NOTHING).await.expect("it opens");
+
+    assert_eq!(migrate(opened.backend.as_ref()).await, Ok(LAYOUT_VERSION));
+}
+
+#[tokio::test]
+async fn migrating_twice_migrates_once() {
+    let opened = open(&memory(), &NOTHING).await.expect("it opens");
+
+    let first = migrate(opened.backend.as_ref()).await;
+    let again = migrate(opened.backend.as_ref()).await;
+
+    assert_eq!(first, Ok(LAYOUT_VERSION));
+    assert_eq!(again, first);
+}
