@@ -142,7 +142,10 @@ async fn an_invoke_that_ends_before_its_header_is_refused() {
         refused.message(),
         "the call stream ended before its header frame"
     );
-    assert!(node.asked().admitted.is_empty());
+    assert!(
+        node.asked().admitted.is_empty(),
+        "a broken protocol reaches no admission"
+    );
 }
 
 #[tokio::test]

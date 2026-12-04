@@ -132,7 +132,10 @@ async fn a_status_read_that_names_no_call_is_refused() {
         refusal.message(),
         "the frame names no call: identifier must start with `c_`"
     );
-    assert!(node.asked().looked_up.is_empty());
+    assert!(
+        node.asked().looked_up.is_empty(),
+        "a refused question reads no call"
+    );
 }
 
 #[tokio::test]
@@ -154,7 +157,10 @@ async fn a_status_read_that_names_a_user_is_refused_while_user_auth_is_unsupport
 
     assert_eq!(refusal.code(), Code::Unauthenticated);
     assert_eq!(refusal.message(), "user tokens are not supported yet");
-    assert!(node.asked().looked_up.is_empty());
+    assert!(
+        node.asked().looked_up.is_empty(),
+        "a refused question reads no call"
+    );
 }
 
 #[tokio::test]
@@ -292,7 +298,10 @@ async fn a_cancel_by_idempotency_key_needs_deduplication() {
         refusal.message(),
         "cancelling by idempotency key needs deduplication, which the core loop does not support yet"
     );
-    assert!(node.asked().cancelled.is_empty());
+    assert!(
+        node.asked().cancelled.is_empty(),
+        "a refused request cancels nothing"
+    );
 }
 
 #[tokio::test]
@@ -314,7 +323,10 @@ async fn a_cancel_that_names_no_call_is_refused() {
 
     assert_eq!(refusal.code(), Code::InvalidArgument);
     assert_eq!(refusal.message(), "the cancel request names no call");
-    assert!(node.asked().cancelled.is_empty());
+    assert!(
+        node.asked().cancelled.is_empty(),
+        "a refused request cancels nothing"
+    );
 }
 
 #[tokio::test]
@@ -340,7 +352,10 @@ async fn a_cancel_whose_reason_a_call_cannot_keep_is_refused() {
         refusal.message(),
         "the cancel reason is not one a call keeps: a cancel reason has 257 characters, more than 256"
     );
-    assert!(node.asked().cancelled.is_empty());
+    assert!(
+        node.asked().cancelled.is_empty(),
+        "a refused request cancels nothing"
+    );
 }
 
 #[tokio::test]
@@ -360,5 +375,8 @@ async fn a_cancel_without_a_token_is_unauthenticated_and_cancels_nothing() {
         .expect_err("an rpc without a token is refused");
 
     assert_eq!(refusal.code(), Code::Unauthenticated);
-    assert!(node.asked().cancelled.is_empty());
+    assert!(
+        node.asked().cancelled.is_empty(),
+        "a refused request cancels nothing"
+    );
 }
