@@ -6,6 +6,7 @@ pub mod call_authz;
 pub mod call_deadline;
 pub mod cancellation;
 pub mod dispatch;
+pub mod jitter;
 pub mod node_clock;
 pub mod policy_snapshot;
 pub mod responders;
