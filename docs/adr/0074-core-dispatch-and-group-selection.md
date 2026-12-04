@@ -20,10 +20,10 @@ Five points are not settled by the spec, or not reachable with the state the Bac
 - [§11.4](../spec/11-call-lifecycle.md) pins a `TARGETED` call to the group its admission computed, from the
   op's CEL target or the caller's `target_group` option, and [§11.5](../spec/11-call-lifecycle.md) has a reaper
   run the same algorithm for a call whose node died. The call record of
-  [§11.7](../spec/11-call-lifecycle.md) keeps neither the pinned group nor the `target_group` option, and the
-  policy snapshot keeps only the op's target expression, so a reaper cannot learn the group: the CEL target
-  would have to be re-evaluated (a second home for the rule), and a group that came from the caller's option is
-  gone for good.
+  [§11.7](../spec/11-call-lifecycle.md), whose protobuf shape is `[SD]`, kept neither the pinned group nor the
+  `target_group` option, and the policy snapshot keeps only the op's target expression — so a reaper could not
+  learn the group: the CEL target would have to be re-evaluated (a second home for the rule, needing the
+  caller's identity and the request rebuilt), and a group that came from the caller's option was gone for good.
 - [§11.5](../spec/11-call-lifecycle.md) step 4 decides the outcome of an unclaimed invocation from "the group"
   it waited in. `CallRecord` does not expose the group of a queued invocation, only the group of a claimed
   attempt.
@@ -49,18 +49,26 @@ own type, `PreClaimOutcome`, so that it stays the attempt's outcome rather than 
 `[SD]` choice of [§11.4](../spec/11-call-lifecycle.md) — re-select per retry attempt, keep the group for a
 redelivery — is recorded here but not yet implemented: retries and redelivery are out of the core loop's scope.
 
-**The reaper-driven dispatch of a `TARGETED` call is refused, loudly.** `DispatchableCall::of_record` answers
-`GroupSelectionError::TargetGroupUnknown`, the `Dispatch` entry is left due, and the call ends at its deadline
-through the `CallDeadline` reaper, which [§11.8](../spec/11-call-lifecycle.md) names as the second handler of an
-`ADMITTED` call. Guessing the group, or re-evaluating the target expression from the record, could send the call
-to a group the caller's tenant may not use, which pinning exists to prevent. Every other mode is dispatched by
-the watchdog from the record alone. Letting a call reach its deadline is a delay, not a wrong delivery; the fix
-is a pinned group on the call record, which needs the record's protobuf and so the maintainer.
+**The group a `TARGETED` call is pinned to is kept on its record**, as `CallRecordInit.pinned_group` (field 20,
+empty for the other modes). Refusing a reaper-driven dispatch instead would weaken a delivery guarantee — a call
+a live group could serve would end `DEADLINE_EXCEEDED`, and its `Dispatch` entry would be re-claimed and
+re-refused every reaper interval until then — and [§11.7](../spec/11-call-lifecycle.md)'s record shape is
+`[SD]`, so the rule of the repository's own instructions (pick what never weakens a delivery, safety or
+security guarantee) decides it. It is also cheap: both adapters store the record as one encoded blob, so
+neither changes, and prost ignores a field it does not know, which keeps a rolling upgrade readable both ways.
+The port parses the field once (`pinned_group`, carried as `ValidatedCall::target_group`) and `admit` rejects a
+record whose pinned group is not a group name, so no unreadable group reaches a dispatch.
+`GroupSelectionError::TargetGroupUnknown` stays for a record that claims `TARGETED` and names no group, which
+is now a corrupt record rather than a normal path; such a call ends at its deadline through the `CallDeadline`
+reaper, which [§11.8](../spec/11-call-lifecycle.md) names as the second handler of an `ADMITTED` call.
 
-**The outcome of an unclaimed invocation is decided from the op's whole membership**: `OVERLOADED` while any
-group of the op has a live registration, else `NO_RESPONDERS`. Both are pre-claim outcomes of the attempt with
-`executed: NO` and both are retry-safe, so the approximation can only name the wrong one of the two; the
-alternative — having the core keep the group of a queued invocation per node — would be state the Backend owns.
+**The outcome of an unclaimed invocation is decided from the membership of the group it could have been claimed
+from**: the pinned group for a `TARGETED` call, and every group of the op for the modes whose record does not
+say which group the invocation waits in. `OVERLOADED` while such a group has a live registration, else
+`NO_RESPONDERS`. For a pinned call this is exactly [§11.5](../spec/11-call-lifecycle.md) step 4's "the group";
+for `ANY` and `PREFERRED` the op's groups still stand in for it, and both outcomes are pre-claim outcomes of
+the attempt with `executed: NO` and retry-safe, so the remaining approximation can only name the wrong one of
+the two.
 
 **A `dispatch` the node cannot write is left to the watchdog**, without a retry loop in the core. The retry
 budget of [§19.5](../spec/19-backend-abstraction.md) has one home, the admission's, and it is parameterised by
@@ -80,11 +88,13 @@ instant instead of saturating.
 - A test asserts the distribution of `ANY` by injecting the draw, and the production draw is one line.
 - `PreClaimOutcome` is the single home of the `NO_RESPONDERS`/`OVERLOADED` mapping, which M1-29's retry work
   reuses: only the `Next` it passes changes.
-- A `TARGETED` call whose admitting node dies between `admit` and `dispatch` ends `DEADLINE_EXCEEDED` instead of
-  being dispatched, and its `Dispatch` entry is handled again every reaper interval until then. Calls of the
-  other two modes are unaffected.
-- A queue expiry may report `OVERLOADED` where the spec's reading of "the group" would report `NO_RESPONDERS`,
-  for a `TARGETED` call whose own group lost its registrations while another group kept one.
+- A `TARGETED` call whose admitting node dies between `admit` and `dispatch` is dispatched by any node's
+  `Dispatch` reaper, to the group its admission pinned it to, so no mode can leave a call `ADMITTED`.
+- The record carries one more field, which every reader of `ostrel.internal.v1` must keep locked and never
+  renumber; a node of an older version ignores it, and a call it admits has no pinned group, so a reaper of a
+  newer node refuses that call's dispatch as a corrupt record. The window is one rolling upgrade.
+- A queue expiry of a `TARGETED` call names the outcome of its own group. `ANY` and `PREFERRED` still read the
+  op's whole membership, which closing would need the group of a queued invocation on `CallRecord`.
 - A transient Backend failure during a dispatch costs the call up to `dispatch_grace` plus a reaper interval
   instead of a few jittered retries.
 - Every consumer of `AdmittedCall.target_group` reads `AdmittedCall.selection` instead, which also tells it how
@@ -99,5 +109,8 @@ instant instead of saturating.
   came from the caller's `target_group` option.
 - **Dispatching a `TARGETED` call whose group is unknown to any live group.** Rejected: it breaks the tenant
   pinning the mode exists for.
+- **Refusing the reaper-driven dispatch of a `TARGETED` call and letting it reach its deadline.** Rejected: a
+  call a live group could serve must not end `DEADLINE_EXCEEDED` because the node that admitted it died, which
+  is exactly the failure the watchdog exists for.
 - **Keeping the group of every queued invocation in the dispatching node's memory.** Rejected: another node's
   reaper handles the expiry, so the memory would be lost exactly when it is needed.
