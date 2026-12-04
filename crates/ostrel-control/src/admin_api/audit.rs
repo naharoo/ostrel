@@ -2,10 +2,8 @@
 
 use tracing::info;
 
-/// The surface the Admin API is.
 const SURFACE: &str = "admin_api";
 
-/// The target the audit log lines carry.
 const AUDIT_TARGET: &str = "ostrel::audit";
 
 /// Who acted on the control port.

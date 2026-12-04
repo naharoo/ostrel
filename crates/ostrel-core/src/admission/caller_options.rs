@@ -9,18 +9,14 @@ use ostrel_registry::op_policy::{EffectiveOpPolicy, SourceLayer, Sourced};
 
 use crate::admission::rejection::Rejection;
 
-/// The options a caller may set on a call.
+/// The options a caller may set on a call. An option the caller leaves unset leaves the policy's value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CallOptions {
-    /// The caller's timeout; `None` leaves the policy's.
     pub timeout: Option<prost_types::Duration>,
-    /// The caller's wait for a responder; `None` leaves the policy's.
     pub wait_for_responder: Option<prost_types::Duration>,
-    /// The caller's number of attempts; `None` or zero leaves the policy's.
+    /// Zero leaves the policy's value too.
     pub max_attempts: Option<u32>,
-    /// The caller's target group, as the caller wrote it.
     pub target_group: Option<String>,
-    /// The caller's idempotency key.
     pub idempotency_key: Option<String>,
 }
 

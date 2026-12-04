@@ -48,25 +48,18 @@ use crate::policy_snapshot::policy_snapshot;
 /// A call as the edge hands it to the core.
 #[derive(Clone)]
 pub struct AdmissionRequest {
-    /// The op the caller names.
     pub op: String,
-    /// The Listener the call arrived on.
     pub listener: ListenerConfig,
     /// The caller's access token.
     pub client_token: Option<String>,
-    /// The on-behalf-of user token.
     pub user_token: Option<String>,
-    /// The request payload.
     pub payload: Option<Vec<u8>>,
     /// The request message type the caller says it sends.
     pub type_name: Option<String>,
-    /// The custom metadata of the call.
     pub metadata: BTreeMap<String, String>,
-    /// The options the caller set.
     pub options: CallOptions,
     /// The node that admits the call.
     pub node_id: NodeId,
-    /// The trace of the call.
     pub trace: TraceContext,
 }
 

@@ -11,7 +11,6 @@ use serde::Serialize;
 
 use super::request::UploadError;
 
-/// The media type of a problem+json answer.
 pub(super) const PROBLEM_JSON: &str = "application/problem+json";
 
 /// The problem type of a request the Admin API cannot authenticate.
@@ -210,11 +209,9 @@ pub(super) fn upload_problem(error: &UploadError) -> ProblemResponse {
 
 /// What a failed check or push answers with.
 pub(super) struct PipelineFailure {
-    /// The problem+json body.
     pub problem: ProblemResponse,
     /// The message the audit log names.
     pub detail: String,
-    /// Whether the registry's ownership rules denied the principal.
     pub ownership_denied: bool,
 }
 
