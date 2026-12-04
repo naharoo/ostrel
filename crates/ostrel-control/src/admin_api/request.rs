@@ -58,8 +58,7 @@ pub(super) async fn read(request: Request) -> Result<ContractUpload, UploadError
 }
 
 async fn read_json(request: Request) -> Result<ContractUpload, UploadError> {
-    let limit = u64::try_from(MAX_BODY_BYTES).unwrap_or(u64::MAX);
-    if content_length(&request).is_some_and(|length| length > limit) {
+    if content_length(&request).is_some_and(|length| length > MAX_BODY_BYTES) {
         return Err(UploadError::PayloadTooLarge {
             limit: MAX_BODY_BYTES,
         });
@@ -83,6 +82,7 @@ async fn read_multipart(mut request: Request) -> Result<ContractUpload, UploadEr
         .await
         .map_err(|error| multipart_error(&error))?
     {
+        // A field the body does not name is an unnamed field, which from_parts refuses as an unknown one.
         let name = field.name().unwrap_or_default().to_owned();
         let bytes = field
             .bytes()
@@ -191,6 +191,8 @@ pub(super) fn from_parts(parts: Vec<(String, Bytes)>) -> Result<ContractUpload, 
     })
 }
 
+/// The media type the request announces, empty when it announces none; `read` refuses an empty one as a media
+/// type it does not read.
 fn content_type(request: &Request) -> String {
     request
         .headers()
@@ -200,7 +202,9 @@ fn content_type(request: &Request) -> String {
         .to_owned()
 }
 
-fn content_length(request: &Request) -> Option<u64> {
+/// The body length the request announces, or `None` when it announces none this node can read. The limit is
+/// enforced on the body as it is read either way, so a missing or unreadable length only costs the early refusal.
+fn content_length(request: &Request) -> Option<usize> {
     request
         .headers()
         .get(axum::http::header::CONTENT_LENGTH)?

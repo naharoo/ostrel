@@ -117,7 +117,9 @@ pub fn tightened_policy(
     effective
 }
 
-/// The milliseconds of a duration, rounded down.
+/// The milliseconds of a duration, rounded down, saturating at `u64::MAX` for a duration no `u64` of
+/// milliseconds can hold. A `stop_grace` or timeout that long is one the Backends never see end, which is what
+/// the saturated value means to them.
 pub fn milliseconds(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }

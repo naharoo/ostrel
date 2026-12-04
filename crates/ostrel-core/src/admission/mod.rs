@@ -31,7 +31,8 @@ use prost::Message as _;
 use crate::admission::admit_retry::{ADMIT_TRIES, AdmitFailure, AdmitRetryBudget};
 use crate::admission::caller::{Caller, CallerAuth, identify_caller};
 use crate::admission::caller_options::{
-    CallOptions, TightenedPolicy, match_target_group, tighten_caller_options, tightened_policy,
+    CallOptions, TightenedPolicy, match_target_group, milliseconds, tighten_caller_options,
+    tightened_policy,
 };
 use crate::admission::custom_metadata::validate_metadata;
 use crate::admission::op_expressions::{
@@ -201,8 +202,9 @@ impl<'a> AdmissionPipeline<'a> {
             .clock
             .backend_now()
             .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
-        let deadline = i128::from(backend_now.unix_micros())
-            .checked_add(i128::try_from(timeout.as_micros()).unwrap_or(i128::MAX))
+        let deadline = i128::try_from(timeout.as_micros())
+            .ok()
+            .and_then(|micros| i128::from(backend_now.unix_micros()).checked_add(micros))
             .and_then(|micros| i64::try_from(micros).ok())
             .and_then(|micros| Ts::try_from(micros).ok())
             .ok_or(Rejection::DeadlineUnrepresentable)?;
@@ -275,9 +277,10 @@ impl<'a> AdmissionPipeline<'a> {
             metadata: metadata.encode_to_vec(),
             trace: Some(request.trace.clone()),
             caller_node: self.node_id.to_string(),
-            stop_grace_ms: self.housekeeping.stop_grace.map_or(0, |grace| {
-                u64::try_from(grace.as_duration().as_millis()).unwrap_or(u64::MAX)
-            }),
+            stop_grace_ms: self
+                .housekeeping
+                .stop_grace
+                .map_or(0, |grace| milliseconds(grace.as_duration())),
         };
         NewCall {
             call_id,
@@ -292,9 +295,14 @@ impl<'a> AdmissionPipeline<'a> {
 }
 
 /// The system time of a Backend time instant.
+#[expect(
+    clippy::expect_used,
+    reason = "Ts::try_from rejects an instant before the Unix epoch, so its micros are never negative"
+)]
 fn system_time(ts: Ts) -> SystemTime {
-    SystemTime::UNIX_EPOCH
-        + Duration::from_micros(u64::try_from(ts.unix_micros()).unwrap_or_default())
+    let micros = u64::try_from(ts.unix_micros())
+        .expect("a Ts is never before the Unix epoch, which its only constructor rejects");
+    SystemTime::UNIX_EPOCH + Duration::from_micros(micros)
 }
 
 #[cfg(test)]
