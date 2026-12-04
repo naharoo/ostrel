@@ -93,7 +93,8 @@ File names are `NNNN-kebab-case-title.md`.
 | [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md) | Expiry, sweeping, results and notifications in the Backend | Proposed; amended by 0069 |
 | [0067](0067-redis-completion-resolution-progress-and-cancel.md) | Redis completion, resolution, progress and cancel | Proposed; amended by 0069 |
 | [0068](0068-contract-push-pipeline-revisions-and-schema-validation.md) | Contract push pipeline, revision distribution and schema validation | Proposed |
-| [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md) | Redis expiry, sweeping, results, notifications and calls | Proposed |
+| [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md) | Redis expiry, sweeping, results, notifications and calls | Proposed; amended by 0073 |
 | [0070](0070-core-admission-and-its-local-backend-fake.md) | Core admission: its local Backend fake and the choices the spec leaves open | Proposed |
-| [0071](0071-minimal-control-port-contract-check-and-push.md) | Minimal control port: contract check and push | Accepted; amends 0068 |
+| [0071](0071-minimal-control-port-contract-check-and-push.md) | Minimal control port: contract check and push | Accepted; amends 0068; amended by 0073 |
 | [0072](0072-one-home-for-the-backends-shared-rules.md) | One home for the Backends' shared rules | Proposed |
+| [0073](0073-hardening-after-the-review-of-the-merged-m1-code.md) | Hardening after the review of the merged core, control and Redis code | Proposed; amends 0069 and 0071 |
