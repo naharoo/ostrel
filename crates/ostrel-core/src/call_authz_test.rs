@@ -21,9 +21,11 @@ const CREATE: &str = "acme.orders.v1.Orders/Create";
 const SEALED: &str = "acme.orders.v1.Orders/Sealed";
 const BILLING_ONLY: &str = "acme.orders.v1.Orders/BillingOnly";
 const GARBLED_CANCEL: &str = "acme.orders.v1.Orders/GarbledCancel";
+const TEAM_SCOPED: &str = "acme.orders.v1.Orders/TeamScoped";
 
 /// `Create` takes the cluster's own cancel rule, `Sealed` lets nobody cancel, `BillingOnly` lets one Client,
-/// and `GarbledCancel`'s rule names a function no node has, so it no longer compiles.
+/// `GarbledCancel`'s rule names a function no node has, so it no longer compiles, and `TeamScoped` scopes its
+/// keys by a label a Client need not carry.
 const CONTRACT: &str = r#"
 message CreateOrder { string sku = 1; uint32 quantity = 2; }
 message Order { string id = 1; }
@@ -35,6 +37,11 @@ service Orders {
   }
   rpc GarbledCancel(CreateOrder) returns (Order) {
     option (ostrel.op) = { authz: { cancel: "cancels(call.id)" } };
+  }
+  rpc TeamScoped(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      idempotency: { key_header: true, scope: "client.labels['team']" }
+    };
   }
 }
 "#;
@@ -406,5 +413,22 @@ async fn a_call_of_an_op_this_node_holds_no_policy_for_is_never_authorized() {
         refused,
         Err(NotAuthorized::NoPolicy { call_id }),
         "a node that cannot read the op's policy cannot compute the party's scope, so it refuses"
+    );
+}
+
+#[tokio::test]
+async fn a_party_whose_dedup_scope_cannot_be_computed_is_never_authorized() {
+    let latest = latest().await;
+    let call_id = CallId::generate();
+    let team_scoped = record(call_id, TEAM_SCOPED, "orders-app", "team:orders");
+
+    let refused = with_authz!(&latest, authz_defaults(), |authz| {
+        authz.authorize_attach(&caller("orders-app", "acme"), call_id, &team_scoped)
+    });
+
+    assert_eq!(
+        refused,
+        Err(NotAuthorized::ScopeUnresolved { call_id }),
+        "the op scopes its keys by a label this Client does not carry, so no rule can read its scope"
     );
 }
