@@ -481,6 +481,61 @@ fn an_auth_method_reads_back_the_name_it_was_named_by() -> Result<(), UnknownAut
     ] {
         assert_eq!(name.parse::<AuthMethod>()?, method);
         assert_eq!(method.as_str(), name);
+        assert_eq!(method.to_string(), name);
     }
     Ok(())
+}
+
+#[test]
+fn a_client_id_of_the_environment_that_is_no_client_id_is_rejected() {
+    let environment = FakeEnvironment::default()
+        .with("OSTREL_ENDPOINT", "http://ostrel.ostrel.svc:7700")
+        .with("OSTREL_AUTH", "client_secret")
+        .with("OSTREL_CLIENT_ID", "legacy batch")
+        .with("OSTREL_CLIENT_SECRET", "s3cr3t");
+
+    assert_eq!(
+        environment.resolve(&Settings::default()),
+        Err(ConfigError::MalformedClientId {
+            key: "OSTREL_CLIENT_ID",
+            error: ClientIdError::ContainsWhitespace
+        })
+    );
+}
+
+#[test]
+fn a_client_id_reads_back_the_text_it_was_parsed_from() {
+    let parsed = client_id("legacy-batch");
+
+    assert_eq!(parsed.as_str(), "legacy-batch");
+    assert_eq!(parsed.to_string(), "legacy-batch");
+}
+
+#[test]
+fn an_endpoint_reads_back_the_uri_it_was_parsed_from() {
+    let parsed = endpoint("http://ostrel.ostrel.svc:7700");
+
+    assert_eq!(parsed.as_str(), "http://ostrel.ostrel.svc:7700/");
+    assert_eq!(parsed.to_string(), "http://ostrel.ostrel.svc:7700/");
+}
+
+#[test]
+fn a_client_secret_is_exposed_only_where_it_is_asked_for() {
+    assert_eq!(client_secret("s3cr3t").expose(), "s3cr3t");
+}
+
+#[test]
+fn a_process_with_no_endpoint_in_its_environment_configures_no_client() {
+    assert_eq!(Config::from_env(), Err(ConfigError::EndpointMissing));
+}
+
+#[test]
+fn the_process_environment_reads_the_variables_and_the_files_of_this_process() {
+    assert_eq!((Environment::PROCESS.var)("OSTREL_ENDPOINT"), None);
+    assert!((Environment::PROCESS.file_exists)(Path::new(env!(
+        "CARGO_MANIFEST_PATH"
+    ))));
+    assert!(!(Environment::PROCESS.file_exists)(Path::new(
+        "/var/run/secrets/ostrel/token"
+    )));
 }
