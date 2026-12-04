@@ -1,8 +1,8 @@
 //! One `Invoke`: the call its header asks for, admitted and answered with the frames of its stream.
 
+use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::admission::rejection::AdmissionError;
-use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::Attachment;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,

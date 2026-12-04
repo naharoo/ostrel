@@ -18,6 +18,7 @@ pub enum ProtocolViolation {
     FrameAfterAccepted,
     NotACallId(IdError),
     ReasonNotAReason(CancelReasonError),
+    NoSelector,
 }
 
 impl ProtocolViolation {
@@ -37,6 +38,7 @@ impl fmt::Display for ProtocolViolation {
                 "an accepted request-response call takes only a cancel or a detach frame",
             ),
             Self::NotACallId(error) => write!(f, "the frame names no call: {error}"),
+            Self::NoSelector => f.write_str("the cancel request names no call"),
             Self::ReasonNotAReason(error) => {
                 write!(f, "the cancel reason is not one a call keeps: {error}")
             }

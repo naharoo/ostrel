@@ -139,7 +139,10 @@ async fn an_attach_whose_header_names_no_call_is_refused() {
         status.message(),
         "the frame names no call: identifier must start with `c_`"
     );
-    assert!(node.asked().attached.is_empty());
+    assert!(
+        node.asked().attached.is_empty(),
+        "a refused attach joins no call"
+    );
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@ use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attachment, Waiting};
 use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{InvokeServerFrame, invoke_server_frame::Frame};
+use ostrel_proto::ostrel::gateway::v1::InvokeServerFrame;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 use tonic::Status;
 

@@ -15,17 +15,35 @@ pub mod use_cases;
 #[cfg(test)]
 mod test_support;
 
-#[cfg(test)]
-#[path = "mod_test.rs"]
-mod mod_test;
-
 use std::time::Duration;
 
-use ostrel_proto::identifiers::NodeId;
+use ostrel_core::admission::caller::Caller;
+use ostrel_core::attachments::CallRefused;
+use ostrel_core::cancellation::CancelResult;
+use ostrel_proto::identifiers::{CallId, NodeId};
+use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
+use ostrel_proto::ostrel::gateway::v1::{
+    AttachClientFrame, CallStatus, CancelRequest, CancelResponse, GetCallRequest,
+    InvokeClientFrame, InvokeServerFrame, SessionClientFrame, SessionServerFrame, cancel_request,
+};
+use tonic::{Request, Response, Status, Streaming};
 
-use self::authentication::CallerAuthentication;
+use self::authentication::{AuthenticatedCaller, CallerAuthentication};
+use self::call_status::call_status;
 use self::drain::DrainSignal;
+use self::frame_stream::FrameStream;
+use self::status::{ProtocolViolation, parse_call_id, parse_cancel_reason, rejection_status};
 use self::use_cases::CallUseCases;
+
+/// The largest message the Gateway service decodes or encodes, which bounds every payload a caller sends or
+/// reads together with its framing.
+pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
+
+/// What a cancel by idempotency key needs, which the core loop does not have yet.
+const CANCEL_BY_KEY: &str =
+    "cancelling by idempotency key needs deduplication, which the core loop does not support yet";
+/// What a responder is told until the Session is served.
+const RESPONDER_SESSIONS: &str = "responder sessions are not served yet";
 
 /// What one gRPC Listener serves the Gateway service with. The composition root binds each use case to
 /// `ostrel-core`, which owns every rule a call passes.
@@ -41,3 +59,117 @@ pub struct GatewayService {
     /// connection's own pings still notices a node that stopped answering.
     pub keepalive_interval: Duration,
 }
+
+/// The Gateway service as a gRPC server, which the composition root serves on the Listener's port.
+pub fn server(service: GatewayService) -> GatewayServer<GatewayService> {
+    GatewayServer::new(service)
+        .max_decoding_message_size(MAX_MESSAGE_BYTES)
+        .max_encoding_message_size(MAX_MESSAGE_BYTES)
+}
+
+impl GatewayService {
+    /// The party a request acts for, or the status it is refused with.
+    fn party(
+        &self,
+        authenticated: &AuthenticatedCaller,
+        on_behalf_of: &str,
+    ) -> Result<Caller, Status> {
+        self.authentication
+            .party(authenticated, on_behalf_of)
+            .map_err(|rejection| rejection_status(&rejection))
+    }
+
+    /// The call a cancel request names. Only the call-id selector is served while deduplication, which the
+    /// key selector's scope is computed from, is outside the core loop.
+    fn selected_call(request: &CancelRequest) -> Result<CallId, Status> {
+        match &request.selector {
+            Some(cancel_request::Selector::CallId(call_id)) => {
+                parse_call_id(call_id).map_err(|not_a_call| not_a_call.status())
+            }
+            Some(cancel_request::Selector::Key(_)) => Err(Status::unimplemented(CANCEL_BY_KEY)),
+            None => Err(ProtocolViolation::NoSelector.status()),
+        }
+    }
+}
+
+#[tonic::async_trait]
+impl Gateway for GatewayService {
+    type InvokeStream = FrameStream<InvokeServerFrame>;
+    type AttachStream = FrameStream<InvokeServerFrame>;
+    type SessionStream = FrameStream<SessionServerFrame>;
+
+    async fn invoke(
+        &self,
+        request: Request<Streaming<InvokeClientFrame>>,
+    ) -> Result<Response<Self::InvokeStream>, Status> {
+        let (metadata, _extensions, frames) = request.into_parts();
+        let authenticated = self.authentication.authenticate(&metadata)?;
+        let stream = invoke::serve(self, authenticated, Box::pin(frames)).await?;
+        Ok(Response::new(stream))
+    }
+
+    async fn attach(
+        &self,
+        request: Request<Streaming<AttachClientFrame>>,
+    ) -> Result<Response<Self::AttachStream>, Status> {
+        let (metadata, _extensions, frames) = request.into_parts();
+        let authenticated = self.authentication.authenticate(&metadata)?;
+        let stream = attach::serve(self, authenticated, Box::pin(frames)).await?;
+        Ok(Response::new(stream))
+    }
+
+    /// Requests that the call stop, and answers where it stands afterwards. A party the cancel rule refuses
+    /// and a call that does not exist are answered alike.
+    async fn cancel(
+        &self,
+        request: Request<CancelRequest>,
+    ) -> Result<Response<CancelResponse>, Status> {
+        let (metadata, _extensions, request) = request.into_parts();
+        let authenticated = self.authentication.authenticate(&metadata)?;
+        let party = self.party(&authenticated, &request.on_behalf_of)?;
+        let call_id = Self::selected_call(&request)?;
+        let reason =
+            parse_cancel_reason(&request.reason).map_err(|not_a_reason| not_a_reason.status())?;
+        let status = match (self.calls.cancel)(party.clone(), call_id, reason).await {
+            Ok(CancelResult::Stopping { .. } | CancelResult::Finished { .. }) => {
+                call_status(call_id, (self.calls.look_up)(party, call_id).await, true)?
+            }
+            Ok(CancelResult::NotFound) => {
+                call_status(call_id, Err(CallRefused::NotFound { call_id }), true)?
+            }
+            Err(refused) => call_status(call_id, Err(refused), true)?,
+        };
+        Ok(Response::new(CancelResponse {
+            status: Some(status),
+        }))
+    }
+
+    /// Where the call a party asked about stands, with the result a finished one kept if the request asks
+    /// for it.
+    async fn get_call(
+        &self,
+        request: Request<GetCallRequest>,
+    ) -> Result<Response<CallStatus>, Status> {
+        let (metadata, _extensions, request) = request.into_parts();
+        let authenticated = self.authentication.authenticate(&metadata)?;
+        let party = self.party(&authenticated, &request.on_behalf_of)?;
+        let call_id = parse_call_id(&request.call_id).map_err(|not_a_call| not_a_call.status())?;
+        let lookup = (self.calls.look_up)(party, call_id).await;
+        Ok(Response::new(call_status(
+            call_id,
+            lookup,
+            request.include_result,
+        )?))
+    }
+
+    async fn session(
+        &self,
+        _request: Request<Streaming<SessionClientFrame>>,
+    ) -> Result<Response<Self::SessionStream>, Status> {
+        Err(Status::unimplemented(RESPONDER_SESSIONS))
+    }
+}
+
+#[cfg(test)]
+#[path = "mod_test.rs"]
+mod mod_test;
