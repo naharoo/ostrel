@@ -32,7 +32,7 @@ pub enum Dispatched {
     },
     /// No responder could take the attempt, which ended with its pre-claim outcome.
     Failed(PreClaimOutcome),
-    /// The call has moved on: another node or reaper is dispatching it. Nothing changed.
+    /// The call has moved on — dispatched, cancelled or finished elsewhere. Nothing changed.
     Stale,
 }
 
@@ -163,7 +163,6 @@ impl<'a> Dispatcher<'a> {
     }
 }
 
-/// The op of a call as its record names it.
 fn op_of(record: &CallRecord) -> Result<OpId, OpIdError> {
     record.init.op_id.parse()
 }
