@@ -70,7 +70,7 @@ fn an_attachment_reads_its_call_again_no_later_than_its_own_deadline() {
     assert_eq!(
         step,
         Step::Poll {
-            after: Duration::from_micros(400_000)
+            after: Duration::from_millis(400)
         },
         "an attachment that runs out before the next poll reads at its own deadline instead"
     );

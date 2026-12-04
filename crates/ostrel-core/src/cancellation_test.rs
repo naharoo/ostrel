@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AttemptProgress, AttemptState, CallSelector, CallState, CancelReason, CancelRequest, Channel,
-    Event,
+    AttemptProgress, AttemptRecord, AttemptState, CallSelector, CallState, CancelReason,
+    CancelRequest, Channel, Event,
 };
-use ostrel_backend::{Backend as _, BackendError, Clock as _};
+use ostrel_backend::{BackendError, Clock as _};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
@@ -43,13 +43,27 @@ fn cancelled(call_id: CallId, executed: Executed, attempts: u32) -> Outcome {
     }
 }
 
-fn stop_reason_of(fixture: &CallFixture) -> Option<String> {
+/// The cancels the Backend sent to the nodes of stopping attempts, in order.
+fn cancels_sent(fixture: &CallFixture) -> Vec<(Channel, Event)> {
+    fixture
+        .backend
+        .published()
+        .into_iter()
+        .filter(|(_, event)| matches!(event, Event::CancelAttempt { .. }))
+        .collect()
+}
+
+/// The record of the attempt a responder claimed of the call.
+fn attempt_of(fixture: &CallFixture) -> AttemptRecord {
     fixture
         .backend
         .attempt_of(&fixture.call_id)
         .expect("the call has a claimed attempt")
-        .stopping
-        .map(|stopping| stopping.reason)
+}
+
+/// Why the call's claimed attempt is stopping, if anything asked it to.
+fn stop_reason_of(fixture: &CallFixture) -> Option<String> {
+    attempt_of(fixture).stopping.map(|stopping| stopping.reason)
 }
 
 #[tokio::test]
@@ -150,7 +164,7 @@ async fn cancelling_a_running_attempt_sends_its_responder_the_callers_reason() {
         .expect("the cancel stops the attempt");
 
     assert_eq!(
-        fixture.backend.published().first(),
+        cancels_sent(&fixture).first(),
         Some(&(
             Channel::Node(fixture.node_id),
             Event::CancelAttempt {
@@ -219,11 +233,7 @@ async fn cancelling_a_running_call_again_changes_nothing() {
     cancel(&fixture.backend, fixture.call_id, &reason(), BY)
         .await
         .expect("the cancel stops the attempt");
-    let stopping = fixture
-        .backend
-        .attempt_of(&fixture.call_id)
-        .expect("the call has a claimed attempt")
-        .stopping;
+    let stopping = attempt_of(&fixture).stopping;
 
     let again = cancel(
         &fixture.backend,
@@ -241,11 +251,7 @@ async fn cancelling_a_running_call_again_changes_nothing() {
         }
     );
     assert_eq!(
-        fixture
-            .backend
-            .attempt_of(&fixture.call_id)
-            .expect("the call has a claimed attempt")
-            .stopping,
+        attempt_of(&fixture).stopping,
         stopping,
         "the attempt keeps the reason and the instant of the cancel that stopped it"
     );
@@ -290,14 +296,15 @@ async fn a_cancel_after_the_deadline_keeps_the_deadlines_outcome_and_forwards_it
         "the later stop reason still reaches the attempt"
     );
     assert_eq!(
-        fixture.backend.published().last(),
+        cancels_sent(&fixture).last(),
         Some(&(
             Channel::Node(fixture.node_id),
             Event::CancelAttempt {
                 attempt: fixture.attempt.clone(),
                 reason: WENT_AWAY.to_owned(),
             }
-        ))
+        )),
+        "the cancel the attempt is sent last names the reason of the later stop"
     );
 }
 

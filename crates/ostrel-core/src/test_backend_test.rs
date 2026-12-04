@@ -104,18 +104,7 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, nodes());
     refuses!(backend, registrations(RegFilter::default(), page()));
     refuses!(backend, wait(&call_id(), Ts::UNIX_EPOCH, None));
-    refuses!(
-        backend,
-        cancel(
-            CallSelector::CallId(call_id()),
-            CancelRequest {
-                reason: "no longer needed".to_owned(),
-                by: "orders-app".to_owned(),
-            }
-        )
-    );
     refuses!(backend, calls(CallFilter::default(), page()));
-    refuses!(backend, result(&call_id()));
     refuses!(backend, dedup_record(&op, "tenant:acme", "key-1"));
     refuses!(backend, grant(&stream, 0, 0));
     refuses!(backend, stream_state(&stream));

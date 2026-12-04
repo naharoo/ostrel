@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptResult, CallState, CancelReason, ExpiryKind, Next, Resolve, ResolveReason,
-    ResolveTarget, UnsupportedFeature,
+    AttemptResult, CallRecord, CallState, CancelReason, ExpiryKind, Next, Resolve, ResolveReason,
+    ResolveTarget, TtlError, UnsupportedFeature,
 };
-use ostrel_backend::{Backend as _, BackendError, Clock, ManualClock};
+use ostrel_backend::{BackendError, Clock, ManualClock};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
@@ -158,7 +158,7 @@ async fn an_attachment_whose_timeout_is_zero_is_refused() {
         refused,
         AttachRefused::Deadline {
             call_id: node.call_id(),
-            error: ostrel_backend::types::TtlError::Zero,
+            error: TtlError::Zero,
         }
     );
 }
@@ -234,7 +234,7 @@ async fn attaching_to_a_finished_call_that_keeps_no_result_reports_result_expire
         call_id: node.call_id().to_string(),
         ..Outcome::default()
     };
-    let record = ostrel_backend::types::CallRecord {
+    let record = CallRecord {
         state: CallState::Completed,
         outcome: Some(completed.clone()),
         ..node.fixture.record().await
@@ -251,7 +251,9 @@ async fn attaching_to_a_finished_call_that_keeps_no_result_reports_result_expire
         refused,
         AttachRefused::ResultExpired {
             call_id: node.call_id(),
-            original: completed,
+            code: OutcomeCode::Ok,
+            executed: Executed::Yes,
+            attempts: 1,
         }
     );
 }
