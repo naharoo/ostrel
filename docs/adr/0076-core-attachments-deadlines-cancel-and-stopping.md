@@ -40,8 +40,42 @@ exposes:
   gone, which does not say what a party already waiting is told when the record vanishes under it.
 - Attachments have "no backend record `[SD]`", which is already decided and is cited here rather than
   re-decided.
+- [§17.2](../spec/17-cancellation-detach-attach.md)'s `authz.cancel` and
+  [§17.4](../spec/17-cancellation-detach-attach.md)'s fixed attach rule say who may cancel and who may attach,
+  but neither says what a party that may not is told, and nothing in the plan applied either rule: M1-24
+  compiled both and left them uncalled.
 
 ## Decision
+
+**Every attach, status read and cancel applies the rule that governs it.** `CallAuthz` calls
+`ostrel-auth`'s `authorize_attach` for attaching and for a status read, and its `CancelRule` — the op's own
+`authz.cancel` where its contract sets one, else the cluster's — for a cancel; neither rule is reimplemented or
+copied. Both need the dedup scope of the party asking, which the call's op computes, so `CallAuthz` reads the
+call's op from the record and the policy this node holds for that op, and `resolve_scope` loses the request
+parameter it never read so that a party which names a call rather than making one has a scope too. The
+principal the record and the audit log keep is the client the node authenticated, never a value a caller
+supplied.
+
+**A party the rules refuse is told exactly what a party that named a call that does not exist is told.** Both
+get `NotFound`, whose outcome is `REJECTED/NOT_FOUND` with `executed: NO` and no call id. A
+`PERMISSION_DENIED` would confirm that the call id is real, which is the oracle the control port's 401 was
+hardened to remove, and a call id appears in logs, in the UI and in `registrations()`, so a party may hold one
+it has no claim to. [§11.1](../spec/11-call-lifecycle.md) step 3 already answers `REJECTED/NOT_FOUND` for an op
+that exists but is not exposed, "to avoid leaking op existence"; this is the same rule for calls.
+[§12.1](../spec/12-outcomes.md) keeps the call id out of a `REJECTED` outcome, so the two answers are identical
+to the byte. Which refusal it really was is logged once, by `log_refusal`, so an operator can tell them apart
+where no party can — as [§12.6](../spec/12-outcomes.md) already requires of a denied CEL clause.
+
+**Every way of failing to apply a rule denies.** A denial, a record whose op is not an op id, an op whose
+policy this node lost or whose options its configuration makes INVALID, and a party whose scope cannot be
+computed all collapse to the same answer: a node that cannot evaluate a rule must not act as though the rule
+had allowed. The refusals that arise *after* a party is authorized keep their own diagnostics, because by then
+the party is entitled to them.
+
+**An attachment is the proof that the rules allowed the party that holds it.** The rules are applied when it is
+made, and the reads that follow do not apply them again: re-reading the op's policy every `poll_interval` would
+let a configuration change silently cut a caller off from the call it is already waiting for, and the node
+holds nothing else by which that party could reach another call.
 
 **A party that ran out of its own time while the call ran on reports `executed: UNKNOWN`.** The call is not
 affected and its handler may still be executing, so `NO` would be a promise the node cannot keep and `YES` one
@@ -77,6 +111,13 @@ anything the node derives, and keeping only them makes the refusal small enough 
 `REJECTED/NOT_FOUND`.** One rule reads a call for attaching, for a status read and for a party already waiting,
 so none of the three can disagree about a call; [§22.6](../spec/22-clustering-reapers.md) already documents a
 re-attach after a Redis failover getting `NOT_FOUND`.
+
+**A re-attach may outlive the call it attaches to, deliberately.**
+[§17.4](../spec/17-cancellation-detach-attach.md) gives an attach "its own deadline (`timeout` from the attach
+header, tightened to the op's policy timeout)" and names no second bound, so an attachment made late with a
+full timeout can reach past the call's own deadline. It is left unclamped: the call deadline fires first and the
+party gets the outcome it decided, which is a better answer than being cut off a moment early, and clamping
+would make a re-attach's deadline depend on a call's admission time, which the attaching party does not know.
 
 **A node refuses rather than guesses when it cannot place an attachment in time.** A timeout of zero, a timeout
 that is not a whole number of microseconds, a deadline beyond the largest instant Backend time holds, and
@@ -114,13 +155,19 @@ to do.
   and wires the `Call(call_id)` subscription that wakes a waiting node before its next read.
 - `Attachments::wait` sleeps on tokio's timer, so a node that holds many attachments holds one task each; the
   reads are what make it converge, and a notification only makes it prompt.
-- **Nothing in the core authorizes an attach, a status read or a cancel.** `authz.cancel`
-  ([§17.2](../spec/17-cancellation-detach-attach.md)) and the fixed attach rule
-  ([§17.4](../spec/17-cancellation-detach-attach.md)) are compiled and ready in `ostrel-auth`
-  (`CancelRule::authorize`, `authorize_attach`), and the record these use cases already read carries the
-  `client_id` and the `scope` both rules need — but no work package of M1 owns applying them, and this one's
-  acceptance list does not mention them. Until one does, any caller that reaches the edge can attach to or
-  cancel any call whose id it knows.
+- Applying the rules costs one read of the node's loaded revisions and one CEL evaluation per attach, status
+  read and cancel, and one more evaluation for the party's dedup scope. A cancel now reads the call before it
+  writes; the read is a decision before the transition, as admission's is before `admit`
+  ([§11.1](../spec/11-call-lifecycle.md)), and a call that completes between the two is harmless because
+  `cancel` is idempotent and answers with the outcome it already has.
+- The rules are read from the op's **current** policy, not from the snapshot the call was admitted with, so an
+  operator who tightens `authz.cancel` reaches the calls already in flight. Where the op's scope expression has
+  changed since admission, the scope arm of either rule stops matching, which denies rather than allows.
+- A party the rules refuse cannot tell a call it may not have from one that does not exist, which also means
+  it gets no diagnostic for a legitimate mistake. The node's log is where that distinction lives.
+- Control-plane operators and admins, who [§17.2](../spec/17-cancellation-detach-attach.md) says may always
+  cancel, have no path yet: the control plane's cancel arrives with M5, and no control identity reaches these
+  use cases.
 - In M1 a call keeps its record and its result for the same `result_retention`, so a Backend normally answers
   `NOT_FOUND` rather than `RESULT_EXPIRED`; the latter is the answer only where a Backend keeps the record
   longer, which is what a dedup window will do from M2.
@@ -139,3 +186,14 @@ to do.
   streaming makes a detach cancel the call ([§16.7](../spec/16-streaming.md)).
 - **Keeping the whole original outcome in `RESULT_EXPIRED`.** Rejected: it is 208 bytes of refusal for three
   values the spec names, and it invites a node to hand a caller a result it no longer has.
+- **Answering a party the rules refuse with `REJECTED/PERMISSION_DENIED`.** Rejected: it tells that party the
+  call id it named is real, which is exactly what it must not learn, and it buys only a diagnostic that the
+  node's log already carries.
+- **Leaving the two rules to the gRPC edge.** Rejected: the edge holds no business rules
+  ([§3.4](../spec/03-architecture.md)), and the disclosure decision would then live in the edge, where every
+  future listener would have to make it again.
+- **Re-applying the rules on every read of a call a party already waits on.** Rejected: it would let a
+  configuration change cut a caller off mid-call, and it buys nothing the attach did not already decide.
+- **Reading the rules from the policy snapshot the call carries.** Rejected: the snapshot keeps the expressions
+  as text but not the layer that supplied them, so a node could not tell a contract's rule from the cluster's,
+  and an operator tightening `authz.cancel` would not reach the calls in flight.
