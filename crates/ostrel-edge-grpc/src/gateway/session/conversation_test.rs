@@ -506,7 +506,7 @@ async fn a_grant_for_a_registration_the_session_no_longer_holds_claims_nothing()
         session.ended().await,
         "a grant for a registration the backend lost is not fatal"
     );
-    assert!(node.asked().claimed.is_empty());
+    assert_eq!(node.asked().claimed, Vec::new());
 }
 
 #[tokio::test(start_paused = true)]

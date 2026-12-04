@@ -32,7 +32,7 @@ fn a_register_frame_asks_for_the_registration_it_describes() {
         asked(Frame::Register(registration_frame())),
         Ok(Asked::Register {
             reg_ref: "the-orders".to_owned(),
-            request: crate::gateway::session::hello::registration(registration_frame()),
+            request: registration(registration_frame()),
         })
     );
 }

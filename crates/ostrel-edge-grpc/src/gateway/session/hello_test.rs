@@ -1,13 +1,11 @@
 use ostrel_core::responders::{RegistrationRequest, ResumeRequest};
 use ostrel_core::sdk_support::SdkSupport;
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{
-    Register, Resume, SessionClientFrame, session_client_frame,
-};
+use ostrel_proto::ostrel::gateway::v1::{Register, Resume, SessionClientFrame};
 use tonic::Code;
 
 use super::*;
-use crate::gateway::frame_stream::{frame_channel, next_frame};
+use crate::gateway::frame_stream::frame_channel;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{SDK_NAMED, attempt_of, refused};
 
@@ -42,7 +40,7 @@ async fn first(frames: &[SessionClientFrame]) -> Result<wire::Hello, Status> {
     first_hello(&mut stream).await
 }
 
-fn frame(frame: session_client_frame::Frame) -> SessionClientFrame {
+fn frame(frame: Frame) -> SessionClientFrame {
     SessionClientFrame { frame: Some(frame) }
 }
 
@@ -60,7 +58,7 @@ fn register() -> Register {
 
 #[tokio::test]
 async fn the_first_frame_of_a_session_must_be_its_hello() {
-    let violation = first(&[frame(session_client_frame::Frame::Drain(wire::Drain {}))])
+    let violation = first(&[frame(Frame::Drain(wire::Drain {}))])
         .await
         .expect_err("a session opens with a hello");
 
@@ -88,7 +86,7 @@ async fn a_session_whose_client_sends_nothing_at_all_is_refused() {
 
 #[tokio::test]
 async fn the_hello_that_opens_a_session_is_read() {
-    let read = first(&[frame(session_client_frame::Frame::Hello(hello()))])
+    let read = first(&[frame(Frame::Hello(hello()))])
         .await
         .expect("the hello is read");
 

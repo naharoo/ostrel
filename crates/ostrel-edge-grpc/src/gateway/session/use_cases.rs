@@ -1,1 +1,91 @@
+//! The responder use cases the Session drives, and the state one node keeps for a Session.
 
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use ostrel_core::admission::rejection::Rejection;
+use ostrel_core::responders::{
+    AttemptState, BackendError, InstanceLabelsError, Invocation, LeaseState, RegisterError,
+    Registered, RegistrationError, RegistrationRequest, ReportedResult, ResponderInstance,
+    ResultRefused, ResumeRequest, Resumed, SessionRegistrations, SessionTerms, SessionToken,
+    Unauthenticated,
+};
+use ostrel_proto::identifiers::{AttemptRef, RegId};
+
+/// The Session one node keeps for a responder instance: the instance its `Hello` named and the
+/// registrations it holds with their credits.
+///
+/// Every use case takes it and gives it back, because each of them reads the registrations and writes to
+/// them across a Backend read, and the conversation that serves the Session is its only owner.
+pub struct Session {
+    pub instance: ResponderInstance,
+    pub registrations: SessionRegistrations,
+}
+
+/// What a use case answers once it has read the Backend.
+type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+/// What a use case of a Session answers, with the Session it was given back.
+type Answered<T> = Pin<Box<dyn Future<Output = (Session, T)> + Send>>;
+
+/// The access token the Session is authenticated by, read from the one its RPC authenticated with.
+pub type AuthenticateSession =
+    Arc<dyn Fn(String) -> Answer<Result<SessionToken, Rejection>> + Send + Sync>;
+/// The responder instance of a Session this node opens: the node names it, and the instance labels the
+/// `Hello` carries are parsed once.
+pub type NameInstance = Arc<
+    dyn Fn(SessionToken, BTreeMap<String, String>) -> Result<ResponderInstance, InstanceLabelsError>
+        + Send
+        + Sync,
+>;
+/// The Session's token after a `ReAuth`, which must belong to the Client the Session authenticated as.
+pub type RenewSessionToken = Arc<
+    dyn Fn(SessionToken, String) -> Answer<Result<SessionToken, Unauthenticated>> + Send + Sync,
+>;
+pub type Register = Arc<
+    dyn Fn(Session, RegistrationRequest) -> Answered<Result<Registered, RegisterError>>
+        + Send
+        + Sync,
+>;
+pub type Resume =
+    Arc<dyn Fn(Session, ResumeRequest) -> Answered<Result<Resumed, RegisterError>> + Send + Sync>;
+pub type Deregister =
+    Arc<dyn Fn(Session, RegId) -> Answered<Result<(), RegistrationError>> + Send + Sync>;
+pub type RenewRegistrations =
+    Arc<dyn Fn(Session) -> Answered<Result<Vec<(RegId, LeaseState)>, BackendError>> + Send + Sync>;
+pub type RebindAttempts = Arc<
+    dyn Fn(
+            Session,
+            Vec<AttemptRef>,
+        ) -> Answered<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>
+        + Send
+        + Sync,
+>;
+pub type ClaimInvocations = Arc<
+    dyn Fn(Session, RegId) -> Answered<Result<Vec<Invocation>, RegistrationError>> + Send + Sync,
+>;
+pub type CompleteAttempt = Arc<
+    dyn Fn(Session, AttemptRef, ReportedResult) -> Answered<Result<(), ResultRefused>>
+        + Send
+        + Sync,
+>;
+
+/// The Sessions of responders as the gRPC listener drives them: one function per use case, so the listener
+/// holds neither the Backend nor the node's own configuration. The composition root binds each of them to
+/// `ostrel-core`, which owns every rule they apply.
+#[derive(Clone)]
+pub struct ResponderUseCases {
+    /// The leases and the heartbeat cadence every Session this node opens is told about.
+    pub terms: SessionTerms,
+    pub authenticate: AuthenticateSession,
+    pub instance: NameInstance,
+    pub renew_token: RenewSessionToken,
+    pub register: Register,
+    pub resume: Resume,
+    pub deregister: Deregister,
+    pub renew: RenewRegistrations,
+    pub rebind: RebindAttempts,
+    pub claim: ClaimInvocations,
+    pub complete: CompleteAttempt,
+}

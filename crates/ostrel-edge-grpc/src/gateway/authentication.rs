@@ -1,6 +1,7 @@
 //! Who an RPC comes from: the Client its `authorization` metadata authenticates, and the party it acts for.
 
 use std::fmt;
+use std::time::SystemTime;
 
 use ostrel_config::ListenerConfig;
 use ostrel_core::admission::caller::{Caller, CallerAuth, identify_caller};
@@ -45,6 +46,11 @@ impl CallerAuthentication {
     /// The Listener the callers reach this node on, which the admission of every call reads.
     pub fn listener(&self) -> &ListenerConfig {
         &self.listener
+    }
+
+    /// The instant this Listener reads its access tokens against.
+    pub fn now(&self) -> SystemTime {
+        (self.now)()
     }
 
     /// The Client the RPC's metadata authenticates, or the status it is refused with before any frame of it
