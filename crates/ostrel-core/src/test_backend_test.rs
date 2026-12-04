@@ -743,6 +743,132 @@ async fn the_fake_refuses_a_resolution_of_something_other_than_a_pre_claim_outco
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
 }
 
+fn attempt_lost(attempt: &AttemptRef) -> Resolve {
+    Resolve {
+        reason: ResolveReason::AttemptLost,
+        target: ResolveTarget::Attempt(attempt.clone()),
+        next: Next::Final,
+    }
+}
+
+#[tokio::test]
+async fn the_fake_ends_an_attempt_whose_lease_ran_out_responder_lost() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, attempt) = running(&backend).await;
+    clock.advance(LEASE_TTL).unwrap();
+
+    let transition = backend.resolve(attempt_lost(&attempt)).await.unwrap();
+
+    assert_eq!(transition, Transition::Applied);
+    assert_eq!(
+        backend.outcome_of(&call.call_id),
+        Some(Outcome {
+            code: OutcomeCode::ResponderLost.into(),
+            executed: Executed::Unknown.into(),
+            attempts: 1,
+            call_id: call.call_id.to_string(),
+            ..Outcome::default()
+        }),
+        "whether the handler ran is not known"
+    );
+    assert_eq!(
+        backend
+            .attempt_of(&call.call_id)
+            .expect("the call has an attempt")
+            .outcome,
+        Some(Outcome {
+            code: OutcomeCode::ResponderLost.into(),
+            executed: Executed::Unknown.into(),
+            ..Outcome::default()
+        }),
+        "what the call knows about itself is not the attempt's"
+    );
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::AttemptLease, &ExpirySubject::Attempt(attempt)),
+        None,
+        "the transition removes the entry itself"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_completes_a_stopping_attempt_whose_lease_ran_out_with_the_pending_outcome() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, attempt) = running(&backend).await;
+    backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "CALLER".to_owned(),
+                by: "orders-app".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    clock.advance(LEASE_TTL).unwrap();
+
+    let transition = backend.resolve(attempt_lost(&attempt)).await.unwrap();
+
+    assert_eq!(transition, Transition::Applied);
+    assert_eq!(
+        backend
+            .outcome_of(&call.call_id)
+            .map(|outcome| outcome.code()),
+        Some(OutcomeCode::Cancelled),
+        "the first outcome decided for the call is the one every party gets"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_keeps_an_attempt_whose_lease_has_not_run_out() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+
+    let transition = backend.resolve(attempt_lost(&attempt)).await.unwrap();
+
+    assert_eq!(transition, Transition::Stale);
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
+    assert!(
+        backend
+            .attempt_of(&call.call_id)
+            .expect("the call has an attempt")
+            .ended_at
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn the_fake_reports_the_lost_lease_of_an_attempt_it_does_not_hold_as_stale() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, attempt) = running(&backend).await;
+    clock.advance(LEASE_TTL).unwrap();
+    let another_attempt = AttemptRef {
+        attempt: AttemptNumber::try_from(2).unwrap(),
+        ..attempt.clone()
+    };
+    let broadcast_branch = AttemptRef {
+        branch: "eu".parse().unwrap(),
+        ..attempt
+    };
+
+    for unknown in [
+        another_attempt,
+        broadcast_branch,
+        AttemptRef {
+            call_id: call_id(),
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        },
+    ] {
+        let transition = backend.resolve(attempt_lost(&unknown)).await.unwrap();
+
+        assert_eq!(transition, Transition::Stale, "{unknown:?}");
+    }
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
+}
+
 #[tokio::test]
 async fn the_fake_answers_the_transitions_a_test_scripts() {
     let backend = FakeBackend::new(backend_clock());

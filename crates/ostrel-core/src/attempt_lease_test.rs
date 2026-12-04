@@ -1,0 +1,262 @@
+use std::time::Duration;
+
+use bytes::Bytes;
+use ostrel_backend::types::{
+    AttemptResult, CallState, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget,
+};
+use ostrel_backend::{Backend as _, BackendError};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+
+use super::*;
+use crate::call_deadline::reach_deadline;
+use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
+use crate::test_support::{CallFixture, CallSettings};
+
+/// A call whose timeout outlives the lease of the attempt the fixture's responder claimed, so only the lease
+/// runs out.
+const OUTLIVES_THE_LEASE: CallSettings = CallSettings {
+    timeout: Duration::from_secs(120),
+    stop_grace: None,
+    result_retention: Duration::from_secs(3600),
+};
+
+/// Past the 30 s lease the fixture's responder claimed its attempt with.
+const PAST_THE_LEASE: Duration = Duration::from_secs(31);
+
+fn lost(attempt: &AttemptRef) -> Resolve {
+    Resolve {
+        reason: ResolveReason::AttemptLost,
+        target: ResolveTarget::Attempt(attempt.clone()),
+        next: Next::Final,
+    }
+}
+
+fn responder_lost(call_id: CallId) -> Outcome {
+    Outcome {
+        code: OutcomeCode::ResponderLost.into(),
+        executed: Executed::Unknown.into(),
+        attempts: 1,
+        call_id: call_id.to_string(),
+        ..Outcome::default()
+    }
+}
+
+#[tokio::test]
+async fn a_lost_lease_ends_the_attempt_and_its_call_responder_lost() {
+    let fixture = CallFixture::running(OUTLIVES_THE_LEASE).await;
+    fixture
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptLease)
+        .expect("a claimed attempt has a lease");
+
+    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the lost lease ends the attempt");
+
+    assert_eq!(ended, AttemptLeaseEnded::Ended);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::Resolve(lost(&fixture.attempt))],
+        "the transition out of a live attempt removes the entry itself"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Completed)
+    );
+    assert_eq!(
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(responder_lost(fixture.call_id)),
+        "the responder may have run the handler before it went away"
+    );
+    assert_eq!(fixture.attempt_entry(ExpiryKind::AttemptLease), None);
+}
+
+#[tokio::test]
+async fn a_lost_lease_completes_a_stopping_attempt_with_the_outcome_its_call_had_pending() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    fixture
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    reach_deadline(&fixture.backend, fixture.call_id)
+        .await
+        .expect("the deadline stops the attempt");
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptLease)
+        .expect("a stopping attempt still holds its lease");
+
+    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the lost lease ends the attempt");
+
+    assert_eq!(ended, AttemptLeaseEnded::Ended);
+    assert_eq!(
+        fixture
+            .backend
+            .outcome_of(&fixture.call_id)
+            .map(|outcome| outcome.code()),
+        Some(OutcomeCode::DeadlineExceeded),
+        "no retry decision is made for an attempt that was already stopping"
+    );
+}
+
+#[tokio::test]
+async fn a_lease_renewed_since_it_was_claimed_is_left_for_the_next_reaper() {
+    let fixture = CallFixture::running(OUTLIVES_THE_LEASE).await;
+    let (entry, due_at) = fixture
+        .attempt_entry(ExpiryKind::AttemptLease)
+        .expect("a claimed attempt has a lease");
+
+    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the lease is not lost");
+
+    assert_eq!(ended, AttemptLeaseEnded::Renewed);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Resolve(lost(&fixture.attempt)),
+            FakeCall::Call {
+                call_id: fixture.call_id,
+            },
+        ],
+        "the attempt is still live, so its lease is not acknowledged away"
+    );
+    assert_eq!(
+        fixture.attempt_entry(ExpiryKind::AttemptLease),
+        Some((entry, due_at)),
+        "a heartbeat moves the entry; acknowledging it would leave the attempt unwatched"
+    );
+}
+
+#[tokio::test]
+async fn the_lease_of_an_attempt_that_already_ended_is_acknowledged() {
+    let fixture = CallFixture::running(OUTLIVES_THE_LEASE).await;
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptLease)
+        .expect("a claimed attempt has a lease");
+    fixture
+        .backend
+        .complete(
+            &fixture.attempt,
+            AttemptResult::Ok {
+                result: Bytes::new(),
+            },
+            Next::Final,
+        )
+        .await
+        .expect("the responder's result is recorded");
+    let completed = fixture.backend.outcome_of(&fixture.call_id);
+    fixture.backend.take_calls();
+
+    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the lease has nothing left to watch");
+
+    assert_eq!(ended, AttemptLeaseEnded::Gone);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Resolve(lost(&fixture.attempt)),
+            FakeCall::Call {
+                call_id: fixture.call_id,
+            },
+            FakeCall::AckExpired {
+                kind: ExpiryKind::AttemptLease,
+                ids: vec![entry],
+            },
+        ]
+    );
+    assert_eq!(
+        fixture.backend.outcome_of(&fixture.call_id),
+        completed,
+        "the result the responder reported stands"
+    );
+}
+
+#[tokio::test]
+async fn the_lease_of_an_attempt_of_a_call_nothing_holds_is_acknowledged() {
+    let fixture = CallFixture::running(OUTLIVES_THE_LEASE).await;
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptLease)
+        .expect("a claimed attempt has a lease");
+    let gone = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+
+    let ended = lease_lost(&fixture.backend, &entry, &gone)
+        .await
+        .expect("the lease has nothing left to watch");
+
+    assert_eq!(ended, AttemptLeaseEnded::Gone);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Running),
+        "the call the entry was not about is untouched"
+    );
+}
+
+#[tokio::test]
+async fn a_lost_lease_the_backend_did_not_take_is_reported() {
+    let fixture = CallFixture::running(OUTLIVES_THE_LEASE).await;
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptLease)
+        .expect("a claimed attempt has a lease");
+    fixture
+        .backend
+        .script_resolves([TransitionReply::NotExecuted]);
+
+    let failed = lease_lost(&fixture.backend, &entry, &fixture.attempt).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert!(
+        fixture.attempt_entry(ExpiryKind::AttemptLease).is_some(),
+        "the attempt keeps its lease for the next reaper"
+    );
+}
+
+#[tokio::test]
+async fn a_lease_whose_call_cannot_be_read_is_reported() {
+    let fixture = CallFixture::running(OUTLIVES_THE_LEASE).await;
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptLease)
+        .expect("a claimed attempt has a lease");
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    let failed = lease_lost(&fixture.backend, &entry, &fixture.attempt).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_lease_the_backend_would_not_acknowledge_is_reported() {
+    let fixture = CallFixture::running(OUTLIVES_THE_LEASE).await;
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptLease)
+        .expect("a claimed attempt has a lease");
+    let gone = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    fixture.backend.fail(FailingMethod::AckExpired, 1);
+
+    let failed = lease_lost(&fixture.backend, &entry, &gone).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+}
