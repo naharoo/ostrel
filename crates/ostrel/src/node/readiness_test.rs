@@ -2,15 +2,21 @@ use std::time::Duration;
 
 use super::*;
 
+/// Meets the condition, which for the Backend's means that it answered at `now`.
+fn satisfy(readiness: &Readiness, check: ReadinessCheck, now: Instant) {
+    if check == ReadinessCheck::BackendReachable {
+        readiness.backend_answered(now);
+    } else {
+        readiness.satisfy(check);
+    }
+}
+
 /// A node that has passed every step of its startup.
 fn ready() -> (Readiness, Instant) {
     let now = Instant::now();
     let readiness = Readiness::starting();
     for check in ReadinessCheck::ALL {
-        match check {
-            ReadinessCheck::BackendReachable => readiness.backend_answered(now),
-            other => readiness.satisfy(other),
-        }
+        satisfy(&readiness, check, now);
     }
     (readiness, now)
 }
@@ -35,12 +41,8 @@ fn every_check_fails_on_its_own() {
         let now = Instant::now();
         let readiness = Readiness::starting();
         for check in ReadinessCheck::ALL {
-            if check == withheld {
-                continue;
-            }
-            match check {
-                ReadinessCheck::BackendReachable => readiness.backend_answered(now),
-                other => readiness.satisfy(other),
+            if check != withheld {
+                satisfy(&readiness, check, now);
             }
         }
 

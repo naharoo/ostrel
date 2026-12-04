@@ -46,8 +46,7 @@ fn starting() -> Arc<Readiness> {
 
 fn ready() -> Arc<Readiness> {
     let readiness = Readiness::starting();
-    let now = Instant::now();
-    readiness.backend_answered(now);
+    readiness.backend_answered(Instant::now());
     for check in ReadinessCheck::ALL {
         if check != ReadinessCheck::BackendReachable {
             readiness.satisfy(check);
