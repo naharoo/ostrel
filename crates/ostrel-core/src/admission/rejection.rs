@@ -15,8 +15,8 @@ use ostrel_registry::op_policy::PolicyField;
 use ostrel_registry::schema_validation::PayloadError;
 
 use crate::admission::custom_metadata::MetadataViolation;
-use crate::admission::supported_semantics::UnsupportedFeature;
 use crate::policy_snapshot::UnrepresentableDuration;
+use crate::supported_semantics::UnsupportedFeature;
 
 /// Why a call was rejected before it reached the Backend.
 #[derive(Debug, Clone, PartialEq)]

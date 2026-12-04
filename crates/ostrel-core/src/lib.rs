@@ -5,6 +5,7 @@ pub mod dispatch;
 pub mod node_clock;
 pub mod policy_snapshot;
 pub mod responders;
+pub mod supported_semantics;
 
 #[cfg(test)]
 mod test_backend;

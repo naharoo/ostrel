@@ -11,8 +11,8 @@ use ostrel_registry::schema_validation::PayloadError;
 
 use super::*;
 use crate::admission::custom_metadata::MetadataViolation;
-use crate::admission::supported_semantics::UnsupportedFeature;
 use crate::policy_snapshot::UnrepresentableDuration;
+use crate::supported_semantics::UnsupportedFeature;
 
 fn missing_value() -> EvaluationError {
     EvaluationError::MissingValue {

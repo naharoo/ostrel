@@ -1,5 +1,9 @@
 //! The use cases a node runs for a responder's Session: what it registers, the credits it grants, the
 //! invocations it claims and the results it reports back.
+//!
+//! The Session's own state is two small values the Session's owner keeps: [`SessionRegistrations`], the
+//! registrations it holds with their credits, and [`SessionToken`], the access token it is authenticated by.
+//! Everything else is a use case of [`ResponderSessions`], which holds no Session state of its own.
 
 pub mod completion;
 pub mod credits;
@@ -10,6 +14,399 @@ pub mod result;
 pub mod serve_rule;
 pub mod session_token;
 pub mod settings;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_auth::authz::AuthzDefaultRules;
+use ostrel_auth::cel::CelCompiler;
+use ostrel_backend::types::{
+    AttemptProgress, AttemptState, Invocation, LeaseState, Registration, SessionId, expires_at,
+};
+use ostrel_backend::{Backend, BackendError};
+use ostrel_config::{CapsConfig, QuotaConfig, RespondersConfig};
+use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
+use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_registry::op_policy::ClusterPolicy;
+
+pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
+pub use self::credits::{Granted, SessionRegistrations, UnknownRegistration};
+pub use self::registration::{
+    AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
+    accept_registration,
+};
+pub use self::responder_contract::{ResponderContract, ResponderContractError};
+pub use self::result::ReportedResult;
+pub use self::serve_rule::{ServeDenied, authorize_serve};
+pub use self::session_token::{SessionToken, Unauthenticated};
+pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
+use crate::node_clock::NodeClock;
+
+/// One responder instance's Session on this node: the Session's id, the Client its `Hello` authenticated as
+/// and the instance labels every attempt it claims keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponderInstance {
+    pub session_id: SessionId,
+    pub token: SessionToken,
+    labels: InstanceLabels,
+}
+
+impl ResponderInstance {
+    /// The Session's instance, with its labels parsed once, where its `Hello` carries them.
+    pub fn new(
+        session_id: SessionId,
+        token: SessionToken,
+        labels: BTreeMap<String, String>,
+    ) -> Result<Self, InstanceLabelsError> {
+        Ok(Self {
+            session_id,
+            token,
+            labels: InstanceLabels::new(labels)?,
+        })
+    }
+}
+
+/// What the node tells a responder about the Session it just opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTerms {
+    pub lease_ttl: Duration,
+    pub heartbeat_interval: Duration,
+}
+
+/// A registration the Backend holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registered {
+    pub reg_id: RegId,
+    pub group: GroupName,
+    pub ops: Vec<OpId>,
+    pub capacity: Capacity,
+    /// When the lease ends unless a heartbeat renews it, as this node reads Backend time. The Backend's own
+    /// value arrives with the first renewal, which is the one that counts.
+    pub lease_expires_at: Ts,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RegisterError {
+    #[error("the registration was refused: {}", .0.violations().join("; "))]
+    Refused(RegisterRefused),
+    /// The lease would end beyond the largest instant Backend time holds.
+    #[error("the registration's lease ends beyond the backend time range")]
+    LeaseUnrepresentable,
+    #[error(transparent)]
+    Backend(BackendError),
+}
+
+/// Why a Session frame about one of its registrations was not carried out.
+#[derive(Debug, thiserror::Error)]
+pub enum RegistrationError {
+    #[error(transparent)]
+    UnknownRegistration(UnknownRegistration),
+    #[error(transparent)]
+    Backend(BackendError),
+}
+
+/// A `Hello.resume`, as the core takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeRequest {
+    /// The registrations to re-bind, each naming the `reg_id` it keeps.
+    pub registrations: Vec<RegistrationRequest>,
+    pub in_flight: Vec<AttemptRef>,
+}
+
+/// What a resume re-bound: one answer per registration and one state per in-flight attempt, in order. A
+/// responder stops sending results for an attempt reported `Gone`.
+#[derive(Debug)]
+pub struct Resumed {
+    pub registrations: Vec<Result<Registered, RegisterRefused>>,
+    pub attempts: Vec<(AttemptRef, AttemptState)>,
+}
+
+/// The responder use cases of one node. It keeps no Session state: every use case takes the Session's
+/// instance and the registrations it holds.
+pub struct ResponderSessions<'a> {
+    backend: &'a dyn Backend,
+    latest: &'a LatestRevisions,
+    policy: Arc<ClusterPolicy>,
+    clock: &'a NodeClock,
+    cel: &'a CelCompiler,
+    authz_defaults: &'a AuthzDefaultRules,
+    responders: RespondersConfig,
+    caps: CapsConfig,
+    cluster_quotas: Vec<QuotaConfig>,
+    node_id: NodeId,
+}
+
+impl<'a> ResponderSessions<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the use cases hold every part of the node's configuration a registration is checked against"
+    )]
+    pub fn new(
+        backend: &'a dyn Backend,
+        latest: &'a LatestRevisions,
+        policy: Arc<ClusterPolicy>,
+        clock: &'a NodeClock,
+        cel: &'a CelCompiler,
+        authz_defaults: &'a AuthzDefaultRules,
+        responders: &RespondersConfig,
+        caps: &CapsConfig,
+        cluster_quotas: &[QuotaConfig],
+        node_id: NodeId,
+    ) -> Self {
+        Self {
+            backend,
+            latest,
+            policy,
+            clock,
+            cel,
+            authz_defaults,
+            responders: responders.clone(),
+            caps: caps.clone(),
+            cluster_quotas: cluster_quotas.to_vec(),
+            node_id,
+        }
+    }
+
+    /// The leases and heartbeat cadence the node expects of every Session it opens.
+    pub fn terms(&self) -> SessionTerms {
+        SessionTerms {
+            lease_ttl: self.lease_ttl(),
+            heartbeat_interval: self.responders.heartbeat_interval.as_duration(),
+        }
+    }
+
+    /// Registers the Session for the ops of one contract, or refuses the registration whole. Nothing reaches
+    /// the Backend until every rule passed, and the Session holds the registration only once it did.
+    pub async fn register(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        request: RegistrationRequest,
+    ) -> Result<Registered, RegisterError> {
+        let accepted = accept_registration(
+            &request,
+            instance.token.client(),
+            held,
+            &self.rules(),
+            crate::node_clock::system_time(self.clock.local_now()),
+        )
+        .map_err(RegisterError::Refused)?;
+        let lease_expires_at = self.lease_end()?;
+        self.backend
+            .register(Registration {
+                reg_id: accepted.reg_id,
+                session_id: instance.session_id.clone(),
+                node_id: self.node_id,
+                group: accepted.group.clone(),
+                ops: accepted.ops.clone(),
+                capacity: accepted.capacity.get(),
+                labels: instance.labels.as_map().clone(),
+                lease_ttl: self.lease_ttl(),
+            })
+            .await
+            .map_err(RegisterError::Backend)?;
+        held.hold(accepted.reg_id, accepted.capacity);
+        Ok(Registered {
+            reg_id: accepted.reg_id,
+            group: accepted.group,
+            ops: accepted.ops,
+            capacity: accepted.capacity,
+            lease_expires_at,
+        })
+    }
+
+    /// Re-binds a reconnecting responder: every registration it names goes to this Session and node, and so
+    /// does every attempt it still holds, so a fast-path cancel reaches the node that now runs it.
+    pub async fn resume(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        request: ResumeRequest,
+    ) -> Result<Resumed, RegisterError> {
+        let mut registrations = Vec::with_capacity(request.registrations.len());
+        for registration in request.registrations {
+            match self.register(instance, held, registration).await {
+                Ok(registered) => registrations.push(Ok(registered)),
+                Err(RegisterError::Refused(refused)) => registrations.push(Err(refused)),
+                Err(fatal) => return Err(fatal),
+            }
+        }
+        let attempts = self
+            .rebind_attempts(instance, held, &request.in_flight)
+            .await
+            .map_err(RegisterError::Backend)?;
+        Ok(Resumed {
+            registrations,
+            attempts,
+        })
+    }
+
+    /// Removes the registration, so its group loses it at once rather than at its lease.
+    pub async fn deregister(
+        &self,
+        held: &mut SessionRegistrations,
+        reg_id: &RegId,
+    ) -> Result<(), RegistrationError> {
+        held.release(reg_id)
+            .map_err(RegistrationError::UnknownRegistration)?;
+        self.backend
+            .deregister(reg_id)
+            .await
+            .map_err(RegistrationError::Backend)
+    }
+
+    /// Renews the leases of the Session's registrations, advertising the credits each has. A registration the
+    /// Backend no longer holds leaves the Session, so the node stops advertising credits for it.
+    pub async fn renew(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+    ) -> Result<Vec<(RegId, LeaseState)>, BackendError> {
+        let renewals = held.renewals();
+        if renewals.is_empty() {
+            return Ok(Vec::new());
+        }
+        let leases = self
+            .backend
+            .renew(&instance.session_id, &renewals)
+            .await?
+            .into_iter()
+            .zip(&renewals)
+            .map(|(lease, renewal)| (renewal.reg_id, lease))
+            .collect::<Vec<_>>();
+        for (reg_id, lease) in &leases {
+            if matches!(lease, LeaseState::Gone) {
+                let _released = held.release(reg_id);
+            }
+        }
+        Ok(leases)
+    }
+
+    /// Renews the attempt leases of the attempts a heartbeat or a resume reports, re-homing each to this
+    /// Session and node. An attempt reported `Gone` has ended and frees the capacity it held.
+    pub async fn rebind_attempts(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        attempts: &[AttemptRef],
+    ) -> Result<Vec<(AttemptRef, AttemptState)>, BackendError> {
+        if attempts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let entries: Vec<AttemptProgress> = attempts
+            .iter()
+            .map(|attempt| AttemptProgress {
+                attempt_ref: attempt.clone(),
+                session_id: instance.session_id.clone(),
+                node_id: self.node_id,
+                lease_ttl: self.lease_ttl(),
+                progress: None,
+            })
+            .collect();
+        let states: Vec<(AttemptRef, AttemptState)> = self
+            .backend
+            .progress(&entries)
+            .await?
+            .into_iter()
+            .zip(attempts)
+            .map(|(state, attempt)| (attempt.clone(), state))
+            .collect();
+        for (attempt, state) in &states {
+            if matches!(state, AttemptState::Gone) {
+                held.ended(attempt);
+            }
+        }
+        Ok(states)
+    }
+
+    /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each
+    /// invocation claimed spends a credit and counts as in flight until its attempt ends.
+    pub async fn claim(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        reg_id: &RegId,
+    ) -> Result<Vec<Invocation>, RegistrationError> {
+        let Some(max) = held
+            .claimable(reg_id)
+            .map_err(RegistrationError::UnknownRegistration)?
+        else {
+            return Ok(Vec::new());
+        };
+        let claim_id = held
+            .claim_id(reg_id)
+            .map_err(RegistrationError::UnknownRegistration)?;
+        let invocations = self
+            .backend
+            .claim_invocations(ostrel_backend::types::ClaimRequest {
+                claim_id,
+                reg_id: *reg_id,
+                session_id: instance.session_id.clone(),
+                node_id: self.node_id,
+                max: max.get(),
+                lease_ttl: self.lease_ttl(),
+            })
+            .await
+            .map_err(RegistrationError::Backend)?;
+        held.claimed(
+            reg_id,
+            invocations
+                .iter()
+                .map(|invocation| invocation.attempt_ref.clone()),
+        )
+        .map_err(RegistrationError::UnknownRegistration)?;
+        Ok(invocations)
+    }
+
+    /// Records the result the Session reported for one of its attempts, freeing the capacity the attempt held.
+    pub async fn complete(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        attempt: &AttemptRef,
+        reported: ReportedResult,
+    ) -> Result<(), ResultRefused> {
+        let recorded = complete_attempt(
+            self.backend,
+            self.latest,
+            &instance.session_id,
+            attempt,
+            reported,
+        )
+        .await;
+        if recorded.is_ok() {
+            held.ended(attempt);
+        }
+        recorded
+    }
+
+    fn rules(&self) -> RegistrationRules<'_> {
+        RegistrationRules {
+            latest: self.latest,
+            policy: Arc::clone(&self.policy),
+            cel: self.cel,
+            authz_defaults: self.authz_defaults,
+            responders: &self.responders,
+            caps: &self.caps,
+            cluster_quotas: &self.cluster_quotas,
+        }
+    }
+
+    fn lease_ttl(&self) -> Duration {
+        self.responders.lease_ttl.as_duration()
+    }
+
+    /// When a lease starting now ends, as this node reads Backend time.
+    fn lease_end(&self) -> Result<Ts, RegisterError> {
+        let now = self
+            .clock
+            .backend_now()
+            .map_err(|_out_of_range| RegisterError::LeaseUnrepresentable)?;
+        expires_at(now, self.lease_ttl())
+            .map_err(|_out_of_range| RegisterError::LeaseUnrepresentable)
+    }
+}
 
 #[cfg(test)]
 #[path = "mod_test.rs"]
