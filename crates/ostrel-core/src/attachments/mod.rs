@@ -82,8 +82,8 @@ impl<'a> Attachments<'a> {
         timeout: Option<Duration>,
     ) -> Result<Attached, CallRefused> {
         match self.look_up(party, call_id).await? {
-            CallLookup::Finished(finished) => Ok(Attached::Finished(finished)),
-            CallLookup::InProgress(progress) => {
+            CallLookup::Finished { finished, .. } => Ok(Attached::Finished(finished)),
+            CallLookup::InProgress { progress, .. } => {
                 let now = self.backend_now(call_id)?;
                 let deadline = attachment_deadline(now, timeout, progress.timeout)
                     .map_err(|error| CallRefused::Deadline { call_id, error })?;
@@ -109,10 +109,16 @@ impl<'a> Attachments<'a> {
             .authorize_attach(party, call_id, &record)
             .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
         Ok(match Found::of_record(call_id, Some(&record))? {
-            Found::Completed(outcome) => {
-                CallLookup::Finished(self.finished(call_id, &outcome).await?)
-            }
-            Found::InProgress(progress) => CallLookup::InProgress(progress),
+            Found::Completed {
+                op,
+                outcome,
+                cancel_requested,
+            } => CallLookup::Finished {
+                op,
+                finished: self.finished(call_id, &outcome).await?,
+                cancel_requested,
+            },
+            Found::InProgress { op, progress } => CallLookup::InProgress { op, progress },
         })
     }
 

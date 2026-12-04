@@ -491,10 +491,14 @@ async fn an_unauthenticated_attach_fails_before_any_frame() -> Fixture<()> {
 async fn a_status_read_answers_the_call_it_names() -> Fixture<()> {
     let token = access_token().await?;
     let node = Node {
-        look_up: Some(CallLookup::Finished(Finished {
-            outcome: ok_outcome(),
-            response: "the response".into(),
-        })),
+        look_up: Some(CallLookup::Finished {
+            op: OP.parse()?,
+            cancel_requested: false,
+            finished: Finished {
+                outcome: ok_outcome(),
+                response: "the response".into(),
+            },
+        }),
         ..Node::default()
     };
 

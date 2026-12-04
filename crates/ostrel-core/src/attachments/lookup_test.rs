@@ -116,8 +116,8 @@ fn a_call_in_progress_reports_what_a_status_read_shows() {
             op: op_id(),
             progress: InProgress {
                 state: CallState::Running,
-            deadline: ts(NOW_MICROS + 30_000_000),
-            timeout: Duration::from_secs(30),
+                deadline: ts(NOW_MICROS + 30_000_000),
+                timeout: Duration::from_secs(30),
                 cancel_requested: true,
                 progress: Some(progress),
                 pending_outcome: Some(pending),
@@ -139,8 +139,8 @@ fn a_call_nobody_cancelled_reports_no_cancel_and_no_decided_outcome() {
             op: op_id(),
             progress: InProgress {
                 state: CallState::Queued,
-            deadline: ts(NOW_MICROS + 30_000_000),
-            timeout: Duration::from_secs(30),
+                deadline: ts(NOW_MICROS + 30_000_000),
+                timeout: Duration::from_secs(30),
                 cancel_requested: false,
                 progress: None,
                 pending_outcome: None,
