@@ -126,9 +126,10 @@ Stored in the backend; key fields (protobuf `ostrel.internal.v1.CallRecord` [SD]
 ```
                  ┌───────────── cancel / deadline ──────────────┐
  ADMITTED ──▶ WAITING ──▶ QUEUED ──claim──▶ RUNNING ──complete──▶ COMPLETED
-                 │           │   ◀──retry/redelivery── BACKOFF ◀──┤
-                 │           └──expiry──▶ (attempt NO_RESPONDERS/OVERLOADED) ──▶ §13.3 ──▶ BACKOFF or COMPLETED
-                 └──expiry──▶ (NO_RESPONDERS) ──▶ §13.3 ──▶ BACKOFF or COMPLETED
+     │           │           │   ◀──retry/redelivery── BACKOFF ◀──┤
+     │           │           └──expiry──▶ (attempt NO_RESPONDERS/OVERLOADED) ──▶ §13.3 ──▶ BACKOFF or COMPLETED
+     │           └──expiry──▶ (NO_RESPONDERS) ──▶ §13.3 ──▶ BACKOFF or COMPLETED
+     └──dispatch──▶ QUEUED   (a call waits only with no live registration and W > 0)
 ```
 ([Appendix E.1](e-state-machines.md) is the authoritative transition table.)
 
