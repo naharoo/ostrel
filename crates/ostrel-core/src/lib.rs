@@ -2,6 +2,7 @@
 
 pub mod admission;
 pub mod attachments;
+pub mod call_authz;
 pub mod call_deadline;
 pub mod cancellation;
 pub mod dispatch;
