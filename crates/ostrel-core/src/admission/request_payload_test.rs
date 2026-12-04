@@ -106,11 +106,11 @@ fn a_payload_at_the_size_limit_is_accepted_and_one_byte_more_is_too_large() {
 
     assert_eq!(
         (
-            validate_request(&schema, None, Some(&payload), limit).is_ok(),
+            validate_request(&schema, None, Some(&payload), limit),
             validate_request(&schema, None, Some(&payload), smaller),
         ),
         (
-            true,
+            Ok(create_order(&schema, "A-1")),
             Err(Rejection::Payload(PayloadError::TooLarge {
                 size: limit.bytes(),
                 limit: smaller,

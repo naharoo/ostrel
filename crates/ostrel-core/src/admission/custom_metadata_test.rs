@@ -54,11 +54,17 @@ fn entries_up_to_the_maximum_are_accepted_and_one_more_is_rejected() {
 
     assert_eq!(
         (
-            validate_metadata(&three, &config()).is_ok(),
+            validate_metadata(&three, &config()),
             validate_metadata(&four, &config())
         ),
         (
-            true,
+            Ok(CallMetadata {
+                entries: HashMap::from([
+                    ("x-acme-a".to_owned(), "1".to_owned()),
+                    ("x-acme-b".to_owned(), "2".to_owned()),
+                    ("x-acme-c".to_owned(), "3".to_owned()),
+                ]),
+            }),
             Err(MetadataViolation::TooManyEntries { count: 4, max: 3 })
         )
     );
@@ -139,11 +145,13 @@ fn keys_and_values_up_to_the_total_size_are_accepted_and_one_byte_more_is_reject
 
     assert_eq!(
         (
-            validate_metadata(&at_limit, &config()).is_ok(),
+            validate_metadata(&at_limit, &config()),
             validate_metadata(&over_limit, &config())
         ),
         (
-            true,
+            Ok(CallMetadata {
+                entries: HashMap::from([("x-acme-a".to_owned(), "v".repeat(56))]),
+            }),
             Err(MetadataViolation::TooLarge {
                 bytes: 65,
                 max: ByteSize::from_bytes(64)

@@ -138,7 +138,13 @@ async fn follow_refreshes_every_interval_and_survives_a_failed_refresh() {
     )
     .await;
 
-    assert!(followed.is_err(), "follow runs until it is dropped");
+    assert_eq!(
+        followed
+            .map(|_ended| ())
+            .map_err(|elapsed| elapsed.to_string()),
+        Err("deadline has elapsed".to_owned()),
+        "follow runs until it is dropped"
+    );
     assert_eq!(
         (backend.inner().take_calls(), clock.backend_now()),
         (
