@@ -229,6 +229,18 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             Vec::new(),
         ),
         (
+            "a progress requirement the core does not support yet",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Reporting".to_owned();
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::Unsupported,
+                "progress requirements are not supported yet",
+            ),
+            Vec::new(),
+        ),
+        (
             "a payload over the op's limit",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.op = "acme.orders.v1.Orders/Small".to_owned();
