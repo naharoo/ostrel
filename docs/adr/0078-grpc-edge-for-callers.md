@@ -25,7 +25,13 @@ questions the spec marks `[SD]` or does not answer, and two the shape of `ostrel
 - the edge may not depend on `ostrel-backend` ([`dependency-rules.toml`](../architecture/dependency-rules.toml)),
   yet `ostrel-core`'s public errors and lookups carry its types;
 - the `Gateway` trait generated from the proto is one trait with five methods, so the caller-facing RPCs and
-  the Session are implemented on one type.
+  the Session are implemented on one type;
+- [§23.1](../spec/23-edge-grpc.md) has every node apply [§30.9](../spec/30-sdks-codegen.md)'s **support
+  window** to every RPC, but §30.9 writes its bands as the literal minors `M−4` and `M−6` while
+  `config.sdk` has one key, `supported_minor_window`, and says nothing about an SDK of another major, an
+  `ostrel-sdk` value that does not parse, or where a release reads its own version from;
+- [§23.2](../spec/23-edge-grpc.md)'s `CallStatus` has `op` and `cancel_requested`, which `CallLookup` did
+  not carry.
 
 ## Decision
 
@@ -81,6 +87,41 @@ tightens anyway.
 not depend on `ostrel-backend` can otherwise neither build the input of `cancellation::cancel` nor read the
 `CallRefused` it answers.
 
+**The support window is a rule of the domain, asked of every RPC by every listener.** It lives in
+`ostrel-core::sdk_support`, not in a listener and not in `ostrel-auth`, which is about identity: it decides
+whether a request runs, it applies to RPCs that pass no admission (`Attach`, `Cancel`, `GetCall`, `Session`)
+as well as to `Invoke`, and the HTTP edge will ask the same question. A `SupportWindow` of a release turns the
+`ostrel-sdk` metadata into `Supported`, `Deprecated`, `Unsupported` or `Unknown`, refuses the unsupported one
+with `Rejection::SdkUnsupported` (`REJECTED/SDK_UNSUPPORTED`), and reports a deprecated or unreadable SDK
+itself so that every listener reports it alike. Each listener asks it once per RPC, right after
+authenticating the caller: adding the same question to the admission as well would give "when it is asked"
+two homes. `Deprecated` stays a level of its own rather than collapsing into "allowed", because
+`Welcome.sdk_status` has to read it.
+
+Where §30.9 is silent, this is what the window does, each chosen to surprise an operator least:
+
+- the deprecated band reaches **two minors below** the supported window, which is what reproduces §30.9's
+  `M−6` at the default `supported_minor_window` of 4; no config key sets it;
+- a release whose own minor is below its window **supports every minor of its line** (the subtraction
+  saturates), so a 0.x release rejects no SDK at all;
+- an SDK of a **newer** major is supported, because the wire a caller reaches is fixed by the Gateway
+  protocol's own version in the service name, not by the release line; an SDK of an **older** major is
+  older than every minor of this line and is therefore unsupported;
+- a `-rc` or `+build` suffix is read as the version it builds on;
+- an `ostrel-sdk` value that names no SDK this node can read is **unknown, not refused**, exactly as the
+  missing header of §23.1's `[SD]` default: a node that cannot read the version cannot apply the window, and
+  a diagnostic header is no reason to refuse a call. The node logs it.
+
+The release the window compares against is a value the composition root passes in, not something the domain
+reads from its own build environment, so the rule is testable and one node can serve a window it was
+configured with.
+
+**A lookup of a call names the op it is of.** `Found` and `CallLookup` carry an `OpId`, parsed once from the
+record the way every other reader of one does, and a record whose `op_id` is not an op id joins the records
+no node can read (`CallRefused::OpNotAnOpId`, answered `INTERNAL` with the generic detail). A finished call
+carries whether a cancel of it was requested as well. `CallStatus.op` and `CallStatus.cancel_requested` are
+filled from those, instead of the edge re-reading the record or answering two fields of the proto empty.
+
 **One `GatewayService` implements the generated trait.** It holds the use cases, the authentication of
 callers, the drain signal, the node id and the keepalive interval; `server()` wraps it with the message-size
 limits. Until the Session is served, `session` is refused `UNIMPLEMENTED` by name.
@@ -103,6 +144,14 @@ may cancel but not attach `NOT_FOUND`. Both are acceptable while `CancelResult` 
 The message-size limit cannot be configured per listener yet, which an operator serving payloads near the cap
 will notice; the constant is the one place to change when the key arrives.
 
+The support window is in force but inert at the current version: a 0.1.0 release supports every minor of its
+line, so no SDK is rejected until Ostrel reaches 1.x. The deprecated band's depth has no config key, so an
+operator who widens `supported_minor_window` widens the deprecated band with it; a key of its own is the
+follow-up if the two ever need to move apart.
+
+Carrying the op in `CallLookup` makes a record that names no op id a refusal where it used to pass unnoticed,
+which is the right end for a record no node can read but is a new way for `GetCall` to answer `INTERNAL`.
+
 ## Alternatives considered
 
 **A trait for the call lifecycle** instead of function fields: rejected, the ports are `Backend`, `Clock` and
@@ -114,6 +163,12 @@ will notice; the constant is the one place to change when the key arrives.
 **Refusing a malformed `call_id` with a `Final` frame** rather than `INVALID_ARGUMENT`: rejected, a value that
 is not a call id is a mistake no SDK makes, which [§23.1](../spec/23-edge-grpc.md) counts among the protocol
 violations, and answering it as a call's outcome would need a reject reason the core does not produce.
+
+**The support window inside the admission**: rejected, it would leave the RPCs that pass no admission
+unchecked, or check `Invoke` twice.
+
+**Refusing an `ostrel-sdk` value that does not parse**: rejected, it would turn a diagnostic header into a
+reason to refuse a call, and it tells a caller nothing the window decided.
 
 **Serving the gateway over `tonic::transport`**: not needed here. The generated server is a `tower` service,
 which the composition root serves with the stack it already uses for the OAuth routes of the same port.

@@ -45,6 +45,8 @@ Rules:
 | Term | Definition |
 |---|---|
 | **Client** | Any process connected to Ostrel through an SDK (or HTTP). Identified by `client_id`. |
+| **SDK** | The library a Client reaches Ostrel through; every RPC names the one it comes from in `ostrel-sdk: <name>/<semver>`, and the binary and every SDK share one semver line. |
+| **Support window** | The SDK minors a release of Ostrel serves: supported, deprecated (served, and reported to the responder in its `Welcome`) or unsupported, which is rejected `SDK_UNSUPPORTED`. |
 | **Caller** | Role: a client invoking operations. |
 | **Responder** | Role: a client serving operations. A process may be both caller and responder. |
 | **Handler** | Responder code that executes one operation. |
