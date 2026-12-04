@@ -206,6 +206,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "hyper",
  "hyper-util",
  "itoa",
  "matchit",
@@ -1955,12 +1956,14 @@ dependencies = [
 name = "ostrel-sdk"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "futures-core",
  "http",
  "ostrel-proto",
  "proptest",
  "prost-types",
  "rand",
+ "rcgen",
  "reqwest",
  "serde",
  "serde_json",

@@ -1,20 +1,23 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
     CallState, CallStatus, CancelResponse, Executed, InvokeServerFrame, Outcome, OutcomeCode,
-    SessionClientFrame, SessionServerFrame, invoke_server_frame,
+    SessionClientFrame, SessionServerFrame, cancel_request, invoke_server_frame,
 };
 use tokio::net::TcpListener;
+use tokio::sync::mpsc::{Receiver, Sender};
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status, Streaming};
 
 use super::*;
 use crate::call::Call;
-use crate::config::{ClientId, ClientSecret};
+use crate::client::Client;
+use crate::config::{ClientId, ClientSecret, Config, Credentials};
 use crate::conversation::Read;
 use crate::outcome::Completion;
 use crate::test_support::{at, responded};
@@ -37,13 +40,38 @@ struct Received {
     include_result: bool,
 }
 
+/// What a node's cancel answers with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cancels {
+    WithStatus,
+    WithoutStatus,
+}
+
 /// A node that serves the Gateway service over a real connection and records what reached it.
-#[derive(Default)]
 struct FakeNode {
     received: Arc<Mutex<VecDeque<Received>>>,
+    detached: Sender<()>,
+    cancels: Cancels,
 }
 
 impl FakeNode {
+    /// A node that answers a cancel with the call's status, as a gateway does.
+    fn new() -> (Self, Receiver<()>) {
+        Self::cancelling(Cancels::WithStatus)
+    }
+
+    fn cancelling(cancels: Cancels) -> (Self, Receiver<()>) {
+        let (reports, reported) = channel(1);
+        (
+            Self {
+                received: Arc::default(),
+                detached: reports,
+                cancels,
+            },
+            reported,
+        )
+    }
+
     fn remember(&self, received: Received) {
         self.received
             .lock()
@@ -97,19 +125,19 @@ impl Gateway for FakeNode {
 
     async fn invoke(
         &self,
-        request: Request<Streaming<ostrel_proto::ostrel::gateway::v1::InvokeClientFrame>>,
+        request: Request<Streaming<InvokeClientFrame>>,
     ) -> Result<Response<Self::InvokeStream>, Status> {
         let mut received = metadata(&request, "Invoke");
         let mut frames = request.into_inner();
-        let first = frames
-            .message()
-            .await?
-            .ok_or_else(|| Status::invalid_argument("no frame"))?;
-        if let Some(invoke_client_frame::Frame::Header(header)) = first.frame {
+        if let Some(first) = frames.message().await?
+            && let Some(invoke_client_frame::Frame::Header(header)) = first.frame
+        {
             received.op = header.op;
             received.payload = header.payload.unwrap_or_default();
         }
         self.remember(received);
+        let detached = self.detached.clone();
+        tokio::spawn(async move { watch_for_a_detach(frames, detached).await });
         Ok(Response::new(Box::pin(answering(vec![
             accepted_frame(),
             responded(b"the response"),
@@ -118,15 +146,13 @@ impl Gateway for FakeNode {
 
     async fn attach(
         &self,
-        request: Request<Streaming<ostrel_proto::ostrel::gateway::v1::AttachClientFrame>>,
+        request: Request<Streaming<AttachClientFrame>>,
     ) -> Result<Response<Self::AttachStream>, Status> {
         let mut received = metadata(&request, "Attach");
         let mut frames = request.into_inner();
-        let first = frames
-            .message()
-            .await?
-            .ok_or_else(|| Status::invalid_argument("no frame"))?;
-        if let Some(attach_client_frame::Frame::Header(header)) = first.frame {
+        if let Some(first) = frames.message().await?
+            && let Some(attach_client_frame::Frame::Header(header)) = first.frame
+        {
             received.call_id = header.call_id;
         }
         self.remember(received);
@@ -138,25 +164,26 @@ impl Gateway for FakeNode {
 
     async fn cancel(
         &self,
-        request: Request<ostrel_proto::ostrel::gateway::v1::CancelRequest>,
+        request: Request<CancelRequest>,
     ) -> Result<Response<CancelResponse>, Status> {
         let mut received = metadata(&request, "Cancel");
         let cancel = request.into_inner();
         received.reason = cancel.reason;
-        if let Some(ostrel_proto::ostrel::gateway::v1::cancel_request::Selector::CallId(call_id)) =
-            cancel.selector
-        {
+        if let Some(cancel_request::Selector::CallId(call_id)) = cancel.selector {
             received.call_id = call_id;
         }
         self.remember(received);
         Ok(Response::new(CancelResponse {
-            status: Some(ok_status()),
+            status: match self.cancels {
+                Cancels::WithStatus => Some(ok_status()),
+                Cancels::WithoutStatus => None,
+            },
         }))
     }
 
     async fn get_call(
         &self,
-        request: Request<ostrel_proto::ostrel::gateway::v1::GetCallRequest>,
+        request: Request<GetCallRequest>,
     ) -> Result<Response<CallStatus>, Status> {
         let mut received = metadata(&request, "GetCall");
         let read = request.into_inner();
@@ -200,6 +227,15 @@ impl Stream for Answering {
     }
 }
 
+/// Reports the detach a caller sent on a call stream, which is the last frame that stream carries.
+async fn watch_for_a_detach(mut frames: Streaming<InvokeClientFrame>, detached: Sender<()>) {
+    while let Ok(Some(frame)) = frames.message().await {
+        if matches!(frame.frame, Some(invoke_client_frame::Frame::Detach(_))) {
+            let _reported = detached.send(()).await;
+        }
+    }
+}
+
 /// Serves one node on a port of its own and answers the connection a client reaches it over.
 async fn served(node: FakeNode) -> (Arc<Mutex<VecDeque<Received>>>, SocketAddr) {
     let received = Arc::clone(&node.received);
@@ -240,6 +276,43 @@ async fn connected(address: SocketAddr) -> GatewayRpcs {
         .rpcs()
 }
 
+/// A file of this test's own, in a directory a test may write to.
+fn written(name: &str, contents: &[u8]) -> PathBuf {
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, contents).expect("the test's own file");
+    path
+}
+
+/// A certificate authority a gateway's certificate could have been signed by.
+fn self_signed() -> String {
+    rcgen::generate_simple_self_signed(vec!["ostrel.ostrel.svc".to_owned()])
+        .expect("the test's own authority")
+        .cert
+        .pem()
+}
+
+/// A token endpoint of this test's own, which issues the token a grant asks for.
+async fn issuing_tokens() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the test's own port");
+    let address = listener.local_addr().expect("the test's own address");
+    let endpoint = axum::Router::new().route(
+        "/oauth2/token",
+        axum::routing::post(|body: String| async move {
+            assert_eq!(
+                body, "grant_type=client_credentials&client_id=legacy-batch&client_secret=s3cr3t",
+                "the grant reaches the endpoint as a form"
+            );
+            r#"{"access_token": "at-1", "token_type": "Bearer", "expires_in": 900}"#
+        }),
+    );
+    tokio::spawn(async move {
+        let _served = axum::serve(listener, endpoint).await;
+    });
+    address
+}
+
 fn one(received: &Arc<Mutex<VecDeque<Received>>>) -> Received {
     received
         .lock()
@@ -250,7 +323,8 @@ fn one(received: &Arc<Mutex<VecDeque<Received>>>) -> Received {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invoke_carries_its_header_the_caller_s_token_and_the_sdk_it_comes_from() {
-    let (received, address) = served(FakeNode::default()).await;
+    let (node, _detaches) = FakeNode::new();
+    let (received, address) = served(node).await;
     let rpcs = connected(address).await;
 
     let mut conversation = (rpcs.invoke)(
@@ -281,7 +355,8 @@ async fn an_invoke_carries_its_header_the_caller_s_token_and_the_sdk_it_comes_fr
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_attach_names_the_call_it_joins() {
-    let (received, address) = served(FakeNode::default()).await;
+    let (node, _detaches) = FakeNode::new();
+    let (received, address) = served(node).await;
     let rpcs = connected(address).await;
 
     let mut conversation = (rpcs.attach)(
@@ -305,16 +380,13 @@ async fn an_attach_names_the_call_it_joins() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_names_the_call_and_the_reason_and_answers_where_it_stands() {
-    let (received, address) = served(FakeNode::default()).await;
+    let (node, _detaches) = FakeNode::new();
+    let (received, address) = served(node).await;
     let rpcs = connected(address).await;
 
     let status = (rpcs.cancel)(
         CancelRequest {
-            selector: Some(
-                ostrel_proto::ostrel::gateway::v1::cancel_request::Selector::CallId(
-                    CALL.to_owned(),
-                ),
-            ),
+            selector: Some(cancel_request::Selector::CallId(CALL.to_owned())),
             reason: "the user aborted".to_owned(),
             on_behalf_of: String::new(),
         },
@@ -332,7 +404,8 @@ async fn a_cancel_names_the_call_and_the_reason_and_answers_where_it_stands() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_read_names_the_call_and_whether_it_wants_the_result() {
-    let (received, address) = served(FakeNode::default()).await;
+    let (node, _detaches) = FakeNode::new();
+    let (received, address) = served(node).await;
     let rpcs = connected(address).await;
 
     let status = (rpcs.call_status)(
@@ -377,8 +450,9 @@ async fn an_rpc_of_a_caller_whose_node_is_gone_is_unavailable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn detaching_closes_the_stream_the_caller_was_reading() {
-    let (_received, address) = served(FakeNode::default()).await;
+async fn detaching_carries_a_detach_frame_to_the_node_and_closes_the_stream() {
+    let (node, mut detaches) = FakeNode::new();
+    let (_received, address) = served(node).await;
     let rpcs = connected(address).await;
     let conversation = (rpcs.invoke)(
         Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
@@ -388,6 +462,55 @@ async fn detaching_closes_the_stream_the_caller_was_reading() {
     .expect("the node answers");
 
     conversation.detach().await;
+
+    assert_eq!(detaches.recv().await, Some(()), "the node was told");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_a_node_answers_without_a_status_is_refused() {
+    let (node, _detaches) = FakeNode::cancelling(Cancels::WithoutStatus);
+    let (_received, address) = served(node).await;
+    let rpcs = connected(address).await;
+
+    let refused = (rpcs.cancel)(
+        CancelRequest {
+            selector: Some(cancel_request::Selector::CallId(CALL.to_owned())),
+            reason: String::new(),
+            on_behalf_of: String::new(),
+        },
+        token(),
+    )
+    .await
+    .expect_err("a cancel answers where the call stands");
+
+    assert_eq!(refused.code(), tonic::Code::Internal);
+    assert_eq!(refused.message(), "a cancel answered no call status");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_whose_gateway_and_token_endpoint_both_answer_is_built() {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, gateway) = served(node).await;
+    let tokens = issuing_tokens().await;
+    let config = Config {
+        endpoint: format!("http://{gateway}")
+            .parse()
+            .expect("the test's own endpoint"),
+        token_endpoint: format!("http://{tokens}/oauth2/token")
+            .parse()
+            .expect("the test's own endpoint"),
+        credentials: Credentials::ClientSecret {
+            client_id: "legacy-batch".parse().expect("a client id"),
+            secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+        },
+        certificate_authority: None,
+    };
+
+    let client = Client::connect(&config)
+        .await
+        .expect("both endpoints answer");
+
+    assert_eq!(format!("{client:?}"), "Client");
 }
 
 #[tokio::test]
@@ -416,8 +539,7 @@ async fn a_tls_endpoint_verifies_against_the_authority_it_was_given() {
     let endpoint: Endpoint = "https://ostrel.ostrel.svc:7700"
         .parse()
         .expect("the test's own endpoint");
-    let authority = std::env::temp_dir().join("ostrel-sdk-authority.pem");
-    std::fs::write(&authority, b"-----BEGIN CERTIFICATE-----\n").expect("the test's own file");
+    let authority = written("ostrel-sdk-authority.pem", self_signed().as_bytes());
 
     assert!(Connection::to(&endpoint, Some(&authority)).await.is_ok());
 }
@@ -443,8 +565,7 @@ async fn an_authority_file_that_is_empty_is_reported() {
     let endpoint: Endpoint = "https://ostrel.ostrel.svc:7700"
         .parse()
         .expect("the test's own endpoint");
-    let authority = std::env::temp_dir().join("ostrel-sdk-empty-authority.pem");
-    std::fs::write(&authority, b"").expect("the test's own file");
+    let authority = written("ostrel-sdk-empty-authority.pem", b"");
 
     let refused = Connection::to(&endpoint, Some(&authority))
         .await
@@ -472,18 +593,20 @@ async fn a_token_a_header_cannot_carry_refuses_the_rpc_rather_than_sending_it() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_posts_its_grant_to_the_token_endpoint() {
-    let (_received, address) = served(FakeNode::default()).await;
+async fn a_client_posts_its_grant_as_a_form_and_reads_what_the_endpoint_answered() {
+    let address = issuing_tokens().await;
     let endpoint: Endpoint = format!("http://{address}/oauth2/token")
         .parse()
         .expect("the test's own endpoint");
     let source = token_source(&endpoint);
 
-    let answered = (source.ask)(grant())
-    .await
-    .expect("the node answers something");
+    let answered = (source.ask)(grant()).await.expect("the endpoint answers");
 
-    assert_ne!(answered.status, 200, "a gateway service serves no token");
+    assert_eq!(answered.status, 200);
+    assert_eq!(
+        String::from_utf8(answered.body).expect("the endpoint answers text"),
+        r#"{"access_token": "at-1", "token_type": "Bearer", "expires_in": 900}"#
+    );
 }
 
 #[tokio::test]
@@ -494,8 +617,8 @@ async fn a_token_endpoint_that_cannot_be_reached_is_reported() {
     let source = token_source(&endpoint);
 
     let refused = (source.ask)(grant())
-    .await
-    .expect_err("nothing serves that port");
+        .await
+        .expect_err("nothing serves that port");
 
     assert!(
         refused
@@ -507,8 +630,7 @@ async fn a_token_endpoint_that_cannot_be_reached_is_reported() {
 
 #[tokio::test]
 async fn a_client_reads_its_assertion_from_the_file_it_was_projected_into() {
-    let projected = std::env::temp_dir().join("ostrel-sdk-assertion");
-    std::fs::write(&projected, b"the-assertion").expect("the test's own file");
+    let projected = written("ostrel-sdk-assertion", b"the-assertion");
     let endpoint: Endpoint = "http://127.0.0.1:1/oauth2/token"
         .parse()
         .expect("the test's own endpoint");

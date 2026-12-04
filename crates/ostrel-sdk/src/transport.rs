@@ -50,6 +50,7 @@ pub enum ConnectError {
 
 /// One connection pool to a gateway listener. It connects when the first rpc needs it and reconnects by
 /// itself, so a caller whose node went away reaches the next one the listener's address resolves to.
+#[derive(Debug)]
 pub(crate) struct Connection(Channel);
 
 impl Connection {
