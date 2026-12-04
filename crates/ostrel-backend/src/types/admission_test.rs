@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError, OpId, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
@@ -56,7 +56,36 @@ fn a_valid_call_is_parsed_into_the_values_the_backend_uses() {
             progress_interval: Some(Duration::from_millis(10)),
             stop_grace: None,
             result_retention: Duration::from_mins(15),
+            target_group: None,
         }
+    );
+}
+
+#[test]
+fn the_group_a_call_is_pinned_to_is_parsed_once() {
+    let mut call = call();
+    "tenant-acme".clone_into(&mut call.record.pinned_group);
+
+    let validated = ValidatedCall::try_from(&call).unwrap();
+
+    assert_eq!(
+        validated.target_group,
+        Some("tenant-acme".parse::<GroupName>().unwrap())
+    );
+}
+
+#[test]
+fn a_record_whose_pinned_group_is_not_a_group_name_is_rejected_naming_it() {
+    let mut call = call();
+    "Not A Group".clone_into(&mut call.record.pinned_group);
+
+    assert_eq!(
+        ValidatedCall::try_from(&call),
+        Err(CallRecordError::PinnedGroupNotAGroup {
+            call_id: call.call_id,
+            named: "Not A Group".to_owned(),
+            error: GroupNameError::InvalidFirstCharacter { character: 'N' },
+        })
     );
 }
 

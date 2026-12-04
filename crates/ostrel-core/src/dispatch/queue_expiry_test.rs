@@ -25,6 +25,7 @@ use crate::test_support::{
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
+const PINNED: &str = "acme.orders.v1.Orders/Pinned";
 
 /// A node whose call waits in the queue of `eu`, unclaimed.
 struct Fixture {
@@ -45,6 +46,11 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
 }
 
 async fn queued() -> Fixture {
+    queued_in(CREATE, "eu").await
+}
+
+/// A node whose call of `op` waits in the queue of `group`, unclaimed.
+async fn queued_in(op: &str, group_name: &str) -> Fixture {
     let backend_time = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&backend_time));
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
@@ -67,7 +73,7 @@ async fn queued() -> Fixture {
         node_id,
     )
     .admit(AdmissionRequest {
-        op: CREATE.to_owned(),
+        op: op.to_owned(),
         listener: listener("internal"),
         client_token: Some(access_token(
             "orders-app",
@@ -83,7 +89,7 @@ async fn queued() -> Fixture {
     })
     .await
     .expect("the test call is admitted");
-    backend.set_members(&admitted.op, vec![group("eu", 2, 4)]);
+    backend.set_members(&admitted.op, vec![group(group_name, 2, 4)]);
     let dispatched = Dispatcher::new(
         &backend,
         &clock,
@@ -168,6 +174,37 @@ async fn an_unclaimed_invocation_ends_its_attempt_overloaded_while_its_op_has_a_
             ..Outcome::default()
         }),
         "the Backend fills in the call id, the attempts made and whether the call executed"
+    );
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
+    let fixture = queued_in(PINNED, "tenant-acme").await;
+    fixture.backend.set_members(
+        &fixture.op,
+        vec![group("eu", 3, 9), group("tenant-acme", 0, 0)],
+    );
+
+    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
+        .await
+        .expect("the queue expiry ends the attempt");
+
+    assert_eq!(
+        expired,
+        QueueExpiry::Ended(PreClaimOutcome::NoResponders),
+        "the group the call is pinned to lost its registrations"
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            FakeCall::Members {
+                op: fixture.op.clone()
+            },
+            FakeCall::Resolve(expiry(fixture.call_id, OutcomeCode::NoResponders)),
+        ]
     );
 }
 

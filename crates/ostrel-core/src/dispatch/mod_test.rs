@@ -681,12 +681,48 @@ async fn the_watchdog_acknowledges_the_entry_of_a_call_that_no_longer_exists() {
 }
 
 #[tokio::test]
-async fn the_watchdog_refuses_a_targeted_call_whose_group_its_record_does_not_keep() {
+async fn the_watchdog_dispatches_a_targeted_call_to_the_group_it_is_pinned_to() {
+    let fixture = fixture(PINNED).await;
+    fixture.backend.set_members(
+        &fixture.admitted.op,
+        vec![group("eu", 2, 4), group("tenant-acme", 1, 1)],
+    );
+    let entry = expired(&fixture);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the watchdog dispatches the pinned call");
+
+    assert!(
+        matches!(
+            &dispatched,
+            Dispatched::Queued { group, .. } if group.as_str() == "tenant-acme"
+        ),
+        "{dispatched:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn the_watchdog_refuses_a_targeted_record_that_names_no_pinned_group() {
     let fixture = fixture(PINNED).await;
     fixture
         .backend
         .set_members(&fixture.admitted.op, vec![group("tenant-acme", 2, 4)]);
     let entry = expired(&fixture);
+    let mut record = fixture
+        .backend
+        .call(&fixture.admitted.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the admitted call has a record");
+    record.init.pinned_group = String::new();
+    fixture.backend.set_record(fixture.admitted.call_id, record);
+    fixture.backend.take_calls();
 
     let refused = dispatcher(&fixture, first())
         .dispatch_due(&entry, fixture.admitted.call_id)
@@ -707,7 +743,7 @@ async fn the_watchdog_refuses_a_targeted_call_whose_group_its_record_does_not_ke
     assert_eq!(
         fixture.backend.state_of(&fixture.admitted.call_id),
         Some(CallState::Admitted),
-        "the call waits for its deadline instead"
+        "a record the node cannot read leaves the call to its deadline"
     );
     let acknowledged = fixture
         .backend

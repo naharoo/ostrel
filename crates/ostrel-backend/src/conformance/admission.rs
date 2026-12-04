@@ -362,6 +362,10 @@ pub async fn f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_i
             with_policy(|policy| policy.progress_interval_ms = Some(0)),
         ),
         (
+            "a record whose pinned group is not a group name",
+            with_record(|record| "Not A Group".clone_into(&mut record.pinned_group)),
+        ),
+        (
             "a zero dispatch grace",
             NewCall {
                 dispatch_grace: Duration::ZERO,

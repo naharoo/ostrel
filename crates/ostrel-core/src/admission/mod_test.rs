@@ -513,6 +513,34 @@ async fn a_targeted_op_pins_the_call_to_the_group_it_computes() {
 }
 
 #[tokio::test]
+async fn the_record_of_a_targeted_call_names_the_group_it_is_pinned_to() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Pinned".to_owned();
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let stored = fixture.backend.admitted();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].0.record.pinned_group, "tenant-acme");
+}
+
+#[tokio::test]
+async fn the_record_of_a_call_whose_op_selects_no_target_names_no_pinned_group() {
+    let fixture = fixture().await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let stored = fixture.backend.admitted();
+    assert_eq!(stored[0].0.record.pinned_group, "");
+}
+
+#[tokio::test]
 async fn a_preferred_op_keeps_the_order_of_the_groups_it_prefers() {
     let mut fixture = fixture().await;
     fixture.request.op = "acme.orders.v1.Orders/Ordered".to_owned();

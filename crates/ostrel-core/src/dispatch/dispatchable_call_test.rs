@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{BranchRecord, CallState};
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpIdError};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupNameError, OpIdError};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
@@ -249,7 +249,22 @@ fn a_record_of_a_retried_attempt_is_not_dispatched_yet() {
 }
 
 #[test]
-fn a_record_of_a_targeted_call_does_not_keep_the_group_it_is_pinned_to() {
+fn the_record_of_a_targeted_call_dispatches_it_to_the_group_it_is_pinned_to() {
+    let call_id = CallId::generate();
+    let mut stored = record(call_id, Some(snapshot(Mode::Targeted, 0)));
+    "tenant-acme".clone_into(&mut stored.init.pinned_group);
+
+    let call = DispatchableCall::of_record(call_id, &stored)
+        .expect("a targeted record names the group it is pinned to");
+
+    assert_eq!(
+        call.selection(),
+        &GroupSelection::Targeted("tenant-acme".parse().expect("the test group is valid"))
+    );
+}
+
+#[test]
+fn a_targeted_record_that_names_no_pinned_group_is_refused() {
     let call_id = CallId::generate();
     let stored = record(call_id, Some(snapshot(Mode::Targeted, 0)));
 
@@ -260,6 +275,24 @@ fn a_record_of_a_targeted_call_does_not_keep_the_group_it_is_pinned_to() {
         Err(NotDispatchable::GroupSelection {
             call_id,
             error: GroupSelectionError::TargetGroupUnknown,
+        })
+    );
+}
+
+#[test]
+fn a_record_whose_pinned_group_is_not_a_group_name_is_refused() {
+    let call_id = CallId::generate();
+    let mut stored = record(call_id, Some(snapshot(Mode::Targeted, 0)));
+    "Not A Group".clone_into(&mut stored.init.pinned_group);
+
+    let refused = DispatchableCall::of_record(call_id, &stored);
+
+    assert_eq!(
+        refused,
+        Err(NotDispatchable::PinnedGroupNotAGroup {
+            call_id,
+            named: "Not A Group".to_owned(),
+            error: GroupNameError::InvalidFirstCharacter { character: 'N' },
         })
     );
 }
