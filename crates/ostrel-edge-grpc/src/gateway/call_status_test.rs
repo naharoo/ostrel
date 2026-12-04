@@ -3,7 +3,7 @@ use std::time::Duration;
 use ostrel_core::attachments::{
     CallLookup, CallRefused, CallState, Finished, InProgress, TtlError, UnsupportedFeature,
 };
-use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{CallState as WireState, Executed, OutcomeCode, Progress};
 use tonic::Code;
 
@@ -13,7 +13,12 @@ fn deadline() -> Ts {
     Ts::try_from(1_800_000_030_000_000).expect("an instant")
 }
 
-fn running() -> InProgress {
+/// The op every call of these tests is of.
+fn op() -> OpId {
+    "acme.orders.v1.Orders/Create".parse().expect("an op id")
+}
+
+fn in_progress() -> InProgress {
     InProgress {
         state: CallState::Running,
         deadline: deadline(),
@@ -44,11 +49,14 @@ fn a_running_call_reports_where_it_stands() {
 
     let status = call_status(
         call_id,
-        Ok(CallLookup::InProgress(InProgress {
-            cancel_requested: true,
-            progress: Some(progress.clone()),
-            ..running()
-        })),
+        Ok(CallLookup::InProgress {
+            op: op(),
+            progress: InProgress {
+                cancel_requested: true,
+                progress: Some(progress.clone()),
+                ..in_progress()
+            },
+        }),
         true,
     )
     .expect("a running call has a status");
@@ -57,7 +65,7 @@ fn a_running_call_reports_where_it_stands() {
         status,
         CallStatus {
             call_id: call_id.to_string(),
-            op: String::new(),
+            op: op().to_string(),
             state: WireState::Running.into(),
             cancel_requested: true,
             deadline: Some(timestamp(deadline())),
@@ -79,10 +87,13 @@ fn a_call_whose_attempts_stop_reports_the_outcome_it_decided() {
 
     let status = call_status(
         CallId::generate(),
-        Ok(CallLookup::InProgress(InProgress {
-            pending_outcome: Some(cancelled.clone()),
-            ..running()
-        })),
+        Ok(CallLookup::InProgress {
+            op: op(),
+            progress: InProgress {
+                pending_outcome: Some(cancelled.clone()),
+                ..in_progress()
+            },
+        }),
         true,
     )
     .expect("a stopping call has a status");
@@ -105,7 +116,13 @@ fn every_state_a_call_passes_has_one_on_the_wire() {
     for (state, wire) in on_the_wire {
         let status = call_status(
             CallId::generate(),
-            Ok(CallLookup::InProgress(InProgress { state, ..running() })),
+            Ok(CallLookup::InProgress {
+                op: op(),
+                progress: InProgress {
+                    state,
+                    ..in_progress()
+                },
+            }),
             true,
         )
         .expect("a call has a status");
@@ -120,10 +137,14 @@ fn a_finished_call_reports_its_outcome_and_its_result() {
 
     let status = call_status(
         call_id,
-        Ok(CallLookup::Finished(Finished {
-            outcome: completed(),
-            response: "the response".into(),
-        })),
+        Ok(CallLookup::Finished {
+            op: op(),
+            cancel_requested: true,
+            finished: Finished {
+                outcome: completed(),
+                response: "the response".into(),
+            },
+        }),
         true,
     )
     .expect("a finished call has a status");
@@ -132,9 +153,9 @@ fn a_finished_call_reports_its_outcome_and_its_result() {
         status,
         CallStatus {
             call_id: call_id.to_string(),
-            op: String::new(),
+            op: op().to_string(),
             state: WireState::Completed.into(),
-            cancel_requested: false,
+            cancel_requested: true,
             deadline: None,
             progress: None,
             outcome: Some(completed()),
@@ -148,10 +169,14 @@ fn a_finished_call_reports_its_outcome_and_its_result() {
 fn a_finished_call_keeps_its_result_to_itself_unless_the_question_asks_for_it() {
     let status = call_status(
         CallId::generate(),
-        Ok(CallLookup::Finished(Finished {
-            outcome: completed(),
-            response: "the response".into(),
-        })),
+        Ok(CallLookup::Finished {
+            op: op(),
+            cancel_requested: false,
+            finished: Finished {
+                outcome: completed(),
+                response: "the response".into(),
+            },
+        }),
         false,
     )
     .expect("a finished call has a status");

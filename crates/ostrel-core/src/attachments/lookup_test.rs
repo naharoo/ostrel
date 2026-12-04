@@ -3,9 +3,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    BranchRecord, CallRecord, CallState, StoredResult, TtlError, UnsupportedFeature,
+    BranchRecord, CallRecord, CallState, CancelMark, StoredResult, TtlError, UnsupportedFeature,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpId, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, Executed, Outcome, OutcomeCode, Progress, RejectReason,
@@ -20,11 +20,16 @@ fn ts(micros: i64) -> Ts {
     Ts::try_from(micros).expect("the test instant is valid")
 }
 
+fn op_id() -> OpId {
+    "acme.orders.v1.Orders/Create".parse().expect("an op id")
+}
+
 /// A unicast call of one branch, in `state`, with a 30 s timeout.
 fn record(call_id: CallId, state: CallState) -> CallRecord {
     CallRecord {
         init: CallRecordInit {
             call_id: call_id.to_string(),
+            op_id: op_id().to_string(),
             policy: Some(PolicySnapshot {
                 dispatch: Dispatch::Unicast.into(),
                 timeout_ms: 30_000,
@@ -90,7 +95,7 @@ fn a_call_in_progress_reports_what_a_status_read_shows() {
     };
     let pending = of_code(OutcomeCode::Cancelled, Executed::Unknown);
     let running = CallRecord {
-        cancel: Some(ostrel_backend::types::CancelMark {
+        cancel: Some(CancelMark {
             requested_at: ts(NOW_MICROS + 1),
             reason: "the caller went away".to_owned(),
             by: "orders-app".to_owned(),
@@ -107,14 +112,17 @@ fn a_call_in_progress_reports_what_a_status_read_shows() {
 
     assert_eq!(
         found,
-        Found::InProgress(InProgress {
-            state: CallState::Running,
+        Found::InProgress {
+            op: op_id(),
+            progress: InProgress {
+                state: CallState::Running,
             deadline: ts(NOW_MICROS + 30_000_000),
             timeout: Duration::from_secs(30),
-            cancel_requested: true,
-            progress: Some(progress),
-            pending_outcome: Some(pending),
-        })
+                cancel_requested: true,
+                progress: Some(progress),
+                pending_outcome: Some(pending),
+            }
+        }
     );
 }
 
@@ -127,14 +135,17 @@ fn a_call_nobody_cancelled_reports_no_cancel_and_no_decided_outcome() {
 
     assert_eq!(
         found,
-        Found::InProgress(InProgress {
-            state: CallState::Queued,
+        Found::InProgress {
+            op: op_id(),
+            progress: InProgress {
+                state: CallState::Queued,
             deadline: ts(NOW_MICROS + 30_000_000),
             timeout: Duration::from_secs(30),
-            cancel_requested: false,
-            progress: None,
-            pending_outcome: None,
-        })
+                cancel_requested: false,
+                progress: None,
+                pending_outcome: None,
+            }
+        }
     );
 }
 
@@ -146,7 +157,14 @@ fn a_terminal_call_reports_the_outcome_it_ended_with() {
     let found = Found::of_record(call_id, Some(&completed(call_id, outcome.clone())))
         .expect("the call can be waited on");
 
-    assert_eq!(found, Found::Completed(outcome));
+    assert_eq!(
+        found,
+        Found::Completed {
+            op: op_id(),
+            outcome,
+            cancel_requested: false,
+        }
+    );
 }
 
 #[test]
@@ -443,5 +461,49 @@ fn two_refusals_of_different_kinds_are_never_equal() {
     assert_ne!(
         CallRefused::NotFound { call_id },
         CallRefused::NoPolicySnapshot { call_id }
+    );
+}
+
+#[test]
+fn a_record_that_names_no_op_id_is_one_no_node_can_read() {
+    let call_id = CallId::generate();
+    let nameless = CallRecord {
+        init: CallRecordInit {
+            op_id: "not an op id".to_owned(),
+            ..record(call_id, CallState::Running).init
+        },
+        ..record(call_id, CallState::Running)
+    };
+
+    let refused = Found::of_record(call_id, Some(&nameless))
+        .expect_err("a call whose record names no op cannot be read");
+
+    assert_eq!(refused, CallRefused::OpNotAnOpId { call_id });
+    assert_eq!(refused.outcome().code(), OutcomeCode::Internal);
+    assert_eq!(refused.outcome().detail, "internal error");
+}
+
+#[test]
+fn a_terminal_call_says_whether_a_cancel_of_it_was_requested() {
+    let call_id = CallId::generate();
+    let outcome = of_code(OutcomeCode::Cancelled, Executed::No);
+    let cancelled = CallRecord {
+        cancel: Some(CancelMark {
+            requested_at: ts(NOW_MICROS),
+            reason: "the caller went away".to_owned(),
+            by: "orders-app".to_owned(),
+        }),
+        ..completed(call_id, outcome.clone())
+    };
+
+    let found = Found::of_record(call_id, Some(&cancelled)).expect("the call can be read");
+
+    assert_eq!(
+        found,
+        Found::Completed {
+            op: op_id(),
+            outcome,
+            cancel_requested: true,
+        }
     );
 }
