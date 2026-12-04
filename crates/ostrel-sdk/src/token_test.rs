@@ -21,11 +21,16 @@ struct FakeEndpoint {
 
 impl FakeEndpoint {
     fn projecting(self, path: &str, assertion: &str) -> Self {
+        self.reproject(path, assertion);
+        self
+    }
+
+    /// Replaces a projected assertion, as a platform does before the one it projected expires.
+    fn reproject(&self, path: &str, assertion: &str) {
         self.files
             .lock()
             .expect("the test's own files")
             .insert(PathBuf::from(path), Ok(assertion.as_bytes().to_vec()));
-        self
     }
 
     fn refusing_to_read(self, path: &str, error: io::ErrorKind) -> Self {
@@ -82,15 +87,14 @@ impl FakeEndpoint {
                         .expect("the test's own grants")
                         .push(form);
                     let mut answers = endpoint.answers.lock().expect("the test's own answers");
-                    let answer = if answers.len() > 1 {
+                    if answers.len() > 1 {
                         answers.remove(0)
                     } else {
                         answers
                             .first()
                             .cloned()
-                            .unwrap_or_else(|| Err(TokenError::UnexpectedStatus { status: 503 }))
-                    };
-                    answer
+                            .unwrap_or(Err(TokenError::UnexpectedStatus { status: 503 }))
+                    }
                 })
             }),
         }
@@ -176,7 +180,7 @@ async fn a_renewed_token_is_kept_for_its_own_lifetime() -> Result<(), TokenError
     let tokens = tokens(client_secret_credentials(), &endpoint);
 
     assert_eq!(tokens.token().await?.expose(), "at-1");
-    advance(Duration::from_secs(600)).await;
+    advance(Duration::from_mins(10)).await;
     assert_eq!(tokens.token().await?.expose(), "at-2");
     advance(Duration::from_secs(19)).await;
     assert_eq!(tokens.token().await?.expose(), "at-2", "19s of 30s");
@@ -195,15 +199,15 @@ async fn a_federated_client_reads_its_assertion_at_every_fetch() -> Result<(), T
     let tokens = tokens(federated_credentials(None), &endpoint);
 
     tokens.token().await?;
-    let reprojected = Arc::clone(&endpoint).projecting(ASSERTION_FILE, "projected-2");
-    advance(Duration::from_secs(600)).await;
+    endpoint.reproject(ASSERTION_FILE, "projected-2");
+    advance(Duration::from_mins(10)).await;
     tokens.token().await?;
 
     assert_eq!(
-        reprojected.reads(),
+        endpoint.reads(),
         vec![PathBuf::from(ASSERTION_FILE), PathBuf::from(ASSERTION_FILE)]
     );
-    let grants = reprojected.grants();
+    let grants = endpoint.grants();
     assert_eq!(
         fields(&grants[0]),
         vec![
@@ -531,18 +535,18 @@ async fn an_access_token_never_prints_itself() -> Result<(), TokenError> {
 #[test]
 fn a_token_is_renewed_once_two_thirds_of_its_lifetime_have_passed() {
     assert_eq!(
-        renew_after(Duration::from_secs(900)),
-        Duration::from_secs(600)
+        renew_after(Duration::from_mins(15)),
+        Duration::from_mins(10)
     );
     assert_eq!(renew_after(Duration::from_secs(3)), Duration::from_secs(2));
     assert_eq!(
         renew_after(Duration::from_secs(1)),
-        Duration::from_millis(666)
+        Duration::from_nanos(666_666_666)
     );
     assert_eq!(renew_after(Duration::ZERO), Duration::ZERO);
     assert_eq!(
         renew_after(Duration::MAX),
-        Duration::MAX / 3 * 2,
-        "the longest lifetime has a renewal point of its own"
+        Duration::new(12_297_829_382_473_034_410, 666_666_666),
+        "the longest lifetime has a renewal point of its own rather than overflowing"
     );
 }
