@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_core::attachments::{CallLookup, CallRefused, CallState, Finished, InProgress};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, GetCallRequest, KeySelector, cancel_request,
 };
@@ -11,22 +11,33 @@ use tonic::{Code, Request};
 use super::*;
 use crate::gateway::test_support::{CLIENT, FakeNode, bearer_metadata, deadline, ok_outcome};
 
+fn op() -> OpId {
+    "acme.orders.v1.Orders/Create".parse().expect("an op id")
+}
+
 fn running() -> CallLookup {
-    CallLookup::InProgress(InProgress {
-        state: CallState::Running,
-        deadline: deadline(),
-        timeout: Duration::from_secs(30),
-        cancel_requested: false,
-        progress: None,
-        pending_outcome: None,
-    })
+    CallLookup::InProgress {
+        op: op(),
+        progress: InProgress {
+            state: CallState::Running,
+            deadline: deadline(),
+            timeout: Duration::from_secs(30),
+            cancel_requested: false,
+            progress: None,
+            pending_outcome: None,
+        },
+    }
 }
 
 fn finished() -> CallLookup {
-    CallLookup::Finished(Finished {
-        outcome: ok_outcome(),
-        response: "the response".into(),
-    })
+    CallLookup::Finished {
+        op: op(),
+        cancel_requested: false,
+        finished: Finished {
+            outcome: ok_outcome(),
+            response: "the response".into(),
+        },
+    }
 }
 
 async fn authenticated<T>(message: T) -> Request<T> {
@@ -177,6 +188,7 @@ async fn a_status_read_answers_where_the_call_stands() {
         .into_inner();
 
     assert_eq!(status.call_id, call_id.to_string());
+    assert_eq!(status.op, op().to_string(), "the call names its own op");
     assert_eq!(status.state, i32::from(WireState::Running));
     assert_eq!(
         node.asked().looked_up,

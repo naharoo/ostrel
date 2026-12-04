@@ -21,8 +21,8 @@ use crate::cancellation::Cancellations;
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
-    CallFixture, CallSettings, LOCAL_START_MICROS, authz_defaults, caller, calling_client,
-    cel_compiler, local_clock,
+    CREATE, CallFixture, CallSettings, LOCAL_START_MICROS, authz_defaults, caller, calling_client,
+    cel_compiler, local_clock, op,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -323,14 +323,17 @@ async fn a_lookup_reports_the_state_of_a_call_in_progress() {
 
     assert_eq!(
         found,
-        CallLookup::InProgress(InProgress {
-            state: CallState::Running,
-            deadline: node.fixture.deadline,
-            timeout: Duration::from_secs(30),
-            cancel_requested: false,
-            progress: None,
-            pending_outcome: None,
-        })
+        CallLookup::InProgress {
+            op: op(CREATE),
+            progress: InProgress {
+                state: CallState::Running,
+                deadline: node.fixture.deadline,
+                timeout: Duration::from_secs(30),
+                cancel_requested: false,
+                progress: None,
+                pending_outcome: None,
+            }
+        }
     );
 }
 
@@ -827,10 +830,14 @@ async fn a_lookup_of_a_finished_call_delivers_the_response_it_kept() {
 
     assert_eq!(
         found,
-        CallLookup::Finished(Finished {
-            outcome: ok(node.call_id()),
-            response: Bytes::from_static(b"the order"),
-        })
+        CallLookup::Finished {
+            op: op(CREATE),
+            cancel_requested: false,
+            finished: Finished {
+                outcome: ok(node.call_id()),
+                response: Bytes::from_static(b"the order"),
+            }
+        }
     );
 }
 

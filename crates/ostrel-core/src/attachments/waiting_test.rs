@@ -26,14 +26,21 @@ fn call_deadline() -> Ts {
 
 /// A running call whose deadline is 30 s from the test's `now`.
 fn running(pending_outcome: Option<Outcome>) -> Found {
-    Found::InProgress(InProgress {
-        state: CallState::Running,
-        deadline: call_deadline(),
-        timeout: CALL_TIMEOUT,
-        cancel_requested: pending_outcome.is_some(),
-        progress: None,
-        pending_outcome,
-    })
+    Found::InProgress {
+        op: op_id(),
+        progress: InProgress {
+            state: CallState::Running,
+            deadline: call_deadline(),
+            timeout: CALL_TIMEOUT,
+            cancel_requested: pending_outcome.is_some(),
+            progress: None,
+            pending_outcome,
+        },
+    }
+}
+
+fn op_id() -> OpId {
+    "acme.orders.v1.Orders/Create".parse().expect("an op id")
 }
 
 fn cancelled() -> Outcome {
@@ -101,7 +108,11 @@ fn an_attachment_of_a_terminal_call_takes_its_final_outcome() {
     };
 
     let step = step(
-        &Found::Completed(outcome.clone()),
+        &Found::Completed {
+            op: op_id(),
+            outcome: outcome.clone(),
+            cancel_requested: false,
+        },
         &of_the_caller(),
         now(),
         POLL_INTERVAL,
