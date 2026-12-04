@@ -1987,6 +1987,14 @@ dependencies = [
 [[package]]
 name = "ostrel-testkit"
 version = "0.1.0"
+dependencies = [
+ "ostrel-codegen",
+ "ostrel-proto",
+ "ostrel-sdk",
+ "prost",
+ "prost-build",
+ "protox",
+]
 
 [[package]]
 name = "parking"
