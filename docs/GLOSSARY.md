@@ -174,6 +174,8 @@ Rules:
 | **Sanitized detail** | A human-readable string from a responder as a caller may see it: control characters removed, then cut to 1 KiB at a character boundary, so no stack trace survives. |
 | **Expiry entry** | A record in the backend's claimable expiry index that must cause an action when its time passes; one per `ExpiryKind`. |
 | **Reaper** | Node task that claims due expiry entries of one kind and performs the resulting transition (active expiry). |
+| **Claim ttl** | How long a claimed expiry entry stays hidden from every other reaper (the visibility timeout of the expiry index); an entry whose reaper died comes due again when it passes. |
+| **Node lease** | Time-bounded liveness of a node, renewed by its own `node_heartbeat` and given up by `node_leave`; its `NodeLease` expiry entry is what makes a node that stopped heartbeating count as dead. |
 | **Stored result** | What a completed call keeps for attachments until `result_retention` has passed since it completed: its final outcome, with the response of an `OK`; `StoredResult` in code, read with `result`. |
 | **Sweeper** | Node task that deletes records past their `expires_at` (passive expiry; an optimization, never needed for correctness). |
 | **Dispatch watchdog** | The `Dispatch` expiry entry created at admission so a call can never stay `ADMITTED` if its node dies. |
