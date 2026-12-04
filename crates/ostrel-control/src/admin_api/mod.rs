@@ -27,9 +27,7 @@ use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport
 use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 
-/// The path of the contract check endpoint.
 pub const CONTRACT_CHECK_PATH: &str = "/api/v1/contracts:check";
-/// The path of the contract push endpoint.
 pub const CONTRACT_PUSH_PATH: &str = "/api/v1/contracts:push";
 
 /// Reads the current time; `SystemTime::now` in production.
@@ -101,9 +99,7 @@ impl ContractPush {
 pub struct AdminApiState {
     /// The control auth that verifies the bearer token and resolves the role.
     pub auth: Arc<ControlAuth>,
-    /// The contract check.
     pub check: ContractCheck,
-    /// The contract push.
     pub push: ContractPush,
     /// The clock the token's claims are checked against.
     pub now: WallClock,

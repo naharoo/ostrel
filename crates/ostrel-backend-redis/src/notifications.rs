@@ -419,7 +419,6 @@ const CALL_CHANGED: &str = "CallChanged";
 const CANCEL_ATTEMPT: &str = "CancelAttempt";
 const STREAM_ACTIVITY: &str = "StreamActivity";
 
-/// The fields of a published event.
 const EVENT: &str = "event";
 const SEQ: &str = "seq";
 const OP: &str = "op";
@@ -582,7 +581,7 @@ fn parsed<T: std::str::FromStr>(
 
 #[derive(Debug)]
 struct Subscription {
-    /// The Redis channels, prefixed.
+    /// By the names Redis knows them under: the cluster's key prefix is already applied.
     channels: Mutex<Vec<String>>,
     inbox: Mutex<Inbox>,
 }
