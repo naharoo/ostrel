@@ -1,7 +1,8 @@
 //! Requests built from inline `.proto` sources, as `protoc` hands them to a plugin.
 
 use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
-use prost_types::compiler::CodeGeneratorRequest;
+use prost::Message as _;
+use prost_reflect::{DynamicMessage, ReflectMessage as _, Value};
 use protox::Compiler;
 use protox::file::{
     ChainFileResolver, DescriptorSetFileResolver, File, FileResolver, GoogleFileResolver,
@@ -9,9 +10,11 @@ use protox::file::{
 
 use crate::contract::Contract;
 use crate::parameters::RustStubParameters;
+use crate::request::Request;
 use crate::rust::GeneratedFile;
 
 pub(crate) const ORDERS_FILE: &str = "acme/orders/v1/orders.proto";
+pub(crate) const PARAMETER: &str = "lang=rust,rust_messages_path=crate::pb";
 
 const ORDERS_HEADER: &str = r#"
 syntax = "proto3";
@@ -33,9 +36,9 @@ impl FileResolver for InlineFiles {
     }
 }
 
-/// The request `protoc` sends for `files` (name, source), with every import in `proto_file` as `protoc`
-/// includes it.
-pub(crate) fn request_of(files: &[(&str, &str)], parameter: &str) -> CodeGeneratorRequest {
+/// The encoded `FileDescriptorSet` of `files` (name, source) with every import, as `protoc` compiles
+/// them: the bytes keep the Ostrel options, which `prost`'s own descriptor types drop.
+pub(crate) fn descriptor_set_of(files: &[(&str, &str)]) -> Vec<u8> {
     let mut resolver = ChainFileResolver::new();
     resolver.add(InlineFiles(
         files
@@ -54,20 +57,58 @@ pub(crate) fn request_of(files: &[(&str, &str)], parameter: &str) -> CodeGenerat
         .include_source_info(true)
         .open_files(files.iter().map(|(name, _)| *name))
         .expect("test sources compile");
-    CodeGeneratorRequest {
-        file_to_generate: files.iter().map(|(name, _)| (*name).to_owned()).collect(),
-        parameter: Some(parameter.to_owned()),
-        proto_file: compiler.file_descriptor_set().file,
-        compiler_version: None,
-    }
+    compiler.encode_file_descriptor_set()
+}
+
+pub(crate) fn request_of(files: &[(&str, &str)], parameter: &str) -> Request {
+    Request::of(
+        files.iter().map(|(name, _)| (*name).to_owned()).collect(),
+        parameter.to_owned(),
+        &descriptor_set_of(files),
+    )
+}
+
+fn orders_files(body: &str) -> Vec<(&str, String)> {
+    vec![(ORDERS_FILE, format!("{ORDERS_HEADER}{body}"))]
+}
+
+/// The descriptor set of one file of package `acme.orders.v1` with `body` after the header.
+pub(crate) fn orders_descriptor_set(body: &str) -> Vec<u8> {
+    let files = orders_files(body);
+    descriptor_set_of(&[(ORDERS_FILE, files[0].1.as_str())])
 }
 
 /// The request for one file of package `acme.orders.v1` with `body` after the header.
-pub(crate) fn orders_request(body: &str) -> CodeGeneratorRequest {
-    request_of(
-        &[(ORDERS_FILE, &format!("{ORDERS_HEADER}{body}"))],
-        "lang=rust,rust_messages_path=crate::pb",
+pub(crate) fn orders_request(body: &str) -> Request {
+    Request::of(
+        vec![ORDERS_FILE.to_owned()],
+        PARAMETER.to_owned(),
+        &orders_descriptor_set(body),
     )
+}
+
+/// The bytes of the `CodeGeneratorRequest` `protoc` would send for one file of `acme.orders.v1`.
+pub(crate) fn encoded_request(body: &str) -> Vec<u8> {
+    let descriptor_set = DynamicMessage::decode(
+        prost_types::FileDescriptorSet::default().descriptor(),
+        orders_descriptor_set(body).as_slice(),
+    )
+    .expect("the descriptor set decodes");
+    let mut request =
+        DynamicMessage::new(prost_types::compiler::CodeGeneratorRequest::default().descriptor());
+    request.set_field_by_name(
+        "file_to_generate",
+        Value::List(vec![Value::String(ORDERS_FILE.to_owned())]),
+    );
+    request.set_field_by_name("parameter", Value::String(PARAMETER.to_owned()));
+    request.set_field_by_name(
+        "proto_file",
+        descriptor_set
+            .get_field_by_name("file")
+            .map(std::borrow::Cow::into_owned)
+            .expect("the descriptor set carries files"),
+    );
+    request.encode_to_vec()
 }
 
 /// The contract of one file of package `acme.orders.v1` with `body` after the header.
@@ -77,19 +118,17 @@ pub(crate) fn orders_contract(body: &str) -> Contract {
 
 /// The stub of one file of package `acme.orders.v1`, as `rust_messages_path=crate::pb` writes it.
 pub(crate) fn orders_stub(body: &str) -> String {
-    stub_of(&orders_files(body)).to_owned()
+    stub_of(&generated_files(body)).to_owned()
 }
 
 /// Every file generated for one file of package `acme.orders.v1`.
-pub(crate) fn orders_files(body: &str) -> Vec<GeneratedFile> {
+pub(crate) fn generated_files(body: &str) -> Vec<GeneratedFile> {
     crate::rust::generate(&orders_contract(body), &rust_parameters())
         .expect("the test contract generates")
 }
 
 pub(crate) fn rust_parameters() -> RustStubParameters {
-    "lang=rust,rust_messages_path=crate::pb"
-        .parse()
-        .expect("the test parameters parse")
+    PARAMETER.parse().expect("the test parameters parse")
 }
 
 /// The stub of a generated contract, which is its first file.
