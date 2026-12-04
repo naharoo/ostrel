@@ -3,10 +3,10 @@
 use std::time::SystemTime;
 
 use ostrel_backend::Backend;
-use ostrel_backend::types::{CallSelector, CancelReason, CancelRequest};
+use ostrel_backend::types::{CallSelector, CancelRequest};
 use ostrel_proto::identifiers::CallId;
 
-pub use ostrel_backend::types::CancelResult;
+pub use ostrel_backend::types::{CancelReason, CancelReasonError, CancelResult};
 
 use crate::admission::caller::Caller;
 use crate::attachments::CallRefused;

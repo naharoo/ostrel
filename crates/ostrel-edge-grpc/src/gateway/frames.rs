@@ -1,3 +1,84 @@
+//! The server frames of a call stream, and the wire form of the instants and durations they carry.
+
+use std::time::Duration;
+
+use ostrel_core::admission::AdmittedCall;
+use ostrel_core::attachments::Attachment;
+use ostrel_core::node_clock::system_time;
+use ostrel_proto::identifiers::Ts;
+use ostrel_proto::ostrel::gateway::v1::{
+    Accepted, Final, InvokeServerFrame, Keepalive, Moved, Outcome, invoke_server_frame::Frame,
+};
+use prost_types::Timestamp;
+
+/// Why a node moves a call stream: it is draining, and the call goes on elsewhere.
+pub const DRAINING: &str = "DRAINING";
+
+/// The longest duration the wire holds. A timeout beyond it outlasts every call, which is what a caller
+/// reading the saturated value learns too.
+const LONGEST_DURATION: prost_types::Duration = prost_types::Duration {
+    seconds: i64::MAX,
+    nanos: 999_999_999,
+};
+
+/// The first frame of a call this node admitted, with the policy the admission decided.
+pub fn accepted(admitted: &AdmittedCall) -> InvokeServerFrame {
+    frame(Frame::Accepted(Accepted {
+        call_id: admitted.call_id.to_string(),
+        attached: admitted.attached,
+        deprecated: admitted.deprecated,
+        revision: admitted.revision,
+        deadline: Some(timestamp(admitted.deadline)),
+        effective_timeout: Some(wire_duration(admitted.effective_timeout)),
+        effective_max_attempts: admitted.effective_max_attempts,
+        effective_wait_for_responder: Some(wire_duration(admitted.effective_wait_for_responder)),
+    }))
+}
+
+/// The first frame of an attachment to a call that is already running: it joined an existing call, and the
+/// deadline is the attachment's own. The call's policy is the one its own `Accepted` carried.
+pub fn attached(attachment: &Attachment) -> InvokeServerFrame {
+    frame(Frame::Accepted(Accepted {
+        call_id: attachment.call_id().to_string(),
+        attached: true,
+        deadline: Some(timestamp(attachment.deadline())),
+        ..Accepted::default()
+    }))
+}
+
+/// The last frame of a call stream: how the call ended, with the response of a winning result.
+pub fn final_outcome(outcome: Outcome, response: &[u8]) -> InvokeServerFrame {
+    frame(Frame::Final(Final {
+        outcome: Some(outcome),
+        payload: response.to_vec(),
+        branches: Vec::new(),
+    }))
+}
+
+pub fn moved() -> InvokeServerFrame {
+    frame(Frame::Moved(Moved {
+        reason: DRAINING.to_owned(),
+    }))
+}
+
+pub fn keepalive() -> InvokeServerFrame {
+    frame(Frame::Keepalive(Keepalive {}))
+}
+
+/// The wire form of a Backend instant.
+pub fn timestamp(instant: Ts) -> Timestamp {
+    Timestamp::from(system_time(instant))
+}
+
+/// The wire form of a duration, saturated at the longest the wire holds.
+pub fn wire_duration(duration: Duration) -> prost_types::Duration {
+    prost_types::Duration::try_from(duration).unwrap_or(LONGEST_DURATION)
+}
+
+fn frame(frame: Frame) -> InvokeServerFrame {
+    InvokeServerFrame { frame: Some(frame) }
+}
+
 #[cfg(test)]
 #[path = "frames_test.rs"]
 mod frames_test;

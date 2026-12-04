@@ -1,3 +1,73 @@
+//! The frames of one call stream: what a conversation writes, and what tonic reads.
+
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use futures_core::Stream;
+use tokio::sync::mpsc::{Receiver, Sender, channel};
+use tonic::Status;
+
+/// How many frames a conversation may be ahead of the caller reading them. A caller that falls behind makes
+/// the conversation wait rather than letting the node buffer a call's frames without bound.
+const FRAME_BUFFER: usize = 8;
+
+/// The frames the client of a call stream sends, as the conversation reads them.
+pub type ClientFrames<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
+
+/// The caller stopped reading its call stream, so nothing more reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the caller is no longer reading its call stream")]
+pub struct CallerGone;
+
+/// Where a conversation writes the frames of its call stream.
+pub struct FrameSink<T> {
+    frames: Sender<Result<T, Status>>,
+}
+
+/// The frames of one call stream, as tonic reads them to the client.
+pub struct FrameStream<T> {
+    frames: Receiver<Result<T, Status>>,
+}
+
+pub fn frame_channel<T>() -> (FrameSink<T>, FrameStream<T>) {
+    let (sender, receiver) = channel(FRAME_BUFFER);
+    (
+        FrameSink { frames: sender },
+        FrameStream { frames: receiver },
+    )
+}
+
+impl<T> FrameSink<T> {
+    /// Writes one frame, waiting while the caller is behind.
+    pub async fn send(&self, frame: T) -> Result<(), CallerGone> {
+        self.frames
+            .send(Ok(frame))
+            .await
+            .map_err(|_gone| CallerGone)
+    }
+
+    /// Ends the call stream with a status instead of a frame. A caller that stopped reading needs no
+    /// answer, so a status nobody reads is dropped.
+    pub async fn fail(&self, status: Status) {
+        if self.frames.send(Err(status)).await.is_err() {
+            tracing::debug!("a call stream failed after its caller stopped reading");
+        }
+    }
+}
+
+impl<T> Stream for FrameStream<T> {
+    type Item = Result<T, Status>;
+
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.get_mut().frames.poll_recv(context)
+    }
+}
+
+/// The next frame of a stream, which `futures_core::Stream` has no method of its own for.
+pub async fn next_frame<S: Stream + Unpin>(frames: &mut S) -> Option<S::Item> {
+    std::future::poll_fn(|context| Pin::new(&mut *frames).poll_next(context)).await
+}
+
 #[cfg(test)]
 #[path = "frame_stream_test.rs"]
 mod frame_stream_test;
