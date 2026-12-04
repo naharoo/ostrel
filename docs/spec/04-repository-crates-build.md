@@ -56,7 +56,7 @@ Unit tests live next to the code they test, integration tests in each crate's `t
 | Runtime descriptors | `prost-reflect` (with `serde` feature for JSON mapping) |
 | HTTP | `axum`, `hyper`, `tower`, `tower-http` |
 | Redis | `fred` or `redis` (async, RESP3, TLS, Sentinel) |
-| CEL | the cel-rust project (`cel-interpreter`, newer releases published as `cel`; see §25.6.4 for type-checking caveat) |
+| CEL | the cel-rust project (`cel-interpreter`, newer releases published as `cel`; see [§25.6.4](25-auth.md) for type-checking caveat) |
 | JWT/JOSE | `jsonwebtoken` or `josekit` |
 | Password hashing | `argon2` |
 | AEAD | `aes-gcm` |
@@ -73,4 +73,4 @@ Unit tests live next to the code they test, integration tests in each crate's `t
 
 - One statically linkable binary `ostrel` (Linux x86_64 and aarch64 musl targets [SD]); container image `ostrel:<version>` based on `gcr.io/distroless/static` [SD].
 - The UI's static assets (htmx, CSS, icons) MUST be embedded in the binary.
-- Each SDK is published from `sdks/*` with the same version number as the binary (§30.9).
+- Each SDK is published from `sdks/*` with the same version number as the binary ([§30.9](30-sdks-codegen.md)).

@@ -6,31 +6,31 @@
 
 ## 15.2 Membership snapshot
 
-At dispatch, after the optional wait (§11.5: node-driven for AT_MOST_ONCE, backend-driven for AT_LEAST_ONCE), the node (or reaper) reads `members(op)` and takes the set of groups with ≥1 live registration. One **branch** per group is created in the call record and one invocation per branch is enqueued (single atomic `dispatch(Target::Broadcast(groups))`). Groups that register later are not included. Zero groups after waiting → `NO_RESPONDERS`.
+At dispatch, after the optional wait ([§11.5](11-call-lifecycle.md): node-driven for AT_MOST_ONCE, backend-driven for AT_LEAST_ONCE), the node (or reaper) reads `members(op)` and takes the set of groups with ≥1 live registration. One **branch** per group is created in the call record and one invocation per branch is enqueued (single atomic `dispatch(Target::Broadcast(groups))`). Groups that register later are not included. Zero groups after waiting → `NO_RESPONDERS`.
 
 ## 15.3 Branch execution
 
-Each branch behaves like a unicast call pinned to its group: own attempts, leases, retries (§13), redelivery (ALO), attempt timeouts, queue expiry (`OVERLOADED`/`NO_RESPONDERS` for that branch). Branch failures never retry other branches.
+Each branch behaves like a unicast call pinned to its group: own attempts, leases, retries ([§13](13-retries-redelivery.md)), redelivery (ALO), attempt timeouts, queue expiry (`OVERLOADED`/`NO_RESPONDERS` for that branch). Branch failures never retry other branches.
 
 ## 15.4 Collect policies
 
 | Policy | Call done when | Call outcome |
 |---|---|---|
 | `ALL` (default) | every branch is terminal, or the deadline passes | `OK` iff every branch is `OK`; else `INCOMPLETE` ([ADR 0031](../adr/0031-broadcast-collect-all-semantics.md)) |
-| `FIRST_OK` | first branch `OK` → remaining branches are **cancelled** (reason `COLLECT_SATISFIED`: queued branches removed with outcome `CANCELLED/COLLECT_SATISFIED`, executed `NO`; running branches become stopping, §11.10); or all terminal; or deadline | `OK` iff some branch `OK`; else `INCOMPLETE` |
+| `FIRST_OK` | first branch `OK` → remaining branches are **cancelled** (reason `COLLECT_SATISFIED`: queued branches removed with outcome `CANCELLED/COLLECT_SATISFIED`, executed `NO`; running branches become stopping, [§11.10](11-call-lifecycle.md)); or all terminal; or deadline | `OK` iff some branch `OK`; else `INCOMPLETE` |
 | `QUORUM(n)` | `n` branches `OK` → remaining cancelled; or impossible to reach `n` (OK + non-terminal < n) [SD early exit] → remaining cancelled; or deadline | `OK` iff ≥ n `OK`; else `INCOMPLETE` |
 
 **At the call deadline**, every non-terminal branch gets pending outcome `DEADLINE_EXCEEDED` (queued branches terminal immediately; running ones stopping), and the call-level outcome is decided right then: `OK` if the policy is already satisfied, else `INCOMPLETE`, with all branch outcomes so far. Callers of a broadcast never receive a bare `DEADLINE_EXCEEDED` (L54).
 
-Cancellation of remaining branches is cooperative (§17): responders may ignore it. The call-level outcome is **decided** (and delivered to attachments as `Final`) as soon as the "done when" condition holds; the call record becomes `COMPLETED` — and the dedup record is updated/cached — once every branch is terminal (§11.10; optionally bounded by `stop_grace`, §11.11). Results of branches that finish after the outcome was decided are recorded on the branch (visible in the UI) but do not change the decided outcome. The record stores `decided_outcome` (code + branch snapshot) as soon as it is decided; from then on the call is treated as **finished** for cancel (no-op returning the decided outcome), attach/`GetCall` (immediate `Final` with the decided outcome; `CallStatus.state = COMPLETED`) and dedup duplicates (receive the decided outcome), even though cleanup (stopping branches, dedup caching) completes later. Collect evaluation is a counting rule (`ok_count`, `terminal_count`, `branch_count`, `policy`, `quorum`) whose parameters the core stores on the call at dispatch; the backend applies it mechanically.
+Cancellation of remaining branches is cooperative ([§17](17-cancellation-detach-attach.md)): responders may ignore it. The call-level outcome is **decided** (and delivered to attachments as `Final`) as soon as the "done when" condition holds; the call record becomes `COMPLETED` — and the dedup record is updated/cached — once every branch is terminal ([§11.10](11-call-lifecycle.md); optionally bounded by `stop_grace`, [§11.11](11-call-lifecycle.md)). Results of branches that finish after the outcome was decided are recorded on the branch (visible in the UI) but do not change the decided outcome. The record stores `decided_outcome` (code + branch snapshot) as soon as it is decided; from then on the call is treated as **finished** for cancel (no-op returning the decided outcome), attach/`GetCall` (immediate `Final` with the decided outcome; `CallStatus.state = COMPLETED`) and dedup duplicates (receive the decided outcome), even though cleanup (stopping branches, dedup caching) completes later. Collect evaluation is a counting rule (`ok_count`, `terminal_count`, `branch_count`, `policy`, `quorum`) whose parameters the core stores on the call at dispatch; the backend applies it mechanically.
 
-At the call deadline, non-terminal branches get `DEADLINE_EXCEEDED` and cancel requests (§11.9 applies per branch).
+At the call deadline, non-terminal branches get `DEADLINE_EXCEEDED` and cancel requests ([§11.9](11-call-lifecycle.md) applies per branch).
 
 ## 15.5 Delivery to callers
 
-- gRPC: the caller receives one `BranchResult{group, outcome, payload}` frame per branch as it becomes terminal (while the call is not done), then a `Final` frame with the call-level outcome and **all** branch outcomes. SDKs expose a stream of branch results and `collect()` (§30.5).
-- HTTP: SSE (`event: branch` per branch, `event: final`) or, with `Accept: application/json`, one JSON document with the call outcome and the branch array (§24.4).
+- gRPC: the caller receives one `BranchResult{group, outcome, payload}` frame per branch as it becomes terminal (while the call is not done), then a `Final` frame with the call-level outcome and **all** branch outcomes. SDKs expose a stream of branch results and `collect()` ([§30.5](30-sdks-codegen.md)).
+- HTTP: SSE (`event: branch` per branch, `event: final`) or, with `Accept: application/json`, one JSON document with the call outcome and the branch array ([§24.4](24-edge-http.md)).
 
 ## 15.6 Dedup
 
-The dedup record covers the whole broadcast. When the decided outcome is `OK` or `INCOMPLETE`, on completion it caches the **decided snapshot** — the call-level outcome and branch outcomes/results exactly as delivered to the original caller in `Final` (size limit applies to the sum); branch results that arrive after the decision are visible in the UI only. A duplicate receives the same set as the original caller. A broadcast whose decided outcome is `CANCELLED` (§17.3 step 5) releases the dedup record when it completes — even if some branch later returns `OK` (the decided outcome is fixed, §15.4; unlike unicast cancels, no late result is cached).
+The dedup record covers the whole broadcast. When the decided outcome is `OK` or `INCOMPLETE`, on completion it caches the **decided snapshot** — the call-level outcome and branch outcomes/results exactly as delivered to the original caller in `Final` (size limit applies to the sum); branch results that arrive after the decision are visible in the UI only. A duplicate receives the same set as the original caller. A broadcast whose decided outcome is `CANCELLED` ([§17.3](17-cancellation-detach-attach.md) step 5) releases the dedup record when it completes — even if some branch later returns `OK` (the decided outcome is fixed, [§15.4](15-broadcast.md); unlike unicast cancels, no late result is cached).

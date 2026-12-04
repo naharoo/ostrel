@@ -6,8 +6,8 @@
 2. **Cluster config file** (YAML; mounted from a ConfigMap). Read **once at startup**; every change requires a (rolling) restart.
 3. **Secrets** referenced from the config file via `*_env` (environment variable name) or `*_file` (file path) keys. For every secret field `foo`, the config accepts exactly one of `foo_env` or `foo_file`. Raw secrets MUST NOT appear in the file; `config check` rejects keys that look like inline secrets where a reference is expected.
 4. **Contracts** (IDL options) in the Registry — live, no restart.
-5. **Call-time options** from callers — may only tighten (§10.3).
-6. **Responder settings** at registration — may only narrow (§18.4).
+5. **Call-time options** from callers — may only tighten ([§10.3](10-op-policy.md)).
+6. **Responder settings** at registration — may only narrow ([§18.4](18-responders.md)).
 
 ## 7.2 Op Policy resolution
 
@@ -28,7 +28,7 @@ Merge rules (`⊕`):
 - Scalar fields: the higher layer wins if the field is **present** (proto3 `optional` presence or non-`UNSPECIFIED` enum).
 - Message fields: merged field-by-field recursively.
 - Repeated fields (e.g. `retry.retry_on`, `expose`, `errors`, `group_selection.preferred`): the higher layer **replaces** the whole list if non-empty.
-- Every resolved field records its **source layer** (`builtin`, `cluster`, `service`, `op`, `group_override`, `caller`) for display in the UI and Admin API (§29).
+- Every resolved field records its **source layer** (`builtin`, `cluster`, `service`, `op`, `group_override`, `caller`) for display in the UI and Admin API ([§29](29-control-plane.md)).
 
 ## 7.3 Caps
 
@@ -40,7 +40,7 @@ Caps also bound values that are unset or unlimited ([ADR 0057](../adr/0057-clust
 
 ## 7.4 Config file reference
 
-All durations are strings of one or more `<digits><unit>` components with nothing between them, units `d`, `h`, `m`, `s` or `ms` from largest to smallest and each at most once (`"30s"`, `"15m"`, `"4h"`, `"1h30m"`, `"250ms"`); signs, fractions, spaces and a number without a unit are rejected ([ADR 0049](../adr/0049-ostrel-duration-grammar.md)). Contract option durations and duration headers use the same grammar. All sizes are strings with IEC units (`"1MiB"`) or integers (bytes). Unknown keys are an error. The full annotated example is Appendix B; the schema:
+All durations are strings of one or more `<digits><unit>` components with nothing between them, units `d`, `h`, `m`, `s` or `ms` from largest to smallest and each at most once (`"30s"`, `"15m"`, `"4h"`, `"1h30m"`, `"250ms"`); signs, fractions, spaces and a number without a unit are rejected ([ADR 0049](../adr/0049-ostrel-duration-grammar.md)). Contract option durations and duration headers use the same grammar. All sizes are strings with IEC units (`"1MiB"`) or integers (bytes). Unknown keys are an error. The full annotated example is [Appendix B](b-example-config.md); the schema:
 
 ```yaml
 cluster:

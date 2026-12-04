@@ -34,6 +34,6 @@ quotas:
 
 ## 26.4 Responder capacity and group concurrency
 
-- **Capacity** = invocation credits (pull model, §18.5). Ostrel only dispatches to (i.e. lets claim) registrations with credits; load follows free capacity.
-- **`group_max_in_flight`**: maximum concurrent running attempts of an op in one group across all responders (protects shared downstreams). Value: op policy, overridden per group by `config.groups.overrides` (both carried in the PolicySnapshot's group-limit map, §10.2). Enforced at claim time over a per-(op, group) **set of running attempts** scored by attempt-lease expiry: an attempt is added when claimed and removed by every transition that ends it (§21.4); expired members are pruned lazily, so a lost node can never leak slots.
+- **Capacity** = invocation credits (pull model, [§18.5](18-responders.md)). Ostrel only dispatches to (i.e. lets claim) registrations with credits; load follows free capacity.
+- **`group_max_in_flight`**: maximum concurrent running attempts of an op in one group across all responders (protects shared downstreams). Value: op policy, overridden per group by `config.groups.overrides` (both carried in the PolicySnapshot's group-limit map, [§10.2](10-op-policy.md)). Enforced at claim time over a per-(op, group) **set of running attempts** scored by attempt-lease expiry: an attempt is added when claimed and removed by every transition that ends it ([§21.4](21-backend-redis.md)); expired members are pruned lazily, so a lost node can never leak slots.
 - When every registration of the target group is at capacity or the group is at `group_max_in_flight`, the invocation waits in the queue up to its queue expiry (`wait_for_responder`, min `claim_grace`) and then ends `OVERLOADED` (retry-safe).

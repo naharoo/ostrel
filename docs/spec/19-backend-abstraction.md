@@ -7,10 +7,10 @@
 3. **Idempotent where retried.** Methods that nodes may retry after a timeout MUST be idempotent: repeating the same request yields the same result and no extra effect. This covers `admit` (by `call_id`: a replay returns the original `Admitted`/`Attached`/`Conflict`; a `Throttled` result changed nothing and is simply re-evaluated), `register` (by `reg_id`), `complete` (an exact replay — same attempt ref and result hash — returns the original `Completion`), `resolve` (stale-checked), `dispatch` (precondition-checked), `claim_invocations` (by `claim_id`: a replay within 60 s [SD] returns the same invocations), `append` (by seq + payload hash), `grant` (monotonic), `cancel`, `progress`, `put_revision`, `ack_expired`.
 4. **Backend time.** Every comparison against `expires_at`, deadlines, leases or quota windows happens inside the backend using its own clock. `now()` exposes that clock to nodes.
 5. **Lazy expiry for correctness.** Every read treats records whose `expires_at ≤ now` as absent. Deletion (sweeping, native TTL) is only an optimization.
-6. **Active expiry via claimable expiry index.** Anything that must *cause an action* when it expires is placed in an expiry index and handled by reapers through `claim_expired` (§19.4).
+6. **Active expiry via claimable expiry index.** Anything that must *cause an action* when it expires is placed in an expiry index and handled by reapers through `claim_expired` ([§19.4](19-backend-abstraction.md)).
 7. **Notifications are hints.** Backends publish notifications on state changes; consumers MUST converge via polling if notifications are lost or unsupported.
 8. **Capabilities degrade gracefully, never change semantics.**
-9. **The conformance suite is the contract** (§19.6). A backend is correct iff it passes the suite.
+9. **The conformance suite is the contract** ([§19.6](19-backend-abstraction.md)). A backend is correct iff it passes the suite.
 
 ## 19.2 Capabilities
 
@@ -145,7 +145,7 @@ pub trait Backend: Send + Sync + 'static {
 }
 ```
 
-Relative to the method set sketched during design (capabilities, now, put_revision, contracts, node_heartbeat, register, renew, deregister, members, admit, dispatch, claim_invocations, complete, progress, cancel, call, append/read, claim_expired, sweep, subscribe/notify), this spec adds methods needed to make every transition semantic and atomic: `wait`, `resolve` (node/reaper outcomes), `grant` and `stream_state` (stream credits), `ack_expired`, read-only listing methods for the control plane, contract deletion/history, DEK and audit storage, layout/migrate. All follow §19.1.
+Relative to the method set sketched during design (capabilities, now, put_revision, contracts, node_heartbeat, register, renew, deregister, members, admit, dispatch, claim_invocations, complete, progress, cancel, call, append/read, claim_expired, sweep, subscribe/notify), this spec adds methods needed to make every transition semantic and atomic: `wait`, `resolve` (node/reaper outcomes), `grant` and `stream_state` (stream credits), `ack_expired`, read-only listing methods for the control plane, contract deletion/history, DEK and audit storage, layout/migrate. All follow [§19.1](19-backend-abstraction.md).
 
 Key types (abbreviated; full definitions in `ostrel-backend/src/types/`):
 
@@ -217,11 +217,11 @@ Transitions that change call state publish `CallChanged` on `Call(call_id)`; dis
 - `NotExecuted`: the adapter can prove the operation had no effect (e.g. no connection, command never written to the socket).
 - `Ambiguous`: timeout or connection loss after sending; the operation may or may not have executed.
 
-Since every mutating method is idempotent (§19.1 rule 3), nodes retry both kinds with jittered backoff (max 3 tries within `3 × backend.redis.command_timeout`, capped by the call deadline [SD]) using the **same** identifiers (`call_id`, `claim_id`, attempt refs). If retries are exhausted: for `admit`, see §11.1 (`UNAVAILABLE` only if the last error is `NotExecuted`, else `INTERNAL/BACKEND_AMBIGUOUS` with the call_id); for `dispatch`, the `Dispatch` watchdog finishes the job; for `claim_invocations`, any invocations claimed but never delivered simply hit their attempt lease (`RESPONDER_LOST`/redelivery) — acceptable because they never reached a handler, and for AT_MOST_ONCE the attempt's `executed` is recorded as `UNKNOWN` conservatively.
+Since every mutating method is idempotent ([§19.1](19-backend-abstraction.md) rule 3), nodes retry both kinds with jittered backoff (max 3 tries within `3 × backend.redis.command_timeout`, capped by the call deadline [SD]) using the **same** identifiers (`call_id`, `claim_id`, attempt refs). If retries are exhausted: for `admit`, see [§11.1](11-call-lifecycle.md) (`UNAVAILABLE` only if the last error is `NotExecuted`, else `INTERNAL/BACKEND_AMBIGUOUS` with the call_id); for `dispatch`, the `Dispatch` watchdog finishes the job; for `claim_invocations`, any invocations claimed but never delivered simply hit their attempt lease (`RESPONDER_LOST`/redelivery) — acceptable because they never reached a handler, and for AT_MOST_ONCE the attempt's `executed` is recorded as `UNKNOWN` conservatively.
 
 ## 19.6 Conformance suite
 
 - Lives in `ostrel-backend` as a public test harness (module `conformance`, cargo feature `conformance`): `run_conformance!(factory)` with a `BackendFactory` expands to one test per catalogue entry, each on a fresh Backend. Each adapter crate runs it in CI (`memory` always; `redis` against a Redis/Valkey container via testcontainers).
 - Uses a controllable clock: the memory backend accepts an injected `Clock`; for Redis, tests advance time by adjusting the `now` offset used by the adapter's test mode (scripts receive time via an optional argument that is honoured only when compiled with `test-clock` feature) [SD].
 - Fault injection: dropped notifications (subscription returns nothing), node death between claim and transition (claim then drop), duplicate method invocations, backend unavailability for N calls. Injected by `FaultyBackend`, a decorator around any adapter.
-- Test catalogue: Appendix F. Every method has positive, negative, concurrency (parallel racing callers on multiple simulated nodes) and expiry tests.
+- Test catalogue: [Appendix F](f-conformance-catalogue.md). Every method has positive, negative, concurrency (parallel racing callers on multiple simulated nodes) and expiry tests.

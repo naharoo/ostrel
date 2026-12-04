@@ -1,6 +1,6 @@
 # 29. Control plane
 
-All control-plane surfaces are served on the control port, authenticated with Control auth (§25.4), authorized by roles.
+All control-plane surfaces are served on the control port, authenticated with Control auth ([§25.4](25-auth.md)), authorized by roles.
 
 ## 29.1 Admin API (REST, JSON)
 
@@ -14,9 +14,9 @@ Base path `/api/v1`. Cursor pagination (`?cursor=…&limit=…`, limit ≤ 500, 
 | `GET /contracts/{pkg}/revisions` | viewer | revision history (number, hash, pushed_by, at, forced) |
 | `GET /contracts/{pkg}/revisions/{n}` | viewer | revision detail |
 | `GET /contracts/{pkg}/revisions/{n}/diff?against={m}` | viewer | structural diff + breaking-change report |
-| `POST /contracts:check` | viewer + ownership | dry-run (§9.5) |
-| `POST /contracts:push` | ownership (`force` requires admin) | push (§9.5) |
-| `DELETE /contracts/{pkg}` | admin | delete (§9.10) |
+| `POST /contracts:check` | viewer + ownership | dry-run ([§9.5](09-registry.md)) |
+| `POST /contracts:push` | ownership (`force` requires admin) | push ([§9.5](09-registry.md)) |
+| `DELETE /contracts/{pkg}` | admin | delete ([§9.10](09-registry.md)) |
 | `GET /ops` | viewer | all ops: pattern, dispatch, delivery, validity, members summary |
 | `GET /ops/{op}` | viewer | **effective policy with source layer per field**, validity, expose, live groups/registrations |
 | `GET /registrations?op=&group=&node=` | viewer | registrations: group, ops, capacity, credits, labels, SDK, node, lease |
@@ -69,7 +69,7 @@ ostrel contract check|push …        # top-level (CI-friendly), uses the same A
 
 ## 29.5 MCP endpoint
 
-- Transport: MCP Streamable HTTP at `/mcp` on the control port; auth per §25.4.
+- Transport: MCP Streamable HTTP at `/mcp` on the control port; auth per [§25.4](25-auth.md).
 - Read-only tools (default): `list_contracts`, `get_contract`, `diff_revisions`, `check_contract`, `list_ops`, `get_op_policy`, `list_registrations`, `list_calls`, `get_call`, `get_dedup_record`, `list_nodes`, `get_config` (admin), `list_audit` (admin).
 - Write tools only if `control.mcp.allow_writes: true` and caller has `operator`: `cancel_call`. Contract push and payload viewing are never exposed via MCP [SD].
 - Tool results are JSON; descriptions explain fields so agents can use them.

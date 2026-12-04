@@ -5,7 +5,7 @@
 - Ports 7700/7710/7790/9090; drain 30 s; stream drain grace 5 s.
 - ID formats: `c_`/`r_`/`n_`/`d_` + UUIDv7.
 - Op Policy defaults: timeout 30 s; dedup window 1 h; `max_cached_result_bytes` 256 KiB; `max_redeliveries` 3; backoff 200 ms ×2 → 10 s FULL; stream window 64 items / 1 MiB; `max_item_bytes` 1 MiB; idle timeout 5 m; `result_retention` 15 m.
-- Caps (§7.4) values.
+- Caps ([§7.4](07-configuration.md)) values.
 - Additional outcomes `UNAVAILABLE` and `INTERNAL`; detail codes.
 - `DISPATCH_CHANGED` treated as breaking; stricter field-type rule than buf.
 - Service-level defaults layer `(ostrel.service_defaults)`.
@@ -35,14 +35,14 @@ The open items of the implementation baseline were decided by the product owner;
 
 | Item | Decision |
 |---|---|
-| Performance targets | Adopted as non-binding targets, benchmarked from M2, also on a constrained Redis — [ADR 0028](../adr/0028-performance-targets.md), §31 |
+| Performance targets | Adopted as non-binding targets, benchmarked from M2, also on a constrained Redis — [ADR 0028](../adr/0028-performance-targets.md), [§31](31-milestones.md) |
 | Redis Cluster; multi-region | Out of scope for v1; Redis Cluster would be a separate backend kind — [ADR 0029](../adr/0029-redis-cluster-and-multi-region.md) |
 | Licensing and dependency policy | Apache-2.0; permissive dependencies only, enforced by cargo-deny — [ADR 0027](../adr/0027-licensing-and-dependency-policy.md) |
 | Protobuf extension numbers | Keep 50100/50101 until a public 1.0 is planned — [ADR 0030](../adr/0030-protobuf-extension-numbers.md) |
 | `ALL` collect semantics | `OK` only if every branch is `OK` — [ADR 0031](../adr/0031-broadcast-collect-all-semantics.md) |
 | Client registry hot reload; UI config overrides | Deferred; restart to apply — [ADR 0032](../adr/0032-restart-to-apply-configuration.md) |
 | `UNAVAILABLE` retry-safe for AT_MOST_ONCE | Yes — [ADR 0033](../adr/0033-unavailable-retry-safe-for-at-most-once.md) |
-| Stream caller disconnect | Immediate cancel (amends L67 for streams) — [ADR 0034](../adr/0034-stream-caller-disconnect-cancels.md), §16.7 |
+| Stream caller disconnect | Immediate cancel (amends L67 for streams) — [ADR 0034](../adr/0034-stream-caller-disconnect-cancels.md), [§16.7](16-streaming.md) |
 | Extra metric labels | Approved — [ADR 0035](../adr/0035-auxiliary-metric-labels.md) |
 | `ATTEMPT_TIMEOUT` | Retry value for AT_LEAST_ONCE only — [ADR 0036](../adr/0036-attempt-timeout-retry.md) |
 | `stop_grace` | Optional, unset by default, 5 m recommended in production — [ADR 0037](../adr/0037-stop-grace-default-unset.md) |

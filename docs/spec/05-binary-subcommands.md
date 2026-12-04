@@ -6,9 +6,9 @@ The single binary `ostrel` exposes these subcommands (clap). Global flags: `--co
 |---|---|
 | `ostrel serve` | Run a node (data listeners, control port, ops port, reapers). |
 | `ostrel migrate` | Initialize/upgrade the backend's layout; idempotent; run as a k8s Job before rollout. Exits 0 on success. |
-| `ostrel dev` | Single-process development mode: in-memory backend, permissive auth (§5.2), all listeners on localhost defaults, UI enabled without login. |
+| `ostrel dev` | Single-process development mode: in-memory backend, permissive auth ([§5.2](05-binary-subcommands.md)), all listeners on localhost defaults, UI enabled without login. |
 | `ostrel config check` | Load and fully validate the config file (incl. CEL compilation, key material presence via env, issuer URLs syntactically valid). Exits non-zero with a list of errors. Does not contact the backend unless `--with-backend`. |
-| `ostrel ctl <…>` | Control-plane CLI (§29.4). |
+| `ostrel ctl <…>` | Control-plane CLI ([§29.4](29-control-plane.md)). |
 | `ostrel contract check <files…>` | Dry-run contract validation against a cluster (calls Admin API `:check`), or `--offline` for local-only checks (no breaking-change check). |
 | `ostrel contract push <files…>` | Push a contract (calls Admin API). Flags: `--force` (admin only, breaking rollback). |
 | `ostrel keygen` | Generate a signing key (JWK, Ed25519 default) or a static payload encryption key; prints JSON to stdout. Flags: `--kind signing|payload`, `--alg EdDSA|ES256`. |
@@ -17,7 +17,7 @@ The single binary `ostrel` exposes these subcommands (clap). Global flags: `--co
 
 ## 5.1 Busybox-style codegen
 
-If `argv[0]`'s file name is `protoc-gen-ostrel` (e.g. via symlink), the binary MUST act as a protoc/buf plugin: read a `CodeGeneratorRequest` from stdin, write a `CodeGeneratorResponse` to stdout (§30.8). No other output on stdout.
+If `argv[0]`'s file name is `protoc-gen-ostrel` (e.g. via symlink), the binary MUST act as a protoc/buf plugin: read a `CodeGeneratorRequest` from stdin, write a `CodeGeneratorResponse` to stdout ([§30.8](30-sdks-codegen.md)). No other output on stdout.
 
 ## 5.2 `ostrel dev` permissive auth
 
