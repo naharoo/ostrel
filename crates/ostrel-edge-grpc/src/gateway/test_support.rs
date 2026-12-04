@@ -3,32 +3,51 @@
 //! answers what the test programmed and remembers what it was asked.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits, ClientIdentity};
-use ostrel_auth::client::{ClientSecret, TokenEndpointLimits, TokenRequest};
+use ostrel_auth::client::{AuthenticatedClient, ClientSecret, TokenEndpointLimits, TokenRequest};
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_config::{
-    AuthzDefaults, CelLimitsConfig, HostPort, HousekeepingConfig, KeepaliveConfig, ListenerConfig,
-    ListenerKind, SdkConfig, TenancyConfig,
+    AuthzDefaults, CapsConfig, CelLimitsConfig, HostPort, HousekeepingConfig, KeepaliveConfig,
+    ListenerConfig, ListenerKind, RespondersConfig, SdkConfig, TenancyConfig,
 };
 use ostrel_core::admission::caller::{Caller, CallerAuth};
-use ostrel_core::admission::rejection::AdmissionError;
+use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, Waiting};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_core::dispatch::GroupSelection;
-use ostrel_core::sdk_support::SupportWindow;
-use ostrel_proto::identifiers::{CallId, NodeId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_core::responders::{
+    AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation, LeaseState,
+    RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
+    ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
+    SessionTerms, SessionToken, Unauthenticated,
+};
+use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, RegId, Ts};
+use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, Hello, Identity, Outcome, OutcomeCode, Register, Resume,
+    SessionClientFrame, SessionServerFrame, TraceContext, session_client_frame,
+};
+use ostrel_proto::ostrel::internal::v1::{CallMetadata, ForwardBlob};
+use prost::Message as _;
+use prost::bytes::Bytes;
 use tonic::metadata::MetadataMap;
+use tonic::{Code, Status};
 
 use crate::WallClock;
 use crate::gateway::GatewayService;
 use crate::gateway::authentication::{AuthenticatedCaller, CallerAuthentication};
 use crate::gateway::drain::Drain;
+use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
+use crate::gateway::session::frames::wire_attempt;
+use crate::gateway::session::hello::MetadataSdk;
+use crate::gateway::session::use_cases::{ResponderUseCases, Session};
 use crate::gateway::use_cases::CallUseCases;
 use crate::oauth::test_support::{NOW, at, client_auth};
 
@@ -36,6 +55,12 @@ use crate::oauth::test_support::{NOW, at, client_auth};
 pub(crate) const CLIENT: &str = "legacy-batch";
 /// Its secret in the fixture's client registry.
 const SECRET: &str = "s3cr3t";
+/// The Session every responder fixture opens.
+pub(crate) const SESSION: &str = "s_0192f8a4-7b3c-7d2e-9f10-aabbccddeeff";
+/// The SDK every responder fixture comes from, within the fixtures' support window.
+pub(crate) const SDK_NAMED: &str = "ostrel-rust/1.9.0";
+/// How long the fixtures' access tokens last.
+const TOKEN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
 pub(crate) fn listener() -> ListenerConfig {
     ListenerConfig {
@@ -169,6 +194,160 @@ pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
     }
 }
 
+/// The access token the fixtures' Session is authenticated by.
+pub(crate) fn session_token() -> SessionToken {
+    SessionToken::new(&AuthenticatedClient {
+        identity: ClientIdentity {
+            id: CLIENT.to_owned(),
+            labels: BTreeMap::new(),
+        },
+        expires_at: now() + TOKEN_LIFETIME,
+    })
+}
+
+/// The leases and the heartbeat cadence the fixtures' node opens every Session on.
+pub(crate) fn session_terms() -> SessionTerms {
+    let responders = RespondersConfig::default();
+    SessionTerms {
+        lease_ttl: responders.lease_ttl.as_duration(),
+        heartbeat_interval: responders.heartbeat_interval.as_duration(),
+    }
+}
+
+/// The responder instance of the fixtures' Session, with no instance labels.
+pub(crate) fn responder_instance() -> ResponderInstance {
+    instance_of(session_token(), BTreeMap::new()).expect("the fixture carries no labels")
+}
+
+fn instance_of(
+    token: SessionToken,
+    labels: BTreeMap<String, String>,
+) -> Result<ResponderInstance, InstanceLabelsError> {
+    ResponderInstance::new(
+        SessionId::try_from(SESSION).expect("a session id"),
+        token,
+        labels,
+    )
+}
+
+pub(crate) fn reg_id() -> RegId {
+    "r_0192f8a4-7b3c-7d2e-9f10-112233445566"
+        .parse()
+        .expect("a registration id")
+}
+
+/// A registration the Backend holds, with one op and room for two invocations.
+pub(crate) fn registered() -> Registered {
+    Registered {
+        reg_id: reg_id(),
+        group: "orders".parse().expect("a group name"),
+        ops: vec!["acme.orders.v1.Orders/Create".parse().expect("an op id")],
+        capacity: Capacity::new(2, &CapsConfig::default()).expect("a capacity within the caps"),
+        lease_expires_at: deadline(),
+    }
+}
+
+/// The first attempt of a call, which is the only one the core loop makes.
+pub(crate) fn attempt_of(call_id: CallId) -> AttemptRef {
+    AttemptRef {
+        call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    }
+}
+
+/// The identities a call's `ForwardBlob` delivers to its responder.
+pub(crate) fn forwarded(user: Option<Identity>, token: Vec<u8>) -> Bytes {
+    ForwardBlob {
+        client: Some(Identity {
+            id: CLIENT.to_owned(),
+            ..Identity::default()
+        }),
+        user,
+        token,
+    }
+    .encode_to_vec()
+    .into()
+}
+
+/// A `Hello` of the fixtures' SDK, with one instance label and no resume.
+pub(crate) fn hello() -> SessionClientFrame {
+    hello_of(None)
+}
+
+/// A `Hello` that re-binds what a previous Session held.
+pub(crate) fn hello_resuming(resume: Resume) -> SessionClientFrame {
+    hello_of(Some(resume))
+}
+
+fn hello_of(resume: Option<Resume>) -> SessionClientFrame {
+    session_frame(session_client_frame::Frame::Hello(Hello {
+        sdk: "ostrel-rust".to_owned(),
+        sdk_version: "1.9.0".to_owned(),
+        protocol: "ostrel.gateway.v1".to_owned(),
+        capabilities: vec!["resume".to_owned()],
+        instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())]
+            .into_iter()
+            .collect(),
+        resume,
+    }))
+}
+
+pub(crate) fn session_frame(frame: session_client_frame::Frame) -> SessionClientFrame {
+    SessionClientFrame { frame: Some(frame) }
+}
+
+/// The `Result` frame a responder whose handler returned `response` reports.
+pub(crate) fn session_frame_of_result(
+    attempt: &AttemptRef,
+    response: Vec<u8>,
+) -> SessionClientFrame {
+    session_frame(session_client_frame::Frame::Result(wire::Result {
+        r#ref: Some(wire_attempt(attempt)),
+        result: Some(wire::result::Result::Payload(response)),
+    }))
+}
+
+/// A `Register` of the fixtures' op, with room for two invocations.
+pub(crate) fn register() -> Register {
+    Register {
+        reg_ref: "the-orders".to_owned(),
+        reg_id: String::new(),
+        group: "orders".to_owned(),
+        ops: vec!["acme.orders.v1.Orders/Create".to_owned()],
+        capacity: 2,
+        descriptor_set: b"the contract".to_vec(),
+        descriptor_hash: "sha256:abc".to_owned(),
+    }
+}
+
+/// One invocation the Backend answered a claim with, carrying the request, the call's custom metadata and
+/// the identities its caller was authenticated as.
+pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
+    Invocation {
+        attempt_ref: attempt,
+        op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
+        revision: RevisionNumber::try_from(3).expect("a revision number"),
+        exchange_pattern: ExchangePattern::RequestResponse,
+        deadline: deadline(),
+        idempotency_key: None,
+        payload: b"the request".to_vec().into(),
+        metadata: CallMetadata {
+            entries: [("x-acme-tenant".to_owned(), "acme".to_owned())]
+                .into_iter()
+                .collect(),
+        }
+        .encode_to_vec()
+        .into(),
+        forward: forwarded(None, Vec::new()),
+        trace: TraceContext {
+            traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
+            ..TraceContext::default()
+        },
+        lease_expires_at: deadline(),
+    }
+}
+
 /// The outcome of a call that ran.
 pub(crate) fn ok_outcome() -> Outcome {
     Outcome {
@@ -187,6 +366,15 @@ struct Programmed {
     polls: VecDeque<Result<Waiting, CallRefused>>,
     look_ups: VecDeque<Result<CallLookup, CallRefused>>,
     cancels: VecDeque<Result<CancelResult, CallRefused>>,
+    authentications: VecDeque<Result<SessionToken, Rejection>>,
+    token_renewals: VecDeque<Result<SessionToken, Unauthenticated>>,
+    registers: VecDeque<Result<Registered, RegisterError>>,
+    resumes: VecDeque<Result<Resumed, RegisterError>>,
+    deregisters: VecDeque<Result<(), RegistrationError>>,
+    renewals: VecDeque<Result<Vec<(RegId, LeaseState)>, BackendError>>,
+    rebindings: VecDeque<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>,
+    claims: VecDeque<Result<Vec<Invocation>, RegistrationError>>,
+    completions: VecDeque<Result<(), ResultRefused>>,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
@@ -197,6 +385,16 @@ pub(crate) struct Asked {
     pub(crate) polled: Vec<Attachment>,
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
+    pub(crate) authenticated: Vec<String>,
+    pub(crate) named: Vec<BTreeMap<String, String>>,
+    pub(crate) token_renewals: Vec<String>,
+    pub(crate) registered: Vec<RegistrationRequest>,
+    pub(crate) resumed: Vec<ResumeRequest>,
+    pub(crate) deregistered: Vec<RegId>,
+    pub(crate) renewed: usize,
+    pub(crate) rebound: Vec<Vec<AttemptRef>>,
+    pub(crate) claimed: Vec<RegId>,
+    pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
 }
 
 /// A node whose use cases answer what a test programmed and remember what they were asked.
@@ -206,6 +404,7 @@ pub(crate) struct FakeNode {
     asked: Arc<Mutex<Asked>>,
     drain: Arc<Drain>,
     keepalive_interval: Duration,
+    claim_interval: Duration,
 }
 
 impl Default for FakeNode {
@@ -217,6 +416,7 @@ impl Default for FakeNode {
             keepalive_interval: HousekeepingConfig::default()
                 .invoke_keepalive_interval
                 .as_duration(),
+            claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
         }
     }
 }
@@ -259,6 +459,57 @@ impl FakeNode {
         self
     }
 
+    pub(crate) fn will_authenticate(&self, answer: Result<SessionToken, Rejection>) -> &Self {
+        self.programmed().authentications.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_renew_token(&self, answer: Result<SessionToken, Unauthenticated>) -> &Self {
+        self.programmed().token_renewals.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_register(&self, answer: Result<Registered, RegisterError>) -> &Self {
+        self.programmed().registers.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_resume(&self, answer: Result<Resumed, RegisterError>) -> &Self {
+        self.programmed().resumes.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_deregister(&self, answer: Result<(), RegistrationError>) -> &Self {
+        self.programmed().deregisters.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_renew(
+        &self,
+        answer: Result<Vec<(RegId, LeaseState)>, BackendError>,
+    ) -> &Self {
+        self.programmed().renewals.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_rebind(
+        &self,
+        answer: Result<Vec<(AttemptRef, AttemptState)>, BackendError>,
+    ) -> &Self {
+        self.programmed().rebindings.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_claim(&self, answer: Result<Vec<Invocation>, RegistrationError>) -> &Self {
+        self.programmed().claims.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_complete(&self, answer: Result<(), ResultRefused>) -> &Self {
+        self.programmed().completions.push_back(answer);
+        self
+    }
+
     /// Answers every further poll of an attachment with the same wait.
     pub(crate) fn will_keep_waiting(&self, after: Duration, times: usize) -> &Self {
         for _ in 0..times {
@@ -283,11 +534,150 @@ impl FakeNode {
     pub(crate) fn service(&self) -> GatewayService {
         GatewayService {
             calls: self.use_cases(),
+            responders: self.responder_use_cases(),
             authentication: CallerAuthentication::new(listener(), caller_auth(), fixed_clock()),
             drain: self.drain.signal(),
             sdks: support_window(),
             node_id: node_id(),
             keepalive_interval: self.keepalive_interval,
+            claim_interval: self.claim_interval,
+        }
+    }
+
+    /// A node whose Sessions claim the invocations their credits allow every `interval`.
+    pub(crate) fn claiming_every(interval: Duration) -> Self {
+        Self {
+            claim_interval: interval,
+            ..Self::default()
+        }
+    }
+
+    /// The responder use cases of this node. Each answers what the test programmed, except the two that
+    /// read no Backend: a Session is authenticated by the fixtures' token and names the fixtures' instance.
+    /// A claim answers only what the registration's credits allow, and spends them, as the core does.
+    fn responder_use_cases(&self) -> ResponderUseCases {
+        let authenticating = self.clone();
+        let naming = self.clone();
+        let renewing_token = self.clone();
+        let registering = self.clone();
+        let resuming = self.clone();
+        let deregistering = self.clone();
+        let renewing = self.clone();
+        let rebinding = self.clone();
+        let claiming = self.clone();
+        let completing = self.clone();
+        ResponderUseCases {
+            terms: session_terms(),
+            authenticate: Arc::new(move |token| {
+                let node = authenticating.clone();
+                Box::pin(async move {
+                    node.asked().authenticated.push(token);
+                    node.programmed()
+                        .authentications
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(session_token()))
+                })
+            }),
+            instance: Arc::new(move |token, labels| {
+                naming.asked().named.push(labels.clone());
+                instance_of(token, labels)
+            }),
+            renew_token: Arc::new(move |_held, token| {
+                let node = renewing_token.clone();
+                Box::pin(async move {
+                    node.asked().token_renewals.push(token);
+                    node.programmed()
+                        .token_renewals
+                        .pop_front()
+                        .expect("the test programmed a token renewal")
+                })
+            }),
+            register: Arc::new(move |session, request| {
+                let node = registering.clone();
+                Box::pin(async move {
+                    node.asked().registered.push(request);
+                    let answer = node
+                        .programmed()
+                        .registers
+                        .pop_front()
+                        .expect("the test programmed a registration");
+                    (held(session, &answer), answer)
+                })
+            }),
+            resume: Arc::new(move |session, request| {
+                let node = resuming.clone();
+                Box::pin(async move {
+                    node.asked().resumed.push(request);
+                    let answer = node
+                        .programmed()
+                        .resumes
+                        .pop_front()
+                        .expect("the test programmed a resume");
+                    (resumed(session, &answer), answer)
+                })
+            }),
+            deregister: Arc::new(move |mut session, reg_id| {
+                let node = deregistering.clone();
+                Box::pin(async move {
+                    node.asked().deregistered.push(reg_id);
+                    let answer = node.programmed().deregisters.pop_front().unwrap_or(Ok(()));
+                    if answer.is_ok() {
+                        let _released = session.registrations.release(&reg_id);
+                    }
+                    (session, answer)
+                })
+            }),
+            renew: Arc::new(move |session| {
+                let node = renewing.clone();
+                Box::pin(async move {
+                    node.asked().renewed += 1;
+                    let answer = node
+                        .programmed()
+                        .renewals
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(Vec::new()));
+                    (session, answer)
+                })
+            }),
+            rebind: Arc::new(move |session, attempts| {
+                let node = rebinding.clone();
+                Box::pin(async move {
+                    node.asked().rebound.push(attempts);
+                    let answer = node
+                        .programmed()
+                        .rebindings
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(Vec::new()));
+                    (session, answer)
+                })
+            }),
+            claim: Arc::new(move |session, reg_id| {
+                let node = claiming.clone();
+                Box::pin(async move {
+                    node.asked().claimed.push(reg_id);
+                    let answer = node
+                        .programmed()
+                        .claims
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(Vec::new()));
+                    claimed(session, reg_id, answer)
+                })
+            }),
+            complete: Arc::new(move |mut session, attempt, reported| {
+                let node = completing.clone();
+                Box::pin(async move {
+                    node.asked().completed.push((attempt.clone(), reported));
+                    let answer = node
+                        .programmed()
+                        .completions
+                        .pop_front()
+                        .expect("the test programmed a completion");
+                    if answer.is_ok() {
+                        let _ended = session.registrations.ended(&attempt);
+                    }
+                    (session, answer)
+                })
+            }),
         }
     }
 
@@ -356,4 +746,157 @@ impl FakeNode {
             }),
         }
     }
+}
+
+/// The Session after a registration the core accepted, which holds it with no credits.
+fn held(mut session: Session, answer: &Result<Registered, RegisterError>) -> Session {
+    if let Ok(registration) = answer {
+        session
+            .registrations
+            .hold(registration.reg_id, registration.capacity);
+    }
+    session
+}
+
+/// The Session after a resume, which holds every registration it re-bound.
+fn resumed(mut session: Session, answer: &Result<Resumed, RegisterError>) -> Session {
+    if let Ok(rebound) = answer {
+        for registration in rebound.registrations.iter().flatten() {
+            session
+                .registrations
+                .hold(registration.reg_id, registration.capacity);
+        }
+    }
+    session
+}
+
+/// The invocations a claim answers: at most what the registration's credits allow, each spending one, as
+/// `ResponderSessions::claim` does.
+fn claimed(
+    mut session: Session,
+    reg_id: RegId,
+    answer: Result<Vec<Invocation>, RegistrationError>,
+) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
+    let allowed = session
+        .registrations
+        .claimable(&reg_id)
+        .ok()
+        .flatten()
+        .map_or(0, NonZeroU32::get);
+    let answer = answer.map(|invocations| {
+        let claimed: Vec<Invocation> = invocations
+            .into_iter()
+            .take(usize::try_from(allowed).unwrap_or(usize::MAX))
+            .collect();
+        session
+            .registrations
+            .claimed(
+                &reg_id,
+                claimed
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.clone()),
+            )
+            .expect("the registration a claim answered is held");
+        claimed
+    });
+    (session, answer)
+}
+
+/// One `Session`: the frames the responder sends, and the frames the node answers with.
+pub(crate) struct ResponderSession {
+    client: FrameSink<SessionClientFrame>,
+    server: Result<FrameStream<SessionServerFrame>, Status>,
+}
+
+/// Opens a Session of a supported SDK with `first` as its first client frame, leaving `pipelined` waiting
+/// behind it as a responder that did not wait for its `Welcome` would.
+pub(crate) async fn open_session(
+    node: &FakeNode,
+    first: SessionClientFrame,
+    pipelined: &[SessionClientFrame],
+) -> ResponderSession {
+    let (client, frames) = frame_channel::<SessionClientFrame>();
+    client.send(first).await.expect("the conversation reads");
+    for frame in pipelined {
+        client
+            .send(frame.clone())
+            .await
+            .expect("the conversation reads");
+    }
+    let server = crate::gateway::session::serve(
+        &node.service(),
+        authenticated_client().await,
+        supported_sdk(),
+        Box::pin(frames),
+    )
+    .await;
+    ResponderSession { client, server }
+}
+
+/// The SDK metadata of a Session the support window admits.
+pub(crate) fn supported_sdk() -> MetadataSdk {
+    MetadataSdk {
+        support: SdkSupport::Supported,
+        named: Some(SDK_NAMED.parse().expect("an sdk")),
+    }
+}
+
+impl ResponderSession {
+    fn stream(&mut self) -> &mut FrameStream<SessionServerFrame> {
+        self.server.as_mut().expect("the session was opened")
+    }
+
+    pub(crate) async fn next_frame(&mut self) -> SessionServerFrame {
+        next_frame(self.stream())
+            .await
+            .expect("a server frame")
+            .expect("a frame, not a status")
+    }
+
+    /// The `Welcome` every open Session reads first.
+    pub(crate) async fn welcome(&mut self) -> wire::Welcome {
+        let Some(wire::session_server_frame::Frame::Welcome(welcome)) =
+            self.next_frame().await.frame
+        else {
+            panic!("the first server frame of a session is its welcome");
+        };
+        welcome
+    }
+
+    /// The status the Session was closed with, after the frames it carried.
+    pub(crate) async fn closed(&mut self) -> Status {
+        loop {
+            match next_frame(self.stream()).await {
+                Some(Ok(_frame)) => {}
+                Some(Err(status)) => return status,
+                None => panic!("the session closed without a status"),
+            }
+        }
+    }
+
+    pub(crate) async fn ended(&mut self) -> bool {
+        next_frame(self.stream()).await.is_none()
+    }
+
+    pub(crate) async fn send(&self, frame: SessionClientFrame) {
+        self.client
+            .send(frame)
+            .await
+            .expect("the conversation reads");
+    }
+
+    /// Stops sending, as a responder whose connection ends does.
+    pub(crate) fn hang_up(&mut self) {
+        let (client, _frames) = frame_channel::<SessionClientFrame>();
+        self.client = client;
+    }
+
+    pub(crate) fn refusal(self) -> Status {
+        self.server.err().expect("the session was refused")
+    }
+}
+
+/// The code and the message a refusal carries.
+pub(crate) fn refused(status: &Status) -> (Code, &str) {
+    (status.code(), status.message())
 }

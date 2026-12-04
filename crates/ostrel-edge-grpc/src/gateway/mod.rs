@@ -9,6 +9,7 @@ pub mod call_status;
 pub mod drain;
 pub mod frame_stream;
 pub mod frames;
+pub mod session;
 pub mod status;
 pub mod use_cases;
 

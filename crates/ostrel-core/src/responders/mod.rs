@@ -21,10 +21,8 @@ use std::time::Duration;
 
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
-use ostrel_backend::types::{
-    AttemptProgress, AttemptState, Invocation, LeaseState, Registration, SessionId, expires_at,
-};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::Backend;
+use ostrel_backend::types::{AttemptProgress, Registration, expires_at};
 use ostrel_config::{CapsConfig, QuotaConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_registry::latest_revisions::LatestRevisions;
@@ -42,6 +40,10 @@ pub use self::serve_rule::{ServeDenied, authorize_serve};
 pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::node_clock::NodeClock;
+/// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
+/// may not depend on `ostrel-backend` itself.
+pub use ostrel_backend::BackendError;
+pub use ostrel_backend::types::{AttemptState, Invocation, LeaseState, RevisionNumber, SessionId};
 
 /// One responder instance's Session on this node: the Session's id, the Client its `Hello` authenticated as
 /// and the instance labels every attempt it claims keeps.

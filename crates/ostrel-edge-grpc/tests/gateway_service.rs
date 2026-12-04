@@ -12,10 +12,10 @@ use std::time::{Duration, SystemTime};
 use axum::body::{Body, HttpBody};
 use axum::http::{HeaderMap, Request, header};
 use ostrel_auth::authz::AuthzDefaultRules;
-use ostrel_auth::cel::{CelCompiler, CelLimits};
+use ostrel_auth::cel::{CelCompiler, CelLimits, ClientIdentity};
 use ostrel_auth::client::{
-    AccessTokenSettings, AccessTokens, ClientAuth, ClientRegistry, ClientSecret, Federation,
-    JwksRefreshPolicy, SigningKeySet, TokenEndpointLimits, TokenRequest,
+    AccessTokenSettings, AccessTokens, AuthenticatedClient, ClientAuth, ClientRegistry,
+    ClientSecret, Federation, JwksRefreshPolicy, SigningKeySet, TokenEndpointLimits, TokenRequest,
 };
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_config::{
@@ -29,15 +29,21 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{CallLookup, CallRefused, Finished, Waiting};
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::GroupSelection;
+use ostrel_core::responders::{
+    RegisterError, RegisterRefused, ResponderInstance, Resumed, SessionId, SessionTerms,
+    SessionToken,
+};
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::Drain;
+use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallHeader, Executed, GetCallRequest, InvokeClientFrame, InvokeServerFrame, Item, Outcome,
-    OutcomeCode, RejectReason, invoke_client_frame, invoke_server_frame,
+    CallHeader, Executed, GetCallRequest, Hello, InvokeClientFrame, InvokeServerFrame, Item,
+    Outcome, OutcomeCode, RejectReason, SessionClientFrame, SessionServerFrame,
+    invoke_client_frame, invoke_server_frame, session_client_frame, session_server_frame,
 };
 use prost::Message as _;
 use tonic::Code;
@@ -61,6 +67,8 @@ const NODE: &str = "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 /// The release the fixture node runs, whose minor leaves room for the bands of the support window below it.
 const RELEASE: &str = "1.9.0";
 const OP: &str = "acme.orders.v1.Orders/Create";
+/// The Session the fixture node opens for every responder.
+const SESSION: &str = "s_0192f8a4-7b3c-7d2e-9f10-aabbccddeeff";
 
 const GRPC_STATUS: &str = "grpc-status";
 const GRPC_MESSAGE: &str = "grpc-message";
@@ -219,6 +227,7 @@ impl Node {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
             },
+            responders: responder_use_cases(),
             authentication: CallerAuthentication::new(
                 listener(),
                 caller_auth()?,
@@ -228,7 +237,59 @@ impl Node {
             sdks: SupportWindow::new(RELEASE.parse()?, &SdkConfig::default()),
             node_id: NODE.parse()?,
             keepalive_interval: Duration::from_secs(30),
+            claim_interval: Duration::from_secs(1),
         })
+    }
+}
+
+/// Responder use cases that open a Session and serve nothing further: these tests read the handshake a gRPC
+/// client sees, and every rule of a Session is tested where it lives.
+fn responder_use_cases() -> ResponderUseCases {
+    ResponderUseCases {
+        terms: SessionTerms {
+            lease_ttl: Duration::from_secs(30),
+            heartbeat_interval: Duration::from_secs(10),
+        },
+        authenticate: Arc::new(|_token| {
+            Box::pin(async {
+                Ok(SessionToken::new(&AuthenticatedClient {
+                    identity: ClientIdentity {
+                        id: CLIENT.to_owned(),
+                        labels: BTreeMap::new(),
+                    },
+                    expires_at: at(NOW) + Duration::from_secs(900),
+                }))
+            })
+        }),
+        instance: Arc::new(|token, labels| {
+            ResponderInstance::new(
+                SessionId::try_from(SESSION).expect("a session id"),
+                token,
+                labels,
+            )
+        }),
+        renew_token: Arc::new(|held, _token| Box::pin(async move { Ok(held) })),
+        register: Arc::new(|session, _request| {
+            Box::pin(async move { (session, Err(RegisterError::Refused(RegisterRefused::NoOps))) })
+        }),
+        resume: Arc::new(|session, _request| {
+            Box::pin(async move {
+                (
+                    session,
+                    Ok(Resumed {
+                        registrations: Vec::new(),
+                        attempts: Vec::new(),
+                    }),
+                )
+            })
+        }),
+        deregister: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(())) })),
+        renew: Arc::new(|session| Box::pin(async move { (session, Ok(Vec::new())) })),
+        rebind: Arc::new(|session, _attempts| Box::pin(async move { (session, Ok(Vec::new())) })),
+        claim: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(Vec::new())) })),
+        complete: Arc::new(|session, _attempt, _reported| {
+            Box::pin(async move { (session, Ok(())) })
+        }),
     }
 }
 
@@ -279,6 +340,15 @@ struct Answer {
 impl Answer {
     /// The server frames of a call stream the answer carried.
     fn frames(&self) -> Fixture<Vec<InvokeServerFrame>> {
+        self.decoded()
+    }
+
+    /// The server frames of a Session the answer carried.
+    fn session_frames(&self) -> Fixture<Vec<SessionServerFrame>> {
+        self.decoded()
+    }
+
+    fn decoded<M: prost::Message + Default>(&self) -> Fixture<Vec<M>> {
         let mut frames = Vec::new();
         let mut rest = self.payload.as_slice();
         while rest.len() >= PREFIX_BYTES {
@@ -286,7 +356,7 @@ impl Answer {
             let (_compressed, length) = prefix.split_at(1);
             let length = usize::try_from(u32::from_be_bytes(length.try_into()?))?.min(body.len());
             let (message, remaining) = body.split_at(length);
-            frames.push(InvokeServerFrame::decode(message)?);
+            frames.push(M::decode(message)?);
             rest = remaining;
         }
         Ok(frames)
@@ -650,5 +720,101 @@ async fn an_invoke_of_a_deprecated_sdk_runs() -> Fixture<()> {
 
     assert_eq!(answer.code, Code::Ok);
     assert_eq!(answer.frames()?.len(), 2, "accepted, then final");
+    Ok(())
+}
+
+fn hello() -> SessionClientFrame {
+    SessionClientFrame {
+        frame: Some(session_client_frame::Frame::Hello(Hello {
+            sdk: "ostrel-rust".to_owned(),
+            sdk_version: RELEASE.to_owned(),
+            protocol: "ostrel.gateway.v1".to_owned(),
+            ..Hello::default()
+        })),
+    }
+}
+
+#[tokio::test]
+async fn a_session_is_welcomed_and_ends_when_its_responder_stops_sending() -> Fixture<()> {
+    let token = access_token().await?;
+
+    let answer = of_sdk(
+        Node::default().service()?,
+        "Session",
+        &[hello()],
+        Some(&token),
+        Some("ostrel-rust/1.9.0"),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::Ok);
+    let frames = answer.session_frames()?;
+    assert_eq!(frames.len(), 1, "a welcome, and nothing more");
+    let Some(session_server_frame::Frame::Welcome(welcome)) = &frames[0].frame else {
+        panic!("the first frame is a welcome, got {:?}", frames[0]);
+    };
+    assert_eq!(welcome.session_id, SESSION);
+    assert_eq!(welcome.node_id, NODE);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_whose_first_frame_is_not_a_hello_fails_the_rpc() -> Fixture<()> {
+    let token = access_token().await?;
+
+    let answer = call(
+        Node::default().service()?,
+        "Session",
+        &[SessionClientFrame {
+            frame: Some(session_client_frame::Frame::Drain(
+                ostrel_proto::ostrel::gateway::v1::Drain {},
+            )),
+        }],
+        Some(&token),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::InvalidArgument);
+    assert_eq!(
+        answer.message,
+        "the first frame of a session must be its hello"
+    );
+    assert!(
+        answer.session_frames()?.is_empty(),
+        "a failed rpc carries no frame"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_of_an_sdk_this_release_no_longer_serves_is_refused() -> Fixture<()> {
+    let token = access_token().await?;
+
+    let answer = of_sdk(
+        Node::default().service()?,
+        "Session",
+        &[hello()],
+        Some(&token),
+        Some("ostrel-java/1.2.0"),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::FailedPrecondition);
+    assert_eq!(
+        answer.message,
+        "the sdk of this request is older than this release of Ostrel serves"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unauthenticated_session_fails_before_any_frame() -> Fixture<()> {
+    let answer = call(Node::default().service()?, "Session", &[hello()], None).await?;
+
+    assert_eq!(answer.code, Code::Unauthenticated);
+    assert!(
+        answer.session_frames()?.is_empty(),
+        "a session that cannot authenticate carries no frame"
+    );
     Ok(())
 }
