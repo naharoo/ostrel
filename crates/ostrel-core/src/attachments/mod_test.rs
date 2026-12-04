@@ -15,7 +15,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use super::*;
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
-use crate::test_support::{CallFixture, CallSettings, local_clock};
+use crate::test_support::{CallFixture, CallSettings, LOCAL_START_MICROS, local_clock};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const PAST_THE_DEADLINE: Duration = Duration::from_secs(31);
@@ -665,5 +665,28 @@ async fn an_attachment_whose_deadline_applied_without_an_outcome_reads_the_call_
             .map(|pending| pending.code()),
         Some(OutcomeCode::DeadlineExceeded),
         "the transition itself applied; only the record this node reads is the one it was given"
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_cannot_be_made_while_backend_time_is_out_of_range() {
+    let node = Node::running().await;
+    let to_the_last_instant = u64::try_from(i64::MAX - LOCAL_START_MICROS)
+        .expect("the test clock starts after the Unix epoch");
+    node.local
+        .advance(Duration::from_micros(to_the_last_instant))
+        .expect("the last instant is one the clock holds");
+
+    let refused = node
+        .attachments()
+        .attach(node.call_id(), None)
+        .await
+        .expect_err("a node that cannot read Backend time gives no deadline");
+
+    assert_eq!(
+        refused,
+        AttachRefused::BackendTimeOutOfRange {
+            call_id: node.call_id()
+        }
     );
 }
