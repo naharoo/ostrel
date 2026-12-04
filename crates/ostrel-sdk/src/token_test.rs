@@ -25,6 +25,14 @@ impl FakeEndpoint {
         self
     }
 
+    fn projecting_bytes(self, path: &str, assertion: &[u8]) -> Self {
+        self.files
+            .lock()
+            .expect("the test's own files")
+            .insert(PathBuf::from(path), Ok(assertion.to_vec()));
+        self
+    }
+
     /// Replaces a projected assertion, as a platform does before the one it projected expires.
     fn reproject(&self, path: &str, assertion: &str) {
         self.files
@@ -308,7 +316,53 @@ async fn an_assertion_that_cannot_be_read_is_reported_with_the_file_it_was_read_
 
     assert_eq!(
         refused.to_string(),
-        "cannot read the client assertion from `/var/run/secrets/ostrel/token`"
+        "cannot read the client assertion from `/var/run/secrets/ostrel/token`: \
+         permission denied"
+    );
+    assert_eq!(endpoint.grants().len(), 0, "nothing is sent");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_assertion_that_is_not_yet_projected_is_reported_with_the_reason_it_was_not_read() {
+    let endpoint = Arc::new(FakeEndpoint::default().issuing("at-1", 900));
+    let tokens = tokens(federated_credentials(None), &endpoint);
+
+    let refused = tokens.token().await.expect_err("nothing is projected");
+
+    assert_eq!(
+        refused,
+        TokenError::AssertionUnreadable {
+            path: PathBuf::from(ASSERTION_FILE),
+            kind: io::ErrorKind::NotFound
+        }
+    );
+    assert_eq!(
+        refused.to_string(),
+        "cannot read the client assertion from `/var/run/secrets/ostrel/token`: \
+         entity not found"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_assertion_that_is_not_text_is_reported_as_such() {
+    let endpoint = Arc::new(
+        FakeEndpoint::default()
+            .projecting_bytes(ASSERTION_FILE, &[0xff, 0xfe])
+            .issuing("at-1", 900),
+    );
+    let tokens = tokens(federated_credentials(None), &endpoint);
+
+    let refused = tokens.token().await.expect_err("the assertion is not text");
+
+    assert_eq!(
+        refused,
+        TokenError::AssertionNotText {
+            path: PathBuf::from(ASSERTION_FILE)
+        }
+    );
+    assert_eq!(
+        refused.to_string(),
+        "the client assertion in `/var/run/secrets/ostrel/token` is not text"
     );
     assert_eq!(endpoint.grants().len(), 0, "nothing is sent");
 }
