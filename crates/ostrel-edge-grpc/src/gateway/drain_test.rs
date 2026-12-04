@@ -6,7 +6,7 @@ use super::*;
 
 #[tokio::test(start_paused = true)]
 async fn a_call_stream_of_a_node_that_serves_waits() {
-    let drain = Drain::new();
+    let drain = Drain::default();
     let mut signal = drain.signal();
 
     let waited = timeout(Duration::from_secs(60), signal.drained()).await;

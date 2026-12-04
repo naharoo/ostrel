@@ -8,6 +8,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     InvokeServerFrame, Item, Outcome, OutcomeCode, RejectReason, invoke_client_frame,
     invoke_server_frame::Frame,
 };
+use tokio::task::JoinHandle;
 use tonic::Code;
 
 use super::*;
@@ -27,10 +28,17 @@ fn invoke_frame(frame: invoke_client_frame::Frame) -> InvokeClientFrame {
 
 /// Serves an accepted call of `node` in its own task, as the Gateway service does.
 fn serve_call(node: &FakeNode, call_id: CallId) -> Call {
+    let (call, conversation) = start_call(node, call_id);
+    drop(conversation);
+    call
+}
+
+/// Serves an accepted call, with the conversation to await where a test needs it to end.
+fn start_call(node: &FakeNode, call_id: CallId) -> (Call, JoinHandle<()>) {
     let (client, frames) = frame_channel::<InvokeClientFrame>();
     let (sink, server) = frame_channel::<InvokeServerFrame>();
     let service = node.service();
-    tokio::spawn(async move {
+    let conversation = tokio::spawn(async move {
         serve(
             &service,
             &calling_client(),
@@ -41,7 +49,7 @@ fn serve_call(node: &FakeNode, call_id: CallId) -> Call {
         )
         .await;
     });
-    Call { client, server }
+    (Call { client, server }, conversation)
 }
 
 impl Call {
@@ -264,6 +272,66 @@ async fn a_cancel_reason_longer_than_a_call_keeps_fails_the_stream() {
         "the cancel reason is not one a call keeps: a cancel reason has 257 characters, more than 256"
     );
     assert!(node.asked().cancelled.is_empty(), "nothing was cancelled");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_stopped_reading_ends_the_conversation() {
+    let call_id = CallId::generate();
+    let node = FakeNode::keeping_alive_every(Duration::from_secs(30));
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+
+    let (call, conversation) = start_call(&node, call_id);
+    drop(call.server);
+
+    conversation
+        .await
+        .expect("the conversation ends when nothing reads its frames");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_breaks_under_a_waiting_party_stops_the_waiting() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_keep_waiting(Duration::from_secs(1), 10);
+
+    let (call, conversation) = start_call(&node, call_id);
+    call.client
+        .fail(Status::cancelled("the caller hung up"))
+        .await;
+
+    conversation
+        .await
+        .expect("the conversation ends with the broken stream");
+    assert!(
+        node.asked().cancelled.is_empty(),
+        "a broken stream cancels nothing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_the_node_could_not_make_leaves_the_party_waiting() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_cancel(Err(CallRefused::BackendTimeOutOfRange { call_id }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "".into(),
+    })));
+
+    let mut call = serve_call(&node, call_id);
+    call.send(invoke_client_frame::Frame::Cancel(CancelCall {
+        reason: "no longer needed".to_owned(),
+    }))
+    .await;
+
+    assert_eq!(
+        call.next_frame().await,
+        final_outcome(ok_outcome(), &[]),
+        "the party keeps waiting for the call's own outcome"
+    );
 }
 
 #[tokio::test(start_paused = true)]
