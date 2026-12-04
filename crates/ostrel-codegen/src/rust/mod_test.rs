@@ -271,7 +271,7 @@ service Orders {
 }
 "#,
         ),
-        "        if request.order_id.as_ref().is_none_or(|order_id| order_id.is_empty()) {",
+        "        if request.order_id.as_deref().unwrap_or_default().is_empty() {",
     );
 }
 

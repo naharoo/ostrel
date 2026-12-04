@@ -217,7 +217,7 @@ impl OrdersClient {
         &self,
         request: crate::pb::ReserveRequest,
     ) -> Result<OrdersReserveCall, MissingIdempotencyKey> {
-        if request.reservation_id.as_ref().is_none_or(|reservation_id| reservation_id.is_empty()) {
+        if request.reservation_id.as_deref().unwrap_or_default().is_empty() {
             return Err(MissingIdempotencyKey {
                 op: Orders::RESERVE,
                 field: "reservation_id",
@@ -624,7 +624,7 @@ impl std::error::Error for OrdersMoveError {
     }
 }
 
-fn orders_r#move_error(error: &DeclaredError) -> Result<OrdersMoveError, UnreadableResult> {
+fn orders_move_error(error: &DeclaredError) -> Result<OrdersMoveError, UnreadableResult> {
     Err(UnreadableResult::UndeclaredError {
         type_name: error.type_name().to_owned(),
     })
@@ -672,7 +672,7 @@ impl IntoFuture for OrdersMoveCall {
                 .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
             completed(
                 self.ostrel.call(self.options.apply(call)).await,
-                orders_r#move_error,
+                orders_move_error,
                 OrdersMoveError::Unreadable,
             )
         })
