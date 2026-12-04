@@ -288,8 +288,10 @@ fn a_record_without_a_known_mode_is_refused() {
 
 #[test]
 fn a_record_that_prefers_something_that_is_not_a_group_name_is_refused() {
-    let read =
-        GroupSelection::of_record(&snapshot(Mode::Preferred, &["eu", "Not A Group"], None), None);
+    let read = GroupSelection::of_record(
+        &snapshot(Mode::Preferred, &["eu", "Not A Group"], None),
+        None,
+    );
 
     assert_eq!(
         read,

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
@@ -301,25 +301,19 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
     Ok(())
 }
 
+/// Every way a call's record can contradict the call it is admitted as.
 #[expect(
     clippy::expect_used,
     reason = "a sample call always has a policy snapshot"
 )]
-pub async fn f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id<
-    F: BackendFactory,
->(
-    factory: &F,
-) -> Result<(), ConformanceError> {
-    let fixture = ConformanceFixture::new(factory).await?;
-    let backend = fixture.backend();
-    let create = op("acme.orders.v1.Orders/Create");
+fn contradicting_calls(op: &OpId) -> Vec<(&'static str, NewCall)> {
     let with_record = |change: fn(&mut CallRecordInit)| {
-        let mut call = new_call(&create, conformance_start());
+        let mut call = new_call(op, conformance_start());
         change(&mut call.record);
         call
     };
     let with_policy = |change: fn(&mut PolicySnapshot)| {
-        let mut call = new_call(&create, conformance_start());
+        let mut call = new_call(op, conformance_start());
         change(
             call.record
                 .policy
@@ -328,7 +322,7 @@ pub async fn f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_i
         );
         call
     };
-    let invalid = [
+    vec![
         (
             "a record naming another call",
             with_record(|record| record.call_id = CallId::generate().to_string()),
@@ -369,19 +363,29 @@ pub async fn f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_i
             "a zero dispatch grace",
             NewCall {
                 dispatch_grace: Duration::ZERO,
-                ..new_call(&create, conformance_start())
+                ..new_call(op, conformance_start())
             },
         ),
         (
             "a dispatch grace finer than a microsecond",
             NewCall {
                 dispatch_grace: Duration::from_nanos(1),
-                ..new_call(&create, conformance_start())
+                ..new_call(op, conformance_start())
             },
         ),
-    ];
+    ]
+}
 
-    for (what, call) in invalid {
+pub async fn f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let create = op("acme.orders.v1.Orders/Create");
+
+    for (what, call) in contradicting_calls(&create) {
         let rejected = backend.admit(call.clone()).await;
         assert!(
             matches!(rejected, Err(BackendError::Invalid { .. })),

@@ -40,15 +40,25 @@ pub enum GroupSelectionError {
     UnknownMode { value: i32 },
     #[error("the preferred group {name:?} is not a group name: {error}")]
     PreferredNotAGroup { name: String, error: GroupNameError },
-    #[error("a TARGETED call is pinned to a group its record does not name")]
+    #[error("a TARGETED call's record names no group it is pinned to")]
     TargetGroupUnknown,
 }
 
 impl GroupSelection {
-    /// The selection a call's policy snapshot describes. A `TARGETED` snapshot carries the op's target
-    /// expression, not the group the call was pinned to, which only its admission knew.
-    pub(crate) fn of_snapshot(
+    /// The group a TARGETED call is pinned to, which its record keeps.
+    pub fn pinned_group(&self) -> Option<&GroupName> {
+        match self {
+            Self::Targeted(group) => Some(group),
+            Self::Any | Self::Preferred(_) => None,
+        }
+    }
+
+    /// The selection a call's record describes: its policy snapshot's mode, with the group the record pinned a
+    /// TARGETED call to, since the snapshot keeps the op's target expression rather than the group it resolved
+    /// to.
+    pub(crate) fn of_record(
         snapshot: &policy_snapshot::GroupSelection,
+        pinned_group: Option<GroupName>,
     ) -> Result<Self, GroupSelectionError> {
         match Mode::try_from(snapshot.mode) {
             Ok(Mode::Any) => Ok(Self::Any),
@@ -65,7 +75,9 @@ impl GroupSelection {
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .map(Self::Preferred),
-            Ok(Mode::Targeted) => Err(GroupSelectionError::TargetGroupUnknown),
+            Ok(Mode::Targeted) => pinned_group
+                .map(Self::Targeted)
+                .ok_or(GroupSelectionError::TargetGroupUnknown),
             Ok(Mode::Unspecified) | Err(_) => Err(GroupSelectionError::UnknownMode {
                 value: snapshot.mode,
             }),

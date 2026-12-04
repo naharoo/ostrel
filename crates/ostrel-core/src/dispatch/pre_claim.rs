@@ -1,6 +1,7 @@
 //! The outcomes of an attempt that ended before any responder claimed it.
 
 use ostrel_backend::types::GroupInfo;
+use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 /// How an attempt ended before a responder claimed it. It is the outcome of that attempt, not of its call: the
@@ -14,10 +15,16 @@ pub enum PreClaimOutcome {
 }
 
 impl PreClaimOutcome {
-    /// The outcome of an invocation nobody claimed before its queue expiry. A call's record does not keep the
-    /// group its invocation waits in, so every group of the op stands in for that group.
-    pub fn unclaimed(members: &[GroupInfo]) -> Self {
-        if members.iter().any(|info| info.live_registrations > 0) {
+    /// The outcome of an invocation nobody claimed before its queue expiry: `OVERLOADED` while a group it
+    /// could have been claimed from has a live registration, else `NO_RESPONDERS`. A call pinned to a group
+    /// could only be claimed from that one; any other call's record does not keep the group its invocation
+    /// waits in, so every group of the op stands in for it.
+    pub fn unclaimed(members: &[GroupInfo], queued_in: Option<&GroupName>) -> Self {
+        let claimable = members
+            .iter()
+            .filter(|info| queued_in.is_none_or(|group| info.group == *group))
+            .any(|info| info.live_registrations > 0);
+        if claimable {
             Self::Overloaded
         } else {
             Self::NoResponders

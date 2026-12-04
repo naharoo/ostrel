@@ -14,7 +14,7 @@ mod streams;
 
 pub use admission::{
     CallRecordError, CancelReason, CancelReasonError, Ttl, TtlError, UnsupportedFeature,
-    ValidatedCall, expires_at,
+    ValidatedCall, expires_at, pinned_group,
 };
 pub use calls::{
     Admission, AppErrorBlob, AppErrorBlobError, AttemptProgress, AttemptRecord, AttemptResult,

@@ -36,14 +36,20 @@ pub enum Dispatched {
     Stale,
 }
 
-/// Why a call's attempt was not dispatched. The call keeps its `Dispatch` watchdog entry, so a reaper on any
-/// node finishes the dispatch and the caller simply keeps waiting.
+/// Why a call's attempt was not dispatched. The call keeps its `Dispatch` watchdog entry in every case, so no
+/// dispatch is forgotten; what running the algorithm again achieves differs per error.
 #[derive(Debug, thiserror::Error)]
 pub enum DispatchError {
+    /// The call's record does not describe a call any node can dispatch, so no later run succeeds: the call
+    /// ends at its deadline.
     #[error(transparent)]
     NotDispatchable(#[from] NotDispatchable),
+    /// Backend time, as this node reads it, leaves no room for the queue expiry. A node whose clock is inside
+    /// the range dispatches the call.
     #[error("the queue expiry of call {call_id} is beyond the largest instant Backend time holds")]
     QueueExpiryUnrepresentable { call_id: CallId },
+    /// The Backend did not take the transition; a reaper on any node finishes the dispatch, and the caller
+    /// simply keeps waiting.
     #[error(transparent)]
     Backend(#[from] BackendError),
 }
