@@ -1824,6 +1824,15 @@ dependencies = [
 [[package]]
 name = "ostrel-codegen"
 version = "0.1.0"
+dependencies = [
+ "heck",
+ "ostrel-proto",
+ "prost",
+ "prost-reflect",
+ "prost-types",
+ "protox",
+ "thiserror",
+]
 
 [[package]]
 name = "ostrel-config"
