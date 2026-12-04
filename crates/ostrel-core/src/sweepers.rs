@@ -80,11 +80,7 @@ impl<'a> Sweepers<'a> {
                 () = tokio::time::sleep(jittered(self.interval, &self.jitter)) => {}
             }
             let pass = self.pass().await;
-            tracing::debug!(
-                deleted = pass.deleted,
-                failed = ?pass.failed,
-                "a sweep deleted the records nothing reads any more"
-            );
+            tracing::debug!(?pass, "a sweep deleted what nothing reads any more");
         }
     }
 
