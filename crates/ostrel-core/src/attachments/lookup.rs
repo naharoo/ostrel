@@ -4,10 +4,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{CallRecord, CallState, StoredResult, TtlError, UnsupportedFeature};
+use ostrel_backend::types::{CallRecord, StoredResult};
 use ostrel_proto::identifiers::{Branch, CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress, RejectReason};
+
+pub use ostrel_backend::types::{CallState, TtlError, UnsupportedFeature};
 
 /// The detail a caller gets instead of anything the node knows about a record it cannot read, or about a
 /// Backend that failed.
