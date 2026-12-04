@@ -487,31 +487,30 @@ fn empty_key(key: &KeyField, indent: usize) -> Vec<String> {
         }
     }
     match key.messages().last() {
-        None => calls.push(format!(".{}", empty_leaf(key.leaf(), None))),
+        None => calls.push(format!(".{}", empty_leaf(key.leaf()))),
         Some(holder) => {
             let holder = names::snake(holder);
             calls.push(format!(
                 ".is_none_or(|{holder}| {holder}.{})",
-                empty_leaf(key.leaf(), None)
+                empty_leaf(key.leaf())
             ));
         }
     }
     wrapped_if("request", &calls, indent)
 }
 
-/// The test that is true when the key field of a message is absent or empty.
-fn empty_leaf(leaf: &KeyFieldLeaf, _holder: Option<&str>) -> String {
+/// The test that is true when the key field of a message is absent or empty. A field with explicit
+/// presence is read through its default, so no closure of the test is a bare method call, which the
+/// lint profile of a stub's reader may refuse.
+fn empty_leaf(leaf: &KeyFieldLeaf) -> String {
     let field = names::snake(leaf.name());
-    let empty = match leaf.kind() {
-        ScalarKind::Text | ScalarKind::Bytes => format!("{field}.is_empty()"),
-        ScalarKind::Integer => format!("*{field} == 0"),
-    };
-    if leaf.has_explicit_presence() {
-        return format!("{field}.as_ref().is_none_or(|{field}| {empty})");
-    }
-    match leaf.kind() {
-        ScalarKind::Text | ScalarKind::Bytes => format!("{field}.is_empty()"),
-        ScalarKind::Integer => format!("{field} == 0"),
+    match (leaf.kind(), leaf.has_explicit_presence()) {
+        (ScalarKind::Text | ScalarKind::Bytes, false) => format!("{field}.is_empty()"),
+        (ScalarKind::Integer, false) => format!("{field} == 0"),
+        (ScalarKind::Text | ScalarKind::Bytes, true) => {
+            format!("{field}.as_deref().unwrap_or_default().is_empty()")
+        }
+        (ScalarKind::Integer, true) => format!("{field}.unwrap_or_default() == 0"),
     }
 }
 
@@ -821,11 +820,7 @@ fn error_of(service: &Service, op: &Op) -> String {
 }
 
 fn decoder_of(service: &Service, op: &Op) -> String {
-    format!(
-        "{}_{}_error",
-        names::snake(service.name()),
-        names::snake(op.method())
-    )
+    names::snake(&format!("{}_{}_error", service.name(), op.method()))
 }
 
 fn method_of(op: &Op) -> String {
