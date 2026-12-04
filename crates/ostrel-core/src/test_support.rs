@@ -106,6 +106,9 @@ service Orders {
   rpc Unpinned(CreateOrder) returns (Order) {
     option (ostrel.op) = { group_selection: { mode: TARGETED, target: "'not a group'" } };
   }
+  rpc Ordered(CreateOrder) returns (Order) {
+    option (ostrel.op) = { group_selection: { mode: PREFERRED, preferred: ["eu", "us"] } };
+  }
   rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
 }
 "#;

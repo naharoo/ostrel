@@ -24,6 +24,7 @@ use crate::test_support::{
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const PINNED: &str = "acme.orders.v1.Orders/Pinned";
+const ORDERED: &str = "acme.orders.v1.Orders/Ordered";
 const CLAIM_GRACE_MICROS: i64 = 5_000_000;
 
 /// A node that admitted one call and is about to dispatch it.
@@ -354,6 +355,60 @@ async fn a_targeted_call_whose_group_has_no_live_registration_ends_its_attempt_n
 }
 
 #[tokio::test]
+async fn a_preferred_call_goes_to_the_first_of_its_groups_whatever_the_draw_says() {
+    let fixture = fixture(ORDERED).await;
+    fixture.backend.set_members(
+        &fixture.admitted.op,
+        vec![group("us", 1, 4), group("eu", 1, 4)],
+    );
+    let last = GroupDraw { below: &|_bound| 1 };
+
+    let dispatched = dispatcher(&fixture, last)
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    assert!(
+        matches!(
+            &dispatched,
+            Dispatched::Queued { group, .. } if group.as_str() == "eu"
+        ),
+        "{dispatched:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_pre_claim_outcome_the_node_cannot_write_leaves_the_call_to_the_watchdog() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .script_resolves([TransitionReply::NotExecuted]);
+
+    let failed = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await;
+
+    assert!(
+        matches!(failed, Err(DispatchError::Backend(_))),
+        "{failed:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Admitted)
+    );
+    assert!(
+        fixture
+            .backend
+            .expiry_entry(
+                ExpiryKind::Dispatch,
+                &ExpirySubject::Call(fixture.admitted.call_id)
+            )
+            .is_some(),
+        "the call keeps its watchdog entry"
+    );
+}
+
+#[tokio::test]
 async fn a_dispatch_the_backend_finds_stale_changes_nothing() {
     let fixture = fixture(CREATE).await;
     fixture
@@ -393,9 +448,7 @@ async fn a_pre_claim_outcome_the_backend_finds_stale_changes_nothing() {
 #[tokio::test]
 async fn a_membership_the_node_cannot_read_leaves_the_call_to_the_watchdog() {
     let fixture = fixture(CREATE).await;
-    fixture
-        .backend
-        .script_members([TransitionReply::NotExecuted]);
+    fixture.backend.fail_members(1);
 
     let failed = dispatcher(&fixture, first())
         .dispatch(&dispatchable(&fixture))
@@ -639,15 +692,17 @@ async fn the_watchdog_refuses_a_targeted_call_whose_group_its_record_does_not_ke
         .dispatch_due(&entry, fixture.admitted.call_id)
         .await;
 
-    let Err(DispatchError::NotDispatchable(error)) = refused else {
-        panic!("a targeted call is not dispatchable from its record: {refused:?}")
-    };
-    assert_eq!(
-        error,
-        NotDispatchable::GroupSelection {
-            call_id: fixture.admitted.call_id,
-            error: GroupSelectionError::TargetGroupUnknown,
-        }
+    assert!(
+        matches!(
+            &refused,
+            Err(DispatchError::NotDispatchable(NotDispatchable::GroupSelection {
+                call_id,
+                error,
+            }))
+                if *call_id == fixture.admitted.call_id
+                    && *error == GroupSelectionError::TargetGroupUnknown
+        ),
+        "{refused:?}"
     );
     assert_eq!(
         fixture.backend.state_of(&fixture.admitted.call_id),
