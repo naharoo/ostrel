@@ -68,7 +68,7 @@ pub struct Reapers<'a> {
 }
 
 impl<'a> Reapers<'a> {
-    /// The expiry kinds the core loop's calls create, in the order a node starts their reapers.
+    /// The expiry kinds the core loop's calls create; a node runs one reaper for each of them.
     pub const KINDS: [ExpiryKind; 6] = [
         ExpiryKind::NodeLease,
         ExpiryKind::Dispatch,
