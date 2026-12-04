@@ -372,6 +372,11 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             FakeCall::Now
             | FakeCall::Contracts { .. }
             | FakeCall::Revision { .. }
+            | FakeCall::Members { .. }
+            | FakeCall::Dispatch { .. }
+            | FakeCall::Resolve(_)
+            | FakeCall::Call { .. }
+            | FakeCall::AckExpired { .. }
             | FakeCall::Refused(_) => None,
         })
         .collect::<Vec<_>>();

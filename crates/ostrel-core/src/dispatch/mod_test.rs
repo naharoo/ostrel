@@ -1,0 +1,691 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    CallState, ExpirySubject, Next, Resolve, ResolveReason, ResolveTarget, Target,
+};
+use ostrel_backend::{Clock, ManualClock};
+use ostrel_config::HousekeepingConfig;
+use ostrel_proto::identifiers::{Branch, NodeId};
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
+
+use super::*;
+use crate::admission::caller::CallerAuth;
+use crate::admission::caller_options::CallOptions;
+use crate::admission::{AdmissionPipeline, AdmissionRequest, AdmittedCall};
+use crate::node_clock::NodeClock;
+use crate::test_backend::{FakeBackend, FakeCall, TransitionReply};
+use crate::test_support::{
+    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults,
+    backend_clock, cel_compiler, client_auth, config, create_order_payload, listener, local_clock,
+    orders_revision, synced_revisions, system_time, tenant_expression,
+};
+
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+const PINNED: &str = "acme.orders.v1.Orders/Pinned";
+const CLAIM_GRACE_MICROS: i64 = 5_000_000;
+
+/// A node that admitted one call and is about to dispatch it.
+struct Fixture {
+    backend: FakeBackend,
+    clock: NodeClock,
+    local: Arc<ManualClock>,
+    admitted: AdmittedCall,
+}
+
+async fn fixture(op: &str) -> Fixture {
+    fixture_with_clocks(op, local_clock(), backend_clock()).await
+}
+
+async fn fixture_with_clocks(
+    op: &str,
+    local: Arc<ManualClock>,
+    backend_time: Arc<ManualClock>,
+) -> Fixture {
+    let backend = FakeBackend::new(backend_time);
+    backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .expect("the fake Backend answers its time");
+    let cel = cel_compiler();
+    let request = AdmissionRequest {
+        op: op.to_owned(),
+        listener: listener("internal"),
+        client_token: Some(access_token(
+            "orders-app",
+            system_time(Ts::try_from(LOCAL_START_MICROS).expect("the test instant is valid")),
+        )),
+        user_token: None,
+        payload: Some(create_order_payload(2)),
+        type_name: None,
+        metadata: BTreeMap::new(),
+        options: CallOptions::default(),
+        node_id: NodeId::generate(),
+        trace: TraceContext::default(),
+    };
+    let node_id = request.node_id;
+    let admitted = AdmissionPipeline::new(
+        &backend,
+        &latest,
+        &clock,
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &cel,
+        &config().metadata,
+        &housekeeping(),
+        &[],
+        node_id,
+    )
+    .admit(request)
+    .await
+    .expect("the test call is admitted");
+    backend.take_calls();
+    Fixture {
+        backend,
+        clock,
+        local,
+        admitted,
+    }
+}
+
+fn housekeeping() -> HousekeepingConfig {
+    config().housekeeping
+}
+
+fn dispatcher<'a>(fixture: &'a Fixture, draw: GroupDraw<'a>) -> Dispatcher<'a> {
+    Dispatcher::new(&fixture.backend, &fixture.clock, &housekeeping(), draw)
+}
+
+/// A draw that always answers the first candidate.
+fn first() -> GroupDraw<'static> {
+    GroupDraw { below: &|_bound| 0 }
+}
+
+fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
+    GroupInfo {
+        group: name.parse().expect("the test group name is valid"),
+        live_registrations,
+        advertised_credits,
+    }
+}
+
+fn dispatchable(fixture: &Fixture) -> DispatchableCall {
+    DispatchableCall::admitted(&fixture.admitted).expect("the admitted test call is dispatchable")
+}
+
+fn expired(fixture: &Fixture) -> ExpiryId {
+    fixture
+        .backend
+        .expiry_entry(
+            ExpiryKind::Dispatch,
+            &ExpirySubject::Call(fixture.admitted.call_id),
+        )
+        .expect("an admitted call has a Dispatch watchdog entry")
+        .0
+}
+
+fn resolution(call_id: CallId, code: OutcomeCode) -> Resolve {
+    Resolve {
+        reason: ResolveReason::Fail {
+            outcome: Outcome {
+                code: code.into(),
+                ..Outcome::default()
+            },
+        },
+        target: ResolveTarget::Call(call_id),
+        next: Next::Final,
+    }
+}
+
+#[tokio::test]
+async fn the_admission_arms_the_dispatch_watchdog_at_the_dispatch_grace() {
+    let fixture = fixture(CREATE).await;
+
+    let (_, due_at) = fixture
+        .backend
+        .expiry_entry(
+            ExpiryKind::Dispatch,
+            &ExpirySubject::Call(fixture.admitted.call_id),
+        )
+        .expect("an admitted call has a Dispatch watchdog entry");
+
+    assert_eq!(
+        due_at.unix_micros(),
+        fixture.admitted.admitted_at.unix_micros() + 5_000_000,
+        "the watchdog is due a dispatch grace after the admission"
+    );
+}
+
+#[tokio::test]
+async fn a_dispatched_call_queues_its_invocation_in_the_group_that_was_selected() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    let queue_expires_at =
+        Ts::try_from(fixture.admitted.admitted_at.unix_micros() + CLAIM_GRACE_MICROS)
+            .expect("the test instant is valid");
+    assert_eq!(
+        dispatched,
+        Dispatched::Queued {
+            group: "eu".parse().expect("the test group name is valid"),
+            queue_expires_at,
+        }
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Members {
+                op: fixture.admitted.op.clone()
+            },
+            FakeCall::Dispatch {
+                call_id: fixture.admitted.call_id,
+                spec: DispatchSpec {
+                    target: Target::Group {
+                        branch: Branch::Unicast,
+                        group: "eu".parse().expect("the test group name is valid"),
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at,
+                    avoid_session: None,
+                    collect: None,
+                },
+            },
+        ]
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn the_queue_expiry_of_a_dispatch_carries_the_claim_grace_from_backend_time() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+    fixture
+        .local
+        .advance(Duration::from_secs(7))
+        .expect("the test clock stays in range");
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    let expected =
+        Ts::try_from(fixture.admitted.admitted_at.unix_micros() + 7_000_000 + CLAIM_GRACE_MICROS)
+            .expect("the test instant is valid");
+    assert_eq!(
+        dispatched,
+        Dispatched::Queued {
+            group: "eu".parse().expect("the test group name is valid"),
+            queue_expires_at: expected,
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_queue_expiry_never_falls_before_the_wait_of_the_call_ends() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+    let admitted_later = AdmittedCall {
+        admitted_at: Ts::try_from(fixture.admitted.admitted_at.unix_micros() + 3_600_000_000)
+            .expect("the test instant is valid"),
+        ..fixture.admitted.clone()
+    };
+    let call = DispatchableCall::admitted(&admitted_later).expect("the call is dispatchable");
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&call)
+        .await
+        .expect("the call is dispatched");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Queued {
+            group: "eu".parse().expect("the test group name is valid"),
+            queue_expires_at: admitted_later.admitted_at,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_call_without_a_live_registration_ends_its_attempt_no_responders() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 0, 9)]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the attempt ends with its pre-claim outcome");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Members {
+                op: fixture.admitted.op.clone()
+            },
+            FakeCall::Resolve(resolution(
+                fixture.admitted.call_id,
+                OutcomeCode::NoResponders
+            )),
+        ]
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Completed)
+    );
+    assert_eq!(
+        fixture.backend.expiry_entry(
+            ExpiryKind::Dispatch,
+            &ExpirySubject::Call(fixture.admitted.call_id)
+        ),
+        None,
+        "the transition out of ADMITTED removes the watchdog entry"
+    );
+}
+
+#[tokio::test]
+async fn a_call_whose_groups_advertise_no_credits_ends_its_attempt_overloaded() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 0)]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the attempt ends with its pre-claim outcome");
+
+    assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Overloaded));
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Members {
+                op: fixture.admitted.op.clone()
+            },
+            FakeCall::Resolve(resolution(
+                fixture.admitted.call_id,
+                OutcomeCode::Overloaded
+            )),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_targeted_call_whose_group_has_no_live_registration_ends_its_attempt_no_responders() {
+    let fixture = fixture(PINNED).await;
+    assert_eq!(
+        fixture.admitted.selection,
+        GroupSelection::Targeted("tenant-acme".parse().expect("the test group name is valid")),
+        "the targeted op pins the call to the group it computes"
+    );
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 3, 9)]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the attempt ends with its pre-claim outcome");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+}
+
+#[tokio::test]
+async fn a_dispatch_the_backend_finds_stale_changes_nothing() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+    fixture.backend.script_dispatches([TransitionReply::Stale]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("a stale dispatch is not a failure");
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Admitted)
+    );
+}
+
+#[tokio::test]
+async fn a_pre_claim_outcome_the_backend_finds_stale_changes_nothing() {
+    let fixture = fixture(CREATE).await;
+    fixture.backend.script_resolves([TransitionReply::Stale]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("a stale resolution is not a failure");
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Admitted)
+    );
+}
+
+#[tokio::test]
+async fn a_membership_the_node_cannot_read_leaves_the_call_to_the_watchdog() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .script_members([TransitionReply::NotExecuted]);
+
+    let failed = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await;
+
+    assert!(
+        matches!(failed, Err(DispatchError::Backend(_))),
+        "{failed:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Admitted)
+    );
+    assert!(
+        fixture
+            .backend
+            .expiry_entry(
+                ExpiryKind::Dispatch,
+                &ExpirySubject::Call(fixture.admitted.call_id)
+            )
+            .is_some(),
+        "the call keeps its watchdog entry"
+    );
+}
+
+#[tokio::test]
+async fn a_dispatch_the_backend_never_applied_leaves_the_call_to_the_watchdog() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+    fixture
+        .backend
+        .script_dispatches([TransitionReply::NotExecuted]);
+
+    let failed = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await;
+
+    assert!(
+        matches!(failed, Err(DispatchError::Backend(_))),
+        "{failed:?}"
+    );
+    assert!(
+        fixture
+            .backend
+            .expiry_entry(
+                ExpiryKind::Dispatch,
+                &ExpirySubject::Call(fixture.admitted.call_id)
+            )
+            .is_some(),
+        "the call keeps its watchdog entry"
+    );
+}
+
+#[tokio::test]
+async fn a_queue_expiry_beyond_the_largest_instant_is_refused() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(LOCAL_START_MICROS).expect("the test instant is valid"),
+    ));
+    let backend_time = Arc::new(ManualClock::new(
+        Ts::try_from(i64::MAX - CLAIM_GRACE_MICROS).expect("the test instant is valid"),
+    ));
+    let fixture = fixture_with_clocks(CREATE, local, backend_time).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+
+    let refused = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await;
+
+    assert_eq!(
+        refused,
+        Err(DispatchError::QueueExpiryUnrepresentable {
+            call_id: fixture.admitted.call_id
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_watchdog_dispatches_a_call_whose_node_never_did() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+    let entry = expired(&fixture);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the watchdog dispatches the call");
+
+    assert!(
+        matches!(dispatched, Dispatched::Queued { .. }),
+        "{dispatched:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    let acknowledged = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .any(|call| matches!(call, FakeCall::AckExpired { .. }));
+    assert!(
+        !acknowledged,
+        "the dispatch removes the entry, so the watchdog does not acknowledge it"
+    );
+}
+
+#[tokio::test]
+async fn the_watchdog_ends_the_attempt_of_a_call_without_responders() {
+    let fixture = fixture(CREATE).await;
+    let entry = expired(&fixture);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the watchdog ends the attempt");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Completed)
+    );
+}
+
+#[tokio::test]
+async fn a_call_never_stays_admitted_once_the_watchdog_has_run() {
+    let memberships = [
+        ("a group with credits", vec![group("eu", 2, 4)]),
+        ("a group without credits", vec![group("eu", 2, 0)]),
+        ("no live registration", Vec::new()),
+    ];
+
+    for (what, members) in memberships {
+        let fixture = fixture(CREATE).await;
+        fixture.backend.set_members(&fixture.admitted.op, members);
+        let entry = expired(&fixture);
+
+        dispatcher(&fixture, first())
+            .dispatch_due(&entry, fixture.admitted.call_id)
+            .await
+            .expect("the watchdog runs the dispatch algorithm");
+
+        assert_ne!(
+            fixture.backend.state_of(&fixture.admitted.call_id),
+            Some(CallState::Admitted),
+            "{what} leaves the call out of ADMITTED"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_watchdog_acknowledges_the_entry_of_a_call_that_is_no_longer_admitted() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+    let entry = expired(&fixture);
+    dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+    fixture.backend.take_calls();
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the watchdog has nothing to do");
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.admitted.call_id
+            },
+            FakeCall::AckExpired {
+                kind: ExpiryKind::Dispatch,
+                ids: vec![entry],
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_watchdog_acknowledges_the_entry_of_a_call_that_no_longer_exists() {
+    let fixture = fixture(CREATE).await;
+    let entry = expired(&fixture);
+    let gone = CallId::generate();
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_due(&entry, gone)
+        .await
+        .expect("the watchdog has nothing to do");
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call { call_id: gone },
+            FakeCall::AckExpired {
+                kind: ExpiryKind::Dispatch,
+                ids: vec![entry],
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_watchdog_refuses_a_targeted_call_whose_group_its_record_does_not_keep() {
+    let fixture = fixture(PINNED).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("tenant-acme", 2, 4)]);
+    let entry = expired(&fixture);
+
+    let refused = dispatcher(&fixture, first())
+        .dispatch_due(&entry, fixture.admitted.call_id)
+        .await;
+
+    assert_eq!(
+        refused,
+        Err(DispatchError::NotDispatchable(
+            NotDispatchable::GroupSelection {
+                call_id: fixture.admitted.call_id,
+                error: GroupSelectionError::TargetGroupUnknown,
+            }
+        ))
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Admitted),
+        "the call waits for its deadline instead"
+    );
+    let acknowledged = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .any(|call| matches!(call, FakeCall::AckExpired { .. }));
+    assert!(!acknowledged, "the entry is not acknowledged");
+}
+
+#[tokio::test]
+async fn the_watchdog_refuses_a_record_whose_op_is_not_an_op_id() {
+    let fixture = fixture(CREATE).await;
+    let entry = expired(&fixture);
+    let mut record = fixture
+        .backend
+        .call(&fixture.admitted.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the admitted call has a record");
+    record.init.op_id = "Orders".to_owned();
+    fixture.backend.set_record(fixture.admitted.call_id, record);
+    fixture.backend.take_calls();
+
+    let refused = dispatcher(&fixture, first())
+        .dispatch_due(&entry, fixture.admitted.call_id)
+        .await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(DispatchError::NotDispatchable(
+                NotDispatchable::OpNotAnOpId { .. }
+            ))
+        ),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_admission_hands_the_dispatch_the_instant_it_admitted_the_call() {
+    let fixture = fixture(CREATE).await;
+
+    assert_eq!(
+        fixture.admitted.admitted_at.unix_micros(),
+        LOCAL_START_MICROS + i64::try_from(BACKEND_AHEAD.as_micros()).expect("the offset fits"),
+        "the call was admitted at Backend time"
+    );
+    assert_eq!(
+        fixture.admitted.deadline.unix_micros(),
+        fixture.admitted.admitted_at.unix_micros() + 30_000_000,
+        "its deadline is its timeout after that"
+    );
+}

@@ -1,0 +1,332 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    CallState, ExpirySubject, GroupInfo, Next, Resolve, ResolveReason, ResolveTarget,
+};
+use ostrel_backend::{Backend as _, Clock, ManualClock};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
+
+use super::*;
+use crate::admission::caller::CallerAuth;
+use crate::admission::caller_options::CallOptions;
+use crate::admission::{AdmissionPipeline, AdmissionRequest};
+use crate::dispatch::{Dispatched, Dispatcher, GroupDraw};
+use crate::node_clock::NodeClock;
+use crate::test_backend::{FakeBackend, FakeCall, TransitionReply};
+use crate::test_support::{
+    LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults, backend_clock, cel_compiler,
+    client_auth, config, create_order_payload, listener, local_clock, orders_revision,
+    synced_revisions, system_time, tenant_expression,
+};
+
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+
+/// A node whose call waits in the queue of `eu`, unclaimed.
+struct Fixture {
+    backend: FakeBackend,
+    clock: Arc<ManualClock>,
+    call_id: CallId,
+    op: OpId,
+    attempt: AttemptRef,
+    entry: ExpiryId,
+}
+
+fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
+    GroupInfo {
+        group: name.parse().expect("the test group name is valid"),
+        live_registrations,
+        advertised_credits,
+    }
+}
+
+async fn queued() -> Fixture {
+    let backend_time = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&backend_time));
+    backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let local = local_clock();
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .expect("the fake Backend answers its time");
+    let cel = cel_compiler();
+    let node_id = NodeId::generate();
+    let admitted = AdmissionPipeline::new(
+        &backend,
+        &latest,
+        &clock,
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &cel,
+        &config().metadata,
+        &config().housekeeping,
+        &[],
+        node_id,
+    )
+    .admit(AdmissionRequest {
+        op: CREATE.to_owned(),
+        listener: listener("internal"),
+        client_token: Some(access_token(
+            "orders-app",
+            system_time(Ts::try_from(LOCAL_START_MICROS).expect("the test instant is valid")),
+        )),
+        user_token: None,
+        payload: Some(create_order_payload(2)),
+        type_name: None,
+        metadata: BTreeMap::new(),
+        options: CallOptions::default(),
+        node_id,
+        trace: TraceContext::default(),
+    })
+    .await
+    .expect("the test call is admitted");
+    backend.set_members(&admitted.op, vec![group("eu", 2, 4)]);
+    let dispatched = Dispatcher::new(
+        &backend,
+        &clock,
+        &config().housekeeping,
+        GroupDraw { below: &|_bound| 0 },
+    )
+    .dispatch(
+        &DispatchableCall::admitted(&admitted).expect("the admitted test call is dispatchable"),
+    )
+    .await
+    .expect("the test call is dispatched");
+    assert!(
+        matches!(dispatched, Dispatched::Queued { .. }),
+        "{dispatched:?}"
+    );
+    let attempt = AttemptRef {
+        call_id: admitted.call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    let (entry, _) = backend
+        .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(attempt.clone()))
+        .expect("a queued invocation has a Queue entry");
+    backend.take_calls();
+    Fixture {
+        backend,
+        clock: backend_time,
+        call_id: admitted.call_id,
+        op: admitted.op.clone(),
+        attempt,
+        entry,
+    }
+}
+
+fn expiry(call_id: CallId, code: OutcomeCode) -> Resolve {
+    Resolve {
+        reason: ResolveReason::QueueExpired {
+            outcome: Outcome {
+                code: code.into(),
+                ..Outcome::default()
+            },
+        },
+        target: ResolveTarget::Attempt(AttemptRef {
+            call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        }),
+        next: Next::Final,
+    }
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_ends_its_attempt_overloaded_while_its_op_has_a_live_registration()
+{
+    let fixture = queued().await;
+
+    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
+        .await
+        .expect("the queue expiry ends the attempt");
+
+    assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::Overloaded));
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            FakeCall::Members {
+                op: fixture.op.clone()
+            },
+            FakeCall::Resolve(expiry(fixture.call_id, OutcomeCode::Overloaded)),
+        ]
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Completed)
+    );
+    assert_eq!(
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(Outcome {
+            code: OutcomeCode::Overloaded.into(),
+            ..Outcome::default()
+        }),
+        "the Backend fills in the call id, the attempts made and whether the call executed"
+    );
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_ends_its_attempt_no_responders_without_a_live_registration() {
+    let fixture = queued().await;
+    fixture
+        .backend
+        .set_members(&fixture.op, vec![group("eu", 0, 4)]);
+
+    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
+        .await
+        .expect("the queue expiry ends the attempt");
+
+    assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::NoResponders));
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            FakeCall::Members {
+                op: fixture.op.clone()
+            },
+            FakeCall::Resolve(expiry(fixture.call_id, OutcomeCode::NoResponders)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_past_the_deadline_leaves_the_outcome_to_the_deadline() {
+    let fixture = queued().await;
+    fixture
+        .clock
+        .advance(Duration::from_secs(31))
+        .expect("the test clock stays in range");
+
+    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
+        .await
+        .expect("the queue expiry leaves the call alone");
+
+    assert_eq!(expired, QueueExpiry::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            FakeCall::Members {
+                op: fixture.op.clone()
+            },
+            FakeCall::Resolve(expiry(fixture.call_id, OutcomeCode::Overloaded)),
+            FakeCall::AckExpired {
+                kind: ExpiryKind::Queue,
+                ids: vec![fixture.entry.clone()],
+            },
+        ],
+        "nothing else is written once the deadline decides"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Queued)
+    );
+    assert_eq!(fixture.backend.outcome_of(&fixture.call_id), None);
+}
+
+#[tokio::test]
+async fn the_queue_expiry_of_a_call_that_no_longer_exists_acknowledges_its_entry() {
+    let fixture = queued().await;
+    let gone = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+
+    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &gone)
+        .await
+        .expect("the queue expiry has nothing to do");
+
+    assert_eq!(expired, QueueExpiry::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: gone.call_id
+            },
+            FakeCall::AckExpired {
+                kind: ExpiryKind::Queue,
+                ids: vec![fixture.entry.clone()],
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_queue_expiry_whose_invocation_moved_on_acknowledges_its_entry() {
+    let fixture = queued().await;
+    fixture.backend.script_resolves([TransitionReply::Stale]);
+
+    let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
+        .await
+        .expect("the queue expiry has nothing to do");
+
+    assert_eq!(expired, QueueExpiry::Stale);
+    let acknowledged = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .any(|call| matches!(call, FakeCall::AckExpired { .. }));
+    assert!(acknowledged, "the entry is acknowledged");
+}
+
+#[tokio::test]
+async fn a_membership_the_node_cannot_read_leaves_the_entry_to_the_next_reaper() {
+    let fixture = queued().await;
+    fixture
+        .backend
+        .script_members([TransitionReply::NotExecuted]);
+
+    let failed = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt).await;
+
+    assert!(
+        matches!(failed, Err(QueueExpiryError::Backend(_))),
+        "{failed:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Queued)
+    );
+    assert!(
+        fixture
+            .backend
+            .expiry_entry(
+                ExpiryKind::Queue,
+                &ExpirySubject::Attempt(fixture.attempt.clone())
+            )
+            .is_some(),
+        "the invocation keeps its Queue entry"
+    );
+}
+
+#[tokio::test]
+async fn a_queue_expiry_of_a_record_whose_op_is_not_an_op_id_is_refused() {
+    let fixture = queued().await;
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the queued call has a record");
+    record.init.op_id = "Orders".to_owned();
+    fixture.backend.set_record(fixture.call_id, record);
+
+    let refused = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt).await;
+
+    assert_eq!(
+        refused,
+        Err(QueueExpiryError::OpNotAnOpId {
+            call_id: fixture.call_id,
+            named: "Orders".to_owned(),
+            error: ostrel_proto::identifiers::OpIdError::MissingMethodSeparator,
+        })
+    );
+}
