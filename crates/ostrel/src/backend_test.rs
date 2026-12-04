@@ -1,7 +1,6 @@
 use std::ffi::OsString;
 use std::io;
 
-use ostrel_backend::Backend as _;
 use ostrel_backend_redis::LAYOUT_VERSION;
 use ostrel_config::{BackendConfig, BackendKind, ClusterConfig, SecretSource};
 
@@ -29,6 +28,9 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
+control:
+  ui:
+    enabled: false
 ",
     )
     .expect("the fixture's config parses")
@@ -74,8 +76,12 @@ async fn the_in_memory_backend_is_opened_at_the_layout_this_node_requires() {
 
     assert_eq!(opened.kind, BackendKind::Memory);
     assert_eq!(
-        opened.backend.layout_version().await,
-        Ok(Some(LAYOUT_VERSION)),
+        opened
+            .backend
+            .layout_version()
+            .await
+            .expect("the layout reads"),
+        Some(LAYOUT_VERSION),
         "its layout lives in this process, so opening it writes the layout"
     );
 }
@@ -84,11 +90,12 @@ async fn the_in_memory_backend_is_opened_at_the_layout_this_node_requires() {
 async fn a_redis_whose_url_cannot_be_read_is_refused_before_a_connection_is_tried() {
     let error = open(&redis(), &NOTHING)
         .await
-        .expect_err("the url cannot be read");
+        .err()
+        .expect("the url cannot be read");
 
     assert_eq!(
         error.to_string(),
-        "the backend settings are unusable: the url secret: environment variable `OSTREL_REDIS_URL` is not set"
+        "the backend settings are unusable: cannot read backend.redis.url"
     );
 }
 
@@ -96,7 +103,8 @@ async fn a_redis_whose_url_cannot_be_read_is_refused_before_a_connection_is_trie
 async fn a_redis_nothing_listens_on_cannot_be_reached() {
     let error = open(&redis(), &PLAIN_URL)
         .await
-        .expect_err("nothing listens there");
+        .err()
+        .expect("nothing listens there");
 
     assert!(
         error
@@ -108,8 +116,7 @@ async fn a_redis_nothing_listens_on_cannot_be_reached() {
 
 #[test]
 fn a_redis_without_tls_is_set_up_with_the_warning_that_says_so() {
-    let (_settings, warning) =
-        redis_settings(&redis_config(), &PLAIN_URL).expect("the url reads");
+    let (_settings, warning) = redis_settings(&redis_config(), &PLAIN_URL).expect("the url reads");
 
     assert_eq!(
         warning,
@@ -119,26 +126,38 @@ fn a_redis_without_tls_is_set_up_with_the_warning_that_says_so() {
 
 #[test]
 fn a_redis_over_tls_is_set_up_without_a_warning() {
-    let (_settings, warning) =
-        redis_settings(&redis_config(), &TLS_URL).expect("the url reads");
+    let (_settings, warning) = redis_settings(&redis_config(), &TLS_URL).expect("the url reads");
 
     assert_eq!(warning, None);
 }
 
 #[tokio::test]
 async fn migrating_leaves_the_backend_at_the_layout_this_node_requires() {
-    let opened = open(&memory(), &NOTHING).await.expect("it opens");
+    let opened = open(&memory(), &NOTHING)
+        .await
+        .expect("the in-memory backend opens");
 
-    assert_eq!(migrate(opened.backend.as_ref()).await, Ok(LAYOUT_VERSION));
+    assert_eq!(
+        migrate(opened.backend.as_ref())
+            .await
+            .expect("the layout is written"),
+        LAYOUT_VERSION
+    );
 }
 
 #[tokio::test]
 async fn migrating_twice_migrates_once() {
-    let opened = open(&memory(), &NOTHING).await.expect("it opens");
+    let opened = open(&memory(), &NOTHING)
+        .await
+        .expect("the in-memory backend opens");
 
-    let first = migrate(opened.backend.as_ref()).await;
-    let again = migrate(opened.backend.as_ref()).await;
+    let first = migrate(opened.backend.as_ref())
+        .await
+        .expect("the layout is written");
+    let again = migrate(opened.backend.as_ref())
+        .await
+        .expect("the layout is written again");
 
-    assert_eq!(first, Ok(LAYOUT_VERSION));
+    assert_eq!(first, LAYOUT_VERSION);
     assert_eq!(again, first);
 }

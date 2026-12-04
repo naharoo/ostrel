@@ -1,3 +1,89 @@
+//! The Backend a node opens from its config, and the data layout it requires of it.
+
+use std::sync::Arc;
+
+use ostrel_backend::{Backend, BackendError, SystemClock};
+use ostrel_backend_memory::MemoryBackend;
+use ostrel_backend_redis::{
+    ConnectError, LAYOUT_VERSION, RedisBackend, RedisSettings, SettingsError,
+};
+use ostrel_config::{BackendConfig, BackendKind, RedisConfig, SecretSource};
+
+/// Why a node cannot work with the Backend its config names.
+#[derive(Debug, thiserror::Error)]
+pub enum BackendOpenError {
+    #[error("the backend settings are unusable: {0}")]
+    Settings(#[from] SettingsError),
+    #[error("the backend cannot be reached: {0}")]
+    Unreachable(#[from] ConnectError),
+    #[error("`backend.kind` is {kind} but the `backend.{kind}` section is missing")]
+    SectionMissing { kind: BackendKind },
+    #[error("the backend's data layout cannot be written: {0}")]
+    Unmigratable(#[from] BackendError),
+}
+
+/// The Backend of one node, with which adapter answered: the in-memory one serves a single node, which the
+/// node says so about and which decides whether it warns about it for as long as it runs.
+pub struct OpenedBackend {
+    pub backend: Box<dyn Backend>,
+    pub kind: BackendKind,
+}
+
+/// The Redis settings of the `backend.redis` section, with the warning a node logs about how its
+/// connections to Redis travel, if that is worth a warning.
+fn redis_settings(
+    config: &RedisConfig,
+    secrets: &SecretSource<'_>,
+) -> Result<(RedisSettings, Option<&'static str>), BackendOpenError> {
+    let settings = RedisSettings::from_config(config, secrets)?;
+    let warning = settings.transport().warning();
+    Ok((settings, warning))
+}
+
+/// Opens the Backend the config names.
+///
+/// The in-memory Backend's layout lives in this process and no Job could have written it, so opening it
+/// migrates it; every other Backend is migrated by `ostrel migrate` before a node runs.
+pub async fn open(
+    config: &BackendConfig,
+    secrets: &SecretSource<'_>,
+) -> Result<OpenedBackend, BackendOpenError> {
+    let backend: Box<dyn Backend> = match config.kind {
+        BackendKind::Memory => {
+            let backend = MemoryBackend::new(Arc::new(SystemClock));
+            backend.migrate(LAYOUT_VERSION).await?;
+            Box::new(backend)
+        }
+        BackendKind::Redis => {
+            let redis = config
+                .redis
+                .as_ref()
+                .ok_or(BackendOpenError::SectionMissing {
+                    kind: BackendKind::Redis,
+                })?;
+            let (settings, warning) = redis_settings(redis, secrets)?;
+            if let Some(warning) = warning {
+                tracing::warn!("{warning}");
+            }
+            Box::new(RedisBackend::connect(settings).await?)
+        }
+    };
+    Ok(OpenedBackend {
+        backend,
+        kind: config.kind,
+    })
+}
+
+/// Writes the data layout this node requires, and answers the layout the Backend is at. Migrating a Backend
+/// that is already at the layout changes nothing.
+pub async fn migrate(backend: &dyn Backend) -> Result<u32, BackendError> {
+    backend.migrate(LAYOUT_VERSION).await?;
+    backend
+        .layout_version()
+        .await
+        .map(Option::unwrap_or_default)
+}
+
 #[cfg(test)]
 #[path = "backend_test.rs"]
 mod backend_test;

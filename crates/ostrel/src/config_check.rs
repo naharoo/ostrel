@@ -1,3 +1,429 @@
+//! Everything a node checks about its cluster config, and everything it derives from one that holds.
+//!
+//! `ostrel config check` and the first step of a node's startup run exactly this: the structural rules, the
+//! cluster Op Policy, every expression against its own environment, and the secret references. Every check
+//! runs, so one run names every problem the config has.
+
+use std::fmt;
+use std::path::Path;
+
+use ostrel_auth::authz::{AuthzDefaultRules, AuthzDefaultsError};
+use ostrel_auth::cel::{
+    CelCompiler, CelEnvironment, CelLimits, CelLimitsError, CompileError, RequestSchema,
+};
+use ostrel_auth::client::{
+    Federation, FederationSetupError, HttpJwksFetcher, JwksFetcherBuildError, JwksRefreshPolicy,
+    JwksRefreshPolicyError, JwksSource,
+};
+use ostrel_auth::control::{ControlAuth, ControlRoleError};
+use ostrel_auth::tenancy::{TenancyError, TenantExpression};
+use ostrel_auth::token_issuers::{TokenIssuers, TokenIssuersSetupError};
+use ostrel_config::{ClusterConfig, JwksConfig, LoadError, SecretSource, TokenIssuer, Violation};
+use ostrel_registry::op_policy::{ClusterPolicy, ClusterPolicyProblem};
+use ostrel_registry::pipeline::{Ownership, OwnershipRuleError};
+
+use crate::backend;
+use crate::secrets::{SecretProblem, unreadable_secrets};
+
+/// Whether a check reads the config's `*_env` and `*_file` references; `--no-secrets` does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Secrets {
+    Resolve,
+    Skip,
+}
+
+/// Whether a check contacts the Backend; only `--with-backend` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendReach {
+    Contact,
+    Skip,
+}
+
+/// An expression of the config that does not compile, at the config key that set it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{key}: {source}")]
+pub struct ExpressionProblem {
+    pub key: String,
+    #[source]
+    pub source: CompileError,
+}
+
+/// One way a cluster config is wrong. Every variant names the config key it concerns.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigProblem {
+    #[error(transparent)]
+    Unreadable(#[from] LoadError),
+    #[error("{0}")]
+    Structural(Violation),
+    #[error("{0}")]
+    Policy(ClusterPolicyProblem),
+    #[error(transparent)]
+    CelLimits(#[from] CelLimitsError),
+    #[error(transparent)]
+    AuthzDefaults(#[from] AuthzDefaultsError),
+    #[error(transparent)]
+    Tenancy(#[from] TenancyError),
+    #[error(transparent)]
+    ControlRoles(#[from] ControlRoleError),
+    #[error(transparent)]
+    Ownership(#[from] OwnershipRuleError),
+    #[error(transparent)]
+    TokenIssuers(#[from] TokenIssuersSetupError),
+    #[error(transparent)]
+    Federation(#[from] FederationSetupError),
+    #[error(transparent)]
+    KeySetFetcher(#[from] JwksFetcherBuildError),
+    #[error(transparent)]
+    KeySetRefresh(#[from] JwksRefreshPolicyError),
+    #[error(transparent)]
+    Expression(#[from] ExpressionProblem),
+    #[error(transparent)]
+    Secret(#[from] SecretProblem),
+    #[error(transparent)]
+    Backend(#[from] backend::BackendOpenError),
+}
+
+impl PartialEq for ConfigProblem {
+    /// Problems are compared by what they say, which is what a reader of a `config check` run sees.
+    fn eq(&self, other: &Self) -> bool {
+        self.to_string() == other.to_string()
+    }
+}
+
+/// Every problem one cluster config has, in the order the checks found them. Never empty.
+#[derive(Debug)]
+pub struct ConfigProblems(Vec<ConfigProblem>);
+
+impl ConfigProblems {
+    /// Never empty.
+    pub fn problems(&self) -> &[ConfigProblem] {
+        &self.0
+    }
+}
+
+impl fmt::Display for ConfigProblems {
+    /// One problem per line, so that a run's output is read and grepped line by line.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut problems = self.0.iter();
+        if let Some(first) = problems.next() {
+            write!(f, "{first}")?;
+        }
+        problems.try_for_each(|problem| write!(f, "\n{problem}"))
+    }
+}
+
+impl std::error::Error for ConfigProblems {}
+
+/// Everything a node derives from a config that holds: the config itself, the compiler every expression of
+/// the cluster was checked with, the cluster Op Policy, and the auth the cluster configured.
+///
+/// What needs a secret's value rather than its presence — the signing keys, the client registry — is not
+/// here: `config check` resolves the references without reading what they hold.
+pub struct CheckedConfig {
+    pub config: ClusterConfig,
+    pub cel: CelCompiler,
+    pub policy: ClusterPolicy,
+    pub authz_defaults: AuthzDefaultRules,
+    pub tenant: TenantExpression,
+    pub federation: Federation,
+    /// The issuers of on-behalf-of user tokens; none when `auth.user` is unset.
+    pub user_tokens: Option<TokenIssuers>,
+    /// The control-plane auth; none when `auth.control` is unset.
+    pub control: Option<ControlAuth>,
+    pub ownership: Ownership,
+}
+
+impl CheckedConfig {
+    /// Checks everything about the config and derives what a node needs from it, or reports every problem.
+    pub fn of(
+        config: ClusterConfig,
+        secrets: Secrets,
+        source: &SecretSource<'_>,
+    ) -> Result<Self, ConfigProblems> {
+        let mut problems = Vec::new();
+        problems.extend(structural_problems(&config));
+        if secrets == Secrets::Resolve {
+            problems.extend(
+                unreadable_secrets(&config, source)
+                    .into_iter()
+                    .map(ConfigProblem::Secret),
+            );
+        }
+        let limits = CelLimits::try_from(&config.auth.cel);
+        let cel = match limits {
+            Ok(limits) => CelCompiler::new(limits),
+            Err(unusable) => {
+                problems.push(unusable.into());
+                return Err(ConfigProblems(problems));
+            }
+        };
+        let authz_defaults = pushed(
+            AuthzDefaultRules::compile(&cel, &config.auth.authz),
+            &mut problems,
+        );
+        let tenant = pushed(
+            TenantExpression::compile(&cel, &config.tenancy),
+            &mut problems,
+        );
+        let control = pushed(control_auth(&config, &cel), &mut problems);
+        let ownership = pushed(
+            Ownership::compile(&config.registry.ownership, &cel).map_err(ConfigProblem::from),
+            &mut problems,
+        );
+        let user_tokens = pushed(user_tokens(&config, &cel), &mut problems);
+        let federation = pushed(federation(&config, &cel), &mut problems);
+        let policy = match ClusterPolicy::from_config(&config) {
+            Ok(policy) => Some(policy),
+            Err(error) => {
+                problems.extend(error.problems().iter().cloned().map(ConfigProblem::Policy));
+                None
+            }
+        };
+        problems.extend(cluster_expression_problems(&config, &cel));
+        if problems.is_empty()
+            && let (
+                Some(authz_defaults),
+                Some(tenant),
+                Some(control),
+                Some(ownership),
+                Some(user_tokens),
+                Some(federation),
+                Some(policy),
+            ) = (
+                authz_defaults,
+                tenant,
+                control,
+                ownership,
+                user_tokens,
+                federation,
+                policy,
+            )
+        {
+            return Ok(Self {
+                config,
+                cel,
+                policy,
+                authz_defaults,
+                tenant,
+                federation,
+                user_tokens,
+                control,
+                ownership,
+            });
+        }
+        Err(ConfigProblems(problems))
+    }
+}
+
+/// Keeps what was derived, or remembers why it could not be.
+fn pushed<T, E: Into<ConfigProblem>>(
+    derived: Result<T, E>,
+    problems: &mut Vec<ConfigProblem>,
+) -> Option<T> {
+    match derived {
+        Ok(derived) => Some(derived),
+        Err(problem) => {
+            problems.push(problem.into());
+            None
+        }
+    }
+}
+
+fn structural_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {
+    let Err(violations) = config.validate() else {
+        return Vec::new();
+    };
+    violations
+        .violations()
+        .iter()
+        .cloned()
+        .map(ConfigProblem::Structural)
+        .collect()
+}
+
+fn control_auth(
+    config: &ClusterConfig,
+    cel: &CelCompiler,
+) -> Result<Option<ControlAuth>, ConfigProblem> {
+    let Some(control) = &config.auth.control else {
+        return Ok(None);
+    };
+    let issuers = trusted_issuers(&control.issuers, &JwksConfig::default())?;
+    let refresh = refresh_policy(&JwksConfig::default())?;
+    Ok(Some(
+        ControlAuth::new(
+            TokenIssuers::new(issuers, cel, refresh)?,
+            &control.roles,
+            cel,
+        )
+        .map_err(ConfigProblem::ControlRoles)?,
+    ))
+}
+
+fn user_tokens(
+    config: &ClusterConfig,
+    cel: &CelCompiler,
+) -> Result<Option<TokenIssuers>, ConfigProblem> {
+    let Some(user) = &config.auth.user else {
+        return Ok(None);
+    };
+    let issuers = trusted_issuers(&user.issuers, &user.jwks)?;
+    Ok(Some(TokenIssuers::new(
+        issuers,
+        cel,
+        refresh_policy(&user.jwks)?,
+    )?))
+}
+
+/// Pairs every configured issuer with the fetcher of its key set. Building a fetcher fetches nothing.
+fn trusted_issuers(
+    issuers: &[TokenIssuer],
+    jwks: &JwksConfig,
+) -> Result<Vec<(TokenIssuer, ostrel_auth::client::FetchKeySet)>, ConfigProblem> {
+    issuers
+        .iter()
+        .map(|issuer| {
+            let fetcher = HttpJwksFetcher::new(
+                JwksSource {
+                    issuer: issuer.issuer.clone(),
+                    jwks_uri: issuer.jwks_uri.clone(),
+                    ca_certificate_pem: None,
+                    bearer_token_file: None,
+                },
+                jwks.fetch_timeout.as_duration(),
+            )
+            .map_err(ConfigProblem::KeySetFetcher)?;
+            Ok((issuer.clone(), fetcher.into_fetch_key_set()))
+        })
+        .collect()
+}
+
+fn federation(config: &ClusterConfig, cel: &CelCompiler) -> Result<Federation, ConfigProblem> {
+    let Some(client) = &config.auth.client else {
+        return Federation::new(Vec::new(), cel, refresh_policy(&JwksConfig::default())?)
+            .map_err(ConfigProblem::Federation);
+    };
+    let jwks = config
+        .auth
+        .user
+        .as_ref()
+        .map_or_else(JwksConfig::default, |user| user.jwks.clone());
+    let entries = client
+        .federation
+        .iter()
+        .map(|entry| {
+            let fetcher =
+                HttpJwksFetcher::for_federation_entry(entry, jwks.fetch_timeout.as_duration())
+                    .map_err(ConfigProblem::KeySetFetcher)?;
+            Ok((entry.clone(), fetcher.into_fetch_key_set()))
+        })
+        .collect::<Result<Vec<_>, ConfigProblem>>()?;
+    Federation::new(entries, cel, refresh_policy(&jwks)?).map_err(ConfigProblem::Federation)
+}
+
+fn refresh_policy(jwks: &JwksConfig) -> Result<JwksRefreshPolicy, ConfigProblem> {
+    JwksRefreshPolicy::new(
+        jwks.refresh_interval.as_duration(),
+        jwks.min_refetch_interval.as_duration(),
+    )
+    .map_err(ConfigProblem::KeySetRefresh)
+}
+
+/// The expressions of the cluster's own layers, which no other component compiles: the quota keys the
+/// cluster defines and the `defaults.op_policy` expressions every op inherits.
+fn cluster_expression_problems(config: &ClusterConfig, cel: &CelCompiler) -> Vec<ConfigProblem> {
+    let defaults = &config.defaults.op_policy;
+    let scope = defaults.idempotency.scope.as_ref().map(|scope| {
+        (
+            "defaults.op_policy.idempotency.scope",
+            CelEnvironment::Scope,
+            scope,
+        )
+    });
+    let target = defaults.group_selection.target.as_ref().map(|target| {
+        (
+            "defaults.op_policy.group_selection.target",
+            CelEnvironment::GroupTarget(RequestSchema::Unavailable),
+            target,
+        )
+    });
+    scope
+        .into_iter()
+        .chain(target)
+        .map(|(key, environment, expression)| (key.to_owned(), environment, expression))
+        .chain(config.quotas.iter().enumerate().map(|(index, quota)| {
+            (
+                format!("quotas[{index}].key"),
+                CelEnvironment::QuotaKey(RequestSchema::Unavailable),
+                &quota.key,
+            )
+        }))
+        .filter_map(|(key, environment, expression)| {
+            cel.compile_config_expression::<String>(environment, expression.as_str())
+                .err()
+                .map(|source| ConfigProblem::Expression(ExpressionProblem { key, source }))
+        })
+        .collect()
+}
+
+/// Reaches the Backend the config names, which `config check --with-backend` does and nothing else does.
+/// Only reachability is checked: the data layout is written by the `ostrel migrate` Job, which runs after
+/// the config is applied.
+pub async fn reach_backend(
+    config: &ClusterConfig,
+    source: &SecretSource<'_>,
+) -> Result<(), ConfigProblem> {
+    let opened = backend::open(&config.backend, source).await?;
+    opened
+        .backend
+        .now()
+        .await
+        .map(|_at| ())
+        .map_err(|error| ConfigProblem::Backend(backend::BackendOpenError::Unmigratable(error)))
+}
+
+/// The config file at `path`, checked as `config check` checks it, with everything a node derives from it.
+/// `serve`, `migrate` and `config check` all start here.
+pub fn checked(
+    path: &Path,
+    secrets: Secrets,
+    source: &SecretSource<'_>,
+) -> Result<CheckedConfig, ConfigProblems> {
+    CheckedConfig::of(read(path)?, secrets, source)
+}
+
+/// `ostrel config check`: everything that can be wrong with the config file at `path`.
+pub async fn check(
+    path: &Path,
+    secrets: Secrets,
+    reach: BackendReach,
+    source: &SecretSource<'_>,
+) -> Result<(), ConfigProblems> {
+    let checked = checked(path, secrets, source)?;
+    if reach == BackendReach::Contact
+        && let Err(problem) = reach_backend(&checked.config, source).await
+    {
+        return Err(ConfigProblems(vec![problem]));
+    }
+    Ok(())
+}
+
+/// Reads and parses the config file, which nothing else can be checked without.
+fn read(path: &Path) -> Result<ClusterConfig, ConfigProblems> {
+    let yaml = std::fs::read_to_string(path).map_err(|source| {
+        ConfigProblems(vec![ConfigProblem::Unreadable(LoadError::Read {
+            path: path.to_owned(),
+            source,
+        })])
+    })?;
+    ClusterConfig::from_yaml(&yaml).map_err(|source| {
+        ConfigProblems(vec![ConfigProblem::Unreadable(LoadError::Invalid {
+            path: path.to_owned(),
+            source,
+        })])
+    })
+}
+
 #[cfg(test)]
 #[path = "config_check_test.rs"]
 mod config_check_test;

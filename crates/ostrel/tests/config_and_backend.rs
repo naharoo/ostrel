@@ -26,6 +26,9 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
+control:
+  ui:
+    enabled: false
 ";
 
 /// A config whose every section is wrong in its own way, so one run reports all of them.
@@ -38,6 +41,9 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
+control:
+  ui:
+    enabled: false
 caps:
   max_timeout: 1s
 defaults:
@@ -64,6 +70,9 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
+control:
+  ui:
+    enabled: false
 ";
 
 struct Ran {
@@ -146,16 +155,30 @@ async fn config_check_names_a_config_file_that_is_not_there() -> Ok {
     Ok(())
 }
 
-/// The cap violation the broken config's `defaults.op_policy.timeout` makes.
-fn timeout_over_cap() -> CapViolation {
-    CapViolation {
-        field: PolicyField::Timeout,
-        group: None,
-        value: ExceedingValue::Set(LimitValue::Duration(ConfigDuration::from_hours(1))),
-        cap: Cap::MaxTimeout,
-        cap_value: LimitValue::Duration(ConfigDuration::from_secs(1)),
-        source: SourceLayer::Cluster,
-    }
+/// The cap violations the broken config's `defaults.op_policy.timeout` makes: its own, and the one of the
+/// attempt timeout it bounds.
+fn over_cap() -> [CapViolation; 2] {
+    [
+        CapViolation {
+            field: PolicyField::Timeout,
+            group: None,
+            value: ExceedingValue::Set(LimitValue::Duration(ConfigDuration::from_hours(1))),
+            cap: Cap::MaxTimeout,
+            cap_value: LimitValue::Duration(ConfigDuration::from_secs(1)),
+            source: SourceLayer::Cluster,
+        },
+        CapViolation {
+            field: PolicyField::AttemptTimeout,
+            group: None,
+            value: ExceedingValue::UnsetBoundedBy {
+                field: PolicyField::Timeout,
+                bound: LimitValue::Duration(ConfigDuration::from_hours(1)),
+            },
+            cap: Cap::MaxAttemptTimeout,
+            cap_value: LimitValue::Duration(ConfigDuration::from_secs(1)),
+            source: SourceLayer::Cluster,
+        },
+    ]
 }
 
 #[tokio::test]
@@ -170,14 +193,15 @@ async fn config_check_names_every_problem_of_every_section_at_once() -> Ok {
 
     assert_eq!(ran.exit, Exit::Failed);
     assert_eq!(ran.out, "");
+    let [timeout, attempt_timeout] = over_cap();
     assert_eq!(
         ran.err,
         format!(
             "`cluster.name`: must not be empty\n\
-             {}\n\
+             auth.client.signing_keys: environment variable `OSTREL_TEST_SIGNING_KEYS` is not set\n\
              tenancy.tenant: unknown variable `nonsense`\n\
-             auth.client.signing_keys: environment variable `OSTREL_TEST_SIGNING_KEYS` is not set\n",
-            timeout_over_cap()
+             {timeout}\n\
+             {attempt_timeout}\n"
         )
     );
     Ok(())

@@ -17,6 +17,9 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
+control:
+  ui:
+    enabled: false
 auth:
   client:
     issuer: https://ostrel.internal.acme.com
@@ -95,6 +98,9 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
+control:
+  ui:
+    enabled: false
 ",
     )
     .expect("the config parses");

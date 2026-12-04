@@ -52,6 +52,12 @@ impl LogLevel {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Initialise or upgrade the Backend's data layout.
+    Migrate,
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// Generate a signing key or a payload encryption master key.
     Keygen {
         #[arg(long, value_enum)]
@@ -66,6 +72,19 @@ pub enum Command {
     },
     /// Print this binary's version, the Gateway protocol it serves and the SDKs it accepts.
     Version,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Load and fully validate the config file.
+    Check {
+        /// Do not read the `*_env` and `*_file` secret references.
+        #[arg(long)]
+        no_secrets: bool,
+        /// Also reach the Backend the config names.
+        #[arg(long)]
+        with_backend: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
