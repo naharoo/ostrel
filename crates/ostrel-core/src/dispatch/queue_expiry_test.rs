@@ -7,7 +7,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, NodeId, OpId, OpIdError, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupNameError, NodeId, OpId, OpIdError, Ts,
 };
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
 
@@ -341,6 +341,37 @@ async fn a_membership_the_node_cannot_read_leaves_the_entry_to_the_next_reaper()
             )
             .is_some(),
         "the invocation keeps its Queue entry"
+    );
+}
+
+#[tokio::test]
+async fn a_queue_expiry_of_a_record_whose_pinned_group_is_not_a_group_name_is_refused() {
+    let fixture = queued().await;
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the queued call has a record");
+    "Not A Group".clone_into(&mut record.init.pinned_group);
+    fixture.backend.set_record(fixture.call_id, record);
+
+    let refused = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt).await;
+
+    assert!(
+        matches!(
+            &refused,
+            Err(QueueExpiryError::PinnedGroupNotAGroup { call_id, named, error })
+                if *call_id == fixture.call_id
+                    && named == "Not A Group"
+                    && *error == GroupNameError::InvalidFirstCharacter { character: 'N' }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Queued),
+        "a record the node cannot read leaves the call to its deadline"
     );
 }
 
