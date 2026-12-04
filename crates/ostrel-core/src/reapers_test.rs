@@ -695,6 +695,31 @@ async fn a_reaper_passes_once_a_jittered_interval() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_reaper_whose_claim_failed_claims_again_at_its_next_pass() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture.backend.fail(FailingMethod::ClaimExpired, 1);
+
+    node.reapers()
+        .run_until(
+            ExpiryKind::CallDeadline,
+            tokio::time::sleep(Duration::from_millis(1700)),
+        )
+        .await;
+
+    assert_eq!(
+        node.claims(),
+        2,
+        "a Backend that failed once is tried again"
+    );
+    assert_eq!(
+        node.state(),
+        Some(CallState::Completed),
+        "the pass after the failed one handled the deadline"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn two_reapers_with_different_jitters_do_not_pass_together() {
     let node = Node::admitted(CallSettings::default()).await;
     node.advance(PAST_THE_DEADLINE);
