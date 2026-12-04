@@ -1,0 +1,327 @@
+use std::ffi::OsString;
+use std::io;
+
+use ostrel_config::{ConfigDuration, SecretSource};
+use ostrel_registry::op_policy::{
+    Cap, CapViolation, ClusterPolicyProblem, ExceedingValue, LimitValue, PolicyField, SourceLayer,
+};
+
+use super::*;
+
+const MINIMAL: &str = "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+";
+
+fn config_of(yaml: &str) -> ClusterConfig {
+    ClusterConfig::from_yaml(yaml).expect("the fixture's config parses")
+}
+
+fn nothing() -> SecretSource<'static> {
+    SecretSource {
+        env_var: &|_| None,
+        read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
+    }
+}
+
+fn problems(yaml: &str) -> Vec<String> {
+    match CheckedConfig::of(config_of(yaml), Secrets::Resolve, &nothing()) {
+        Ok(_checked) => Vec::new(),
+        Err(problems) => problems
+            .problems()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    }
+}
+
+#[test]
+fn a_config_that_holds_builds_what_the_node_derives_from_it() {
+    let checked = CheckedConfig::of(config_of(MINIMAL), Secrets::Resolve, &nothing())
+        .expect("the minimal config holds");
+
+    assert_eq!(checked.config.cluster.name, "test-cluster");
+    assert_eq!(
+        checked.policy.caps().max_timeout,
+        ConfigDuration::from_hours(4),
+        "the built-in caps are in the cluster policy"
+    );
+}
+
+#[test]
+fn every_structural_violation_is_one_problem_of_its_own() {
+    assert_eq!(
+        problems(
+            "\
+cluster:
+  name: \"\"
+backend:
+  kind: memory
+listeners: []
+"
+        ),
+        vec![
+            "`cluster.name`: must not be empty".to_owned(),
+            "`listeners`: must not be empty".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_cluster_default_above_a_cap_is_a_problem_of_the_cluster_policy() {
+    let problems = CheckedConfig::of(
+        config_of(&format!(
+            "{MINIMAL}\
+caps:
+  max_timeout: 1s
+defaults:
+  op_policy:
+    timeout: 1h
+"
+        )),
+        Secrets::Resolve,
+        &nothing(),
+    )
+    .err()
+    .expect("the default exceeds the cap");
+
+    assert_eq!(
+        problems.problems(),
+        [ConfigProblem::Policy(ClusterPolicyProblem::CapExceeded(
+            CapViolation {
+                field: PolicyField::Timeout,
+                group: None,
+                value: ExceedingValue::Set(LimitValue::Duration(ConfigDuration::from_hours(1))),
+                cap: Cap::MaxTimeout,
+                cap_value: LimitValue::Duration(ConfigDuration::from_secs(1)),
+                source: SourceLayer::Cluster,
+            }
+        ))]
+    );
+}
+
+#[test]
+fn an_expression_of_every_section_is_compiled_against_its_own_environment() {
+    assert_eq!(
+        problems(&format!(
+            "{MINIMAL}\
+tenancy:
+  tenant: nonsense
+registry:
+  ownership:
+    - prefix: acme.
+      allow: nonsense
+quotas:
+  - name: per-tenant
+    ops: [\"acme.*\"]
+    kind: rate
+    key: nonsense
+    rate_per_second: 10
+    burst: 20
+auth:
+  authz:
+    default_call: nonsense
+  control:
+    roles:
+      admin: nonsense
+"
+        )),
+        vec![
+            "auth.authz.default_call: unknown variable `nonsense`".to_owned(),
+            "tenancy.tenant: unknown variable `nonsense`".to_owned(),
+            "auth.control.roles.admin does not compile: unknown variable `nonsense`".to_owned(),
+            "registry.ownership[0].allow does not compile: unknown variable `nonsense`".to_owned(),
+            "quotas[0].key: unknown variable `nonsense`".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn the_cluster_defaults_own_expressions_are_compiled_too() {
+    assert_eq!(
+        problems(&format!(
+            "{MINIMAL}\
+defaults:
+  op_policy:
+    idempotency:
+      scope: nonsense
+    group_selection:
+      mode: targeted
+      target: nonsense
+"
+        )),
+        vec![
+            "defaults.op_policy.idempotency.scope: unknown variable `nonsense`".to_owned(),
+            "defaults.op_policy.group_selection.target: unknown variable `nonsense`".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_user_token_issuers_attribute_mapping_is_compiled() {
+    assert_eq!(
+        problems(&format!(
+            "{MINIMAL}\
+auth:
+  user:
+    issuers:
+      - name: corporate
+        issuer: https://login.acme.com
+        audiences: [ostrel]
+        attributes:
+          team: nonsense
+"
+        )),
+        vec![
+            "attribute `team` of token issuer `corporate` does not compile: unknown variable `nonsense`"
+                .to_owned()
+        ]
+    );
+}
+
+#[test]
+fn a_federation_entrys_expressions_are_compiled() {
+    assert_eq!(
+        problems(&format!(
+            "{MINIMAL}\
+auth:
+  client:
+    issuer: https://ostrel.internal.acme.com
+    signing_keys_env: OSTREL_SIGNING_KEYS
+    federation:
+      - name: ci
+        issuer: https://token.actions.githubusercontent.com
+        audience: ostrel
+        client_id: nonsense
+"
+        )),
+        vec![
+            "auth.client.signing_keys: environment variable `OSTREL_SIGNING_KEYS` is not set"
+                .to_owned(),
+            "the client_id expression of federation entry `ci` does not compile: unknown variable `nonsense`"
+                .to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn skipping_the_secrets_leaves_their_references_unread() {
+    let yaml = format!(
+        "{MINIMAL}\
+auth:
+  client:
+    issuer: https://ostrel.internal.acme.com
+    signing_keys_env: OSTREL_SIGNING_KEYS
+"
+    );
+
+    let resolved = CheckedConfig::of(config_of(&yaml), Secrets::Resolve, &nothing());
+    let skipped = CheckedConfig::of(config_of(&yaml), Secrets::Skip, &nothing());
+
+    assert_eq!(
+        resolved
+            .err()
+            .map(|problems| problems.to_string())
+            .as_deref(),
+        Some("auth.client.signing_keys: environment variable `OSTREL_SIGNING_KEYS` is not set")
+    );
+    assert!(skipped.is_ok(), "nothing else is wrong with it");
+}
+
+#[test]
+fn a_limit_on_every_expression_that_cannot_hold_is_a_problem_of_its_own() {
+    assert_eq!(
+        problems(&format!(
+            "{MINIMAL}\
+auth:
+  cel:
+    max_cost: 0
+"
+        )),
+        vec!["auth.cel.max_cost must be at least 1".to_owned()]
+    );
+}
+
+#[test]
+fn the_problems_of_one_config_read_one_per_line() {
+    let reported = CheckedConfig::of(
+        config_of(
+            "\
+cluster:
+  name: \"\"
+backend:
+  kind: memory
+listeners: []
+",
+        ),
+        Secrets::Resolve,
+        &nothing(),
+    )
+    .err()
+    .expect("the config is broken");
+
+    assert_eq!(
+        reported.to_string(),
+        "`cluster.name`: must not be empty\n`listeners`: must not be empty"
+    );
+}
+
+#[tokio::test]
+async fn reaching_a_backend_that_answers_adds_no_problem() {
+    let checked = CheckedConfig::of(config_of(MINIMAL), Secrets::Resolve, &nothing())
+        .expect("the minimal config holds");
+
+    assert_eq!(
+        reach_backend(&checked.config, &nothing())
+            .await
+            .map(|()| ()),
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn a_backend_that_cannot_be_reached_is_one_problem() {
+    let checked = CheckedConfig::of(
+        config_of(
+            "\
+cluster:
+  name: test-cluster
+backend:
+  kind: redis
+  redis:
+    url_env: OSTREL_REDIS_URL
+    command_timeout: 100ms
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+",
+        ),
+        Secrets::Skip,
+        &nothing(),
+    )
+    .expect("nothing but the secret is wrong with it");
+    let source = SecretSource {
+        env_var: &|name| {
+            (name == "OSTREL_REDIS_URL").then(|| OsString::from("redis://127.0.0.1:1/"))
+        },
+        read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
+    };
+
+    let problem = reach_backend(&checked.config, &source)
+        .await
+        .expect_err("nothing listens there");
+
+    assert!(
+        problem
+            .to_string()
+            .starts_with("the backend cannot be reached:"),
+        "{problem} names the unreachable backend"
+    );
+}

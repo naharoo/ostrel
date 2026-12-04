@@ -18,9 +18,13 @@ path = "src/main.rs"
 base64 = { workspace = true }
 clap = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
+ostrel-backend = { path = "../ostrel-backend" }
+ostrel-backend-memory = { path = "../ostrel-backend-memory" }
+ostrel-backend-redis = { path = "../ostrel-backend-redis" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core" }
 ostrel-proto = { path = "../ostrel-proto" }
+ostrel-registry = { path = "../ostrel-registry" }
 ring = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -28,7 +32,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [lints]
 workspace = true
