@@ -20,7 +20,7 @@ pub use self::dispatchable_call::{DispatchableCall, NotDispatchable};
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
-use crate::node_clock::NodeClock;
+use crate::node_clock::{NodeClock, instant_after};
 
 /// What the dispatch of a call's attempt did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,21 +164,13 @@ impl<'a> Dispatcher<'a> {
             .clock
             .backend_now()
             .map_err(|_out_of_range| unrepresentable())?;
-        let claimable_until = after(now, self.claim_grace).ok_or_else(unrepresentable)?;
+        let claimable_until = instant_after(now, self.claim_grace).ok_or_else(unrepresentable)?;
         Ok(call.wait_until().max(claimable_until))
     }
 }
 
 fn op_of(record: &CallRecord) -> Result<OpId, OpIdError> {
     record.init.op_id.parse()
-}
-
-/// The instant `duration` after `from`, or `None` when Backend time does not reach that far.
-fn after(from: Ts, duration: Duration) -> Option<Ts> {
-    i64::try_from(duration.as_micros())
-        .ok()
-        .and_then(|micros| from.unix_micros().checked_add(micros))
-        .and_then(|micros| Ts::try_from(micros).ok())
 }
 
 #[cfg(test)]

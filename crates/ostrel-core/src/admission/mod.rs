@@ -41,7 +41,7 @@ use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolv
 use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_payload::validate_request;
 use crate::dispatch::GroupSelection;
-use crate::node_clock::{NodeClock, system_time};
+use crate::node_clock::{NodeClock, instant_after, system_time};
 use crate::policy_snapshot::policy_snapshot;
 use crate::supported_semantics::check_supported_semantics;
 
@@ -301,12 +301,7 @@ impl<'a> AdmissionPipeline<'a> {
 
 /// The deadline of a call admitted at `admitted_at` with the effective timeout.
 fn deadline(admitted_at: Ts, timeout: Duration) -> Result<Ts, AdmissionError> {
-    let deadline = i128::try_from(timeout.as_micros())
-        .ok()
-        .and_then(|micros| i128::from(admitted_at.unix_micros()).checked_add(micros))
-        .and_then(|micros| i64::try_from(micros).ok())
-        .and_then(|micros| Ts::try_from(micros).ok())
-        .ok_or(Rejection::DeadlineUnrepresentable)?;
+    let deadline = instant_after(admitted_at, timeout).ok_or(Rejection::DeadlineUnrepresentable)?;
     Ok(deadline)
 }
 
