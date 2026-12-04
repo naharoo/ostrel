@@ -7,9 +7,7 @@ pub mod hello;
 pub mod invocations;
 pub mod use_cases;
 
-use ostrel_core::responders::{
-    RegisterError, RegisterRefused, Registered, Resumed, SessionRegistrations,
-};
+use ostrel_core::responders::{RegisterRefused, Registered, SessionRegistrations};
 use ostrel_core::sdk_support::SdkSupport;
 use ostrel_proto::identifiers::AttemptRef;
 use ostrel_proto::ostrel::gateway::v1 as wire;
@@ -106,15 +104,12 @@ async fn resume_session(
     let (session, rebound) = (service.responders.resume)(session, request).await;
     let rebound = match rebound {
         Ok(rebound) => rebound,
-        Err(error @ (RegisterError::Backend(_) | RegisterError::LeaseUnrepresentable)) => {
+        // Every registration of a resume is answered on its own, so a refusal of the whole of it is a
+        // write the node could not make.
+        Err(error) => {
             tracing::warn!(reason = %error, "a session's resume could not be written");
             return Err(Status::internal(INTERNAL_DETAIL));
         }
-        // Every registration of a resume is answered one by one; the whole of it is never refused.
-        Err(RegisterError::Refused(refused)) => Resumed {
-            registrations: vec![Err(refused)],
-            attempts: Vec::new(),
-        },
     };
     Ok(Opened {
         session,
