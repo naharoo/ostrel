@@ -50,6 +50,10 @@ fn client_id(text: &str) -> ClientId {
     text.parse().expect("the test's own client id parses")
 }
 
+fn client_secret(text: &str) -> ClientSecret {
+    ClientSecret::try_from(text.to_owned()).expect("the test's own secret is not empty")
+}
+
 #[test]
 fn the_endpoint_comes_from_the_environment() -> Result<(), ConfigError> {
     let config = with_a_secret().resolve(&Settings::default())?;
@@ -169,7 +173,7 @@ fn an_endpoint_of_a_scheme_that_is_not_http_is_rejected() {
 fn an_endpoint_without_a_host_is_rejected() {
     assert_eq!(
         with_a_secret()
-            .with("OSTREL_ENDPOINT", "http:///oauth2/token")
+            .with("OSTREL_ENDPOINT", "http://:7700")
             .resolve(&Settings::default()),
         Err(ConfigError::MalformedEndpoint {
             key: "OSTREL_ENDPOINT",
@@ -290,8 +294,7 @@ fn a_client_secret_comes_with_the_client_id_it_belongs_to() -> Result<(), Config
         config.credentials,
         Credentials::ClientSecret {
             client_id: client_id("legacy-batch"),
-            secret: ClientSecret::try_from("s3cr3t".to_owned())
-                .expect("the test's own secret is not empty"),
+            secret: client_secret("s3cr3t"),
         }
     );
     Ok(())
@@ -413,10 +416,7 @@ fn a_secret_given_in_code_authenticates_without_an_environment() -> Result<(), C
         endpoint: Some(endpoint("http://ostrel.ostrel.svc:7700")),
         auth: Some(AuthMethod::ClientSecret),
         client_id: Some(client_id("legacy-batch")),
-        client_secret: Some(
-            ClientSecret::try_from("s3cr3t".to_owned())
-                .expect("the test's own secret is not empty"),
-        ),
+        client_secret: Some(client_secret("s3cr3t")),
         ..Settings::default()
     };
 
@@ -426,8 +426,7 @@ fn a_secret_given_in_code_authenticates_without_an_environment() -> Result<(), C
         config.credentials,
         Credentials::ClientSecret {
             client_id: client_id("legacy-batch"),
-            secret: ClientSecret::try_from("s3cr3t".to_owned())
-                .expect("the test's own secret is not empty"),
+            secret: client_secret("s3cr3t"),
         }
     );
     Ok(())
