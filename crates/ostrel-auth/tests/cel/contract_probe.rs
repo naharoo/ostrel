@@ -15,13 +15,13 @@ fn contract_rule(source: &str) -> Result<(), CompileError> {
 
 /// Asserts that `source` compiles as a contract expression in `environment`, and that the compiled expression
 /// keeps both.
-fn assert_compiles<T: ExpressionResult>(environment: CelEnvironment, source: &str) {
+fn assert_compiles<T: ExpressionResult>(environment: &CelEnvironment, source: &str) {
     let compiled = compiler()
         .compile_contract_expression::<T>(environment.clone(), source)
         .unwrap();
 
     assert_eq!(compiled.source(), source);
-    assert_eq!(compiled.environment(), &environment);
+    assert_eq!(compiled.environment(), environment);
 }
 
 #[test]
@@ -80,15 +80,15 @@ fn probe_rejects_a_result_of_the_wrong_type() {
 
 #[test]
 fn every_contract_environment_compiles_as_a_contract_expression() {
-    assert_compiles::<bool>(CelEnvironment::AuthzCall(place_order_schema()), "true");
-    assert_compiles::<bool>(CelEnvironment::AuthzServe, "group == 'g'");
-    assert_compiles::<bool>(CelEnvironment::AuthzCancel, "call.scope == caller.scope");
-    assert_compiles::<String>(CelEnvironment::Scope, "client.id");
+    assert_compiles::<bool>(&CelEnvironment::AuthzCall(place_order_schema()), "true");
+    assert_compiles::<bool>(&CelEnvironment::AuthzServe, "group == 'g'");
+    assert_compiles::<bool>(&CelEnvironment::AuthzCancel, "call.scope == caller.scope");
+    assert_compiles::<String>(&CelEnvironment::Scope, "client.id");
     assert_compiles::<String>(
-        CelEnvironment::GroupTarget(place_order_schema()),
+        &CelEnvironment::GroupTarget(place_order_schema()),
         "'tenant-' + tenant",
     );
-    assert_compiles::<String>(CelEnvironment::QuotaKey(place_order_schema()), "tenant");
+    assert_compiles::<String>(&CelEnvironment::QuotaKey(place_order_schema()), "tenant");
 }
 
 #[test]

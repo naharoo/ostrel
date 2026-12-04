@@ -301,6 +301,10 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a sample call always has a policy snapshot"
+)]
 pub async fn f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id<
     F: BackendFactory,
 >(

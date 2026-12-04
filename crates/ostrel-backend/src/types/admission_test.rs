@@ -84,7 +84,7 @@ fn a_record_naming_another_op_is_rejected_naming_both() {
         ValidatedCall::try_from(&call),
         Err(CallRecordError::OtherOp {
             call_id: call.call_id,
-            op: call.op.clone(),
+            op: call.op,
             named: "acme.orders.v1.Orders/Ship".to_owned(),
         })
     );

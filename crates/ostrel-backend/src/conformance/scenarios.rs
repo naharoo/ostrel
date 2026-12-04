@@ -108,6 +108,10 @@ pub(crate) async fn call_with_stop_grace<B: Backend>(
 }
 
 /// A new call of `op` admitted at the current Backend time, with the attempt timers given in milliseconds.
+#[expect(
+    clippy::expect_used,
+    reason = "a sample call always has a policy snapshot"
+)]
 pub(crate) async fn call_with_timers<B: Backend>(
     backend: &FaultyBackend<B>,
     op: &OpId,

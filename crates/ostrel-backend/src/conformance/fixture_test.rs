@@ -123,9 +123,7 @@ async fn a_failing_factory_fails_the_fixture_with_its_cause() {
         panic!("expected a factory error");
     };
     assert_eq!(
-        source
-            .downcast_ref::<NoBackend>()
-            .map(|error| error.to_string()),
+        source.downcast_ref::<NoBackend>().map(ToString::to_string),
         Some("no backend today".to_owned())
     );
 }

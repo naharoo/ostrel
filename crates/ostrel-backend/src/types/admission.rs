@@ -126,7 +126,7 @@ impl ValidatedCall {
                 });
             }
             Ok(_) => {}
-        };
+        }
         check_supported(call, policy)?;
         let attempt_timeout = timer(policy.attempt_timeout_ms)
             .map_err(|_zero| CallRecordError::ZeroAttemptTimeout { call_id })?;

@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::conformance::call_every_method;
-use ostrel_backend::types::AppErrorBlob;
+use ostrel_backend::types::{AppErrorBlob, Capabilities};
 use ostrel_proto::identifiers::{GroupName, NodeId};
 use redis::AsyncCommands;
 
@@ -104,8 +104,18 @@ async fn connect_warns_when_the_eviction_policy_cannot_be_verified() {
         &redis.url_for("ostrel", "pw"),
         PREFIX,
     ))
-    .await;
-    assert!(matches!(connected, Ok(_)));
+    .await
+    .unwrap();
+    assert_eq!(
+        connected.capabilities(),
+        &Capabilities {
+            native_expiry: true,
+            notifications: true,
+            durable: true,
+            multi_node: true,
+            max_value_bytes: 512 * 1024 * 1024,
+        }
+    );
     assert_eq!(
         log.text(),
         " WARN ostrel_backend_redis::backend: cannot verify that Redis maxmemory-policy is noeviction; make sure \
