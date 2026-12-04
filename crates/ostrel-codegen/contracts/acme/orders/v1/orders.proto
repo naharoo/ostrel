@@ -1,0 +1,103 @@
+// The example contract protoc-gen-ostrel's golden stub is generated from and its generated code is
+// compiled from. Every op of it is one shape the Rust generator has to write.
+
+syntax = "proto3";
+
+package acme.orders.v1;
+
+import "ostrel/options.proto";
+
+message CreateOrderRequest {
+  string order_id = 1;
+  string sku = 2;
+  uint32 quantity = 3;
+}
+
+message CreateOrderResponse {
+  string order_id = 1;
+}
+
+message InsufficientStock {
+  string sku = 1;
+  uint32 available = 2;
+}
+
+message OrderAlreadyExists {
+  string order_id = 1;
+}
+
+message CancelOrderRequest {
+  string order_id = 1;
+}
+
+message Acknowledgement {}
+
+message ReserveRequest {
+  optional string reservation_id = 1;
+  string sku = 2;
+}
+
+message TrackRequest {
+  uint64 sequence = 1;
+}
+
+message Quote {
+  message Line {
+    string sku = 1;
+    uint32 quantity = 2;
+  }
+
+  Line line = 1;
+}
+
+message QuoteResponse {
+  uint32 total = 1;
+}
+
+service Orders {
+  // Two declared errors and an idempotency key field the stub checks before it sends.
+  rpc Create(CreateOrderRequest) returns (CreateOrderResponse) {
+    option (ostrel.op) = {
+      errors: ["acme.orders.v1.InsufficientStock", "acme.orders.v1.OrderAlreadyExists"]
+      idempotency: {key_field: "order_id"}
+    };
+  }
+
+  rpc Cancel(CancelOrderRequest) returns (Acknowledgement) {
+    option deprecated = true;
+  }
+
+  // An idempotency key field with explicit presence.
+  rpc Reserve(ReserveRequest) returns (Acknowledgement) {
+    option (ostrel.op) = {
+      idempotency: {key_field: "reservation_id"}
+    };
+  }
+
+  // An integer idempotency key field.
+  rpc Track(TrackRequest) returns (Acknowledgement) {
+    option (ostrel.op) = {
+      idempotency: {key_field: "sequence"}
+    };
+  }
+
+  // A method whose Rust name is a keyword.
+  rpc Move(CancelOrderRequest) returns (Acknowledgement);
+}
+
+service Quotes {
+  option (ostrel.service_defaults) = {
+    group_selection: {mode: TARGETED}
+    errors: ["acme.orders.v1.InsufficientStock"]
+  };
+
+  // An op name a second service of the same contract also uses, and a key field behind a message.
+  rpc Create(Quote) returns (QuoteResponse) {
+    option (ostrel.op) = {
+      idempotency: {key_field: "line.sku"}
+    };
+  }
+
+  // A request type nested in another message.
+  rpc Price(Quote.Line) returns (QuoteResponse);
+}

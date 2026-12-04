@@ -1,0 +1,919 @@
+use ostrel_proto::canonical_descriptor_set::canonicalize;
+use ostrel_proto::identifiers::OpId;
+use prost::Message as _;
+use prost_types::FileDescriptorSet;
+use prost_types::compiler::CodeGeneratorRequest;
+
+use super::*;
+use crate::test_support::{ORDERS_FILE, orders_request, request_of};
+
+const ONE_OP: &str = r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+}
+";
+
+fn op(text: &str) -> OpId {
+    text.parse().expect("the test OpId is valid")
+}
+
+fn contract_of(body: &str) -> Contract {
+    Contract::of_request(&orders_request(body)).expect("the test contract reads")
+}
+
+fn error_of(body: &str) -> ContractError {
+    Contract::of_request(&orders_request(body)).expect_err("the test contract is refused")
+}
+
+#[test]
+fn a_contract_is_the_package_of_the_files_to_generate() {
+    let contract = contract_of(ONE_OP);
+
+    assert_eq!(contract.package().as_str(), "acme.orders.v1");
+}
+
+#[test]
+fn every_service_of_the_files_to_generate_becomes_a_service() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+  rpc Cancel(M) returns (M);
+}
+service Quotes {
+  rpc Quote(M) returns (M);
+}
+",
+    );
+
+    let services: Vec<&str> = contract
+        .services()
+        .iter()
+        .map(|service| service.name())
+        .collect();
+    assert_eq!(services, ["Orders", "Quotes"]);
+    let ops: Vec<String> = contract.services()[0]
+        .ops()
+        .iter()
+        .map(|op| op.id().to_string())
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            "acme.orders.v1.Orders/Create",
+            "acme.orders.v1.Orders/Cancel"
+        ]
+    );
+}
+
+#[test]
+fn a_service_of_an_imported_file_is_not_an_op_of_the_contract() {
+    let contract = Contract::of_request(&request_of(
+        &[
+            (
+                "acme/common/v1/health.proto",
+                r#"syntax = "proto3"; package acme.common.v1; message M {} service Health { rpc Check(M) returns (M); }"#,
+            ),
+            (
+                ORDERS_FILE,
+                r#"syntax = "proto3"; package acme.orders.v1; import "acme/common/v1/health.proto"; message M {} service Orders { rpc Create(M) returns (M); }"#,
+            ),
+        ],
+        "lang=rust,rust_messages_path=crate::pb",
+    ))
+    .expect_err("two packages are two contracts");
+
+    assert_eq!(
+        contract,
+        ContractError::MoreThanOneContract {
+            packages: vec!["acme.common.v1".to_owned(), "acme.orders.v1".to_owned()]
+        }
+    );
+}
+
+#[test]
+fn only_the_files_to_generate_decide_the_contract() {
+    let contract = Contract::of_request(&request_of(
+        &[(
+            ORDERS_FILE,
+            r#"syntax = "proto3"; package acme.orders.v1; import "ostrel/options.proto"; message M {} service Orders { rpc Create(M) returns (M); }"#,
+        )],
+        "lang=rust,rust_messages_path=crate::pb",
+    ))
+    .expect("the contract reads");
+
+    assert_eq!(contract.package().as_str(), "acme.orders.v1");
+    assert_eq!(contract.services().len(), 1);
+}
+
+#[test]
+fn an_op_carries_the_full_names_of_its_request_and_response() {
+    let contract = contract_of(
+        r"
+message CreateOrderRequest {}
+message CreateOrderResponse {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (CreateOrderResponse);
+}
+",
+    );
+
+    let created = &contract.services()[0].ops()[0];
+    assert_eq!(
+        created.request_type().full_name(),
+        "acme.orders.v1.CreateOrderRequest"
+    );
+    assert_eq!(created.request_type().nesting(), ["CreateOrderRequest"]);
+    assert_eq!(
+        created.response_type().full_name(),
+        "acme.orders.v1.CreateOrderResponse"
+    );
+}
+
+#[test]
+fn a_nested_message_keeps_the_messages_it_is_nested_in() {
+    let contract = contract_of(
+        r"
+message Quote { message Line { string sku = 1; } }
+message M {}
+service Quotes {
+  rpc Price(Quote.Line) returns (M);
+}
+",
+    );
+
+    assert_eq!(
+        contract.services()[0].ops()[0].request_type().nesting(),
+        ["Quote", "Line"]
+    );
+}
+
+#[test]
+fn an_op_declares_the_errors_its_options_list() {
+    let contract = contract_of(
+        r#"
+message M {}
+message InsufficientStock {}
+message OrderAlreadyExists {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = {
+      errors: ["acme.orders.v1.InsufficientStock", "acme.orders.v1.OrderAlreadyExists"]
+    };
+  }
+}
+"#,
+    );
+
+    let declared: Vec<&str> = contract.services()[0].ops()[0]
+        .declared_errors()
+        .iter()
+        .map(MessageType::full_name)
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            "acme.orders.v1.InsufficientStock",
+            "acme.orders.v1.OrderAlreadyExists"
+        ]
+    );
+}
+
+#[test]
+fn an_op_declares_no_error_when_its_options_list_none() {
+    let contract = contract_of(ONE_OP);
+
+    assert_eq!(contract.services()[0].ops()[0].declared_errors(), []);
+}
+
+#[test]
+fn a_declared_error_that_is_no_message_of_the_pool_is_refused() {
+    assert_eq!(
+        error_of(
+            r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { errors: ["acme.orders.v1.Missing"] };
+  }
+}
+"#
+        ),
+        ContractError::DeclaredErrorUnknown {
+            op: op("acme.orders.v1.Orders/Create"),
+            type_name: "acme.orders.v1.Missing".to_owned()
+        }
+    );
+}
+
+#[test]
+fn a_declared_error_listed_twice_is_refused() {
+    assert_eq!(
+        error_of(
+            r#"
+message M {}
+message InsufficientStock {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = {
+      errors: ["acme.orders.v1.InsufficientStock", "acme.orders.v1.InsufficientStock"]
+    };
+  }
+}
+"#
+        ),
+        ContractError::DuplicateDeclaredError {
+            op: op("acme.orders.v1.Orders/Create"),
+            type_name: "acme.orders.v1.InsufficientStock".to_owned()
+        }
+    );
+}
+
+#[test]
+fn a_type_of_another_package_cannot_be_named_in_the_stub() {
+    assert_eq!(
+        Contract::of_request(&request_of(
+            &[
+                (
+                    "acme/common/v1/problem.proto",
+                    r#"syntax = "proto3"; package acme.common.v1; message Problem {}"#,
+                ),
+                (
+                    ORDERS_FILE,
+                    r#"syntax = "proto3"; package acme.orders.v1; import "acme/common/v1/problem.proto"; service Orders { rpc Create(acme.common.v1.Problem) returns (acme.common.v1.Problem); }"#,
+                ),
+            ],
+            "lang=rust,rust_messages_path=crate::pb",
+        ))
+        .expect_err("a type outside the contract is refused"),
+        ContractError::TypeOutsideContract {
+            op: op("acme.orders.v1.Orders/Create"),
+            type_name: "acme.common.v1.Problem".to_owned()
+        }
+    );
+}
+
+#[test]
+fn a_deprecated_op_is_marked_deprecated() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+  rpc Cancel(M) returns (M) { option deprecated = true; }
+}
+",
+    );
+
+    let ops = contract.services()[0].ops();
+    assert!(!ops[0].is_deprecated());
+    assert!(ops[1].is_deprecated());
+}
+
+#[test]
+fn an_exchange_pattern_this_runtime_cannot_serve_is_refused() {
+    for (body, pattern) in [
+        (
+            "rpc Watch(M) returns (stream M);",
+            ExchangePattern::RequestStream,
+        ),
+        (
+            "rpc Upload(stream M) returns (M);",
+            ExchangePattern::StreamRequest,
+        ),
+        (
+            "rpc Chat(stream M) returns (stream M);",
+            ExchangePattern::Channel,
+        ),
+    ] {
+        let method = body
+            .split_whitespace()
+            .nth(1)
+            .and_then(|call| call.split('(').next())
+            .expect("the test body names a method");
+        assert_eq!(
+            error_of(&format!(
+                "message M {{}}\nservice Orders {{\n  {body}\n}}\n"
+            )),
+            ContractError::UnsupportedExchangePattern {
+                op: op(&format!("acme.orders.v1.Orders/{method}")),
+                pattern
+            }
+        );
+    }
+}
+
+#[test]
+fn a_broadcast_op_is_refused() {
+    assert_eq!(
+        error_of(
+            r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) { option (ostrel.op) = { dispatch: BROADCAST }; }
+}
+"
+        ),
+        ContractError::UnsupportedDispatch {
+            op: op("acme.orders.v1.Orders/Create")
+        }
+    );
+}
+
+#[test]
+fn a_broadcast_service_default_reaches_every_op_of_the_service() {
+    assert_eq!(
+        error_of(
+            r"
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { dispatch: BROADCAST };
+  rpc Create(M) returns (M);
+}
+"
+        ),
+        ContractError::UnsupportedDispatch {
+            op: op("acme.orders.v1.Orders/Create")
+        }
+    );
+}
+
+#[test]
+fn an_op_overrides_the_dispatch_of_its_service_defaults() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { dispatch: BROADCAST };
+  rpc Create(M) returns (M) { option (ostrel.op) = { dispatch: UNICAST }; }
+}
+",
+    );
+
+    assert_eq!(contract.services()[0].ops().len(), 1);
+}
+
+#[test]
+fn a_targeted_op_lets_the_caller_name_the_group() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { group_selection: { mode: TARGETED } };
+  }
+}
+",
+    );
+
+    assert!(contract.services()[0].ops()[0].caller_targets_group());
+}
+
+#[test]
+fn a_targeted_op_whose_policy_names_the_target_does_not_let_the_caller_name_it() {
+    let contract = contract_of(
+        r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { group_selection: { mode: TARGETED, target: "'eu'" } };
+  }
+}
+"#,
+    );
+
+    assert!(!contract.services()[0].ops()[0].caller_targets_group());
+}
+
+#[test]
+fn an_op_that_is_not_targeted_does_not_let_the_caller_name_a_group() {
+    for selection in ["", "group_selection: { mode: ANY }"] {
+        let contract = contract_of(&format!(
+            "message M {{}}\nservice Orders {{\n  rpc Create(M) returns (M) {{ option (ostrel.op) = {{ {selection} }}; }}\n}}\n"
+        ));
+
+        assert!(!contract.services()[0].ops()[0].caller_targets_group());
+    }
+}
+
+#[test]
+fn a_targeted_service_default_reaches_every_op_of_the_service() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { group_selection: { mode: TARGETED } };
+  rpc Create(M) returns (M);
+}
+",
+    );
+
+    assert!(contract.services()[0].ops()[0].caller_targets_group());
+}
+
+#[test]
+fn an_op_without_idempotency_has_no_key_field() {
+    assert!(
+        contract_of(ONE_OP).services()[0].ops()[0]
+            .key_field()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_key_field_resolves_to_the_scalar_it_names() {
+    let contract = contract_of(
+        r#"
+message M { string order_id = 1; }
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id" } };
+  }
+}
+"#,
+    );
+
+    let key = contract.services()[0].ops()[0]
+        .key_field()
+        .expect("the op has a key field");
+    assert_eq!(key.path(), "order_id");
+    assert_eq!(key.messages(), [] as [String; 0]);
+    assert_eq!(key.leaf().name(), "order_id");
+    assert_eq!(key.leaf().kind(), ScalarKind::Text);
+    assert!(!key.leaf().has_explicit_presence());
+}
+
+#[test]
+fn a_key_field_path_walks_the_singular_messages_it_names() {
+    let contract = contract_of(
+        r#"
+message Line { bytes sku = 1; }
+message Quote { Line line = 1; }
+message M { Quote quote = 1; }
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "quote.line.sku" } };
+  }
+}
+"#,
+    );
+
+    let key = contract.services()[0].ops()[0]
+        .key_field()
+        .expect("the op has a key field");
+    assert_eq!(key.messages(), ["quote", "line"]);
+    assert_eq!(key.leaf().name(), "sku");
+    assert_eq!(key.leaf().kind(), ScalarKind::Bytes);
+}
+
+#[test]
+fn a_key_field_of_every_allowed_kind_resolves() {
+    for (declaration, kind, presence) in [
+        ("string key = 1;", ScalarKind::Text, false),
+        ("bytes key = 1;", ScalarKind::Bytes, false),
+        ("uint64 key = 1;", ScalarKind::Integer, false),
+        ("int32 key = 1;", ScalarKind::Integer, false),
+        ("sfixed64 key = 1;", ScalarKind::Integer, false),
+        ("optional string key = 1;", ScalarKind::Text, true),
+        ("optional uint32 key = 1;", ScalarKind::Integer, true),
+    ] {
+        let contract = contract_of(&format!(
+            r#"
+message M {{ {declaration} }}
+service Orders {{
+  rpc Create(M) returns (M) {{
+    option (ostrel.op) = {{ idempotency: {{ key_field: "key" }} }};
+  }}
+}}
+"#
+        ));
+
+        let leaf = contract.services()[0].ops()[0]
+            .key_field()
+            .expect("the op has a key field")
+            .leaf()
+            .clone();
+        assert_eq!(leaf.kind(), kind);
+        assert_eq!(leaf.has_explicit_presence(), presence);
+    }
+}
+
+#[test]
+fn a_key_header_op_has_no_key_field() {
+    let contract = contract_of(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_header: true } };
+  }
+}
+",
+    );
+
+    assert!(contract.services()[0].ops()[0].key_field().is_none());
+}
+
+#[test]
+fn an_op_inherits_the_key_field_of_its_service_defaults() {
+    let contract = contract_of(
+        r#"
+message M { string order_id = 1; }
+service Orders {
+  option (ostrel.service_defaults) = { idempotency: { key_field: "order_id" } };
+  rpc Create(M) returns (M);
+}
+"#,
+    );
+
+    assert_eq!(
+        contract.services()[0].ops()[0]
+            .key_field()
+            .expect("the op inherits the key field")
+            .leaf()
+            .name(),
+        "order_id"
+    );
+}
+
+#[test]
+fn an_empty_key_field_is_refused() {
+    assert_eq!(
+        error_of(
+            r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "" } };
+  }
+}
+"#
+        ),
+        ContractError::KeyField {
+            op: op("acme.orders.v1.Orders/Create"),
+            source: KeyFieldError::Empty
+        }
+    );
+}
+
+#[test]
+fn a_key_field_with_an_empty_segment_is_refused() {
+    assert_eq!(
+        error_of(
+            r#"
+message M { string order_id = 1; }
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id." } };
+  }
+}
+"#
+        ),
+        ContractError::KeyField {
+            op: op("acme.orders.v1.Orders/Create"),
+            source: KeyFieldError::EmptySegment {
+                path: "order_id.".to_owned()
+            }
+        }
+    );
+}
+
+#[test]
+fn a_key_field_that_names_no_field_is_refused() {
+    assert_eq!(
+        error_of(
+            r#"
+message M { string order_id = 1; }
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "customer_id" } };
+  }
+}
+"#
+        ),
+        ContractError::KeyField {
+            op: op("acme.orders.v1.Orders/Create"),
+            source: KeyFieldError::FieldUnknown {
+                message: "acme.orders.v1.M".to_owned(),
+                field: "customer_id".to_owned()
+            }
+        }
+    );
+}
+
+#[test]
+fn a_repeated_or_mapped_key_field_is_refused() {
+    for (declaration, field) in [
+        ("repeated string key = 1;", "key"),
+        ("map<string, string> key = 1;", "key"),
+    ] {
+        assert_eq!(
+            error_of(&format!(
+                r#"
+message M {{ {declaration} }}
+service Orders {{
+  rpc Create(M) returns (M) {{
+    option (ostrel.op) = {{ idempotency: {{ key_field: "key" }} }};
+  }}
+}}
+"#
+            )),
+            ContractError::KeyField {
+                op: op("acme.orders.v1.Orders/Create"),
+                source: KeyFieldError::NotSingular {
+                    field: field.to_owned()
+                }
+            }
+        );
+    }
+}
+
+#[test]
+fn a_key_field_path_through_a_scalar_is_refused() {
+    assert_eq!(
+        error_of(
+            r#"
+message M { string order_id = 1; }
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id.inner" } };
+  }
+}
+"#
+        ),
+        ContractError::KeyField {
+            op: op("acme.orders.v1.Orders/Create"),
+            source: KeyFieldError::NotAMessage {
+                field: "order_id".to_owned()
+            }
+        }
+    );
+}
+
+#[test]
+fn a_key_field_of_a_kind_that_is_no_key_is_refused() {
+    for declaration in ["bool key = 1;", "double key = 1;", "M2 key = 1;"] {
+        assert_eq!(
+            error_of(&format!(
+                r#"
+message M2 {{}}
+message M {{ {declaration} }}
+service Orders {{
+  rpc Create(M) returns (M) {{
+    option (ostrel.op) = {{ idempotency: {{ key_field: "key" }} }};
+  }}
+}}
+"#
+            )),
+            ContractError::KeyField {
+                op: op("acme.orders.v1.Orders/Create"),
+                source: KeyFieldError::NotAKey {
+                    field: "key".to_owned()
+                }
+            }
+        );
+    }
+}
+
+#[test]
+fn a_contract_embeds_the_canonical_descriptor_set_the_registry_would_hash() {
+    let request = orders_request(ONE_OP);
+    let registrys = canonicalize(
+        &FileDescriptorSet {
+            file: request.proto_file.clone(),
+        }
+        .encode_to_vec(),
+    )
+    .expect("the descriptor set canonicalises");
+
+    let contract = Contract::of_request(&request).expect("the contract reads");
+
+    assert_eq!(contract.descriptor_set(), &registrys);
+    assert_eq!(
+        contract.descriptor_set().content_hash(),
+        registrys.content_hash()
+    );
+}
+
+#[test]
+fn a_request_with_nothing_to_generate_is_refused() {
+    let mut request = orders_request(ONE_OP);
+    request.file_to_generate.clear();
+
+    assert_eq!(
+        Contract::of_request(&request),
+        Err(ContractError::NothingToGenerate)
+    );
+}
+
+#[test]
+fn a_file_to_generate_that_the_request_does_not_carry_is_refused() {
+    let mut request = orders_request(ONE_OP);
+    request
+        .file_to_generate
+        .push("acme/orders/v1/missing.proto".to_owned());
+
+    assert_eq!(
+        Contract::of_request(&request),
+        Err(ContractError::FileNotInRequest {
+            file: "acme/orders/v1/missing.proto".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_file_without_a_package_is_no_contract() {
+    assert_eq!(
+        Contract::of_request(&request_of(
+            &[("loose.proto", r#"syntax = "proto3"; message M {}"#)],
+            "lang=rust,rust_messages_path=crate::pb",
+        ))
+        .expect_err("a file without a package is refused"),
+        ContractError::FileWithoutPackage {
+            file: "loose.proto".to_owned()
+        }
+    );
+}
+
+#[test]
+fn a_package_without_a_major_version_is_no_contract() {
+    let error = Contract::of_request(&request_of(
+        &[(
+            "acme/orders/orders.proto",
+            r#"syntax = "proto3"; package acme.orders; message M {}"#,
+        )],
+        "lang=rust,rust_messages_path=crate::pb",
+    ))
+    .expect_err("a package without a major version is refused");
+
+    assert_eq!(
+        error.to_string(),
+        "the package `acme.orders` of `acme/orders/orders.proto` is no contract: contract package \
+         must end with a major version segment such as `v1` or `v2beta1`, found `orders`"
+    );
+}
+
+#[test]
+fn a_contract_without_an_op_is_refused() {
+    assert_eq!(
+        error_of("message M {}\n"),
+        ContractError::NoOps {
+            package: "acme.orders.v1".parse().expect("the test package is valid")
+        }
+    );
+}
+
+#[test]
+fn a_descriptor_set_that_does_not_link_is_refused() {
+    let request = CodeGeneratorRequest {
+        file_to_generate: vec!["broken.proto".to_owned()],
+        parameter: Some("lang=rust,rust_messages_path=crate::pb".to_owned()),
+        proto_file: vec![prost_types::FileDescriptorProto {
+            name: Some("broken.proto".to_owned()),
+            package: Some("acme.orders.v1".to_owned()),
+            dependency: vec!["absent.proto".to_owned()],
+            ..prost_types::FileDescriptorProto::default()
+        }],
+        compiler_version: None,
+    };
+
+    let error = Contract::of_request(&request).expect_err("a set that does not link is refused");
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("the request's files do not link: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn every_contract_error_says_what_to_change() {
+    assert_eq!(
+        ContractError::NothingToGenerate.to_string(),
+        "the request names no file to generate"
+    );
+    assert_eq!(
+        ContractError::FileNotInRequest {
+            file: "a.proto".to_owned()
+        }
+        .to_string(),
+        "the request names `a.proto` to generate but does not carry its descriptor"
+    );
+    assert_eq!(
+        ContractError::FileWithoutPackage {
+            file: "a.proto".to_owned()
+        }
+        .to_string(),
+        "`a.proto` declares no package, so it belongs to no contract"
+    );
+    assert_eq!(
+        ContractError::MoreThanOneContract {
+            packages: vec!["acme.a.v1".to_owned(), "acme.b.v1".to_owned()]
+        }
+        .to_string(),
+        "the files to generate belong to the contracts `acme.a.v1`, `acme.b.v1`; generate one \
+         contract per invocation"
+    );
+    assert_eq!(
+        ContractError::NoOps {
+            package: "acme.orders.v1".parse().expect("the test package is valid")
+        }
+        .to_string(),
+        "the contract `acme.orders.v1` declares no service with an rpc"
+    );
+    assert_eq!(
+        ContractError::UnsupportedExchangePattern {
+            op: op("acme.orders.v1.Orders/Watch"),
+            pattern: ExchangePattern::RequestStream
+        }
+        .to_string(),
+        "this release generates no stub for `acme.orders.v1.Orders/Watch`, whose exchange pattern is \
+         REQUEST_STREAM"
+    );
+    assert_eq!(
+        ContractError::UnsupportedDispatch {
+            op: op("acme.orders.v1.Orders/Create")
+        }
+        .to_string(),
+        "this release generates no stub for `acme.orders.v1.Orders/Create`, whose dispatch is BROADCAST"
+    );
+    assert_eq!(
+        ContractError::TypeOutsideContract {
+            op: op("acme.orders.v1.Orders/Create"),
+            type_name: "acme.common.v1.Problem".to_owned()
+        }
+        .to_string(),
+        "`acme.orders.v1.Orders/Create` names the type `acme.common.v1.Problem` of another package, \
+         which the generated stub cannot reach"
+    );
+    assert_eq!(
+        ContractError::DeclaredErrorUnknown {
+            op: op("acme.orders.v1.Orders/Create"),
+            type_name: "acme.orders.v1.Missing".to_owned()
+        }
+        .to_string(),
+        "`acme.orders.v1.Orders/Create` declares the error `acme.orders.v1.Missing`, which is no \
+         message type of the contract"
+    );
+    assert_eq!(
+        ContractError::DuplicateDeclaredError {
+            op: op("acme.orders.v1.Orders/Create"),
+            type_name: "acme.orders.v1.InsufficientStock".to_owned()
+        }
+        .to_string(),
+        "`acme.orders.v1.Orders/Create` declares the error `acme.orders.v1.InsufficientStock` more \
+         than once"
+    );
+    assert_eq!(
+        ContractError::KeyField {
+            op: op("acme.orders.v1.Orders/Create"),
+            source: KeyFieldError::Empty
+        }
+        .to_string(),
+        "the idempotency key field of `acme.orders.v1.Orders/Create` is no field path: it is empty"
+    );
+}
+
+#[test]
+fn every_key_field_error_says_what_to_change() {
+    assert_eq!(KeyFieldError::Empty.to_string(), "it is empty");
+    assert_eq!(
+        KeyFieldError::EmptySegment {
+            path: "a..b".to_owned()
+        }
+        .to_string(),
+        "`a..b` has an empty segment"
+    );
+    assert_eq!(
+        KeyFieldError::FieldUnknown {
+            message: "acme.orders.v1.M".to_owned(),
+            field: "customer_id".to_owned()
+        }
+        .to_string(),
+        "`acme.orders.v1.M` has no field `customer_id`"
+    );
+    assert_eq!(
+        KeyFieldError::NotSingular {
+            field: "key".to_owned()
+        }
+        .to_string(),
+        "`key` is repeated or a map, and an idempotency key is a single value"
+    );
+    assert_eq!(
+        KeyFieldError::NotAMessage {
+            field: "order_id".to_owned()
+        }
+        .to_string(),
+        "`order_id` is no message, so the path cannot continue through it"
+    );
+    assert_eq!(
+        KeyFieldError::NotAKey {
+            field: "key".to_owned()
+        }
+        .to_string(),
+        "`key` is no string, bytes or integer field"
+    );
+}
