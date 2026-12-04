@@ -47,27 +47,27 @@ These three ports are the only abstraction seams. A test that must replace I/O p
 
 | Spec | Crate(s) |
 |---|---|
-| §5 Binary & subcommands, §6 Deployment & runtime | `ostrel` (startup, drain, probes, `migrate`, `config check`, `ctl`, `contract`, `keygen`, `secret hash`, busybox codegen entry) |
-| §7 Configuration | `ostrel-config` (schema, loading, secrets references, structural checks); `ostrel-registry` (§7.2 layer merge, §7.3 caps); `ostrel` (`config check` orchestration incl. CEL compilation via `ostrel-auth`) |
-| §8 Contracts & IDL | `ostrel-proto` (`options.proto`); `ostrel-registry` (option parsing) |
-| §9 Registry | `ostrel-registry`; §9.2 canonical form and content hash in `ostrel-proto` |
-| §10 Op Policy | `ostrel-registry` (defaults, resolution, source layers); `ostrel-core` (§10.2 snapshot, §10.3 caller tightening) |
-| §11–§17 Calls, outcomes, retries, dedup, broadcast, streams, cancellation | `ostrel-core` |
-| §18 Responders | `ostrel-core` (session use cases); `ostrel-edge-grpc` (Session frames); `ostrel-sdk` (client side) |
-| §19 Backend abstraction | `ostrel-backend` (trait, types, conformance suite) |
-| §20 In-memory backend | `ostrel-backend-memory` |
-| §21 Redis backend, Appendix D | `ostrel-backend-redis` |
-| §22 Clustering, reapers, notifications | `ostrel-core` (reapers, sweepers, polling); backends (expiry index, notifications) |
-| §23 gRPC edge, Appendix A.2 | `ostrel-edge-grpc`; protos in `ostrel-proto` |
-| §24 HTTP + SSE edge | `ostrel-edge-http` |
-| §25 Authentication & authorization | `ostrel-auth`; the §25.2.1 OAuth routes of data listeners in `ostrel-edge-grpc` (`oauth`); UI/CLI login flows of §25.4 in `ostrel-control` and `ostrel` |
-| §26 Quotas & capacity | `ostrel-core` (local mode, decisions); backends (exact mode, inside `admit` and `claim_invocations`) |
-| §27 Payload encryption | `ostrel-crypto`; applied by `ostrel-core` before data reaches the Backend |
-| §28 Observability | `ostrel` (telemetry setup); spans, logs and metrics emitted where the work happens |
-| §29 Control plane | `ostrel-control`; `ostrel ctl` CLI in `ostrel` |
-| §30 SDKs & codegen | `ostrel-sdk`, `ostrel-codegen`, `sdks/*` (from M3) |
-| Appendix E state machines | `ostrel-core` (decisions); backends (atomic transitions) |
-| Appendix F conformance catalogue | `ostrel-backend` (`conformance` module) |
+| [§5](spec/05-binary-subcommands.md) Binary & subcommands, [§6](spec/06-deployment-runtime.md) Deployment & runtime | `ostrel` (startup, drain, probes, `migrate`, `config check`, `ctl`, `contract`, `keygen`, `secret hash`, busybox codegen entry) |
+| [§7](spec/07-configuration.md) Configuration | `ostrel-config` (schema, loading, secrets references, structural checks); `ostrel-registry` ([§7.2](spec/07-configuration.md) layer merge, [§7.3](spec/07-configuration.md) caps); `ostrel` (`config check` orchestration incl. CEL compilation via `ostrel-auth`) |
+| [§8](spec/08-contracts-idl.md) Contracts & IDL | `ostrel-proto` (`options.proto`); `ostrel-registry` (option parsing) |
+| [§9](spec/09-registry.md) Registry | `ostrel-registry`; [§9.2](spec/09-registry.md) canonical form and content hash in `ostrel-proto` |
+| [§10](spec/10-op-policy.md) Op Policy | `ostrel-registry` (defaults, resolution, source layers); `ostrel-core` ([§10.2](spec/10-op-policy.md) snapshot, [§10.3](spec/10-op-policy.md) caller tightening) |
+| [§11](spec/11-call-lifecycle.md)–[§17](spec/17-cancellation-detach-attach.md) Calls, outcomes, retries, dedup, broadcast, streams, cancellation | `ostrel-core` |
+| [§18](spec/18-responders.md) Responders | `ostrel-core` (session use cases); `ostrel-edge-grpc` (Session frames); `ostrel-sdk` (client side) |
+| [§19](spec/19-backend-abstraction.md) Backend abstraction | `ostrel-backend` (trait, types, conformance suite) |
+| [§20](spec/20-backend-memory.md) In-memory backend | `ostrel-backend-memory` |
+| [§21](spec/21-backend-redis.md) Redis backend, [Appendix D](spec/d-redis-key-schema.md) | `ostrel-backend-redis` |
+| [§22](spec/22-clustering-reapers.md) Clustering, reapers, notifications | `ostrel-core` (reapers, sweepers, polling); backends (expiry index, notifications) |
+| [§23](spec/23-edge-grpc.md) gRPC edge, [Appendix A.2](spec/a-protobuf-files.md) | `ostrel-edge-grpc`; protos in `ostrel-proto` |
+| [§24](spec/24-edge-http.md) HTTP + SSE edge | `ostrel-edge-http` |
+| [§25](spec/25-auth.md) Authentication & authorization | `ostrel-auth`; the [§25.2.1](spec/25-auth.md) OAuth routes of data listeners in `ostrel-edge-grpc` (`oauth`); UI/CLI login flows of [§25.4](spec/25-auth.md) in `ostrel-control` and `ostrel` |
+| [§26](spec/26-quotas-capacity.md) Quotas & capacity | `ostrel-core` (local mode, decisions); backends (exact mode, inside `admit` and `claim_invocations`) |
+| [§27](spec/27-payload-encryption.md) Payload encryption | `ostrel-crypto`; applied by `ostrel-core` before data reaches the Backend |
+| [§28](spec/28-observability.md) Observability | `ostrel` (telemetry setup); spans, logs and metrics emitted where the work happens |
+| [§29](spec/29-control-plane.md) Control plane | `ostrel-control`; `ostrel ctl` CLI in `ostrel` |
+| [§30](spec/30-sdks-codegen.md) SDKs & codegen | `ostrel-sdk`, `ostrel-codegen`, `sdks/*` (from M3) |
+| [Appendix E](spec/e-state-machines.md) state machines | `ostrel-core` (decisions); backends (atomic transitions) |
+| [Appendix F](spec/f-conformance-catalogue.md) conformance catalogue | `ostrel-backend` (`conformance` module) |
 
 ## Invariants every change must keep
 
