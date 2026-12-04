@@ -635,3 +635,35 @@ async fn the_entries_of_a_call_an_attachment_ended_at_its_deadline_are_gone() {
     assert_eq!(node.fixture.call_entry(ExpiryKind::CallDeadline), None);
     assert_eq!(node.fixture.attempt_entry(ExpiryKind::Queue), None);
 }
+
+#[tokio::test]
+async fn an_attachment_whose_deadline_applied_without_an_outcome_reads_the_call_again() {
+    let node = Node::running().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .set_record(node.call_id(), node.fixture.record().await);
+
+    let waiting = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the deadline applied");
+
+    assert_eq!(
+        waiting,
+        Waiting::Poll {
+            after: POLL_INTERVAL
+        },
+        "a Backend that took the transition but shows no outcome yet is simply read again"
+    );
+    assert_eq!(
+        node.fixture
+            .backend
+            .pending_outcome_of(&node.call_id())
+            .map(|pending| pending.code()),
+        Some(OutcomeCode::DeadlineExceeded),
+        "the transition itself applied; only the record this node reads is the one it was given"
+    );
+}

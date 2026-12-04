@@ -1799,3 +1799,32 @@ async fn the_fake_publishes_the_state_a_transition_left_the_call_in() {
         )]
     );
 }
+
+#[tokio::test]
+async fn the_fake_leaves_the_stop_grace_of_a_broadcast_branch_alone() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+    backend
+        .cancel(CallSelector::CallId(call.call_id), cancel_request())
+        .await
+        .unwrap();
+
+    let branch = backend
+        .resolve(Resolve {
+            reason: ResolveReason::StopGraceExpired,
+            target: ResolveTarget::Attempt(AttemptRef {
+                branch: "eu".parse().unwrap(),
+                ..attempt
+            }),
+            next: Next::Final,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        branch,
+        Transition::Stale,
+        "a unicast call has no branch of its own to give up on"
+    );
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
+}

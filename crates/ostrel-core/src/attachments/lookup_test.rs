@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
+use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     BranchRecord, CallRecord, CallState, StoredResult, TtlError, UnsupportedFeature,
 };
@@ -418,5 +419,33 @@ fn a_record_no_node_can_read_is_an_internal_error_naming_the_call() {
             ..Outcome::default()
         },
         "what is wrong with the record stays on the node, which logs it with the call id"
+    );
+}
+
+#[test]
+fn a_backend_the_node_could_not_read_is_an_internal_error_naming_no_call() {
+    let refused = AttachRefused::Backend(BackendError::Invalid {
+        detail: "the record does not decode".to_owned(),
+    });
+
+    assert_eq!(
+        refused.outcome(),
+        Outcome {
+            code: OutcomeCode::Internal.into(),
+            executed: Executed::Unknown.into(),
+            detail: "internal error".to_owned(),
+            ..Outcome::default()
+        },
+        "a Backend's own message never reaches the caller, and no call of this request exists"
+    );
+}
+
+#[test]
+fn two_refusals_of_different_kinds_are_never_equal() {
+    let call_id = CallId::generate();
+
+    assert_ne!(
+        AttachRefused::NotFound { call_id },
+        AttachRefused::NoPolicySnapshot { call_id }
     );
 }
