@@ -245,3 +245,7 @@ async fn post(endpoint: &str, form: &TokenForm) -> Result<EndpointAnswer, TokenE
         body: body.to_vec(),
     })
 }
+
+#[cfg(test)]
+#[path = "transport_test.rs"]
+mod transport_test;

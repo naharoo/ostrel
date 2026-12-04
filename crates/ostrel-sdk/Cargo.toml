@@ -23,7 +23,8 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "test-util", "time"] }
+tonic = { workspace = true, features = ["router", "server"] }
 tracing-subscriber = { workspace = true }
 
 [lints]
