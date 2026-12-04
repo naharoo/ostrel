@@ -111,7 +111,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
         )
     );
     refuses!(backend, read(&stream, 0, 1));
-    refuses!(backend, sweep(SweepKind::Calls, 1));
     refuses!(backend, subscribe(&[Channel::Contracts]));
     refuses!(backend, unsubscribe(&[Channel::Contracts]));
     refuses!(
@@ -287,6 +286,7 @@ fn admitted_call() -> NewCall {
             exchange_pattern: ExchangePattern::RequestResponse.into(),
             policy: Some(PolicySnapshot {
                 dispatch: Dispatch::Unicast.into(),
+                result_retention_ms: 3_600_000,
                 ..PolicySnapshot::default()
             }),
             ..CallRecordInit::default()
@@ -741,6 +741,171 @@ async fn the_fake_refuses_a_resolution_of_something_other_than_a_pre_claim_outco
 
 /// How long the claims of these tests hide an entry for.
 const CLAIM_TTL: Duration = Duration::from_secs(30);
+
+/// The result retention of the test calls, after which a terminal call is swept.
+const RESULT_RETENTION: Duration = Duration::from_secs(3600);
+
+/// A call the fake completed, with everything it keeps for the parties waiting on it.
+async fn completed(backend: &FakeBackend) -> NewCall {
+    let (call, attempt) = running(backend).await;
+    backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+    call
+}
+
+#[tokio::test]
+async fn the_fake_keeps_a_completed_call_for_its_result_retention() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let completed_at = clock.now();
+    let call = completed(&backend).await;
+
+    let record = backend
+        .call(&call.call_id)
+        .await
+        .unwrap()
+        .expect("the completed call still has a record");
+
+    assert_eq!(
+        record.expires_at.map(Ts::unix_micros),
+        Some(completed_at.unix_micros() + 3_600_000_000),
+    );
+}
+
+#[tokio::test]
+async fn the_fake_sweeps_a_terminal_call_and_its_result_once_the_retention_has_passed() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = completed(&backend).await;
+
+    let before = backend.sweep(SweepKind::Calls, 10).await.unwrap();
+    clock.advance(RESULT_RETENTION).unwrap();
+    let results = backend.sweep(SweepKind::Results, 10).await.unwrap();
+    let calls = backend.sweep(SweepKind::Calls, 10).await.unwrap();
+    let again = backend.sweep(SweepKind::Calls, 10).await.unwrap();
+
+    assert_eq!(before, 0, "a call within its retention is kept");
+    assert_eq!(results, 1);
+    assert_eq!(calls, 1);
+    assert_eq!(again, 0, "sweeping is idempotent");
+    assert_eq!(backend.call(&call.call_id).await.unwrap(), None);
+    assert_eq!(backend.result(&call.call_id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_fake_sweeps_at_most_a_batch_of_records() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    for _ in 0..2 {
+        let call = dispatchable_call();
+        backend.admit(call.clone()).await.unwrap();
+        backend
+            .resolve(Resolve {
+                reason: ResolveReason::Fail {
+                    outcome: no_responders(),
+                },
+                target: ResolveTarget::Call(call.call_id),
+                next: Next::Final,
+            })
+            .await
+            .unwrap();
+    }
+    clock.advance(RESULT_RETENTION).unwrap();
+
+    let first = backend.sweep(SweepKind::Calls, 1).await.unwrap();
+    let second = backend.sweep(SweepKind::Calls, 1).await.unwrap();
+
+    assert_eq!((first, second), (1, 1));
+}
+
+#[tokio::test]
+async fn the_fake_announces_the_membership_a_swept_registration_changed() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+
+    let live = backend.sweep(SweepKind::Registrations, 10).await.unwrap();
+    clock.advance(LEASE_TTL).unwrap();
+    let expired = backend.sweep(SweepKind::Registrations, 10).await.unwrap();
+
+    assert_eq!(live, 0);
+    assert_eq!(expired, 1);
+    assert_eq!(backend.registration(&registration.reg_id), None);
+    assert_eq!(
+        backend.published(),
+        vec![(
+            Channel::Membership,
+            Event::MembershipChanged { op: create() }
+        )],
+        "the group lost the registration when its lease ended, which nobody was told"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_sweeps_a_node_whose_lease_ran_out() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let node = node_info();
+    backend
+        .node_heartbeat(&node, Duration::from_secs(15))
+        .await
+        .unwrap();
+
+    let live = backend.sweep(SweepKind::Nodes, 10).await.unwrap();
+    clock.advance(Duration::from_secs(15)).unwrap();
+    let dead = backend.sweep(SweepKind::Nodes, 10).await.unwrap();
+
+    assert_eq!(live, 0);
+    assert_eq!(dead, 1);
+}
+
+#[tokio::test]
+async fn the_fake_sweeps_nothing_of_a_record_family_the_core_loop_never_creates() {
+    let backend = FakeBackend::new(backend_clock());
+
+    for kind in [
+        SweepKind::Dedup,
+        SweepKind::Streams,
+        SweepKind::Deks,
+        SweepKind::Audit,
+        SweepKind::Quotas,
+    ] {
+        assert_eq!(backend.sweep(kind, 10).await.unwrap(), 0, "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_sweep_of_revisions_and_one_of_no_record() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.fail(FailingMethod::Sweep, 1);
+
+    let failed = backend.sweep(SweepKind::Calls, 10).await;
+    let revisions = backend.sweep(SweepKind::Revisions, 10).await;
+    let batchless = backend.sweep(SweepKind::Calls, 0).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert!(
+        matches!(revisions, Err(BackendError::Internal { .. })),
+        "the retention revisions are measured against is not part of a sweep: {revisions:?}"
+    );
+    assert!(
+        matches!(batchless, Err(BackendError::Invalid { .. })),
+        "{batchless:?}"
+    );
+}
 
 #[tokio::test]
 async fn the_fake_claims_the_due_entries_of_one_kind_earliest_first() {

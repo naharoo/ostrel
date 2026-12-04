@@ -120,6 +120,10 @@ pub(crate) enum FakeCall {
         kind: ExpiryKind,
         ids: Vec<ExpiryId>,
     },
+    Sweep {
+        kind: SweepKind,
+        batch: u32,
+    },
     /// A method the fake does not implement.
     Refused(&'static str),
 }
@@ -137,6 +141,7 @@ pub(crate) enum FailingMethod {
     Call,
     ClaimExpired,
     AckExpired,
+    Sweep,
 }
 
 /// How the fake answers one `admit`.
@@ -193,6 +198,8 @@ struct StoredCall {
     cancel: Option<CancelMark>,
     /// The call's deadline was applied once, so a second deadline leaves its stopping attempt alone.
     deadline_applied: bool,
+    /// When the call completed, from which its record and its result are kept for the result retention.
+    completed_at: Option<Ts>,
     /// What the call keeps for the parties waiting on it once it completed.
     result: Option<StoredResult>,
     /// The group its invocation waits in while the call is `QUEUED`, and when the invocation leaves the queue.
@@ -274,6 +281,13 @@ impl StoredCall {
         }
     }
 
+    /// When a completed call's record and result stop being readable: the result retention its policy
+    /// snapshot keeps, counted from the instant it completed. `None` while the call is not terminal.
+    fn expires_at(&self) -> Option<Ts> {
+        let retention = self.call.record.policy.as_ref()?.result_retention_ms;
+        due_after(self.completed_at?, Duration::from_millis(retention))
+    }
+
     fn live_attempt(&mut self) -> Option<&mut StoredAttempt> {
         self.attempt
             .as_mut()
@@ -305,9 +319,11 @@ impl StoredCall {
             .collect()
     }
 
-    /// Makes `outcome` the call's final outcome and keeps it, with `response`, for the parties waiting on it.
-    fn complete(&mut self, outcome: Outcome, response: &Bytes) {
+    /// Makes `outcome` the call's final outcome and keeps it, with `response`, for the parties waiting on it
+    /// until its retention has passed.
+    fn complete(&mut self, outcome: Outcome, response: &Bytes, now: Ts) {
         self.state = CallState::Completed;
+        self.completed_at = Some(now);
         self.pending_outcome = None;
         self.queued_in = None;
         self.result = Some(StoredResult {
@@ -570,6 +586,7 @@ impl FakeBackend {
                 pending_outcome: None,
                 cancel: None,
                 deadline_applied: false,
+                completed_at: None,
                 result: None,
                 queued_in: None,
                 attempt: None,
@@ -666,6 +683,40 @@ impl FakeBackend {
                     .expect("the index pairs a kind with its own subject")
             })
             .collect())
+    }
+
+    /// `sweep` as the port specifies it for the records the core loop leaves behind: terminal calls and their
+    /// results once their retention has passed, and the registrations and nodes whose leases have run out.
+    /// Deleting is only an optimisation — every read already treats an expired record as absent — so a sweep
+    /// of a kind the core loop never creates deletes nothing and is still a success.
+    fn apply_sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::Sweep) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if batch == 0 {
+            return Err(BackendError::Invalid {
+                detail: "a sweep needs a batch of at least one record".to_owned(),
+            });
+        }
+        let limit = usize::try_from(batch).unwrap_or(usize::MAX);
+        let swept = match kind {
+            SweepKind::Calls => sweep_calls(&mut state, now, limit),
+            SweepKind::Results => sweep_results(&mut state, now, limit),
+            SweepKind::Registrations => sweep_registrations(&mut state, now, limit),
+            SweepKind::Nodes => sweep_nodes(&mut state, now, limit),
+            SweepKind::Revisions => {
+                drop(state);
+                return self.refused("sweep of revisions beyond a retention it is not given");
+            }
+            SweepKind::Dedup
+            | SweepKind::Streams
+            | SweepKind::Deks
+            | SweepKind::Audit
+            | SweepKind::Quotas => 0,
+        };
+        Ok(u64::try_from(swept).unwrap_or(u64::MAX))
     }
 
     /// `members` as the port specifies it: one entry per group with live registrations serving the op, or the
@@ -879,7 +930,7 @@ impl FakeBackend {
             Some(pending) if !reported.wins => pending,
             Some(_) | None => decided,
         };
-        stored.complete(decisive, &response);
+        stored.complete(decisive, &response, now);
         let call_id = attempt_ref.call_id;
         forget_completed(&mut state, call_id, attempt_ref.clone());
         Ok(completion)
@@ -1013,7 +1064,7 @@ impl FakeBackend {
             }
         }
         let attempt = attempt_ref(call_id, stored.current_attempt);
-        stored.complete(outcome.clone(), &Bytes::new());
+        stored.complete(outcome.clone(), &Bytes::new(), now);
         forget_completed(&mut state, call_id, attempt);
         Ok(Transition::Applied)
     }
@@ -1052,7 +1103,7 @@ impl FakeBackend {
             decided_outcome: None,
             progress: None,
             outcome: stored.outcome.clone(),
-            expires_at: None,
+            expires_at: stored.expires_at(),
         })
     }
 }
@@ -1073,7 +1124,7 @@ fn resolve_deadline(state: &mut FakeState, call_id: CallId, now: Ts) -> Transiti
     if stored.state != CallState::Running {
         let attempt = attempt_ref(call_id, stored.current_attempt);
         let outcome = stored.decided(OutcomeCode::DeadlineExceeded);
-        stored.complete(outcome, &Bytes::new());
+        stored.complete(outcome, &Bytes::new(), now);
         forget_completed(state, call_id, attempt);
         return Transition::Applied;
     }
@@ -1119,7 +1170,7 @@ fn resolve_stop_grace(state: &mut FakeState, attempt: &AttemptRef, now: Ts) -> T
                 .filter(|live| live.record.attempt == attempt.attempt)
                 .filter(|live| gone_by(live, stop_grace, now))
                 .map(|live| live.end(of_attempt, now))?;
-            stored.complete(pending, &Bytes::new());
+            stored.complete(pending, &Bytes::new(), now);
             Some(())
         })
         .is_some();
@@ -1153,7 +1204,7 @@ fn resolve_attempt_lost(state: &mut FakeState, attempt: &AttemptRef, now: Ts) ->
                 .filter(|live| live.record.attempt == attempt.attempt)
                 .filter(|live| now >= live.record.lease_expires_at)
                 .map(|live| live.end(of_attempt, now))?;
-            stored.complete(decisive, &Bytes::new());
+            stored.complete(decisive, &Bytes::new(), now);
             Some(())
         })
         .is_some();
@@ -1182,7 +1233,7 @@ fn cancel_call(
         stored.cancel = Some(mark(reason, by, now));
         let attempt = attempt_ref(call_id, stored.current_attempt);
         let outcome = stored.decided(OutcomeCode::Cancelled);
-        stored.complete(outcome.clone(), &Bytes::new());
+        stored.complete(outcome.clone(), &Bytes::new(), now);
         forget_completed(state, call_id, attempt);
         return CancelResult::Finished { call_id, outcome };
     }
@@ -1535,6 +1586,85 @@ fn forget_call_entries(state: &mut FakeState, call_id: CallId, attempt: AttemptR
     ] {
         state.expiry.remove(&entry);
     }
+}
+
+/// Deletes up to `limit` terminal calls whose retention has passed, with everything they kept.
+fn sweep_calls(state: &mut FakeState, now: Ts, limit: usize) -> usize {
+    let swept: Vec<CallId> = expired_calls(state, now).take(limit).collect();
+    for call_id in &swept {
+        state.admitted.remove(call_id);
+    }
+    swept.len()
+}
+
+/// Deletes the results of up to `limit` terminal calls whose retention has passed, keeping their records.
+fn sweep_results(state: &mut FakeState, now: Ts, limit: usize) -> usize {
+    let swept: Vec<CallId> = expired_calls(state, now)
+        .filter(|call_id| {
+            state
+                .admitted
+                .get(call_id)
+                .is_some_and(|stored| stored.result.is_some())
+        })
+        .take(limit)
+        .collect();
+    for call_id in &swept {
+        if let Some(stored) = state.admitted.get_mut(call_id) {
+            stored.result = None;
+        }
+    }
+    swept.len()
+}
+
+/// The terminal calls whose retention has passed, by call id.
+fn expired_calls(state: &FakeState, now: Ts) -> impl Iterator<Item = CallId> + '_ {
+    state
+        .admitted
+        .iter()
+        .filter(move |(_, stored)| {
+            stored
+                .expires_at()
+                .is_some_and(|expires_at| expires_at <= now)
+        })
+        .map(|(call_id, _)| *call_id)
+}
+
+/// Deletes up to `limit` registrations whose lease has run out. Their groups lost them when the leases ended,
+/// which nobody was told; the sweep that deletes them announces the change.
+fn sweep_registrations(state: &mut FakeState, now: Ts, limit: usize) -> usize {
+    let swept: Vec<RegId> = state
+        .registrations
+        .iter()
+        .filter(|(_, stored)| stored.expires_at <= now)
+        .map(|(reg_id, _)| *reg_id)
+        .take(limit)
+        .collect();
+    for reg_id in &swept {
+        let Some(stored) = state.registrations.remove(reg_id) else {
+            continue;
+        };
+        for op in stored.registration.ops {
+            state
+                .published
+                .push((Channel::Membership, Event::MembershipChanged { op }));
+        }
+    }
+    swept.len()
+}
+
+/// Deletes up to `limit` nodes whose lease has run out.
+fn sweep_nodes(state: &mut FakeState, now: Ts, limit: usize) -> usize {
+    let swept: Vec<NodeId> = state
+        .nodes
+        .iter()
+        .filter(|(_, stored)| stored.expires_at <= now)
+        .map(|(node_id, _)| *node_id)
+        .take(limit)
+        .collect();
+    for node_id in &swept {
+        state.nodes.remove(node_id);
+    }
+    swept.len()
 }
 
 /// The `NodeLease` entry of a node, identified as the in-memory Backend identifies it.
@@ -1903,8 +2033,9 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
-    async fn sweep(&self, _kind: SweepKind, _batch: u32) -> Result<u64> {
-        self.refused("sweep")
+    async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        self.record(FakeCall::Sweep { kind, batch });
+        self.apply_sweep(kind, batch)
     }
 
     async fn subscribe(&self, _channels: &[Channel]) -> Result<EventStream> {
