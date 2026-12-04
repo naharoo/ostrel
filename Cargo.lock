@@ -1864,6 +1864,7 @@ dependencies = [
  "ostrel-edge-grpc",
  "ostrel-proto",
  "ostrel-registry",
+ "reqwest",
  "ring",
  "serde",
  "serde_json",
