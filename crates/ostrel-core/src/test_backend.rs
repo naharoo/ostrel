@@ -1,15 +1,20 @@
 //! A Backend fake for the core's unit tests, by maintainer decision: the core may not depend on a Backend adapter,
 //! even as a dev-dependency.
 //!
-//! It implements only what admission, dispatch and the responder sessions need, as the port documents it: `now`
-//! from its own `ManualClock`, the contract reads (`contracts`, `revision`) over revisions the test stores,
-//! `admit` with the replay and conflict rules of the conformance suite (F17, F72, F115), the membership a test
-//! sets or the live registrations make, the registration transitions (`register`, `renew`, `deregister`), and the
-//! transitions of a unicast call without retries — `dispatch`, `claim_invocations`, `complete`, `progress`,
-//! `resolve` of a pre-claim outcome and of a queue expiry, `call` and `ack_expired`. It keeps the `Dispatch`,
-//! `CallDeadline`, `Queue` and `AttemptLease` expiry entries of a call, each removed by the transition that ends
-//! what it is about. Scripted replies make the next calls fail the way networks do or answer `Stale`. It records
-//! every method called, in order. Every other method fails loudly.
+//! It implements only what the core loop's use cases need, as the port documents it: `now` from its own
+//! `ManualClock`, the contract reads (`contracts`, `revision`) over revisions the test stores, `admit` with the
+//! replay and conflict rules of the conformance suite (F17, F72, F115), the node transitions
+//! (`node_heartbeat`, `node_leave`, `nodes`), the membership a test sets or the live registrations make, the
+//! registration transitions (`register`, `renew`, `deregister`), and the transitions of a unicast call without
+//! retries — `dispatch`, `claim_invocations`, `complete`, `progress`, `resolve` of a pre-claim outcome, a queue
+//! expiry, a deadline, a stop grace and a lost attempt lease, `cancel`, `call` and `result`.
+//!
+//! It keeps the claimable expiry index behind it: the `NodeLease` entry of every node that heartbeated and the
+//! `Dispatch`, `CallDeadline`, `Queue`, `AttemptLease` and `StopGrace` entries of every call, each removed by
+//! the transition that ends what it is about, claimed through `claim_expired` with its visibility timeout and
+//! removed by `ack_expired`. `sweep` deletes the records the core loop leaves behind. Scripted replies make the
+//! next calls fail the way networks do or answer `Stale`. It records every method called, in order. Every other
+//! method fails loudly.
 //!
 //! It can drift from the real Backends; the conformance suite is what keeps those honest.
 
@@ -64,6 +69,14 @@ pub(crate) enum FakeCall {
         package: ContractPackage,
         rev: RevisionNumber,
     },
+    NodeHeartbeat {
+        node: NodeInfo,
+        ttl: Duration,
+    },
+    NodeLeave {
+        node_id: NodeId,
+    },
+    Nodes,
     Admit(NewCall),
     Members {
         op: OpId,
@@ -109,6 +122,7 @@ pub(crate) enum FakeCall {
 /// A method a test makes fail as never sent, for the methods whose failure the node must handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FailingMethod {
+    NodeHeartbeat,
     Members,
     Register,
     Renew,
@@ -116,6 +130,7 @@ pub(crate) enum FailingMethod {
     Progress,
     Cancel,
     Call,
+    AckExpired,
 }
 
 /// How the fake answers one `admit`.
@@ -305,6 +320,13 @@ struct StoredAttempt {
     accepted: Option<(AttemptResult, Completion)>,
 }
 
+/// A node the fake holds, with the lease its heartbeats renew.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoredNode {
+    info: NodeInfo,
+    expires_at: Ts,
+}
+
 /// A registration the fake holds, with its lease and the credits it last advertised.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StoredRegistration {
@@ -319,6 +341,8 @@ struct FakeState {
     seq: Seq,
     /// Every stored revision of each contract, oldest first, with the change sequence of its contract.
     contracts: BTreeMap<ContractPackage, (Seq, Vec<Revision>)>,
+    /// The nodes that heartbeated, with their leases.
+    nodes: BTreeMap<NodeId, StoredNode>,
     admitted: BTreeMap<CallId, StoredCall>,
     /// The records a test set, which `call` answers instead of the admitted call's.
     records: BTreeMap<CallId, CallRecord>,
@@ -558,6 +582,40 @@ impl FakeBackend {
             deadline,
         );
         Ok(Admission::Admitted { call_id })
+    }
+
+    /// `node_heartbeat` as the port specifies it: the node's record with a lease of `ttl`, and the `NodeLease`
+    /// entry that comes due when nothing renews it.
+    fn apply_node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::NodeHeartbeat) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let lease_ends = expires_at(now, ttl).map_err(|error| BackendError::Invalid {
+            detail: error.to_string(),
+        })?;
+        state.nodes.insert(
+            node.node_id,
+            StoredNode {
+                info: node.clone(),
+                expires_at: lease_ends,
+            },
+        );
+        schedule_node_entry(&mut state.expiry, node.node_id, lease_ends);
+        Ok(())
+    }
+
+    /// `node_leave`: the node is gone now, and its `NodeLease` entry comes due at once rather than waiting out
+    /// the lease it last renewed.
+    fn apply_node_leave(&self, node_id: NodeId) {
+        let now = self.clock.now();
+        let mut state = self.state();
+        state.nodes.remove(&node_id);
+        let entry = (ExpiryKind::NodeLease, ExpirySubject::Node(node_id));
+        if let Some((_, due_at)) = state.expiry.get_mut(&entry) {
+            *due_at = (*due_at).min(now);
+        }
     }
 
     /// `members` as the port specifies it: one entry per group with live registrations serving the op, or the
@@ -1391,6 +1449,19 @@ fn forget_call_entries(state: &mut FakeState, call_id: CallId, attempt: AttemptR
     }
 }
 
+/// The `NodeLease` entry of a node, identified as the in-memory Backend identifies it.
+fn schedule_node_entry(
+    expiry: &mut HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
+    node_id: NodeId,
+    due_at: Ts,
+) {
+    let id = ExpiryId::try_from(node_id.to_string()).expect("a node id is never empty");
+    expiry.insert(
+        (ExpiryKind::NodeLease, ExpirySubject::Node(node_id)),
+        (id, due_at),
+    );
+}
+
 /// The entry of `kind` about a call, identified as the in-memory Backend identifies it.
 fn schedule_call_entry(
     expiry: &mut HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
@@ -1536,16 +1607,30 @@ impl Backend for FakeBackend {
         self.refused("revisions")
     }
 
-    async fn node_heartbeat(&self, _node: &NodeInfo, _ttl: Duration) -> Result<()> {
-        self.refused("node_heartbeat")
+    async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
+        self.record(FakeCall::NodeHeartbeat {
+            node: node.clone(),
+            ttl,
+        });
+        self.apply_node_heartbeat(node, ttl)
     }
 
-    async fn node_leave(&self, _node_id: &NodeId) -> Result<()> {
-        self.refused("node_leave")
+    async fn node_leave(&self, node_id: &NodeId) -> Result<()> {
+        self.record(FakeCall::NodeLeave { node_id: *node_id });
+        self.apply_node_leave(*node_id);
+        Ok(())
     }
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
-        self.refused("nodes")
+        self.record(FakeCall::Nodes);
+        let now = self.clock.now();
+        Ok(self
+            .state()
+            .nodes
+            .values()
+            .filter(|stored| stored.expires_at > now)
+            .map(|stored| stored.info.clone())
+            .collect())
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
@@ -1716,6 +1801,9 @@ impl Backend for FakeBackend {
             ids: ids.to_vec(),
         });
         let mut state = self.state();
+        if failing(&mut state, FailingMethod::AckExpired) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         state
             .expiry
             .retain(|(entry_kind, _), (id, _)| *entry_kind != kind || !ids.contains(id));

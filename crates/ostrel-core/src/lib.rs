@@ -8,6 +8,7 @@ pub mod cancellation;
 pub mod dispatch;
 pub mod jitter;
 pub mod node_clock;
+pub mod node_lease;
 pub mod policy_snapshot;
 pub mod responders;
 pub mod stop_grace;
