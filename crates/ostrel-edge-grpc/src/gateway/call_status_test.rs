@@ -1,0 +1,271 @@
+use std::time::Duration;
+
+use ostrel_core::attachments::{
+    CallLookup, CallRefused, CallState, Finished, InProgress, TtlError, UnsupportedFeature,
+};
+use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{CallState as WireState, Executed, OutcomeCode, Progress};
+use tonic::Code;
+
+use super::*;
+
+fn deadline() -> Ts {
+    Ts::try_from(1_800_000_030_000_000).expect("an instant")
+}
+
+fn running() -> InProgress {
+    InProgress {
+        state: CallState::Running,
+        deadline: deadline(),
+        timeout: Duration::from_secs(30),
+        cancel_requested: false,
+        progress: None,
+        pending_outcome: None,
+    }
+}
+
+fn completed() -> Outcome {
+    Outcome {
+        code: OutcomeCode::Ok.into(),
+        executed: Executed::Yes.into(),
+        attempts: 1,
+        ..Outcome::default()
+    }
+}
+
+#[test]
+fn a_running_call_reports_where_it_stands() {
+    let call_id = CallId::generate();
+    let progress = Progress {
+        percent: Some(40),
+        message: "halfway".to_owned(),
+        at: None,
+    };
+
+    let status = call_status(
+        call_id,
+        Ok(CallLookup::InProgress(InProgress {
+            cancel_requested: true,
+            progress: Some(progress.clone()),
+            ..running()
+        })),
+        true,
+    )
+    .expect("a running call has a status");
+
+    assert_eq!(
+        status,
+        CallStatus {
+            call_id: call_id.to_string(),
+            op: String::new(),
+            state: WireState::Running.into(),
+            cancel_requested: true,
+            deadline: Some(timestamp(deadline())),
+            progress: Some(progress),
+            outcome: None,
+            payload: Vec::new(),
+            branches: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn a_call_whose_attempts_stop_reports_the_outcome_it_decided() {
+    let cancelled = Outcome {
+        code: OutcomeCode::Cancelled.into(),
+        executed: Executed::Unknown.into(),
+        ..Outcome::default()
+    };
+
+    let status = call_status(
+        CallId::generate(),
+        Ok(CallLookup::InProgress(InProgress {
+            pending_outcome: Some(cancelled.clone()),
+            ..running()
+        })),
+        true,
+    )
+    .expect("a stopping call has a status");
+
+    assert_eq!(status.outcome, Some(cancelled));
+    assert_eq!(status.state, i32::from(WireState::Running));
+}
+
+#[test]
+fn every_state_a_call_passes_has_one_on_the_wire() {
+    let states = [
+        (CallState::Admitted, WireState::Admitted),
+        (CallState::Waiting, WireState::Waiting),
+        (CallState::Queued, WireState::Queued),
+        (CallState::Running, WireState::Running),
+        (CallState::Backoff, WireState::Backoff),
+        (CallState::Completed, WireState::Completed),
+    ];
+
+    for (state, wire) in states {
+        let status = call_status(
+            CallId::generate(),
+            Ok(CallLookup::InProgress(InProgress { state, ..running() })),
+            true,
+        )
+        .expect("a call has a status");
+
+        assert_eq!(status.state, i32::from(wire), "{state:?} on the wire");
+    }
+}
+
+#[test]
+fn a_finished_call_reports_its_outcome_and_its_result() {
+    let call_id = CallId::generate();
+
+    let status = call_status(
+        call_id,
+        Ok(CallLookup::Finished(Finished {
+            outcome: completed(),
+            response: "the response".into(),
+        })),
+        true,
+    )
+    .expect("a finished call has a status");
+
+    assert_eq!(
+        status,
+        CallStatus {
+            call_id: call_id.to_string(),
+            op: String::new(),
+            state: WireState::Completed.into(),
+            cancel_requested: false,
+            deadline: None,
+            progress: None,
+            outcome: Some(completed()),
+            payload: b"the response".to_vec(),
+            branches: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn a_finished_call_keeps_its_result_to_itself_unless_the_question_asks_for_it() {
+    let status = call_status(
+        CallId::generate(),
+        Ok(CallLookup::Finished(Finished {
+            outcome: completed(),
+            response: "the response".into(),
+        })),
+        false,
+    )
+    .expect("a finished call has a status");
+
+    assert_eq!(status.payload, Vec::<u8>::new());
+    assert_eq!(status.outcome, Some(completed()));
+}
+
+#[test]
+fn a_call_whose_result_is_gone_reports_the_outcome_it_ended_with() {
+    let call_id = CallId::generate();
+
+    let status = call_status(
+        call_id,
+        Err(CallRefused::ResultExpired {
+            call_id,
+            code: OutcomeCode::Ok,
+            executed: Executed::Yes,
+            attempts: 2,
+        }),
+        true,
+    )
+    .expect("a call whose result expired still has a status");
+
+    assert_eq!(
+        status,
+        CallStatus {
+            call_id: call_id.to_string(),
+            op: String::new(),
+            state: WireState::Completed.into(),
+            cancel_requested: false,
+            deadline: None,
+            progress: None,
+            outcome: Some(Outcome {
+                code: OutcomeCode::ResultExpired.into(),
+                executed: Executed::Yes.into(),
+                detail_code: "OK".to_owned(),
+                attempts: 2,
+                call_id: call_id.to_string(),
+                ..Outcome::default()
+            }),
+            payload: Vec::new(),
+            branches: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn a_call_no_party_may_have_is_not_found() {
+    let call_id = CallId::generate();
+
+    let refusal = call_status(call_id, Err(CallRefused::NotFound { call_id }), true)
+        .expect_err("an unknown call is refused");
+
+    assert_eq!(refusal.code(), Code::NotFound);
+    assert_eq!(refusal.message(), "unknown call");
+}
+
+#[test]
+fn a_call_that_needs_what_the_core_loop_lacks_is_unimplemented() {
+    let call_id = CallId::generate();
+
+    let refusal = call_status(
+        call_id,
+        Err(CallRefused::NotYetSupported {
+            call_id,
+            feature: UnsupportedFeature::Broadcast,
+        }),
+        true,
+    )
+    .expect_err("a broadcast call is refused");
+
+    assert_eq!(refusal.code(), Code::Unimplemented);
+    assert_eq!(refusal.message(), "Broadcast dispatch");
+}
+
+#[test]
+fn an_attachment_deadline_the_call_cannot_have_is_an_invalid_argument() {
+    let call_id = CallId::generate();
+    let error = TtlError::Zero;
+
+    let refusal = call_status(call_id, Err(CallRefused::Deadline { call_id, error }), true)
+        .expect_err("an impossible deadline is refused");
+
+    assert_eq!(refusal.code(), Code::InvalidArgument);
+    assert_eq!(refusal.message(), "a ttl must be longer than zero");
+}
+
+#[test]
+fn a_record_the_node_cannot_read_is_internal() {
+    let call_id = CallId::generate();
+
+    let refusal = call_status(
+        call_id,
+        Err(CallRefused::NoPolicySnapshot { call_id }),
+        true,
+    )
+    .expect_err("a record without a policy snapshot is refused");
+
+    assert_eq!(refusal.code(), Code::Internal);
+    assert_eq!(refusal.message(), "internal error");
+}
+
+#[test]
+fn a_node_whose_clock_left_the_backends_range_answers_internal() {
+    let call_id = CallId::generate();
+
+    let refusal = call_status(
+        call_id,
+        Err(CallRefused::BackendTimeOutOfRange { call_id }),
+        true,
+    )
+    .expect_err("a node that cannot read time is refused");
+
+    assert_eq!(refusal.code(), Code::Internal);
+    assert_eq!(refusal.message(), "internal error");
+}
