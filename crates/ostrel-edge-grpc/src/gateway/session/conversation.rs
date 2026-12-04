@@ -1,7 +1,8 @@
 //! The frames an open Session exchanges until it closes.
 
 use ostrel_core::responders::{
-    RegisterError, RegistrationError, ReportedResult, ResultAck, Unauthenticated,
+    RegisterError, RegisterRefused, Registered, RegistrationError, ReportedResult, ResultAck,
+    Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
@@ -32,41 +33,38 @@ pub(crate) async fn converse(
     sink: &FrameSink<wire::SessionServerFrame>,
 ) {
     let Opened {
-        mut session,
+        session,
         sdk,
         registrations,
         gone,
     } = opened;
-    if sink
-        .send(welcome(
-            &session.instance,
-            service.node_id,
-            service.responders.terms,
-            sdk,
-            &gone,
-        ))
-        .await
-        .is_err()
-    {
-        return;
+    let opening = std::iter::once(welcome(
+        &session.instance,
+        service.node_id,
+        service.responders.terms,
+        sdk,
+        &gone,
+    ))
+    .chain(
+        registrations
+            .iter()
+            .map(|(reg_ref, rebound)| answer(reg_ref.clone(), rebound)),
+    )
+    .collect();
+    match write(sink, opening, session).await {
+        Step::Go(session) => exchange(service, session, frames, sink).await,
+        Step::Over => {}
     }
-    for (reg_ref, rebound) in registrations {
-        let answered = match &rebound {
-            Ok(registration) => registered(reg_ref, registration),
-            Err(refused) => register_failed(reg_ref, refused),
-        };
-        if sink.send(answered).await.is_err() {
-            return;
-        }
-    }
-    exchange(service, session_of(&mut session), frames, sink).await;
 }
 
-/// Takes the Session out of the opening, which has no further use for it.
-fn session_of(session: &mut Session) -> Session {
-    Session {
-        instance: session.instance.clone(),
-        registrations: std::mem::take(&mut session.registrations),
+/// What a node tells a responder about one of the registrations it asked for.
+fn answer(
+    reg_ref: String,
+    rebound: &Result<Registered, RegisterRefused>,
+) -> wire::SessionServerFrame {
+    match rebound {
+        Ok(registration) => registered(reg_ref, registration),
+        Err(refused) => register_failed(reg_ref, refused),
     }
 }
 
@@ -75,6 +73,21 @@ enum Step {
     Go(Session),
     /// The Session is over; its stream carries nothing more.
     Over,
+}
+
+/// Writes the frames one step of the Session produced. A responder that stopped reading its stream needs no
+/// further frame, and the Session is over.
+async fn write(
+    sink: &FrameSink<wire::SessionServerFrame>,
+    frames: Vec<wire::SessionServerFrame>,
+    session: Session,
+) -> Step {
+    for frame in frames {
+        if sink.send(frame).await.is_err() {
+            return Step::Over;
+        }
+    }
+    Step::Go(session)
 }
 
 /// What woke a Session that was waiting.
@@ -124,35 +137,24 @@ async fn exchange(
                     draining_responder = true;
                     Step::Go(session)
                 }
-                Ok(asked) => carry_out(service, session, asked, sink).await,
+                Ok(Asked::Register { reg_ref, request }) => {
+                    register(service, session, reg_ref, request, sink).await
+                }
+                Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
+                Ok(Asked::Grant { reg_id, credits }) => {
+                    grant(service, session, reg_id, credits, sink).await
+                }
+                Ok(Asked::Heartbeat(attempts)) => heartbeat(service, session, attempts, sink).await,
+                Ok(Asked::Reported { attempt, result }) => {
+                    report(service, session, attempt, result, sink).await
+                }
+                Ok(Asked::ReAuth(token)) => reauth(service, session, token, sink).await,
             },
         };
         match step {
             Step::Go(next) => session = next,
             Step::Over => return,
         }
-    }
-}
-
-async fn carry_out(
-    service: &GatewayService,
-    session: Session,
-    asked: Asked,
-    sink: &FrameSink<wire::SessionServerFrame>,
-) -> Step {
-    match asked {
-        Asked::Register { reg_ref, request } => {
-            register(service, session, reg_ref, request, sink).await
-        }
-        Asked::Deregister(reg_id) => deregister(service, session, reg_id).await,
-        Asked::Grant { reg_id, credits } => grant(service, session, reg_id, credits, sink).await,
-        Asked::Heartbeat(attempts) => heartbeat(service, session, attempts, sink).await,
-        Asked::Reported { attempt, result } => {
-            report(service, session, attempt, result, sink).await
-        }
-        Asked::ReAuth(token) => reauth(service, session, token, sink).await,
-        // The one frame the exchange answers itself, because it changes what the next claim does.
-        Asked::Drain => Step::Go(session),
     }
 }
 
@@ -167,18 +169,15 @@ async fn register(
 ) -> Step {
     let (session, registration) = (service.responders.register)(session, request).await;
     let answered = match registration {
-        Ok(registration) => registered(reg_ref, &registration),
-        Err(RegisterError::Refused(refused)) => register_failed(reg_ref, &refused),
+        Ok(registration) => Ok(registration),
+        Err(RegisterError::Refused(refused)) => Err(refused),
         Err(error @ (RegisterError::Backend(_) | RegisterError::LeaseUnrepresentable)) => {
             tracing::warn!(reason = %error, "a registration of a session could not be written");
             sink.fail(Status::internal(INTERNAL_DETAIL)).await;
             return Step::Over;
         }
     };
-    if sink.send(answered).await.is_err() {
-        return Step::Over;
-    }
-    Step::Go(session)
+    write(sink, vec![answer(reg_ref, &answered)], session).await
 }
 
 /// Removes a registration. The protocol answers a deregister with no frame, so a registration the Session
@@ -260,23 +259,21 @@ async fn claim(
             return Step::Go(session);
         }
     };
-    for claimed in &claimed {
-        match invocation(claimed) {
-            Ok(frame) => {
-                if sink.send(frame).await.is_err() {
-                    return Step::Over;
-                }
-            }
+    let delivered = claimed
+        .iter()
+        .filter_map(|claimed| match invocation(claimed) {
+            Ok(frame) => Some(frame),
             Err(unreadable) => {
                 tracing::warn!(
                     reason = %unreadable,
                     call_id = %claimed.attempt_ref.call_id,
                     "an invocation this node cannot read was not delivered"
                 );
+                None
             }
-        }
-    }
-    Step::Go(session)
+        })
+        .collect();
+    write(sink, delivered, session).await
 }
 
 /// Renews the leases of the Session's registrations and re-binds the attempts it reports in flight. A
@@ -291,16 +288,12 @@ async fn heartbeat(
     let (session, renewed) = (service.responders.renew)(session).await;
     let (session, rebound) = (service.responders.rebind)(session, attempts).await;
     match renewed.and_then(|leases| rebound.map(|states| (leases, states))) {
-        Ok((leases, states)) => {
-            if sink.send(heartbeat_ack(&leases, &states)).await.is_err() {
-                return Step::Over;
-            }
-        }
+        Ok((leases, states)) => write(sink, vec![heartbeat_ack(&leases, &states)], session).await,
         Err(error) => {
             tracing::warn!(reason = %error, "a heartbeat of a session could not be carried out");
+            Step::Go(session)
         }
     }
-    Step::Go(session)
 }
 
 /// Records the result a responder reported and tells it what became of it. Only a Backend this node could
@@ -320,10 +313,7 @@ async fn report(
             refused.ack()
         }
     };
-    if sink.send(result_ack(&attempt, ack)).await.is_err() {
-        return Step::Over;
-    }
-    Step::Go(session)
+    write(sink, vec![result_ack(&attempt, ack)], session).await
 }
 
 /// Renews the Session's access token. The attempts it claimed keep their leases whichever way this ends, so
@@ -339,10 +329,7 @@ async fn reauth(
         Ok(renewed) => {
             session.instance.token = renewed;
             let answered = reauth_ok(session.instance.token.expires_at());
-            if sink.send(answered).await.is_err() {
-                return Step::Over;
-            }
-            Step::Go(session)
+            write(sink, vec![answered], session).await
         }
         Err(unauthenticated) => {
             close(sink, &unauthenticated).await;
