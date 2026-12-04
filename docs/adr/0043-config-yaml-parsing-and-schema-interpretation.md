@@ -5,7 +5,7 @@
 
 ## Context
 
-`ostrel-config` turns the cluster config file ([spec §7.4](../spec/07-configuration.md), example in [Appendix B](../spec/b-example-config.md)) into typed values. [Spec §4.2](../spec/04-repository-crates-build.md) names `serde` and `humantime-serde`, notes that `serde_yaml` is archived and asks for a maintained YAML crate to be chosen here. The schema requires unknown keys to be errors, humantime durations, IEC sizes and `*_env`/`*_file` secret references. Some §7.4 defaults are written as "= another key", and the spec leaves several defaults and value formats open. This ADR records the crate choice and how the schema was read where the spec is silent or `[SD]`.
+`ostrel-config` turns the cluster config file ([spec §7.4](../spec/07-configuration.md), example in [Appendix B](../spec/b-example-config.md)) into typed values. [Spec §4.2](../spec/04-repository-crates-build.md) names `serde` and `humantime-serde`, notes that `serde_yaml` is archived and asks for a maintained YAML crate to be chosen here. The schema requires unknown keys to be errors, humantime durations, IEC sizes and `*_env`/`*_file` secret references. Some [§7.4](../spec/07-configuration.md) defaults are written as "= another key", and the spec leaves several defaults and value formats open. This ADR records the crate choice and how the schema was read where the spec is silent or `[SD]`.
 
 ## Decision
 

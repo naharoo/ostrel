@@ -30,11 +30,11 @@ A decorator works on every adapter unchanged, so the Redis adapter gets fault in
 
 **In-memory Backend skeleton.**
 
-- State is one `std::sync::Mutex<State>` rather than `parking_lot::Mutex`: §20 allows either, and the standard mutex needs no new dependency. `State` has one part per concern (time, contracts, nodes, membership, calls, streams, expiry, notifications, crypto, audit), each in its own module, so each family of methods extends its own part.
+- State is one `std::sync::Mutex<State>` rather than `parking_lot::Mutex`: [§20](../spec/20-backend-memory.md) allows either, and the standard mutex needs no new dependency. `State` has one part per concern (time, contracts, nodes, membership, calls, streams, expiry, notifications, crypto, audit), each in its own module, so each family of methods extends its own part.
 - A transition that panics while holding the lock poisons it. Every later method fails with `BackendError::Internal` whose source is `MemoryBackendError::StatePoisoned`: the state may be half-changed, so it is never used again.
 - A method not implemented yet fails with `BackendError::Internal` whose source is `MemoryBackendError::NotImplemented { method }`. `Internal` is not retryable, so no caller loops on it.
 - `now` reads the injected clock and never returns less than an earlier `now`, even if the clock steps back, as a host clock can.
-- Capabilities: `native_expiry: false`, `notifications: true`, `durable: false`, `multi_node: false`, as §20 states, and `max_value_bytes: u64::MAX`, as the in-memory Backend has no size limit of its own. Payload sizes are bounded by the gateway's caps before data reaches the Backend.
+- Capabilities: `native_expiry: false`, `notifications: true`, `durable: false`, `multi_node: false`, as [§20](../spec/20-backend-memory.md) states, and `max_value_bytes: u64::MAX`, as the in-memory Backend has no size limit of its own. Payload sizes are bounded by the gateway's caps before data reaches the Backend.
 
 **Runtime.** `tokio` 1.54.1 (MIT) is a dev-dependency of `ostrel-backend` and `ostrel-backend-memory` with `rt` and `macros`, to run async tests. The suite's library code depends on no runtime.
 

@@ -10,8 +10,8 @@ The repository started with a single large `SPEC.md` and a `DECISIONS.md` ledger
 ## Decision
 
 - All documentation lives under `docs/`, except three root files: `README.md`, `AGENTS.md` and `CLAUDE.md` (a symlink to `AGENTS.md`).
-- The spec is split into `docs/spec/NN-topic.md`, one file per top-level section; appendices are `a-….md` to `f-….md`. `docs/spec/README.md` is the index. Section numbers (§) are preserved in headings so cross-references such as §13.5 stay greppable.
-- `docs/GLOSSARY.md` is the canonical ubiquitous language, extracted from the former spec §2; the spec's §2 is now a pointer to it.
+- The spec is split into `docs/spec/NN-topic.md`, one file per top-level section; appendices are `a-….md` to `f-….md`. `docs/spec/README.md` is the index. Section numbers (§) are preserved in headings so cross-references such as [§13.5](../spec/13-retries-redelivery.md) stay greppable.
+- `docs/GLOSSARY.md` is the canonical ubiquitous language, extracted from the former spec [§2](../spec/02-glossary.md); the spec's [§2](../spec/02-glossary.md) is now a pointer to it.
 - The `DECISIONS.md` ledger is retired and migrated into founding ADRs [0001](0001-product-scope.md)–[0019](0019-milestones.md) with the ledger numbers L1–L138 preserved. All later product and implementation decisions are ADRs in `docs/adr/`.
 - Other living documents: `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/CODESTYLE.md`, `docs/architecture/dependency-rules.toml`, and `docs/milestones/` (transient; removed once the roadmap is delivered).
 - `AGENTS.md` stays lean because it is loaded into every agent and subagent context. It points into `docs/` and contains only permanent rules; roadmap or milestone content is limited to one removable pointer line.

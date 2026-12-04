@@ -7,7 +7,7 @@
 
 [ADR 0043](0043-config-yaml-parsing-and-schema-interpretation.md) parsed config durations with `humantime-serde`, describing it as a thin wrapper over the maintained `humantime`. RUSTSEC-2026-0542 now flags `humantime` as unmaintained, so that reason no longer holds. Durations appear in three places that must agree: the cluster config file ([spec §7.4](../spec/07-configuration.md), [Appendix B](../spec/b-example-config.md)), contract options such as `timeout: "30s"` ([spec §8](../spec/08-contracts-idl.md)), which the registry parses, and the `Ostrel-Timeout` and `Ostrel-Wait-For-Responder` HTTP headers ([spec §24](../spec/24-edge-http.md)). humantime's grammar is large (long unit names such as `sec` and `minutes`, `ns` and `us`, weeks, months of 30.44 days, years of 365.25 days, spaces between components) and the spec never asked for most of it.
 
-Every duration the spec and Appendix B write is a single `<digits><unit>` with unit `ms`, `s`, `m`, `h` or `d`: `10ms`, `200ms`, `2s`, `30s`, `60s`, `5m`, `15m`, `45m`, `1h`, `4h`, `8h`, `24h`, `7d`.
+Every duration the spec and [Appendix B](../spec/b-example-config.md) write is a single `<digits><unit>` with unit `ms`, `s`, `m`, `h` or `d`: `10ms`, `200ms`, `2s`, `30s`, `60s`, `5m`, `15m`, `45m`, `1h`, `4h`, `8h`, `24h`, `7d`.
 
 ## Decision
 
@@ -35,7 +35,7 @@ unit      = "d" | "h" | "m" | "s" | "ms"
 ## Consequences
 
 - One grammar, with one home, for config, contract options and duration headers; no unmaintained dependency.
-- Config files that used humantime-only forms stop loading with an error naming the form: spaced components (`1h 30m`), long unit names (`30sec`, `5min`, `2hours`), `us`/`ns`, weeks, months, years and a bare `0`. Appendix B and every spec example are unaffected.
+- Config files that used humantime-only forms stop loading with an error naming the form: spaced components (`1h 30m`), long unit names (`30sec`, `5min`, `2hours`), `us`/`ns`, weeks, months, years and a bare `0`. [Appendix B](../spec/b-example-config.md) and every spec example are unaffected.
 - The edge listeners parse duration headers with `parse_duration` too; a header like `Ostrel-Timeout: 1.5s` is rejected rather than rounded.
 - Sub-millisecond durations cannot be written. Nothing in the spec needs them; adding `us` later is backward compatible.
 

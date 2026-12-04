@@ -29,7 +29,7 @@ The Redis adapter must implement `complete`, `resolve` (every M1 reason), `progr
 ## Consequences
 
 - The Redis adapter passes the 21 catalogue entries of ADR 0059 on Redis 7.0 and Valkey 7.2, and the two Backends store the same outcomes, stops and pending outcomes.
-- The §12.5 `executed` rule and first-wins exist in Lua as well as in the in-memory Backend; the conformance suite holds them in agreement.
+- The [§12.5](../spec/12-outcomes.md) `executed` rule and first-wins exist in Lua as well as in the in-memory Backend; the conformance suite holds them in agreement.
 - A call hash grows by a few fields per call; an exact replay costs one SHA-1 per `complete`.
 - With retries, a non-final acceptance must be stored beside `accepted`, and `attempts_made`, ending an attempt and the pending outcome must consider non-current attempts.
 

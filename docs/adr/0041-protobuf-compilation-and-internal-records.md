@@ -5,11 +5,11 @@
 
 ## Context
 
-`ostrel-proto` owns the protobuf sources under `proto/ostrel` (spec §4.1): the contract options (`ostrel/options.proto`, Appendix A.1), the Gateway protocol (`ostrel/gateway/v1/gateway.proto`, §23.2) and the internal records (`ostrel/internal/v1/*.proto`, Appendix A.3). Their Rust types (prost) and the Gateway service stubs (tonic) are generated at build time.
+`ostrel-proto` owns the protobuf sources under `proto/ostrel` (spec [§4.1](../spec/04-repository-crates-build.md)): the contract options (`ostrel/options.proto`, [Appendix A.1](../spec/a-protobuf-files.md)), the Gateway protocol (`ostrel/gateway/v1/gateway.proto`, [§23.2](../spec/23-edge-grpc.md)) and the internal records (`ostrel/internal/v1/*.proto`, [Appendix A.3](../spec/a-protobuf-files.md)). Their Rust types (prost) and the Gateway service stubs (tonic) are generated at build time.
 
-The usual route, `prost-build` and `tonic-build`, shells out to a system `protoc`. The development image and CI have none, and requiring one would make the build depend on a tool outside Cargo whose version is not pinned by `Cargo.lock`. Appendix A also asks for `protoc`/`buf lint` in CI to keep top-level enum value names unique across the `ostrel` package.
+The usual route, `prost-build` and `tonic-build`, shells out to a system `protoc`. The development image and CI have none, and requiring one would make the build depend on a tool outside Cargo whose version is not pinned by `Cargo.lock`. [Appendix A](../spec/a-protobuf-files.md) also asks for `protoc`/`buf lint` in CI to keep top-level enum value names unique across the `ostrel` package.
 
-Appendix A.3 leaves the layout of the internal records to the implementation but requires field-number discipline, because records outlive node versions during rolling upgrades.
+[Appendix A.3](../spec/a-protobuf-files.md) leaves the layout of the internal records to the implementation but requires field-number discipline, because records outlive node versions during rolling upgrades.
 
 ## Decision
 
@@ -25,7 +25,7 @@ Appendix A.3 leaves the layout of the internal records to the implementation but
 
 **Field-number lock.** `proto/ostrel/internal/v1/field-numbers.lock` lists every field and enum value of `ostrel.internal.v1` with its number, cardinality and type. Tests fail when a locked entry changes, when it disappears without its number and name being reserved, and when a new entry is not yet locked. The lock turns the discipline into a gate instead of a review convention.
 
-**Record contents.** Where the spec names fields, they are used (call record §11.7, policy snapshot §10.2, audit record §28.4, DEK lifecycle §27.3). `CallRecordInit` carries what a node knows at admission; timestamps the Backend assigns (`admitted_at`, `wait_until`) are not in it, and the deadline travels separately in `NewCall`. `PolicySnapshot` mirrors `OpOptions` field numbers with every value resolved; "unlimited" and "none" are absent `optional` fields, never sentinel zeros. Custom metadata is stored as an encoded `CallMetadata` so it can be enveloped like other user data.
+**Record contents.** Where the spec names fields, they are used (call record [§11.7](../spec/11-call-lifecycle.md), policy snapshot [§10.2](../spec/10-op-policy.md), audit record [§28.4](../spec/28-observability.md), DEK lifecycle [§27.3](../spec/27-payload-encryption.md)). `CallRecordInit` carries what a node knows at admission; timestamps the Backend assigns (`admitted_at`, `wait_until`) are not in it, and the deadline travels separately in `NewCall`. `PolicySnapshot` mirrors `OpOptions` field numbers with every value resolved; "unlimited" and "none" are absent `optional` fields, never sentinel zeros. Custom metadata is stored as an encoded `CallMetadata` so it can be enveloped like other user data.
 
 ## Consequences
 

@@ -5,7 +5,7 @@
 
 ## Context
 
-Listeners with `serve_oauth: true` (the default for `kind: grpc`) and the control port serve the client auth endpoints of spec §25.2.1:
+Listeners with `serve_oauth: true` (the default for `kind: grpc`) and the control port serve the client auth endpoints of spec [§25.2.1](../spec/25-auth.md):
 
 - `POST /oauth2/token`;
 - the RFC 8414 metadata at `/.well-known/oauth-authorization-server` and, as the same document, at `/.well-known/openid-configuration`;
@@ -60,7 +60,7 @@ The edge owns only translation: form, `Authorization` and `X-Forwarded-For` pars
 - **Time.** A clock that goes back counts as no time elapsed: the limiter never uses a time earlier than the latest it has seen. If the next arrival time cannot be represented, the request is refused.
 - **Memory.** Keys whose theoretical arrival has passed are forgotten. They would get a full burst anyway. The limiter prunes when it tracks 1024 keys, and afterwards whenever the number of tracked keys doubles, so memory stays bounded by the keys active within the last burst window.
 - **Other routes.** The metadata and JWKS routes are not limited.
-- **Limited response.** `429 Too Many Requests` with `{"error":"temporarily_unavailable"}` and `Retry-After` in whole seconds, rounded up. RFC 6749 §5.2 defines no code for this case, so the authorization endpoint's code for an overloaded server is used, and the HTTP status says the rest.
+- **Limited response.** `429 Too Many Requests` with `{"error":"temporarily_unavailable"}` and `Retry-After` in whole seconds, rounded up. RFC 6749 [§5.2](../spec/05-binary-subcommands.md) defines no code for this case, so the authorization endpoint's code for an overloaded server is used, and the HTTP status says the rest.
 
 **Responses.**
 
@@ -77,12 +77,12 @@ The edge owns only translation: form, `Authorization` and `X-Forwarded-For` pars
 - **Parameters.**
   - Names and values are form-decoded: `+` becomes a space, then percent-decoding.
   - A result that is not UTF-8 is `invalid_request`.
-  - A parameter sent twice is `invalid_request` (RFC 6749 §3.2), even when both values are empty.
-  - A parameter without a value counts as omitted (RFC 6749 §3.1).
+  - A parameter sent twice is `invalid_request` (RFC 6749 [§3.2](../spec/03-architecture.md)), even when both values are empty.
+  - A parameter without a value counts as omitted (RFC 6749 [§3.1](../spec/03-architecture.md)).
   - Unknown parameters are ignored.
 - **`Authorization` header.**
   - The scheme must be `Basic`, in any letter case.
-  - The credentials are standard base64, split at the first `:`, and each part is form-decoded (RFC 6749 §2.3.1).
+  - The credentials are standard base64, split at the first `:`, and each part is form-decoded (RFC 6749 [§2.3.1](../spec/02-glossary.md)).
   - Another scheme, an undecodable header, or a missing `:` is `invalid_client`, because client authentication failed.
 
 **Metadata.**

@@ -15,7 +15,7 @@
 
 ## Decision
 
-**Queue expiry (maintainer decision).** `ResolveReason::QueueExpired` carries an `outcome`, as `Fail` does. The core decides `OVERLOADED` when a group the invocation may go to has live registrations, else `NO_RESPONDERS`, and computes `Next` from that code. §11.5's general rule routes pre-claim outcomes through `Fail`. Its step 4 has `resolve(QueueExpired)` defer to the deadline, but the variant had no outcome.
+**Queue expiry (maintainer decision).** `ResolveReason::QueueExpired` carries an `outcome`, as `Fail` does. The core decides `OVERLOADED` when a group the invocation may go to has live registrations, else `NO_RESPONDERS`, and computes `Next` from that code. [§11.5](../spec/11-call-lifecycle.md)'s general rule routes pre-claim outcomes through `Fail`. Its step 4 has `resolve(QueueExpired)` defer to the deadline, but the variant had no outcome.
 
 - `QueueExpired` takes the attempt the invocation delivers as its target and `Next::Final` (or a retry continuation, from M2).
 - Another target, `Next::Stop`, or an outcome other than `OVERLOADED` or `NO_RESPONDERS` is `Invalid`.
@@ -38,7 +38,7 @@
 - `Registrations` deletes registrations whose lease has ended and publishes `MembershipChanged` for each of their ops: nobody was told when the lease ended. `deregister` of such a registration publishes nothing, as before.
 - `Nodes` deletes nodes whose lease has ended and leaves their `NodeLease` entries to the reaper.
 - The in-memory Backend refuses calls that would create Dedup Records, stream channels or quota keys, and does not store DEKs or audit events yet. Sweeping those kinds deletes nothing and returns 0.
-- `Revisions` needs the registry's retention (`registry.retained_revisions` and the age rule of §9.3), which `sweep` is not given. The in-memory Backend fails it with `BackendError::Internal` whose source is `MemoryBackendError::Unsupported { feature: RevisionRetention }`, rather than claiming to have swept.
+- `Revisions` needs the registry's retention (`registry.retained_revisions` and the age rule of [§9.3](../spec/09-registry.md)), which `sweep` is not given. The in-memory Backend fails it with `BackendError::Internal` whose source is `MemoryBackendError::Unsupported { feature: RevisionRetention }`, rather than claiming to have swept.
 
 **Notifications.**
 
@@ -60,7 +60,7 @@
 
 This replaces what [ADR 0055](0055-admission-dispatch-and-claim-in-the-backend.md) and [ADR 0064](0064-redis-admission-dispatch-and-claim.md) said about `expires_at` staying unset on completion.
 
-**Listing calls.** The registry's rpc-removal rule (§9.5) asks at push time whether an op still has a non-terminal call, so `calls` is needed in M1.
+**Listing calls.** The registry's rpc-removal rule ([§9.5](../spec/09-registry.md)) asks at push time whether an op still has a non-terminal call, so `calls` is needed in M1.
 
 - `CallFilter::state` is an `Option<StateFilter>` instead of an `Option<CallState>`, amending [ADR 0046](0046-backend-port-types.md); the spec names only the `calls` signature, so this is a port detail [SD]. `StateFilter::Is(state)` matches one state and `StateFilter::NonTerminal` every state that is not terminal, so one listing with a limit of one answers the push-time question atomically. Which states are terminal has one home, `CallState::is_terminal`: only `COMPLETED`.
 - `calls(filter, page)` lists the calls matching every field of the filter (op, client id, tenant, state), ordered by call id, skipping calls that have expired by Backend time. A `CallSummary` carries the call's op, state, tenant, scope, client id, admission time, deadline and final outcome.
@@ -84,7 +84,7 @@ This replaces what [ADR 0055](0055-admission-dispatch-and-claim-in-the-backend.m
   - validate `notify` with `Channel::carries`.
 - The core's `Queue` reaper passes the outcome it decided and acks when the resolution is `Stale`. Its sweepers must expect the in-memory Backend to refuse `Revisions`.
 - A call with a `result_retention` of zero vanishes as it completes, so an attachment that reads it after `CallChanged{COMPLETED}` finds `NOT_FOUND`. Nothing in M1 rejects such a policy.
-- `RESULT_EXPIRED` for an elapsed retention cannot occur while the call record and its result expire together. It needs the record to outlive its payloads (§27.5), which no setting provides yet.
+- `RESULT_EXPIRED` for an elapsed retention cannot occur while the call record and its result expire together. It needs the record to outlive its payloads ([§27.5](../spec/27-payload-encryption.md)), which no setting provides yet.
 
 ## Alternatives considered
 
