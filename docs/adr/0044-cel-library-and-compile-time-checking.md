@@ -5,7 +5,7 @@
 
 ## Context
 
-Every CEL expression (§25.6) is compiled in a **CEL environment** that fixes its variables. It is checked at config load or contract push, and evaluated under `auth.cel.max_expression_length`, `max_cost` and `eval_timeout`. The spec names the cel-rust project and says (§25.6.4): if the library lacks a full static type checker, Ostrel must walk the AST to check `request.<path>` against the request message descriptor, check top-level variables, and check that functions exist with the right arity. It must also evaluate each **contract expression** once against a default request (the **default-request probe**).
+Every CEL expression ([§25.6](../spec/25-auth.md)) is compiled in a **CEL environment** that fixes its variables. It is checked at config load or contract push, and evaluated under `auth.cel.max_expression_length`, `max_cost` and `eval_timeout`. The spec names the cel-rust project and says ([§25.6.4](../spec/25-auth.md)): if the library lacks a full static type checker, Ostrel must walk the AST to check `request.<path>` against the request message descriptor, check top-level variables, and check that functions exist with the right arity. It must also evaluate each **contract expression** once against a default request (the **default-request probe**).
 
 cel-rust's current release is `cel` 0.16.1 (MIT). `cel-interpreter` stopped at 0.10 in 2025. 0.16.1 offers:
 
@@ -65,7 +65,7 @@ Unlike CEL's protobuf semantics, reading through an unset message field is a mis
 
 Missing-value errors are tolerated: absent map keys, unset message fields, and [SD] list indexes past the end of a default (empty) repeated field. Every other error rejects the expression, including errors that only default values cause (division by zero) and a result of the wrong type. Config expressions are not probed. Their identities are not empty in practice, and a probe could reject valid expressions such as `int(client.id) > 0`.
 
-**Evaluation errors** (`EvaluationFailureEffect`), per §25.6.3:
+**Evaluation errors** (`EvaluationFailureEffect`), per [§25.6.3](../spec/25-auth.md):
 
 - authorization rules deny;
 - scope, target, quota key and tenant expressions reject with `INVALID_ARGUMENT`;

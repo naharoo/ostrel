@@ -30,7 +30,7 @@
 ## Consequences
 
 - `SettingsError::TlsNotSupported` is gone; a TLS config connects over TLS or fails to start with a typed error.
-- The startup warning of §32 needs one line where the node starts (`settings.transport().warning()`), which does not exist yet.
+- The startup warning of [§32](../spec/32-security.md) needs one line where the node starts (`settings.transport().warning()`), which does not exist yet.
 - With `insecure_skip_verify` in Sentinel mode, redis-rs does not present the client certificate to the primary; a primary that requires client certificates then refuses the node.
 - A certificate rotation needs a node restart, as every setting does ([ADR 0032](0032-restart-to-apply-configuration.md)).
 - `just test` and the conformance run in CI now include TLS servers; each TLS conformance test starts its own TLS Redis.

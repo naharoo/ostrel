@@ -21,7 +21,7 @@
 
 - `P calls:expiry` and `P results:expiry`: completed call id → `expires_at`, written at completion when the call ever expires. `sweep_calls` deletes up to a batch of expired calls (hash, result key, and their `calls`, `calls:done` and both expiry entries); `sweep_results` deletes only the result keys and `results:expiry` entries. A calls sweep removes the result too, so a later results sweep finds nothing, as in the in-memory Backend.
 - `P regs:expiry`: `reg_id` → lease end, kept by `register`, `renew` and `deregister`; and `P regs:membership`: `reg_id` → JSON `[group, [op…]]`. `sweep_registrations` deletes each expired registration's hash, listing entry, members entries and index entries, and publishes `MembershipChanged` for each op.
-- **Registration hashes keep their native expiry at the lease end (maintainer decision).** §21.3 requires it, so Redis may delete a registration's hash before the sweep that would announce its membership change reaches it; the group and ops in `regs:membership` still let the sweep remove the members entries and publish.
+- **Registration hashes keep their native expiry at the lease end (maintainer decision).** [§21.3](../spec/21-backend-redis.md) requires it, so Redis may delete a registration's hash before the sweep that would announce its membership change reaches it; the group and ops in `regs:membership` still let the sweep remove the members entries and publish.
 - `sweep_nodes` reads the existing `P nodes` zset and deletes dead nodes' hashes and entries, leaving `NodeLease` entries to the reaper.
 - A sweep reports how many index entries it removed: each stands for one expired record, which the sweep deleted unless Redis's native expiry deleted it first.
 - `Revisions` fails as `Internal` with `RedisBackendError::Unsupported { feature: RevisionRetention }`; `Dedup`, `Streams`, `Quotas`, `Deks` and `Audit` delete nothing without a round trip, as the adapter refuses the calls that would create them or does not store them yet.
@@ -42,8 +42,8 @@
 
 - `notify` encodes the event as scripts publish it (a JSON object of text fields tagged by `event`), the one encoder beside the one decoder, and publishes it on the command pool. `StreamActivity` carries `call_id` and `direction` (`up` or `down`, as the stream keys spell it) [SD].
 - `unsubscribe` removes the channels from every open subscription and sends `UNSUBSCRIBE`. Subscribing, unsubscribing and resubscribing take turns on one lock, so the channels Redis delivers are always those the subscriptions hold.
-- **The number of pub/sub connections follows `backend.redis.pubsub_connections` (maintainer decision).** §21.1 named one connection without [SD]; the node opens as many as the setting says, and each Redis channel is subscribed on the one its name's FNV-1a hash picks [SD]. `RedisSettings::new` defaults to one; `with_pubsub_connections` sets it.
-- A pub/sub connection that drops (Redis restart, failover, `CLIENT KILL`, network) is reopened by a task the Backend owns and aborts when dropped, and subscribes again to every channel an open subscription holds. The first attempt is immediate, later ones wait 100 ms, doubling up to 5 s [SD]. A drop is logged at WARN, each failed reopen at WARN with its error and delay, the reopen at INFO. Events published while a connection is down are lost; notifications are hints and nodes converge by polling (§19.1 rule 7). Each opened connection is numbered, so the drop of one already replaced does not reopen the current one.
+- **The number of pub/sub connections follows `backend.redis.pubsub_connections` (maintainer decision).** [§21.1](../spec/21-backend-redis.md) named one connection without [SD]; the node opens as many as the setting says, and each Redis channel is subscribed on the one its name's FNV-1a hash picks [SD]. `RedisSettings::new` defaults to one; `with_pubsub_connections` sets it.
+- A pub/sub connection that drops (Redis restart, failover, `CLIENT KILL`, network) is reopened by a task the Backend owns and aborts when dropped, and subscribes again to every channel an open subscription holds. The first attempt is immediate, later ones wait 100 ms, doubling up to 5 s [SD]. A drop is logged at WARN, each failed reopen at WARN with its error and delay, the reopen at INFO. Events published while a connection is down are lost; notifications are hints and nodes converge by polling ([§19.1](../spec/19-backend-abstraction.md) rule 7). Each opened connection is numbered, so the drop of one already replaced does not reopen the current one.
 
 **What the Redis Backend leaves unimplemented** is now exactly the in-memory Backend's list: `wait`, `dedup_record`, `grant`, `stream_state`, `append`, `read`, `put_dek`, `dek`, `append_audit` and `audit`. None of them has an entry in M1's conformance suite.
 
@@ -53,7 +53,7 @@ This amends [ADR 0058](0058-redis-contracts-nodes-and-membership.md) (`pubsub_co
 
 - The Redis adapter passes the full M1 conformance suite on Redis 7.0, Valkey 7.2 and Redis over TLS; the named list in its conformance test is gone.
 - A completed call costs one more key and two index entries, a registration two index entries, and a call three text fields and a listing entry.
-- Every completion writes the response payload once more, into the result key; the `init` blob still holds the request, which §27.5 deletes once payload retention arrives.
+- Every completion writes the response payload once more, into the result key; the `init` blob still holds the request, which [§27.5](../spec/27-payload-encryption.md) deletes once payload retention arrives.
 - A listing of every call scans `P calls` from the cursor, filtering in Lua; with many kept calls and a selective filter one page may read many hashes. The non-terminal listing reads only active calls.
 - A node keeps `pubsub_connections` connections and as many reopening tasks; a dropped connection loses the events published until it is subscribed again.
 - Spellings of event names and fields exist in Lua and Rust; the conformance suite and the Redis-backed unit tests hold them in agreement.
@@ -61,6 +61,6 @@ This amends [ADR 0058](0058-redis-contracts-nodes-and-membership.md) (`pubsub_co
 ## Alternatives considered
 
 - **Scanning `P regs` and `P calls:done` to sweep**: rejected; a sweep would read every registration or kept call to find a batch of expired ones.
-- **Dropping the native TTL of registration hashes so the sweep always finds them**: rejected; §21.3 requires it (a maintainer decision), and `regs:membership` keeps what the sweep needs.
+- **Dropping the native TTL of registration hashes so the sweep always finds them**: rejected; [§21.3](../spec/21-backend-redis.md) requires it (a maintainer decision), and `regs:membership` keeps what the sweep needs.
 - **Filtering the calls listing in Rust**: rejected; a page could not be cut atomically in the script, and the push-time question must be one atomic read.
 - **`ConnectionManager` with automatic resubscription**: rejected as in [ADR 0053](0053-redis-adapter-foundation.md); it reconnects to the address it first resolved, so behind Sentinel it would not follow a failover.

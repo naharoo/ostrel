@@ -11,7 +11,7 @@
 
 **Outcomes the Backend stores.**
 
-- The Backend fills in an outcome's `call_id`, `attempts` and `executed` for every outcome it stores, final or pending; the core's outcome (`Resolve::Fail`, `Next::Stop`) contributes only its code and details (`detail`, `detail_code`, `reject_reason`, `retry_after`). `attempts` counts the dispatched attempts; `executed` follows the call-level rule of §12.5, a live attempt counting as `UNKNOWN`.
+- The Backend fills in an outcome's `call_id`, `attempts` and `executed` for every outcome it stores, final or pending; the core's outcome (`Resolve::Fail`, `Next::Stop`) contributes only its code and details (`detail`, `detail_code`, `reject_reason`, `retry_after`). `attempts` counts the dispatched attempts; `executed` follows the call-level rule of [§12.5](../spec/12-outcomes.md), a live attempt counting as `UNKNOWN`.
 - An outcome the core decides is never `OK` or `APP_ERROR`, which only a responder's result produces, never `OUTCOME_CODE_UNSPECIFIED` and never an unknown code: such a resolution is `Invalid`.
 - An attempt's outcome holds its code, details and the attempt's own `executed`, without `call_id` or `attempts`. An attempt ended by its stop grace takes the pending outcome's code and details with `executed` `UNKNOWN`; one whose lease was lost is `RESPONDER_LOST`; a cancel acknowledged by a stopping attempt is `CANCELLED`; a `Cancelled` result of an attempt nobody stopped is `RESPONDER_FAILED/UNREQUESTED_CANCEL`.
 - **Declared errors (maintainer decision).** An `AppErrorBlob` is an encoded `AppError` whose `payload` alone is enveloped (purpose `app_error`); its `type`, `retryable` and `message` stay readable. The Backend reads it (`AppErrorBlob::app_error`, one implementation for every adapter) and puts the `AppError`, payload as stored, in the `APP_ERROR` outcome of the attempt and of the call. It fails closed: a blob that does not decode, names no error type, or whose `retryable` differs from the result's makes `complete` `Invalid` before anything changes, rather than storing an error callers could not interpret.
@@ -40,7 +40,7 @@ Any other target or continuation is `Invalid`. `Fail` of a call none of whose at
 **In-memory Backend.**
 
 - `Next::RetryAt`, `Redeliver` and `StopAndRetryAt`, `Resolve::WaitExpired`, `CollectSatisfied`, `StreamInterrupted`, `StreamIdle`, a `Branch` target and cancel by idempotency key fail with `BackendError::Internal` whose source is `MemoryBackendError::Unsupported { feature }` (`Retries`, `Waiting`, `Broadcast`, `Streams`, `Dedup`). `Resolve::QueueExpired` stays `NotImplemented` until the queue reaper's resolution is built with expiry handling.
-- A call has at most one live attempt without retries and redelivery, so the end of an attempt always completes its call; the multi-attempt rules (non-current attempts, §11.10 step 4a) come with retries.
+- A call has at most one live attempt without retries and redelivery, so the end of an attempt always completes its call; the multi-attempt rules (non-current attempts, [§11.10](../spec/11-call-lifecycle.md) step 4a) come with retries.
 - `result` stays `NotImplemented`: the accepted result is kept with its attempt for exact replays, but storing and serving `StoredResult` waits for result retention.
 
 **Catalogue.** F119–F125 specify the behaviours above that the earlier catalogue entries do not cover: non-winning results, attempt and progress timeouts without retry, the deadline of a running call, failures the core decides, `progress` arguments and stopping attempts, `cancel` arguments and repeats, and declared errors in outcomes.
@@ -54,7 +54,7 @@ Any other target or continuation is `Invalid`. `Fail` of a call none of whose at
 
 ## Alternatives considered
 
-- **Accepting `Next::Final` for attempt and progress timeouts as "pending, since the attempt is live"**: rejected; it overloads `Final`, and §13.4 names `Stop` for the AT_MOST_ONCE case.
+- **Accepting `Next::Final` for attempt and progress timeouts as "pending, since the attempt is live"**: rejected; it overloads `Final`, and [§13.4](../spec/13-retries-redelivery.md) names `Stop` for the AT_MOST_ONCE case.
 - **Renewing a lease that ended before its `AttemptLease` entry was resolved**: rejected; it races with the reaper, and a registration whose lease ended is not renewable either.
-- **Keeping the first stop reason on an already stopping attempt**: rejected; §11.10 forwards the later reason with `CancelAttempt`, and heartbeat acks would then disagree with it.
+- **Keeping the first stop reason on an already stopping attempt**: rejected; [§11.10](../spec/11-call-lifecycle.md) forwards the later reason with `CancelAttempt`, and heartbeat acks would then disagree with it.
 - **Taking `executed` and `attempts` from the core's outcome**: rejected; only the Backend knows the attempts atomically with the transition.

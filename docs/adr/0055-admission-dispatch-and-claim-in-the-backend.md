@@ -20,7 +20,7 @@
 
 **Dispatch.**
 
-- `dispatch` of an `ADMITTED` unicast call into `Target::Group { branch: Unicast, group }` moves the call and its branch to `QUEUED` at the dispatched attempt, enqueues the invocation, removes the `Dispatch` entry, schedules a `Queue` entry at `queue_expires_at`, and publishes `Enqueued` on `queue:{op}:{group}` and `CallChanged{QUEUED}` on `call:{call_id}`. §19.3 says transitions that change call state publish `CallChanged`; dispatch and claim do so too.
+- `dispatch` of an `ADMITTED` unicast call into `Target::Group { branch: Unicast, group }` moves the call and its branch to `QUEUED` at the dispatched attempt, enqueues the invocation, removes the `Dispatch` entry, schedules a `Queue` entry at `queue_expires_at`, and publishes `Enqueued` on `queue:{op}:{group}` and `CallChanged{QUEUED}` on `call:{call_id}`. [§19.3](../spec/19-backend-abstraction.md) says transitions that change call state publish `CallChanged`; dispatch and claim do so too.
 - An unknown call, or one in any other state, is `Stale`. A Broadcast target, a Broadcast branch, or a Collect Policy for a unicast call is `Invalid`, checked before the call is looked up.
 
 **Claim.**
@@ -32,7 +32,7 @@
 - `max` of 0 and an unusable `lease_ttl` are `Invalid`.
 - A claim is replayable by `claim_id` for 60 s [SD] from when it was made, including a claim that took nothing: the replay returns the same invocations and changes nothing. A `claim_id` reused within that window for a different request is `Conflict`. After the window the `claim_id` is a new claim.
 
-**Deadline of an unclaimed call.** `resolve(Deadline, Call, Final)` is `Stale` while Backend time is before the deadline and for an unknown or completed call. For a call none of whose attempts was claimed (`ADMITTED`, `QUEUED`) it completes the call and its branch `DEADLINE_EXCEEDED`, executed `NO`, `attempts` counting the dispatched attempts (0 before the first dispatch), deletes its queued invocation and its `Queue`, `Dispatch` and `CallDeadline` entries, and publishes `CallChanged{COMPLETED}`. A call with a claimed attempt is stopped instead (§11.9), which the completion, resolution and cancel work implements with the rest of `resolve`.
+**Deadline of an unclaimed call.** `resolve(Deadline, Call, Final)` is `Stale` while Backend time is before the deadline and for an unknown or completed call. For a call none of whose attempts was claimed (`ADMITTED`, `QUEUED`) it completes the call and its branch `DEADLINE_EXCEEDED`, executed `NO`, `attempts` counting the dispatched attempts (0 before the first dispatch), deletes its queued invocation and its `Queue`, `Dispatch` and `CallDeadline` entries, and publishes `CallChanged{COMPLETED}`. A call with a claimed attempt is stopped instead ([§11.9](../spec/11-call-lifecycle.md)), which the completion, resolution and cancel work implements with the rest of `resolve`.
 
 **In-memory Backend.**
 
@@ -54,4 +54,4 @@
 - **`NewCall::dispatch_at: Ts` computed by the core**: rejected; the watchdog is relative to Backend admission time, which the core only approximates.
 - **Global FIFO across the registration's queues**: rejected; a claim of several invocations would take them all from the busiest op.
 - **Rejecting a claim for a registration the Session does not hold**: rejected; it races with a resume that re-binds the registration, and `renew` already reports the loss.
-- **Dropping invocations whose queue expiry has come at claim time**: rejected; the `Queue` reaper resolves them with the outcome §11.5 prescribes (`OVERLOADED`/`NO_RESPONDERS`), which claim cannot decide.
+- **Dropping invocations whose queue expiry has come at claim time**: rejected; the `Queue` reaper resolves them with the outcome [§11.5](../spec/11-call-lifecycle.md) prescribes (`OVERLOADED`/`NO_RESPONDERS`), which claim cannot decide.

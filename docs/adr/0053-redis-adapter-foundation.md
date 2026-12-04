@@ -21,7 +21,7 @@
 | Pub/sub | async `PubSub`, RESP3 push messages | subscriber client |
 | Runtime | tokio or smol | tokio (glommio, monoio optional) |
 
-`fred` has the richer pool, but no release in 21 months and dependencies a release behind (`rand` 0.8, `socket2` 0.5); redis-rs is actively released and covers every need of §21. Both licences are allowed.
+`fred` has the richer pool, but no release in 21 months and dependencies a release behind (`rand` 0.8, `socket2` 0.5); redis-rs is actively released and covers every need of [§21](../spec/21-backend-redis.md). Both licences are allowed.
 
 **Command connections.** The adapter keeps its own pool of `pool_size` `MultiplexedConnection`s, used in turn, all opened at startup so an unreachable Redis fails the start. A command failing with an error redis-rs classes as needing a reconnect empties its slot; the slot's next use connects again. Behind Sentinel that reconnect asks the sentinels for the current primary, so the pool follows a failover. `ConnectionManager` is not used because it reconnects to the address it first resolved. Every connection speaks RESP3, which every supported server has. `backend.redis.command_timeout` is both the connect and the response timeout. The pub/sub connection (`pubsub_connections`) arrives with notifications.
 
@@ -47,7 +47,7 @@
 
 - `just test` and `just ready` need a reachable Docker daemon; inside a container that means mounting its socket ([`TESTING.md`](../TESTING.md)). GitHub-hosted Ubuntu runners have one.
 - Redis Cluster stays out of scope ([ADR 0029](0029-redis-cluster-and-multi-region.md)); nothing here hash-tags keys.
-- TLS, which §21.1 lists as supported, follows in its own M1 work package; until then a TLS config fails at startup.
+- TLS, which [§21.1](../spec/21-backend-redis.md) lists as supported, follows in its own M1 work package; until then a TLS config fails at startup.
 - The Redis run uses the named form `run_conformance!(factory; f1_…, …)` and lists exactly the catalogue entries the adapter implements; each Redis work package adds its entries, and the full form replaces the list once the whole suite is green on Redis.
 
 ## Alternatives considered
@@ -56,4 +56,4 @@
 - **redis-rs `ConnectionManager`**: rejected; it does not follow a Sentinel failover.
 - **A database number per conformance test**: rejected; it does not isolate notification channels and runs out at 16.
 - **One shared server for all conformance tests**: rejected for now; nextest's process per test would need cross-process coordination (a setup script or reusable containers), and the unique prefix already makes sharing safe if that is added later.
-- **Refusing to start when `CONFIG GET` is forbidden**: rejected; §21.1 asks for a warning, since managed Redis commonly forbids it.
+- **Refusing to start when `CONFIG GET` is forbidden**: rejected; [§21.1](../spec/21-backend-redis.md) asks for a warning, since managed Redis commonly forbids it.

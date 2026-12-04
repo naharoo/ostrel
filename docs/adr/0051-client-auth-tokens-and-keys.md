@@ -5,7 +5,7 @@
 
 ## Context
 
-Client auth (spec §25.1, §25.2) makes Ostrel the OAuth 2.0 authorization server for Clients: it authenticates a Client by a `client_secret` (argon2id PHC hash) or by a federated client assertion (RFC 7523) from a trusted external issuer, issues RFC 9068 access tokens signed with the active signing key, and validates them on every data-plane request against the signing keys and the client registry. `private_key_jwt` is deferred to M5. The `keygen` and `secret hash` subcommands (§5) need the key-generation and hashing logic.
+Client auth (spec [§25.1](../spec/25-auth.md), [§25.2](../spec/25-auth.md)) makes Ostrel the OAuth 2.0 authorization server for Clients: it authenticates a Client by a `client_secret` (argon2id PHC hash) or by a federated client assertion (RFC 7523) from a trusted external issuer, issues RFC 9068 access tokens signed with the active signing key, and validates them on every data-plane request against the signing keys and the client registry. `private_key_jwt` is deferred to M5. The `keygen` and `secret hash` subcommands ([§5](../spec/05-binary-subcommands.md)) need the key-generation and hashing logic.
 
 The spec leaves several points open or marked `[SD]`, and `ostrel-auth` may not depend on `ostrel-backend`, so the `Clock` port is out of reach. The crate dependency rules allow `reqwest` in `ostrel-auth` for JWKS fetching. `deny.toml` admits permissive licences only and denies known advisories.
 
@@ -88,7 +88,7 @@ The spec leaves several points open or marked `[SD]`, and `ostrel-auth` may not 
 - A request with only a `client_id` is `invalid_client`: there are no public clients.
 - An assertion type other than `jwt-bearer` is `invalid_request`.
 - Every credential, assertion or registry refusal is `invalid_client`.
-- A failure of Ostrel's own (clock before the epoch, expiry out of range, signing) is `server_error`, a code §25.2.1 does not list.
+- A failure of Ostrel's own (clock before the epoch, expiry out of range, signing) is `server_error`, a code [§25.2.1](../spec/25-auth.md) does not list.
 
 **Secrets in output.** `ClientSecret`, `ClientAssertion` and `AccessToken` have redacted `Debug` output. `SigningKeySet`, `GeneratedSigningKey` and `UnverifiedJws` print kids and algorithms only.
 

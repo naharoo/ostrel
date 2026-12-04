@@ -5,24 +5,24 @@
 
 ## Context
 
-The core owns the call lifecycle: the admission pipeline of §11.1, the policy snapshot of §10.2, the caller
-tightening of §10.3 and the retry budget of §19.5. The core may not depend on a Backend adapter, not even as a
+The core owns the call lifecycle: the admission pipeline of [§11.1](../spec/11-call-lifecycle.md), the policy snapshot of [§10.2](../spec/10-op-policy.md), the caller
+tightening of [§10.3](../spec/10-op-policy.md) and the retry budget of [§19.5](../spec/19-backend-abstraction.md). The core may not depend on a Backend adapter, not even as a
 dev-dependency: `ostrel-registry` has the same rule and tests itself against a local fake of the Backend port
 ([ADR 0068](../0068-contract-push-pipeline-revisions-and-schema-validation.md)). The dependency rules name no
 dev-dependency for `ostrel-core`, so the core's unit tests need a fake of their own.
 
 Four points of the admission are not settled by the spec:
 
-- §19.5 says a failed `admit` ends the call `UNAVAILABLE` "only if the last error is `NotExecuted`", while §11.1
+- [§19.5](../spec/19-backend-abstraction.md) says a failed `admit` ends the call `UNAVAILABLE` "only if the last error is `NotExecuted`", while [§11.1](../spec/11-call-lifecycle.md)
   ends it `UNAVAILABLE` only when the adapter can prove "the request was never executed". With several tries, the
   two differ: a first try that may have run and a last try that did not is `UNAVAILABLE` under the first reading
   and `BACKEND_AMBIGUOUS` under the second.
 - An op whose options do not read is INVALID, and the registry holds no Op Policy for it, so the core cannot know
-  which visibility labels it exposes. Step 3 of §11.1 refuses an op that is not exposed on the Listener before it
+  which visibility labels it exposes. Step 3 of [§11.1](../spec/11-call-lifecycle.md) refuses an op that is not exposed on the Listener before it
   refuses an op that is INVALID, so that the refusal of an invisible op does not reveal that it exists.
-- The retry budget of §19.5 is "max 3 tries within `3 × backend.redis.command_timeout`, capped by the call
+- The retry budget of [§19.5](../spec/19-backend-abstraction.md) is "max 3 tries within `3 × backend.redis.command_timeout`, capped by the call
   deadline". The core holds the call, not the Backend's configuration.
-- §14.3 computes the dedup scope of a non-idempotent op with the default expression, while §10.1 lets a contract
+- [§14.3](../spec/14-idempotency-dedup.md) computes the dedup scope of a non-idempotent op with the default expression, while [§10.1](../spec/10-op-policy.md) lets a contract
   set `idempotency.scope` for every op.
 
 ## Decision
@@ -36,7 +36,7 @@ fails loudly. The fake can drift from the real Backends; the conformance suite i
 
 **`UNAVAILABLE` needs every try to have proved that it never ran.** A try that may have run leaves the call
 `INTERNAL/BACKEND_AMBIGUOUS` with its call id, so that the caller can attach. This is the stricter reading of
-§19.5 and the one §11.1 states: the call may exist, and a caller told `UNAVAILABLE` would not attach to it.
+[§19.5](../spec/19-backend-abstraction.md) and the one [§11.1](../spec/11-call-lifecycle.md) states: the call may exist, and a caller told `UNAVAILABLE` would not attach to it.
 
 **An op whose options do not read exposes the built-in default label.** The core can then tell an op that is not
 exposed on the Listener (`NOT_FOUND`) from one that is exposed and INVALID (`POLICY_INVALID`). An op that no
@@ -46,7 +46,7 @@ Listener can serve never gets further, whatever its labels.
 window comes from the configuration, which the composition root reads; until it passes the budget in, the call
 deadline is the only cap the core has.
 
-**The scope of a non-idempotent op is the default expression**, as §14.3 says, whatever `idempotency.scope` the
+**The scope of a non-idempotent op is the default expression**, as [§14.3](../spec/14-idempotency-dedup.md) says, whatever `idempotency.scope` the
 op's policy carries. The expression of an idempotent op is the op's own.
 
 **The core compiles the op's rules when it evaluates them.** The registry chooses the rule and its source layer
