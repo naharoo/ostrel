@@ -29,7 +29,13 @@ fn a_method_not_implemented_yet_is_not_retried() {
 fn a_poisoned_state_is_an_internal_backend_error() {
     let error = BackendError::from(MemoryBackendError::StatePoisoned);
 
-    assert!(matches!(error, BackendError::Internal { .. }));
+    let BackendError::Internal { source } = &error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    assert_eq!(
+        source.downcast_ref::<MemoryBackendError>(),
+        Some(&MemoryBackendError::StatePoisoned)
+    );
     assert!(!error.is_retryable());
 }
 
