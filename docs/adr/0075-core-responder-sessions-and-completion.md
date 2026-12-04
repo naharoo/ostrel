@@ -134,6 +134,16 @@ because the continuation the retry algorithm would decide is the port's concern.
   attempt's lease ends, which costs it one lease rather than a wrong outcome.
 - `#[expect(clippy::result_large_err)]` is avoided by boxing the denial inside `RegisterRefused::ServeDenied`,
   which keeps a refusal small enough to return by value.
+- **A resume re-binds whichever registrations the responder names, and nothing checks that it owns them.**
+  [§18.2](../spec/18-responders.md) has the SDK name its `reg_id`s, and a `Registration` records the session,
+  the node, the group, the ops, the capacity and the labels — but not the Client it belongs to, so neither the
+  Backend port nor the core can tell a reconnecting owner from a responder naming another instance's id. Two
+  things bound it: a resume re-runs `authz.serve` for every op, so the other responder is already authorized
+  for that group and those ops, which makes this disruption inside one authorization scope rather than a
+  cross-tenant leak; and a `reg_id` is a UUIDv7, unguessable though not secret, as it appears in logs, in the
+  UI and in `registrations()`. Closing it means recording the owning Client on the registration and refusing a
+  resume from a different one, which changes the port, both Backends and the conformance suite. The maintainer
+  decided it belongs to the milestone that hardens reliability semantics rather than to the core loop.
 
 ## Alternatives considered
 
