@@ -103,3 +103,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0076](0076-core-attachments-deadlines-cancel-and-stopping.md) | Core attachments, the call deadline, cancel and the bound on a stop | Proposed |
 | [0077](0077-core-reapers-sweepers-and-the-node-lease.md) | Core reapers, sweepers, the node lease and the housekeeping loops | Proposed |
 | [0078](0078-grpc-edge-for-callers.md) | The gRPC edge for callers: frames, statuses and the shape of the Gateway service | Proposed |
+| [0080](0080-rust-sdk-caller-runtime.md) | The Rust SDK's caller runtime: what it never resubmits, and the waits it makes | Proposed |
