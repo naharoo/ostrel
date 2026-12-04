@@ -8,6 +8,7 @@
 pub mod contract;
 pub mod parameters;
 pub mod plugin;
+pub mod request;
 pub mod rust;
 
 #[cfg(test)]
