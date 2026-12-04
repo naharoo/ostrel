@@ -98,6 +98,7 @@ Stored in the backend; key fields (protobuf `ostrel.internal.v1.CallRecord` [SD]
 | `exchange_pattern`, `dispatch`, `delivery` | snapshot |
 | `policy` | `PolicySnapshot` ([§10.2](10-op-policy.md)) |
 | `tenant`, `scope` | tenant and dedup scope (scope always computed, used for attach/cancel authz) |
+| `pinned_group` | the group a `TARGETED` call was pinned to at admission ([§11.4](11-call-lifecycle.md)), so that a reaper can dispatch it from the record; absent for the other modes |
 | `client_id`, `user_subject` | identities (attributes copied as needed for forwarding) |
 | `forward` | attributes + optional raw token (encrypted if `encrypt_payloads`; dropped at terminal) to deliver to responders |
 | `dedup_ref` | `(op, scope_hash, key_hash)` or none |
