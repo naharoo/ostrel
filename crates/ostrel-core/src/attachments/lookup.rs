@@ -163,6 +163,10 @@ impl PartialEq for AttachRefused {
             | (
                 Self::NoStoredOutcome { call_id: ours },
                 Self::NoStoredOutcome { call_id: theirs },
+            )
+            | (
+                Self::BackendTimeOutOfRange { call_id: ours },
+                Self::BackendTimeOutOfRange { call_id: theirs },
             ) => ours == theirs,
             (
                 Self::ResultExpired {
