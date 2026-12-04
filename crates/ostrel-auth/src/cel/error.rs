@@ -52,8 +52,9 @@ pub enum CompileError {
     #[error("evaluation against the default request failed: {message}")]
     ProbeFailed {
         message: String,
+        /// Boxed so that an error holding a `CompileError` stays small enough to be returned by value.
         #[source]
-        source: EvaluationError,
+        source: Box<EvaluationError>,
     },
     #[error("{environment:?} expressions cannot come from a contract")]
     NotAContractEnvironment { environment: CelEnvironment },
@@ -62,13 +63,14 @@ pub enum CompileError {
 /// The cause of a failed CEL evaluation.
 #[derive(Debug, Clone)]
 pub enum EvaluationFailure {
-    Execution(ExecutionError),
+    /// Boxed so that an error holding an `EvaluationFailure` stays small enough to be returned by value.
+    Execution(Box<ExecutionError>),
     InvalidValue(String),
 }
 
 impl EvaluationFailure {
     pub(crate) fn execution(error: ExecutionError) -> Self {
-        Self::Execution(error)
+        Self::Execution(Box::new(error))
     }
 
     pub(crate) fn invalid_value(message: impl Into<String>) -> Self {
@@ -96,7 +98,7 @@ impl fmt::Display for EvaluationFailure {
 impl std::error::Error for EvaluationFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Execution(error) => Some(error),
+            Self::Execution(error) => Some(error.as_ref()),
             Self::InvalidValue(_) => None,
         }
     }

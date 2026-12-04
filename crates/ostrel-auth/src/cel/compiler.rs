@@ -399,7 +399,7 @@ impl<T: ExpressionResult> CompiledExpression<T> {
             Ok(_) | Err(EvaluationError::MissingValue { .. }) => Ok(()),
             Err(error) => Err(CompileError::ProbeFailed {
                 message: probe_failure(&error),
-                source: error,
+                source: Box::new(error),
             }),
         }
     }
