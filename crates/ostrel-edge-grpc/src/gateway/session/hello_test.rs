@@ -31,9 +31,24 @@ fn metadata_sdk(named: Option<&str>) -> MetadataSdk {
 
 /// The first frame of a Session whose client sent `frames`, read as the conversation reads it.
 async fn first(frames: &[SessionClientFrame]) -> Result<wire::Hello, Status> {
+    read_first(frames, None).await
+}
+
+/// The first frame of a Session whose stream broke with `status` instead of carrying one.
+async fn first_of_broken(status: Status) -> Result<wire::Hello, Status> {
+    read_first(&[], Some(status)).await
+}
+
+async fn read_first(
+    frames: &[SessionClientFrame],
+    broken: Option<Status>,
+) -> Result<wire::Hello, Status> {
     let (client, stream) = frame_channel::<SessionClientFrame>();
     for frame in frames {
         client.send(frame.clone()).await.expect("the buffer holds");
+    }
+    if let Some(status) = broken {
+        client.fail(status).await;
     }
     drop(client);
     let mut stream: ClientFrames<SessionClientFrame> = Box::pin(stream);
@@ -239,5 +254,17 @@ fn a_resume_that_names_an_attempt_of_no_call_is_refused() {
             Code::InvalidArgument,
             "the frame names no attempt: identifier must start with `c_`"
         )
+    );
+}
+
+#[tokio::test]
+async fn a_session_whose_stream_breaks_before_its_hello_carries_the_status_it_broke_with() {
+    let broken = first_of_broken(Status::unavailable("the connection broke"))
+        .await
+        .expect_err("a stream that broke carries no hello");
+
+    assert_eq!(
+        refused(&broken),
+        (Code::Unavailable, "the connection broke")
     );
 }
