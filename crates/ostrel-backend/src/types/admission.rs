@@ -55,7 +55,7 @@ pub struct ValidatedCall {
     /// How long the call keeps its result once completed (`result_retention`); zero keeps none.
     pub result_retention: Duration,
     /// The group a TARGETED call is pinned to; none when its op selects no target.
-    pub target_group: Option<GroupName>,
+    pub pinned_group: Option<GroupName>,
 }
 
 /// The group a call's record says it is pinned to, parsed once; `None` when the record names none.
@@ -152,7 +152,7 @@ impl ValidatedCall {
             .map_err(|_zero| CallRecordError::ZeroAttemptTimeout { call_id })?;
         let progress_interval = timer(policy.progress_interval_ms)
             .map_err(|_zero| CallRecordError::ZeroProgressInterval { call_id })?;
-        let target_group =
+        let group =
             pinned_group(record).map_err(|error| CallRecordError::PinnedGroupNotAGroup {
                 call_id,
                 named: record.pinned_group.clone(),
@@ -167,7 +167,7 @@ impl ValidatedCall {
             stop_grace: Some(Duration::from_millis(record.stop_grace_ms))
                 .filter(|stop_grace| !stop_grace.is_zero()),
             result_retention: Duration::from_millis(policy.result_retention_ms),
-            target_group,
+            pinned_group: group,
         })
     }
 }

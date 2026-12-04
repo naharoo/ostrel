@@ -54,7 +54,7 @@ fn a_unicast_at_most_once_call_parses_into_what_the_backend_delivers() {
             progress_interval: None,
             stop_grace: None,
             result_retention: Duration::from_millis(RESULT_RETENTION_MS),
-            target_group: None,
+            pinned_group: None,
         }
     );
 }

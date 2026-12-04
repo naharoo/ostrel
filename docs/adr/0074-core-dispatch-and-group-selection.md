@@ -56,7 +56,7 @@ re-refused every reaper interval until then — and [§11.7](../spec/11-call-lif
 `[SD]`, so the rule of the repository's own instructions (pick what never weakens a delivery, safety or
 security guarantee) decides it. It is also cheap: both adapters store the record as one encoded blob, so
 neither changes, and prost ignores a field it does not know, which keeps a rolling upgrade readable both ways.
-The port parses the field once (`pinned_group`, carried as `ValidatedCall::target_group`) and `admit` rejects a
+The port parses the field once (`pinned_group`, carried as `ValidatedCall::pinned_group`) and `admit` rejects a
 record whose pinned group is not a group name, so no unreadable group reaches a dispatch.
 `GroupSelectionError::TargetGroupUnknown` stays for a record that claims `TARGETED` and names no group, which
 is now a corrupt record rather than a normal path; such a call ends at its deadline through the `CallDeadline`
