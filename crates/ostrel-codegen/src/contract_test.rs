@@ -4,8 +4,16 @@ use prost_types::FileDescriptorSet;
 
 use super::*;
 use crate::request::Request;
+const SERVICE_DEFAULTS_DO_NOT_READ: &str = "the `(ostrel.service_defaults)` options of \
+     `acme.orders.v1.Orders` do not read: failed to decode Protobuf message: invalid wire type: \
+     LengthDelimited (expected Varint)";
+const OP_OPTIONS_DO_NOT_READ: &str = "the `(ostrel.op)` options of \
+     `acme.orders.v1.Orders/Create` do not read: failed to decode Protobuf message: invalid wire \
+     type: LengthDelimited (expected Varint)";
+
 use crate::test_support::{
-    ORDERS_FILE, PARAMETER, descriptor_set_of, orders_descriptor_set, orders_request, request_of,
+    ORDERS_FILE, ORDERS_HEADER, PARAMETER, descriptor_set_of, orders_descriptor_set,
+    orders_request, request_of,
 };
 
 const ONE_OP: &str = r"
@@ -14,6 +22,38 @@ service Orders {
   rpc Create(M) returns (M);
 }
 ";
+
+/// A contract whose own `ostrel/options.proto` declares the Ostrel extensions over a message that is
+/// no `OpOptions`: its `dispatch` is a string where Ostrel's own is an enum.
+const FOREIGN_OPTIONS: &str = r#"
+syntax = "proto3";
+package ostrel;
+import "google/protobuf/descriptor.proto";
+message OpOptions { string dispatch = 1; }
+extend google.protobuf.MethodOptions { OpOptions op = 50100; }
+extend google.protobuf.ServiceOptions { OpOptions service_defaults = 50101; }
+"#;
+
+const FOREIGN_OP_OPTIONS: &str = r#"
+syntax = "proto3";
+package acme.orders.v1;
+import "ostrel/options.proto";
+message M {}
+service Orders {
+  rpc Create(M) returns (M) { option (ostrel.op) = { dispatch: "unicast" }; }
+}
+"#;
+
+const FOREIGN_SERVICE_DEFAULTS: &str = r#"
+syntax = "proto3";
+package acme.orders.v1;
+import "ostrel/options.proto";
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { dispatch: "unicast" };
+  rpc Create(M) returns (M);
+}
+"#;
 
 const HEALTH_SOURCE: &str = r#"syntax = "proto3"; package acme.common.v1; message M {} service Health { rpc Check(M) returns (M); }"#;
 
@@ -931,5 +971,175 @@ fn every_key_field_error_says_what_to_change() {
         }
         .to_string(),
         "`key` is no string, bytes or integer field"
+    );
+}
+
+#[test]
+fn two_files_of_one_package_are_one_contract() {
+    let orders =
+        format!("{ORDERS_HEADER}message M {{}}\nservice Orders {{ rpc Create(M) returns (M); }}\n");
+    let quotes =
+        format!("{ORDERS_HEADER}message Q {{}}\nservice Quotes {{ rpc Quote(Q) returns (Q); }}\n");
+    let files = [
+        (ORDERS_FILE, orders.as_str()),
+        ("acme/orders/v1/quotes.proto", quotes.as_str()),
+    ];
+
+    let contract = Contract::of_request(&Request::of(
+        files.iter().map(|(name, _)| (*name).to_owned()).collect(),
+        PARAMETER.to_owned(),
+        &descriptor_set_of(&files),
+    ))
+    .expect("one package is one contract");
+
+    assert_eq!(contract.package().as_str(), "acme.orders.v1");
+    let services: Vec<&str> = contract.services().iter().map(Service::name).collect();
+    assert_eq!(services, ["Orders", "Quotes"]);
+}
+
+#[test]
+fn an_op_and_its_service_defaults_merge_group_selection_field_by_field() {
+    let contract = contract_of(
+        r#"
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { group_selection: { target: "'eu'" } };
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { group_selection: { mode: TARGETED } };
+  }
+}
+"#,
+    );
+
+    assert!(!contract.services()[0].ops()[0].caller_targets_group());
+}
+
+#[test]
+fn service_defaults_that_do_not_read_as_op_options_are_refused() {
+    let error = Contract::of_request(&Request::of(
+        vec![ORDERS_FILE.to_owned()],
+        PARAMETER.to_owned(),
+        &descriptor_set_of(&[
+            ("ostrel/options.proto", FOREIGN_OPTIONS),
+            (ORDERS_FILE, FOREIGN_SERVICE_DEFAULTS),
+        ]),
+    ))
+    .expect_err("options that do not read are refused");
+
+    assert_eq!(error.to_string(), SERVICE_DEFAULTS_DO_NOT_READ);
+}
+
+#[test]
+fn op_options_that_do_not_read_are_refused() {
+    let error = Contract::of_request(&Request::of(
+        vec![ORDERS_FILE.to_owned()],
+        PARAMETER.to_owned(),
+        &descriptor_set_of(&[
+            ("ostrel/options.proto", FOREIGN_OPTIONS),
+            (ORDERS_FILE, FOREIGN_OP_OPTIONS),
+        ]),
+    ))
+    .expect_err("options that do not read are refused");
+
+    assert_eq!(error.to_string(), OP_OPTIONS_DO_NOT_READ);
+}
+
+#[test]
+fn an_op_inherits_the_group_selection_mode_of_its_service_defaults() {
+    let contract = contract_of(
+        r#"
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { group_selection: { mode: TARGETED } };
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { group_selection: { preferred: ["eu"] } };
+  }
+}
+"#,
+    );
+
+    assert!(contract.services()[0].ops()[0].caller_targets_group());
+}
+
+#[test]
+fn an_op_that_sets_an_idempotency_window_keeps_the_key_field_of_its_service_defaults() {
+    let contract = contract_of(
+        r#"
+message M { string order_id = 1; }
+service Orders {
+  option (ostrel.service_defaults) = { idempotency: { key_field: "order_id" } };
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { idempotency: { window: "1h" } };
+  }
+}
+"#,
+    );
+
+    assert_eq!(
+        contract.services()[0].ops()[0]
+            .key_field()
+            .expect("the op inherits the key field")
+            .path(),
+        "order_id"
+    );
+}
+
+#[test]
+fn an_op_that_names_its_own_target_keeps_it_over_its_service_defaults() {
+    let contract = contract_of(
+        r#"
+message M {}
+service Orders {
+  option (ostrel.service_defaults) = { group_selection: { mode: TARGETED } };
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = { group_selection: { target: "'eu'" } };
+  }
+}
+"#,
+    );
+
+    assert!(!contract.services()[0].ops()[0].caller_targets_group());
+}
+
+#[test]
+fn a_service_whose_name_is_no_protobuf_identifier_is_no_op() {
+    let request = Request::of(
+        vec!["handmade.proto".to_owned()],
+        PARAMETER.to_owned(),
+        &FileDescriptorSet {
+            file: vec![prost_types::FileDescriptorProto {
+                name: Some("handmade.proto".to_owned()),
+                package: Some("acme.orders.v1".to_owned()),
+                message_type: vec![prost_types::DescriptorProto {
+                    name: Some("M".to_owned()),
+                    ..prost_types::DescriptorProto::default()
+                }],
+                service: vec![prost_types::ServiceDescriptorProto {
+                    name: Some("Bad Name".to_owned()),
+                    method: vec![prost_types::MethodDescriptorProto {
+                        name: Some("Create".to_owned()),
+                        input_type: Some(".acme.orders.v1.M".to_owned()),
+                        output_type: Some(".acme.orders.v1.M".to_owned()),
+                        ..prost_types::MethodDescriptorProto::default()
+                    }],
+                    ..prost_types::ServiceDescriptorProto::default()
+                }],
+                syntax: Some("proto3".to_owned()),
+                ..prost_types::FileDescriptorProto::default()
+            }],
+        }
+        .encode_to_vec(),
+    );
+
+    assert_eq!(
+        Contract::of_request(&request),
+        Err(ContractError::NotAnOp {
+            package: "acme.orders.v1".parse().expect("the test package is valid"),
+            service: "Bad Name".to_owned(),
+            method: "Create".to_owned(),
+            source: OpIdError::InvalidService {
+                service: "Bad Name".to_owned()
+            },
+        })
     );
 }

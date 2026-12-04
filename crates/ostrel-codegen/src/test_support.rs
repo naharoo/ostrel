@@ -16,7 +16,7 @@ use crate::rust::GeneratedFile;
 pub(crate) const ORDERS_FILE: &str = "acme/orders/v1/orders.proto";
 pub(crate) const PARAMETER: &str = "lang=rust,rust_messages_path=crate::pb";
 
-const ORDERS_HEADER: &str = r#"
+pub(crate) const ORDERS_HEADER: &str = r#"
 syntax = "proto3";
 package acme.orders.v1;
 import "ostrel/options.proto";
