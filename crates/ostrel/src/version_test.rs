@@ -1,14 +1,15 @@
+use ostrel_config::SdkConfig;
 use serde_json::json;
 
 use super::*;
 
-fn release(version: &str) -> SdkVersion {
+fn version_of(version: &str) -> SdkVersion {
     version.parse().expect("a release version")
 }
 
 #[test]
 fn the_report_names_the_binary_the_gateway_protocol_and_the_sdk_bands() {
-    let version = release("1.9.3");
+    let version = version_of("1.9.3");
     let window = SupportWindow::new(version, &SdkConfig::default());
 
     assert_eq!(
@@ -23,7 +24,7 @@ fn the_report_names_the_binary_the_gateway_protocol_and_the_sdk_bands() {
 
 #[test]
 fn a_narrower_window_moves_both_bands_up() {
-    let version = release("1.9.0");
+    let version = version_of("1.9.0");
     let window = SupportWindow::new(
         version,
         &SdkConfig {
@@ -39,11 +40,16 @@ fn a_narrower_window_moves_both_bands_up() {
 
 #[test]
 fn a_release_younger_than_its_window_is_deep_serves_its_whole_line() {
-    let version = release("0.1.0");
+    let version = version_of("0.1.0");
     let window = SupportWindow::new(version, &SdkConfig::default());
 
     assert_eq!(
         report("0.1.0", version, &window)["sdks"],
         json!({"release": "0.1.0", "oldest_supported": "0.0", "oldest_served": "0.0"})
     );
+}
+
+#[test]
+fn the_binary_version_is_a_release_the_sdk_window_can_judge() {
+    assert_eq!(binary_release(), BINARY_VERSION.parse().expect("a release"));
 }

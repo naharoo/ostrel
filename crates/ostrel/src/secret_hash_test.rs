@@ -1,4 +1,4 @@
-use ostrel_auth::client::ClientSecret;
+use ostrel_auth::client::{ClientSecret, ClientSecretHash};
 
 use super::*;
 
@@ -46,7 +46,7 @@ fn a_secret_that_is_not_text_is_refused() {
 fn a_stdin_that_cannot_be_read_is_reported_as_such() {
     struct Unreadable;
 
-    impl std::io::Read for Unreadable {
+    impl Read for Unreadable {
         fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
             Err(std::io::Error::other("the pipe broke"))
         }

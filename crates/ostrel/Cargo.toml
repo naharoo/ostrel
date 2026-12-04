@@ -15,33 +15,20 @@ name = "ostrel"
 path = "src/main.rs"
 
 [dependencies]
-axum = { workspace = true, features = ["http1", "http2", "json", "tokio"] }
-bytes = { workspace = true }
+base64 = { workspace = true }
 clap = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
-ostrel-backend = { path = "../ostrel-backend" }
-ostrel-backend-memory = { path = "../ostrel-backend-memory" }
-ostrel-backend-redis = { path = "../ostrel-backend-redis" }
 ostrel-config = { path = "../ostrel-config" }
-ostrel-control = { path = "../ostrel-control" }
 ostrel-core = { path = "../ostrel-core" }
-ostrel-edge-grpc = { path = "../ostrel-edge-grpc" }
 ostrel-proto = { path = "../ostrel-proto" }
-ostrel-registry = { path = "../ostrel-registry" }
-protox = { workspace = true }
-reqwest = { workspace = true, features = ["json"] }
-serde = { workspace = true }
+ring = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true, features = ["json"] }
 
 [dev-dependencies]
-async-trait = { workspace = true }
-http = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
-tower = { workspace = true, features = ["util"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

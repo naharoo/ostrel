@@ -1,4 +1,4 @@
-//! The Ostrel binary: command-line subcommands and the wiring of every component.
+//! The Ostrel binary: its command line, its subcommands, and the node they wire together.
 
 pub mod cli;
 pub mod io;
