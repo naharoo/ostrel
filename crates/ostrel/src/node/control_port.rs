@@ -18,25 +18,38 @@ pub struct ContractParts {
     pub latest: &'static LatestRevisions,
 }
 
+/// The contract check and push of this node, each reading the Backend through the node's pipeline.
+pub fn contract_endpoints(parts: ContractParts) -> (ContractCheck, ContractPush) {
+    let ContractParts {
+        pipeline,
+        backend,
+        latest,
+    } = parts;
+    (
+        ContractCheck::new(move |principal, request| {
+            Box::pin(async move { pipeline.check(backend, latest, &principal, &request).await })
+        }),
+        ContractPush::new(move |principal, request| {
+            Box::pin(async move { pipeline.push(backend, latest, &principal, &request).await })
+        }),
+    )
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
     auth: Arc<ControlAuth>,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
 ) -> Router {
-    let ContractParts {
-        pipeline,
-        backend,
-        latest,
-    } = parts;
+    let (check, push) = contract_endpoints(parts);
     router(AdminApiState {
         auth,
-        check: ContractCheck::new(move |principal, request| {
-            Box::pin(async move { pipeline.check(backend, latest, &principal, &request).await })
-        }),
-        push: ContractPush::new(move |principal, request| {
-            Box::pin(async move { pipeline.push(backend, latest, &principal, &request).await })
-        }),
+        check,
+        push,
         now,
     })
 }
+
+#[cfg(test)]
+#[path = "control_port_test.rs"]
+mod control_port_test;

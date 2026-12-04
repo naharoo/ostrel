@@ -1,0 +1,175 @@
+//! The binary as a process: what it prints, what it exits with, and that it drains on `SIGTERM`.
+
+use std::error::Error;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+type Ok = Result<(), Box<dyn Error>>;
+
+/// The binary cargo built for this test.
+const OSTREL: &str = env!("CARGO_BIN_EXE_ostrel");
+
+const P256_D: &str = "vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc";
+const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
+const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
+
+fn free_port() -> Result<u16, Box<dyn Error>> {
+    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+fn config_file(name: &str, yaml: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.yaml"));
+    std::fs::write(&path, yaml)?;
+    Ok(path)
+}
+
+#[test]
+fn version_prints_one_json_line_and_exits_zero() -> Ok {
+    let ran = Command::new(OSTREL).arg("version").output()?;
+
+    assert!(ran.status.success(), "{ran:?}");
+    let printed = String::from_utf8(ran.stdout)?;
+    assert_eq!(printed.lines().count(), 1, "{printed} is one line");
+    let report: serde_json::Value = serde_json::from_str(printed.trim_end())?;
+    assert_eq!(report["gateway_protocols"][0], "ostrel.gateway.v1");
+    assert_eq!(String::from_utf8(ran.stderr)?, "");
+    Ok(())
+}
+
+#[test]
+fn a_command_line_the_binary_does_not_understand_exits_two() -> Ok {
+    let ran = Command::new(OSTREL).arg("dev").output()?;
+
+    assert_eq!(ran.status.code(), Some(2));
+    Ok(())
+}
+
+#[test]
+fn asking_for_help_exits_zero() -> Ok {
+    let ran = Command::new(OSTREL).arg("--help").output()?;
+
+    assert_eq!(ran.status.code(), Some(0));
+    Ok(())
+}
+
+#[test]
+fn a_subcommand_that_refuses_exits_one_and_says_why_on_stderr() -> Ok {
+    let ran = Command::new(OSTREL)
+        .args([
+            "--config",
+            "/there/is/no/such/config.yaml",
+            "config",
+            "check",
+        ])
+        .output()?;
+
+    assert_eq!(ran.status.code(), Some(1));
+    assert_eq!(String::from_utf8(ran.stdout)?, "");
+    assert_eq!(
+        String::from_utf8(ran.stderr)?,
+        "cannot read config file `/there/is/no/such/config.yaml`\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn secret_hash_reads_the_secret_from_the_process_stdin() -> Ok {
+    use std::io::Write as _;
+
+    let mut running = Command::new(OSTREL)
+        .args(["secret", "hash"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    running
+        .stdin
+        .take()
+        .ok_or("the child has no stdin")?
+        .write_all(b"s3cr3t\n")?;
+    let ran = running.wait_with_output()?;
+
+    assert!(ran.status.success());
+    assert!(String::from_utf8(ran.stdout)?.starts_with("$argon2id$v=19$"));
+    Ok(())
+}
+
+#[test]
+fn a_node_drains_on_sigterm_and_exits_zero() -> Ok {
+    let ops = free_port()?;
+    let yaml = format!(
+        "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:{}
+control:
+  bind: 127.0.0.1:{}
+  ui:
+    enabled: false
+ops:
+  bind: 127.0.0.1:{ops}
+auth:
+  client:
+    issuer: https://ostrel.internal.acme.com
+    signing_keys_env: OSTREL_SIGNING_KEYS
+",
+        free_port()?,
+        free_port()?,
+    );
+    let path = config_file("binary-serve", &yaml)?;
+    let keys = format!(
+        r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
+    );
+
+    let mut node = Command::new(OSTREL)
+        .args(["--config", &path.display().to_string(), "serve"])
+        .env("OSTREL_SIGNING_KEYS", keys)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let ready = ready_within(ops, Duration::from_secs(20));
+    let signalled = Command::new("kill")
+        .args(["-TERM", &node.id().to_string()])
+        .status()?;
+    let exit = node.wait()?;
+
+    assert!(ready, "the node never became ready");
+    assert!(signalled.success(), "the node was sent SIGTERM");
+    assert_eq!(exit.code(), Some(0), "a node that drained exits zero");
+    Ok(())
+}
+
+/// Whether the node's ops port says it is ready within `within`.
+fn ready_within(ops: u16, within: Duration) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < within {
+        if reads_ready(ops) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// Reads `/readyz` over one connection, without an HTTP client.
+fn reads_ready(ops: u16) -> bool {
+    use std::io::{Read as _, Write as _};
+
+    let Ok(mut probe) = std::net::TcpStream::connect(("127.0.0.1", ops)) else {
+        return false;
+    };
+    if probe
+        .write_all(b"GET /readyz HTTP/1.1\r\nHost: ops\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut answered = String::new();
+    probe.read_to_string(&mut answered).is_ok() && answered.starts_with("HTTP/1.1 200")
+}
