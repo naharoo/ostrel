@@ -8,11 +8,15 @@ use ostrel_config::SdkConfig;
 use ostrel_core::sdk_support::SupportWindow;
 
 use crate::backend::{self, BackendOpenError};
-use crate::cli::{Cli, Command, ConfigCommand, SecretCommand};
+use crate::cli::{
+    CONTROL_TOKEN_VAR, Cli, Command, ConfigCommand, ContractArgs, ContractCommand, SecretCommand,
+};
 use crate::config_check::{self, BackendReach, ConfigProblems, Secrets};
+use crate::contract::{self, ContractEndpoint, ContractRefused};
 use crate::io::Io;
 use crate::{keygen, secret_hash, version};
 use crate::{node, signals};
+use ostrel_registry::pipeline::PushMode;
 
 /// What a subcommand leaves the process with. A usage error never reaches here: clap reports it and the
 /// entry point gives the process clap's own code for it.
@@ -81,6 +85,36 @@ async fn migrated(cli: &Cli, io: &mut Io<'_>) -> Result<u32, MigrateRefused> {
     Ok(layout)
 }
 
+/// What a contract subcommand made of the contract it was given.
+async fn contracted(
+    cli: &Cli,
+    io: &Io<'_>,
+    endpoint: ContractEndpoint,
+    contract: &ContractArgs,
+    mode: PushMode,
+) -> Result<String, ContractRefused> {
+    let descriptor_set = contract::descriptor_set(&contract.files, &contract.proto_paths)?;
+    if contract.offline {
+        return contract::offline(&cli.config, &contract.package, &descriptor_set, &io.secrets)
+            .await;
+    }
+    let url = contract.control.as_deref().unwrap_or_default();
+    let token = (io.secrets.env_var)(CONTROL_TOKEN_VAR)
+        .and_then(|token| token.into_string().ok())
+        .ok_or(ContractRefused::NoToken {
+            var: CONTROL_TOKEN_VAR,
+        })?;
+    contract::through_control(
+        url,
+        endpoint,
+        &contract.package,
+        &descriptor_set,
+        mode,
+        &token,
+    )
+    .await
+}
+
 pub async fn run(cli: &Cli, io: &mut Io<'_>) -> Exit {
     match &cli.command {
         Command::Serve => {
@@ -116,6 +150,24 @@ pub async fn run(cli: &Cli, io: &mut Io<'_>) -> Exit {
                 .await
                 .map(|()| format!("the cluster config at {} holds", cli.config.display()));
             answered(io, checked)
+        }
+        Command::Contract { command } => {
+            let (endpoint, contract, mode) = match command {
+                ContractCommand::Check { contract } => {
+                    (ContractEndpoint::Check, contract, PushMode::Normal)
+                }
+                ContractCommand::Push { contract, force } => (
+                    ContractEndpoint::Push,
+                    contract,
+                    if *force {
+                        PushMode::Force
+                    } else {
+                        PushMode::Normal
+                    },
+                ),
+            };
+            let contracted = contracted(cli, io, endpoint, contract, mode).await;
+            answered(io, contracted)
         }
         Command::Keygen { kind, algorithm } => {
             answered(io, keygen::keys_document(*kind, *algorithm))
