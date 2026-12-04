@@ -330,6 +330,34 @@ async fn a_cancel_that_names_no_call_is_refused() {
 }
 
 #[tokio::test]
+async fn a_cancel_that_names_no_call_id_is_refused() {
+    let node = FakeNode::new();
+
+    let refusal = node
+        .service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId("not-a-call-id".to_owned())),
+                reason: String::new(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("a malformed call id is refused");
+
+    assert_eq!(refusal.code(), Code::InvalidArgument);
+    assert_eq!(
+        refusal.message(),
+        "the frame names no call: identifier must start with `c_`"
+    );
+    assert!(
+        node.asked().cancelled.is_empty(),
+        "a refused request cancels nothing"
+    );
+}
+
+#[tokio::test]
 async fn a_cancel_whose_reason_a_call_cannot_keep_is_refused() {
     let call_id = CallId::generate();
     let node = FakeNode::new();

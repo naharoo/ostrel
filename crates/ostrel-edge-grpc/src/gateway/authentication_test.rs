@@ -81,6 +81,38 @@ fn an_rpc_with_another_authorization_scheme_is_unauthenticated() {
 }
 
 #[test]
+fn an_rpc_whose_authorization_metadata_names_no_scheme_is_unauthenticated() {
+    let refusal = authentication()
+        .authenticate(&metadata("an.opaque.credential"))
+        .expect_err("a credential without a scheme is no bearer token");
+
+    assert_eq!(refusal.code(), Code::Unauthenticated);
+    assert_eq!(
+        refusal.message(),
+        "the authorization metadata carries no bearer token"
+    );
+}
+
+#[tokio::test]
+async fn the_access_token_of_an_authenticated_caller_stays_out_of_its_debug_output() {
+    let token = access_token().await;
+
+    let authenticated = authentication()
+        .authenticate(&metadata(&format!("Bearer {token}")))
+        .expect("a valid token authenticates");
+
+    let described = format!("{authenticated:?}");
+    assert!(
+        !described.contains(&token),
+        "an access token is a credential until it expires, got {described}"
+    );
+    assert!(
+        described.contains(CLIENT),
+        "the client it authenticated as is described, got {described}"
+    );
+}
+
+#[test]
 fn an_rpc_with_an_empty_bearer_token_is_unauthenticated() {
     let refusal = authentication()
         .authenticate(&metadata("Bearer    "))

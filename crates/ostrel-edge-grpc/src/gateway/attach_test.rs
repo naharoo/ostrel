@@ -121,6 +121,45 @@ async fn an_attach_that_ends_before_its_header_is_refused() {
 }
 
 #[tokio::test]
+async fn an_attach_whose_client_stream_fails_carries_the_failure() {
+    let node = FakeNode::new();
+    let (client, frames) = frame_channel::<AttachClientFrame>();
+    client.fail(Status::cancelled("the caller hung up")).await;
+
+    let refused = serve(
+        &node.service(),
+        authenticated_client().await,
+        Box::pin(frames),
+    )
+    .await
+    .err()
+    .expect("the attach was refused");
+
+    assert_eq!(refused.code(), Code::Cancelled);
+    assert_eq!(refused.message(), "the caller hung up");
+}
+
+#[tokio::test]
+async fn an_attachment_whose_caller_stopped_reading_is_not_waited_on() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))));
+
+    let attach = attach(&node, header(to_call(call_id))).await;
+    drop(attach.server);
+    tokio::task::yield_now().await;
+
+    assert_eq!(
+        node.asked().attached,
+        vec![(CLIENT.to_owned(), call_id, None)]
+    );
+    assert!(
+        node.asked().polled.is_empty(),
+        "a caller that is gone has nothing read for it"
+    );
+}
+
+#[tokio::test]
 async fn an_attach_whose_header_names_no_call_is_refused() {
     let node = FakeNode::new();
 

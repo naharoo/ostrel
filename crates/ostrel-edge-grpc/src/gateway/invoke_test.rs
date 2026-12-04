@@ -358,6 +358,27 @@ async fn every_call_the_admission_refuses_gets_a_final_without_an_accepted() {
 }
 
 #[tokio::test]
+async fn an_admitted_call_whose_caller_stopped_reading_is_not_waited_on() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)));
+
+    let invoke = invoke(&node, header(create())).await;
+    drop(invoke.server);
+    tokio::task::yield_now().await;
+
+    assert_eq!(
+        node.asked().admitted.len(),
+        1,
+        "the call was admitted before its caller went away"
+    );
+    assert!(
+        node.asked().polled.is_empty(),
+        "a caller that is gone has nothing read for it"
+    );
+}
+
+#[tokio::test]
 async fn a_rejected_call_names_what_was_wrong_with_it() {
     let node = FakeNode::new();
     node.will_admit(Err(AdmissionError::Rejected(Rejection::UnknownOp)));
