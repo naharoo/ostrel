@@ -9,8 +9,11 @@ use ostrel_config::HousekeepingConfig;
 
 use crate::attempt_lease::{AttemptLeaseEnded, lease_lost};
 use crate::call_deadline::{DeadlineReached, deadline_due};
-use crate::dispatch::{DispatchError, Dispatched, Dispatcher, QueueExpiry, QueueExpiryError};
+use crate::dispatch::{
+    DispatchError, Dispatched, Dispatcher, QueueExpiry, QueueExpiryError, expire_unclaimed,
+};
 use crate::jitter::{IntervalJitter, jittered};
+use crate::node_lease::node_lost;
 use crate::stop_grace::{StopGraceEnded, give_up_stopping};
 
 /// How long a claimed entry stays hidden from every other reaper while the node that claimed it handles it.
@@ -140,7 +143,7 @@ impl<'a> Reapers<'a> {
         let id = entry.id();
         Ok(match (entry.kind(), entry.subject()) {
             (ExpiryKind::NodeLease, ExpirySubject::Node(node_id)) => {
-                crate::node_lease::node_lost(self.backend, id, *node_id).await?;
+                node_lost(self.backend, id, *node_id).await?;
                 Handled::NodeLost
             }
             (ExpiryKind::Dispatch, ExpirySubject::Call(call_id)) => {
@@ -149,9 +152,9 @@ impl<'a> Reapers<'a> {
             (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)) => {
                 Handled::DeadlineReached(deadline_due(self.backend, id, *call_id).await?)
             }
-            (ExpiryKind::Queue, ExpirySubject::Attempt(attempt)) => Handled::QueueExpired(
-                crate::dispatch::expire_unclaimed(self.backend, id, attempt).await?,
-            ),
+            (ExpiryKind::Queue, ExpirySubject::Attempt(attempt)) => {
+                Handled::QueueExpired(expire_unclaimed(self.backend, id, attempt).await?)
+            }
             (ExpiryKind::AttemptLease, ExpirySubject::Attempt(attempt)) => {
                 Handled::AttemptLeaseEnded(lease_lost(self.backend, id, attempt).await?)
             }

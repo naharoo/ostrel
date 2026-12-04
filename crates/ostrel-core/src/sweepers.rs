@@ -101,7 +101,7 @@ impl<'a> Sweepers<'a> {
     }
 
     /// Deletes up to a batch of expired records of one family; how many it deleted.
-    pub async fn sweep(&self, kind: SweepKind) -> Result<u64, BackendError> {
+    async fn sweep(&self, kind: SweepKind) -> Result<u64, BackendError> {
         self.backend.sweep(kind, self.batch).await
     }
 }
