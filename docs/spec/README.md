@@ -4,7 +4,7 @@
 **Status:** Approved design, ready for implementation
 **Audience:** engineers and LLM coding agents implementing Ostrel
 
-Read §0 first. Product decisions behind this spec are in [`docs/adr/`](../adr/README.md); the ubiquitous language is [`docs/GLOSSARY.md`](../GLOSSARY.md).
+Read [§0](00-how-to-read.md) first. Product decisions behind this spec are in [`docs/adr/`](../adr/README.md); the ubiquitous language is [`docs/GLOSSARY.md`](../GLOSSARY.md).
 
 | § | Section |
 |---|---|

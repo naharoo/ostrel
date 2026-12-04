@@ -10,7 +10,7 @@ Each streaming call has up to two backend **stream channels** keyed by call_id:
 - `up`: caller → responder items (`STREAM_REQUEST`, `CHANNEL`); the initial `CallHeader` payload, if any, is item seq 1 for stream-request patterns [SD: the first frame MAY carry no payload].
 - `down`: responder → caller items (`REQUEST_STREAM`, `CHANNEL`).
 
-Channels are ordered, bounded logs (Redis: one Redis Stream key per direction, §21). They are **not** pub/sub.
+Channels are ordered, bounded logs (Redis: one Redis Stream key per direction, [§21](21-backend-redis.md)). They are **not** pub/sub.
 
 ## 16.3 Sequence numbers
 
@@ -21,7 +21,7 @@ Items carry `seq` starting at 1, contiguous per direction. The writer node appen
 - Each channel has a cumulative **grant**: `granted_seq` (highest seq the receiver accepts) and `granted_bytes` (cumulative bytes accepted). Initial grant = `window_items` items / `window_bytes` bytes.
 - The receiver (SDK) grants credits as its application consumes items (`Credits{n}` frames); the receiving node converts them into cumulative grants via `backend.grant(stream, granted_seq, granted_bytes)`.
 - The sending node only appends when `seq ≤ granted_seq` and `cum_bytes + len ≤ granted_bytes`; otherwise it withholds credits from its local sender (the SDK's send call awaits). `append` enforces the grant atomically (`NoCredit` error).
-- **How the sending node learns about grants**: `grant` publishes `StreamActivity` on `Call(call_id)`; in addition, while the sender is blocked (or holds fewer credits than its client could use) its node polls `stream_state(stream)` (§19.3) every 200 ms [SD]. The node forwards new credits to its own client (`Credits` frame to callers, `SessionCredits` to responders) as `granted − sent`.
+- **How the sending node learns about grants**: `grant` publishes `StreamActivity` on `Call(call_id)`; in addition, while the sender is blocked (or holds fewer credits than its client could use) its node polls `stream_state(stream)` ([§19.3](19-backend-abstraction.md)) every 200 ms [SD]. The node forwards new credits to its own client (`Credits` frame to callers, `SessionCredits` to responders) as `granted − sent`.
 - The `END` (half-close) marker never requires credit, so half-close cannot deadlock.
 - End-to-end effect: a slow consumer stops a fast producer; backend memory per stream is bounded by the window.
 - For the HTTP SSE edge the node grants credits only as fast as the HTTP connection drains (TCP backpressure).
@@ -39,9 +39,9 @@ Items carry `seq` starting at 1, contiguous per direction. The writer node appen
 
 - **Half-close**: either side may close its sending direction (`HalfClose` frame) → an `END` marker is appended to its channel. For `STREAM_REQUEST`, after the caller half-closes, the responder returns the single response (or error). For `CHANNEL`, each direction closes independently; the call ends when the responder completes with a final outcome.
 - **Final outcome**: the responder's completion (`OK`, `APP_ERROR`, `RESPONDER_FAILED`), cancel, deadline, idle timeout, or interruption. Delivered items stay delivered; the final frame follows the last item.
-- **Cancellation**: caller `Cancel` frame or explicit cancel (§17) → propagated to the responder (cooperative); the caller gets `CANCELLED` immediately.
-- **Caller detach or disconnect** (a `Detach` frame, or the caller's `Invoke` stream or SSE connection closed without `Cancel`): an **immediate cancel** of the streaming call. The node holding the caller's stream calls `cancel` with reason `caller detached`; the call's final outcome is `CANCELLED` with detail_code `CALLER_DETACHED`, and the responder is cancelled as for any cancel (§17.3). Streams cannot be re-attached, so waiting for `idle_timeout` would only waste responder capacity. This amends L67 for streaming calls only ([ADR 0034](../adr/0034-stream-caller-disconnect-cancels.md)); a node death under the caller is an interruption (below), not a detach.
-- **Interruption**: if the node serving the caller's stream or the responder's Session dies or drains, or the Session carrying the stream drops, the stream ends `STREAM_INTERRUPTED` for the surviving side. Detection: immediate when the node observes the drop locally; otherwise via the `NODE_LEASE` reaper (§22.2), which interrupts all streaming calls whose `caller_node` or attempt `node_id` is the dead node. A responder that reconnects after a Session drop does not resume streams; its SDK aborts their handlers' I/O (the handler sees a cancelled context).
+- **Cancellation**: caller `Cancel` frame or explicit cancel ([§17](17-cancellation-detach-attach.md)) → propagated to the responder (cooperative); the caller gets `CANCELLED` immediately.
+- **Caller detach or disconnect** (a `Detach` frame, or the caller's `Invoke` stream or SSE connection closed without `Cancel`): an **immediate cancel** of the streaming call. The node holding the caller's stream calls `cancel` with reason `caller detached`; the call's final outcome is `CANCELLED` with detail_code `CALLER_DETACHED`, and the responder is cancelled as for any cancel ([§17.3](17-cancellation-detach-attach.md)). Streams cannot be re-attached, so waiting for `idle_timeout` would only waste responder capacity. This amends L67 for streaming calls only ([ADR 0034](../adr/0034-stream-caller-disconnect-cancels.md)); a node death under the caller is an interruption (below), not a detach.
+- **Interruption**: if the node serving the caller's stream or the responder's Session dies or drains, or the Session carrying the stream drops, the stream ends `STREAM_INTERRUPTED` for the surviving side. Detection: immediate when the node observes the drop locally; otherwise via the `NODE_LEASE` reaper ([§22.2](22-clustering-reapers.md)), which interrupts all streaming calls whose `caller_node` or attempt `node_id` is the dead node. A responder that reconnects after a Session drop does not resume streams; its SDK aborts their handlers' I/O (the handler sees a cancelled context).
 
 ## 16.8 Retention
 

@@ -129,7 +129,7 @@ Note: enum value names in proto3 share the package scope; the nested enums above
 
 ## A.2 `ostrel/gateway/v1/gateway.proto`
 
-See §23.2 (normative full text).
+See [§23.2](23-edge-grpc.md) (normative full text).
 
 ## A.3 Internal protos [SD]
 

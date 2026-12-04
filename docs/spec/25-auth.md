@@ -23,7 +23,7 @@ All JWT validation: reject `alg: none` and all HMAC algorithms; accepted algorit
 
 Metadata fields: `issuer`, `token_endpoint`, `jwks_uri`, `response_types_supported: []` (REQUIRED by RFC 8414; empty because no authorization endpoint exists), `grant_types_supported: ["client_credentials"]`, `token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "private_key_jwt"]`, `token_endpoint_auth_signing_alg_values_supported`. Ostrel is **not** an OpenID Provider (it issues no ID tokens); the document served at `/.well-known/openid-configuration` (required by L98 for discovery) is the same authorization-server metadata, not full OP metadata. Client-credentials libraries only need `issuer`, `token_endpoint` and `jwks_uri`; strict OIDC RP libraries are not a supported use. No refresh tokens are issued; clients request new tokens with their credentials (SDKs do this automatically at ~2/3 of token lifetime).
 
-Errors follow RFC 6749 §5.2 (`invalid_client` → 401, `invalid_request`, `unsupported_grant_type`, `invalid_scope`). The endpoint is rate-limited per client_id and per source IP (node-local, 20 req/s burst 40 [SD]). The source IP is the connection's peer, unless the peer is in the listener's `trusted_proxies`: then it is the right-most `X-Forwarded-For` hop that is not a trusted proxy (a malformed header counts as absent) [SD].
+Errors follow RFC 6749 [§5.2](05-binary-subcommands.md) (`invalid_client` → 401, `invalid_request`, `unsupported_grant_type`, `invalid_scope`). The endpoint is rate-limited per client_id and per source IP (node-local, 20 req/s burst 40 [SD]). The source IP is the connection's peer, unless the peer is in the listener's `trusted_proxies`: then it is the right-most `X-Forwarded-For` hop that is not a trusted proxy (a malformed header counts as absent) [SD].
 
 ### 25.2.2 Client authentication methods
 
@@ -31,7 +31,7 @@ Errors follow RFC 6749 §5.2 (`invalid_client` → 401, `invalid_request`, `unsu
    - Request: `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`, `client_assertion=<external JWT>`, optional `client_id`.
    - Ostrel finds the federation entry whose `issuer` equals the assertion's `iss`, verifies signature (issuer JWKS), `aud` contains the entry's `audience`, `exp`/`nbf`, then evaluates the entry's optional `condition` (CEL bool over `claims`) and its `client_id` CEL expression (string over `claims`). The resulting client_id MUST exist in the client registry with this federation entry listed in its `methods.federation`, and be enabled. If a `client_id` parameter was sent, it MUST equal the mapped value.
    - **Kubernetes preset** (documented example): pods mount a projected ServiceAccount token with `audience: ostrel` and `expirationSeconds: 3600`; the SDK reads it from `/var/run/secrets/ostrel/token` [SD path, configurable] on every token request. Federation entry: `issuer` = the cluster's service-account issuer (e.g. `https://kubernetes.default.svc.cluster.local`, or the EKS/GKE/AKS OIDC issuer URL), `jwks_uri` = the cluster JWKS endpoint (in-cluster `https://kubernetes.default.svc/openid/v1/jwks` with the cluster CA, which may require binding the ClusterRole `system:service-account-issuer-discovery` to Ostrel's service account; or the public OIDC JWKS URL of managed clusters), `client_id: "claims.sub"` → `system:serviceaccount:<ns>:<sa>`. The same mechanism covers GitHub Actions OIDC, cloud workload identity, etc.
-2. **`private_key_jwt`** (RFC 7523 §2.2 / OIDC client authentication): assertion with `iss = sub = client_id`, `aud` = token endpoint URL or issuer, `exp` ≤ 5 min in the future, `jti` required. Verified against the client's registered public JWKS (inline) or `jwks_uri` (fetched and cached). Replay: `jti` cached node-locally until `exp` [SD; cross-node replay within the ≤ 5 min window is an accepted limitation].
+2. **`private_key_jwt`** (RFC 7523 [§2.2](02-glossary.md) / OIDC client authentication): assertion with `iss = sub = client_id`, `aud` = token endpoint URL or issuer, `exp` ≤ 5 min in the future, `jti` required. Verified against the client's registered public JWKS (inline) or `jwks_uri` (fetched and cached). Replay: `jti` cached node-locally until `exp` [SD; cross-node replay within the ≤ 5 min window is an accepted limitation].
 3. **`client_secret`** (`client_secret_basic` or `client_secret_post`): verified against an argon2id PHC hash from the registry (`hash` inline — hashes are not secrets — or `hash_env`/`hash_file`). Recommended for dev/legacy only.
 
 mTLS client authentication is out of scope (Linkerd terminates TLS before Ostrel).
@@ -90,7 +90,7 @@ JWT per RFC 9068: header `{alg: EdDSA (default) | ES256, kid, typ: "at+jwt"}`; c
 
 ### 25.2.6 Validation on the data plane
 
-On every `Invoke`/`Attach`/`Cancel`/`GetCall` RPC start, every `Session` start and every `ReAuth`, and every HTTP request: verify signature with local keys, `typ`, `iss`, `aud`, time claims; then check the **client registry**: client exists and `enabled`. A disabled/removed client is rejected immediately after the restart that applied the change, even with an unexpired token (no separate revocation mechanism). Long-running `Invoke` streams are validated at start only; `Session`s must `ReAuth` before token expiry (§18.1).
+On every `Invoke`/`Attach`/`Cancel`/`GetCall` RPC start, every `Session` start and every `ReAuth`, and every HTTP request: verify signature with local keys, `typ`, `iss`, `aud`, time claims; then check the **client registry**: client exists and `enabled`. A disabled/removed client is rejected immediately after the restart that applied the change, even with an unexpired token (no separate revocation mechanism). Long-running `Invoke` streams are validated at start only; `Session`s must `ReAuth` before token expiry ([§18.1](18-responders.md)).
 
 ## 25.3 User auth (on-behalf-of)
 
@@ -120,8 +120,8 @@ auth:
 - The issuer is selected by the token's `iss` (read before verification, then verified against that issuer's keys only).
 - **Automatic attributes**: `issuer` (the validated `iss`) and `issuer_name` (the config `name`) are always set; mappings cannot override them.
 - **Attribute mapping**: each attribute expression is evaluated with `claims` bound to the verified claim set. An evaluation error or missing claim makes that attribute **absent**; a missing `required_attributes` entry → `REJECTED/UNAUTHENTICATED`. All issuers map into one normalized attribute namespace, so rules are written once against `user.*` regardless of IdP.
-- **Uses of attributes**: authz rules, dedup scope, quota keys, `TARGETED` group derivation, tenant resolution, audit log, opt-in trace/log attributes (`observability.trace_user_attributes`, `log_user_attributes`), forwarding to responders (§25.8).
-- User tokens are validated at admission (and at attach/cancel/get when supplied — they are optional there, §17.4); expiry during a running call does not affect it.
+- **Uses of attributes**: authz rules, dedup scope, quota keys, `TARGETED` group derivation, tenant resolution, audit log, opt-in trace/log attributes (`observability.trace_user_attributes`, `log_user_attributes`), forwarding to responders ([§25.8](25-auth.md)).
+- User tokens are validated at admission (and at attach/cancel/get when supplied — they are optional there, [§17.4](17-cancellation-detach-attach.md)); expiry during a running call does not affect it.
 - Responder Sessions never carry user tokens.
 
 ## 25.4 Control auth
@@ -167,7 +167,7 @@ Single backend; the tenant is an attribute resolved per call by `tenancy.tenant`
 has(user.tenant) ? user.tenant : ("tenant" in client.labels ? client.labels["tenant"] : "")
 ```
 
-The tenant (possibly `""`) is used in: default dedup scope, quota keys (`key: "tenant"`), `TARGETED` group derivation (`target: "'tenant-' + tenant"`), authz rules, audit, logs (`observability.logs.include_tenant`), KMS DEK scoping (§27). Responders are not bound to tenants; tenant-pinned responders are achieved with `TARGETED` groups plus `authz.serve` rules on `group`.
+The tenant (possibly `""`) is used in: default dedup scope, quota keys (`key: "tenant"`), `TARGETED` group derivation (`target: "'tenant-' + tenant"`), authz rules, audit, logs (`observability.logs.include_tenant`), KMS DEK scoping ([§27](27-payload-encryption.md)). Responders are not bound to tenants; tenant-pinned responders are achieved with `TARGETED` groups plus `authz.serve` rules on `group`.
 
 ## 25.6 CEL
 
@@ -178,7 +178,7 @@ The tenant (possibly `""`) is used in: default dedup scope, quota keys (`key: "t
 | attribute mapping, federation `client_id`/`condition` | `claims` (map) |
 | `tenancy.tenant` | `client`, `user` |
 | `authz.call`, `group_selection.target`, quota `key` | `client`, `user`, `tenant`, `request`, `op`, `now` |
-| `idempotency.scope` (and the default scope) | `client`, `user`, `tenant`, `op` (identity only — no `request`, §14.3) |
+| `idempotency.scope` (and the default scope) | `client`, `user`, `tenant`, `op` (identity only — no `request`, [§14.3](14-idempotency-dedup.md)) |
 | `authz.serve` | `client`, `op`, `group`, `now` |
 | `authz.cancel` | `call`, `caller`, `op`, `now` |
 | control roles, registry ownership | `control`, `now` |
@@ -205,9 +205,9 @@ If the chosen CEL library (e.g. `cel-interpreter`) lacks a full static type chec
 
 ## 25.7 Authorization rules
 
-- `authz.call` — evaluated at admission (§11.1 step 7). Absent → `auth.authz.default_call` (default `"false"`, i.e. deny). It is not re-evaluated for `GetCall`/`Attach`, which use the scope rule (§17.4) [SD].
+- `authz.call` — evaluated at admission ([§11.1](11-call-lifecycle.md) step 7). Absent → `auth.authz.default_call` (default `"false"`, i.e. deny). It is not re-evaluated for `GetCall`/`Attach`, which use the scope rule ([§17.4](17-cancellation-detach-attach.md)) [SD].
 - `authz.serve` — evaluated per op at registration with `group`. Absent → `auth.authz.default_serve` (default deny).
-- `authz.cancel` — evaluated for cancel requests. Absent → `auth.authz.default_cancel` (default: same creating client or same non-empty scope, §17.2). Control-plane operators/admins bypass.
+- `authz.cancel` — evaluated for cancel requests. Absent → `auth.authz.default_cancel` (default: same creating client or same non-empty scope, [§17.2](17-cancellation-detach-attach.md)). Control-plane operators/admins bypass.
 - `ostrel dev` uses `"true"` as the default for call/serve.
 
 ## 25.8 Identity forwarding to responders

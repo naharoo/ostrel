@@ -18,13 +18,13 @@ Request headers (all optional):
 | `Content-Type` | `application/json` (default) or `application/x-protobuf` (also accepted: `application/protobuf`) |
 | `Accept` | `application/json`, `application/x-protobuf`, `text/event-stream` |
 | `Idempotency-Key` | key for `key_header` ops |
-| `Ostrel-Timeout` | duration (§7.4 grammar, e.g. `30s`), tighten only |
-| `Ostrel-Wait-For-Responder` | duration (§7.4 grammar), tighten only |
+| `Ostrel-Timeout` | duration ([§7.4](07-configuration.md) grammar, e.g. `30s`), tighten only |
+| `Ostrel-Wait-For-Responder` | duration ([§7.4](07-configuration.md) grammar), tighten only |
 | `Ostrel-Max-Attempts` | integer, tighten only |
 | `Ostrel-Target-Group` | TARGETED only |
 | `Prefer` | `respond-async` → async mode; `wait=<seconds>` for long-poll GETs (RFC 7240) |
 | `traceparent`, `tracestate`, `baggage` | W3C trace context |
-| `<allowed prefix>*` | custom metadata (§23.3 rule 5), e.g. `X-Ostrel-Meta-Region` |
+| `<allowed prefix>*` | custom metadata ([§23.3](23-edge-grpc.md) rule 5), e.g. `X-Ostrel-Meta-Region` |
 
 Response headers: `Ostrel-Call-Id`, `Ostrel-Outcome` (code), `Ostrel-Attempts`, `Deprecation` (if deprecated), `Retry-After` and `RateLimit-Policy`/`RateLimit` (IETF httpapi ratelimit headers draft) on 429/503 [SD], `Preference-Applied` when `Prefer` honoured.
 
@@ -33,7 +33,7 @@ Response headers: `Ostrel-Call-Id`, `Ostrel-Outcome` (code), `Ostrel-Attempts`, 
 `POST /v1/ops/{package}.{Service}/{Method}` — e.g. `POST /v1/ops/acme.orders.v1.Orders/Create`.
 
 - Body: the request message (JSON per proto3 JSON mapping, or binary protobuf). JSON is transcoded to protobuf with the call's revision descriptors; responders always receive protobuf.
-- **Sync** (default): the node waits up to `min(attachment deadline, http.max_sync_wait)`. If the call completes, the response is returned (§24.7). If `max_sync_wait` elapses first, the node responds `202 Accepted` with `Location` (auto-async, `Preference-Applied` absent) [SD] — long synchronous requests are fragile through proxies.
+- **Sync** (default): the node waits up to `min(attachment deadline, http.max_sync_wait)`. If the call completes, the response is returned ([§24.7](24-edge-http.md)). If `max_sync_wait` elapses first, the node responds `202 Accepted` with `Location` (auto-async, `Preference-Applied` absent) [SD] — long synchronous requests are fragile through proxies.
 - **Async**: `Prefer: respond-async` → after admission, `202 Accepted`, `Location: /v1/calls/{call_id}`, `Ostrel-Call-Id`, body `{"callId": "...", "state": "QUEUED"}`.
 - Broadcast ops: with `Accept: application/json` the node waits for the call to finish and returns `{"outcome": {...}, "branches": [{"group": "...", "outcome": {...}, "result": {...}}]}`; with `Accept: text/event-stream` it streams `branch` events then `final`.
 
@@ -46,7 +46,7 @@ Response headers: `Ostrel-Call-Id`, `Ostrel-Outcome` (code), `Ostrel-Attempts`, 
 | `POST /v1/calls/{call_id}:cancel` | Body `{"reason": "..."}` → 200 with `CallStatus`. |
 | `POST /v1/ops/{op}:cancel` | Body `{"idempotencyKey": "...", "reason": "..."}` → 200 with `CallStatus`, 404 if no record in the caller's scope. |
 
-Authorization for call resources: §17.4 (scope rule) and §17.2 (cancel).
+Authorization for call resources: [§17.4](17-cancellation-detach-attach.md) (scope rule) and [§17.2](17-cancellation-detach-attach.md) (cancel).
 
 ## 24.5 Request-stream over SSE
 
@@ -71,7 +71,7 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 - Backpressure: the node grants credits to the responder only as the HTTP response body drains (bounded by `window_items`/`window_bytes`).
 - Keepalive comment `: ka` every `sse_keepalive_interval`.
 - Drain/interruption: `event: final` with `STREAM_INTERRUPTED` if possible, then close.
-- Client disconnect: cancels the call (`CANCELLED/CALLER_DETACHED`, §16.7).
+- Client disconnect: cancels the call (`CANCELLED/CALLER_DETACHED`, [§16.7](16-streaming.md)).
 
 ## 24.6 JSON mapping
 
@@ -125,7 +125,7 @@ Error bodies are RFC 9457 `application/problem+json`:
 - Ops declare `expose` labels (default `["internal"]`). A listener serves the labels in its `expose` list.
 - A call arriving on a listener for an op whose effective `expose` shares no label with the listener → `REJECTED/NOT_FOUND`.
 - Listener capability matrix: `grpc` supports all exchange patterns and both dispatch modes; `http` supports `REQUEST_RESPONSE` (unicast & broadcast) and `REQUEST_STREAM`.
-- **Servability rule** (registry, §9.5 step 8): for each label in an op's `expose`, at least one listener serving that label MUST support the op's exchange pattern; otherwise the push is rejected (`NOT_SERVABLE`). Labels not served by any listener → rejected [SD].
+- **Servability rule** (registry, [§9.5](09-registry.md) step 8): for each label in an op's `expose`, at least one listener serving that label MUST support the op's exchange pattern; otherwise the push is rejected (`NOT_SERVABLE`). Labels not served by any listener → rejected [SD].
 
 ## 24.9 CORS
 

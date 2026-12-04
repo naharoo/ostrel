@@ -7,7 +7,7 @@ Scope: config system & `config check`; registry (push/check, revisions, options 
 Acceptance: (1) a Rust caller calls a Rust responder through 3 nodes on Redis; (2) killing the caller's node mid-call (30 min op with fake clock / 2 min real) → result still delivered via re-attach; (3) killing the responder's node → responder resumes, result delivered; (4) killing the responder process → `RESPONDER_LOST` within `lease_ttl` + reaper interval; (5) cancel before claim yields `executed: NO`; (6) conformance suite passes on both backends; (7) a breaking contract push is rejected.
 
 ## M2 — Reliability semantics
-Scope: `AT_LEAST_ONCE` + redelivery; idempotency & dedup (all §14 rules); retries & backoff & safety rules; attempt timeouts; broadcast + collect policies; quotas (rate, concurrency, exact & local); responder capacity & `group_max_in_flight`; `OVERLOADED`; `wait_for_responder` (both modes); `progress_interval`.
+Scope: `AT_LEAST_ONCE` + redelivery; idempotency & dedup (all [§14](14-idempotency-dedup.md) rules); retries & backoff & safety rules; attempt timeouts; broadcast + collect policies; quotas (rate, concurrency, exact & local); responder capacity & `group_max_in_flight`; `OVERLOADED`; `wait_for_responder` (both modes); `progress_interval`.
 Acceptance: chaos tests (random node/responder kills, notification drops) show: no lost ALO calls before deadline; duplicates with the same key never start a second execution while the first is in flight (with `stop_grace` unset; with it set, only after `stop_grace`); quotas exact under concurrency (±0 for exact mode); collect policies correct.
 
 ## M3 — Streaming & polyglot SDKs
@@ -20,7 +20,7 @@ Acceptance: the same op callable via gRPC and HTTP with identical dedup behaviou
 
 ## M5 — Control plane & security
 Scope: Admin API, UI, CLI, MCP with Control auth & roles; payload encryption (static, then aws-kms) with DEK lifecycle; audit log; `private_key_jwt`; payload inspection; full metrics set.
-Acceptance: UI shows effective policy sources; payload view audited; KMS calls per node bounded by DEK rotation (verified with a KMS mock); disabling a tenant key makes only that tenant's payloads unreadable, within the bound stated in §27.3 (`dek_cache.ttl`).
+Acceptance: UI shows effective policy sources; payload view audited; KMS calls per node bounded by DEK rotation (verified with a KMS mock); disabling a tenant key makes only that tenant's payloads unreadable, within the bound stated in [§27.3](27-payload-encryption.md) (`dek_cache.ttl`).
 
 ## Performance targets (all milestones)
 

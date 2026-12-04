@@ -65,4 +65,4 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 
 ## 28.5 Health
 
-§6.3.
+[§6.3](06-deployment-runtime.md).

@@ -41,5 +41,5 @@ Ostrel is stateless; all shared state lives in a pluggable **Backend** (v1: in-m
 - Configuration changes from the UI (config is file-based, restart to apply).
 - Helm chart.
 - Same-node in-memory stream bypass optimization.
-- Redis Cluster mode (a possible future separate backend kind, see §21.1 and [ADR 0029](../adr/0029-redis-cluster-and-multi-region.md)).
+- Redis Cluster mode (a possible future separate backend kind, see [§21.1](21-backend-redis.md) and [ADR 0029](../adr/0029-redis-cluster-and-multi-region.md)).
 - Multi-region / multi-cluster federation ([ADR 0029](../adr/0029-redis-cluster-and-multi-region.md)).

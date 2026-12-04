@@ -24,7 +24,7 @@ message AppError {
 
 ## 12.2 Outcome catalogue
 
-Legend — *Level*: A = attempt-level (produced by a responder attempt), C = call-level only. *Executed*: of the attempt/call. *Dedup*: effect on the dedup record when this is the call's **final** outcome (§14.6). *Retry*: whether it may trigger a retry when listed in `retry_on` (§13).
+Legend — *Level*: A = attempt-level (produced by a responder attempt), C = call-level only. *Executed*: of the attempt/call. *Dedup*: effect on the dedup record when this is the call's **final** outcome ([§14.6](14-idempotency-dedup.md)). *Retry*: whether it may trigger a retry when listed in `retry_on` ([§13](13-retries-redelivery.md)).
 
 | Code | Level | Meaning | Executed | Dedup (final) | Retry-eligible |
 |---|---|---|---|---|---|
@@ -32,25 +32,25 @@ Legend — *Level*: A = attempt-level (produced by a responder attempt), C = cal
 | `APP_ERROR` (non-retryable) | A | Handler returned a declared error. Deterministic. | YES | cache error | never |
 | `APP_ERROR` (retryable) | A | Handler returned a declared error with `retryable=true`, vouching nothing was committed. | NO (vouched) | release | `APP_ERROR_RETRYABLE` (AMO & ALO) |
 | `REJECTED` | C | Refused before dispatch (see reasons). | NO | no record | never |
-| `THROTTLED` | C | A caller quota rejected admission (§26). | NO | no record | `THROTTLED` (AMO & ALO) |
+| `THROTTLED` | C | A caller quota rejected admission ([§26](26-quotas-capacity.md)). | NO | no record | `THROTTLED` (AMO & ALO) |
 | `OVERLOADED` | C/A | Registrations exist but none claimed the invocation before its queue expiry (capacity or group concurrency). | NO | release | `OVERLOADED` (AMO & ALO) |
 | `NO_RESPONDERS` | C/A | No live registration within `wait_for_responder` (or zero groups for broadcast). | NO | release | `NO_RESPONDERS` (AMO & ALO) |
-| `UNAVAILABLE` | C | Backend unreachable and the adapter **proves** the admission was never executed (§11.1). Nothing delivered, no record. | NO | no record | `UNAVAILABLE` (AMO & ALO; [ADR 0033](../adr/0033-unavailable-retry-safe-for-at-most-once.md)) |
-| `RESPONDER_LOST` | A | Attempt lease expired (responder silent: process died, network partition). | UNKNOWN | release | `RESPONDER_LOST` (ALO only); ALO redelivery first (§13.6) |
+| `UNAVAILABLE` | C | Backend unreachable and the adapter **proves** the admission was never executed ([§11.1](11-call-lifecycle.md)). Nothing delivered, no record. | NO | no record | `UNAVAILABLE` (AMO & ALO; [ADR 0033](../adr/0033-unavailable-retry-safe-for-at-most-once.md)) |
+| `RESPONDER_LOST` | A | Attempt lease expired (responder silent: process died, network partition). | UNKNOWN | release | `RESPONDER_LOST` (ALO only); ALO redelivery first ([§13.6](13-retries-redelivery.md)) |
 | `RESPONDER_FAILED` | A | Handler threw/crashed in a live process; reply failed schema validation (`INVALID_RESPONSE`); undeclared error type; missed `progress_interval` (`PROGRESS_TIMEOUT`); responder drain timeout (`DRAIN_TIMEOUT`). | UNKNOWN | release | `RESPONDER_FAILED` (ALO only) |
-| `DEADLINE_EXCEEDED` | C/A | Call deadline passed (call-level, §11.9), `attempt_timeout` passed (attempt-level, `detail_code: ATTEMPT_TIMEOUT`, §13.4), or stream idle timeout (`IDLE_TIMEOUT`). Running attempts stop per §11.10. | NO / UNKNOWN | release (after the stop completes, §11.10) | attempt-level only: `ATTEMPT_TIMEOUT` [SD] (ALO only) |
-| `CANCELLED` | C | Explicit cancel (§17), or a broadcast branch stopped because the collect policy was satisfied (`COLLECT_SATISFIED`). `executed` per §12.5. | NO / UNKNOWN | release (after the stop completes, §11.10) | never |
+| `DEADLINE_EXCEEDED` | C/A | Call deadline passed (call-level, [§11.9](11-call-lifecycle.md)), `attempt_timeout` passed (attempt-level, `detail_code: ATTEMPT_TIMEOUT`, [§13.4](13-retries-redelivery.md)), or stream idle timeout (`IDLE_TIMEOUT`). Running attempts stop per [§11.10](11-call-lifecycle.md). | NO / UNKNOWN | release (after the stop completes, [§11.10](11-call-lifecycle.md)) | attempt-level only: `ATTEMPT_TIMEOUT` [SD] (ALO only) |
+| `CANCELLED` | C | Explicit cancel ([§17](17-cancellation-detach-attach.md)), or a broadcast branch stopped because the collect policy was satisfied (`COLLECT_SATISFIED`). `executed` per [§12.5](12-outcomes.md). | NO / UNKNOWN | release (after the stop completes, [§11.10](11-call-lifecycle.md)) | never |
 | `STREAM_INTERRUPTED` | C | A node under either side of a stream died, drained, or a Session carrying the stream dropped. | UNKNOWN | n/a | never |
 | `INCOMPLETE` | C | Broadcast collect policy not satisfied; branch outcomes included. | per branches | cache full set | never (branches retry individually) |
 | `IDEMPOTENCY_CONFLICT` | C | Same idempotency key (in scope) with a different request hash. | NO | unchanged | never |
 | `RESULT_EXPIRED` | C | Duplicate/attach found the call completed but its result is not retained (too large to cache, or retention elapsed). Contains original final code in `detail_code`. | YES/UNKNOWN (of original) | unchanged | never |
-| `INTERNAL` [SD] | C | Unexpected Ostrel error, or an ambiguous backend failure during admission (`BACKEND_AMBIGUOUS`, call_id returned for attach, §11.1), or undecryptable payload (`KEY_UNAVAILABLE`). | UNKNOWN | release (or unchanged if the record's state is unknown) | never |
+| `INTERNAL` [SD] | C | Unexpected Ostrel error, or an ambiguous backend failure during admission (`BACKEND_AMBIGUOUS`, call_id returned for attach, [§11.1](11-call-lifecycle.md)), or undecryptable payload (`KEY_UNAVAILABLE`). | UNKNOWN | release (or unchanged if the record's state is unknown) | never |
 
 `RetryOn` includes `ATTEMPT_TIMEOUT = 8` (ALO only; [ADR 0036](../adr/0036-attempt-timeout-retry.md)).
 
 ## 12.3 REJECTED reasons
 
-`UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `NOT_FOUND` (unknown op, not exposed on this listener, unknown call_id), `PAYLOAD_TOO_LARGE`, `UNSUPPORTED` (exchange pattern/dispatch/content type not supported on this listener), `POLICY_INVALID` (op marked INVALID, §7.3), `INCOMPATIBLE_CONTRACT` (registration only), `SDK_UNSUPPORTED` (SDK below support window, §30.9).
+`UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `NOT_FOUND` (unknown op, not exposed on this listener, unknown call_id), `PAYLOAD_TOO_LARGE`, `UNSUPPORTED` (exchange pattern/dispatch/content type not supported on this listener), `POLICY_INVALID` (op marked INVALID, [§7.3](07-configuration.md)), `INCOMPATIBLE_CONTRACT` (registration only), `SDK_UNSUPPORTED` (SDK below support window, [§30.9](30-sdks-codegen.md)).
 
 ## 12.4 Application errors
 
