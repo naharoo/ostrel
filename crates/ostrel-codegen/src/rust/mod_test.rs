@@ -512,6 +512,72 @@ fn every_rust_stub_error_says_what_to_change() {
     );
 }
 
+#[test]
+fn a_service_whose_name_every_stub_already_uses_is_refused() {
+    let contract = orders_contract(
+        r"
+message M {}
+service CallOptions {
+  rpc Create(M) returns (M);
+}
+",
+    );
+
+    assert_eq!(
+        generate(&contract, &rust_parameters()).expect_err("the clash is refused"),
+        RustStubError::ReservedItem {
+            name: "CallOptions".to_owned(),
+            element: "acme.orders.v1.CallOptions".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn an_integer_key_field_with_explicit_presence_is_empty_when_it_is_absent() {
+    assert_declares(
+        &orders_stub(
+            r#"
+message TrackRequest { optional uint64 sequence = 1; }
+message M {}
+service Orders {
+  rpc Track(TrackRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "sequence" } };
+  }
+}
+"#,
+        ),
+        "        if request.sequence.unwrap_or_default() == 0 {",
+    );
+}
+
+#[test]
+fn an_op_that_declares_more_errors_than_one_line_holds_wraps_their_arm() {
+    assert_declares(
+        &orders_stub(
+            r#"
+message M {}
+message ReservationAlreadyExists {}
+message ReservationWindowClosed {}
+message ReservationStockMissing {}
+service Orders {
+  rpc Reserve(M) returns (M) {
+    option (ostrel.op) = {
+      errors: [
+        "acme.orders.v1.ReservationAlreadyExists",
+        "acme.orders.v1.ReservationWindowClosed",
+        "acme.orders.v1.ReservationStockMissing"
+      ]
+    };
+  }
+}
+"#,
+        ),
+        "            Self::ReservationAlreadyExists(_) |\n            \
+         Self::ReservationWindowClosed(_) |\n            \
+         Self::ReservationStockMissing(_)\n            => None,",
+    );
+}
+
 /// The bytes of the stub's `DESCRIPTOR_SET`, read back from the byte-string literal it is written as.
 fn embedded_descriptor_set(stub: &str) -> Vec<u8> {
     let literal = stub

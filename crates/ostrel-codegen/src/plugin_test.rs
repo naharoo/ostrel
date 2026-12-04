@@ -173,24 +173,68 @@ fn a_request_that_cannot_be_read_is_reported() {
     assert_eq!(error.to_string(), "the plugin could not read its request");
 }
 
-#[test]
-fn a_response_that_cannot_be_written_is_reported() {
-    struct Unwritable;
+/// The step of the plugin's writing that fails, so one double covers both ways it can.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failing {
+    Write,
+    Flush,
+}
 
-    impl Write for Unwritable {
-        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
-            Err(io::Error::other("stdout is gone"))
-        }
+struct FailingWriter {
+    failing: Failing,
+    written: Vec<u8>,
+}
 
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
+impl FailingWriter {
+    fn failure(&self, step: Failing) -> io::Result<()> {
+        if self.failing == step {
+            return Err(io::Error::other("stdout is gone"));
         }
+        Ok(())
+    }
+}
+
+impl Write for FailingWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.failure(Failing::Write)?;
+        self.written.extend_from_slice(bytes);
+        Ok(bytes.len())
     }
 
+    fn flush(&mut self) -> io::Result<()> {
+        self.failure(Failing::Flush)
+    }
+}
+
+#[test]
+fn a_response_that_cannot_be_written_is_reported() {
     let request = encoded_request(ONE_OP);
+    let mut written = FailingWriter {
+        failing: Failing::Write,
+        written: Vec::new(),
+    };
 
     let error =
-        run(&mut request.as_slice(), &mut Unwritable).expect_err("the response cannot be written");
+        run(&mut request.as_slice(), &mut written).expect_err("the response cannot be written");
 
     assert_eq!(error.to_string(), "the plugin could not write its response");
+    assert_eq!(written.written, [] as [u8; 0]);
+}
+
+#[test]
+fn a_response_that_cannot_be_flushed_is_reported() {
+    let request = encoded_request(ONE_OP);
+    let mut written = FailingWriter {
+        failing: Failing::Flush,
+        written: Vec::new(),
+    };
+
+    let error =
+        run(&mut request.as_slice(), &mut written).expect_err("the response cannot be flushed");
+
+    assert_eq!(error.to_string(), "the plugin could not write its response");
+    assert_eq!(
+        written.written,
+        respond(&request).expect("the request decodes")
+    );
 }
