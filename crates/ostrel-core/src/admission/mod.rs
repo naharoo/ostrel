@@ -18,7 +18,7 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 use ostrel_backend::types::NewCall;
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
-use ostrel_proto::identifiers::{CallId, GroupName, NodeId, Ts};
+use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Identity, TraceContext};
 use ostrel_proto::ostrel::group_selection;
 use ostrel_proto::ostrel::internal::v1::{
@@ -42,6 +42,7 @@ use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolv
 use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_payload::validate_request;
 use crate::admission::supported_semantics::check_supported_semantics;
+use crate::dispatch::GroupSelection;
 use crate::node_clock::NodeClock;
 use crate::policy_snapshot::policy_snapshot;
 
@@ -67,7 +68,10 @@ pub struct AdmissionRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedCall {
     pub call_id: CallId,
+    pub op: OpId,
     pub revision: u32,
+    /// The Backend time the call was admitted at, from which its deadline and its `Dispatch` watchdog are due.
+    pub admitted_at: Ts,
     pub deadline: Ts,
     pub effective_timeout: Duration,
     pub effective_wait_for_responder: Duration,
@@ -77,8 +81,8 @@ pub struct AdmittedCall {
     /// `Admission` waits for deduplication.
     pub attached: bool,
     pub deprecated: bool,
-    /// The group the call is pinned to, if the op selects targets.
-    pub target_group: Option<GroupName>,
+    /// How the group of the call is chosen, with the group a TARGETED op pinned it to.
+    pub selection: GroupSelection,
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -125,6 +129,10 @@ impl<'a> AdmissionPipeline<'a> {
 
     /// Admits the call, or ends it with the outcome of the step that refused it.
     pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
+        let admitted_at = self
+            .clock
+            .backend_now()
+            .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
         let now = system_time(self.clock.local_now());
         let caller = identify_caller(
             &request.listener,
@@ -161,9 +169,9 @@ impl<'a> AdmissionPipeline<'a> {
         let policy = tightened_policy(&op.policy, &tightened);
         let snapshot = policy_snapshot(&policy, op.exchange_pattern)
             .map_err(Rejection::PolicyUnrepresentable)?;
-        let deadline = self.deadline(tightened.timeout)?;
+        let deadline = deadline(admitted_at, tightened.timeout)?;
         let scope = resolve_scope(&policy, &context, self.cel)?;
-        let target = self.target(&policy, &context, &tightened)?;
+        let selection = self.selection(&policy, &context, &tightened)?;
         let call_id = CallId::generate();
         let new_call = self.new_call(
             &request, &op, &caller, &tightened, &snapshot, &metadata, scope, call_id, deadline,
@@ -174,14 +182,16 @@ impl<'a> AdmissionPipeline<'a> {
         {
             Ok(()) => Ok(AdmittedCall {
                 call_id,
+                op: op.id.clone(),
                 revision: op.revision.meta().revision.get(),
+                admitted_at,
                 deadline,
                 effective_timeout: tightened.timeout,
                 effective_wait_for_responder: tightened.wait_for_responder,
                 effective_max_attempts: tightened.max_attempts,
                 attached: false,
                 deprecated: op.deprecated,
-                target_group: target.clone(),
+                selection,
             }),
             Err(AdmitFailure::Unavailable) => Err(AdmissionError::Unavailable),
             Err(AdmitFailure::Ambiguous) => Err(AdmissionError::BackendAmbiguous { call_id }),
@@ -191,35 +201,31 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
-    /// The deadline of the call: Backend time plus the effective timeout.
-    fn deadline(&self, timeout: Duration) -> Result<Ts, AdmissionError> {
-        let backend_now = self
-            .clock
-            .backend_now()
-            .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
-        let deadline = i128::try_from(timeout.as_micros())
-            .ok()
-            .and_then(|micros| i128::from(backend_now.unix_micros()).checked_add(micros))
-            .and_then(|micros| i64::try_from(micros).ok())
-            .and_then(|micros| Ts::try_from(micros).ok())
-            .ok_or(Rejection::DeadlineUnrepresentable)?;
-        Ok(deadline)
-    }
-
-    /// The group the call is pinned to, if the op selects targets.
-    fn target(
+    /// How the group of the call is chosen, with the group a TARGETED op pins it to resolved once, here.
+    fn selection(
         &self,
         policy: &EffectiveOpPolicy,
         context: &CallContext<'_>,
         tightened: &TightenedPolicy,
-    ) -> Result<Option<GroupName>, Rejection> {
-        if policy.group_selection.mode.value != group_selection::Mode::Targeted {
-            return Ok(None);
+    ) -> Result<GroupSelection, Rejection> {
+        match policy.group_selection.mode.value {
+            group_selection::Mode::Targeted => {
+                let computed = resolve_target(policy, context, self.cel)?
+                    .map(|target| {
+                        GroupName::try_from(target.as_str()).map_err(Rejection::TargetNotAGroup)
+                    })
+                    .transpose()?;
+                let target =
+                    match_target_group(computed.as_ref(), tightened.target_group.as_ref())?;
+                Ok(GroupSelection::Targeted(target))
+            }
+            group_selection::Mode::Preferred => Ok(GroupSelection::Preferred(
+                policy.group_selection.preferred.value.clone(),
+            )),
+            group_selection::Mode::Any | group_selection::Mode::Unspecified => {
+                Ok(GroupSelection::Any)
+            }
         }
-        let computed = resolve_target(policy, context, self.cel)?
-            .map(|target| GroupName::try_from(target.as_str()).map_err(Rejection::TargetNotAGroup))
-            .transpose()?;
-        match_target_group(computed.as_ref(), tightened.target_group.as_ref())
     }
 
     /// The call the Backend stores.
@@ -287,6 +293,17 @@ impl<'a> AdmissionPipeline<'a> {
             quotas: Vec::new(),
         }
     }
+}
+
+/// The deadline of a call admitted at `admitted_at` with the effective timeout.
+fn deadline(admitted_at: Ts, timeout: Duration) -> Result<Ts, AdmissionError> {
+    let deadline = i128::try_from(timeout.as_micros())
+        .ok()
+        .and_then(|micros| i128::from(admitted_at.unix_micros()).checked_add(micros))
+        .and_then(|micros| i64::try_from(micros).ok())
+        .and_then(|micros| Ts::try_from(micros).ok())
+        .ok_or(Rejection::DeadlineUnrepresentable)?;
+    Ok(deadline)
 }
 
 /// The system time of a Backend time instant.

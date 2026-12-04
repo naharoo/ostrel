@@ -3,11 +3,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallState, ExpirySubject, Next, Resolve, ResolveReason, ResolveTarget, Target,
+    CallState, ExpirySubject, GroupInfo, Next, Resolve, ResolveReason, ResolveTarget, Target,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::{Branch, NodeId};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, NodeId};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
 
 use super::*;
@@ -453,27 +453,43 @@ async fn a_dispatch_the_backend_never_applied_leaves_the_call_to_the_watchdog() 
 
 #[tokio::test]
 async fn a_queue_expiry_beyond_the_largest_instant_is_refused() {
-    let local = Arc::new(ManualClock::new(
-        Ts::try_from(LOCAL_START_MICROS).expect("the test instant is valid"),
-    ));
-    let backend_time = Arc::new(ManualClock::new(
-        Ts::try_from(i64::MAX - CLAIM_GRACE_MICROS).expect("the test instant is valid"),
-    ));
-    let fixture = fixture_with_clocks(CREATE, local, backend_time).await;
-    fixture
-        .backend
-        .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+    let beyond_the_range = [
+        ("Backend time itself", i64::MAX - 1),
+        (
+            "the claim grace after it",
+            i64::MAX - i64::try_from(BACKEND_AHEAD.as_micros()).expect("the offset fits") - 1,
+        ),
+    ];
 
-    let refused = dispatcher(&fixture, first())
-        .dispatch(&dispatchable(&fixture))
-        .await;
+    for (what, local_now) in beyond_the_range {
+        let fixture = fixture(CREATE).await;
+        fixture
+            .backend
+            .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+        let ahead = u64::try_from(local_now - LOCAL_START_MICROS).expect("the test clock moves on");
+        fixture
+            .local
+            .advance(Duration::from_micros(ahead))
+            .expect("the test clock stays in range");
 
-    assert_eq!(
-        refused,
-        Err(DispatchError::QueueExpiryUnrepresentable {
-            call_id: fixture.admitted.call_id
-        })
-    );
+        let refused = dispatcher(&fixture, first())
+            .dispatch(&dispatchable(&fixture))
+            .await;
+
+        assert!(
+            matches!(
+                refused,
+                Err(DispatchError::QueueExpiryUnrepresentable { call_id })
+                    if call_id == fixture.admitted.call_id
+            ),
+            "{what} is beyond the range: {refused:?}"
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.admitted.call_id),
+            Some(CallState::Admitted),
+            "{what}: the call keeps its watchdog entry"
+        );
+    }
 }
 
 #[tokio::test]
@@ -623,14 +639,15 @@ async fn the_watchdog_refuses_a_targeted_call_whose_group_its_record_does_not_ke
         .dispatch_due(&entry, fixture.admitted.call_id)
         .await;
 
+    let Err(DispatchError::NotDispatchable(error)) = refused else {
+        panic!("a targeted call is not dispatchable from its record: {refused:?}")
+    };
     assert_eq!(
-        refused,
-        Err(DispatchError::NotDispatchable(
-            NotDispatchable::GroupSelection {
-                call_id: fixture.admitted.call_id,
-                error: GroupSelectionError::TargetGroupUnknown,
-            }
-        ))
+        error,
+        NotDispatchable::GroupSelection {
+            call_id: fixture.admitted.call_id,
+            error: GroupSelectionError::TargetGroupUnknown,
+        }
     );
     assert_eq!(
         fixture.backend.state_of(&fixture.admitted.call_id),

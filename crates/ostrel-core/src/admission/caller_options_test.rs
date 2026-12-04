@@ -243,11 +243,11 @@ fn a_caller_target_group_is_matched_against_the_computed_target() {
 
     assert_eq!(
         match_target_group(Some(&computed), None),
-        Ok(Some(computed.clone()))
+        Ok(computed.clone())
     );
     assert_eq!(
         match_target_group(Some(&computed), Some(&computed)),
-        Ok(Some(computed.clone()))
+        Ok(computed.clone())
     );
     assert_eq!(
         match_target_group(Some(&computed), Some(&other)),
@@ -261,7 +261,7 @@ fn a_caller_target_group_is_the_target_when_the_op_computes_none() {
 
     assert_eq!(
         match_target_group(None, Some(&requested)),
-        Ok(Some(requested.clone()))
+        Ok(requested.clone())
     );
     assert_eq!(
         match_target_group(None, None),

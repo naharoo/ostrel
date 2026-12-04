@@ -28,34 +28,6 @@ fn targeted(group: &str) -> GroupSelection {
     GroupSelection::Targeted(group.parse().expect("the test group name is valid"))
 }
 
-/// A draw that always answers `index`, and records the bounds it was given.
-struct ScriptedDraw {
-    index: usize,
-    bounds: RefCell<Vec<usize>>,
-}
-
-impl ScriptedDraw {
-    fn new(index: usize) -> Self {
-        Self {
-            index,
-            bounds: RefCell::new(Vec::new()),
-        }
-    }
-
-    fn draw(&self) -> GroupDraw<'_> {
-        GroupDraw {
-            below: &|bound| {
-                self.bounds.borrow_mut().push(bound.get());
-                self.index
-            },
-        }
-    }
-
-    fn bounds(&self) -> Vec<usize> {
-        self.bounds.borrow().clone()
-    }
-}
-
 fn names(candidates: &[&GroupInfo]) -> Vec<String> {
     candidates
         .iter()
@@ -63,10 +35,11 @@ fn names(candidates: &[&GroupInfo]) -> Vec<String> {
         .collect()
 }
 
+/// The group the selection takes when the draw answers `index`.
 fn selected(selection: &GroupSelection, members: &[GroupInfo], index: usize) -> Option<String> {
-    let draw = ScriptedDraw::new(index);
+    let draw = move |_bound: NonZeroUsize| index;
     selection
-        .select(members, &draw.draw())
+        .select(members, &GroupDraw { below: &draw })
         .map(|info| info.group.to_string())
 }
 
@@ -91,18 +64,22 @@ fn any_admits_every_live_group_when_no_group_advertises_credits() {
 #[test]
 fn any_selects_the_candidate_the_draw_names() {
     let members = [group("eu", 1, 4), group("us", 1, 4), group("ap", 0, 4)];
-    let draw = ScriptedDraw::new(1);
+    let bounds = RefCell::new(Vec::new());
+    let draw = |bound: NonZeroUsize| {
+        bounds.borrow_mut().push(bound.get());
+        1
+    };
 
-    let group = GroupSelection::Any.select(&members, &draw.draw());
+    let group = GroupSelection::Any.select(&members, &GroupDraw { below: &draw });
 
     assert_eq!(
         group.map(|info| info.group.to_string()),
         Some("us".to_owned())
     );
     assert_eq!(
-        draw.bounds(),
+        bounds.into_inner(),
         vec![2],
-        "the draw sees one bound per candidate"
+        "the draw is bounded by the number of candidates"
     );
 }
 
@@ -194,7 +171,10 @@ fn preferred_selects_the_first_of_its_live_groups_when_none_advertises_credits()
 fn preferred_never_selects_a_group_outside_its_order() {
     let members = [group("ap", 3, 9)];
 
-    assert_eq!(preferred(&["us", "eu"]).candidates(&members), Vec::new());
+    assert_eq!(
+        preferred(&["us", "eu"]).candidates(&members),
+        Vec::<&GroupInfo>::new()
+    );
     assert_eq!(selected(&preferred(&["us", "eu"]), &members, 0), None);
 }
 
@@ -219,7 +199,8 @@ fn targeted_selects_the_group_the_call_is_pinned_to() {
 fn targeted_selects_its_group_even_without_credits() {
     let members = [group("tenant-acme", 1, 0)];
 
-    let group = targeted("tenant-acme").select(&members, &ScriptedDraw::new(0).draw());
+    let draw = |_bound: NonZeroUsize| 0;
+    let group = targeted("tenant-acme").select(&members, &GroupDraw { below: &draw });
 
     assert_eq!(group, Some(&group_info(&members, "tenant-acme")));
 }
