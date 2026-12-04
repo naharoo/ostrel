@@ -1,5 +1,78 @@
 //! The node's own lease: the heartbeat that renews it, and what the expiry of one nobody renewed means.
 
+use std::future::Future;
+use std::time::Duration;
+
+use ostrel_backend::types::{ExpiryId, ExpiryKind, NodeInfo};
+use ostrel_backend::{Backend, BackendError};
+use ostrel_proto::identifiers::NodeId;
+
+/// How often a node renews its own lease.
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How long a renewed lease lasts: three heartbeats, so a node survives two it could not deliver.
+pub const LEASE_TTL: Duration = Duration::from_secs(15);
+
+/// The lease of one node, which says that the node is alive and keeps it in `nodes()`.
+pub struct NodeLease<'a> {
+    backend: &'a dyn Backend,
+    node: NodeInfo,
+}
+
+impl<'a> NodeLease<'a> {
+    pub fn new(backend: &'a dyn Backend, node: NodeInfo) -> Self {
+        Self { backend, node }
+    }
+
+    /// Renews the lease for another `LEASE_TTL`, which also moves the `NodeLease` expiry entry the Backend
+    /// keeps for the node.
+    pub async fn renew(&self) -> Result<(), BackendError> {
+        self.backend.node_heartbeat(&self.node, LEASE_TTL).await
+    }
+
+    /// Gives the lease up, so the cluster never waits out the lease of a node that drained.
+    pub async fn leave(&self) -> Result<(), BackendError> {
+        self.backend.node_leave(&self.node.node_id).await
+    }
+
+    /// Renews the lease at once and then every `HEARTBEAT_INTERVAL`, until `stop` resolves. Renewing at once
+    /// is what puts a node that has just started into the cluster before its first interval has passed.
+    ///
+    /// A renewal that fails is logged and left to the next one: the lease outlives two of them, and a node
+    /// whose Backend stays unreachable is one the cluster is right to give up on.
+    pub async fn hold(&self, stop: impl Future<Output = ()>) {
+        let mut stop = std::pin::pin!(stop);
+        loop {
+            if let Err(error) = self.renew().await {
+                tracing::warn!(%error, node_id = %self.node.node_id, "a node could not renew its lease");
+            }
+            tokio::select! {
+                () = &mut stop => return,
+                () = tokio::time::sleep(HEARTBEAT_INTERVAL) => {}
+            }
+        }
+    }
+}
+
+/// The `NodeLease` reaper's handler: the node stopped renewing its lease, so the cluster gives it up.
+///
+/// There is no transition to make, so the entry is acknowledged. The node's own record is left to the `Nodes`
+/// sweeper, which is all a record every read already treats as absent needs. The registrations of the
+/// responders that were connected to the node are deliberately left to their own leases, because a responder
+/// may have reconnected to another node already. Nothing is announced either: a `MembershipChanged` names one
+/// op, and a node's death changed no op's membership — re-reading one would return the same registrations. The
+/// streaming calls the node held are interrupted where streams are served, which the core loop does not do.
+pub async fn node_lost(
+    backend: &dyn Backend,
+    entry: &ExpiryId,
+    node_id: NodeId,
+) -> Result<(), BackendError> {
+    tracing::info!(%node_id, "a node stopped heartbeating; the cluster gives up its lease");
+    backend
+        .ack_expired(ExpiryKind::NodeLease, std::slice::from_ref(entry))
+        .await
+}
+
 #[cfg(test)]
 #[path = "node_lease_test.rs"]
 mod node_lease_test;
