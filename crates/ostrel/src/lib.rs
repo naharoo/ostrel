@@ -3,10 +3,13 @@
 pub mod backend;
 pub mod cli;
 pub mod config_check;
+pub mod entry;
 pub mod io;
 pub mod keygen;
 pub mod node;
 pub mod run;
 pub mod secret_hash;
 pub mod secrets;
+pub mod signals;
+pub mod telemetry;
 pub mod version;

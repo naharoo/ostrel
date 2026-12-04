@@ -1,5 +1,452 @@
+//! A node: the sequence it starts in, the ports it serves, the loops it runs and the drain it ends with.
+
+pub mod auth;
+pub mod control_port;
 pub mod drain;
 pub mod housekeeping;
 pub mod listeners;
 pub mod ops_port;
 pub mod readiness;
+pub mod serving;
+pub mod use_cases;
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use axum::Router;
+use ostrel_auth::cel::CelCompiler;
+use ostrel_auth::client::{AuthorizationServerMetadata, TrustedProxies};
+use ostrel_backend::types::NodeInfo;
+use ostrel_backend::{Backend, BackendError, SystemClock};
+use ostrel_backend_redis::{LayoutCheckError, check_layout};
+use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
+use ostrel_core::admission::AdmissionPipeline;
+use ostrel_core::admission::caller::CallerAuth;
+use ostrel_core::attachments::Attachments;
+use ostrel_core::call_authz::CallAuthz;
+use ostrel_core::cancellation::Cancellations;
+use ostrel_core::dispatch::Dispatcher;
+use ostrel_core::dispatch::group_selection::GroupDraw;
+use ostrel_core::jitter::IntervalJitter;
+use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
+use ostrel_core::node_lease::NodeLease;
+use ostrel_core::reapers::Reapers;
+use ostrel_core::responders::ResponderSessions;
+use ostrel_core::sdk_support::SupportWindow;
+use ostrel_core::sweepers::Sweepers;
+use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
+use ostrel_edge_grpc::gateway::drain::Drain;
+use ostrel_edge_grpc::gateway::{GatewayService, server};
+use ostrel_edge_grpc::oauth::OAuthRoutes;
+use ostrel_proto::identifiers::NodeId;
+use ostrel_registry::ContractRules;
+use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
+
+use self::auth::{ClientAuthUnavailable, ClientAuthentication, client_auth};
+use self::drain::{DrainOf, Stopper, Switch, drain};
+use self::listeners::{ListenerUnsupported, servable};
+use self::readiness::{Readiness, ReadinessCheck};
+use self::serving::{BindFailed, bound, serving};
+use crate::backend::{self, BackendOpenError};
+use crate::cli::Cli;
+use crate::config_check::{self, ConfigProblems, Secrets};
+use crate::version;
+
+/// Why a node did not start. The steps of the startup sequence are taken in order, and the first one that
+/// cannot be taken ends the start: a node that half-started would answer calls it cannot serve.
+#[derive(Debug, thiserror::Error)]
+pub enum StartupAbort {
+    #[error("{0}")]
+    Config(#[from] ConfigProblems),
+    #[error("{0}")]
+    Listeners(Listeners),
+    #[error("{0}")]
+    ClientAuth(#[from] ClientAuthUnavailable),
+    /// A Listener needs client auth to tell its callers apart, and a cluster that configured none has no
+    /// signing keys to issue or validate an access token with.
+    #[error(
+        "listener `{name}` requires client auth, which needs the `auth.client` section the config has not got"
+    )]
+    ClientAuthMissing { name: String },
+    #[error("{0}")]
+    Backend(#[from] BackendOpenError),
+    #[error("{0}")]
+    Layout(#[from] LayoutCheckError),
+    #[error("the backend cannot be read: {0}")]
+    BackendUnreadable(#[from] BackendError),
+    #[error("registry.ownership: {0}")]
+    Ownership(#[from] OwnershipRuleError),
+    #[error("{0}")]
+    Bind(#[from] BindFailed),
+}
+
+/// Every Listener of the config this release cannot serve.
+#[derive(Debug)]
+pub struct Listeners(Vec<ListenerUnsupported>);
+
+impl std::fmt::Display for Listeners {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut refusals = self.0.iter();
+        if let Some(first) = refusals.next() {
+            write!(f, "{first}")?;
+        }
+        refusals.try_for_each(|refusal| write!(f, "\n{refusal}"))
+    }
+}
+
+impl std::error::Error for Listeners {}
+
+/// Reads the wall clock, which is what every access token is checked against.
+fn wall_clock() -> Arc<dyn Fn() -> SystemTime + Send + Sync> {
+    Arc::new(SystemTime::now)
+}
+
+/// Runs a node until `shutdown` resolves, then drains it.
+///
+/// The steps are [§6.4](../../../docs/spec/06-deployment-runtime.md)'s, in order: the config, the secrets,
+/// the Backend and its layout, the node's lease, the contracts, the housekeeping, then the ports, then
+/// ready. Anything a node cannot do it aborts on, because a node that answers on some of its ports is worse
+/// than one that is not there.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the startup sequence is one ordered list of steps, and splitting it hides the order"
+)]
+pub async fn serve(
+    cli: &Cli,
+    secrets: &SecretSource<'_>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), StartupAbort> {
+    let readiness = Arc::new(Readiness::starting());
+
+    let checked = config_check::checked(&cli.config, Secrets::Resolve, secrets)?;
+    readiness.satisfy(ReadinessCheck::ConfigValid);
+    let config = checked.config;
+    let served_listeners: Vec<ListenerConfig> = servable(&config.listeners)
+        .map_err(|unsupported| StartupAbort::Listeners(Listeners(unsupported)))?
+        .into_iter()
+        .cloned()
+        .collect();
+    if let Some(without_auth) = needs_client_auth(&config, &served_listeners) {
+        return Err(StartupAbort::ClientAuthMissing {
+            name: without_auth.name.clone(),
+        });
+    }
+
+    let client = client_auth(&config, secrets, checked.federation)?;
+    readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
+
+    let opened = backend::open(&config.backend, secrets).await?;
+    let backend: &'static dyn Backend = Box::leak(opened.backend);
+    check_layout(backend.layout_version().await?)?;
+
+    let clock: &'static NodeClock = Box::leak(Box::new(
+        NodeClock::sync(Arc::new(SystemClock), backend).await?,
+    ));
+    let node_id = NodeId::generate();
+    let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
+        backend,
+        NodeInfo {
+            node_id,
+            version: version::BINARY_VERSION.to_owned(),
+            started_at: clock.local_now(),
+        },
+    )));
+    lease.renew().await?;
+
+    let policy = checked.policy.clone();
+    let rules: &'static Arc<ContractRules> = Box::leak(Box::new(Arc::new(ContractRules::new(
+        checked.policy,
+        checked.cel,
+        config.listeners.clone(),
+    ))));
+    let latest: &'static LatestRevisions =
+        Box::leak(Box::new(LatestRevisions::new(Arc::clone(rules))));
+    let synced = latest.sync(backend).await?;
+    for failed in &synced.failed {
+        tracing::error!(%failed, "a contract revision this node holds no longer loads");
+    }
+    readiness.satisfy(ReadinessCheck::ContractsLoaded);
+
+    let cel: &'static CelCompiler = rules.cel();
+    let authz_defaults = Box::leak(Box::new(checked.authz_defaults));
+    let caller_auth = client.as_ref().map(|client| {
+        CallerAuth::new(
+            Arc::clone(&client.auth),
+            checked.tenant,
+            authz_defaults.clone(),
+        )
+    });
+
+    let housekeeping = Switch::new();
+    let loops = housekeeping_loops(Loops {
+        backend,
+        clock,
+        latest,
+        lease,
+        config: &config,
+        readiness: Arc::clone(&readiness),
+        node_id,
+        kind: opened.kind,
+        stop: housekeeping.stopper(),
+    });
+    tokio::pin!(loops);
+
+    let streams = Drain::new();
+    let mut ports = Switch::new();
+    let mut ops = Switch::new();
+
+    let ops_listener = bound(&config.ops.bind).await?;
+    let stop = ops.signal();
+    ops.run(serving(
+        ops_listener,
+        ops_port::router(Arc::clone(&readiness)),
+        stop,
+    ));
+
+    if let (Some(_client), Some(control_auth)) = (client.as_ref(), checked.control) {
+        let pipeline: &'static ContractPipeline = Box::leak(Box::new(ContractPipeline::new(
+            Arc::clone(rules),
+            &config.registry.ownership,
+        )?));
+        let control_listener = bound(&config.control.bind).await?;
+        let stop = ports.signal();
+        ports.run(serving(
+            control_listener,
+            control_port::admin_api(
+                control_port::ContractParts {
+                    pipeline,
+                    backend,
+                    latest,
+                },
+                Arc::new(control_auth),
+                wall_clock(),
+            ),
+            stop,
+        ));
+    } else {
+        tracing::warn!(
+            "the control port is not served: `auth.control` configures no control auth to protect it"
+        );
+    }
+
+    if let (Some(client), Some(caller_auth)) = (client.as_ref(), caller_auth) {
+        let admission: &'static AdmissionPipeline<'static> =
+            Box::leak(Box::new(AdmissionPipeline::new(
+                backend,
+                latest,
+                clock,
+                &caller_auth,
+                cel,
+                &config.metadata,
+                &config.housekeeping,
+                &config.quotas,
+                node_id,
+            )));
+        let attachments: &'static Attachments<'static> = Box::leak(Box::new(Attachments::new(
+            backend,
+            clock,
+            CallAuthz::new(latest, cel, authz_defaults),
+            &config.housekeeping,
+        )));
+        let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
+            Cancellations::new(backend, CallAuthz::new(latest, cel, authz_defaults)),
+        ));
+        let sessions: &'static ResponderSessions<'static> =
+            Box::leak(Box::new(ResponderSessions::new(
+                backend,
+                latest,
+                Arc::new(policy),
+                clock,
+                cel,
+                authz_defaults,
+                &config.responders,
+                &config.caps,
+                &config.quotas,
+                node_id,
+            )));
+        let calls = use_cases::call_use_cases(use_cases::CallParts {
+            admission,
+            attachments,
+            cancellations,
+        });
+        let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock());
+        let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
+        for listener in &served_listeners {
+            let bound_listener = bound(&listener.bind).await?;
+            let service = GatewayService {
+                calls: calls.clone(),
+                responders: responders.clone(),
+                authentication: CallerAuthentication::new(
+                    listener.clone(),
+                    caller_auth.clone(),
+                    wall_clock(),
+                ),
+                drain: streams.signal(),
+                sdks: sdks.clone(),
+                node_id,
+                keepalive_interval: config.housekeeping.invoke_keepalive_interval.as_duration(),
+                claim_interval: config.housekeeping.poll_interval.as_duration(),
+            };
+            let stop = ports.signal();
+            ports.run(serving(
+                bound_listener,
+                data_listener(listener, service, client, config.auth.client.as_ref()),
+                stop,
+            ));
+        }
+    }
+
+    readiness.satisfy(ReadinessCheck::NotDraining);
+    tracing::info!(%node_id, "this node is ready");
+
+    tokio::select! {
+        () = &mut loops => tracing::error!("this node's housekeeping stopped on its own"),
+        () = shutdown => {}
+    }
+    let steps = drain(DrainOf {
+        readiness: &readiness,
+        streams: &streams,
+        listeners: ports,
+        housekeeping,
+        lease,
+        timeout: config.node.drain_timeout.as_duration(),
+    })
+    .await;
+    tracing::info!(?steps, "this node drained");
+    if tokio::time::timeout(config.node.drain_timeout.as_duration(), loops)
+        .await
+        .is_err()
+    {
+        tracing::warn!("this node's housekeeping did not stop between passes in time");
+    }
+    ops.flip_and_join().await;
+    Ok(())
+}
+
+/// The parts of a node its loops read.
+struct Loops<'a> {
+    backend: &'static dyn Backend,
+    clock: &'static NodeClock,
+    latest: &'static LatestRevisions,
+    lease: &'static NodeLease<'static>,
+    config: &'a ClusterConfig,
+    readiness: Arc<Readiness>,
+    node_id: NodeId,
+    kind: BackendKind,
+    stop: Stopper,
+}
+
+/// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped.
+///
+/// They interleave on the node's own task rather than running in tasks of their own: the reapers and the
+/// sweepers borrow a jitter and a draw the port does not require to be `Sync`, so neither of them can be
+/// sent anywhere, and what each loop does between its waits is one Backend call.
+async fn housekeeping_loops(loops: Loops<'_>) {
+    let Loops {
+        backend,
+        clock,
+        latest,
+        lease,
+        config,
+        readiness,
+        node_id,
+        kind,
+        stop,
+    } = loops;
+    let reapers = Reapers::new(
+        backend,
+        Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM),
+        &config.housekeeping,
+        IntervalJitter::UNIFORM,
+    );
+    let sweepers = Sweepers::new(backend, &config.housekeeping, IntervalJitter::UNIFORM);
+    let reaping = async {
+        let mut passes = Vec::with_capacity(Reapers::KINDS.len());
+        for kind in Reapers::KINDS {
+            passes.push(reapers.run_until(kind, stop.clone().signal()));
+        }
+        for pass in passes {
+            pass.await;
+        }
+    };
+    tokio::join!(
+        reaping,
+        sweepers.run_until(stop.clone().signal()),
+        lease.hold(stop.clone().signal()),
+        stopped(
+            latest.follow(
+                backend,
+                config.housekeeping.contracts_poll_interval.as_duration()
+            ),
+            stop.clone().signal()
+        ),
+        stopped(
+            clock.follow(backend, BACKEND_TIME_REFRESH_INTERVAL),
+            stop.clone().signal()
+        ),
+        housekeeping::probe_backend(backend, &readiness, stop.clone().signal()),
+        single_replica_warning(kind, node_id, stop.clone().signal()),
+    );
+}
+
+/// Runs `loop_without_end` until `stop`, for the loops the domain gives no stop of their own.
+async fn stopped(loop_without_end: impl Future<Output = ()>, stop: impl Future<Output = ()>) {
+    tokio::select! {
+        () = loop_without_end => {}
+        () = stop => {}
+    }
+}
+
+/// Warns about the in-memory Backend for as long as a node runs on one, and about nothing otherwise.
+async fn single_replica_warning(
+    kind: BackendKind,
+    node_id: NodeId,
+    stop: impl Future<Output = ()>,
+) {
+    match kind {
+        BackendKind::Memory => {
+            housekeeping::warn_about_a_single_replica(node_id, stop).await;
+        }
+        BackendKind::Redis => stop.await,
+    }
+}
+
+/// The routes one gRPC Listener serves: the Gateway service, and the OAuth endpoints where the Listener
+/// serves them. The Gateway service is a `tower` service rather than a route, so it answers every path the
+/// OAuth routes do not.
+fn data_listener(
+    listener: &ListenerConfig,
+    service: GatewayService,
+    client: &ClientAuthentication,
+    client_config: Option<&ClientAuthConfig>,
+) -> Router {
+    let gateway = Router::new().fallback_service(server(service));
+    let Some(client_config) = client_config.filter(|_| listener.serves_oauth()) else {
+        return gateway;
+    };
+    gateway.merge(
+        OAuthRoutes::new(
+            Arc::clone(&client.auth),
+            Arc::clone(&client.limits),
+            &AuthorizationServerMetadata::from_config(client_config),
+            TrustedProxies::new(listener.trusted_proxies.clone()),
+            wall_clock(),
+        )
+        .into_router(),
+    )
+}
+
+/// The first Listener that requires client auth where the config configures none.
+fn needs_client_auth<'a>(
+    config: &ClusterConfig,
+    listeners: &'a [ListenerConfig],
+) -> Option<&'a ListenerConfig> {
+    if config.auth.client.is_some() {
+        return None;
+    }
+    listeners
+        .iter()
+        .find(|listener| listener.require_client_auth)
+}

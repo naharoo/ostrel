@@ -12,6 +12,7 @@ use crate::cli::{Cli, Command, ConfigCommand, SecretCommand};
 use crate::config_check::{self, BackendReach, ConfigProblems, Secrets};
 use crate::io::Io;
 use crate::{keygen, secret_hash, version};
+use crate::{node, signals};
 
 /// What a subcommand leaves the process with. A usage error never reaches here: clap reports it and the
 /// entry point gives the process clap's own code for it.
@@ -82,6 +83,12 @@ async fn migrated(cli: &Cli, io: &mut Io<'_>) -> Result<u32, MigrateRefused> {
 
 pub async fn run(cli: &Cli, io: &mut Io<'_>) -> Exit {
     match &cli.command {
+        Command::Serve => {
+            match Box::pin(node::serve(cli, &io.secrets, signals::terminated())).await {
+                Ok(()) => Exit::Ok,
+                Err(abort) => refuse(io.err, &abort),
+            }
+        }
         Command::Migrate => {
             let migrated = migrated(cli, io)
                 .await

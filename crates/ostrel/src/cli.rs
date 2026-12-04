@@ -52,6 +52,8 @@ impl LogLevel {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Run a node: its data Listeners, its control port, its ops port and its housekeeping.
+    Serve,
     /// Initialise or upgrade the Backend's data layout.
     Migrate,
     Config {
