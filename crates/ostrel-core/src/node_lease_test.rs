@@ -6,7 +6,7 @@ use ostrel_backend::types::{
     Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, NodeInfo, Registration,
     SessionId,
 };
-use ostrel_backend::{Backend as _, BackendError, Clock as _, ManualClock};
+use ostrel_backend::{Clock as _, ManualClock};
 use ostrel_proto::identifiers::{OpId, RegId, Ts};
 
 use super::*;
