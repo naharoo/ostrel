@@ -787,6 +787,27 @@ fn an_evaluation_failure_keeps_its_cause() {
 }
 
 #[test]
+fn a_probe_failure_keeps_the_evaluation_failure_behind_it() {
+    let error = compile_error(contract::<bool>(
+        order_call(),
+        "10 / size(request.labels) > 1",
+    ))
+    .unwrap();
+
+    let CompileError::ProbeFailed { source, .. } = &error else {
+        panic!("dividing by the default request's empty list must fail the probe");
+    };
+    assert!(std::error::Error::source(source).is_some());
+    assert!(matches!(
+        &**source,
+        EvaluationError::Failed {
+            source: EvaluationFailure::Execution(_),
+            ..
+        }
+    ));
+}
+
+#[test]
 fn iterations_within_the_cost_budget_evaluate() {
     let source = "[1, 2, 3].all(x, x > 0)";
     let estimate = CostEstimate::of(&parse(source));
