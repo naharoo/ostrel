@@ -155,3 +155,7 @@ pub fn responder_use_cases(
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "use_cases_test.rs"]
+mod use_cases_test;

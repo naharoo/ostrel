@@ -1,0 +1,325 @@
+use std::io;
+use std::time::Duration;
+
+use ostrel_auth::authz::AuthzDefaultRules;
+use ostrel_auth::cel::Attributes;
+use ostrel_auth::cel::{CelCompiler, CelLimits, ClientIdentity};
+use ostrel_auth::client::{
+    AccessTokenSettings, AccessTokens, ClientAuth, ClientRegistry, Federation, JwksRefreshPolicy,
+    SigningKeySet,
+};
+use ostrel_auth::tenancy::TenantExpression;
+use ostrel_backend::SystemClock;
+use ostrel_backend_memory::MemoryBackend;
+use ostrel_config::{
+    AuthzDefaults, CelLimitsConfig, ClientAuthConfig, ClusterConfig, ConfigDuration, SecretRef,
+    SecretSource, TenancyConfig,
+};
+use ostrel_core::admission::AdmissionRequest;
+use ostrel_core::admission::caller::{Caller, CallerAuth};
+use ostrel_core::admission::caller_options::CallOptions;
+use ostrel_core::admission::rejection::Rejection;
+use ostrel_core::attachments::CallRefused;
+use ostrel_core::call_authz::CallAuthz;
+use ostrel_core::cancellation::CancelReason;
+use ostrel_core::cancellation::CancelResult;
+use ostrel_core::node_clock::NodeClock;
+use ostrel_core::responders::{SessionRegistrations, SessionToken};
+use ostrel_proto::identifiers::{CallId, NodeId};
+use ostrel_proto::ostrel::gateway::v1::TraceContext;
+use ostrel_registry::ContractRules;
+use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_registry::op_policy::ClusterPolicy;
+
+use super::*;
+
+const P256_D: &str = "vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc";
+const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
+const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
+
+const CONFIG: &str = "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+control:
+  ui:
+    enabled: false
+";
+
+fn config() -> ClusterConfig {
+    ClusterConfig::from_yaml(CONFIG).expect("the fixture's config parses")
+}
+
+fn cel() -> CelCompiler {
+    CelCompiler::new(
+        CelLimits::try_from(&CelLimitsConfig::default()).expect("the default limits hold"),
+    )
+}
+
+fn client_auth_config() -> ClientAuthConfig {
+    ClientAuthConfig {
+        issuer: "https://ostrel.internal.acme.com".to_owned(),
+        token_endpoint: None,
+        audience: Some("ostrel".to_owned()),
+        token_ttl: ConfigDuration::from_mins(15),
+        signing_keys: SecretRef::Env("OSTREL_SIGNING_KEYS".to_owned()),
+        federation: Vec::new(),
+        clients: Vec::new(),
+        clients_files: Vec::new(),
+    }
+}
+
+fn client_auth() -> Arc<ClientAuth> {
+    let config = client_auth_config();
+    let nothing = SecretSource {
+        env_var: &|_| None,
+        read_file: &|_| Err(io::Error::other("no secret files in these tests")),
+    };
+    let registry = ClientRegistry::load(
+        &config,
+        |_| Ok(Vec::new()),
+        |_| Err(io::Error::other("no registry files in these tests")),
+        &nothing,
+    )
+    .expect("the registry loads");
+    let keys = SigningKeySet::from_json(
+        format!(
+            r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
+        )
+        .as_bytes(),
+    )
+    .expect("the signing keys load");
+    let settings =
+        AccessTokenSettings::from_config(&config, "test-cluster").expect("the settings hold");
+    let federation = Federation::new(
+        Vec::new(),
+        &cel(),
+        JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30))
+            .expect("the policy holds"),
+    )
+    .expect("there is nothing to federate");
+    Arc::new(ClientAuth::new(
+        registry,
+        AccessTokens::new(settings, keys),
+        federation,
+    ))
+}
+
+/// A node with nothing in its Backend, whose parts live as long as the test process.
+struct Node {
+    calls: CallUseCases,
+    responders: ResponderUseCases,
+}
+
+async fn node() -> Node {
+    let config = config();
+    let backend: &'static dyn ostrel_backend::Backend =
+        Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+    let clock: &'static NodeClock = Box::leak(Box::new(
+        NodeClock::sync(Arc::new(SystemClock), backend)
+            .await
+            .expect("the in-memory backend answers"),
+    ));
+    let policy = ClusterPolicy::from_config(&config).expect("the default policy holds");
+    let rules: &'static Arc<ContractRules> = Box::leak(Box::new(Arc::new(ContractRules::new(
+        policy.clone(),
+        cel(),
+        config.listeners.clone(),
+    ))));
+    let latest: &'static LatestRevisions =
+        Box::leak(Box::new(LatestRevisions::new(Arc::clone(rules))));
+    let compiler: &'static CelCompiler = rules.cel();
+    let authz: &'static AuthzDefaultRules = Box::leak(Box::new(
+        AuthzDefaultRules::compile(compiler, &AuthzDefaults::default())
+            .expect("the default rules compile"),
+    ));
+    let client = client_auth();
+    let caller_auth = CallerAuth::new(
+        Arc::clone(&client),
+        TenantExpression::compile(compiler, &TenancyConfig::default())
+            .expect("the tenancy compiles"),
+        authz.clone(),
+    );
+    let admission = Box::leak(Box::new(AdmissionPipeline::new(
+        backend,
+        latest,
+        clock,
+        &caller_auth,
+        compiler,
+        &config.metadata,
+        &config.housekeeping,
+        &config.quotas,
+        NodeId::generate(),
+    )));
+    let attachments = Box::leak(Box::new(Attachments::new(
+        backend,
+        clock,
+        CallAuthz::new(latest, compiler, authz),
+        &config.housekeeping,
+    )));
+    let cancellations = Box::leak(Box::new(Cancellations::new(
+        backend,
+        CallAuthz::new(latest, compiler, authz),
+    )));
+    let sessions = Box::leak(Box::new(ResponderSessions::new(
+        backend,
+        latest,
+        Arc::new(policy),
+        clock,
+        compiler,
+        authz,
+        &config.responders,
+        &config.caps,
+        &config.quotas,
+        NodeId::generate(),
+    )));
+    Node {
+        calls: call_use_cases(CallParts {
+            admission,
+            attachments,
+            cancellations,
+        }),
+        responders: responder_use_cases(sessions, &client, Arc::new(SystemTime::now)),
+    }
+}
+
+fn party() -> Caller {
+    Caller {
+        client: ClientIdentity {
+            id: "legacy-batch".to_owned(),
+            labels: BTreeMap::new(),
+        },
+        user: Attributes::default(),
+        tenant: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn looking_a_call_up_that_does_not_exist_answers_that_it_is_not_there() {
+    let node = node().await;
+    let call_id = CallId::generate();
+
+    let looked_up = (node.calls.look_up)(party(), call_id).await;
+
+    assert_eq!(looked_up, Err(CallRefused::NotFound { call_id }));
+}
+
+#[tokio::test]
+async fn attaching_to_a_call_that_does_not_exist_answers_that_it_is_not_there() {
+    let node = node().await;
+    let call_id = CallId::generate();
+
+    let attached = (node.calls.attach)(party(), call_id, None).await;
+
+    assert_eq!(attached, Err(CallRefused::NotFound { call_id }));
+}
+
+#[tokio::test]
+async fn cancelling_a_call_that_does_not_exist_answers_that_it_is_not_there() {
+    let node = node().await;
+
+    let cancelled = (node.calls.cancel)(
+        party(),
+        CallId::generate(),
+        CancelReason::try_from("a test").expect("a reason"),
+    )
+    .await;
+
+    assert_eq!(cancelled, Ok(CancelResult::NotFound));
+}
+
+#[tokio::test]
+async fn admitting_a_call_of_an_op_no_contract_declares_is_refused() {
+    let node = node().await;
+
+    let admitted = (node.calls.admit)(AdmissionRequest {
+        op: "acme.orders.v1.Orders/Create".to_owned(),
+        listener: config().listeners.swap_remove(0),
+        client_token: None,
+        user_token: None,
+        payload: None,
+        type_name: None,
+        metadata: BTreeMap::new(),
+        options: CallOptions::default(),
+        node_id: NodeId::generate(),
+        trace: TraceContext::default(),
+    })
+    .await;
+
+    assert!(
+        admitted.is_err(),
+        "a listener that requires client auth refuses a call that carries no token"
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_carries_no_access_token_is_not_authenticated() {
+    let node = node().await;
+
+    let authenticated = (node.responders.authenticate)(None).await;
+
+    assert_eq!(authenticated, Err(Rejection::ClientTokenMissing));
+}
+
+#[tokio::test]
+async fn a_session_that_carries_a_token_no_client_issued_is_not_authenticated() {
+    let node = node().await;
+
+    let authenticated = (node.responders.authenticate)(Some("not-a-token".to_owned())).await;
+
+    assert!(
+        matches!(authenticated, Err(Rejection::ClientTokenInvalid(_))),
+        "the token is read and refused"
+    );
+}
+
+#[tokio::test]
+async fn the_instance_of_a_session_is_named_after_this_node() {
+    let node = node().await;
+    let token = SessionToken::new(&ostrel_auth::client::AuthenticatedClient {
+        identity: ClientIdentity {
+            id: "legacy-batch".to_owned(),
+            labels: BTreeMap::new(),
+        },
+        expires_at: SystemTime::now() + Duration::from_mins(15),
+    });
+
+    let instance =
+        (node.responders.instance)(token, BTreeMap::new()).expect("the instance carries no labels");
+
+    assert!(
+        instance.session_id.as_str().starts_with("s_"),
+        "{} names a session",
+        instance.session_id
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_holds_no_registration_renews_nothing() {
+    let node = node().await;
+    let token = SessionToken::new(&ostrel_auth::client::AuthenticatedClient {
+        identity: ClientIdentity {
+            id: "legacy-batch".to_owned(),
+            labels: BTreeMap::new(),
+        },
+        expires_at: SystemTime::now() + Duration::from_mins(15),
+    });
+    let instance =
+        (node.responders.instance)(token, BTreeMap::new()).expect("it carries no labels");
+    let session = Session {
+        instance,
+        registrations: SessionRegistrations::default(),
+    };
+
+    let (_session, renewed) = (node.responders.renew)(session).await;
+
+    assert_eq!(
+        renewed.expect("a session with no registration renews nothing"),
+        Vec::new()
+    );
+}
