@@ -1954,6 +1954,10 @@ dependencies = [
 [[package]]
 name = "ostrel-sdk"
 version = "0.1.0"
+dependencies = [
+ "http",
+ "thiserror",
+]
 
 [[package]]
 name = "ostrel-testkit"
