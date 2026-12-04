@@ -173,28 +173,94 @@ service Orders {
     assert_declares(
         &stub,
         "pub enum OrdersCreateError {\n    InsufficientStock(crate::pb::InsufficientStock),\n    \
-         OrderAlreadyExists(crate::pb::OrderAlreadyExists),\n    /// A result of the op this stub \
-         cannot read.\n    Unreadable(UnreadableResult),\n}",
+         OrderAlreadyExists(crate::pb::OrderAlreadyExists),\n}",
     );
+    assert_declares(&stub, "impl std::error::Error for OrdersCreateError {}");
     assert_declares(
         &stub,
         "        \"acme.orders.v1.InsufficientStock\" => {\n            \
          crate::pb::InsufficientStock::decode(error.payload())\n                \
-         .map(OrdersCreateError::InsufficientStock)",
+         .map(OrdersCreateError::InsufficientStock)\n                \
+         .map_err(|source| Interruption::UnreadableResponse {\n                    \
+         reason: format!(\n                        \
+         \"the error `acme.orders.v1.InsufficientStock` does not decode: {source}\"\n                    \
+         ),\n                })",
     );
-}
-
-#[test]
-fn an_op_without_declared_errors_can_still_report_a_result_it_cannot_read() {
     assert_declares(
-        &orders_stub(ONE_OP),
-        "pub enum OrdersCreateError {\n    /// A result of the op this stub cannot read.\n    \
-         Unreadable(UnreadableResult),\n}",
+        &stub,
+        "        type_name => Err(Interruption::UndeclaredError {\n            \
+         type_name: type_name.to_owned(),\n        }),",
     );
 }
 
 #[test]
-fn an_op_with_a_key_field_refuses_an_empty_key_before_it_sends() {
+fn an_op_without_declared_errors_has_an_error_union_nothing_can_construct() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(&stub, "pub enum OrdersCreateError {}");
+    assert_declares(
+        &stub,
+        "impl fmt::Display for OrdersCreateError {\n    \
+         fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {\n        \
+         match *self {}\n    }\n}",
+    );
+    assert_declares(
+        &stub,
+        "fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Interruption> {\n    \
+         Err(Interruption::UndeclaredError {\n        \
+         type_name: error.type_name().to_owned(),\n    })\n}",
+    );
+}
+
+#[test]
+fn the_union_of_declared_errors_holds_nothing_the_sdk_stands_in_for() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_does_not_declare(&stub, "UnreadableResult");
+    assert_does_not_declare(&stub, "Unreadable(");
+}
+
+#[test]
+fn awaiting_a_call_reads_the_result_or_stands_in_for_it_with_an_interruption() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(
+        &stub,
+        "fn interrupted<E>(interruption: Interruption) -> CallError<E> {\n    \
+         CallError::Ostrel(Failure::interrupted(interruption))\n}",
+    );
+    assert_declares(
+        &stub,
+        "fn completed<R, E>(\n    completion: Completion,\n    \
+         declared: fn(&DeclaredError) -> Result<E, Interruption>,\n) -> Result<R, CallError<E>>",
+    );
+    assert_declares(
+        &stub,
+        "        Completion::Response(payload) => R::decode(payload.as_slice()).map_err(|source| {\n            \
+         interrupted(Interruption::UnreadableResponse {\n                \
+         reason: format!(\"the response does not decode: {source}\"),\n            })\n        }),",
+    );
+    assert_declares(
+        &stub,
+        "        Completion::Declared(error) => match declared(&error) {\n            \
+         Ok(app) => Err(CallError::App(app)),\n            \
+         Err(interruption) => Err(interrupted(interruption)),\n        },",
+    );
+    assert_declares(
+        &stub,
+        "            completed(\n                \
+         self.ostrel.call(self.options.apply(call)).await,\n                \
+         orders_create_error,\n            )",
+    );
+    assert_declares(
+        &stub,
+        "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, DeclaredError, Failure, \
+         Interruption,\n    MetadataName, UserToken,\n};",
+    );
+}
+
+#[test]
+fn an_op_with_a_key_field_refuses_an_empty_key_when_its_call_is_awaited() {
     let stub = orders_stub(
         r#"
 message CreateOrderRequest { string order_id = 1; }
@@ -209,12 +275,50 @@ service Orders {
 
     assert_declares(
         &stub,
-        "    pub fn create(\n        &self,\n        request: crate::pb::CreateOrderRequest,\n    ) \
-         -> Result<OrdersCreateCall, MissingIdempotencyKey> {\n        \
-         if request.order_id.is_empty() {\n            \
-         return Err(MissingIdempotencyKey {\n                op: Orders::CREATE,\n                \
-         field: \"order_id\",\n            });\n        }",
+        "    pub fn create(&self, request: crate::pb::CreateOrderRequest) -> OrdersCreateCall {",
     );
+    assert_declares(
+        &stub,
+        "        Box::pin(async move {\n            if self.request.order_id.is_empty() {\n                \
+         return Err(missing_idempotency_key(Orders::CREATE, \"order_id\"));\n            }\n            \
+         let call = Call::of(",
+    );
+    assert_declares(
+        &stub,
+        "/// What awaiting a call answers when the op's idempotency key field is empty.\n\
+         fn missing_idempotency_key<E>(op: &str, field: &str) -> CallError<E> {\n    \
+         interrupted(Interruption::InvalidRequest {\n        \
+         detail: format!(\"the idempotency key field `{field}` of `{op}` is empty\"),\n    })\n}",
+    );
+    assert_does_not_declare(&stub, "MissingIdempotencyKey");
+}
+
+#[test]
+fn the_call_of_a_key_field_op_says_what_awaiting_it_answers_when_the_key_is_empty() {
+    assert_declares(
+        &orders_stub(
+            r#"
+message CreateOrderRequest { string order_id = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "order_id" } };
+  }
+}
+"#,
+        ),
+        "/// The call of `acme.orders.v1.Orders/Create` a caller tightens before awaiting it.\n///\n\
+         /// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when\n\
+         /// `order_id`, the op's idempotency key field, is empty.\n#[derive(Debug)]",
+    );
+}
+
+#[test]
+fn an_op_without_a_key_field_never_refuses_a_call_for_its_key() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_does_not_declare(&stub, "missing_idempotency_key");
+    assert_does_not_declare(&stub, "idempotency key field");
 }
 
 #[test]
@@ -233,9 +337,9 @@ service Orders {
 }
 "#,
         ),
-        "        if request\n            .quote\n            .as_ref()\n            \
-         .and_then(|quote| quote.line.as_ref())\n            \
-         .is_none_or(|line| line.sku.is_empty())\n        {",
+        "            if self.request\n                .quote\n                .as_ref()\n                \
+         .and_then(|quote| quote.line.as_ref())\n                \
+         .is_none_or(|line| line.sku.is_empty())\n            {",
     );
 }
 
@@ -253,7 +357,7 @@ service Orders {
 }
 "#,
         ),
-        "        if request.sequence == 0 {",
+        "            if self.request.sequence == 0 {",
     );
 }
 
@@ -271,7 +375,7 @@ service Orders {
 }
 "#,
         ),
-        "        if request.order_id.as_deref().unwrap_or_default().is_empty() {",
+        "            if self.request.order_id.as_deref().unwrap_or_default().is_empty() {",
     );
 }
 
@@ -546,36 +650,24 @@ service Orders {
 }
 "#,
         ),
-        "        if request.sequence.unwrap_or_default() == 0 {",
+        "            if self.request.sequence.unwrap_or_default() == 0 {",
     );
 }
 
 #[test]
-fn an_op_that_declares_more_errors_than_one_line_holds_wraps_their_arm() {
-    assert_declares(
-        &orders_stub(
-            r#"
-message M {}
-message ReservationAlreadyExists {}
-message ReservationWindowClosed {}
-message ReservationStockMissing {}
-service Orders {
-  rpc Reserve(M) returns (M) {
-    option (ostrel.op) = {
-      errors: [
-        "acme.orders.v1.ReservationAlreadyExists",
-        "acme.orders.v1.ReservationWindowClosed",
-        "acme.orders.v1.ReservationStockMissing"
-      ]
-    };
-  }
-}
-"#,
-        ),
-        "            Self::ReservationAlreadyExists(_) |\n            \
-         Self::ReservationWindowClosed(_) |\n            \
-         Self::ReservationStockMissing(_)\n            => None,",
-    );
+fn a_service_named_after_a_type_no_stub_declares_any_more_is_generated() {
+    for service in ["UnreadableResult", "MissingIdempotencyKey"] {
+        let contract = orders_contract(&format!(
+            "message M {{}}\nservice {service} {{\n  rpc Create(M) returns (M);\n}}\n"
+        ));
+
+        let files = generate(&contract, &rust_parameters()).expect("the stub generates");
+
+        assert_declares(
+            files[0].content(),
+            &format!("pub struct {service};\n\nimpl {service} {{"),
+        );
+    }
 }
 
 /// The bytes of the stub's `DESCRIPTOR_SET`, read back from the byte-string literal it is written as.
