@@ -121,6 +121,12 @@ impl Gateway {
         &self.backoff
     }
 
+    /// Fetches the client's first access token, so a caller learns of a credential the token endpoint
+    /// refuses before its first call rather than during it.
+    pub(crate) async fn authenticate(&self) -> Result<(), TokenError> {
+        self.tokens.token().await.map(|_first| ())
+    }
+
     /// Opens the call's `Invoke` stream.
     pub(crate) async fn invoke(&self, header: CallHeader) -> Result<Conversation, RpcFailed> {
         self.authenticated(|token| (self.rpcs.invoke)(header.clone(), token))
