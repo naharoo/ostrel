@@ -1,11 +1,12 @@
 use ostrel_proto::canonical_descriptor_set::canonicalize;
 use ostrel_proto::identifiers::OpId;
-use prost::Message as _;
 use prost_types::FileDescriptorSet;
-use prost_types::compiler::CodeGeneratorRequest;
 
 use super::*;
-use crate::test_support::{ORDERS_FILE, orders_request, request_of};
+use crate::request::Request;
+use crate::test_support::{
+    ORDERS_FILE, PARAMETER, descriptor_set_of, orders_descriptor_set, orders_request, request_of,
+};
 
 const ONE_OP: &str = r"
 message M {}
@@ -13,6 +14,10 @@ service Orders {
   rpc Create(M) returns (M);
 }
 ";
+
+const HEALTH_SOURCE: &str = r#"syntax = "proto3"; package acme.common.v1; message M {} service Health { rpc Check(M) returns (M); }"#;
+
+const IMPORTING_ORDERS_SOURCE: &str = r#"syntax = "proto3"; package acme.orders.v1; import "acme/common/v1/health.proto"; message M {} service Orders { rpc Create(M) returns (M); }"#;
 
 fn op(text: &str) -> OpId {
     text.parse().expect("the test OpId is valid")
@@ -48,11 +53,7 @@ service Quotes {
 ",
     );
 
-    let services: Vec<&str> = contract
-        .services()
-        .iter()
-        .map(|service| service.name())
-        .collect();
+    let services: Vec<&str> = contract.services().iter().map(Service::name).collect();
     assert_eq!(services, ["Orders", "Quotes"]);
     let ops: Vec<String> = contract.services()[0]
         .ops()
@@ -69,28 +70,38 @@ service Quotes {
 }
 
 #[test]
-fn a_service_of_an_imported_file_is_not_an_op_of_the_contract() {
-    let contract = Contract::of_request(&request_of(
+fn files_of_two_packages_are_two_contracts() {
+    let error = Contract::of_request(&request_of(
         &[
-            (
-                "acme/common/v1/health.proto",
-                r#"syntax = "proto3"; package acme.common.v1; message M {} service Health { rpc Check(M) returns (M); }"#,
-            ),
-            (
-                ORDERS_FILE,
-                r#"syntax = "proto3"; package acme.orders.v1; import "acme/common/v1/health.proto"; message M {} service Orders { rpc Create(M) returns (M); }"#,
-            ),
+            ("acme/common/v1/health.proto", HEALTH_SOURCE),
+            (ORDERS_FILE, IMPORTING_ORDERS_SOURCE),
         ],
-        "lang=rust,rust_messages_path=crate::pb",
+        PARAMETER,
     ))
     .expect_err("two packages are two contracts");
 
     assert_eq!(
-        contract,
+        error,
         ContractError::MoreThanOneContract {
             packages: vec!["acme.common.v1".to_owned(), "acme.orders.v1".to_owned()]
         }
     );
+}
+
+#[test]
+fn a_service_of_an_imported_file_is_not_an_op_of_the_contract() {
+    let contract = Contract::of_request(&Request::of(
+        vec![ORDERS_FILE.to_owned()],
+        PARAMETER.to_owned(),
+        &descriptor_set_of(&[
+            ("acme/common/v1/health.proto", HEALTH_SOURCE),
+            (ORDERS_FILE, IMPORTING_ORDERS_SOURCE),
+        ]),
+    ))
+    .expect("the contract reads");
+
+    let services: Vec<&str> = contract.services().iter().map(Service::name).collect();
+    assert_eq!(services, ["Orders"]);
 }
 
 #[test]
@@ -234,8 +245,10 @@ service Orders {
 #[test]
 fn a_type_of_another_package_cannot_be_named_in_the_stub() {
     assert_eq!(
-        Contract::of_request(&request_of(
-            &[
+        Contract::of_request(&Request::of(
+            vec![ORDERS_FILE.to_owned()],
+            PARAMETER.to_owned(),
+            &descriptor_set_of(&[
                 (
                     "acme/common/v1/problem.proto",
                     r#"syntax = "proto3"; package acme.common.v1; message Problem {}"#,
@@ -244,8 +257,7 @@ fn a_type_of_another_package_cannot_be_named_in_the_stub() {
                     ORDERS_FILE,
                     r#"syntax = "proto3"; package acme.orders.v1; import "acme/common/v1/problem.proto"; service Orders { rpc Create(acme.common.v1.Problem) returns (acme.common.v1.Problem); }"#,
                 ),
-            ],
-            "lang=rust,rust_messages_path=crate::pb",
+            ]),
         ))
         .expect_err("a type outside the contract is refused"),
         ContractError::TypeOutsideContract {
@@ -680,13 +692,8 @@ service Orders {{
 #[test]
 fn a_contract_embeds_the_canonical_descriptor_set_the_registry_would_hash() {
     let request = orders_request(ONE_OP);
-    let registrys = canonicalize(
-        &FileDescriptorSet {
-            file: request.proto_file.clone(),
-        }
-        .encode_to_vec(),
-    )
-    .expect("the descriptor set canonicalises");
+    let registrys =
+        canonicalize(request.descriptor_set()).expect("the descriptor set canonicalises");
 
     let contract = Contract::of_request(&request).expect("the contract reads");
 
@@ -699,8 +706,11 @@ fn a_contract_embeds_the_canonical_descriptor_set_the_registry_would_hash() {
 
 #[test]
 fn a_request_with_nothing_to_generate_is_refused() {
-    let mut request = orders_request(ONE_OP);
-    request.file_to_generate.clear();
+    let request = Request::of(
+        Vec::new(),
+        PARAMETER.to_owned(),
+        &orders_descriptor_set(ONE_OP),
+    );
 
     assert_eq!(
         Contract::of_request(&request),
@@ -710,10 +720,14 @@ fn a_request_with_nothing_to_generate_is_refused() {
 
 #[test]
 fn a_file_to_generate_that_the_request_does_not_carry_is_refused() {
-    let mut request = orders_request(ONE_OP);
-    request
-        .file_to_generate
-        .push("acme/orders/v1/missing.proto".to_owned());
+    let request = Request::of(
+        vec![
+            ORDERS_FILE.to_owned(),
+            "acme/orders/v1/missing.proto".to_owned(),
+        ],
+        PARAMETER.to_owned(),
+        &orders_descriptor_set(ONE_OP),
+    );
 
     assert_eq!(
         Contract::of_request(&request),
@@ -767,17 +781,19 @@ fn a_contract_without_an_op_is_refused() {
 
 #[test]
 fn a_descriptor_set_that_does_not_link_is_refused() {
-    let request = CodeGeneratorRequest {
-        file_to_generate: vec!["broken.proto".to_owned()],
-        parameter: Some("lang=rust,rust_messages_path=crate::pb".to_owned()),
-        proto_file: vec![prost_types::FileDescriptorProto {
-            name: Some("broken.proto".to_owned()),
-            package: Some("acme.orders.v1".to_owned()),
-            dependency: vec!["absent.proto".to_owned()],
-            ..prost_types::FileDescriptorProto::default()
-        }],
-        compiler_version: None,
-    };
+    let request = Request::of(
+        vec!["broken.proto".to_owned()],
+        PARAMETER.to_owned(),
+        &FileDescriptorSet {
+            file: vec![prost_types::FileDescriptorProto {
+                name: Some("broken.proto".to_owned()),
+                package: Some("acme.orders.v1".to_owned()),
+                dependency: vec!["absent.proto".to_owned()],
+                ..prost_types::FileDescriptorProto::default()
+            }],
+        }
+        .encode_to_vec(),
+    );
 
     let error = Contract::of_request(&request).expect_err("a set that does not link is refused");
 

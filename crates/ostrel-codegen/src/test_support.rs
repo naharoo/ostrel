@@ -68,14 +68,9 @@ pub(crate) fn request_of(files: &[(&str, &str)], parameter: &str) -> Request {
     )
 }
 
-fn orders_files(body: &str) -> Vec<(&str, String)> {
-    vec![(ORDERS_FILE, format!("{ORDERS_HEADER}{body}"))]
-}
-
 /// The descriptor set of one file of package `acme.orders.v1` with `body` after the header.
 pub(crate) fn orders_descriptor_set(body: &str) -> Vec<u8> {
-    let files = orders_files(body);
-    descriptor_set_of(&[(ORDERS_FILE, files[0].1.as_str())])
+    descriptor_set_of(&[(ORDERS_FILE, &format!("{ORDERS_HEADER}{body}"))])
 }
 
 /// The request for one file of package `acme.orders.v1` with `body` after the header.
@@ -89,26 +84,51 @@ pub(crate) fn orders_request(body: &str) -> Request {
 
 /// The bytes of the `CodeGeneratorRequest` `protoc` would send for one file of `acme.orders.v1`.
 pub(crate) fn encoded_request(body: &str) -> Vec<u8> {
-    let descriptor_set = DynamicMessage::decode(
-        prost_types::FileDescriptorSet::default().descriptor(),
-        orders_descriptor_set(body).as_slice(),
-    )
-    .expect("the descriptor set decodes");
+    encoded_request_of(&[ORDERS_FILE], PARAMETER, &orders_descriptor_set(body))
+}
+
+/// The bytes of a `CodeGeneratorRequest` of its own making.
+pub(crate) fn encoded_request_of(
+    file_to_generate: &[&str],
+    parameter: &str,
+    descriptor_set: &[u8],
+) -> Vec<u8> {
     let mut request =
         DynamicMessage::new(prost_types::compiler::CodeGeneratorRequest::default().descriptor());
     request.set_field_by_name(
         "file_to_generate",
-        Value::List(vec![Value::String(ORDERS_FILE.to_owned())]),
+        Value::List(
+            file_to_generate
+                .iter()
+                .map(|file| Value::String((*file).to_owned()))
+                .collect(),
+        ),
     );
-    request.set_field_by_name("parameter", Value::String(PARAMETER.to_owned()));
-    request.set_field_by_name(
-        "proto_file",
-        descriptor_set
-            .get_field_by_name("file")
-            .map(std::borrow::Cow::into_owned)
-            .expect("the descriptor set carries files"),
-    );
+    request.set_field_by_name("parameter", Value::String(parameter.to_owned()));
+    request.set_field_by_name("proto_file", files_of(descriptor_set));
     request.encode_to_vec()
+}
+
+/// The same descriptor set with its files in the opposite order, which no answer may depend on.
+pub(crate) fn reversed(descriptor_set: &[u8]) -> Vec<u8> {
+    let Value::List(mut files) = files_of(descriptor_set) else {
+        panic!("a descriptor set carries a list of files");
+    };
+    files.reverse();
+    let mut set = DynamicMessage::new(prost_types::FileDescriptorSet::default().descriptor());
+    set.set_field_by_name("file", Value::List(files));
+    set.encode_to_vec()
+}
+
+fn files_of(descriptor_set: &[u8]) -> Value {
+    DynamicMessage::decode(
+        prost_types::FileDescriptorSet::default().descriptor(),
+        descriptor_set,
+    )
+    .expect("the descriptor set decodes")
+    .get_field_by_name("file")
+    .map(std::borrow::Cow::into_owned)
+    .expect("a descriptor set carries files")
 }
 
 /// The contract of one file of package `acme.orders.v1` with `body` after the header.
