@@ -769,6 +769,24 @@ fn other_runtime_errors_fail_the_evaluation() {
 }
 
 #[test]
+fn an_evaluation_failure_keeps_its_cause() {
+    let error = call_rule("1 / 0 == 0")
+        .evaluate(&Identities::new().call())
+        .unwrap_err();
+
+    let EvaluationError::Failed { source, .. } = &error else {
+        panic!("dividing by zero must fail the evaluation");
+    };
+    assert!(matches!(source, EvaluationFailure::Execution(_)));
+    assert!(std::error::Error::source(source).is_some());
+
+    assert!(
+        std::error::Error::source(&EvaluationFailure::invalid_value("a value out of range"))
+            .is_none()
+    );
+}
+
+#[test]
 fn iterations_within_the_cost_budget_evaluate() {
     let source = "[1, 2, 3].all(x, x > 0)";
     let estimate = CostEstimate::of(&parse(source));
