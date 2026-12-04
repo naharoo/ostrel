@@ -670,6 +670,24 @@ fn a_service_named_after_a_type_no_stub_declares_any_more_is_generated() {
     }
 }
 
+#[test]
+fn a_client_method_whose_signature_is_wider_than_a_line_takes_one_parameter_per_line() {
+    assert_declares(
+        &orders_stub(
+            r"
+message CreateOrderWithAnExceptionallyLongRequestNameThatDoesNotFitOnALine {}
+message M {}
+service Orders {
+  rpc Create(CreateOrderWithAnExceptionallyLongRequestNameThatDoesNotFitOnALine) returns (M);
+}
+",
+        ),
+        "    pub fn create(\n        &self,\n        request: \
+         crate::pb::CreateOrderWithAnExceptionallyLongRequestNameThatDoesNotFitOnALine,\n    ) \
+         -> OrdersCreateCall {",
+    );
+}
+
 /// The bytes of the stub's `DESCRIPTOR_SET`, read back from the byte-string literal it is written as.
 fn embedded_descriptor_set(stub: &str) -> Vec<u8> {
     let literal = stub
