@@ -37,7 +37,7 @@ pub fn tighten_caller_options(
 ) -> Result<TightenedPolicy, Rejection> {
     let timeout = match &options.timeout {
         Some(timeout) => {
-            let timeout = positive(timeout)
+            let timeout = non_negative(timeout)
                 .filter(|timeout| !timeout.is_zero())
                 .ok_or(Rejection::TimeoutNotPositive)?;
             timeout.min(policy.timeout.value.as_duration())
@@ -46,14 +46,14 @@ pub fn tighten_caller_options(
     };
     let wait_for_responder = match &options.wait_for_responder {
         Some(wait) => {
-            let wait = positive(wait).ok_or(Rejection::WaitForResponderNegative)?;
+            let wait = non_negative(wait).ok_or(Rejection::WaitForResponderNegative)?;
             wait.min(policy.wait_for_responder.value.as_duration())
         }
         None => policy.wait_for_responder.value.as_duration(),
     };
     let max_attempts = match options.max_attempts {
         Some(0) | None => policy.retry.max_attempts.value,
-        Some(attempts) => attempts.min(policy.retry.max_attempts.value).max(1),
+        Some(attempts) => attempts.min(policy.retry.max_attempts.value),
     };
     let target_group = match &options.target_group {
         Some(group) => {
@@ -120,8 +120,9 @@ pub fn milliseconds(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// The magnitude of a protobuf duration, or `None` when it is not positive.
-fn positive(duration: &prost_types::Duration) -> Option<Duration> {
+/// The magnitude of a protobuf duration, or `None` when it is negative. Zero is a duration: a caller that
+/// waits zero for a responder asks not to wait, while a timeout of zero is refused by its own caller.
+fn non_negative(duration: &prost_types::Duration) -> Option<Duration> {
     if duration.seconds < 0 || (duration.seconds == 0 && duration.nanos < 0) {
         return None;
     }
