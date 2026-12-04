@@ -9,7 +9,6 @@ mod token_form;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use axum::Json;
 use axum::Router;
@@ -30,8 +29,7 @@ use self::forwarded_for::forwarded_for;
 use self::response::{OAuthErrorResponse, token_response};
 use self::token_form::{TOKEN_REQUEST_BODY_LIMIT, TokenFormError, parse_token_request};
 
-/// Reads the current time; `SystemTime::now` in production.
-pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+pub use crate::WallClock;
 
 /// The OAuth routes of one listener: the node's client auth, its token endpoint limits (one set for every listener
 /// and the control port), the metadata document, and the listener's trusted proxies.
