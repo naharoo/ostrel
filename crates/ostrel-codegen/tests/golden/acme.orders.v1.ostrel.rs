@@ -274,7 +274,7 @@ impl IntoFuture for OrdersCreateCall {
 pub enum OrdersCancelError {}
 
 impl fmt::Display for OrdersCancelError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {}
     }
 }
@@ -340,7 +340,7 @@ impl IntoFuture for OrdersCancelCall {
 pub enum OrdersReserveError {}
 
 impl fmt::Display for OrdersReserveError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {}
     }
 }
@@ -412,7 +412,7 @@ impl IntoFuture for OrdersReserveCall {
 pub enum OrdersTrackError {}
 
 impl fmt::Display for OrdersTrackError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {}
     }
 }
@@ -484,7 +484,7 @@ impl IntoFuture for OrdersTrackCall {
 pub enum OrdersMoveError {}
 
 impl fmt::Display for OrdersMoveError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {}
     }
 }
