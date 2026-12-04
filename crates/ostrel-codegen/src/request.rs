@@ -4,8 +4,11 @@
 //! declare, so a request decoded into them carries no Ostrel option. The request therefore keeps its
 //! files as the bytes `protoc` sent and is read through descriptors that preserve them.
 
+use std::borrow::Cow;
+
 use prost::Message as _;
-use prost_reflect::{DynamicMessage, ReflectMessage as _};
+
+use prost_reflect::{DynamicMessage, ReflectMessage as _, Value};
 use prost_types::compiler::CodeGeneratorRequest;
 
 /// The files one invocation generates stubs for: their names, the parameter of the invocation, and the
@@ -65,11 +68,12 @@ impl Request {
 
 /// The request's files as one encoded `FileDescriptorSet`, with the options a named decoding drops.
 fn descriptor_set_of(request: &DynamicMessage) -> Vec<u8> {
+    let files = request
+        .get_field_by_name("proto_file")
+        .unwrap_or(Cow::Owned(Value::List(Vec::new())));
     let mut descriptor_set =
         DynamicMessage::new(prost_types::FileDescriptorSet::default().descriptor());
-    if let Some(files) = request.get_field_by_name("proto_file") {
-        descriptor_set.set_field_by_name("file", files.into_owned());
-    }
+    descriptor_set.set_field_by_name("file", files.into_owned());
     descriptor_set.encode_to_vec()
 }
 
