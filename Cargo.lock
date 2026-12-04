@@ -1956,7 +1956,9 @@ name = "ostrel-sdk"
 version = "0.1.0"
 dependencies = [
  "http",
+ "ostrel-proto",
  "proptest",
+ "prost-types",
  "rand",
  "serde",
  "serde_json",
