@@ -1,8 +1,8 @@
 //! The frames an open Session exchanges until it closes.
 
 use ostrel_core::responders::{
-    RegisterError, RegisterRefused, Registered, RegistrationError, ReportedResult, ResultAck,
-    Unauthenticated,
+    RegisterError, RegisterRefused, Registered, RegistrationError, RegistrationRequest,
+    ReportedResult, ResultAck, Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
@@ -164,7 +164,7 @@ async fn register(
     service: &GatewayService,
     session: Session,
     reg_ref: String,
-    request: ostrel_core::responders::RegistrationRequest,
+    request: RegistrationRequest,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
     let (session, registration) = (service.responders.register)(session, request).await;
