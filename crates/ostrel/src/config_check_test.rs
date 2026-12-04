@@ -17,6 +17,9 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
+control:
+  ui:
+    enabled: false
 ";
 
 fn config_of(yaml: &str) -> ClusterConfig {
@@ -64,6 +67,9 @@ cluster:
 backend:
   kind: memory
 listeners: []
+control:
+  ui:
+    enabled: false
 "
         ),
         vec![
@@ -93,16 +99,28 @@ defaults:
 
     assert_eq!(
         problems.problems(),
-        [ConfigProblem::Policy(ClusterPolicyProblem::CapExceeded(
-            CapViolation {
+        [
+            ConfigProblem::Policy(ClusterPolicyProblem::CapExceeded(CapViolation {
                 field: PolicyField::Timeout,
                 group: None,
                 value: ExceedingValue::Set(LimitValue::Duration(ConfigDuration::from_hours(1))),
                 cap: Cap::MaxTimeout,
                 cap_value: LimitValue::Duration(ConfigDuration::from_secs(1)),
                 source: SourceLayer::Cluster,
-            }
-        ))]
+            })),
+            ConfigProblem::Policy(ClusterPolicyProblem::CapExceeded(CapViolation {
+                field: PolicyField::AttemptTimeout,
+                group: None,
+                value: ExceedingValue::UnsetBoundedBy {
+                    field: PolicyField::Timeout,
+                    bound: LimitValue::Duration(ConfigDuration::from_hours(1)),
+                },
+                cap: Cap::MaxAttemptTimeout,
+                cap_value: LimitValue::Duration(ConfigDuration::from_secs(1)),
+                source: SourceLayer::Cluster,
+            })),
+        ],
+        "an attempt cannot outlive its call, so the unset attempt timeout is over its cap too"
     );
 }
 
@@ -152,7 +170,7 @@ defaults:
     idempotency:
       scope: nonsense
     group_selection:
-      mode: targeted
+      mode: TARGETED
       target: nonsense
 "
         )),
@@ -258,6 +276,9 @@ cluster:
 backend:
   kind: memory
 listeners: []
+control:
+  ui:
+    enabled: false
 ",
         ),
         Secrets::Resolve,
@@ -277,11 +298,9 @@ async fn reaching_a_backend_that_answers_adds_no_problem() {
     let checked = CheckedConfig::of(config_of(MINIMAL), Secrets::Resolve, &nothing())
         .expect("the minimal config holds");
 
-    assert_eq!(
-        reach_backend(&checked.config, &nothing())
-            .await
-            .map(|()| ()),
-        Ok(())
+    assert!(
+        reach_backend(&checked.config, &nothing()).await.is_ok(),
+        "the in-memory backend answers"
     );
 }
 
@@ -301,6 +320,9 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
+control:
+  ui:
+    enabled: false
 ",
         ),
         Secrets::Skip,

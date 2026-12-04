@@ -7,7 +7,9 @@ use std::process::ExitCode;
 use ostrel_config::SdkConfig;
 use ostrel_core::sdk_support::SupportWindow;
 
-use crate::cli::{Cli, Command, SecretCommand};
+use crate::backend::{self, BackendOpenError};
+use crate::cli::{Cli, Command, ConfigCommand, SecretCommand};
+use crate::config_check::{self, BackendReach, ConfigProblems, Secrets};
 use crate::io::Io;
 use crate::{keygen, secret_hash, version};
 
@@ -34,6 +36,15 @@ impl From<Exit> for ExitCode {
     }
 }
 
+/// Why `ostrel migrate` did not migrate.
+#[derive(Debug, thiserror::Error)]
+enum MigrateRefused {
+    #[error("{0}")]
+    Config(#[from] ConfigProblems),
+    #[error(transparent)]
+    Backend(#[from] BackendOpenError),
+}
+
 /// Writes `refusal` to the error stream and leaves the command failed. Nothing of it reaches the output
 /// stream, so what a subcommand prints there stays machine-readable.
 fn refuse(err: &mut dyn Write, refusal: &dyn Display) -> Exit {
@@ -51,22 +62,63 @@ fn printed(io: &mut Io<'_>, line: &dyn Display) -> Exit {
     }
 }
 
-#[expect(
-    clippy::unused_async,
-    reason = "the one entry of every subcommand, and the subcommands that read the Backend are async"
-)]
+/// Answers what a subcommand found, or refuses with why it could not.
+fn answered<T: Display, E: Display>(io: &mut Io<'_>, found: Result<T, E>) -> Exit {
+    match found {
+        Ok(answer) => printed(io, &answer),
+        Err(refusal) => refuse(io.err, &refusal),
+    }
+}
+
+/// Writes the data layout this node requires, after checking the config that names the Backend.
+async fn migrated(cli: &Cli, io: &mut Io<'_>) -> Result<u32, MigrateRefused> {
+    let checked = config_check::checked(&cli.config, Secrets::Resolve, &io.secrets)?;
+    let opened = backend::open(&checked.config.backend, &io.secrets).await?;
+    let layout = backend::migrate(opened.backend.as_ref())
+        .await
+        .map_err(BackendOpenError::Unmigratable)?;
+    Ok(layout)
+}
+
 pub async fn run(cli: &Cli, io: &mut Io<'_>) -> Exit {
     match &cli.command {
-        Command::Keygen { kind, algorithm } => match keygen::keys_document(*kind, *algorithm) {
-            Ok(document) => printed(io, &document),
-            Err(refused) => refuse(io.err, &refused),
-        },
+        Command::Migrate => {
+            let migrated = migrated(cli, io)
+                .await
+                .map(|layout| format!("the backend is at data layout {layout}"));
+            answered(io, migrated)
+        }
+        Command::Config {
+            command:
+                ConfigCommand::Check {
+                    no_secrets,
+                    with_backend,
+                },
+        } => {
+            let secrets = if *no_secrets {
+                Secrets::Skip
+            } else {
+                Secrets::Resolve
+            };
+            let reach = if *with_backend {
+                BackendReach::Contact
+            } else {
+                BackendReach::Skip
+            };
+            let checked = config_check::check(&cli.config, secrets, reach, &io.secrets)
+                .await
+                .map(|()| format!("the cluster config at {} holds", cli.config.display()));
+            answered(io, checked)
+        }
+        Command::Keygen { kind, algorithm } => {
+            answered(io, keygen::keys_document(*kind, *algorithm))
+        }
         Command::Secret {
             command: SecretCommand::Hash,
-        } => match secret_hash::hash_from(io.input) {
-            Ok(hash) => printed(io, &hash),
-            Err(refused) => refuse(io.err, &refused),
-        },
+        } => {
+            let hashed = secret_hash::hash_from(io.input);
+            answered(io, hashed)
+        }
         Command::Version => {
             let release = version::binary_release();
             let report = version::report(
