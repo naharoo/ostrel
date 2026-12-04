@@ -105,3 +105,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0078](0078-grpc-edge-for-callers.md) | The gRPC edge for callers: frames, statuses and the shape of the Gateway service | Proposed |
 | [0079](0079-grpc-edge-for-responders.md) | The gRPC edge for responders: the Session, its identity and what a claim can carry | Proposed |
 | [0080](0080-rust-sdk-caller-runtime.md) | The Rust SDK's caller runtime: what it never resubmits, and the waits it makes | Proposed |
+| [0081](0081-rust-codegen-protoc-gen-ostrel.md) | Rust codegen: what `protoc-gen-ostrel` writes, and what it refuses | Proposed |
