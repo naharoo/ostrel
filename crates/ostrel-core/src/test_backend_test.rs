@@ -111,10 +111,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
         )
     );
     refuses!(backend, read(&stream, 0, 1));
-    refuses!(
-        backend,
-        claim_expired(ExpiryKind::CallDeadline, 1, Duration::from_secs(30))
-    );
     refuses!(backend, sweep(SweepKind::Calls, 1));
     refuses!(backend, subscribe(&[Channel::Contracts]));
     refuses!(backend, unsubscribe(&[Channel::Contracts]));
@@ -741,6 +737,150 @@ async fn the_fake_refuses_a_resolution_of_something_other_than_a_pre_claim_outco
         );
     }
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+/// How long the claims of these tests hide an entry for.
+const CLAIM_TTL: Duration = Duration::from_secs(30);
+
+#[tokio::test]
+async fn the_fake_claims_the_due_entries_of_one_kind_earliest_first() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let first = dispatchable_call();
+    backend.admit(first.clone()).await.unwrap();
+    clock.advance(Duration::from_secs(1)).unwrap();
+    let second = dispatchable_call();
+    backend.admit(second.clone()).await.unwrap();
+    clock.advance(Duration::from_secs(5)).unwrap();
+
+    let claimed = backend
+        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        claimed
+            .iter()
+            .map(|entry| entry.subject().clone())
+            .collect::<Vec<_>>(),
+        vec![
+            ExpirySubject::Call(first.call_id),
+            ExpirySubject::Call(second.call_id),
+        ]
+    );
+    assert!(
+        claimed
+            .iter()
+            .all(|entry| entry.kind() == ExpiryKind::Dispatch)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_hides_a_claimed_entry_for_the_claim_ttl() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    clock.advance(Duration::from_secs(5)).unwrap();
+    let claimed = backend
+        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    let while_hidden = backend
+        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    clock.advance(CLAIM_TTL).unwrap();
+    let after_the_claim_ttl = backend
+        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(while_hidden, Vec::new());
+    assert_eq!(
+        after_the_claim_ttl, claimed,
+        "an entry whose claimer never finished comes due again"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_claims_at_most_a_batch_of_entries() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    backend.admit(dispatchable_call()).await.unwrap();
+    backend.admit(dispatchable_call()).await.unwrap();
+    clock.advance(Duration::from_secs(5)).unwrap();
+
+    let claimed = backend
+        .claim_expired(ExpiryKind::Dispatch, 1, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert_eq!(claimed.len(), 1);
+}
+
+#[tokio::test]
+async fn the_fake_claims_no_entry_that_is_not_due_and_none_of_another_kind() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    backend.admit(dispatchable_call()).await.unwrap();
+
+    let dispatch = backend
+        .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(5)).unwrap();
+    let queue = backend
+        .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+        .await
+        .unwrap();
+
+    assert_eq!(dispatch, Vec::new(), "the dispatch grace has not passed");
+    assert_eq!(queue, Vec::new(), "no invocation was ever enqueued");
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_claim_of_no_entry_and_one_that_cannot_be_hidden() {
+    let backend = FakeBackend::new(backend_clock());
+
+    let batchless = backend
+        .claim_expired(ExpiryKind::Dispatch, 0, CLAIM_TTL)
+        .await;
+    let endless = backend
+        .claim_expired(ExpiryKind::Dispatch, 1, Duration::MAX)
+        .await;
+
+    assert!(
+        matches!(batchless, Err(BackendError::Invalid { .. })),
+        "{batchless:?}"
+    );
+    assert!(
+        matches!(endless, Err(BackendError::Invalid { .. })),
+        "{endless:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_fails_the_claims_of_expired_entries_a_test_makes_fail() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.fail(FailingMethod::ClaimExpired, 1);
+
+    let failed = backend
+        .claim_expired(ExpiryKind::Dispatch, 1, CLAIM_TTL)
+        .await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert!(
+        backend
+            .claim_expired(ExpiryKind::Dispatch, 1, CLAIM_TTL)
+            .await
+            .is_ok()
+    );
 }
 
 fn attempt_lost(attempt: &AttemptRef) -> Resolve {

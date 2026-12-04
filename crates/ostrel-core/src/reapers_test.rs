@@ -1,0 +1,800 @@
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
+
+use ostrel_auth::authz::AuthzDefaultRules;
+use ostrel_auth::cel::CelCompiler;
+use ostrel_backend::types::{
+    CallSelector, CallState, CancelRequest, Channel, Event, Expired, ExpiryId, ExpirySubject,
+    NodeInfo,
+};
+use ostrel_backend::{Backend as _, BackendError, Clock as _, ManualClock};
+use ostrel_config::HousekeepingConfig;
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+
+use super::*;
+use crate::attachments::{Attachment, Attachments, Finished};
+use crate::call_authz::CallAuthz;
+use crate::call_deadline::DeadlineReached;
+use crate::dispatch::{Dispatched, PreClaimOutcome, QueueExpiry};
+use crate::jitter::IntervalJitter;
+use crate::node_clock::NodeClock;
+use crate::node_lease::{LEASE_TTL, NodeLease};
+use crate::stop_grace::StopGraceEnded;
+use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
+use crate::test_support::{
+    CREATE, CallFixture, CallSettings, authz_defaults, cel_compiler, config, local_clock, op,
+};
+
+/// The dispatch grace of the fixture's call, after which its watchdog is due.
+const DISPATCH_GRACE: Duration = Duration::from_secs(5);
+/// The claim grace a dispatch gives a queued invocation, after which its queue expiry is due.
+const CLAIM_GRACE: Duration = Duration::from_secs(5);
+/// Past the 30 s deadline of the fixture's call.
+const PAST_THE_DEADLINE: Duration = Duration::from_secs(31);
+/// Past the 30 s lease the fixture's responder claimed its attempt with.
+const PAST_THE_LEASE: Duration = Duration::from_secs(31);
+/// The stop grace of a call the fixtures bound.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// A call whose timeout outlives the lease of the attempt the fixture's responder claimed.
+const OUTLIVES_THE_LEASE: CallSettings = CallSettings {
+    timeout: Duration::from_secs(120),
+    stop_grace: None,
+    result_retention: Duration::from_secs(3600),
+};
+
+fn housekeeping() -> HousekeepingConfig {
+    config().housekeeping
+}
+
+/// A draw that always answers the first candidate group.
+fn first_group() -> GroupDraw<'static> {
+    GroupDraw { below: &|_bound| 0 }
+}
+
+/// A jitter that always answers the shortest wait, a fifth less than the interval.
+fn shortest() -> IntervalJitter<'static> {
+    IntervalJitter { below: &|_bound| 0 }
+}
+
+/// A jitter that always answers the longest wait, a fifth more than the interval.
+fn longest() -> IntervalJitter<'static> {
+    IntervalJitter {
+        below: &|bound| bound.get() - 1,
+    }
+}
+
+/// A node reaping the entries of the Backend its call lives in.
+struct Node {
+    fixture: CallFixture,
+    clock: NodeClock,
+    /// The node's own clock, which moves with the Backend's so the node reads the same instant.
+    local: Arc<ManualClock>,
+    cel: CelCompiler,
+    defaults: AuthzDefaultRules,
+}
+
+impl Node {
+    async fn of(fixture: CallFixture) -> Self {
+        let local = local_clock();
+        let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &fixture.backend)
+            .await
+            .expect("the fake Backend answers its time");
+        fixture.backend.take_calls();
+        Self {
+            fixture,
+            clock,
+            local,
+            cel: cel_compiler(),
+            defaults: authz_defaults(),
+        }
+    }
+
+    async fn admitted(settings: CallSettings) -> Self {
+        Self::of(CallFixture::admitted(settings).await).await
+    }
+
+    async fn running(settings: CallSettings) -> Self {
+        Self::of(CallFixture::running(settings).await).await
+    }
+
+    /// A node whose watchdog enqueued the call's invocation, so its queue expiry is a claim grace from then
+    /// and comes before the call's own deadline.
+    async fn queued() -> Self {
+        let node = Self::admitted(CallSettings::default()).await;
+        node.advance(DISPATCH_GRACE);
+        let dispatched = node
+            .reapers()
+            .pass(ExpiryKind::Dispatch)
+            .await
+            .expect("the watchdog dispatches the call");
+        assert_eq!(dispatched.claimed, 1);
+        node.fixture.backend.take_calls();
+        node
+    }
+
+    fn reapers(&self) -> Reapers<'_> {
+        self.reaping(&housekeeping(), shortest())
+    }
+
+    fn reaping<'a>(
+        &'a self,
+        housekeeping: &HousekeepingConfig,
+        jitter: IntervalJitter<'a>,
+    ) -> Reapers<'a> {
+        Reapers::new(
+            &self.fixture.backend,
+            Dispatcher::new(
+                &self.fixture.backend,
+                &self.clock,
+                housekeeping,
+                first_group(),
+            ),
+            housekeeping,
+            jitter,
+        )
+    }
+
+    fn call_id(&self) -> CallId {
+        self.fixture.call_id
+    }
+
+    fn outcome(&self) -> Option<Outcome> {
+        self.fixture.backend.outcome_of(&self.call_id())
+    }
+
+    fn state(&self) -> Option<CallState> {
+        self.fixture.backend.state_of(&self.call_id())
+    }
+
+    /// Moves Backend time on, and the node's own with it, so the node reads the same instant.
+    fn advance(&self, by: Duration) {
+        self.fixture
+            .clock
+            .advance(by)
+            .expect("the test clock stays in range");
+        self.local
+            .advance(by)
+            .expect("the test clock stays in range");
+    }
+
+    /// Cancels the call in the Backend, which stops its attempt with `CANCELLED` pending.
+    async fn cancel(&self) {
+        self.fixture
+            .backend
+            .cancel(
+                CallSelector::CallId(self.call_id()),
+                CancelRequest {
+                    reason: "the caller went away".to_owned(),
+                    by: "orders-app".to_owned(),
+                },
+            )
+            .await
+            .expect("the fake Backend takes the cancel");
+        self.fixture.backend.take_calls();
+    }
+
+    /// The entry of `kind` about the call, as a reaper claims it.
+    async fn claim(&self, kind: ExpiryKind) -> Vec<Expired> {
+        self.fixture
+            .backend
+            .claim_expired(kind, housekeeping().reaper_batch, CLAIM_TTL)
+            .await
+            .expect("the fake Backend answers the claim")
+    }
+
+    /// How many claims of due entries the Backend received.
+    fn claims(&self) -> usize {
+        self.fixture
+            .backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::ClaimExpired { .. }))
+            .count()
+    }
+}
+
+fn outcome_of(code: OutcomeCode, executed: Executed, attempts: u32, call_id: CallId) -> Outcome {
+    Outcome {
+        code: code.into(),
+        executed: executed.into(),
+        attempts,
+        call_id: call_id.to_string(),
+        ..Outcome::default()
+    }
+}
+
+#[test]
+fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
+    assert_eq!(
+        Reapers::KINDS,
+        [
+            ExpiryKind::NodeLease,
+            ExpiryKind::Dispatch,
+            ExpiryKind::AttemptLease,
+            ExpiryKind::StopGrace,
+            ExpiryKind::Queue,
+            ExpiryKind::CallDeadline,
+        ]
+    );
+    assert_eq!(
+        ExpiryKind::ALL
+            .into_iter()
+            .filter(|kind| !Reapers::KINDS.contains(kind))
+            .collect::<Vec<_>>(),
+        vec![
+            ExpiryKind::AttemptTimeout,
+            ExpiryKind::Progress,
+            ExpiryKind::Wait,
+            ExpiryKind::RetryDue,
+            ExpiryKind::StreamIdle,
+        ],
+        "an attempt timeout, a progress interval, a wait for a responder, a retry and a stream's idle time \
+         need policies the core loop does not serve"
+    );
+}
+
+#[tokio::test]
+async fn the_dispatch_reaper_dispatches_a_call_whose_admitting_node_never_did() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(DISPATCH_GRACE);
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::Dispatch)
+        .await
+        .expect("the reaper claims the due watchdog");
+
+    assert_eq!(
+        pass,
+        ReaperPass {
+            kind: ExpiryKind::Dispatch,
+            claimed: 1,
+            failed: 0,
+        }
+    );
+    assert_eq!(node.state(), Some(CallState::Queued));
+    assert_eq!(
+        node.fixture.call_entry(ExpiryKind::Dispatch),
+        None,
+        "the dispatch removes the watchdog itself"
+    );
+    assert!(
+        node.fixture.attempt_entry(ExpiryKind::Queue).is_some(),
+        "the queued invocation has an expiry of its own now"
+    );
+}
+
+#[tokio::test]
+async fn the_queue_reaper_ends_the_attempt_of_an_invocation_nobody_claimed() {
+    let node = Node::queued().await;
+    node.advance(CLAIM_GRACE);
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::Queue)
+        .await
+        .expect("the reaper claims the due queue expiry");
+
+    assert_eq!(pass.claimed, 1);
+    assert_eq!(pass.failed, 0);
+    assert_eq!(
+        node.outcome(),
+        Some(outcome_of(
+            OutcomeCode::Overloaded,
+            Executed::No,
+            1,
+            node.call_id()
+        )),
+        "a group that could have claimed it has a live registration"
+    );
+    assert_eq!(node.fixture.attempt_entry(ExpiryKind::Queue), None);
+}
+
+#[tokio::test]
+async fn the_call_deadline_reaper_ends_a_call_at_its_deadline() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the reaper claims the due deadline");
+
+    assert_eq!(pass.claimed, 1);
+    assert_eq!(
+        node.outcome(),
+        Some(outcome_of(
+            OutcomeCode::DeadlineExceeded,
+            Executed::No,
+            0,
+            node.call_id()
+        ))
+    );
+    assert_eq!(node.fixture.call_entry(ExpiryKind::CallDeadline), None);
+}
+
+#[tokio::test]
+async fn the_attempt_lease_reaper_ends_an_attempt_whose_responder_went_away() {
+    let node = Node::running(OUTLIVES_THE_LEASE).await;
+    node.advance(PAST_THE_LEASE);
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::AttemptLease)
+        .await
+        .expect("the reaper claims the due lease");
+
+    assert_eq!(pass.claimed, 1);
+    assert_eq!(
+        node.outcome(),
+        Some(outcome_of(
+            OutcomeCode::ResponderLost,
+            Executed::Unknown,
+            1,
+            node.call_id()
+        ))
+    );
+    assert_eq!(node.fixture.attempt_entry(ExpiryKind::AttemptLease), None);
+}
+
+#[tokio::test]
+async fn the_stop_grace_reaper_gives_up_on_an_attempt_that_kept_running() {
+    let node = Node::running(CallSettings {
+        stop_grace: Some(STOP_GRACE),
+        ..CallSettings::default()
+    })
+    .await;
+    node.cancel().await;
+    node.advance(STOP_GRACE);
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::StopGrace)
+        .await
+        .expect("the reaper claims the due stop grace");
+
+    assert_eq!(pass.claimed, 1);
+    assert_eq!(
+        node.outcome().map(|outcome| outcome.code()),
+        Some(OutcomeCode::Cancelled),
+        "the outcome the cancel decided becomes final when the attempt is given up"
+    );
+    assert_eq!(node.fixture.attempt_entry(ExpiryKind::StopGrace), None);
+}
+
+#[tokio::test]
+async fn the_node_lease_reaper_gives_up_the_lease_of_a_node_that_stopped_heartbeating() {
+    let node = Node::admitted(CallSettings::default()).await;
+    let dead = NodeInfo {
+        node_id: NodeId::generate(),
+        version: "0.1.0".to_owned(),
+        started_at: node.fixture.clock.now(),
+    };
+    NodeLease::new(&node.fixture.backend, dead.clone())
+        .renew()
+        .await
+        .expect("the fake Backend takes the heartbeat");
+    node.advance(LEASE_TTL);
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::NodeLease)
+        .await
+        .expect("the reaper claims the due lease");
+
+    assert_eq!(pass.claimed, 1);
+    assert_eq!(pass.failed, 0);
+    assert_eq!(
+        node.fixture
+            .backend
+            .expiry_entry(ExpiryKind::NodeLease, &ExpirySubject::Node(dead.node_id)),
+        None,
+        "the lease of a node nobody renews is acknowledged away"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_claims_at_most_the_reaper_batch_and_hides_what_it_claimed() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.fixture
+        .backend
+        .admit(crate::test_support::new_call(
+            CallSettings::default(),
+            node.fixture.clock.now(),
+        ))
+        .await
+        .expect("the second test call is admitted");
+    node.advance(PAST_THE_DEADLINE);
+    let batching = HousekeepingConfig {
+        reaper_batch: 1,
+        ..housekeeping()
+    };
+
+    let first = node
+        .reaping(&batching, shortest())
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the reaper claims one of the two due deadlines");
+    let second = node
+        .reaping(&batching, shortest())
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the reaper claims the other");
+    let third = node
+        .reaping(&batching, shortest())
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("both deadlines are handled");
+
+    assert_eq!(first.claimed, 1);
+    assert_eq!(second.claimed, 1);
+    assert_eq!(third.claimed, 0, "a handled entry is gone, not re-claimed");
+}
+
+#[tokio::test]
+async fn an_entry_a_claim_hides_is_left_to_the_reaper_that_claimed_it() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    let claimed = node.claim(ExpiryKind::CallDeadline).await;
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the reaper claims nothing");
+
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(pass.claimed, 0, "no two reapers handle one entry at once");
+    assert_eq!(node.state(), Some(CallState::Admitted));
+}
+
+#[tokio::test]
+async fn an_entry_whose_reaper_died_comes_due_again_after_the_claim_ttl() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    let claimed = node.claim(ExpiryKind::CallDeadline).await;
+
+    node.advance(CLAIM_TTL);
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the entry is claimable again");
+
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(pass.claimed, 1);
+    assert_eq!(pass.failed, 0);
+    assert_eq!(
+        node.outcome(),
+        Some(outcome_of(
+            OutcomeCode::DeadlineExceeded,
+            Executed::No,
+            0,
+            node.call_id()
+        )),
+        "the node that picks the entry up carries the transition out"
+    );
+}
+
+#[test]
+fn two_reapers_racing_over_one_entry_make_one_transition() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a test runtime starts");
+    let fixture = runtime.block_on(CallFixture::admitted(CallSettings::default()));
+    fixture
+        .clock
+        .advance(PAST_THE_DEADLINE)
+        .expect("the test clock stays in range");
+    let claimed = runtime.block_on(async {
+        let first = fixture
+            .backend
+            .claim_expired(ExpiryKind::CallDeadline, 1, CLAIM_TTL)
+            .await
+            .expect("the first node claims the due deadline");
+        fixture
+            .clock
+            .advance(CLAIM_TTL)
+            .expect("the test clock stays in range");
+        let second = fixture
+            .backend
+            .claim_expired(ExpiryKind::CallDeadline, 1, CLAIM_TTL)
+            .await
+            .expect("the second node claims it after the claim ttl");
+        assert_eq!(first, second, "both nodes hold the same entry");
+        second
+    });
+    assert_eq!(claimed.len(), 1, "the call has one deadline entry");
+    let start = Barrier::new(2);
+
+    let handled: Vec<Handled> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .build()
+                        .expect("a reaper runtime starts");
+                    runtime.block_on(async {
+                        let local = local_clock();
+                        let clock = NodeClock::sync(local as Arc<dyn Clock>, &fixture.backend)
+                            .await
+                            .expect("the fake Backend answers its time");
+                        let reapers = Reapers::new(
+                            &fixture.backend,
+                            Dispatcher::new(
+                                &fixture.backend,
+                                &clock,
+                                &housekeeping(),
+                                first_group(),
+                            ),
+                            &housekeeping(),
+                            shortest(),
+                        );
+                        start.wait();
+                        reapers.handle(&claimed[0]).await
+                    })
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| {
+                thread
+                    .join()
+                    .expect("the reaper thread finishes")
+                    .expect("the reaper handles the entry")
+            })
+            .collect()
+    });
+
+    assert_eq!(
+        handled
+            .iter()
+            .filter(|handled| **handled == Handled::DeadlineReached(DeadlineReached::Applied))
+            .count(),
+        1,
+        "the Backend owns the atomicity: {handled:?}"
+    );
+    assert_eq!(
+        handled
+            .iter()
+            .filter(|handled| **handled == Handled::DeadlineReached(DeadlineReached::Stale))
+            .count(),
+        1,
+        "the reaper that lost is told so: {handled:?}"
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .outcome_of(&fixture.call_id)
+            .map(|outcome| outcome.code()),
+        Some(OutcomeCode::DeadlineExceeded)
+    );
+    assert_eq!(
+        fixture.backend.expiry_entry(
+            ExpiryKind::CallDeadline,
+            &ExpirySubject::Call(fixture.call_id)
+        ),
+        None,
+        "the entry is gone, whichever node removed it"
+    );
+}
+
+#[tokio::test]
+async fn every_expiry_kind_outside_the_core_loop_is_refused() {
+    let node = Node::running(OUTLIVES_THE_LEASE).await;
+    let id = ExpiryId::try_from("entry-1").expect("the test entry id is not empty");
+    let attempt = ExpirySubject::Attempt(node.fixture.attempt.clone());
+    let call = ExpirySubject::Call(node.call_id());
+    let branch = ExpirySubject::Branch {
+        call_id: node.call_id(),
+        branch: Branch::Unicast,
+    };
+
+    for (kind, subject) in [
+        (ExpiryKind::AttemptTimeout, attempt.clone()),
+        (ExpiryKind::Progress, attempt),
+        (ExpiryKind::Wait, call.clone()),
+        (ExpiryKind::StreamIdle, call),
+        (ExpiryKind::RetryDue, branch),
+    ] {
+        let entry = Expired::new(id.clone(), kind, subject).expect("the subject matches the kind");
+
+        let refused = node.reapers().handle(&entry).await;
+
+        assert!(
+            matches!(refused, Err(ReaperError::OutsideTheCoreLoop { kind: refused }) if refused == kind),
+            "{kind}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        node.state(),
+        Some(CallState::Running),
+        "nothing was touched"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_counts_the_entry_it_could_not_handle_and_handles_the_rest() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.fixture
+        .backend
+        .admit(crate::test_support::new_call(
+            CallSettings::default(),
+            node.fixture.clock.now(),
+        ))
+        .await
+        .expect("the second test call is admitted");
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .script_resolves([crate::test_backend::TransitionReply::NotExecuted]);
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the claim itself succeeded");
+
+    assert_eq!(
+        pass,
+        ReaperPass {
+            kind: ExpiryKind::CallDeadline,
+            claimed: 2,
+            failed: 1,
+        },
+        "one entry's transition failed; the other was handled"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_the_backend_refused_is_reported() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.fixture.backend.fail(FailingMethod::ClaimExpired, 1);
+
+    let failed = node.reapers().pass(ExpiryKind::CallDeadline).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_reaper_whose_batch_is_zero_is_refused_by_the_backend() {
+    let node = Node::admitted(CallSettings::default()).await;
+    let batchless = HousekeepingConfig {
+        reaper_batch: 0,
+        ..housekeeping()
+    };
+
+    let failed = node
+        .reaping(&batchless, shortest())
+        .pass(ExpiryKind::CallDeadline)
+        .await;
+
+    assert!(
+        matches!(failed, Err(BackendError::Invalid { .. })),
+        "{failed:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_passes_once_a_jittered_interval() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+
+    node.reapers()
+        .run_until(
+            ExpiryKind::CallDeadline,
+            tokio::time::sleep(Duration::from_millis(900)),
+        )
+        .await;
+
+    assert_eq!(
+        node.claims(),
+        1,
+        "one pass, a fifth of the one second interval early"
+    );
+    assert_eq!(node.state(), Some(CallState::Completed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_reapers_with_different_jitters_do_not_pass_together() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+
+    node.reaping(&housekeeping(), longest())
+        .run_until(
+            ExpiryKind::CallDeadline,
+            tokio::time::sleep(Duration::from_millis(900)),
+        )
+        .await;
+
+    assert_eq!(
+        node.claims(),
+        0,
+        "this reaper's wait is a fifth of the interval late, so it has not passed where the other had"
+    );
+    assert_eq!(node.state(), Some(CallState::Admitted));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_told_to_stop_leaves_what_it_claimed_to_the_next_one() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    let claimed = node.claim(ExpiryKind::CallDeadline).await;
+
+    node.reapers()
+        .run_until(
+            ExpiryKind::CallDeadline,
+            tokio::time::sleep(Duration::from_millis(900)),
+        )
+        .await;
+
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(
+        node.state(),
+        Some(CallState::Admitted),
+        "the entry the node that stopped had claimed is still hidden"
+    );
+    node.advance(CLAIM_TTL);
+    let after = node
+        .reapers()
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the entry is claimable again");
+    assert_eq!(
+        after.claimed, 1,
+        "a shutdown leaves an entry exactly as a node that died does"
+    );
+    assert_eq!(node.state(), Some(CallState::Completed));
+}
+
+/// Moves both clocks on in `step`s for as long as the test runs, so that Backend time follows tokio's.
+async fn ticking(node: &Node, step: Duration) {
+    loop {
+        tokio::time::sleep(step).await;
+        node.advance(step);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_expiry_fires_and_a_waiting_party_converges_without_any_notification() {
+    let node = Node::admitted(CallSettings::default()).await;
+    assert!(
+        !node.fixture.backend.capabilities().notifications,
+        "the fake Backend publishes no notification at all"
+    );
+    let attachments = Attachments::new(
+        &node.fixture.backend,
+        &node.clock,
+        CallAuthz::new(&node.fixture.latest, &node.cel, &node.defaults),
+        &housekeeping(),
+    );
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    let reapers = node.reapers();
+
+    let answered: Option<Finished> = tokio::select! {
+        () = ticking(&node, Duration::from_millis(100)) => None,
+        () = reapers.run_until(ExpiryKind::Dispatch, std::future::pending()) => None,
+        () = reapers.run_until(ExpiryKind::Queue, std::future::pending()) => None,
+        () = reapers.run_until(ExpiryKind::CallDeadline, std::future::pending()) => None,
+        answer = attachments.wait(&attachment) => Some(answer.expect("the party is answered")),
+    };
+
+    assert_eq!(
+        answered.map(|finished| finished.outcome.code()),
+        Some(OutcomeCode::Overloaded),
+        "the watchdog dispatched the call and the queue expiry ended it, with nothing but polling"
+    );
+    assert_eq!(
+        node.fixture.backend.published(),
+        Vec::<(Channel, Event)>::new()
+    );
+}

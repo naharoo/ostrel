@@ -111,6 +111,11 @@ pub(crate) enum FakeCall {
     Result {
         call_id: CallId,
     },
+    ClaimExpired {
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    },
     AckExpired {
         kind: ExpiryKind,
         ids: Vec<ExpiryId>,
@@ -130,6 +135,7 @@ pub(crate) enum FailingMethod {
     Progress,
     Cancel,
     Call,
+    ClaimExpired,
     AckExpired,
 }
 
@@ -616,6 +622,50 @@ impl FakeBackend {
         if let Some((_, due_at)) = state.expiry.get_mut(&entry) {
             *due_at = (*due_at).min(now);
         }
+    }
+
+    /// `claim_expired` as the port specifies it: up to `batch` entries of `kind` that are due by Backend time,
+    /// earliest first, each re-scheduled to `claim_ttl` from now so that no other reaper sees it while this one
+    /// handles it, and so that it comes due again if the reaper never finishes.
+    fn apply_claim_expired(
+        &self,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::ClaimExpired) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if batch == 0 {
+            return Err(BackendError::Invalid {
+                detail: "a claim of expired entries needs a batch of at least one entry".to_owned(),
+            });
+        }
+        let hidden_until = expires_at(now, claim_ttl).map_err(|error| BackendError::Invalid {
+            detail: error.to_string(),
+        })?;
+        let mut due: Vec<(Ts, ExpiryId, ExpirySubject)> = state
+            .expiry
+            .iter()
+            .filter(|((entry_kind, _), (_, due_at))| *entry_kind == kind && *due_at <= now)
+            .map(|((_, subject), (id, due_at))| (*due_at, id.clone(), subject.clone()))
+            .collect();
+        due.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+        due.truncate(usize::try_from(batch).unwrap_or(usize::MAX));
+        for (_, id, subject) in &due {
+            state
+                .expiry
+                .insert((kind, subject.clone()), (id.clone(), hidden_until));
+        }
+        Ok(due
+            .into_iter()
+            .map(|(_, id, subject)| {
+                Expired::new(id, kind, subject)
+                    .expect("the index pairs a kind with its own subject")
+            })
+            .collect())
     }
 
     /// `members` as the port specifies it: one entry per group with live registrations serving the op, or the
@@ -1826,11 +1876,16 @@ impl Backend for FakeBackend {
 
     async fn claim_expired(
         &self,
-        _kind: ExpiryKind,
-        _batch: u32,
-        _claim_ttl: Duration,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        self.refused("claim_expired")
+        self.record(FakeCall::ClaimExpired {
+            kind,
+            batch,
+            claim_ttl,
+        });
+        self.apply_claim_expired(kind, batch, claim_ttl)
     }
 
     async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
