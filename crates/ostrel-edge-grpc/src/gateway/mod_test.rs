@@ -35,6 +35,127 @@ async fn authenticated<T>(message: T) -> Request<T> {
     request
 }
 
+/// An authenticated request that names the SDK it comes from.
+async fn of_sdk<T>(message: T, sdk: &str) -> Request<T> {
+    let mut request = authenticated(message).await;
+    request
+        .metadata_mut()
+        .insert("ostrel-sdk", sdk.parse().expect("a metadata value"));
+    request
+}
+
+#[tokio::test]
+async fn a_status_read_of_an_sdk_this_release_no_longer_serves_is_refused() {
+    let node = FakeNode::new();
+
+    let refusal = node
+        .service()
+        .get_call(
+            of_sdk(
+                GetCallRequest {
+                    call_id: CallId::generate().to_string(),
+                    include_result: false,
+                    on_behalf_of: String::new(),
+                },
+                "ostrel-java/1.2.0",
+            )
+            .await,
+        )
+        .await
+        .expect_err("an sdk below the window is refused");
+
+    assert_eq!(refusal.code(), Code::FailedPrecondition);
+    assert_eq!(
+        refusal.message(),
+        "the sdk of this request is older than this release of Ostrel serves"
+    );
+    assert!(
+        node.asked().looked_up.is_empty(),
+        "a refused question reads no call"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_of_an_sdk_this_release_no_longer_serves_is_refused() {
+    let node = FakeNode::new();
+
+    let refusal = node
+        .service()
+        .cancel(
+            of_sdk(
+                CancelRequest {
+                    selector: Some(cancel_request::Selector::CallId(
+                        CallId::generate().to_string(),
+                    )),
+                    reason: String::new(),
+                    on_behalf_of: String::new(),
+                },
+                "ostrel-java/1.2.0",
+            )
+            .await,
+        )
+        .await
+        .expect_err("an sdk below the window is refused");
+
+    assert_eq!(refusal.code(), Code::FailedPrecondition);
+    assert!(
+        node.asked().cancelled.is_empty(),
+        "a refused request cancels nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_status_read_of_a_deprecated_sdk_is_answered() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_look_up(Ok(running()));
+
+    let status = node
+        .service()
+        .get_call(
+            of_sdk(
+                GetCallRequest {
+                    call_id: call_id.to_string(),
+                    include_result: false,
+                    on_behalf_of: String::new(),
+                },
+                "ostrel-java/1.4.0",
+            )
+            .await,
+        )
+        .await
+        .expect("a deprecated sdk still reads a call")
+        .into_inner();
+
+    assert_eq!(status.call_id, call_id.to_string());
+}
+
+#[tokio::test]
+async fn a_status_read_of_an_sdk_this_node_cannot_read_is_answered() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_look_up(Ok(running()));
+
+    let status = node
+        .service()
+        .get_call(
+            of_sdk(
+                GetCallRequest {
+                    call_id: call_id.to_string(),
+                    include_result: false,
+                    on_behalf_of: String::new(),
+                },
+                "whatever",
+            )
+            .await,
+        )
+        .await
+        .expect("an unknown sdk still reads a call")
+        .into_inner();
+
+    assert_eq!(status.call_id, call_id.to_string());
+}
+
 #[tokio::test]
 async fn a_status_read_answers_where_the_call_stands() {
     let call_id = CallId::generate();

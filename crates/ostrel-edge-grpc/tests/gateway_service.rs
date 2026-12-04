@@ -21,7 +21,7 @@ use ostrel_auth::tenancy::TenantExpression;
 use ostrel_config::{
     AuthzDefaults, CelLimitsConfig, ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash,
     ClientSecretMethod, ConfigDuration, HostPort, KeepaliveConfig, ListenerConfig, ListenerKind,
-    SecretRef, SecretSource, TenancyConfig,
+    SdkConfig, SecretRef, SecretSource, TenancyConfig,
 };
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
@@ -29,6 +29,7 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{CallLookup, CallRefused, Finished, Waiting};
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::GroupSelection;
+use ostrel_core::sdk_support::{SdkVersion, SupportWindow};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::Drain;
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
@@ -36,7 +37,7 @@ use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, Executed, GetCallRequest, InvokeClientFrame, InvokeServerFrame, Item, Outcome,
-    OutcomeCode, invoke_client_frame, invoke_server_frame,
+    OutcomeCode, RejectReason, invoke_client_frame, invoke_server_frame,
 };
 use prost::Message as _;
 use tonic::Code;
@@ -57,6 +58,8 @@ const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
 const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
 const NOW: u64 = 1_800_000_000;
 const NODE: &str = "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+/// The release the fixture node runs, whose minor leaves room for the bands of the support window below it.
+const RELEASE: &str = "1.9.0";
 const OP: &str = "acme.orders.v1.Orders/Create";
 
 const GRPC_STATUS: &str = "grpc-status";
@@ -222,6 +225,7 @@ impl Node {
                 Arc::new(|| at(NOW)),
             ),
             drain: Drain::new().signal(),
+            sdks: SupportWindow::new(RELEASE.parse()?, &SdkConfig::default()),
             node_id: NODE.parse()?,
             keepalive_interval: Duration::from_secs(30),
         })
@@ -296,12 +300,26 @@ async fn call<M: prost::Message>(
     messages: &[M],
     token: Option<&str>,
 ) -> Fixture<Answer> {
+    of_sdk(service, method, messages, token, None).await
+}
+
+/// Calls one method of the served Gateway service, naming the SDK the RPC comes from.
+async fn of_sdk<M: prost::Message>(
+    service: GatewayService,
+    method: &str,
+    messages: &[M],
+    token: Option<&str>,
+    sdk: Option<&str>,
+) -> Fixture<Answer> {
     let mut request = Request::builder()
         .method("POST")
         .uri(format!("/ostrel.gateway.v1.Gateway/{method}"))
         .header(header::CONTENT_TYPE, GRPC_CONTENT_TYPE);
     if let Some(token) = token {
         request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    if let Some(sdk) = sdk {
+        request = request.header("ostrel-sdk", sdk);
     }
     let response = server(service)
         .oneshot(request.body(grpc_body(messages)?)?)
@@ -547,5 +565,83 @@ async fn the_gateway_serves_nothing_but_its_own_service() -> Fixture<()> {
     .await?;
 
     assert_eq!(answer.code, Code::Unimplemented);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_invoke_of_an_sdk_this_release_no_longer_serves_carries_a_final_frame() -> Fixture<()> {
+    let token = access_token().await?;
+    let node = Node {
+        admit: Some(Ok(admitted_call(CallId::generate())?)),
+        ..Node::default()
+    };
+
+    let answer = of_sdk(
+        node.service()?,
+        "Invoke",
+        &[header(create())],
+        Some(&token),
+        Some("ostrel-java/1.2.0"),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::Ok, "a refused sdk is a completed rpc");
+    let frames = answer.frames()?;
+    assert_eq!(frames.len(), 1, "a final frame, with no accepted");
+    let Some(invoke_server_frame::Frame::Final(ending)) = &frames[0].frame else {
+        panic!("the only frame is final, got {:?}", frames[0]);
+    };
+    let outcome = ending.outcome.clone().ok_or("the final frame has no outcome")?;
+    assert_eq!(outcome.code(), OutcomeCode::Rejected);
+    assert_eq!(outcome.reject_reason(), RejectReason::SdkUnsupported);
+    assert_eq!(
+        outcome.detail,
+        "the sdk of this request is older than this release of Ostrel serves"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_attach_of_an_sdk_this_release_no_longer_serves_carries_a_final_frame() -> Fixture<()> {
+    let token = access_token().await?;
+
+    let answer = of_sdk(
+        Node::default().service()?,
+        "Attach",
+        &[header(create())],
+        Some(&token),
+        Some("ostrel-java/1.2.0"),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::Ok);
+    assert_eq!(answer.frames()?.len(), 1, "a final frame, with no accepted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_invoke_of_a_deprecated_sdk_runs() -> Fixture<()> {
+    let call_id = CallId::generate();
+    let token = access_token().await?;
+    let node = Node {
+        admit: Some(Ok(admitted_call(call_id)?)),
+        poll: Some(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "the response".into(),
+        })),
+        look_up: None,
+    };
+
+    let answer = of_sdk(
+        node.service()?,
+        "Invoke",
+        &[header(create())],
+        Some(&token),
+        Some("ostrel-java/1.4.0"),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::Ok);
+    assert_eq!(answer.frames()?.len(), 2, "accepted, then final");
     Ok(())
 }

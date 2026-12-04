@@ -12,7 +12,7 @@ use ostrel_auth::client::{ClientSecret, TokenEndpointLimits, TokenRequest};
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_config::{
     AuthzDefaults, CelLimitsConfig, HostPort, HousekeepingConfig, KeepaliveConfig, ListenerConfig,
-    ListenerKind, TenancyConfig,
+    ListenerKind, SdkConfig, TenancyConfig,
 };
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::AdmissionError;
@@ -20,6 +20,7 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, Waiting};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_core::dispatch::GroupSelection;
+use ostrel_core::sdk_support::SupportWindow;
 use ostrel_proto::identifiers::{CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use tonic::metadata::MetadataMap;
@@ -98,6 +99,14 @@ pub(crate) async fn access_token() -> String {
         .token
         .expose()
         .to_owned()
+}
+
+/// The support window of the fixture's release, whose minor leaves room for every band below it.
+pub(crate) fn support_window() -> SupportWindow {
+    SupportWindow::new(
+        "1.9.0".parse().expect("a version"),
+        &SdkConfig::default(),
+    )
 }
 
 pub(crate) fn node_id() -> NodeId {
@@ -279,6 +288,7 @@ impl FakeNode {
             calls: self.use_cases(),
             authentication: CallerAuthentication::new(listener(), caller_auth(), fixed_clock()),
             drain: self.drain.signal(),
+            sdks: support_window(),
             node_id: node_id(),
             keepalive_interval: self.keepalive_interval,
         }

@@ -13,6 +13,7 @@ pub mod node_lease;
 pub mod policy_snapshot;
 pub mod reapers;
 pub mod responders;
+pub mod sdk_support;
 pub mod stop_grace;
 pub mod subscriptions;
 pub mod supported_semantics;
