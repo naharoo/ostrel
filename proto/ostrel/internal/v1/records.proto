@@ -87,6 +87,7 @@ message PolicySnapshot {
   }
   message Collect {
     ostrel.Collect.Policy policy = 1;
+    // 0 unless the policy is QUORUM, which QUORUM_VALUE requires to carry a quorum of at least 1.
     uint32 quorum = 2;
   }
   message Stream {
@@ -101,6 +102,8 @@ message PolicySnapshot {
     string name = 1;
     ostrel.Quota.Kind kind = 2;
     string key = 3;                                   // CEL string expression
+    // The kind selects which limits a quota uses, and QUOTA_DEFINITION requires every limit its kind uses to
+    // be at least 1, so 0 here is a limit the kind does not use rather than a quota that allows nothing.
     double rate_per_second = 4;
     uint32 burst = 5;
     uint32 max_in_flight = 6;
