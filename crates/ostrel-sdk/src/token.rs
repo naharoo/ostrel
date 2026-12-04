@@ -36,6 +36,11 @@ impl AccessToken {
     pub fn expose(&self) -> &str {
         &self.0
     }
+
+    /// The token the endpoint issued, which it answered as text.
+    pub(crate) fn issued(token: String) -> Self {
+        Self(token)
+    }
 }
 
 impl fmt::Debug for AccessToken {
@@ -55,7 +60,7 @@ impl TokenForm {
     }
 
     /// The grant of a client that presents an assertion a platform projected for it.
-    fn federated(assertion: String, client_id: Option<&ClientId>) -> Self {
+    pub(crate) fn federated(assertion: String, client_id: Option<&ClientId>) -> Self {
         let mut fields = vec![
             (GRANT_TYPE, CLIENT_CREDENTIALS.to_owned()),
             (CLIENT_ASSERTION_TYPE, JWT_BEARER.to_owned()),
@@ -68,7 +73,7 @@ impl TokenForm {
     }
 
     /// The grant of a client that presents its own secret.
-    fn client_secret(client_id: &ClientId, secret: &str) -> Self {
+    pub(crate) fn client_secret(client_id: &ClientId, secret: &str) -> Self {
         Self(vec![
             (GRANT_TYPE, CLIENT_CREDENTIALS.to_owned()),
             (CLIENT_ID, client_id.as_str().to_owned()),
@@ -286,7 +291,7 @@ fn issued_token(answer: &EndpointAnswer) -> Result<(AccessToken, Duration), Toke
     if lifetime == 0 {
         return Err(TokenError::Malformed(MalformedTokenResponse::ZeroLifetime));
     }
-    Ok((AccessToken(token), Duration::from_secs(lifetime)))
+    Ok((AccessToken::issued(token), Duration::from_secs(lifetime)))
 }
 
 /// The refusal an RFC 6749 error response reports, or nothing when the body is not one.
