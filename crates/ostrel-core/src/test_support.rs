@@ -121,12 +121,14 @@ service Orders {
     option (ostrel.op) = { group_selection: { mode: PREFERRED, preferred: ["eu", "us"] } };
   }
   rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
+  rpc Reporting(CreateOrder) returns (Order) { option (ostrel.op) = { progress_interval: "5s" }; }
 }
 "#;
 
 /// The `acme.orders.v1` contract a responder registers for. Every op's options read, which the responder
 /// compatibility check needs of both contracts it compares. `Slow` exceeds the timeout cap and is therefore
-/// INVALID, `Watch` is a server-stream and `Patient` waits for a responder, so the core loop serves neither,
+/// INVALID, `Watch` is a server-stream, `Patient` waits for a responder and `Reporting` asks its handlers
+/// for progress, so the core loop serves none of the three,
 /// only `billing-app` may serve `Guarded`, and `Unservable`'s serve rule names a function no node has, so it
 /// no longer compiles.
 pub(crate) const SERVED_CONTRACT: &str = r#"
@@ -139,6 +141,7 @@ service Orders {
   rpc Watch(CreateOrder) returns (stream Order);
   rpc Slow(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m" }; }
   rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
+  rpc Reporting(CreateOrder) returns (Order) { option (ostrel.op) = { progress_interval: "5s" }; }
   rpc Guarded(CreateOrder) returns (Order) {
     option (ostrel.op) = { authz: { serve: "client.id == 'billing-app'" } };
   }

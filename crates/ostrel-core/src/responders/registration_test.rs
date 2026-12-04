@@ -21,6 +21,7 @@ const LOOKUP: &str = "acme.orders.v1.Orders/Lookup";
 const WATCH: &str = "acme.orders.v1.Orders/Watch";
 const SLOW: &str = "acme.orders.v1.Orders/Slow";
 const PATIENT: &str = "acme.orders.v1.Orders/Patient";
+const REPORTING: &str = "acme.orders.v1.Orders/Reporting";
 const GUARDED: &str = "acme.orders.v1.Orders/Guarded";
 
 /// A node holding the `SERVED_CONTRACT` revision, with the Backend it loaded it from.
@@ -462,6 +463,13 @@ async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
         &held,
     )
     .expect_err("an op that waits for a responder is not served yet");
+    let reporting = accept(
+        &fixture,
+        &request(&[REPORTING]),
+        &responder("orders-app"),
+        &held,
+    )
+    .expect_err("an op that asks its handlers for progress is not served yet");
 
     assert_eq!(
         streaming,
@@ -477,6 +485,18 @@ async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
             op: op(PATIENT),
             feature: UnsupportedFeature::WaitForResponder,
         }
+    );
+    assert_eq!(
+        reporting,
+        RegisterRefused::NotYetSupported {
+            op: op(REPORTING),
+            feature: UnsupportedFeature::ProgressRequirement,
+        }
+    );
+    assert_eq!(reporting.reason(), RejectReason::Unsupported);
+    assert_eq!(
+        reporting.violations(),
+        vec![format!("{REPORTING}: progress requirements are not supported yet")]
     );
 }
 
