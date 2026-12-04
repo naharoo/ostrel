@@ -1,8 +1,10 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError, OpId, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+
+use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
 use super::calls::NewCall;
 use super::contracts::RevisionNumber;
@@ -52,6 +54,16 @@ pub struct ValidatedCall {
     pub stop_grace: Option<Duration>,
     /// How long the call keeps its result once completed (`result_retention`); zero keeps none.
     pub result_retention: Duration,
+    /// The group a TARGETED call is pinned to; none when its op selects no target.
+    pub target_group: Option<GroupName>,
+}
+
+/// The group a call's record says it is pinned to, parsed once; `None` when the record names none.
+pub fn pinned_group(record: &CallRecordInit) -> Result<Option<GroupName>, GroupNameError> {
+    Some(record.pinned_group.as_str())
+        .filter(|group| !group.is_empty())
+        .map(GroupName::try_from)
+        .transpose()
 }
 
 /// Why a call's record does not describe the call it is admitted as.
@@ -77,6 +89,14 @@ pub enum CallRecordError {
     ZeroAttemptTimeout { call_id: CallId },
     #[error("the policy snapshot of call {call_id} has a zero progress interval")]
     ZeroProgressInterval { call_id: CallId },
+    #[error(
+        "the record of call {call_id} names pinned group {named:?}, which is not a group name: {error}"
+    )]
+    PinnedGroupNotAGroup {
+        call_id: CallId,
+        named: String,
+        error: GroupNameError,
+    },
     #[error("call {call_id} needs {feature}, which the Backend does not support yet")]
     Unsupported {
         call_id: CallId,
@@ -132,6 +152,12 @@ impl ValidatedCall {
             .map_err(|_zero| CallRecordError::ZeroAttemptTimeout { call_id })?;
         let progress_interval = timer(policy.progress_interval_ms)
             .map_err(|_zero| CallRecordError::ZeroProgressInterval { call_id })?;
+        let target_group =
+            pinned_group(record).map_err(|error| CallRecordError::PinnedGroupNotAGroup {
+                call_id,
+                named: record.pinned_group.clone(),
+                error,
+            })?;
         Ok(Self {
             revision,
             exchange_pattern,
@@ -141,6 +167,7 @@ impl ValidatedCall {
             stop_grace: Some(Duration::from_millis(record.stop_grace_ms))
                 .filter(|stop_grace| !stop_grace.is_zero()),
             result_retention: Duration::from_millis(policy.result_retention_ms),
+            target_group,
         })
     }
 }

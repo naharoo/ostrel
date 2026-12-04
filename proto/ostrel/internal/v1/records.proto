@@ -44,6 +44,7 @@ message CallRecordInit {
   ostrel.gateway.v1.TraceContext trace = 17;          // context of the call span
   string caller_node = 18;                            // node holding the original caller stream
   uint64 stop_grace_ms = 19;                          // copied from cluster config; 0 = unset
+  string pinned_group = 20;                           // the group a TARGETED call is pinned to; empty = none
 }
 
 // Custom metadata of a call, forwarded unchanged to responders.

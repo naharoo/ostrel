@@ -175,6 +175,7 @@ impl<'a> AdmissionPipeline<'a> {
         let call_id = CallId::generate();
         let new_call = self.new_call(
             &request, &op, &caller, &tightened, &snapshot, &metadata, scope, call_id, deadline,
+            &selection,
         );
         let budget = AdmitRetryBudget::new(ADMIT_TRIES, tightened.timeout);
         match admit_retry::admit_with_retries(self.backend, &new_call, budget, tightened.timeout)
@@ -244,6 +245,7 @@ impl<'a> AdmissionPipeline<'a> {
         scope: String,
         call_id: CallId,
         deadline: Ts,
+        selection: &GroupSelection,
     ) -> NewCall {
         let forward = ForwardBlob {
             client: Some(Identity {
@@ -282,6 +284,9 @@ impl<'a> AdmissionPipeline<'a> {
                 .housekeeping
                 .stop_grace
                 .map_or(0, |grace| milliseconds(grace.as_duration())),
+            pinned_group: selection
+                .pinned_group()
+                .map_or_else(String::new, GroupName::to_string),
         };
         NewCall {
             call_id,

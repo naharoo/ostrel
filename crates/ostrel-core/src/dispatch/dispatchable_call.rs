@@ -1,7 +1,9 @@
 //! A call as the dispatch needs it, whichever way the dispatch was reached.
 
-use ostrel_backend::types::{CallRecord, UnsupportedFeature};
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpId, OpIdError, Ts};
+use ostrel_backend::types::{CallRecord, UnsupportedFeature, pinned_group};
+use ostrel_proto::identifiers::{
+    AttemptNumber, Branch, CallId, GroupNameError, OpId, OpIdError, Ts,
+};
 use ostrel_proto::ostrel::Dispatch;
 
 use super::group_selection::{GroupSelection, GroupSelectionError};
@@ -31,6 +33,14 @@ pub enum NotDispatchable {
         call_id: CallId,
         named: String,
         error: OpIdError,
+    },
+    #[error(
+        "the record of call {call_id} names pinned group {named:?}, which is not a group name: {error}"
+    )]
+    PinnedGroupNotAGroup {
+        call_id: CallId,
+        named: String,
+        error: GroupNameError,
     },
     #[error("the record of call {call_id} has no policy snapshot")]
     NoPolicySnapshot { call_id: CallId },
@@ -93,11 +103,18 @@ impl DispatchableCall {
         if snapshot.wait_for_responder_ms != 0 {
             return Err(unsupported(UnsupportedFeature::Waiting));
         }
-        let selection = GroupSelection::of_snapshot(
+        let pinned =
+            pinned_group(&record.init).map_err(|error| NotDispatchable::PinnedGroupNotAGroup {
+                call_id,
+                named: record.init.pinned_group.clone(),
+                error,
+            })?;
+        let selection = GroupSelection::of_record(
             snapshot
                 .group_selection
                 .as_ref()
                 .ok_or(NotDispatchable::NoGroupSelection { call_id })?,
+            pinned,
         )
         .map_err(|error| NotDispatchable::GroupSelection { call_id, error })?;
         let branch = record

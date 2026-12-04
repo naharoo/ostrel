@@ -1,10 +1,11 @@
 //! The expiry of an invocation nobody claimed.
 
+use ostrel_backend::types::pinned_group;
 use ostrel_backend::types::{
     ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{AttemptRef, CallId, OpIdError};
+use ostrel_proto::identifiers::{AttemptRef, CallId, GroupNameError, OpIdError};
 
 use super::op_of;
 use super::pre_claim::PreClaimOutcome;
@@ -19,8 +20,9 @@ pub enum QueueExpiry {
     Stale,
 }
 
-/// Why the expiry of an invocation could not be handled. The entry stays due, so a reaper on any node handles
-/// it again.
+/// Why the expiry of an invocation could not be handled. The entry stays due in every case, so a reaper claims
+/// it again; only a Backend failure is worth another run, while a record no node can read leaves the outcome to
+/// the call's deadline.
 #[derive(Debug, thiserror::Error)]
 pub enum QueueExpiryError {
     #[error("the record of call {call_id} names op {named:?}, which is not an op id: {error}")]
@@ -29,12 +31,20 @@ pub enum QueueExpiryError {
         named: String,
         error: OpIdError,
     },
+    #[error(
+        "the record of call {call_id} names pinned group {named:?}, which is not a group name: {error}"
+    )]
+    PinnedGroupNotAGroup {
+        call_id: CallId,
+        named: String,
+        error: GroupNameError,
+    },
     #[error(transparent)]
     Backend(#[from] BackendError),
 }
 
-/// Ends the attempt of an invocation nobody claimed before its queue expiry, with `OVERLOADED` while the op has
-/// a live registration and `NO_RESPONDERS` otherwise. The Backend answers `Stale` once its clock has reached
+/// Ends the attempt of an invocation nobody claimed before its queue expiry, with the pre-claim outcome of the
+/// groups it could have been claimed from. The Backend answers `Stale` once its clock has reached
 /// the call's deadline, which keeps a redelivery whose queue expiry is the deadline from deciding the outcome
 /// twice.
 pub async fn expire_unclaimed(
@@ -51,7 +61,14 @@ pub async fn expire_unclaimed(
         named: record.init.op_id.clone(),
         error,
     })?;
-    let outcome = PreClaimOutcome::unclaimed(&backend.members(&op).await?);
+    let pinned =
+        pinned_group(&record.init).map_err(|error| QueueExpiryError::PinnedGroupNotAGroup {
+            call_id,
+            named: record.init.pinned_group.clone(),
+            error,
+        })?;
+    let members = backend.members(&op).await?;
+    let outcome = PreClaimOutcome::unclaimed(&members, pinned.as_ref());
     let expired = Resolve {
         reason: ResolveReason::QueueExpired {
             outcome: outcome.outcome(),

@@ -27,6 +27,7 @@ ostrel.internal.v1.CallRecordInit.forward = 15 singular TYPE_BYTES
 ostrel.internal.v1.CallRecordInit.idempotency_key = 13 singular TYPE_STRING
 ostrel.internal.v1.CallRecordInit.metadata = 16 singular TYPE_BYTES
 ostrel.internal.v1.CallRecordInit.op_id = 2 singular TYPE_STRING
+ostrel.internal.v1.CallRecordInit.pinned_group = 20 singular TYPE_STRING
 ostrel.internal.v1.CallRecordInit.policy = 7 singular .ostrel.internal.v1.PolicySnapshot
 ostrel.internal.v1.CallRecordInit.request = 14 singular TYPE_BYTES
 ostrel.internal.v1.CallRecordInit.revision = 4 singular TYPE_UINT32
