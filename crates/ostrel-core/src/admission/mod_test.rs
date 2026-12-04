@@ -373,7 +373,13 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Contracts { .. }
             | FakeCall::Revision { .. }
             | FakeCall::Members { .. }
+            | FakeCall::Register(_)
+            | FakeCall::Renew { .. }
+            | FakeCall::Deregister { .. }
             | FakeCall::Dispatch { .. }
+            | FakeCall::ClaimInvocations(_)
+            | FakeCall::Complete { .. }
+            | FakeCall::Progress(_)
             | FakeCall::Resolve(_)
             | FakeCall::Call { .. }
             | FakeCall::AckExpired { .. }

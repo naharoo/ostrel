@@ -1,0 +1,745 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    ClaimId, ClaimRequest, Completion, DispatchSpec, ExpiryKind, ExpirySubject, NewCall,
+    Registration, Target,
+};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, RegId, Ts};
+use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
+use prost::Message as _;
+use prost_reflect::{DescriptorPool, DynamicMessage, Value};
+
+use ostrel_backend::BackendError;
+
+use super::*;
+use crate::responders::result::{INVALID_RESPONSE, UNDECLARED_ERROR};
+use crate::test_backend::{CompleteReply, FailingMethod, FakeBackend};
+use crate::test_support::{
+    LOCAL_START_MICROS, SERVED_CONTRACT, backend_clock, orders_revision, synced_revisions,
+};
+
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+const OUT_OF_STOCK: &str = "acme.orders.v1.OutOfStock";
+const ORDER: &str = "acme.orders.v1.Order";
+const LEASE_TTL: Duration = Duration::from_secs(30);
+
+/// A node whose responder claimed the attempt of one call of `Create`.
+struct Fixture {
+    backend: FakeBackend,
+    latest: Arc<LatestRevisions>,
+    session: SessionId,
+    attempt: AttemptRef,
+    call_id: CallId,
+}
+
+fn session(name: &str) -> SessionId {
+    SessionId::try_from(name).expect("the test session id is not empty")
+}
+
+/// A call of `Create` whose snapshot declares `OutOfStock` and allows the `max_attempts` attempts.
+fn new_call(max_attempts: u32, max_response_bytes: u64) -> NewCall {
+    let call_id = CallId::generate();
+    NewCall {
+        call_id,
+        op: CREATE.parse().expect("the test op id is valid"),
+        record: CallRecordInit {
+            call_id: call_id.to_string(),
+            op_id: CREATE.to_owned(),
+            contract: "acme.orders.v1".to_owned(),
+            revision: 1,
+            exchange_pattern: ExchangePattern::RequestResponse.into(),
+            policy: Some(PolicySnapshot {
+                dispatch: Dispatch::Unicast.into(),
+                errors: vec![OUT_OF_STOCK.to_owned()],
+                max_response_bytes,
+                retry: Some(policy_snapshot::Retry {
+                    max_attempts,
+                    ..policy_snapshot::Retry::default()
+                }),
+                ..PolicySnapshot::default()
+            }),
+            ..CallRecordInit::default()
+        },
+        deadline: Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the deadline is valid"),
+        dispatch_grace: Duration::from_secs(5),
+        dedup: None,
+        quotas: Vec::new(),
+    }
+}
+
+async fn fixture() -> Fixture {
+    fixture_of(new_call(1, 1024)).await
+}
+
+async fn fixture_of(call: NewCall) -> Fixture {
+    let backend = FakeBackend::new(backend_clock());
+    backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let reg_id = RegId::generate();
+    let session = session("session-1");
+    backend
+        .register(Registration {
+            reg_id,
+            session_id: session.clone(),
+            node_id: NodeId::generate(),
+            group: "eu".parse().expect("the test group name is valid"),
+            ops: vec![CREATE.parse().expect("the test op id is valid")],
+            capacity: 4,
+            labels: BTreeMap::new(),
+            lease_ttl: LEASE_TTL,
+        })
+        .await
+        .expect("the test registration is accepted");
+    let call_id = call.call_id;
+    let deadline = call.deadline;
+    backend
+        .admit(call)
+        .await
+        .expect("the test call is admitted");
+    backend
+        .dispatch(
+            &call_id,
+            DispatchSpec {
+                target: Target::Group {
+                    branch: Branch::Unicast,
+                    group: "eu".parse().expect("the test group name is valid"),
+                },
+                attempt: AttemptNumber::FIRST,
+                queue_expires_at: deadline,
+                avoid_session: None,
+                collect: None,
+            },
+        )
+        .await
+        .expect("the test call is queued");
+    let invocations = backend
+        .claim_invocations(ClaimRequest {
+            claim_id: ClaimId::try_from("claim-1").expect("the test claim id is not empty"),
+            reg_id,
+            session_id: session.clone(),
+            node_id: NodeId::generate(),
+            max: 4,
+            lease_ttl: LEASE_TTL,
+        })
+        .await
+        .expect("the test claim is answered");
+    let attempt = invocations
+        .first()
+        .expect("the claim takes the queued invocation")
+        .attempt_ref
+        .clone();
+    backend.take_calls();
+    Fixture {
+        backend,
+        latest,
+        session,
+        attempt,
+        call_id,
+    }
+}
+
+async fn complete(fixture: &Fixture, reported: ReportedResult) -> Result<(), ResultRefused> {
+    complete_in_session(fixture, &fixture.session.clone(), reported).await
+}
+
+async fn complete_in_session(
+    fixture: &Fixture,
+    session: &SessionId,
+    reported: ReportedResult,
+) -> Result<(), ResultRefused> {
+    complete_attempt(
+        &fixture.backend,
+        &fixture.latest,
+        session,
+        &fixture.attempt,
+        reported,
+    )
+    .await
+}
+
+fn pool() -> DescriptorPool {
+    DescriptorPool::decode(orders_revision(SERVED_CONTRACT, 1).descriptor_set.as_ref())
+        .expect("the test descriptor set decodes")
+}
+
+fn encoded(type_name: &str, field: &str, text: &str) -> Vec<u8> {
+    let pool = pool();
+    let descriptor = pool
+        .get_message_by_name(type_name)
+        .expect("the test message is declared");
+    let mut message = DynamicMessage::new(descriptor);
+    message.set_field_by_name(field, Value::String(text.to_owned()));
+    message.encode_to_vec()
+}
+
+fn outcome_of(fixture: &Fixture) -> Option<Outcome> {
+    fixture
+        .backend
+        .attempt_of(&fixture.call_id)
+        .and_then(|attempt| attempt.outcome)
+}
+
+#[tokio::test]
+async fn a_response_that_validates_completes_the_call_executed_yes() {
+    let fixture = fixture().await;
+
+    let accepted = complete(
+        &fixture,
+        ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+    )
+    .await;
+
+    assert_eq!(accepted, Ok(()));
+    assert_eq!(
+        outcome_of(&fixture),
+        Some(Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            ..Outcome::default()
+        })
+    );
+    assert_eq!(
+        fixture.backend.expiry_entry(
+            ExpiryKind::AttemptLease,
+            &ExpirySubject::Attempt(fixture.attempt.clone())
+        ),
+        None,
+        "the attempt's lease entry goes with it"
+    );
+}
+
+#[tokio::test]
+async fn a_declared_error_completes_the_call_executed_yes() {
+    let fixture = fixture().await;
+
+    let accepted = complete(
+        &fixture,
+        ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload: encoded(OUT_OF_STOCK, "sku", "A-1"),
+            retryable: false,
+            message: "no stock left".to_owned(),
+        },
+    )
+    .await;
+
+    assert_eq!(accepted, Ok(()));
+    let outcome = outcome_of(&fixture).expect("the attempt ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::AppError));
+    assert_eq!(outcome.executed, i32::from(Executed::Yes));
+}
+
+#[tokio::test]
+async fn a_retryable_declared_error_completes_the_call_executed_no() {
+    let fixture = fixture().await;
+
+    complete(
+        &fixture,
+        ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload: encoded(OUT_OF_STOCK, "sku", "A-1"),
+            retryable: true,
+            message: String::new(),
+        },
+    )
+    .await
+    .expect("the result is accepted");
+
+    let outcome = outcome_of(&fixture).expect("the attempt ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::AppError));
+    assert_eq!(
+        outcome.executed,
+        i32::from(Executed::No),
+        "a retryable declared error vouches that nothing was committed"
+    );
+}
+
+#[tokio::test]
+async fn a_response_that_does_not_validate_ends_the_attempt_invalid_response() {
+    let fixture = fixture().await;
+
+    complete(&fixture, ReportedResult::Response(vec![0xff, 0xff]))
+        .await
+        .expect("the node accepts the failure it made of the result");
+
+    let outcome = outcome_of(&fixture).expect("the attempt ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::ResponderFailed));
+    assert_eq!(outcome.detail_code, INVALID_RESPONSE);
+    assert_eq!(
+        outcome.executed,
+        i32::from(Executed::Unknown),
+        "the handler ran, so whether it committed anything is unknown"
+    );
+}
+
+#[tokio::test]
+async fn an_undeclared_error_ends_the_attempt_undeclared_error() {
+    let fixture = fixture().await;
+
+    complete(
+        &fixture,
+        ReportedResult::AppError {
+            r#type: ORDER.to_owned(),
+            payload: encoded(ORDER, "id", "o-1"),
+            retryable: false,
+            message: String::new(),
+        },
+    )
+    .await
+    .expect("the node accepts the failure it made of the result");
+
+    let outcome = outcome_of(&fixture).expect("the attempt ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::ResponderFailed));
+    assert_eq!(outcome.detail_code, UNDECLARED_ERROR);
+    assert_eq!(outcome.executed, i32::from(Executed::Unknown));
+}
+
+#[tokio::test]
+async fn a_handler_failure_reaches_the_caller_sanitized() {
+    let fixture = fixture().await;
+
+    complete(
+        &fixture,
+        ReportedResult::Failure {
+            detail: "Error: boom\n  at Orders.create".to_owned(),
+            detail_code: "HANDLER_PANICKED".to_owned(),
+        },
+    )
+    .await
+    .expect("a handler failure is accepted");
+
+    let outcome = outcome_of(&fixture).expect("the attempt ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::ResponderFailed));
+    assert_eq!(outcome.detail, "Error: boom  at Orders.create");
+    assert_eq!(outcome.detail_code, "HANDLER_PANICKED");
+    assert_eq!(outcome.executed, i32::from(Executed::Unknown));
+}
+
+#[tokio::test]
+async fn an_acknowledged_cancel_ends_a_stopping_attempt_cancelled() {
+    let fixture = fixture().await;
+    fixture.backend.stop_attempt(&fixture.call_id, "CANCELLED");
+
+    complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect("a cancel acknowledgement is accepted");
+
+    let outcome = outcome_of(&fixture).expect("the attempt ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::Cancelled));
+    assert_eq!(outcome.executed, i32::from(Executed::Unknown));
+}
+
+#[tokio::test]
+async fn a_cancel_a_responder_never_needed_to_acknowledge_fails_its_attempt() {
+    let fixture = fixture().await;
+
+    complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    let outcome = outcome_of(&fixture).expect("the attempt ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::ResponderFailed));
+    assert_eq!(outcome.detail_code, "UNREQUESTED_CANCEL");
+}
+
+#[tokio::test]
+async fn a_result_for_an_attempt_no_session_ever_claimed_is_unknown() {
+    let fixture = fixture().await;
+    let unknown = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+
+    let refused = complete_attempt(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.session,
+        &unknown,
+        ReportedResult::Cancelled,
+    )
+    .await;
+
+    assert_eq!(refused, Err(ResultRefused::UnknownAttempt));
+    assert_eq!(
+        refused.unwrap_err().ack(),
+        ResultAck {
+            accepted: false,
+            retry: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_result_for_an_attempt_of_another_session_is_unknown() {
+    let fixture = fixture().await;
+
+    let refused =
+        complete_in_session(&fixture, &session("session-2"), ReportedResult::Cancelled).await;
+
+    assert_eq!(refused, Err(ResultRefused::UnknownAttempt));
+    assert_eq!(outcome_of(&fixture), None, "the attempt is untouched");
+}
+
+#[tokio::test]
+async fn a_result_for_an_attempt_that_already_completed_is_unknown() {
+    let fixture = fixture().await;
+    complete(
+        &fixture,
+        ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+    )
+    .await
+    .expect("the first result is accepted");
+
+    let refused = complete(&fixture, ReportedResult::Cancelled).await;
+
+    assert_eq!(refused, Err(ResultRefused::UnknownAttempt));
+}
+
+#[tokio::test]
+async fn a_result_the_backend_already_completed_elsewhere_is_not_retried() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_completes(vec![CompleteReply::Answer(Completion::AlreadyCompleted)]);
+
+    let refused = complete(&fixture, ReportedResult::Cancelled).await;
+
+    assert_eq!(refused, Err(ResultRefused::AlreadyCompleted));
+    assert_eq!(
+        refused.unwrap_err().ack(),
+        ResultAck {
+            accepted: false,
+            retry: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_result_the_backend_reports_gone_is_an_unknown_attempt() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_completes(vec![CompleteReply::Answer(Completion::Gone)]);
+
+    let refused = complete(&fixture, ReportedResult::Cancelled).await;
+
+    assert_eq!(refused, Err(ResultRefused::UnknownAttempt));
+}
+
+#[tokio::test]
+async fn a_backend_the_node_cannot_reach_asks_the_responder_to_deliver_the_result_again() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_completes(vec![CompleteReply::NotExecuted]);
+
+    let refused = complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect_err("the Backend was never written to");
+
+    assert!(
+        matches!(&refused, ResultRefused::Backend(error) if error.is_retryable()),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.ack(),
+        ResultAck {
+            accepted: false,
+            retry: true
+        },
+        "this is the one place a node asks an SDK to retry"
+    );
+}
+
+#[tokio::test]
+async fn a_call_the_node_cannot_read_asks_the_responder_to_deliver_the_result_again() {
+    let fixture = fixture().await;
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    let refused = complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect_err("the record could not be read");
+
+    assert_eq!(
+        refused.ack(),
+        ResultAck {
+            accepted: false,
+            retry: true
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_backend_failure_no_repetition_fixes_does_not_ask_for_a_retry() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_completes(vec![CompleteReply::Internal]);
+
+    let refused = complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect_err("the Backend refused the result");
+
+    assert_eq!(
+        refused.ack(),
+        ResultAck {
+            accepted: false,
+            retry: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_call_whose_policy_allows_a_second_attempt_is_refused_by_name() {
+    let fixture = fixture_of(new_call(2, 1024)).await;
+
+    let refused = complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect_err("retries are not decided yet");
+
+    assert_eq!(
+        refused,
+        ResultRefused::NotYetSupported {
+            call_id: fixture.call_id,
+            feature: UnsupportedFeature::Retries,
+        }
+    );
+    assert_eq!(
+        refused.ack(),
+        ResultAck {
+            accepted: false,
+            retry: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_record_without_a_policy_snapshot_is_refused_as_unreadable() {
+    let fixture = fixture().await;
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers")
+        .expect("the call exists");
+    record.init.policy = None;
+    fixture.backend.set_record(fixture.call_id, record);
+
+    let refused = complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect_err("a record without a snapshot describes no call");
+
+    assert_eq!(
+        refused,
+        ResultRefused::Unreadable(UnreadableRecord::NoPolicySnapshot {
+            call_id: fixture.call_id
+        })
+    );
+    assert_eq!(
+        refused.ack(),
+        ResultAck {
+            accepted: false,
+            retry: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_record_naming_something_other_than_an_op_is_refused_as_unreadable() {
+    let fixture = fixture().await;
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers")
+        .expect("the call exists");
+    record.init.op_id = "Orders/Create".to_owned();
+    fixture.backend.set_record(fixture.call_id, record);
+
+    let refused = complete(
+        &fixture,
+        ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+    )
+    .await
+    .expect_err("the record names no op");
+
+    assert_eq!(
+        refused,
+        ResultRefused::Unreadable(UnreadableRecord::OpNotAnOpId {
+            call_id: fixture.call_id,
+            named: "Orders/Create".to_owned(),
+            error: "Orders/Create"
+                .parse::<OpId>()
+                .expect_err("it is not an op id"),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_record_naming_revision_zero_is_refused_as_unreadable() {
+    let fixture = fixture().await;
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers")
+        .expect("the call exists");
+    record.init.revision = 0;
+    fixture.backend.set_record(fixture.call_id, record);
+
+    let refused = complete(&fixture, ReportedResult::Response(Vec::new()))
+        .await
+        .expect_err("no revision 0 exists");
+
+    assert_eq!(
+        refused,
+        ResultRefused::Unreadable(UnreadableRecord::RevisionZero {
+            call_id: fixture.call_id
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_contract_the_node_no_longer_holds_asks_the_responder_to_deliver_the_result_again() {
+    let fixture = fixture().await;
+    let latest = Arc::new(LatestRevisions::new(crate::test_support::rules()));
+
+    let refused = complete_attempt(
+        &fixture.backend,
+        &latest,
+        &fixture.session,
+        &fixture.attempt,
+        ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+    )
+    .await
+    .expect_err("the node holds no revision of the contract");
+
+    assert_eq!(
+        refused,
+        ResultRefused::SchemaUnavailable {
+            call_id: fixture.call_id
+        }
+    );
+    assert_eq!(
+        refused.ack(),
+        ResultAck {
+            accepted: false,
+            retry: true
+        },
+        "another node may still hold the contract"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_acknowledgement_needs_no_schema() {
+    let fixture = fixture().await;
+    fixture.backend.stop_attempt(&fixture.call_id, "CANCELLED");
+    let latest = Arc::new(LatestRevisions::new(crate::test_support::rules()));
+
+    let accepted = complete_attempt(
+        &fixture.backend,
+        &latest,
+        &fixture.session,
+        &fixture.attempt,
+        ReportedResult::Cancelled,
+    )
+    .await;
+
+    assert_eq!(
+        accepted,
+        Ok(()),
+        "a stopping attempt must be able to end even when the contract is gone"
+    );
+}
+
+#[test]
+fn two_refusals_are_equal_only_when_they_hold_the_same_thing() {
+    let call_id = CallId::generate();
+    let other = CallId::generate();
+    let backend = || {
+        ResultRefused::Backend(BackendError::Invalid {
+            detail: "refused".to_owned(),
+        })
+    };
+
+    assert_eq!(ResultRefused::UnknownAttempt, ResultRefused::UnknownAttempt);
+    assert_eq!(
+        ResultRefused::SchemaUnavailable { call_id },
+        ResultRefused::SchemaUnavailable { call_id }
+    );
+    assert_ne!(
+        ResultRefused::UnknownAttempt,
+        ResultRefused::AlreadyCompleted
+    );
+    assert_ne!(
+        ResultRefused::SchemaUnavailable { call_id },
+        ResultRefused::SchemaUnavailable { call_id: other }
+    );
+    assert_ne!(
+        ResultRefused::NotYetSupported {
+            call_id,
+            feature: UnsupportedFeature::Retries
+        },
+        ResultRefused::NotYetSupported {
+            call_id,
+            feature: UnsupportedFeature::Broadcast
+        }
+    );
+    assert_ne!(
+        backend(),
+        backend(),
+        "a Backend error carries a cause no other error shares"
+    );
+}
+
+#[tokio::test]
+async fn a_result_for_a_branch_a_unicast_call_has_not_is_unknown() {
+    let fixture = fixture().await;
+    let branched = AttemptRef {
+        branch: "eu".parse().expect("the test branch is a group name"),
+        ..fixture.attempt.clone()
+    };
+
+    let refused = complete_attempt(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.session,
+        &branched,
+        ReportedResult::Cancelled,
+    )
+    .await;
+
+    assert_eq!(refused, Err(ResultRefused::UnknownAttempt));
+}
+
+#[tokio::test]
+async fn a_call_whose_op_is_invalid_asks_the_responder_to_deliver_the_result_again() {
+    let fixture = fixture().await;
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers")
+        .expect("the call exists");
+    record.init.op_id = "acme.orders.v1.Orders/Slow".to_owned();
+    fixture.backend.set_record(fixture.call_id, record);
+
+    let refused = complete(
+        &fixture,
+        ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+    )
+    .await
+    .expect_err("Slow is INVALID under the test config, so no result of it validates");
+
+    assert_eq!(
+        refused,
+        ResultRefused::SchemaUnavailable {
+            call_id: fixture.call_id
+        }
+    );
+}

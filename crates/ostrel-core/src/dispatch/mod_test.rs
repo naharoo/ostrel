@@ -15,7 +15,7 @@ use crate::admission::caller::CallerAuth;
 use crate::admission::caller_options::CallOptions;
 use crate::admission::{AdmissionPipeline, AdmissionRequest, AdmittedCall};
 use crate::node_clock::NodeClock;
-use crate::test_backend::{FakeBackend, FakeCall, TransitionReply};
+use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
     BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults,
     backend_clock, cel_compiler, client_auth, config, create_order_payload, listener, local_clock,
@@ -448,7 +448,7 @@ async fn a_pre_claim_outcome_the_backend_finds_stale_changes_nothing() {
 #[tokio::test]
 async fn a_membership_the_node_cannot_read_leaves_the_call_to_the_watchdog() {
     let fixture = fixture(CREATE).await;
-    fixture.backend.fail_members(1);
+    fixture.backend.fail(FailingMethod::Members, 1);
 
     let failed = dispatcher(&fixture, first())
         .dispatch(&dispatchable(&fixture))

@@ -1,39 +1,44 @@
 //! A Backend fake for the core's unit tests, by maintainer decision: the core may not depend on a Backend adapter,
 //! even as a dev-dependency.
 //!
-//! It implements only what admission and dispatch need, as the port documents it: `now` from its own
-//! `ManualClock`, the contract reads (`contracts`, `revision`) over revisions the test stores, `admit` with the
-//! replay and conflict rules of the conformance suite (F17, F72, F115), the membership a test sets, and the
-//! transitions of a unicast call without retries — `dispatch`, `resolve` of a pre-claim outcome and of a queue
-//! expiry, `call` and `ack_expired`. It keeps the `Dispatch` and `CallDeadline` expiry entries of an admitted
-//! call, which the transition out of `ADMITTED` removes. Scripted replies make the next calls fail the way
-//! networks do or answer `Stale`. It records every method called, in order. Every other method fails loudly.
+//! It implements only what admission, dispatch and the responder sessions need, as the port documents it: `now`
+//! from its own `ManualClock`, the contract reads (`contracts`, `revision`) over revisions the test stores,
+//! `admit` with the replay and conflict rules of the conformance suite (F17, F72, F115), the membership a test
+//! sets or the live registrations make, the registration transitions (`register`, `renew`, `deregister`), and the
+//! transitions of a unicast call without retries — `dispatch`, `claim_invocations`, `complete`, `progress`,
+//! `resolve` of a pre-claim outcome and of a queue expiry, `call` and `ack_expired`. It keeps the `Dispatch`,
+//! `CallDeadline`, `Queue` and `AttemptLease` expiry entries of a call, each removed by the transition that ends
+//! what it is about. Scripted replies make the next calls fail the way networks do or answer `Stale`. It records
+//! every method called, in order. Every other method fails loudly.
 //!
 //! It can drift from the real Backends; the conformance suite is what keeps those honest.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use bytes::Bytes;
 use ostrel_backend::types::{
-    Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    BranchRecord, CallFilter, CallRecord, CallSelector, CallState, CallSummary, CancelRequest,
-    CancelResult, Capabilities, Channel, ClaimRequest, Completion, ContractChange, ContractChanges,
-    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject,
-    GroupInfo, Invocation, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget,
-    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek,
+    Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
+    AuditEvent, AuditFilter, BranchRecord, CallFilter, CallRecord, CallSelector, CallState,
+    CallSummary, CancelRequest, CancelResult, Capabilities, Channel, ClaimId, ClaimRequest,
+    Completion, ContractChange, ContractChanges, DedupRecord, DispatchSpec, Event, EventStream,
+    Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, NewCall, Next,
+    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    Seq, SessionId, StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Target, Transition, WrappedDek, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 
 #[cfg(test)]
 #[path = "test_backend_test.rs"]
 mod test_backend_test;
 use ostrel_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, GroupName, NodeId, OpId,
+    RegId, Ts,
 };
 
 const CAPABILITIES: Capabilities = Capabilities {
@@ -63,10 +68,25 @@ pub(crate) enum FakeCall {
     Members {
         op: OpId,
     },
+    Register(Registration),
+    Renew {
+        session: SessionId,
+        regs: Vec<RegRenewal>,
+    },
+    Deregister {
+        reg_id: RegId,
+    },
     Dispatch {
         call_id: CallId,
         spec: DispatchSpec,
     },
+    ClaimInvocations(ClaimRequest),
+    Complete {
+        attempt: AttemptRef,
+        result: AttemptResult,
+        next: Next,
+    },
+    Progress(Vec<AttemptProgress>),
     Resolve(Resolve),
     Call {
         call_id: CallId,
@@ -77,6 +97,17 @@ pub(crate) enum FakeCall {
     },
     /// A method the fake does not implement.
     Refused(&'static str),
+}
+
+/// A method a test makes fail as never sent, for the methods whose failure the node must handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FailingMethod {
+    Members,
+    Register,
+    Renew,
+    ClaimInvocations,
+    Progress,
+    Call,
 }
 
 /// How the fake answers one `admit`.
@@ -101,6 +132,17 @@ pub(crate) enum TransitionReply {
     NotExecuted,
 }
 
+/// How the fake answers one `complete`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompleteReply {
+    /// Fails as never sent, which a node may repeat.
+    NotExecuted,
+    /// Fails in a way no repetition fixes.
+    Internal,
+    /// Answers with this completion instead of recording the result.
+    Answer(Completion),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FakeFailure {
     #[error("the fake Backend does not implement {method}")]
@@ -117,6 +159,25 @@ struct StoredCall {
     state: CallState,
     current_attempt: AttemptNumber,
     outcome: Option<Outcome>,
+    /// The group its invocation waits in while the call is `QUEUED`, and when the invocation leaves the queue.
+    queued_in: Option<(GroupName, Ts)>,
+    /// The attempt a responder claimed; a call of the core loop has at most one.
+    attempt: Option<StoredAttempt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct StoredAttempt {
+    record: AttemptRecord,
+    /// The result accepted from the attempt and the answer given, so an exact replay repeats it.
+    accepted: Option<(AttemptResult, Completion)>,
+}
+
+/// A registration the fake holds, with its lease and the credits it last advertised.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoredRegistration {
+    registration: Registration,
+    advertised_credits: u32,
+    expires_at: Ts,
 }
 
 #[derive(Default)]
@@ -128,12 +189,17 @@ struct FakeState {
     admitted: BTreeMap<CallId, StoredCall>,
     /// The records a test set, which `call` answers instead of the admitted call's.
     records: BTreeMap<CallId, CallRecord>,
+    registrations: BTreeMap<RegId, StoredRegistration>,
+    /// The invocations each claim handed out, so a replay by claim id returns them again.
+    claim_replays: BTreeMap<ClaimId, Vec<Invocation>>,
     admit_replies: VecDeque<AdmitReply>,
+    /// The membership a test set for an op, which `members` answers instead of the derived one.
     members: BTreeMap<OpId, Vec<GroupInfo>>,
-    /// How many of the next membership reads fail.
-    members_failures: u32,
+    /// How many of the next calls of each method fail as never sent.
+    failures: BTreeMap<FailingMethod, u32>,
     dispatch_replies: VecDeque<TransitionReply>,
     resolve_replies: VecDeque<TransitionReply>,
+    complete_replies: VecDeque<CompleteReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
     expiry: HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
 }
@@ -169,9 +235,9 @@ impl FakeBackend {
         self.state().admit_replies.extend(replies);
     }
 
-    /// The next `failures` membership reads fail as never sent; later reads answer normally.
-    pub(crate) fn fail_members(&self, failures: u32) {
-        self.state().members_failures = failures;
+    /// The next `calls` calls of `method` fail as never sent; later calls answer normally.
+    pub(crate) fn fail(&self, method: FailingMethod, calls: u32) {
+        self.state().failures.insert(method, calls);
     }
 
     /// The next `dispatch` calls are answered by `replies`, in order; later calls behave normally.
@@ -184,7 +250,12 @@ impl FakeBackend {
         self.state().resolve_replies.extend(replies);
     }
 
-    /// The groups `members` answers for `op`, as its live registrations advertise them.
+    /// The next `complete` calls are answered by `replies`, in order; later calls behave normally.
+    pub(crate) fn script_completes(&self, replies: impl IntoIterator<Item = CompleteReply>) {
+        self.state().complete_replies.extend(replies);
+    }
+
+    /// The groups `members` answers for `op`, instead of the ones its live registrations make.
     pub(crate) fn set_members(&self, op: &OpId, groups: Vec<GroupInfo>) {
         self.state().members.insert(op.clone(), groups);
     }
@@ -230,6 +301,45 @@ impl FakeBackend {
         subject: &ExpirySubject,
     ) -> Option<(ExpiryId, Ts)> {
         self.state().expiry.get(&(kind, subject.clone())).cloned()
+    }
+
+    /// The registration the fake holds under `reg_id`, whether its lease is still live or not, with the credits
+    /// it last advertised and when its lease ends.
+    pub(crate) fn registration(&self, reg_id: &RegId) -> Option<(Registration, u32, Ts)> {
+        self.state().registrations.get(reg_id).map(|stored| {
+            (
+                stored.registration.clone(),
+                stored.advertised_credits,
+                stored.expires_at,
+            )
+        })
+    }
+
+    /// The record of the attempt a responder claimed of the call, with its outcome once it ended.
+    pub(crate) fn attempt_of(&self, call_id: &CallId) -> Option<AttemptRecord> {
+        self.state()
+            .admitted
+            .get(call_id)
+            .and_then(|stored| stored.attempt.as_ref())
+            .map(|attempt| attempt.record.clone())
+    }
+
+    /// Marks the claimed attempt of the call stopping for `reason`, as a cancel or a deadline does.
+    pub(crate) fn stop_attempt(&self, call_id: &CallId, reason: &str) {
+        let since = self.clock.now();
+        let attempt = self
+            .state()
+            .admitted
+            .get_mut(call_id)
+            .and_then(|stored| stored.attempt.as_mut())
+            .expect("the call has a claimed attempt")
+            .record
+            .stopping
+            .replace(StoppingMark {
+                reason: reason.to_owned(),
+                since,
+            });
+        drop(attempt);
     }
 
     fn state(&self) -> MutexGuard<'_, FakeState> {
@@ -279,6 +389,8 @@ impl FakeBackend {
                 state: CallState::Admitted,
                 current_attempt: AttemptNumber::FIRST,
                 outcome: None,
+                queued_in: None,
+                attempt: None,
             },
         );
         schedule_call_entry(
@@ -296,15 +408,244 @@ impl FakeBackend {
         Ok(Admission::Admitted { call_id })
     }
 
-    /// `members` over the membership a test set, as the port specifies it: one entry per group with live
-    /// registrations.
+    /// `members` as the port specifies it: one entry per group with live registrations serving the op, or the
+    /// membership a test set for it.
     fn apply_members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
+        let now = self.clock.now();
         let mut state = self.state();
-        if let Some(left) = state.members_failures.checked_sub(1) {
-            state.members_failures = left;
+        if failing(&mut state, FailingMethod::Members) {
             return scripted(|source| BackendError::NotExecuted { source });
         }
-        Ok(state.members.get(op).cloned().unwrap_or_default())
+        if let Some(groups) = state.members.get(op) {
+            return Ok(groups.clone());
+        }
+        Ok(derived_members(&state, op, now))
+    }
+
+    /// `register` as the port specifies it: idempotent by reg id, and a re-registration re-binds the live
+    /// registration to its new Session and node, takes the new capacity, labels and lease ttl and keeps the
+    /// credits it advertised. Its group and ops cannot change.
+    fn apply_register(&self, registration: Registration) -> Result<RegId> {
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::Register) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if let Some(detail) = invalid_registration(&registration) {
+            return Err(BackendError::Invalid { detail });
+        }
+        let expires_at =
+            expires_at(now, registration.lease_ttl).map_err(|error| BackendError::Invalid {
+                detail: error.to_string(),
+            })?;
+        let live = state
+            .registrations
+            .get(&registration.reg_id)
+            .filter(|stored| stored.expires_at > now);
+        let advertised_credits = match live {
+            Some(stored)
+                if stored.registration.group != registration.group
+                    || stored.registration.ops != registration.ops =>
+            {
+                return Err(BackendError::Conflict {
+                    detail: format!(
+                        "registration {} is live with another group or other ops",
+                        registration.reg_id
+                    ),
+                });
+            }
+            Some(stored) => stored.advertised_credits,
+            None => registration.capacity,
+        };
+        let reg_id = registration.reg_id;
+        state.registrations.insert(
+            reg_id,
+            StoredRegistration {
+                registration,
+                advertised_credits,
+                expires_at,
+            },
+        );
+        Ok(reg_id)
+    }
+
+    /// `renew` as the port specifies it: one lease state per renewal, in order, and only the Session a live
+    /// registration is bound to renews it.
+    fn apply_renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::Renew) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let mut leases = Vec::with_capacity(regs.len());
+        for renewal in regs {
+            let held = state
+                .registrations
+                .get_mut(&renewal.reg_id)
+                .filter(|stored| {
+                    stored.expires_at > now && stored.registration.session_id == *session
+                });
+            let lease =
+                match held {
+                    Some(stored) => {
+                        stored.expires_at = expires_at(now, stored.registration.lease_ttl)
+                            .map_err(|error| BackendError::Invalid {
+                                detail: error.to_string(),
+                            })?;
+                        stored.advertised_credits = renewal.advertised_credits;
+                        LeaseState::Ok {
+                            expires_at: stored.expires_at,
+                        }
+                    }
+                    None => LeaseState::Gone,
+                };
+            leases.push(lease);
+        }
+        Ok(leases)
+    }
+
+    /// `claim_invocations` as the port specifies it: a replay by claim id returns the same invocations, and
+    /// otherwise the registration's Session claims up to `max` queued invocations of its ops in its group whose
+    /// queue expiry has not passed, starting an attempt for each.
+    fn apply_claim(&self, request: &ClaimRequest) -> Result<Vec<Invocation>> {
+        let now = self.clock.now();
+        let lease_expires_at =
+            expires_at(now, request.lease_ttl).map_err(|error| BackendError::Invalid {
+                detail: error.to_string(),
+            })?;
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::ClaimInvocations) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if request.max == 0 {
+            return Err(BackendError::Invalid {
+                detail: "a claim needs a max of at least one invocation".to_owned(),
+            });
+        }
+        if let Some(replayed) = state.claim_replays.get(&request.claim_id) {
+            return Ok(replayed.clone());
+        }
+        let held = state
+            .registrations
+            .get(&request.reg_id)
+            .filter(|stored| {
+                stored.expires_at > now && stored.registration.session_id == request.session_id
+            })
+            .map(|stored| stored.registration.clone());
+        let invocations = match held {
+            Some(registration) => {
+                let claimable = claimable_calls(&state, &registration, now, request.max);
+                claimable
+                    .into_iter()
+                    .filter_map(|call_id| {
+                        start_attempt(
+                            &mut state,
+                            call_id,
+                            &registration,
+                            request,
+                            now,
+                            lease_expires_at,
+                        )
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        state
+            .claim_replays
+            .insert(request.claim_id.clone(), invocations.clone());
+        Ok(invocations)
+    }
+
+    /// `complete` as the port specifies it for a call with one attempt: an exact replay repeats its answer, a
+    /// result after a final one is already completed, and any other result ends its attempt and completes the
+    /// call with the outcome the result makes of it.
+    fn apply_complete(
+        &self,
+        attempt_ref: &AttemptRef,
+        result: AttemptResult,
+        next: &Next,
+    ) -> Result<Completion> {
+        let now = self.clock.now();
+        let mut state = self.state();
+        match state.complete_replies.pop_front() {
+            Some(CompleteReply::NotExecuted) => {
+                return scripted(|source| BackendError::NotExecuted { source });
+            }
+            Some(CompleteReply::Internal) => {
+                return scripted(|source| BackendError::Internal { source });
+            }
+            Some(CompleteReply::Answer(completion)) => return Ok(completion),
+            None => {}
+        }
+        if !matches!(next, Next::Final) {
+            drop(state);
+            return self.refused("complete with a continuation other than Next::Final");
+        }
+        if let AttemptResult::AppError { err, retryable } = &result {
+            err.app_error(*retryable)
+                .map_err(|error| BackendError::Invalid {
+                    detail: error.to_string(),
+                })?;
+        }
+        if attempt_ref.branch != Branch::Unicast {
+            return Ok(Completion::Gone);
+        }
+        let Some(stored) = state.admitted.get_mut(&attempt_ref.call_id) else {
+            return Ok(Completion::Gone);
+        };
+        let Some(attempt) = stored
+            .attempt
+            .as_mut()
+            .filter(|attempt| attempt.record.attempt == attempt_ref.attempt)
+        else {
+            return Ok(Completion::Gone);
+        };
+        if let Some((accepted, completion)) = &attempt.accepted {
+            return Ok(if *accepted == result {
+                *completion
+            } else {
+                Completion::AlreadyCompleted
+            });
+        }
+        let outcome = outcome_of_result(&result, attempt.record.stopping.is_some());
+        let completion = Completion::Accepted { is_final: true };
+        attempt.accepted = Some((result, completion));
+        attempt.record.outcome = Some(outcome.clone());
+        attempt.record.ended_at = Some(now);
+        stored.state = CallState::Completed;
+        stored.outcome = Some(outcome);
+        stored.queued_in = None;
+        let call_id = attempt_ref.call_id;
+        forget_call_entries(&mut state, call_id, attempt_ref.clone());
+        Ok(completion)
+    }
+
+    /// `progress` as the port specifies it for heartbeats without a progress report: one state per entry, in
+    /// order, re-homing each live attempt to the reporting Session and node and renewing its lease.
+    fn apply_progress(&self, entries: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
+        let now = self.clock.now();
+        if entries.iter().any(|entry| entry.progress.is_some()) {
+            return self.refused("progress carrying a progress report");
+        }
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::Progress) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let lease_ends = entries
+            .iter()
+            .map(|entry| expires_at(now, entry.lease_ttl))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|error| BackendError::Invalid {
+                detail: error.to_string(),
+            })?;
+        Ok(entries
+            .iter()
+            .zip(lease_ends)
+            .map(|(entry, lease_expires_at)| {
+                renew_attempt(&mut state, entry, lease_expires_at, now)
+            })
+            .collect())
     }
 
     /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to
@@ -318,17 +659,15 @@ impl FakeBackend {
             Some(TransitionReply::Stale) => return Ok(Transition::Stale),
             None => {}
         }
-        let unicast = matches!(
-            &spec.target,
-            Target::Group {
-                branch: Branch::Unicast,
-                ..
-            }
-        );
-        if !unicast {
+        let Target::Group {
+            branch: Branch::Unicast,
+            group,
+        } = &spec.target
+        else {
             drop(state);
             return self.refused("dispatch to a target other than one group of a unicast call");
-        }
+        };
+        let group = group.clone();
         let Some(stored) = state
             .admitted
             .get_mut(&call_id)
@@ -338,6 +677,7 @@ impl FakeBackend {
         };
         stored.state = CallState::Queued;
         stored.current_attempt = spec.attempt;
+        stored.queued_in = Some((group, spec.queue_expires_at));
         let attempt = attempt_ref(call_id, spec.attempt);
         state
             .expiry
@@ -399,14 +739,9 @@ impl FakeBackend {
         }
         stored.state = CallState::Completed;
         stored.outcome = Some(outcome.clone());
+        stored.queued_in = None;
         let attempt = attempt_ref(call_id, stored.current_attempt);
-        for entry in [
-            (ExpiryKind::Dispatch, ExpirySubject::Call(call_id)),
-            (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)),
-            (ExpiryKind::Queue, ExpirySubject::Attempt(attempt)),
-        ] {
-            state.expiry.remove(&entry);
-        }
+        forget_call_entries(&mut state, call_id, attempt);
         Ok(Transition::Applied)
     }
 
@@ -435,7 +770,11 @@ impl FakeBackend {
                 redeliveries: 0,
                 pending_outcome: None,
                 outcome: stored.outcome.clone(),
-                attempts: Vec::new(),
+                attempts: stored
+                    .attempt
+                    .iter()
+                    .map(|attempt| attempt.record.clone())
+                    .collect(),
             }],
             decided_outcome: None,
             progress: None,
@@ -450,6 +789,230 @@ fn attempt_ref(call_id: CallId, attempt: AttemptNumber) -> AttemptRef {
         call_id,
         branch: Branch::Unicast,
         attempt,
+    }
+}
+
+/// Whether this call of `method` is one a test made fail, counting it off.
+fn failing(state: &mut FakeState, method: FailingMethod) -> bool {
+    let Some(left) = state
+        .failures
+        .get(&method)
+        .and_then(|calls| calls.checked_sub(1))
+    else {
+        return false;
+    };
+    state.failures.insert(method, left);
+    true
+}
+
+/// One entry per group with live registrations serving `op`, by group name, as `members` returns it.
+fn derived_members(state: &FakeState, op: &OpId, now: Ts) -> Vec<GroupInfo> {
+    let mut groups: BTreeMap<&GroupName, GroupInfo> = BTreeMap::new();
+    for stored in state
+        .registrations
+        .values()
+        .filter(|stored| stored.expires_at > now && stored.registration.ops.contains(op))
+    {
+        let group = &stored.registration.group;
+        let info = groups.entry(group).or_insert_with(|| GroupInfo {
+            group: group.clone(),
+            live_registrations: 0,
+            advertised_credits: 0,
+        });
+        info.live_registrations += 1;
+        info.advertised_credits += u64::from(stored.advertised_credits);
+    }
+    groups.into_values().collect()
+}
+
+/// Why a registration is not one a Backend stores.
+fn invalid_registration(registration: &Registration) -> Option<String> {
+    if registration.ops.is_empty() {
+        return Some(format!("registration {} serves no op", registration.reg_id));
+    }
+    let mut seen = BTreeSet::new();
+    registration
+        .ops
+        .iter()
+        .find(|op| !seen.insert(*op))
+        .map(|op| {
+            format!(
+                "registration {} lists op {op} more than once",
+                registration.reg_id
+            )
+        })
+}
+
+/// The calls whose queued invocation the registration may claim, oldest call id first, at most `max`.
+fn claimable_calls(
+    state: &FakeState,
+    registration: &Registration,
+    now: Ts,
+    max: u32,
+) -> Vec<CallId> {
+    let limit = usize::try_from(max).unwrap_or(usize::MAX);
+    state
+        .admitted
+        .iter()
+        .filter(|(_, stored)| stored.state == CallState::Queued)
+        .filter(|(_, stored)| registration.ops.contains(&stored.call.op))
+        .filter(|(_, stored)| {
+            stored
+                .queued_in
+                .as_ref()
+                .is_some_and(|(group, expires_at)| {
+                    *group == registration.group && *expires_at > now
+                })
+        })
+        .map(|(call_id, _)| *call_id)
+        .take(limit)
+        .collect()
+}
+
+/// Starts the attempt of the call's queued invocation: the call becomes `RUNNING`, its `Queue` entry gives way
+/// to the attempt's `AttemptLease` entry, and the invocation goes to the responder.
+fn start_attempt(
+    state: &mut FakeState,
+    call_id: CallId,
+    registration: &Registration,
+    request: &ClaimRequest,
+    claimed_at: Ts,
+    lease_expires_at: Ts,
+) -> Option<Invocation> {
+    let stored = state.admitted.get_mut(&call_id)?;
+    let (group, _) = stored.queued_in.take()?;
+    let attempt = attempt_ref(call_id, stored.current_attempt);
+    let record = &stored.call.record;
+    let invocation = Invocation {
+        attempt_ref: attempt.clone(),
+        op: stored.call.op.clone(),
+        revision: RevisionNumber::try_from(record.revision)
+            .expect("an admitted call's record never names revision 0"),
+        exchange_pattern: ExchangePattern::try_from(record.exchange_pattern)
+            .expect("an admitted call's record always names an exchange pattern"),
+        deadline: stored.call.deadline,
+        idempotency_key: Some(record.idempotency_key.clone()).filter(|key| !key.is_empty()),
+        payload: Bytes::from(record.request.clone()),
+        metadata: Bytes::from(record.metadata.clone()),
+        forward: Bytes::from(record.forward.clone()),
+        trace: record.trace.clone().unwrap_or_default(),
+        lease_expires_at,
+    };
+    stored.state = CallState::Running;
+    stored.attempt = Some(StoredAttempt {
+        record: AttemptRecord {
+            attempt: attempt.attempt,
+            group,
+            reg_id: registration.reg_id,
+            session_id: request.session_id.clone(),
+            node_id: request.node_id,
+            labels: registration.labels.clone(),
+            claimed_at,
+            lease_expires_at,
+            stopping: None,
+            outcome: None,
+            ended_at: None,
+        },
+        accepted: None,
+    });
+    state
+        .expiry
+        .remove(&(ExpiryKind::Queue, ExpirySubject::Attempt(attempt.clone())));
+    schedule_attempt_entry(
+        &mut state.expiry,
+        ExpiryKind::AttemptLease,
+        attempt,
+        lease_expires_at,
+    );
+    Some(invocation)
+}
+
+/// Renews one heartbeat entry's attempt lease, re-homing the attempt to the reporting Session and node.
+fn renew_attempt(
+    state: &mut FakeState,
+    entry: &AttemptProgress,
+    lease_expires_at: Ts,
+    now: Ts,
+) -> AttemptState {
+    let attempt_ref = &entry.attempt_ref;
+    if attempt_ref.branch != Branch::Unicast {
+        return AttemptState::Gone;
+    }
+    let live = state
+        .admitted
+        .get_mut(&attempt_ref.call_id)
+        .and_then(|stored| stored.attempt.as_mut())
+        .filter(|attempt| attempt.record.attempt == attempt_ref.attempt)
+        .filter(|attempt| attempt.record.ended_at.is_none())
+        .filter(|attempt| attempt.record.lease_expires_at > now);
+    let Some(attempt) = live else {
+        return AttemptState::Gone;
+    };
+    attempt.record.session_id = entry.session_id.clone();
+    attempt.record.node_id = entry.node_id;
+    attempt.record.lease_expires_at = lease_expires_at;
+    let state_of_attempt = match &attempt.record.stopping {
+        Some(stopping) => AttemptState::CancelRequested {
+            reason: stopping.reason.clone(),
+        },
+        None => AttemptState::Running,
+    };
+    schedule_attempt_entry(
+        &mut state.expiry,
+        ExpiryKind::AttemptLease,
+        attempt_ref.clone(),
+        lease_expires_at,
+    );
+    state_of_attempt
+}
+
+/// What a responder's result makes of its attempt, with the `executed` the outcome catalogue gives it.
+fn outcome_of_result(result: &AttemptResult, stopping: bool) -> Outcome {
+    let of_attempt = |code: OutcomeCode, executed: Executed| Outcome {
+        code: code.into(),
+        executed: executed.into(),
+        ..Outcome::default()
+    };
+    match result {
+        AttemptResult::Ok { .. } => of_attempt(OutcomeCode::Ok, Executed::Yes),
+        AttemptResult::AppError { err, retryable } => {
+            let executed = if *retryable {
+                Executed::No
+            } else {
+                Executed::Yes
+            };
+            Outcome {
+                app_error: err.app_error(*retryable).ok(),
+                ..of_attempt(OutcomeCode::AppError, executed)
+            }
+        }
+        AttemptResult::Failed {
+            detail,
+            detail_code,
+        } => Outcome {
+            detail: detail.clone(),
+            detail_code: detail_code.clone(),
+            ..of_attempt(OutcomeCode::ResponderFailed, Executed::Unknown)
+        },
+        AttemptResult::Cancelled if stopping => {
+            of_attempt(OutcomeCode::Cancelled, Executed::Unknown)
+        }
+        AttemptResult::Cancelled => Outcome {
+            detail_code: "UNREQUESTED_CANCEL".to_owned(),
+            ..of_attempt(OutcomeCode::ResponderFailed, Executed::Unknown)
+        },
+    }
+}
+
+/// Drops every expiry entry of a call that has become terminal.
+fn forget_call_entries(state: &mut FakeState, call_id: CallId, attempt: AttemptRef) {
+    for entry in [
+        (ExpiryKind::Dispatch, ExpirySubject::Call(call_id)),
+        (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)),
+        (ExpiryKind::Queue, ExpirySubject::Attempt(attempt.clone())),
+        (ExpiryKind::AttemptLease, ExpirySubject::Attempt(attempt)),
+    ] {
+        state.expiry.remove(&entry);
     }
 }
 
@@ -607,16 +1170,23 @@ impl Backend for FakeBackend {
         self.refused("nodes")
     }
 
-    async fn register(&self, _r: Registration) -> Result<RegId> {
-        self.refused("register")
+    async fn register(&self, r: Registration) -> Result<RegId> {
+        self.record(FakeCall::Register(r.clone()));
+        self.apply_register(r)
     }
 
-    async fn renew(&self, _session: &SessionId, _regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
-        self.refused("renew")
+    async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
+        self.record(FakeCall::Renew {
+            session: session.clone(),
+            regs: regs.to_vec(),
+        });
+        self.apply_renew(session, regs)
     }
 
-    async fn deregister(&self, _reg_id: &RegId) -> Result<()> {
-        self.refused("deregister")
+    async fn deregister(&self, reg_id: &RegId) -> Result<()> {
+        self.record(FakeCall::Deregister { reg_id: *reg_id });
+        self.state().registrations.remove(reg_id);
+        Ok(())
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
@@ -664,17 +1234,18 @@ impl Backend for FakeBackend {
         self.apply_dispatch(*call, &d)
     }
 
-    async fn claim_invocations(&self, _c: ClaimRequest) -> Result<Vec<Invocation>> {
-        self.refused("claim_invocations")
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+        self.record(FakeCall::ClaimInvocations(c.clone()));
+        self.apply_claim(&c)
     }
 
-    async fn complete(
-        &self,
-        _a: &AttemptRef,
-        _r: AttemptResult,
-        _next: Next,
-    ) -> Result<Completion> {
-        self.refused("complete")
+    async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
+        self.record(FakeCall::Complete {
+            attempt: a.clone(),
+            result: r.clone(),
+            next: next.clone(),
+        });
+        self.apply_complete(a, r, &next)
     }
 
     async fn resolve(&self, r: Resolve) -> Result<Transition> {
@@ -682,8 +1253,9 @@ impl Backend for FakeBackend {
         self.apply_resolve(&r)
     }
 
-    async fn progress(&self, _p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
-        self.refused("progress")
+    async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
+        self.record(FakeCall::Progress(p.to_vec()));
+        self.apply_progress(p)
     }
 
     async fn cancel(&self, _s: CallSelector, _c: CancelRequest) -> Result<CancelResult> {
@@ -692,6 +1264,9 @@ impl Backend for FakeBackend {
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
         self.record(FakeCall::Call { call_id: *id });
+        if failing(&mut self.state(), FailingMethod::Call) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         Ok(self.stored_record(id))
     }
 
