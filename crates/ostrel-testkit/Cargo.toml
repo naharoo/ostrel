@@ -6,5 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+ostrel-proto = { path = "../ostrel-proto" }
+ostrel-sdk = { path = "../ostrel-sdk" }
+prost = { workspace = true }
+
+[build-dependencies]
+ostrel-codegen = { path = "../ostrel-codegen" }
+prost-build = { workspace = true }
+protox = { workspace = true }
+
 [lints]
 workspace = true
