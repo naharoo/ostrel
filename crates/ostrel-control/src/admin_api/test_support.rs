@@ -162,6 +162,20 @@ pub(crate) fn forged_token() -> BearerToken {
     BearerToken::new(format!("{input}.{}", b64(signature.as_ref())))
 }
 
+/// A token of an issuer no token issuer trusts, signed by the trusted key so only its `iss` refuses it.
+pub(crate) fn foreign_issuer_token() -> BearerToken {
+    let header = json!({"alg": "EdDSA", "kid": "corp-1"});
+    let mut claims = claims("root", Some("root@acme.com"), Some(&["ostrel-admins"]));
+    claims["iss"] = json!("https://login.other.example");
+    let input = format!(
+        "{}.{}",
+        b64(header.to_string().as_bytes()),
+        b64(claims.to_string().as_bytes())
+    );
+    let signature = key_pair().sign(input.as_bytes());
+    BearerToken::new(format!("{input}.{}", b64(signature.as_ref())))
+}
+
 /// The current time of the test tokens.
 pub(crate) fn now() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(NOW)

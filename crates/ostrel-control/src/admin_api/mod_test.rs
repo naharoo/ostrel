@@ -18,8 +18,8 @@ use tower::ServiceExt;
 use super::*;
 use crate::admin_api::request::MAX_BODY_BYTES;
 use crate::admin_api::test_support::{
-    CONTENT_HASH, CapturedLog, admin_token, check_report, control_auth, forged_token, now,
-    push_report, roleless_token, scripted_check, scripted_push, viewer_token,
+    CONTENT_HASH, CapturedLog, admin_token, check_report, control_auth, foreign_issuer_token,
+    forged_token, now, push_report, roleless_token, scripted_check, scripted_push, viewer_token,
 };
 
 const CHECK_PATH: &str = "/api/v1/contracts:check";
@@ -149,13 +149,57 @@ async fn a_check_with_a_bearer_token_that_does_not_verify_is_unauthorized() {
     assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     assert_eq!(answer.headers.get(WWW_AUTHENTICATE).unwrap(), "Bearer");
     assert_eq!(answer.body["type"], "urn:ostrel:control:unauthorized");
-    assert!(
-        answer.body["detail"]
-            .as_str()
-            .unwrap()
-            .starts_with("the bearer token is not valid")
-    );
+    assert_eq!(answer.body["detail"], "the bearer token is not valid");
     assert_eq!(calls.calls().len(), 0);
+}
+
+/// The 401 of a refused credential says the same thing whatever refused it: a caller that cannot authenticate
+/// must not learn which issuers the port trusts, which attributes it requires, or whether a token merely expired.
+#[tokio::test]
+async fn an_invalid_bearer_token_is_refused_without_naming_what_refused_it() {
+    for token in [forged_token(), foreign_issuer_token()] {
+        let (check, calls) = scripted_check(|| Ok(check_report()));
+        let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+
+        let answer = send(
+            app(check, push),
+            authorized(CHECK_PATH, &json_body(), token.expose()),
+        )
+        .await;
+
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(answer.headers.get(WWW_AUTHENTICATE).unwrap(), "Bearer");
+        assert_eq!(answer.body["detail"], "the bearer token is not valid");
+        assert_eq!(calls.calls().len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn an_invalid_bearer_token_is_audited_as_denied_with_the_cause_the_answer_withholds() {
+    let (check, _calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let token = foreign_issuer_token();
+    let log = CapturedLog::default();
+
+    let answer = {
+        let _guard = log.guard();
+        send(
+            app(check, push),
+            authorized(CHECK_PATH, &json_body(), token.expose()),
+        )
+        .await
+    };
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    let audited = log.text();
+    assert!(audited.contains("action=\"control.denied\""), "{audited}");
+    assert!(audited.contains("outcome=\"denied\""), "{audited}");
+    assert!(
+        audited.contains("no token issuer trusts issuer `https://login.other.example`"),
+        "{audited}"
+    );
+    assert!(audited.contains("subject=\"\""), "{audited}");
+    assert!(audited.contains("ip=Some(\"10.0.0.1\")"), "{audited}");
 }
 
 #[tokio::test]
