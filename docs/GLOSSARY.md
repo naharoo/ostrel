@@ -97,6 +97,7 @@ Rules:
 | **Credits** | Number of additional invocations (or stream items) a receiver is willing to accept. |
 | **Dispatch** | How a call is routed: **Unicast** (one responder in one group) or **Broadcast** (one responder in each group of a membership snapshot). |
 | **Group selection** | For unicast: how the group is chosen: `ANY`, `PREFERRED`, `TARGETED`. |
+| **Pinned group** | The group a `TARGETED` call is fixed to at admission, from the op's CEL target or the caller's `target_group` option; kept on the call record, so every node, a reaper included, dispatches the call to that same group. |
 | **Candidate group** | A group that group selection may choose for a call: one its mode admits with ≥1 live registration, and with advertised credits > 0 unless no admitted group has any. |
 | **Branch** | In a broadcast, the part of the call delivered to one group. |
 | **Collect Policy** | How broadcast branch results determine call completion: `ALL`, `FIRST_OK`, `QUORUM(n)`. |
