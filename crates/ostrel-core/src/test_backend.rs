@@ -933,10 +933,14 @@ impl FakeBackend {
             (ResolveReason::StopGraceExpired, ResolveTarget::Attempt(attempt)) => {
                 return Ok(resolve_stop_grace(&mut state, attempt, now));
             }
+            (ResolveReason::AttemptLost, ResolveTarget::Attempt(attempt)) => {
+                return Ok(resolve_attempt_lost(&mut state, attempt, now));
+            }
             _ => {
                 drop(state);
-                return self
-                    .refused("resolve of something other than a deadline, a stop grace or a unicast pre-claim outcome");
+                return self.refused(
+                    "resolve of something other than a deadline, a stop grace, a lost attempt lease or a unicast pre-claim outcome",
+                );
             }
         };
         let call_id = match &resolve.target {
@@ -1070,6 +1074,40 @@ fn resolve_stop_grace(state: &mut FakeState, attempt: &AttemptRef, now: Ts) -> T
         })
         .is_some();
     if !gave_up {
+        return Transition::Stale;
+    }
+    forget_completed(state, call_id, attempt.clone());
+    Transition::Applied
+}
+
+/// `resolve(AttemptLost)`: a live attempt whose lease has run out ends without a result, and its call
+/// completes with `RESPONDER_LOST` — or with the outcome it already had pending while the attempt was
+/// stopping, which is the completion rule the end of any attempt applies. Only from the instant the Backend's
+/// own clock has reached the lease.
+fn resolve_attempt_lost(state: &mut FakeState, attempt: &AttemptRef, now: Ts) -> Transition {
+    let call_id = attempt.call_id;
+    if attempt.branch != Branch::Unicast {
+        return Transition::Stale;
+    }
+    let ended = state
+        .admitted
+        .get_mut(&call_id)
+        .and_then(|stored| {
+            let decisive = stored
+                .pending_outcome
+                .clone()
+                .unwrap_or_else(|| stored.decided(OutcomeCode::ResponderLost));
+            let of_attempt = as_attempt_outcome(&decisive);
+            stored
+                .live_attempt()
+                .filter(|live| live.record.attempt == attempt.attempt)
+                .filter(|live| now >= live.record.lease_expires_at)
+                .map(|live| live.end(of_attempt, now))?;
+            stored.complete(decisive, &Bytes::new());
+            Some(())
+        })
+        .is_some();
+    if !ended {
         return Transition::Stale;
     }
     forget_completed(state, call_id, attempt.clone());
