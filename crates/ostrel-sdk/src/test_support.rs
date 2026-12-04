@@ -1,6 +1,8 @@
 //! The call streams and frames the unit tests of this crate build, so each test says only what it is about.
 
 use std::collections::VecDeque;
+use std::io;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -18,7 +20,7 @@ use tonic::{Code, Status};
 
 use crate::conversation::{AcceptedCall, Conversation, ServerFrames};
 use crate::gateway::GatewayRpcs;
-use crate::token::AccessToken;
+use crate::token::{AccessToken, ReadFile};
 
 /// The point in time the tests of this crate call their wall clock's now.
 pub(crate) const NOW: u64 = 1_800_000_000;
@@ -114,6 +116,21 @@ pub(crate) enum Answer {
     Silent(Vec<invoke_server_frame::Frame>),
     /// No stream: the rpc itself failed.
     Refused(Code, &'static str),
+    /// The rpc never answers at all, as one to a node that stopped reading does.
+    NeverAnswers,
+}
+
+/// Reads nothing: no platform projected an assertion for the clients of the tests that use it.
+pub(crate) fn no_assertion() -> ReadFile {
+    Arc::new(|_path: PathBuf| Box::pin(async { Err(io::Error::from(io::ErrorKind::NotFound)) }))
+}
+
+/// Logs at debug while the test runs, so what the runtime reports on its way is formatted at least once.
+pub(crate) fn logging() {
+    let _already_installed = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_test_writer()
+        .try_init();
 }
 
 /// Whatever a test's own lock holds; nothing in these helpers panics while one is held.
@@ -197,7 +214,7 @@ impl FakeGateway {
                         .expect("the test's own headers")
                         .push(header);
                     gateway.remember(&token);
-                    gateway.stream(&gateway.invokes)
+                    gateway.stream(&gateway.invokes).await
                 })
             }),
             attach: Arc::new(move |header, token| {
@@ -209,7 +226,7 @@ impl FakeGateway {
                         .expect("the test's own attachments")
                         .push(header);
                     gateway.remember(&token);
-                    gateway.stream(&gateway.attaches)
+                    gateway.stream(&gateway.attaches).await
                 })
             }),
             cancel: Arc::new(move |request, token| {
@@ -243,12 +260,13 @@ impl FakeGateway {
         locked(&self.tokens).push(token.expose().to_owned());
     }
 
-    fn stream(&self, answers: &Mutex<VecDeque<Answer>>) -> Result<Conversation, Status> {
+    async fn stream(&self, answers: &Mutex<VecDeque<Answer>>) -> Result<Conversation, Status> {
         let answer = next(answers).unwrap_or(Answer::Refused(Code::Unavailable, "no answer left"));
         let frames = match answer {
             Answer::Closing(frames) => carrying(frames),
             Answer::Silent(frames) => then_silent(frames),
             Answer::Refused(code, message) => return Err(Status::new(code, message)),
+            Answer::NeverAnswers => std::future::pending().await,
         };
         let (detach, signals) = channel(1);
         locked(&self.detachments).push(signals);

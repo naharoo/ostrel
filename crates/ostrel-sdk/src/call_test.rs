@@ -263,3 +263,22 @@ fn a_cancel_reason_may_say_nothing() -> Result<(), CancelReasonError> {
     assert_eq!(CancelReason::try_from(String::new())?.as_str(), "");
     Ok(())
 }
+
+#[test]
+fn a_metadata_name_reads_back_the_text_it_was_parsed_from() -> Result<(), MetadataNameError> {
+    assert_eq!(metadata_name("x-acme-tier").to_string(), "x-acme-tier");
+    assert_eq!(
+        "x-acme-tier".parse::<MetadataName>()?.as_str(),
+        "x-acme-tier"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_cancel_reason_reads_back_the_text_it_was_parsed_from() -> Result<(), CancelReasonError> {
+    assert_eq!(
+        CancelReason::try_from("the user aborted".to_owned())?.to_string(),
+        "the user aborted"
+    );
+    Ok(())
+}

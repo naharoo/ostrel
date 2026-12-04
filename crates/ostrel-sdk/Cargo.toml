@@ -24,6 +24,7 @@ uuid = { workspace = true }
 [dev-dependencies]
 proptest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

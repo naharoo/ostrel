@@ -1,4 +1,3 @@
-use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -15,7 +14,7 @@ use crate::gateway::Gateway;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::snapshot::CallState;
 use crate::test_support::{
-    Answer, FakeGateway, NOW, accepted, at, failed, moved, progress, responded,
+    Answer, FakeGateway, NOW, accepted, at, failed, moved, no_assertion, progress, responded,
 };
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
@@ -36,9 +35,7 @@ fn create() -> Call {
 
 fn source(answer: Result<EndpointAnswer, TokenError>) -> TokenSource {
     TokenSource {
-        read_file: Arc::new(|_path: PathBuf| {
-            Box::pin(async { Err(io::Error::other("no assertion in these tests")) })
-        }),
+        read_file: no_assertion(),
         ask: Arc::new(move |_form| {
             let answer = answer.clone();
             Box::pin(async move { answer })
@@ -561,4 +558,100 @@ async fn a_client_names_itself_and_the_features_it_uses_on_every_rpc() {
     assert_eq!(SDK_NAME, "ostrel-rust");
     assert_eq!(SDK_VERSION, env!("CARGO_PKG_VERSION"));
     assert_eq!(CAPABILITIES, "attach,moved,progress");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_waits_for_how_it_ends_answers_a_stream_that_broke_before_it_was_accepted() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new())]);
+    let client = client(&fake, issuing());
+
+    let completion = client.call(create()).await;
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a call whose stream broke failed, got {completion:?}");
+    };
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(fake.headers().len(), 1, "the call was submitted once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attach_the_gateway_refuses_reports_the_status_it_answered() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Refused(
+        Code::PermissionDenied,
+        "the caller may not attach",
+    )]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .attach(call_id(), None)
+        .await
+        .expect_err("the caller may not attach");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::BeforeAccepted {
+            cause: StreamBroken::Rpc {
+                code: Code::PermissionDenied,
+                message: "the caller may not attach".to_owned()
+            }
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attach_the_gateway_answers_about_another_call_breaks_the_protocol() {
+    let another: CallId = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e70"
+        .parse()
+        .expect("the test's own call id");
+    let fake = FakeGateway::answering(Vec::new())
+        .attaching(vec![Answer::Silent(vec![accepted(another, at(DEADLINE))])]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .attach(call_id(), None)
+        .await
+        .expect_err("another call's result is never read");
+
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::Protocol(
+            ProtocolViolation::AttachedAnotherCall {
+                call_id: another.to_string()
+            }
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_prints_itself_without_its_connection_or_its_token() {
+    let fake = FakeGateway::answering(Vec::new());
+
+    assert_eq!(format!("{:?}", client(&fake, issuing())), "Client");
+}
+
+/// Reaches a real socket on a closed port, so no wall clock is waited on: the connection is refused at once.
+#[tokio::test]
+async fn a_client_whose_token_endpoint_cannot_be_reached_cannot_be_built() {
+    let config = Config {
+        endpoint: "http://127.0.0.1:1".parse().expect("an endpoint"),
+        token_endpoint: "http://127.0.0.1:1/oauth2/token"
+            .parse()
+            .expect("an endpoint"),
+        credentials: Credentials::ClientSecret {
+            client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+            secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+        },
+        certificate_authority: None,
+    };
+
+    let error = Client::connect(&config)
+        .await
+        .expect_err("nothing serves the token endpoint");
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("the token endpoint cannot be reached:"),
+        "{error}"
+    );
 }
