@@ -1955,6 +1955,7 @@ dependencies = [
 name = "ostrel-sdk"
 version = "0.1.0"
 dependencies = [
+ "futures-core",
  "http",
  "ostrel-proto",
  "proptest",
@@ -1964,6 +1965,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tonic",
 ]
 
 [[package]]
