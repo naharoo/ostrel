@@ -1608,10 +1608,11 @@ fn sweep_results(state: &mut FakeState, now: Ts, limit: usize) -> usize {
         })
         .take(limit)
         .collect();
-    for call_id in &swept {
-        if let Some(stored) = state.admitted.get_mut(call_id) {
-            stored.result = None;
-        }
+    for call_id in swept.iter().copied() {
+        state
+            .admitted
+            .entry(call_id)
+            .and_modify(|stored| stored.result = None);
     }
     swept.len()
 }
@@ -1632,21 +1633,20 @@ fn expired_calls(state: &FakeState, now: Ts) -> impl Iterator<Item = CallId> + '
 /// Deletes up to `limit` registrations whose lease has run out. Their groups lost them when the leases ended,
 /// which nobody was told; the sweep that deletes them announces the change.
 fn sweep_registrations(state: &mut FakeState, now: Ts, limit: usize) -> usize {
-    let swept: Vec<RegId> = state
+    let swept: Vec<(RegId, Vec<OpId>)> = state
         .registrations
         .iter()
         .filter(|(_, stored)| stored.expires_at <= now)
-        .map(|(reg_id, _)| *reg_id)
+        .map(|(reg_id, stored)| (*reg_id, stored.registration.ops.clone()))
         .take(limit)
         .collect();
-    for reg_id in &swept {
-        let Some(stored) = state.registrations.remove(reg_id) else {
-            continue;
-        };
-        for op in stored.registration.ops {
-            state
-                .published
-                .push((Channel::Membership, Event::MembershipChanged { op }));
+    for (reg_id, ops) in &swept {
+        state.registrations.remove(reg_id);
+        for op in ops {
+            state.published.push((
+                Channel::Membership,
+                Event::MembershipChanged { op: op.clone() },
+            ));
         }
     }
     swept.len()

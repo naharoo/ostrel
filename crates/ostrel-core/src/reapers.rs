@@ -103,17 +103,8 @@ impl<'a> Reapers<'a> {
                 () = tokio::time::sleep(jittered(self.interval, &self.jitter)) => {}
             }
             match self.pass(kind).await {
-                Ok(pass) => {
-                    tracing::debug!(
-                        kind = %pass.kind,
-                        claimed = pass.claimed,
-                        failed = pass.failed,
-                        "a reaper handled the entries that were due"
-                    );
-                }
-                Err(error) => {
-                    tracing::warn!(%error, %kind, "a reaper could not claim the entries that are due");
-                }
+                Ok(pass) => tracing::debug!(?pass, "a reaper handled what was due"),
+                Err(error) => tracing::warn!(%error, %kind, "a reaper could not claim what is due"),
             }
         }
     }
@@ -132,12 +123,7 @@ impl<'a> Reapers<'a> {
         for entry in &due {
             if let Err(error) = self.handle(entry).await {
                 failed += 1;
-                tracing::warn!(
-                    %error,
-                    %kind,
-                    subject = ?entry.subject(),
-                    "a reaper could not handle a due entry; it comes due again"
-                );
+                tracing::warn!(%error, ?entry, "a due entry was not handled; it comes due again");
             }
         }
         Ok(ReaperPass {
