@@ -100,3 +100,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0073](0073-hardening-after-the-review-of-the-merged-m1-code.md) | Hardening after the review of the merged core, control and Redis code | Proposed; amends 0069 and 0071 |
 | [0074](0074-core-dispatch-and-group-selection.md) | Core dispatch: group selection, pre-claim outcomes and the reaper-driven path | Proposed |
 | [0075](0075-core-responder-sessions-and-completion.md) | Core responder sessions: registration, credits and the result a responder reports | Proposed |
+| [0076](0076-core-attachments-deadlines-cancel-and-stopping.md) | Core attachments, the call deadline, cancel and the bound on a stop | Proposed |
