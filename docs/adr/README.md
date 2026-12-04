@@ -99,3 +99,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0072](0072-one-home-for-the-backends-shared-rules.md) | One home for the Backends' shared rules | Proposed |
 | [0073](0073-hardening-after-the-review-of-the-merged-m1-code.md) | Hardening after the review of the merged core, control and Redis code | Proposed; amends 0069 and 0071 |
 | [0074](0074-core-dispatch-and-group-selection.md) | Core dispatch: group selection, pre-claim outcomes and the reaper-driven path | Proposed |
+| [0075](0075-core-responder-sessions-and-completion.md) | Core responder sessions: registration, credits and the result a responder reports | Proposed |
