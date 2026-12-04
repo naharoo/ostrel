@@ -17,23 +17,20 @@ fn the_exact_integer_limit_is_two_to_the_53rd() {
 
 #[test]
 fn a_ttl_of_whole_microseconds_is_taken_in_microseconds() {
-    assert_eq!(
-        Ttl::new(Duration::from_secs(15)).unwrap().micros(),
-        15_000_000
-    );
-    assert_eq!(Ttl::new(Duration::from_micros(1)).unwrap().micros(), 1);
+    assert_eq!(ttl(Duration::from_secs(15)).unwrap().micros(), 15_000_000);
+    assert_eq!(ttl(Duration::from_micros(1)).unwrap().micros(), 1);
 }
 
 #[test]
 fn a_zero_ttl_is_rejected() {
-    assert_eq!(Ttl::new(Duration::ZERO), Err(TtlError::Zero));
+    assert_eq!(ttl(Duration::ZERO), Err(TtlError::Zero));
 }
 
 #[test]
 fn a_ttl_finer_than_a_microsecond_is_rejected_rather_than_rounded() {
     let ttl = Duration::from_nanos(1_500);
 
-    assert_eq!(Ttl::new(ttl), Err(TtlError::NotWholeMicroseconds { ttl }));
+    assert_eq!(super::ttl(ttl), Err(TtlError::NotWholeMicroseconds { ttl }));
 }
 
 #[test]
@@ -41,7 +38,7 @@ fn a_ttl_up_to_the_exact_integer_limit_is_accepted() {
     let longest = Duration::from_micros(MAX_EXACT_INTEGER.unsigned_abs());
 
     assert_eq!(
-        Ttl::new(longest).unwrap().micros(),
+        ttl(longest).unwrap().micros(),
         u128::from(MAX_EXACT_INTEGER.unsigned_abs())
     );
 }
@@ -50,10 +47,10 @@ fn a_ttl_up_to_the_exact_integer_limit_is_accepted() {
 fn a_ttl_beyond_the_exact_integer_limit_is_too_long() {
     let too_long = Duration::from_micros(MAX_EXACT_INTEGER.unsigned_abs() + 1);
 
-    assert_eq!(Ttl::new(too_long), Err(TtlError::TooLong { ttl: too_long }));
+    assert_eq!(ttl(too_long), Err(TtlError::TooLong { ttl: too_long }));
     let longest_duration = Duration::from_secs(u64::MAX);
     assert_eq!(
-        Ttl::new(longest_duration),
+        ttl(longest_duration),
         Err(TtlError::TooLong {
             ttl: longest_duration
         })
@@ -89,14 +86,14 @@ fn a_rejected_ttl_is_an_invalid_request_saying_why() {
 
 #[test]
 fn a_script_that_finds_the_ttl_ends_beyond_the_range_names_the_time_it_started_from() {
-    let ttl = Ttl::new(Duration::from_secs(1)).unwrap();
+    let ttl = ttl(Duration::from_secs(1)).unwrap();
     let mut reply = Fields::new(
         ScriptName::NodeHeartbeat,
         Value::Array(vec![Value::Int(42)]),
     )
     .unwrap();
 
-    let error = ttl.beyond_range(&mut reply);
+    let error = beyond_range(ttl, &mut reply);
 
     assert_eq!(
         invalid_detail(error),
@@ -106,10 +103,10 @@ fn a_script_that_finds_the_ttl_ends_beyond_the_range_names_the_time_it_started_f
 
 #[test]
 fn a_beyond_range_reply_without_a_time_is_unexpected() {
-    let ttl = Ttl::new(Duration::from_secs(1)).unwrap();
+    let ttl = ttl(Duration::from_secs(1)).unwrap();
     let mut reply = Fields::new(ScriptName::NodeHeartbeat, Value::Array(Vec::new())).unwrap();
 
-    let error = ttl.beyond_range(&mut reply);
+    let error = beyond_range(ttl, &mut reply);
 
     let BackendError::Internal { source } = &error else {
         panic!("expected an internal error, got {error:?}");
