@@ -61,13 +61,11 @@ const WIDTH: usize = 100;
 const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
 
 /// The items every stub declares, which no contract's own name may take.
-const RESERVED_ITEMS: [&str; 7] = [
+const RESERVED_ITEMS: [&str; 5] = [
     "CONTENT_HASH",
     "REQUIRED_RUNTIME",
     "DESCRIPTOR_SET",
     "CallOptions",
-    "UnreadableResult",
-    "MissingIdempotencyKey",
     "completed",
 ];
 
@@ -163,7 +161,7 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
         content_hash(contract),
         required_runtime(),
         call_options(contract),
-        unreadable_result(),
+        interrupted(),
     ];
     if contract
         .services()
@@ -231,8 +229,9 @@ fn imports(contract: &Contract) -> Vec<String> {
         String::new(),
         identifiers.to_owned(),
         "use ostrel_sdk::{".to_owned(),
-        "    Call, CallError, CallTimeout, Client, Completion, DeclaredError, MetadataName, UserToken,"
+        "    Call, CallError, CallTimeout, Client, Completion, DeclaredError, Failure, Interruption,"
             .to_owned(),
+        "    MetadataName, UserToken,".to_owned(),
         "};".to_owned(),
         "use prost::Message as _;".to_owned(),
     ]
@@ -308,8 +307,8 @@ fn call_options(contract: &Contract) -> Vec<String> {
     lines
 }
 
-fn unreadable_result() -> Vec<String> {
-    UNREADABLE_RESULT.lines().map(str::to_owned).collect()
+fn interrupted() -> Vec<String> {
+    INTERRUPTED.lines().map(str::to_owned).collect()
 }
 
 fn missing_idempotency_key() -> Vec<String> {
@@ -390,47 +389,27 @@ fn client(contract: &Contract, service: &Service, messages: &MessagesPath) -> Ve
 
 fn op_method(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     let mut lines = Vec::new();
-    if let Some(key) = op.key_field() {
-        lines.extend(["    /// # Errors".to_owned(), "    ///".to_owned()]);
-        lines.extend(doc(
-            4,
-            &format!(
-                "Returns `MissingIdempotencyKey` when `{}`, the op's idempotency key field, is empty.",
-                key.path()
-            ),
-        ));
-    }
     if op.is_deprecated() {
         lines.push(format!(
             "    #[deprecated(note = \"the contract deprecates `{}`\")]",
             op.id()
         ));
     }
-    let answer = op.key_field().map_or_else(
-        || call_of(service, op),
-        |_| format!("Result<{}, MissingIdempotencyKey>", call_of(service, op)),
-    );
     lines.extend(signature(
         &format!("    pub fn {}", method_of(op)),
         &[
             "&self".to_owned(),
             format!("request: {}", type_path(messages, op.request_type())),
         ],
-        &answer,
+        &call_of(service, op),
     ));
-    if let Some(key) = op.key_field() {
-        lines.extend(key_check(service, op, key));
-    }
-    let answered = op.key_field().is_some();
-    let open = if answered { "Ok(" } else { "" };
-    let close = if answered { "})" } else { "}" };
     lines.extend([
-        format!("        {open}{} {{", call_of(service, op)),
+        format!("        {} {{", call_of(service, op)),
         "            ostrel: self.ostrel.clone(),".to_owned(),
         format!("            op: self.{}.clone(),", method_of(op)),
         "            request,".to_owned(),
         "            options: CallOptions::default(),".to_owned(),
-        format!("        {close}"),
+        "        }".to_owned(),
         "    }".to_owned(),
     ]);
     lines
@@ -453,19 +432,17 @@ fn doc(indent: usize, text: &str) -> Vec<String> {
     lines
 }
 
-/// The guard that refuses an empty idempotency key before the call is built.
+/// The guard that answers an empty idempotency key before anything is sent.
 fn key_check(service: &Service, op: &Op, key: &KeyField) -> Vec<String> {
-    let mut lines = empty_key(key, 8);
+    let mut lines = empty_key(key, 12);
     lines.extend([
-        "            return Err(MissingIdempotencyKey {".to_owned(),
         format!(
-            "                op: {}::{},",
+            "                return Err(missing_idempotency_key({}::{}, {:?}));",
             namespace_of(service),
-            names::screaming_snake(op.method())
+            names::screaming_snake(op.method()),
+            key.path()
         ),
-        format!("                field: {:?},", key.path()),
-        "            });".to_owned(),
-        "        }".to_owned(),
+        "            }".to_owned(),
     ]);
     lines
 }
@@ -496,7 +473,7 @@ fn empty_key(key: &KeyField, indent: usize) -> Vec<String> {
             ));
         }
     }
-    wrapped_if("request", &calls, indent)
+    wrapped_if("self.request", &calls, indent)
 }
 
 /// The test that is true when the key field of a message is absent or empty. A field with explicit
@@ -551,90 +528,59 @@ fn declared_error(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<St
     let mut lines = vec![
         format!("/// The errors `{}` declares.", op.id()),
         "#[derive(Debug)]".to_owned(),
-        format!("pub enum {error} {{"),
     ];
-    lines.extend(op.declared_errors().iter().map(|declared| {
-        format!(
-            "    {}({}),",
-            variant_of(declared),
-            type_path(messages, declared)
-        )
-    }));
+    if op.declared_errors().is_empty() {
+        lines.push(format!("pub enum {error} {{}}"));
+    } else {
+        lines.push(format!("pub enum {error} {{"));
+        lines.extend(op.declared_errors().iter().map(|declared| {
+            format!(
+                "    {}({}),",
+                variant_of(declared),
+                type_path(messages, declared)
+            )
+        }));
+        lines.push("}".to_owned());
+    }
     lines.extend([
-        "    /// A result of the op this stub cannot read.".to_owned(),
-        "    Unreadable(UnreadableResult),".to_owned(),
-        "}".to_owned(),
         String::new(),
         format!("impl fmt::Display for {error} {{"),
         "    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {".to_owned(),
-        "        match self {".to_owned(),
     ]);
-    for declared in op.declared_errors() {
-        lines.extend([
-            format!("            Self::{}(_) => {{", variant_of(declared)),
-            format!(
-                "                formatter.write_str(\"the op reported `{}`\")",
-                declared.full_name()
-            ),
-            "            }".to_owned(),
-        ]);
+    if op.declared_errors().is_empty() {
+        lines.push("        match *self {}".to_owned());
+    } else {
+        lines.push("        match self {".to_owned());
+        for declared in op.declared_errors() {
+            lines.extend([
+                format!("            Self::{}(_) => {{", variant_of(declared)),
+                format!(
+                    "                formatter.write_str(\"the op reported `{}`\")",
+                    declared.full_name()
+                ),
+                "            }".to_owned(),
+            ]);
+        }
+        lines.push("        }".to_owned());
     }
     lines.extend([
-        "            Self::Unreadable(unreadable) => unreadable.fmt(formatter),".to_owned(),
-        "        }".to_owned(),
         "    }".to_owned(),
         "}".to_owned(),
         String::new(),
-        format!("impl std::error::Error for {error} {{"),
-        "    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {".to_owned(),
-        "        match self {".to_owned(),
+        format!("impl std::error::Error for {error} {{}}"),
     ]);
-    if !op.declared_errors().is_empty() {
-        lines.extend(wrapped_arm(
-            &op.declared_errors()
-                .iter()
-                .map(|declared| format!("Self::{}(_)", variant_of(declared)))
-                .collect::<Vec<_>>(),
-            "None,",
-        ));
-    }
-    lines.extend([
-        "            Self::Unreadable(unreadable) => Some(unreadable),".to_owned(),
-        "        }".to_owned(),
-        "    }".to_owned(),
-        "}".to_owned(),
-    ]);
-    lines
-}
-
-/// `A | B => answer,` on one line while it fits, and one pattern per line once it does not.
-fn wrapped_arm(patterns: &[String], answer: &str) -> Vec<String> {
-    let one_line = format!("            {} => {answer}", patterns.join(" | "));
-    if one_line.chars().count() <= WIDTH {
-        return vec![one_line];
-    }
-    let mut lines = Vec::new();
-    for (position, pattern) in patterns.iter().enumerate() {
-        let separator = if position + 1 == patterns.len() {
-            ""
-        } else {
-            " |"
-        };
-        lines.push(format!("            {pattern}{separator}"));
-    }
-    lines.push(format!("            => {answer}"));
     lines
 }
 
 fn decoder(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     let error = error_of(service, op);
     let mut lines = vec![format!(
-        "fn {}(error: &DeclaredError) -> Result<{error}, UnreadableResult> {{",
+        "fn {}(error: &DeclaredError) -> Result<{error}, Interruption> {{",
         decoder_of(service, op)
     )];
     if op.declared_errors().is_empty() {
         lines.extend([
-            "    Err(UnreadableResult::UndeclaredError {".to_owned(),
+            "    Err(Interruption::UndeclaredError {".to_owned(),
             "        type_name: error.type_name().to_owned(),".to_owned(),
             "    })".to_owned(),
             "}".to_owned(),
@@ -650,15 +596,19 @@ fn decoder(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
                 type_path(messages, declared)
             ),
             format!("                .map({error}::{})", variant_of(declared)),
-            "                .map_err(|source| UnreadableResult::ErrorPayload {".to_owned(),
-            "                    type_name: error.type_name().to_owned(),".to_owned(),
-            "                    source,".to_owned(),
+            "                .map_err(|source| Interruption::UnreadableResponse {".to_owned(),
+            "                    reason: format!(".to_owned(),
+            format!(
+                "                        \"the error `{}` does not decode: {{source}}\"",
+                declared.full_name()
+            ),
+            "                    ),".to_owned(),
             "                })".to_owned(),
             "        }".to_owned(),
         ]);
     }
     lines.extend([
-        "        type_name => Err(UnreadableResult::UndeclaredError {".to_owned(),
+        "        type_name => Err(Interruption::UndeclaredError {".to_owned(),
         "            type_name: type_name.to_owned(),".to_owned(),
         "        }),".to_owned(),
         "    }".to_owned(),
@@ -669,11 +619,22 @@ fn decoder(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
 
 fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     let call = call_of(service, op);
-    let mut lines = vec![
-        format!(
-            "/// The call of `{}` a caller tightens before awaiting it.",
-            op.id()
-        ),
+    let mut lines = vec![format!(
+        "/// The call of `{}` a caller tightens before awaiting it.",
+        op.id()
+    )];
+    if let Some(key) = op.key_field() {
+        lines.push("///".to_owned());
+        lines.extend(doc(
+            0,
+            &format!(
+                "Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, \
+                 when `{}`, the op's idempotency key field, is empty.",
+                key.path()
+            ),
+        ));
+    }
+    lines.extend([
         "#[derive(Debug)]".to_owned(),
         format!("pub struct {call} {{"),
         "    ostrel: Client,".to_owned(),
@@ -697,7 +658,7 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "        self.options.timeout = Some(timeout);".to_owned(),
         "        self".to_owned(),
         "    }".to_owned(),
-    ];
+    ]);
     if op.caller_targets_group() {
         lines.extend([
             String::new(),
@@ -729,6 +690,11 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         String::new(),
         "    fn into_future(self) -> Self::IntoFuture {".to_owned(),
         "        Box::pin(async move {".to_owned(),
+    ]);
+    if let Some(key) = op.key_field() {
+        lines.extend(key_check(service, op, key));
+    }
+    lines.extend([
         "            let call = Call::of(self.op, self.request.encode_to_vec())".to_owned(),
         format!(
             "                .request_type({:?}.to_owned());",
@@ -737,7 +703,6 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "            completed(".to_owned(),
         "                self.ostrel.call(self.options.apply(call)).await,".to_owned(),
         format!("                {},", decoder_of(service, op)),
-        format!("                {}::Unreadable,", error_of(service, op)),
         "            )".to_owned(),
         "        })".to_owned(),
         "    }".to_owned(),
@@ -856,98 +821,39 @@ fn type_path(messages: &MessagesPath, message: &MessageType) -> String {
     path
 }
 
-const UNREADABLE_RESULT: &str = r#"/// A result an op answered with that this stub cannot read: the caller and the responder hold
-/// different revisions of the contract, or a payload does not decode as the type it names.
-#[derive(Debug)]
-pub enum UnreadableResult {
-    UndeclaredError {
-        type_name: String,
-    },
-    ErrorPayload {
-        type_name: String,
-        source: prost::DecodeError,
-    },
-    Response {
-        source: prost::DecodeError,
-    },
-}
+const INTERRUPTED: &str = r"/// The outcome the sdk stands in for when it cannot pass on a call or a result.
+fn interrupted<E>(interruption: Interruption) -> CallError<E> {
+    CallError::Ostrel(Failure::interrupted(interruption))
+}";
 
-impl fmt::Display for UnreadableResult {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UndeclaredError { type_name } => write!(
-                formatter,
-                "the responder reported `{type_name}`, which the op does not declare"
-            ),
-            Self::ErrorPayload { type_name, .. } => write!(
-                formatter,
-                "the error the responder reported is no `{type_name}`"
-            ),
-            Self::Response { .. } => {
-                formatter.write_str("the response the responder sent does not decode")
-            }
-        }
-    }
-}
-
-impl std::error::Error for UnreadableResult {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::UndeclaredError { .. } => None,
-            Self::ErrorPayload { source, .. } | Self::Response { source } => Some(source),
-        }
-    }
+const MISSING_IDEMPOTENCY_KEY: &str = r#"/// What awaiting a call answers when the op's idempotency key field is empty.
+fn missing_idempotency_key<E>(op: &str, field: &str) -> CallError<E> {
+    interrupted(Interruption::InvalidRequest {
+        detail: format!("the idempotency key field `{field}` of `{op}` is empty"),
+    })
 }"#;
 
-const MISSING_IDEMPOTENCY_KEY: &str = r#"/// Why a call was not prepared: the op's idempotency key
-/// field is empty, and Ostrel would refuse the call for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MissingIdempotencyKey {
-    op: &'static str,
-    field: &'static str,
-}
-
-impl MissingIdempotencyKey {
-    pub fn op(self) -> &'static str {
-        self.op
-    }
-
-    /// The field path of the op's `idempotency.key_field`.
-    pub fn field(self) -> &'static str {
-        self.field
-    }
-}
-
-impl fmt::Display for MissingIdempotencyKey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "the idempotency key field `{}` of `{}` is empty",
-            self.field, self.op
-        )
-    }
-}
-
-impl std::error::Error for MissingIdempotencyKey {}"#;
-
-const COMPLETED: &str = r"/// The op's response, the error it declares, or the outcome Ostrel ended the call with.
+const COMPLETED: &str = r#"/// The op's response, the error it declares, or the outcome Ostrel ended the call with.
 fn completed<R, E>(
     completion: Completion,
-    declared: fn(&DeclaredError) -> Result<E, UnreadableResult>,
-    unreadable: fn(UnreadableResult) -> E,
+    declared: fn(&DeclaredError) -> Result<E, Interruption>,
 ) -> Result<R, CallError<E>>
 where
     R: prost::Message + Default,
 {
     match completion {
-        Completion::Response(payload) => R::decode(payload.as_slice())
-            .map_err(|source| CallError::App(unreadable(UnreadableResult::Response { source }))),
-        Completion::Declared(error) => {
-            Err(CallError::App(declared(&error).unwrap_or_else(unreadable)))
-        }
+        Completion::Response(payload) => R::decode(payload.as_slice()).map_err(|source| {
+            interrupted(Interruption::UnreadableResponse {
+                reason: format!("the response does not decode: {source}"),
+            })
+        }),
+        Completion::Declared(error) => match declared(&error) {
+            Ok(app) => Err(CallError::App(app)),
+            Err(interruption) => Err(interrupted(interruption)),
+        },
         Completion::Failed(failure) => Err(CallError::Ostrel(failure)),
     }
-}";
+}"#;
 
 #[cfg(test)]
 #[path = "mod_test.rs"]
