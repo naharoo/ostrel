@@ -106,4 +106,5 @@ File names are `NNNN-kebab-case-title.md`.
 | [0079](0079-grpc-edge-for-responders.md) | The gRPC edge for responders: the Session, its identity and what a claim can carry | Proposed |
 | [0080](0080-rust-sdk-caller-runtime.md) | The Rust SDK's caller runtime: what it never resubmits, and the waits it makes | Proposed |
 | [0081](0081-rust-codegen-protoc-gen-ostrel.md) | Rust codegen: what `protoc-gen-ostrel` writes, and what it refuses | Proposed |
+| [0082](0082-the-binary-and-what-a-node-does-to-start-and-to-stop.md) | The binary: its subcommands, what a node does to start and to stop, and what it refuses | Proposed |
 | [0083](0083-sdk-interruptions-for-unsent-calls-and-unreadable-results.md) | SDK interruptions for a call it never sent and a result it cannot read | Proposed |
