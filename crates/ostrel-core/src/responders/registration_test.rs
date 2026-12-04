@@ -496,7 +496,9 @@ async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
     assert_eq!(reporting.reason(), RejectReason::Unsupported);
     assert_eq!(
         reporting.violations(),
-        vec![format!("{REPORTING}: progress requirements are not supported yet")]
+        vec![format!(
+            "{REPORTING}: progress requirements are not supported yet"
+        )]
     );
 }
 
