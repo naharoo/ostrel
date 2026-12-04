@@ -29,7 +29,7 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{CallLookup, CallRefused, Finished, Waiting};
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::GroupSelection;
-use ostrel_core::sdk_support::{SdkVersion, SupportWindow};
+use ostrel_core::sdk_support::SupportWindow;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::Drain;
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
@@ -591,7 +591,10 @@ async fn an_invoke_of_an_sdk_this_release_no_longer_serves_carries_a_final_frame
     let Some(invoke_server_frame::Frame::Final(ending)) = &frames[0].frame else {
         panic!("the only frame is final, got {:?}", frames[0]);
     };
-    let outcome = ending.outcome.clone().ok_or("the final frame has no outcome")?;
+    let outcome = ending
+        .outcome
+        .clone()
+        .ok_or("the final frame has no outcome")?;
     assert_eq!(outcome.code(), OutcomeCode::Rejected);
     assert_eq!(outcome.reject_reason(), RejectReason::SdkUnsupported);
     assert_eq!(
