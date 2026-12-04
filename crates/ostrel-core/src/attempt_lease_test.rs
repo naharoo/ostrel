@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use bytes::Bytes;
+use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptResult, CallState, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget,
 };
-use ostrel_backend::{Backend as _, BackendError};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
