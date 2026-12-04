@@ -1,4 +1,31 @@
-//! The runtime library used by generated Rust clients.
+//! The runtime a Rust caller reaches Ostrel through, and the library the generated clients of
+//! `protoc-gen-ostrel` are written against.
+//!
+//! A [`Client`] holds one connection to a gRPC Listener and the access token every rpc of it carries. It
+//! submits a [`Call`] and answers either a [`CallHandle`] on the call Ostrel accepted or how the call ended;
+//! waiting on the handle re-attaches through a stream that breaks, transparently, for as long as the call's
+//! deadline leaves room.
+//!
+//! ```no_run
+//! use ostrel_sdk::{Attachment, Call, Client, Completion};
+//! use ostrel_proto::identifiers::OpId;
+//!
+//! # async fn create(request: Vec<u8>) -> Result<(), Box<dyn std::error::Error>> {
+//! let ostrel = Client::from_env().await?;
+//! let op: OpId = "acme.orders.v1.Orders/Create".parse()?;
+//!
+//! match ostrel.call(Call::of(op, request)).await {
+//!     Completion::Response(response) => { /* decode the op's response */ }
+//!     Completion::Declared(error) => { /* decode the op's own error */ }
+//!     Completion::Failed(failure) => { /* failure.code(), failure.executed() */ }
+//! }
+//! # let _ = Attachment::Ended(Completion::Response(Vec::new()));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A call whose stream breaks **before** Ostrel accepted it is never submitted again: the node may have
+//! admitted it, so the failure reports `UNAVAILABLE` with an execution of `UNKNOWN` and the caller decides.
 
 pub mod backoff;
 pub mod call;
@@ -11,6 +38,31 @@ pub mod outcome;
 pub mod snapshot;
 pub mod token;
 mod transport;
+
+pub use crate::call::{
+    Call, CallTimeout, CallTimeoutError, CancelReason, CancelReasonError, ClientRequestId,
+    MetadataName, MetadataNameError, UserToken, UserTokenError,
+};
+pub use crate::client::{
+    Attachment, CAPABILITIES, Client, ClientError, SDK_NAME, SDK_VERSION, StatusRead,
+};
+pub use crate::config::{
+    AuthMethod, ClientId, ClientIdError, ClientSecret, ClientSecretError, Config, ConfigError,
+    Credentials, Endpoint, EndpointError, Settings, UnknownAuthMethod,
+};
+pub use crate::conversation::AcceptedCall;
+pub use crate::gateway::RpcFailed;
+pub use crate::handle::CallHandle;
+pub use crate::outcome::{
+    CallError, Code, Completion, DeclaredError, Executed, Failure, Interruption, OutcomeCode,
+    ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
+};
+pub use crate::snapshot::{CallSnapshot, CallState};
+pub use crate::token::TokenError;
+pub use crate::transport::ConnectError;
+
+/// Identifies the calls, ops and groups a caller names.
+pub use ostrel_proto::identifiers;
 
 #[cfg(test)]
 mod test_support;

@@ -4,11 +4,11 @@
 use std::fmt;
 use std::time::Duration;
 
-use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, Final, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
 
 use crate::token::TokenError;
 
-pub use ostrel_proto::ostrel::gateway::v1::RejectReason;
+pub use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
 pub use tonic::Code;
 
 /// How a request-response call ended.
