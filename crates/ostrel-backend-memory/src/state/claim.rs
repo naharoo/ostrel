@@ -79,7 +79,13 @@ impl State {
     fn claim_for(&mut self, claimer: &Claimer<'_>, max: NonZeroU32) -> Vec<Invocation> {
         let registration = claimer.registration;
         self.queues
-            .take(&registration.ops, &registration.group, max, claimer.now)
+            .take(
+                &registration.ops,
+                &registration.group,
+                &claimer.request.session_id,
+                max,
+                claimer.now,
+            )
             .into_iter()
             .map(|queued| self.start_attempt(claimer, queued))
             .collect()

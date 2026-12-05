@@ -3,13 +3,15 @@ use std::num::NonZeroU32;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    BranchRecord, CallFilter, CancelMark, CollectRule, Cursor, Page, SessionId, StateFilter,
+    BranchRecord, CallFilter, CancelMark, CollectRule, Cursor, Page, StateFilter,
 };
 use ostrel_proto::identifiers::{NodeId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
 
 use ostrel_backend::types::RevisionNumber;
 use ostrel_proto::ostrel::gateway::v1::TraceContext;
+
+use ostrel_proto::identifiers::AttemptNumber;
 
 use super::*;
 use crate::state::test_support::{
@@ -280,29 +282,20 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
 }
 
 #[test]
-fn the_unassigned_queue_and_avoid_session_are_unsupported() {
+fn the_unassigned_queue_is_unsupported() {
     let mut calls = CallsState::default();
     let call = admitted(&mut calls, ts(500));
     let call_id = call.call_id;
     let to_default = dispatch_to("default", ts(300));
-    let unsupported = [
-        (
-            DispatchSpec {
-                target: Target::Unassigned {
-                    allowed_groups: None,
-                },
-                ..to_default.clone()
+    let unsupported = [(
+        DispatchSpec {
+            target: Target::Unassigned {
+                allowed_groups: None,
             },
-            UnsupportedFeature::UnassignedQueue,
-        ),
-        (
-            DispatchSpec {
-                avoid_session: Some(SessionId::try_from("s0").unwrap()),
-                ..to_default.clone()
-            },
-            UnsupportedFeature::AvoidSession,
-        ),
-    ];
+            ..to_default.clone()
+        },
+        UnsupportedFeature::UnassignedQueue,
+    )];
 
     for (spec, feature) in unsupported {
         let error = calls.queue(&call_id, &spec).unwrap_err();
@@ -327,13 +320,15 @@ fn the_unassigned_queue_and_avoid_session_are_unsupported() {
         calls.queue(
             &unknown,
             &DispatchSpec {
-                avoid_session: Some(SessionId::try_from("s0").unwrap()),
+                target: Target::Unassigned {
+                    allowed_groups: None,
+                },
                 ..to_default
             }
         ),
         Err(QueueCallError::Unsupported {
             call_id: unknown,
-            feature: UnsupportedFeature::AvoidSession
+            feature: UnsupportedFeature::UnassignedQueue
         }),
         "the dispatch is checked before the call is looked up"
     );
@@ -452,7 +447,10 @@ fn the_deadline_completes_an_admitted_call_after_no_attempt() {
         call_id: call.call_id.to_string(),
         ..Outcome::default()
     };
-    assert_eq!(completion, DeadlineCompletion::Completed { queued: None });
+    assert!(
+        matches!(&completion, DeadlineCompletion::Completed { effects } if effects.dequeued.is_none()),
+        "{completion:?}"
+    );
     let record = calls.record(&call.call_id, BEFORE_EXPIRY).unwrap();
     assert_eq!(
         (record.state, record.outcome.clone()),
@@ -476,15 +474,16 @@ fn the_deadline_completes_a_queued_call_after_its_unclaimed_attempt_and_hands_ba
 
     let completion = calls.complete_at_deadline(&call.call_id, ts(600));
 
+    let DeadlineCompletion::Completed { effects } = completion else {
+        panic!("the deadline completes the queued call: {completion:?}");
+    };
     assert_eq!(
-        completion,
-        DeadlineCompletion::Completed {
-            queued: Some(QueuedInvocation {
-                op: create(),
-                group: group("default"),
-                attempt_ref: attempt(call.call_id, 1),
-            })
-        }
+        effects.dequeued,
+        Some(QueuedInvocation {
+            op: create(),
+            group: group("default"),
+            attempt_ref: attempt(call.call_id, 1),
+        })
     );
     assert_eq!(
         calls
@@ -533,22 +532,6 @@ fn the_deadline_of_a_running_call_is_left_to_the_stopping_transition() {
         state_of(&calls, &call.call_id),
         Some((CallState::Running, vec![CallState::Running]))
     );
-}
-
-#[test]
-fn only_dispatched_attempts_count_as_made() {
-    let second = AttemptNumber::try_from(2).unwrap();
-
-    assert_eq!(attempts_made(CallState::Admitted, second), 0);
-    assert_eq!(attempts_made(CallState::Waiting, second), 0);
-    for dispatched in [
-        CallState::Queued,
-        CallState::Running,
-        CallState::Backoff,
-        CallState::Completed,
-    ] {
-        assert_eq!(attempts_made(dispatched, second), 2);
-    }
 }
 
 /// A call admitted at 0 that its deadline completed at `completed_at`, so it expires

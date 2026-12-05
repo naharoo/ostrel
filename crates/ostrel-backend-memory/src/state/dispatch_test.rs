@@ -4,7 +4,9 @@ use ostrel_backend::types::{CallMove, CallState, Event, ExpirySubject, Made, Mov
 use ostrel_proto::identifiers::CallId;
 
 use super::*;
-use crate::state::test_support::{attempt, create, dispatch_to, drain, due, group, new_call, ts};
+use crate::state::test_support::{
+    attempt, create, dispatch_to, drain, due, group, new_call, session, ts,
+};
 
 #[test]
 fn dispatching_enqueues_the_invocation_swaps_the_watchdog_for_a_queue_entry_and_publishes() {
@@ -21,7 +23,7 @@ fn dispatching_enqueues_the_invocation_swaps_the_watchdog_for_a_queue_entry_and_
         .unwrap();
 
     let transition = state
-        .dispatch(&call.call_id, &dispatch_to("default", ts(300)))
+        .dispatch(&call.call_id, &dispatch_to("default", ts(300)), ts(0))
         .unwrap();
 
     assert_eq!(
@@ -58,7 +60,13 @@ fn dispatching_enqueues_the_invocation_swaps_the_watchdog_for_a_queue_entry_and_
     assert_eq!(
         state
             .queues
-            .take(&[create()], &group("default"), NonZeroU32::MIN, ts(0))
+            .take(
+                &[create()],
+                &group("default"),
+                &session("s1"),
+                NonZeroU32::MIN,
+                ts(0)
+            )
             .iter()
             .map(|queued| queued.attempt_ref.clone())
             .collect::<Vec<_>>(),
@@ -76,7 +84,7 @@ fn a_stale_dispatch_enqueues_and_publishes_nothing() {
         .unwrap();
 
     let transition = state
-        .dispatch(&unknown, &dispatch_to("default", ts(300)))
+        .dispatch(&unknown, &dispatch_to("default", ts(300)), ts(0))
         .unwrap();
 
     assert_eq!(transition, Transition::Stale);
@@ -97,6 +105,7 @@ fn a_rejected_dispatch_keeps_the_watchdog() {
                 collect: Some(ostrel_backend::types::CollectRule::All),
                 ..dispatch_to("default", ts(300))
             },
+            ts(0),
         )
         .unwrap_err();
 
@@ -120,7 +129,7 @@ fn dispatching_a_waiting_call_queues_it_and_removes_its_wait_entry() {
     state.wait(&call.call_id, ts(200), None, ts(0)).unwrap();
 
     let transition = state
-        .dispatch(&call.call_id, &dispatch_to("default", ts(300)))
+        .dispatch(&call.call_id, &dispatch_to("default", ts(300)), ts(0))
         .unwrap();
 
     assert_eq!(
@@ -142,7 +151,7 @@ fn dispatching_a_waiting_call_queues_it_and_removes_its_wait_entry() {
     );
     assert_eq!(
         state
-            .dispatch(&call.call_id, &dispatch_to("default", ts(300)))
+            .dispatch(&call.call_id, &dispatch_to("default", ts(300)), ts(0))
             .unwrap(),
         Transition::Stale,
         "a dispatch sent again finds the call queued"

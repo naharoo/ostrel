@@ -191,7 +191,7 @@ fn only_an_admitted_or_waiting_call_can_wait() {
     let queued = new_call(&create(), ts(500));
     state.admit(queued.clone(), ts(0)).unwrap();
     state
-        .dispatch(&queued.call_id, &dispatch_to("default", ts(300)))
+        .dispatch(&queued.call_id, &dispatch_to("default", ts(300)), ts(0))
         .unwrap();
     let cancelled = new_call(&create(), ts(500));
     state.admit(cancelled.clone(), ts(0)).unwrap();

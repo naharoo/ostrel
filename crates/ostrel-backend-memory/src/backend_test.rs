@@ -267,24 +267,15 @@ async fn dispatching_beyond_the_core_loop_fails_naming_the_unsupported_feature()
     let (backend, _clock) = manual_clock_backend();
     let call = new_call(&create(), ts(5_000));
     backend.admit(call.clone()).await.unwrap();
-    let beyond = [
-        (
-            DispatchSpec {
-                target: Target::Unassigned {
-                    allowed_groups: None,
-                },
-                ..dispatch_to("default", ts(3_000))
+    let beyond = [(
+        DispatchSpec {
+            target: Target::Unassigned {
+                allowed_groups: None,
             },
-            UnsupportedFeature::UnassignedQueue,
-        ),
-        (
-            DispatchSpec {
-                avoid_session: Some(SessionId::try_from("s0").unwrap()),
-                ..dispatch_to("default", ts(3_000))
-            },
-            UnsupportedFeature::AvoidSession,
-        ),
-    ];
+            ..dispatch_to("default", ts(3_000))
+        },
+        UnsupportedFeature::UnassignedQueue,
+    )];
 
     for (spec, feature) in beyond {
         let error = backend.dispatch(&call.call_id, spec).await.unwrap_err();
@@ -350,20 +341,7 @@ async fn completing_resolving_and_cancelling_beyond_the_core_loop_fail_naming_th
  {
     let (backend, _clock) = manual_clock_backend();
     let call_id = CallId::generate();
-    let attempt_ref = AttemptRef {
-        call_id,
-        branch: Branch::Unicast,
-        attempt: AttemptNumber::FIRST,
-    };
 
-    let retried = backend
-        .complete(
-            &attempt_ref,
-            AttemptResult::Cancelled,
-            Next::RetryAt(ts(2_000)),
-        )
-        .await
-        .unwrap_err();
     let streamed = backend
         .resolve(Resolve {
             reason: ResolveReason::StreamIdle,
@@ -387,10 +365,6 @@ async fn completing_resolving_and_cancelling_beyond_the_core_loop_fail_naming_th
         .await
         .unwrap_err();
 
-    assert_eq!(
-        unsupported_feature(&retried),
-        Some(UnsupportedFeature::Retries)
-    );
     assert_eq!(
         unsupported_feature(&streamed),
         Some(UnsupportedFeature::Streams)

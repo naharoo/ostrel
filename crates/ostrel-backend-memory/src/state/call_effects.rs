@@ -1,8 +1,8 @@
-use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind};
+use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind, QueueGroup};
 use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
 
 use super::State;
-use super::expiry::{attempt_entry, call_entry};
+use super::expiry::{attempt_entry, branch_entry, call_entry};
 use super::queues::QueuedInvocation;
 
 /// What a transition of one call releases or announces beyond the call's own record: its queued invocation,
@@ -21,6 +21,35 @@ pub(crate) struct CallEffects {
     pub(crate) deadline_handled: bool,
     /// The call's state, when the transition changed something its watchers see.
     pub(crate) changed: Option<CallState>,
+    /// An invocation the transition queued, which any responder of its group may claim.
+    pub(crate) enqueue: Option<Enqueue>,
+    /// When the call's next attempt is due, once the transition sent it to `BACKOFF`.
+    pub(crate) schedule_retry: Option<Ts>,
+    /// The call no longer backs off, so its `RetryDue` entry has done its job.
+    pub(crate) cancel_retry: bool,
+}
+
+/// An invocation to queue, with its queue expiry and the time it was enqueued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Enqueue {
+    pub(crate) invocation: QueuedInvocation,
+    pub(crate) expires_at: Ts,
+    pub(crate) enqueued_at: Ts,
+}
+
+impl CallEffects {
+    /// What `later` releases and announces as well, after this: its state change, if any, is the call's latest.
+    pub(crate) fn absorb(&mut self, later: Self) {
+        self.dequeued = later.dequeued.or(self.dequeued.take());
+        self.stopped.extend(later.stopped);
+        self.cancels.extend(later.cancels);
+        self.ended.extend(later.ended);
+        self.deadline_handled |= later.deadline_handled;
+        self.changed = later.changed.or(self.changed);
+        self.enqueue = later.enqueue.or(self.enqueue.take());
+        self.schedule_retry = later.schedule_retry.or(self.schedule_retry);
+        self.cancel_retry |= later.cancel_retry;
+    }
 }
 
 /// An attempt that became stopping, and when its stop grace ends, if the call has one.
@@ -63,6 +92,10 @@ impl State {
                 .remove(&attempt_entry(ExpiryKind::Queue, &queued.attempt_ref));
             self.queues.remove(&queued);
         }
+        if effects.cancel_retry {
+            self.expiry
+                .remove(&branch_entry(ExpiryKind::RetryDue, call_id));
+        }
         for stopped in effects.stopped {
             self.remove_attempt_entries(&stopped.attempt_ref, &STOPPED_TIMERS);
             if let Some(due) = stopped.stop_grace_due {
@@ -84,6 +117,16 @@ impl State {
                 },
             );
         }
+        if let Some(enqueue) = effects.enqueue {
+            self.enqueue(enqueue);
+        }
+        if let Some(due) = effects.schedule_retry {
+            for kind in [ExpiryKind::Dispatch, ExpiryKind::Wait] {
+                self.expiry.remove(&call_entry(kind, call_id));
+            }
+            self.expiry
+                .schedule(branch_entry(ExpiryKind::RetryDue, call_id), due);
+        }
         if effects.deadline_handled {
             self.expiry
                 .remove(&call_entry(ExpiryKind::CallDeadline, call_id));
@@ -93,6 +136,8 @@ impl State {
                 for kind in CALL_ENTRIES {
                     self.expiry.remove(&call_entry(kind, call_id));
                 }
+                self.expiry
+                    .remove(&branch_entry(ExpiryKind::RetryDue, call_id));
             }
             if state.is_terminal()
                 && let Some(settlement) = self.calls.dedup_settlement(&call_id)
@@ -101,6 +146,32 @@ impl State {
             }
             self.publish_call_changed(call_id, state);
         }
+    }
+
+    /// Queues the invocation a transition made, with its `Queue` entry, and announces it to its group.
+    fn enqueue(&mut self, enqueue: Enqueue) {
+        let Enqueue {
+            invocation,
+            expires_at,
+            enqueued_at,
+        } = enqueue;
+        self.expiry.schedule(
+            attempt_entry(ExpiryKind::Queue, &invocation.attempt_ref),
+            expires_at,
+        );
+        let group = QueueGroup::Group(invocation.group.clone());
+        self.notifications.publish(
+            &Channel::Queue {
+                op: invocation.op.clone(),
+                group: group.clone(),
+            },
+            &Event::Enqueued {
+                op: invocation.op.clone(),
+                group,
+            },
+        );
+        self.queues
+            .enqueue(invocation, expires_at, None, enqueued_at);
     }
 
     fn remove_attempt_entries(&mut self, attempt_ref: &AttemptRef, kinds: &[ExpiryKind]) {

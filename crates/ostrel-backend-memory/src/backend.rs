@@ -205,8 +205,8 @@ impl Backend for MemoryBackend {
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
-        let (mut state, _now) = self.lock_at_now()?;
-        Ok(state.dispatch(call, &d)?)
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.dispatch(call, &d, now)?)
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {

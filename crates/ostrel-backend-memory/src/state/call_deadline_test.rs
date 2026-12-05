@@ -12,7 +12,7 @@ use ostrel_backend::types::Channel;
 use super::*;
 use crate::state::test_support::{
     BEFORE_EXPIRY, attempt, claim_request, create, dispatch_to, drain, due, group, new_call,
-    registration, ts,
+    registration, session, ts,
 };
 
 fn deadline_of(call_id: CallId) -> Resolve {
@@ -79,15 +79,19 @@ fn the_deadline_of_a_queued_call_deletes_its_invocation_and_queue_entry() {
     let call = new_call(&create(), ts(500));
     state.admit(call.clone(), ts(0)).unwrap();
     state
-        .dispatch(&call.call_id, &dispatch_to("default", ts(900)))
+        .dispatch(&call.call_id, &dispatch_to("default", ts(900)), ts(0))
         .unwrap();
 
     state.resolve(&deadline_of(call.call_id), ts(500)).unwrap();
 
     assert_eq!(
-        state
-            .queues
-            .take(&[create()], &group("default"), NonZeroU32::MIN, ts(500)),
+        state.queues.take(
+            &[create()],
+            &group("default"),
+            &session("s1"),
+            NonZeroU32::MIN,
+            ts(500)
+        ),
         Vec::new()
     );
     assert_eq!(due(&mut state, ExpiryKind::Queue, ts(900)), Vec::new());
@@ -129,7 +133,7 @@ fn the_deadline_of_a_running_call_stops_its_attempt_once() {
     let call = new_call(&create(), ts(500));
     state.admit(call.clone(), ts(0)).unwrap();
     state
-        .dispatch(&call.call_id, &dispatch_to("default", ts(400)))
+        .dispatch(&call.call_id, &dispatch_to("default", ts(400)), ts(0))
         .unwrap();
     state
         .claim(claim_request(&r, "claim-1", 1), ts(10))

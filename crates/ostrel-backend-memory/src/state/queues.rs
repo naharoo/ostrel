@@ -1,7 +1,15 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU32;
 
+use std::time::Duration;
+
+use ostrel_backend::types::SessionId;
 use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
+
+use super::time::due_after;
+
+/// How long an invocation that avoids a Session is kept from it.
+const AVOIDING: Duration = Duration::from_secs(1);
 
 /// The queued invocations of every `(op, group)`. An invocation leaves its queue when it is claimed or when
 /// the transition that makes it stale deletes it, so every queued invocation is of its call's current attempt.
@@ -22,25 +30,41 @@ pub(crate) struct QueuedInvocation {
 #[derive(Debug)]
 struct Queued {
     attempt_ref: AttemptRef,
+    /// The Session that may not claim the invocation while it is younger than [`AVOIDING`].
+    avoid: Option<SessionId>,
+    enqueued_at: Ts,
     /// Enqueue order across all queues, so heads of different queues compare by age.
     order: u64,
     expires_at: Ts,
 }
 
 impl Queued {
-    fn is_claimable(&self, now: Ts) -> bool {
-        self.expires_at > now
+    fn is_claimable_by(&self, session: &SessionId, now: Ts) -> bool {
+        self.expires_at > now && !self.is_avoided_by(session, now)
+    }
+
+    fn is_avoided_by(&self, session: &SessionId, now: Ts) -> bool {
+        self.avoid.as_ref() == Some(session)
+            && due_after(self.enqueued_at, AVOIDING).is_some_and(|until| now < until)
     }
 }
 
 impl QueuesState {
-    pub(crate) fn enqueue(&mut self, invocation: QueuedInvocation, expires_at: Ts) {
+    pub(crate) fn enqueue(
+        &mut self,
+        invocation: QueuedInvocation,
+        expires_at: Ts,
+        avoid: Option<SessionId>,
+        enqueued_at: Ts,
+    ) {
         self.enqueued += 1;
         self.queues
             .entry((invocation.op, invocation.group))
             .or_default()
             .push_back(Queued {
                 attempt_ref: invocation.attempt_ref,
+                avoid,
+                enqueued_at,
                 order: self.enqueued,
                 expires_at,
             });
@@ -56,20 +80,22 @@ impl QueuesState {
         }
     }
 
-    /// Takes up to `max` claimable invocations from the queues of `ops` in `group`, in rounds: each round takes
-    /// the oldest claimable invocation of every op, oldest first, so a busy op cannot starve another. An
-    /// invocation whose queue expiry has come stays queued for its `Queue` reaper.
+    /// Takes up to `max` invocations `session` may claim from the queues of `ops` in `group`, in rounds: each
+    /// round takes the oldest claimable invocation of every op, oldest first, so a busy op cannot starve another.
+    /// An invocation whose queue expiry has come stays queued for its `Queue` reaper, and one that avoids the
+    /// Session stays for the others.
     pub(crate) fn take(
         &mut self,
         ops: &[OpId],
         group: &GroupName,
+        session: &SessionId,
         max: NonZeroU32,
         now: Ts,
     ) -> Vec<QueuedInvocation> {
         let limit = usize::try_from(max.get()).unwrap_or(usize::MAX);
         let mut taken = Vec::new();
         while taken.len() < limit {
-            let mut heads = self.claimable_heads(ops, group, now);
+            let mut heads = self.claimable_heads(ops, group, session, now);
             if heads.is_empty() {
                 break;
             }
@@ -81,11 +107,19 @@ impl QueuesState {
         taken
     }
 
-    fn claimable_heads(&self, ops: &[OpId], group: &GroupName, now: Ts) -> Vec<Head> {
+    fn claimable_heads(
+        &self,
+        ops: &[OpId],
+        group: &GroupName,
+        session: &SessionId,
+        now: Ts,
+    ) -> Vec<Head> {
         ops.iter()
             .filter_map(|op| {
                 let queue = self.queues.get(&(op.clone(), group.clone()))?;
-                let index = queue.iter().position(|queued| queued.is_claimable(now))?;
+                let index = queue
+                    .iter()
+                    .position(|queued| queued.is_claimable_by(session, now))?;
                 let order = queue.get(index)?.order;
                 Some(Head {
                     op: op.clone(),

@@ -1,4 +1,4 @@
-use ostrel_backend::types::{CallState, Transition};
+use ostrel_backend::types::Transition;
 use ostrel_proto::identifiers::{CallId, Ts};
 
 use super::State;
@@ -17,11 +17,7 @@ impl State {
                 .calls
                 .get_mut(&call_id, now)
                 .and_then(|stored| stored.stop_at_deadline(now)),
-            DeadlineCompletion::Completed { queued } => Some(CallEffects {
-                dequeued: queued,
-                changed: Some(CallState::Completed),
-                ..CallEffects::default()
-            }),
+            DeadlineCompletion::Completed { effects } => Some(*effects),
         };
         self.apply_transition(call_id, before.as_ref(), effects)
     }
