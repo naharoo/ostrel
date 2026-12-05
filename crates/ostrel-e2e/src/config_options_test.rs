@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use ostrel_auth::client::{ClientSecret, ClientSecretHash};
 use ostrel_config::{ByteSize, CelExpression, ClusterConfig, ConfigDuration};
-use ostrel_proto::ostrel::Delivery;
 
 use super::*;
 use crate::node_config::{CLIENT_ID, CLIENT_SECRET, CLIENT_SECRET_HASH, Extra, NodeConfig, Timing};
@@ -632,25 +631,4 @@ fn a_cached_result_size_of_zero_is_refused() {
             limit: "max_cached_result_bytes"
         })
     );
-}
-
-#[test]
-fn every_op_is_at_least_once_when_the_options_say_so() {
-    let options = ConfigOptions {
-        at_least_once: true,
-        ..ConfigOptions::default()
-    };
-
-    let policy = rendered(options, Timing::default()).defaults.op_policy;
-
-    assert_eq!(policy.delivery, Some(Delivery::AtLeastOnce));
-}
-
-#[test]
-fn no_option_leaves_the_delivery_of_the_config() {
-    let policy = rendered(ConfigOptions::default(), Timing::default())
-        .defaults
-        .op_policy;
-
-    assert_eq!(policy.delivery, None);
 }

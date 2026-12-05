@@ -1,9 +1,7 @@
 //! An at-least-once call survives the responder that held its attempt: the attempt whose lease ends is
 //! redelivered at once to the group. Executions are counted by what the handlers recorded.
 
-use ostrel_e2e::cluster::ClusterOptions;
-use ostrel_e2e::config_options::ConfigOptions;
-use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
@@ -14,19 +12,6 @@ use prost::Message as _;
 use crate::support::{
     LONG_CALL, Test, accepted, cluster_with, options, outcome_of, recorded, triple,
 };
-
-fn at_least_once(nodes: usize) -> ClusterOptions {
-    ClusterOptions {
-        extra: Extra {
-            options: ConfigOptions {
-                at_least_once: true,
-                ..ConfigOptions::default()
-            },
-            ..Extra::default()
-        },
-        ..options(nodes)
-    }
-}
 
 fn create_call(order_id: &str) -> Result<Call, Box<dyn std::error::Error>> {
     let request = pb::CreateOrderRequest {
@@ -42,7 +27,7 @@ fn create_call(order_id: &str) -> Result<Call, Box<dyn std::error::Error>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_ok_with_two_attempts()
 -> Test {
-    let cluster = cluster_with(at_least_once(1)).await?;
+    let cluster = cluster_with(options(1)).await?;
     let mut lost = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
