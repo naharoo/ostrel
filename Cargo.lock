@@ -2144,6 +2144,7 @@ dependencies = [
  "prost",
  "prost-build",
  "protox",
+ "reqwest",
  "thiserror",
  "tokio",
  "tonic",
