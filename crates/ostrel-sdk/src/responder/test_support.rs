@@ -42,6 +42,11 @@ pub(crate) const REG: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e71";
 pub(crate) const DESCRIPTOR_SET: &[u8] = b"the canonical descriptor set";
 pub(crate) const CONTENT_HASH: &str =
     "sha256:9e15f0a3eb3a695ea48b711c2297a50bd368a2adeb8441558003d2213795e86d";
+pub(crate) const ISSUE: &str = "acme.billing.v1.Invoices/Issue";
+pub(crate) const REG_BILLING: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e73";
+pub(crate) const BILLING_DESCRIPTOR_SET: &[u8] = b"the canonical descriptor set of billing";
+pub(crate) const BILLING_CONTENT_HASH: &str =
+    "sha256:1c7e5a9d2b4f60831c7e5a9d2b4f60831c7e5a9d2b4f60831c7e5a9d2b4f6083";
 pub(crate) const SESSION: &str = "session-1";
 pub(crate) const DEADLINE: u64 = NOW + 30;
 pub(crate) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
@@ -98,6 +103,12 @@ pub(crate) fn echoing(op: &str) -> Handler {
 
 pub(crate) fn handlers(handlers: Vec<Handler>) -> Handlers {
     Handlers::new(DESCRIPTOR_SET, CONTENT_HASH, handlers)
+        .expect("the test's own handlers form a contract")
+}
+
+/// The handlers of the second contract of the tests, `acme.billing.v1`.
+pub(crate) fn billing_handlers(handlers: Vec<Handler>) -> Handlers {
+    Handlers::new(BILLING_DESCRIPTOR_SET, BILLING_CONTENT_HASH, handlers)
         .expect("the test's own handlers form a contract")
 }
 
@@ -540,6 +551,15 @@ pub(crate) fn registered(reg_ref: &str) -> server::Frame {
     server::Frame::Registered(wire::Registered {
         reg_ref: reg_ref.to_owned(),
         reg_id: REG.to_owned(),
+        lease_expires_at: None,
+    })
+}
+
+/// The answer to the registration the node knew as `reg_ref`, which it holds as `reg_id`.
+pub(crate) fn registered_as(reg_ref: &str, reg_id: &str) -> server::Frame {
+    server::Frame::Registered(wire::Registered {
+        reg_ref: reg_ref.to_owned(),
+        reg_id: reg_id.to_owned(),
         lease_expires_at: None,
     })
 }

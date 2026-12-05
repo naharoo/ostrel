@@ -15,10 +15,10 @@ use crate::responder::handlers::{Handled, Handler};
 use crate::responder::labels::InstanceLabelsError;
 use crate::responder::registration::RegistrationError;
 use crate::responder::test_support::{
-    CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, REG, SESSION, attempt, captured,
-    client_of, echoing, go_away, gone_state, handler, handlers, heartbeat_ack, invocation, issued,
-    issuing_tokens, registered, result_ack, running, serving, settled, tokens_that_answer, welcome,
-    wire_attempt,
+    CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, ISSUE, REG, SESSION, TRACK, attempt,
+    billing_handlers, captured, client_of, echoing, go_away, gone_state, handler, handlers,
+    heartbeat_ack, invocation, issued, issuing_tokens, registered, result_ack, running, serving,
+    settled, tokens_that_answer, welcome, wire_attempt,
 };
 use crate::token::{EndpointAnswer, TokenError};
 
@@ -639,5 +639,70 @@ async fn the_wait_keeps_growing_while_no_session_gets_as_far_as_being_registered
         broke.elapsed(),
         Duration::from_millis(200),
         "the refused open was the first failure and this session is the second"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_registration_of_one_contract_in_one_group_is_refused_before_it_reaches_the_node()
+{
+    let node = FakeNode::new();
+    let serve = serving(&node, handlers(vec![echoing(CREATE)]))
+        .and_serve(handlers(vec![echoing(TRACK)]))
+        .group("billing")
+        .capacity(2);
+
+    let ended = serve.run().await;
+
+    assert_eq!(
+        ended,
+        Err(ServeError::Registration(
+            RegistrationError::RegistrationRepeated {
+                contract: "acme.orders.v1".parse().expect("a package"),
+                group: "billing".parse().expect("a group"),
+            }
+        ))
+    );
+    assert_eq!(node.tokens(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_declared_after_the_first_needs_a_group_and_a_capacity_of_its_own() {
+    let node = FakeNode::new();
+    let serve = serving(&node, handlers(vec![echoing(CREATE)]))
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .capacity(2);
+
+    let ended = serve.run().await;
+
+    assert_eq!(
+        ended,
+        Err(ServeError::Registration(RegistrationError::GroupMissing))
+    );
+    assert_eq!(node.tokens(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_settings_after_a_registration_is_declared_narrow_that_registration_alone() {
+    let node = FakeNode::new();
+    let serve = serving(&node, handlers(vec![echoing(CREATE), echoing(TRACK)]))
+        .only(&[TRACK])
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("invoicing")
+        .capacity(7);
+    let _running = running(serve);
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+
+    let first = session.register().await;
+    let second = session.register().await;
+
+    assert_eq!(
+        (first.group, first.ops, first.capacity),
+        ("billing".to_owned(), vec![TRACK.to_owned()], 2)
+    );
+    assert_eq!(
+        (second.group, second.ops, second.capacity),
+        ("invoicing".to_owned(), vec![ISSUE.to_owned()], 7)
     );
 }
