@@ -405,6 +405,35 @@ async fn a_session_the_node_ended_unauthenticated_again_after_the_renewal_ends_t
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_session_that_stayed_open_on_the_renewed_token_is_renewed_again_when_the_node_ends_it_unauthenticated()
+ {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    first
+        .fail(Status::unauthenticated("the token expired"))
+        .await;
+    let mut second = node.session().await;
+    second.hello().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+    second.send(registered("registration")).await;
+    second.grant().await;
+    let opened = Instant::now();
+    while opened.elapsed() < Duration::from_secs(61) {
+        second.heartbeat().await;
+        second.send(heartbeat_ack(vec![])).await;
+    }
+
+    second
+        .fail(Status::unauthenticated("the token expired again"))
+        .await;
+    node.session().await;
+
+    assert_eq!(node.tokens(), ["at-1", "at-2", "at-3"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_token_endpoint_that_cannot_be_reached_is_tried_again_after_a_backoff() {
     let node = FakeNode::new();
     let tokens = tokens_that_answer(vec![
