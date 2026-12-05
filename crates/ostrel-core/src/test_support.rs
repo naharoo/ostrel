@@ -391,6 +391,11 @@ pub(crate) fn client_auth() -> Arc<ClientAuth> {
     ))
 }
 
+/// Client auth that admits every Client, signing with the test keys.
+pub(crate) fn open_client_auth() -> Arc<ClientAuth> {
+    Arc::new(ClientAuth::open_to_anyone(access_tokens()))
+}
+
 /// An access token for `client_id` issued at `at`, valid for 15 minutes; also for a disabled Client, which
 /// was enabled when it was issued.
 pub(crate) fn access_token(client_id: &str, at: SystemTime) -> String {
