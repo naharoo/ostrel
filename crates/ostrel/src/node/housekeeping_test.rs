@@ -1,7 +1,53 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use ostrel_backend::SystemClock;
+use ostrel_backend::conformance::FaultyBackend;
+use ostrel_backend_memory::MemoryBackend;
+
 use super::*;
+use crate::node::readiness::ReadinessCheck;
+
+/// A node that met every condition of its startup but the one a probe of the Backend decides.
+fn readiness_waiting_for_the_backend() -> Readiness {
+    let readiness = Readiness::starting();
+    for check in ReadinessCheck::ALL {
+        if check != ReadinessCheck::BackendReachable {
+            readiness.satisfy(check);
+        }
+    }
+    readiness
+}
+
+#[tokio::test]
+async fn a_probe_the_backend_answers_makes_the_node_ready() {
+    let backend = MemoryBackend::new(Arc::new(SystemClock));
+    let readiness = readiness_waiting_for_the_backend();
+
+    let probed = probe_once(&backend, &readiness).await;
+
+    assert_eq!(probed.map_err(|error| error.to_string()), Ok(()));
+    assert_eq!(readiness.failing(Instant::now()), Vec::new());
+}
+
+#[tokio::test]
+async fn a_probe_the_backend_does_not_answer_leaves_the_node_unready_and_says_why() {
+    let backend = FaultyBackend::new(MemoryBackend::new(Arc::new(SystemClock)));
+    backend.faults().make_unavailable(1);
+    let readiness = readiness_waiting_for_the_backend();
+
+    let probed = probe_once(&backend, &readiness).await;
+
+    assert_eq!(
+        probed.map_err(|error| error.to_string()),
+        Err("backend operation not executed".to_owned())
+    );
+    assert_eq!(
+        readiness.failing(Instant::now()),
+        vec![ReadinessCheck::BackendReachable]
+    );
+}
 
 #[tokio::test(start_paused = true)]
 async fn a_repeated_warning_is_given_at_once_and_then_every_interval() {
