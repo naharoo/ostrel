@@ -111,3 +111,40 @@ fn a_rejected_dispatch_keeps_the_watchdog() {
         vec![ExpirySubject::Call(call.call_id)]
     );
 }
+
+#[test]
+fn dispatching_a_waiting_call_queues_it_and_removes_its_wait_entry() {
+    let mut state = State::default();
+    let call = new_call(&create(), ts(500));
+    state.admit(call.clone(), ts(0)).unwrap();
+    state.wait(&call.call_id, ts(200), None, ts(0)).unwrap();
+
+    let transition = state
+        .dispatch(&call.call_id, &dispatch_to("default", ts(300)))
+        .unwrap();
+
+    assert_eq!(
+        transition,
+        Transition::Applied(Moved {
+            made: Made::New,
+            call: CallMove {
+                left: CallState::Waiting,
+                entered: CallState::Queued,
+                outcome: None,
+            },
+            attempts: Vec::new(),
+        })
+    );
+    assert_eq!(due(&mut state, ExpiryKind::Wait, ts(1_000)), Vec::new());
+    assert_eq!(
+        due(&mut state, ExpiryKind::Queue, ts(300)),
+        vec![ExpirySubject::Attempt(attempt(call.call_id, 1))]
+    );
+    assert_eq!(
+        state
+            .dispatch(&call.call_id, &dispatch_to("default", ts(300)))
+            .unwrap(),
+        Transition::Stale,
+        "a dispatch sent again finds the call queued"
+    );
+}

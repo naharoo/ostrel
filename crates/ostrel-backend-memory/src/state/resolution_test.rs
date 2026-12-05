@@ -217,10 +217,6 @@ fn resolutions_beyond_the_core_loop_are_unsupported() {
     let lost = |next| of_attempt(ResolveReason::AttemptLost, attempt(call_id, 1), next);
     let beyond = [
         (
-            of_call(ResolveReason::WaitExpired, call_id, Next::Final),
-            UnsupportedFeature::Waiting,
-        ),
-        (
             of_call(ResolveReason::CollectSatisfied, call_id, Next::Final),
             UnsupportedFeature::Broadcast,
         ),
@@ -734,4 +730,134 @@ fn a_lost_attempt_reports_the_attempt_and_call_it_ended() {
             }],
         })
     );
+}
+
+/// A call admitted at 0, waiting until 300 and due at 1 000.
+fn waiting_until_300(state: &mut State) -> NewCall {
+    let call = new_call(&create(), ts(1_000));
+    state.admit(call.clone(), ts(0)).unwrap();
+    state.wait(&call.call_id, ts(300), None, ts(0)).unwrap();
+    call
+}
+
+#[test]
+fn a_wait_expiry_completes_the_waiting_call_no_responders_executed_no_and_removes_its_entries() {
+    let mut state = State::default();
+    let call = waiting_until_300(&mut state);
+    let mut events = state
+        .notifications
+        .subscribe(&[Channel::Call(call.call_id)])
+        .unwrap();
+
+    let applied = state
+        .resolve(
+            &of_call(ResolveReason::WaitExpired, call.call_id, Next::Final),
+            ts(300),
+        )
+        .unwrap();
+
+    let outcome = state
+        .calls
+        .record(&call.call_id, BEFORE_EXPIRY)
+        .and_then(|record| record.outcome)
+        .unwrap();
+    assert_eq!(
+        (outcome.code(), outcome.executed(), outcome.attempts),
+        (OutcomeCode::NoResponders, Executed::No, 0)
+    );
+    assert_eq!(
+        applied,
+        Transition::Applied(Moved {
+            made: Made::New,
+            call: CallMove {
+                left: CallState::Waiting,
+                entered: CallState::Completed,
+                outcome: Some(outcome),
+            },
+            attempts: Vec::new(),
+        })
+    );
+    assert_eq!(
+        drain(&mut events),
+        vec![Event::CallChanged {
+            call_id: call.call_id,
+            state: CallState::Completed,
+        }]
+    );
+    for kind in [ExpiryKind::Wait, ExpiryKind::CallDeadline] {
+        assert_eq!(due(&mut state, kind, ts(10_000)), Vec::new(), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_wait_expiry_before_the_end_of_the_wait_or_at_the_deadline_is_stale() {
+    let mut state = State::default();
+    let call = waiting_until_300(&mut state);
+    let expiry = of_call(ResolveReason::WaitExpired, call.call_id, Next::Final);
+
+    assert_eq!(state.resolve(&expiry, ts(299)), Ok(Transition::Stale));
+    assert_eq!(state.resolve(&expiry, ts(1_000)), Ok(Transition::Stale));
+    assert_eq!(state_of(&state, &call.call_id), Some(CallState::Waiting));
+    assert_eq!(
+        due(&mut state, ExpiryKind::Wait, ts(300)),
+        vec![ExpirySubject::Call(call.call_id)],
+        "a stale expiry leaves the entry to its reaper"
+    );
+}
+
+#[test]
+fn a_wait_expiry_of_a_call_that_does_not_wait_or_is_gone_is_stale() {
+    let mut state = State::default();
+    let admitted = new_call(&create(), ts(1_000));
+    state.admit(admitted.clone(), ts(0)).unwrap();
+    let queued = queued_until_50(&mut state);
+    let expiry = |call_id| of_call(ResolveReason::WaitExpired, call_id, Next::Final);
+
+    for call_id in [admitted.call_id, queued.call_id, CallId::generate()] {
+        assert_eq!(
+            state.resolve(&expiry(call_id), ts(500)),
+            Ok(Transition::Stale)
+        );
+    }
+    assert_eq!(
+        state_of(&state, &admitted.call_id),
+        Some(CallState::Admitted)
+    );
+    assert_eq!(state_of(&state, &queued.call_id), Some(CallState::Queued));
+}
+
+#[test]
+fn a_wait_expiry_takes_a_call_and_next_final() {
+    let mut state = State::default();
+    let call = waiting_until_300(&mut state);
+
+    assert_eq!(
+        state.resolve(
+            &of_attempt(
+                ResolveReason::WaitExpired,
+                attempt(call.call_id, 1),
+                Next::Final
+            ),
+            ts(300)
+        ),
+        Err(ResolveError::WrongTarget {
+            reason: "WaitExpired",
+            expected: "a call"
+        })
+    );
+    assert_eq!(
+        state.resolve(
+            &of_call(
+                ResolveReason::WaitExpired,
+                call.call_id,
+                stop(OutcomeCode::NoResponders, "")
+            ),
+            ts(300)
+        ),
+        Err(ResolveError::WrongContinuation {
+            reason: "WaitExpired",
+            expected: "Next::Final"
+        })
+    );
+    assert_eq!(state_of(&state, &call.call_id), Some(CallState::Waiting));
 }
