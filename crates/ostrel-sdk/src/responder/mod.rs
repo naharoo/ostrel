@@ -5,6 +5,7 @@ pub mod frames;
 pub mod handlers;
 pub mod labels;
 pub mod registration;
+pub mod registrations;
 pub mod reported;
 pub mod serve;
 pub mod session;

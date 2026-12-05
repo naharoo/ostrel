@@ -7,18 +7,20 @@ use ostrel_proto::ostrel::gateway::v1::session_client_frame as client;
 use ostrel_proto::ostrel::gateway::v1::session_server_frame as server;
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, advance};
+use tonic::Status;
 
 use crate::client::{SDK_NAME, SDK_VERSION};
 use crate::responder::ctx::Cancelled;
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::{DeclaredReply, Handled, Handler};
-use crate::responder::serve::ServeError;
+use crate::responder::serve::{Serve, ServeError};
 use crate::responder::test_support::{
-    CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, HEARTBEAT_INTERVAL, OTHER_CALL, REG,
-    SESSION, TRACK, attempt, cancel, cancel_requested_state, captured, client_of, echoing,
-    gone_state, handler, handlers, heartbeat_ack, invocation, invocation_frame, issued, registered,
-    result_ack, running, running_state, serving, settled, tokens_that_answer, welcome,
-    wire_attempt,
+    BILLING_CONTENT_HASH, BILLING_DESCRIPTOR_SET, CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET,
+    FakeNode, HEARTBEAT_INTERVAL, ISSUE, OTHER_CALL, REG, REG_BILLING, SESSION, TRACK, attempt,
+    billing_handlers, cancel, cancel_requested_state, captured, client_of, echoing, gone_state,
+    handler, handlers, heartbeat_ack, invocation, invocation_frame, issued, issuing_tokens,
+    registered, registered_as, result_ack, running, running_state, serving, settled,
+    tokens_that_answer, welcome, wire_attempt,
 };
 use crate::token::TokenError;
 
@@ -1395,4 +1397,430 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
     );
     assert!(session.closed_by_the_sdk().await);
     assert_eq!(running.ended().await, Ok(()));
+}
+
+fn gated_issue(gate: &Arc<Semaphore>) -> Handler {
+    let gate = Arc::clone(gate);
+    handler(ISSUE, move |_ctx, payload| {
+        let gate = Arc::clone(&gate);
+        async move {
+            gate.acquire().await.expect("the gate stays open").forget();
+            Handled::Response(payload)
+        }
+    })
+}
+
+/// A responder of two contracts, orders with a capacity of two and billing with a capacity of one.
+fn serving_two_contracts(node: &Arc<FakeNode>, orders: Handler, billing: Handler) -> Serve {
+    client_of(node, issuing_tokens())
+        .serve(handlers(vec![orders]))
+        .group("orders-group")
+        .capacity(2)
+        .and_serve(billing_handlers(vec![billing]))
+        .group("billing-group")
+        .capacity(1)
+}
+
+fn orders_register(reg_id: &str) -> wire::Register {
+    wire::Register {
+        reg_ref: "registration".to_owned(),
+        reg_id: reg_id.to_owned(),
+        group: "orders-group".to_owned(),
+        ops: vec![CREATE.to_owned()],
+        capacity: 2,
+        descriptor_set: DESCRIPTOR_SET.to_vec(),
+        descriptor_hash: CONTENT_HASH.to_owned(),
+    }
+}
+
+fn billing_register(reg_id: &str) -> wire::Register {
+    wire::Register {
+        reg_ref: "registration-1".to_owned(),
+        reg_id: reg_id.to_owned(),
+        group: "billing-group".to_owned(),
+        ops: vec![ISSUE.to_owned()],
+        capacity: 1,
+        descriptor_set: BILLING_DESCRIPTOR_SET.to_vec(),
+        descriptor_hash: BILLING_CONTENT_HASH.to_owned(),
+    }
+}
+
+fn grant_of(reg_id: &str, credits: u32) -> wire::GrantInvocations {
+    wire::GrantInvocations {
+        reg_id: reg_id.to_owned(),
+        n: credits,
+    }
+}
+
+/// A Session of both registrations, welcomed, registered and granted: orders holds two credits, billing one.
+async fn established_with_two_contracts(session: &mut crate::responder::test_support::NodeSession) {
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    session.register().await;
+    session.register().await;
+    session.send(registered_as("registration", REG)).await;
+    session
+        .send(registered_as("registration-1", REG_BILLING))
+        .await;
+    session.grant().await;
+    session.grant().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_contracts_are_registered_on_one_session_by_one_hello_and_granted_only_once_both_are_held()
+ {
+    let node = FakeNode::new();
+    let _running = running(
+        serving_two_contracts(&node, echoing(CREATE), echoing(ISSUE)).label("zone", "eu-west-1a"),
+    );
+    let mut session = node.session().await;
+
+    let hello = session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    let first = session.register().await;
+    let second = session.register().await;
+
+    assert_eq!(
+        hello.instance_labels,
+        [("zone".to_owned(), "eu-west-1a".to_owned())].into()
+    );
+    assert_eq!(first, orders_register(""));
+    assert_eq!(second, billing_register(""));
+    session.send(registered_as("registration", REG)).await;
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "no credit is granted while one registration is not held yet"
+    );
+    session
+        .send(registered_as("registration-1", REG_BILLING))
+        .await;
+    assert_eq!(session.grant().await, grant_of(REG, 2));
+    assert_eq!(session.grant().await, grant_of(REG_BILLING, 1));
+    settled().await;
+    assert_eq!(session.written(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_is_served_by_the_registration_of_its_op_and_only_its_credit_is_granted_again()
+ {
+    let node = FakeNode::new();
+    let _running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+
+    session.send(invocation(CALL, 1, ISSUE, b"invoice")).await;
+    let result = session.result().await;
+    session.send(result_ack(CALL, 1, true, false)).await;
+
+    assert_eq!(
+        result,
+        wire::Result {
+            r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+            result: Some(Answer::Payload(b"invoice".to_vec())),
+        }
+    );
+    assert_eq!(session.grant().await, grant_of(REG_BILLING, 1));
+    settled().await;
+    assert_eq!(session.written(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_credits_of_each_registration_are_its_own() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let _running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        gated_issue(&gate),
+    ));
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+
+    session.send(invocation(CALL, 1, ISSUE, b"one")).await;
+    session
+        .send(invocation(OTHER_CALL, 1, CREATE, b"two"))
+        .await;
+    let orders = session.result().await;
+    session.send(result_ack(OTHER_CALL, 1, true, false)).await;
+
+    assert_eq!(orders.r#ref, Some(wire_attempt(&attempt(OTHER_CALL, 1))));
+    assert_eq!(
+        session.grant().await,
+        grant_of(REG, 1),
+        "the attempt of billing that still runs holds nothing of orders"
+    );
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "billing holds its one credit until its own attempt is acknowledged"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_for_a_registration_that_holds_no_credit_ends_the_responder_though_the_other_does()
+ {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        gated_issue(&gate),
+    ));
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+    session.send(invocation(CALL, 1, ISSUE, b"one")).await;
+
+    session.send(invocation(OTHER_CALL, 1, ISSUE, b"two")).await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::Violated(SessionViolation::Credits(
+            crate::responder::credits::CreditsError::Unrequested
+        )))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_heartbeat_lists_the_attempts_of_every_registration() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let _running = running(serving_two_contracts(
+        &node,
+        gated(&gate),
+        gated_issue(&gate),
+    ));
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+    session.send(invocation(CALL, 1, ISSUE, b"one")).await;
+    session
+        .send(invocation(OTHER_CALL, 1, CREATE, b"two"))
+        .await;
+
+    let heartbeat = session.heartbeat().await;
+
+    assert_eq!(
+        heartbeat
+            .in_flight
+            .iter()
+            .map(|beat| beat.r#ref.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Some(wire_attempt(&attempt(CALL, 1))),
+            Some(wire_attempt(&attempt(OTHER_CALL, 1)))
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_the_node_refuses_ends_the_responder_naming_it_and_gives_up_the_one_it_accepted()
+ {
+    let node = FakeNode::new();
+    let running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    session.register().await;
+    session.register().await;
+
+    session.send(registered_as("registration", REG)).await;
+    session
+        .send(server::Frame::RegisterFailed(wire::RegisterFailed {
+            reg_ref: "registration-1".to_owned(),
+            reason: wire::RejectReason::IncompatibleContract.into(),
+            violations: vec!["acme.billing.v1.Invoices/Issue#FIELD_DELETED".to_owned()],
+        }))
+        .await;
+
+    assert_eq!(
+        session.deregister().await,
+        wire::Deregister {
+            reg_id: REG.to_owned()
+        },
+        "the registration that was accepted is given up, and no credit was granted before"
+    );
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::OneRegistrationRefused {
+            contract: "acme.billing.v1".parse().expect("a package"),
+            group: "billing-group".parse().expect("a group"),
+            reason: wire::RejectReason::IncompatibleContract,
+            violations: vec!["acme.billing.v1.Invoices/Issue#FIELD_DELETED".to_owned()],
+        })
+    );
+}
+
+#[test]
+fn the_refusal_of_one_registration_says_which_contract_and_group_it_was() {
+    let refused = ServeError::OneRegistrationRefused {
+        contract: "acme.billing.v1".parse().expect("a package"),
+        group: "billing-group".parse().expect("a group"),
+        reason: wire::RejectReason::IncompatibleContract,
+        violations: vec!["a".to_owned(), "b".to_owned()],
+    };
+
+    assert_eq!(
+        refused.to_string(),
+        "the node refused the registration of `acme.billing.v1` in the group `billing-group` INCOMPATIBLE_CONTRACT: a, b"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_session_restores_every_registration_and_grants_what_each_has_left() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let _running = running(serving_two_contracts(&node, gated(&gate), echoing(ISSUE)));
+    let mut first = node.session().await;
+    established_with_two_contracts(&mut first).await;
+    first.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
+    first.fail(Status::unavailable("the node died")).await;
+
+    let mut second = node.session().await;
+    let hello = second.hello().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+    second.send(registered_as("registration", REG)).await;
+    second
+        .send(registered_as("registration-1", REG_BILLING))
+        .await;
+
+    assert_eq!(
+        hello.resume,
+        Some(wire::Resume {
+            previous_session_id: SESSION.to_owned(),
+            registrations: vec![orders_register(REG), billing_register(REG_BILLING)],
+            in_flight: vec![wire_attempt(&attempt(CALL, 1))],
+        })
+    );
+    assert_eq!(second.grant().await, grant_of(REG, 1));
+    assert_eq!(second.grant().await, grant_of(REG_BILLING, 1));
+    settled().await;
+    assert_eq!(second.written(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_registration_drains_for_as_long_as_its_own_drain_timeout() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(
+        client_of(&node, issuing_tokens())
+            .serve(handlers(vec![gated(&gate)]))
+            .group("orders-group")
+            .capacity(2)
+            .drain_timeout(Duration::from_secs(10))
+            .and_serve(billing_handlers(vec![gated_issue(&gate)]))
+            .group("billing-group")
+            .capacity(1)
+            .drain_timeout(Duration::from_secs(60)),
+    );
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    session.send(invocation(OTHER_CALL, 1, ISSUE, b"two")).await;
+    settled().await;
+    let asked = Instant::now();
+
+    running.shut_down();
+    session.drain().await;
+    let orders = session.result_acking_heartbeats().await;
+    let after_orders = asked.elapsed();
+    let billing = session.result_acking_heartbeats().await;
+    let after_billing = asked.elapsed();
+
+    assert_eq!(
+        (orders.r#ref, after_orders),
+        (
+            Some(wire_attempt(&attempt(CALL, 1))),
+            Duration::from_secs(10)
+        )
+    );
+    assert_eq!(failure_of(&orders).detail_code, "DRAIN_TIMEOUT");
+    assert_eq!(
+        (billing.r#ref, after_billing),
+        (
+            Some(wire_attempt(&attempt(OTHER_CALL, 1))),
+            Duration::from_secs(60)
+        )
+    );
+    assert_eq!(failure_of(&billing).detail_code, "DRAIN_TIMEOUT");
+    assert_eq!(session.deregister_amid_heartbeats().await.reg_id, REG);
+    assert_eq!(
+        session.deregister_amid_heartbeats().await.reg_id,
+        REG_BILLING
+    );
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_session_closes_at_the_drain_timeout_of_the_only_registration_that_still_has_attempts()
+{
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(
+        client_of(&node, issuing_tokens())
+            .serve(handlers(vec![gated(&gate)]))
+            .group("orders-group")
+            .capacity(2)
+            .drain_timeout(Duration::from_secs(10))
+            .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+            .group("billing-group")
+            .capacity(1)
+            .drain_timeout(Duration::from_secs(60)),
+    );
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
+    let asked = Instant::now();
+
+    running.shut_down();
+    session.drain().await;
+    let orders = session.result_acking_heartbeats().await;
+
+    assert_eq!(asked.elapsed(), Duration::from_secs(10));
+    assert_eq!(failure_of(&orders).detail_code, "DRAIN_TIMEOUT");
+    assert_eq!(session.deregister_amid_heartbeats().await.reg_id, REG);
+    assert_eq!(
+        session.deregister_amid_heartbeats().await.reg_id,
+        REG_BILLING
+    );
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_of_an_op_no_registration_serves_ends_a_responder_of_several() {
+    let node = FakeNode::new();
+    let running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut session = node.session().await;
+    established_with_two_contracts(&mut session).await;
+
+    session
+        .send(invocation(CALL, 1, "acme.other.v1.Things/Make", b""))
+        .await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::Violated(SessionViolation::Unroutable))
+    );
+    assert_eq!(
+        SessionViolation::Unroutable.to_string(),
+        "the node sent an invocation of an op none of the responder's registrations serves"
+    );
 }

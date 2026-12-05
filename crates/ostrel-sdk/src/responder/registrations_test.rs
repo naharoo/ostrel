@@ -1,0 +1,513 @@
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{ContractPackage, GroupName, OpId, RegId};
+use ostrel_proto::ostrel::gateway::v1 as wire;
+use tokio::time::Instant;
+
+use super::*;
+use crate::responder::credits::CreditsError;
+use crate::responder::labels::InstanceLabelsError;
+use crate::responder::registration::{Draft, RegistrationError};
+use crate::responder::test_support::{
+    BILLING_CONTENT_HASH, BILLING_DESCRIPTOR_SET, CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET,
+    ISSUE, REG, REG_BILLING, TRACK, attempt, billing_handlers, echoing, handlers,
+};
+
+fn orders_draft() -> Draft {
+    Draft {
+        group: Some("orders-group".to_owned()),
+        capacity: Some(4),
+        drain_timeout: Duration::from_secs(10),
+        ..Draft::default()
+    }
+}
+
+fn billing_draft() -> Draft {
+    Draft {
+        group: Some("billing-group".to_owned()),
+        capacity: Some(2),
+        drain_timeout: Duration::from_secs(60),
+        ..Draft::default()
+    }
+}
+
+fn two_contracts() -> Vec<(Draft, Handlers)> {
+    vec![
+        (
+            orders_draft(),
+            handlers(vec![echoing(TRACK), echoing(CREATE)]),
+        ),
+        (billing_draft(), billing_handlers(vec![echoing(ISSUE)])),
+    ]
+}
+
+fn held_by_two_contracts() -> Registrations {
+    let mut registrations = Registrations::of(two_contracts()).expect("two valid registrations");
+    registrations.fresh_registers();
+    registrations
+        .confirm("registration", reg_id(REG))
+        .expect("the first registration was asked for");
+    registrations
+        .confirm("registration-1", reg_id(REG_BILLING))
+        .expect("the second registration was asked for");
+    registrations
+}
+
+fn reg_id(text: &str) -> RegId {
+    text.parse().expect("the test's own registration id")
+}
+
+fn op(text: &str) -> OpId {
+    text.parse().expect("the test's own op id")
+}
+
+fn grant_of(registrations: &mut Registrations) -> Vec<(RegId, NonZeroU32)> {
+    registrations.grants(&[])
+}
+
+fn credits(number: u32) -> NonZeroU32 {
+    NonZeroU32::new(number).expect("the test's own credits")
+}
+
+#[test]
+fn registrations_of_two_contracts_register_each_with_its_own_reference_group_ops_capacity_and_contract()
+ {
+    let mut registrations = Registrations::of(two_contracts()).expect("two valid registrations");
+
+    assert_eq!(
+        registrations.fresh_registers(),
+        vec![
+            wire::Register {
+                reg_ref: "registration".to_owned(),
+                reg_id: String::new(),
+                group: "orders-group".to_owned(),
+                ops: vec![CREATE.to_owned(), TRACK.to_owned()],
+                capacity: 4,
+                descriptor_set: DESCRIPTOR_SET.to_vec(),
+                descriptor_hash: CONTENT_HASH.to_owned(),
+            },
+            wire::Register {
+                reg_ref: "registration-1".to_owned(),
+                reg_id: String::new(),
+                group: "billing-group".to_owned(),
+                ops: vec![ISSUE.to_owned()],
+                capacity: 2,
+                descriptor_set: BILLING_DESCRIPTOR_SET.to_vec(),
+                descriptor_hash: BILLING_CONTENT_HASH.to_owned(),
+            },
+        ]
+    );
+    assert_eq!(registrations.len(), 2);
+}
+
+#[test]
+fn a_second_registration_for_one_contract_in_one_group_is_refused() {
+    let declared = vec![
+        (orders_draft(), handlers(vec![echoing(CREATE)])),
+        (orders_draft(), handlers(vec![echoing(TRACK)])),
+    ];
+
+    let error = Registrations::of(declared).expect_err("one contract is registered once per group");
+
+    assert_eq!(
+        error,
+        RegistrationError::RegistrationRepeated {
+            contract: "acme.orders.v1"
+                .parse::<ContractPackage>()
+                .expect("a package"),
+            group: "orders-group".parse::<GroupName>().expect("a group"),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "the contract `acme.orders.v1` is registered twice in the group `orders-group`"
+    );
+}
+
+#[test]
+fn one_contract_registered_in_two_groups_is_refused_for_the_op_both_would_serve() {
+    let declared = vec![
+        (orders_draft(), handlers(vec![echoing(CREATE)])),
+        (
+            Draft {
+                group: Some("other-group".to_owned()),
+                ..orders_draft()
+            },
+            handlers(vec![echoing(CREATE), echoing(TRACK)]),
+        ),
+    ];
+
+    let error = Registrations::of(declared).expect_err("an invocation names no registration");
+
+    assert_eq!(error, RegistrationError::OpServedTwice { op: op(CREATE) });
+    assert_eq!(
+        error.to_string(),
+        "the op `acme.orders.v1.Orders/Create` is served by two registrations, and an invocation does not say which"
+    );
+}
+
+#[test]
+fn one_contract_registered_in_two_groups_serving_different_ops_is_allowed() {
+    let declared = vec![
+        (orders_draft(), handlers(vec![echoing(CREATE)])),
+        (
+            Draft {
+                group: Some("other-group".to_owned()),
+                ..orders_draft()
+            },
+            handlers(vec![echoing(TRACK)]),
+        ),
+    ];
+
+    let registrations = Registrations::of(declared).expect("two groups of one contract");
+
+    assert_eq!(registrations.len(), 2);
+}
+
+#[test]
+fn a_registration_that_is_invalid_is_refused_with_its_own_error() {
+    let declared = vec![
+        (orders_draft(), handlers(vec![echoing(CREATE)])),
+        (
+            Draft {
+                group: None,
+                ..billing_draft()
+            },
+            billing_handlers(vec![echoing(ISSUE)]),
+        ),
+    ];
+
+    assert_eq!(
+        Registrations::of(declared).expect_err("the second names no group"),
+        RegistrationError::GroupMissing
+    );
+}
+
+#[test]
+fn the_labels_of_every_registration_are_one_set_of_instance_labels() {
+    let declared = vec![
+        (
+            Draft {
+                labels: vec![("zone".to_owned(), "eu-west-1a".to_owned())],
+                ..orders_draft()
+            },
+            handlers(vec![echoing(CREATE)]),
+        ),
+        (
+            Draft {
+                labels: vec![("version".to_owned(), "4.2".to_owned())],
+                ..billing_draft()
+            },
+            billing_handlers(vec![echoing(ISSUE)]),
+        ),
+    ];
+
+    let registrations = Registrations::of(declared).expect("two disjoint sets of labels");
+
+    assert_eq!(
+        registrations.labels().as_map(),
+        &[
+            ("version".to_owned(), "4.2".to_owned()),
+            ("zone".to_owned(), "eu-west-1a".to_owned())
+        ]
+        .into_iter()
+        .collect()
+    );
+}
+
+#[test]
+fn a_label_two_registrations_both_declare_is_refused_because_the_session_says_it_once() {
+    let zone = vec![("zone".to_owned(), "eu-west-1a".to_owned())];
+    let declared = vec![
+        (
+            Draft {
+                labels: zone.clone(),
+                ..orders_draft()
+            },
+            handlers(vec![echoing(CREATE)]),
+        ),
+        (
+            Draft {
+                labels: zone,
+                ..billing_draft()
+            },
+            billing_handlers(vec![echoing(ISSUE)]),
+        ),
+    ];
+
+    assert_eq!(
+        Registrations::of(declared).expect_err("a label is declared once"),
+        RegistrationError::Labels(InstanceLabelsError::DeclaredTwice {
+            name: "zone".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_registration_the_node_has_not_answered_is_not_confirmed() {
+    let mut registrations = Registrations::of(two_contracts()).expect("two valid registrations");
+    registrations.fresh_registers();
+
+    registrations.confirm("registration-1", reg_id(REG_BILLING));
+
+    assert!(!registrations.all_confirmed());
+    assert_eq!(grant_of(&mut registrations), Vec::new());
+}
+
+#[test]
+fn an_answer_to_a_registration_nobody_asked_for_confirms_nothing() {
+    let mut registrations = Registrations::of(two_contracts()).expect("two valid registrations");
+    registrations.fresh_registers();
+
+    assert_eq!(registrations.confirm("registration-7", reg_id(REG)), None);
+}
+
+#[test]
+fn every_confirmed_registration_is_granted_its_own_capacity() {
+    let mut registrations = held_by_two_contracts();
+
+    assert!(registrations.all_confirmed());
+    assert_eq!(
+        grant_of(&mut registrations),
+        vec![(reg_id(REG), credits(4)), (reg_id(REG_BILLING), credits(2))]
+    );
+    assert_eq!(grant_of(&mut registrations), Vec::new());
+}
+
+#[test]
+fn an_invocation_uses_a_credit_of_the_registration_that_serves_its_op() {
+    let mut registrations = held_by_two_contracts();
+    grant_of(&mut registrations);
+
+    let billing = registrations.charge(Some(&op(ISSUE)), Some(&attempt(CALL, 1)));
+    let orders = registrations.charge(Some(&op(CREATE)), Some(&attempt(CALL, 2)));
+
+    assert_eq!((billing, orders), (Ok(1), Ok(0)));
+    assert_eq!(
+        registrations.grants(&[attempt(CALL, 1), attempt(CALL, 2)]),
+        Vec::new(),
+        "each registration holds what it granted less what its own attempts use"
+    );
+    assert_eq!(
+        registrations.grants(&[attempt(CALL, 2)]),
+        vec![(reg_id(REG_BILLING), credits(1))],
+        "the attempt of orders that is over frees nothing of billing"
+    );
+}
+
+#[test]
+fn a_registration_whose_attempts_finished_is_granted_exactly_those_credits_again() {
+    let mut registrations = held_by_two_contracts();
+    grant_of(&mut registrations);
+    registrations
+        .charge(Some(&op(CREATE)), Some(&attempt(CALL, 1)))
+        .expect("orders holds credits");
+    registrations
+        .charge(Some(&op(CREATE)), Some(&attempt(CALL, 2)))
+        .expect("orders holds credits");
+
+    assert_eq!(
+        registrations.grants(&[attempt(CALL, 2)]),
+        vec![(reg_id(REG), credits(1))]
+    );
+}
+
+#[test]
+fn an_invocation_of_a_registration_that_holds_no_credit_is_refused() {
+    let mut registrations = held_by_two_contracts();
+    grant_of(&mut registrations);
+    for number in 1..=2 {
+        registrations
+            .charge(Some(&op(ISSUE)), Some(&attempt(CALL, number)))
+            .expect("billing holds two credits");
+    }
+
+    let error = registrations
+        .charge(Some(&op(ISSUE)), Some(&attempt(CALL, 3)))
+        .expect_err("billing granted no third credit");
+
+    assert_eq!(error, ChargeError::Unrequested(CreditsError::Unrequested));
+    assert_eq!(
+        registrations.charge(Some(&op(CREATE)), Some(&attempt(CALL, 4))),
+        Ok(0),
+        "orders still holds its own"
+    );
+}
+
+#[test]
+fn an_invocation_no_registration_can_claim_is_unroutable_when_there_are_several() {
+    let mut registrations = held_by_two_contracts();
+    grant_of(&mut registrations);
+
+    assert_eq!(
+        registrations.charge(
+            Some(&op("acme.other.v1.Things/Make")),
+            Some(&attempt(CALL, 1))
+        ),
+        Err(ChargeError::Unroutable)
+    );
+    assert_eq!(
+        registrations.charge(None, Some(&attempt(CALL, 1))),
+        Err(ChargeError::Unroutable)
+    );
+    assert_eq!(
+        ChargeError::Unroutable.to_string(),
+        "the invocation names no op of any registration, so the credit it used is unknown"
+    );
+}
+
+#[test]
+fn every_invocation_belongs_to_the_only_registration_there_is() {
+    let mut registrations =
+        Registrations::of(vec![(orders_draft(), handlers(vec![echoing(CREATE)]))])
+            .expect("one valid registration");
+    registrations.fresh_registers();
+    registrations.confirm("registration", reg_id(REG));
+    grant_of(&mut registrations);
+
+    assert_eq!(
+        registrations.charge(
+            Some(&op("acme.other.v1.Things/Make")),
+            Some(&attempt(CALL, 1))
+        ),
+        Ok(0)
+    );
+    assert_eq!(registrations.charge(None, None), Ok(0));
+}
+
+#[test]
+fn a_new_session_holds_no_credit_and_no_confirmation_of_the_old_one() {
+    let mut registrations = held_by_two_contracts();
+    grant_of(&mut registrations);
+
+    registrations.new_session();
+
+    assert!(!registrations.all_confirmed());
+    assert_eq!(
+        registrations.unbound_registers(),
+        Vec::new(),
+        "the registrations the old session confirmed keep their ids"
+    );
+    registrations.confirm("registration", reg_id(REG));
+    registrations.confirm("registration-1", reg_id(REG_BILLING));
+    assert_eq!(
+        grant_of(&mut registrations),
+        vec![(reg_id(REG), credits(4)), (reg_id(REG_BILLING), credits(2))]
+    );
+}
+
+#[test]
+fn a_resumed_session_registers_only_what_it_holds_no_id_for() {
+    let mut registrations = Registrations::of(two_contracts()).expect("two valid registrations");
+    registrations.fresh_registers();
+    registrations.confirm("registration", reg_id(REG));
+    registrations.new_session();
+
+    let unbound = registrations.unbound_registers();
+
+    assert_eq!(
+        unbound
+            .iter()
+            .map(|register| (register.reg_ref.as_str(), register.reg_id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("registration-1", "")]
+    );
+    assert_eq!(
+        registrations
+            .resumed()
+            .iter()
+            .map(|register| (register.reg_ref.as_str(), register.reg_id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("registration", REG)]
+    );
+}
+
+#[test]
+fn a_fresh_registration_forgets_the_ids_the_old_node_gave() {
+    let mut registrations = held_by_two_contracts();
+    registrations.new_session();
+
+    let fresh = registrations.fresh_registers();
+
+    assert_eq!(
+        fresh
+            .iter()
+            .map(|register| register.reg_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["", ""]
+    );
+    assert_eq!(registrations.resumed(), Vec::new());
+}
+
+#[test]
+fn a_registration_the_node_holds_is_known_by_its_id() {
+    let registrations = held_by_two_contracts();
+
+    assert!(registrations.holds(&reg_id(REG_BILLING)));
+    assert!(!registrations.holds(&reg_id("r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e99")));
+    assert_eq!(
+        registrations.reg_ids(),
+        vec![reg_id(REG), reg_id(REG_BILLING)]
+    );
+}
+
+#[test]
+fn the_handler_of_an_op_is_the_one_of_the_registration_that_serves_it() {
+    let registrations = held_by_two_contracts();
+
+    assert!(registrations.handler(0, &op(CREATE)).is_some());
+    assert!(registrations.handler(1, &op(ISSUE)).is_some());
+    assert!(registrations.handler(0, &op(ISSUE)).is_none());
+}
+
+#[test]
+fn every_registration_waits_for_its_handlers_as_long_as_its_own_drain_timeout() {
+    let registrations = held_by_two_contracts();
+    let asked = Instant::now();
+
+    assert_eq!(
+        registrations.drain_deadlines(asked),
+        vec![
+            (0, asked + Duration::from_secs(10)),
+            (1, asked + Duration::from_secs(60))
+        ]
+    );
+    assert_eq!(
+        registrations.longest_drain_timeout(),
+        Duration::from_secs(60)
+    );
+}
+
+#[test]
+fn a_registration_names_the_contract_and_group_of_the_one_the_node_refused() {
+    let registrations = held_by_two_contracts();
+
+    assert_eq!(
+        registrations.refused("registration-1"),
+        Some((
+            "acme.billing.v1"
+                .parse::<ContractPackage>()
+                .expect("a package"),
+            "billing-group".parse::<GroupName>().expect("a group"),
+        ))
+    );
+    assert_eq!(registrations.refused("registration-9"), None);
+}
+
+#[test]
+fn the_attempts_of_a_registration_are_the_ones_charged_to_it() {
+    let mut registrations = held_by_two_contracts();
+    grant_of(&mut registrations);
+    registrations
+        .charge(Some(&op(CREATE)), Some(&attempt(CALL, 1)))
+        .expect("orders holds credits");
+    registrations
+        .charge(Some(&op(ISSUE)), Some(&attempt(CALL, 2)))
+        .expect("billing holds credits");
+
+    assert!(registrations.owned_by(&[0], &attempt(CALL, 1)));
+    assert!(!registrations.owned_by(&[0], &attempt(CALL, 2)));
+    assert!(registrations.owned_by(&[0, 1], &attempt(CALL, 2)));
+    assert!(!registrations.owned_by(&[0, 1], &attempt(CALL, 3)));
+}
