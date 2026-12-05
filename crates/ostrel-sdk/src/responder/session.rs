@@ -11,7 +11,7 @@ use ostrel_proto::identifiers::RegId;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
+use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
 use tonic::Code;
 
 use crate::gateway::{Gateway, SessionFrames, SessionStream};
@@ -29,6 +29,9 @@ use crate::token::{AccessToken, TokenError};
 const PROGRESS: &str = "progress";
 /// The capability a node lists when it re-binds a reconnecting responder's registrations.
 const RESUME: &str = "resume";
+
+/// How long a responder that finished draining waits for the node to end the stream it wrote its last frames to.
+const SETTLE: Duration = Duration::from_secs(2);
 
 /// A request for the client's current token that the Session has started and not yet seen answered. The
 /// Session goes on serving while it is outstanding, since the token endpoint may be slow or down.
@@ -143,6 +146,15 @@ impl Link {
             TrySendError::Closed(_) => Ended::Broken(Broken::Closed),
         })
     }
+}
+
+/// Closes what the responder writes and waits for the node to end its side, so that the last frames the
+/// responder wrote, the results of the handlers it stopped and the deregistrations, are on the wire when the
+/// responder returns: a stream dropped at once is cancelled with whatever it still holds.
+async fn settle(live: Live, incoming: &mut SessionFrames) {
+    drop(live);
+    let ended = async { while next_frame(incoming).await.is_ok() {} };
+    drop(timeout(SETTLE, ended).await);
 }
 
 async fn next_frame(incoming: &mut SessionFrames) -> Result<wire::SessionServerFrame, Ended> {
@@ -285,13 +297,17 @@ impl Responder {
         let link = Link { outgoing };
         let welcomed = frames::first_welcome(next_frame(&mut incoming).await?).map_err(violated)?;
         self.begin(&welcomed, resuming, &link)?;
-        let live = Live {
+        let mut live = Live {
             link,
             welcomed,
             draining: None,
             last_heard: Instant::now(),
         };
-        self.exchange(live, incoming, shutdown).await
+        let ended = self.exchange(&mut live, &mut incoming, shutdown).await;
+        if matches!(ended, Err(Ended::Drained)) {
+            settle(live, &mut incoming).await;
+        }
+        ended
     }
 
     /// What a welcomed Session starts with: the node's view of the attempts, no credits, and a registration
@@ -321,8 +337,8 @@ impl Responder {
 
     async fn exchange(
         &mut self,
-        mut live: Live,
-        mut incoming: SessionFrames,
+        live: &mut Live,
+        incoming: &mut SessionFrames,
         shutdown: &mut Shutdown,
     ) -> Result<Infallible, Ended> {
         let interval = live.welcomed.heartbeat_interval();
@@ -341,9 +357,9 @@ impl Responder {
                     expired: Vec::new(),
                 });
             }
-            self.flush(&live)?;
+            self.flush(live)?;
             if live.draining.is_some() && self.attempts.is_empty() {
-                return Err(self.finish(&live, Ok(())));
+                return Err(self.finish(live, Ok(())));
             }
             let progress_due = if self.registrations.all_confirmed() {
                 self.attempts.next_progress_due(Instant::now())
@@ -352,25 +368,25 @@ impl Responder {
             };
             let drain_due = live.draining.as_ref().and_then(Draining::next_due);
             tokio::select! {
-                frame = next_frame(&mut incoming) => {
+                frame = next_frame(incoming) => {
                     live.last_heard = Instant::now();
                     let served = Served::of(frame?).map_err(violated)?;
-                    self.handle(served, &mut live)?;
+                    self.handle(served, live)?;
                 }
                 _finished = self.attempts.finish_next() => {}
                 _tick = beat.tick() => {
-                    self.beat(&live)?;
+                    self.beat(live)?;
                     renewal.get_or_insert_with(|| {
                         let gateway = Arc::clone(&self.gateway);
                         Box::pin(async move { gateway.current_token().await })
                     });
                 }
-                token = fetched(&mut renewal) => Self::reauthenticate(token, &live, &mut authenticated_with)?,
+                token = fetched(&mut renewal) => Self::reauthenticate(token, live, &mut authenticated_with)?,
                 () = sleep_until(progress_due.unwrap_or_else(Instant::now)), if progress_due.is_some() => {}
                 () = wake.notified() => {}
                 () = shutdown.requested(), if live.draining.is_none() => {}
                 () = sleep_until(drain_due.unwrap_or_else(Instant::now)), if drain_due.is_some() => {
-                    if let Some(ended) = self.drain_expired(&mut live) {
+                    if let Some(ended) = self.drain_expired(live) {
                         return Err(ended);
                     }
                 }
