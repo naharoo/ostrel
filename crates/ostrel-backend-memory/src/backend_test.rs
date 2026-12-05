@@ -241,18 +241,6 @@ async fn admitting_a_call_beyond_the_core_loop_fails_naming_the_unsupported_feat
     };
     let beyond = [
         (
-            NewCall {
-                quotas: vec![QuotaCheck::Rate {
-                    name: "per-client".to_owned(),
-                    key_hash: [4; 32],
-                    rate_per_second: 1.0,
-                    burst: 1,
-                }],
-                ..call()
-            },
-            UnsupportedFeature::ExactQuotas,
-        ),
-        (
             with_policy(|policy| {
                 policy.group_max_in_flight = Some(GroupLimits {
                     default_limit: None,
@@ -459,4 +447,34 @@ async fn a_dedup_record_is_read_by_its_op_scope_and_key() {
         Some((call.call_id, DedupRecordState::InFlight))
     );
     assert_eq!(other_key, None);
+}
+
+#[tokio::test]
+async fn an_admit_over_its_quota_is_throttled_and_makes_no_call() {
+    let (backend, _clock) = manual_clock_backend();
+    let quotas = || {
+        vec![QuotaCheck::Rate {
+            name: "per-client".to_owned(),
+            key_hash: [4; 32],
+            rate_per_second: 1.0,
+            burst: 1,
+        }]
+    };
+    let first = NewCall {
+        quotas: quotas(),
+        ..new_call(&create(), ts(5_000))
+    };
+    let second = NewCall {
+        quotas: quotas(),
+        ..new_call(&create(), ts(5_000))
+    };
+    backend.admit(first).await.unwrap();
+
+    let answer = backend.admit(second.clone()).await.unwrap();
+
+    assert!(
+        matches!(&answer, ostrel_backend::types::Admission::Throttled { quota, .. } if quota == "per-client"),
+        "{answer:?}"
+    );
+    assert_eq!(backend.call(&second.call_id).await.unwrap(), None);
 }

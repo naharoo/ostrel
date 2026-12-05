@@ -20,6 +20,7 @@ mod nodes;
 mod notifications;
 mod outcomes;
 mod queues;
+mod quotas;
 mod resolution;
 mod stored_call;
 mod sweep;

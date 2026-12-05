@@ -939,3 +939,16 @@ fn the_settlement_of_a_call_is_read_whether_or_not_it_expired() {
     assert!(calls.dedup_settlement(&call.call_id).is_some());
     assert_eq!(calls.dedup_settlement(&CallId::generate()), None);
 }
+
+#[test]
+fn a_call_holds_a_slot_while_it_is_not_terminal_and_not_expired() {
+    let mut calls = CallsState::default();
+    let running = queued(&mut calls, ts(500));
+    let finished = completed(&mut calls, 500);
+    let expires_at = expiry_of(&calls, &finished.call_id);
+
+    assert!(calls.holds_slot(&running.call_id, ts(600)));
+    assert!(!calls.holds_slot(&finished.call_id, ts(600)));
+    assert!(!calls.holds_slot(&finished.call_id, expires_at));
+    assert!(!calls.holds_slot(&CallId::generate(), ts(0)));
+}

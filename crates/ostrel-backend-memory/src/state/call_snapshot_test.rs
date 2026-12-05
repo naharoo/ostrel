@@ -57,6 +57,7 @@ fn a_unicast_at_most_once_call_parses_into_what_the_backend_delivers() {
             progress_interval: None,
             stop_grace: None,
             result_retention: Duration::from_millis(RESULT_RETENTION_MS),
+            quotas: Vec::new(),
             pinned_group: None,
             dedup: None,
         }
@@ -253,7 +254,7 @@ fn a_call_with_a_dedup_spec_parses_with_the_terms_of_its_policy() {
 }
 
 #[test]
-fn a_call_with_exact_quotas_is_unsupported() {
+fn a_call_with_quotas_is_parsed_with_their_terms() {
     let call = NewCall {
         quotas: vec![QuotaCheck::Concurrency {
             name: "per-client".to_owned(),
@@ -263,10 +264,7 @@ fn a_call_with_exact_quotas_is_unsupported() {
         ..call()
     };
 
-    assert_eq!(
-        rejection(&call),
-        unsupported(&call, UnsupportedFeature::ExactQuotas)
-    );
+    assert_eq!(CallSnapshot::parse(&call).unwrap().quotas.len(), 1);
 }
 
 #[test]
