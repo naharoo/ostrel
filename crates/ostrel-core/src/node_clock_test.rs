@@ -196,3 +196,37 @@ fn an_instant_beyond_the_backend_time_range_is_no_instant() {
         "a duration whose microseconds no instant can hold reaches beyond the range too"
     );
 }
+
+#[cfg(feature = "test-clock")]
+mod forced_refresh_of_a_process {
+    use super::*;
+    use crate::node_clock::forced_refresh;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_requested_refresh_reads_backend_time_before_the_interval_and_is_acknowledged() {
+        let remote = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&remote));
+        let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
+        remote.advance(Duration::from_secs(60)).unwrap();
+        assert_eq!(forced_refresh::refreshed(), 0, "nothing was requested yet");
+
+        let requested = forced_refresh::request();
+        tokio::select! {
+            () = clock.follow(&backend, BACKEND_TIME_REFRESH_INTERVAL) => {
+                unreachable!("follow runs until it is dropped")
+            }
+            () = async {
+                while forced_refresh::refreshed() < requested {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+
+        assert_eq!(requested, 1);
+        assert_eq!(
+            clock.backend_now(),
+            Ok(ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD) + 60_000_000)),
+            "the offset was read again without waiting an interval"
+        );
+    }
+}
