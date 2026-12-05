@@ -25,6 +25,7 @@ mod fault_tolerance;
 mod faults;
 mod faulty_backend;
 mod fixture;
+mod group_concurrency;
 mod membership;
 mod meta;
 mod moves;
@@ -132,6 +133,20 @@ pub use fault_tolerance::{
 pub use faults::{Faults, InjectedFault};
 pub use faulty_backend::FaultyBackend;
 pub use fixture::{ConformanceFixture, conformance_start};
+pub use group_concurrency::{
+    f28_group_max_in_flight_is_enforced_exactly_across_parallel_claimers,
+    f30_the_unassigned_queue_is_claimable_by_any_group_once,
+    f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of_an_attempt,
+    f91_two_ops_of_one_registration_are_limited_each_by_its_own_limit,
+    f164_an_unassigned_invocation_with_allowed_groups_is_claimable_by_those_groups_only,
+    f165_an_unassigned_invocation_expires_ends_with_its_call_and_avoids_a_session_like_a_group_queue,
+    f166_a_group_claims_from_the_unassigned_queue_up_to_its_own_limit,
+    f167_admit_rejects_a_group_limit_it_cannot_enforce,
+    f168_a_claim_sent_again_holds_one_place_and_an_end_executed_twice_frees_one,
+    f169_an_attempt_whose_lease_has_passed_does_not_count_and_a_renewed_lease_does,
+    f170_a_time_beyond_the_backend_time_range_is_invalid_and_writes_nothing,
+    f171_the_next_attempt_ending_without_winning_while_an_older_one_stops_keeps_every_place_truthful,
+};
 pub use membership::{
     f10_register_is_idempotent_by_reg_id,
     f11_registering_again_rebinds_the_registration_to_its_new_session_and_node,
@@ -411,6 +426,18 @@ macro_rules! run_conformance {
             f96_two_stopping_attempts_at_the_deadline_complete_the_call_when_the_last_ends,
             f101_a_non_winning_end_of_the_next_attempt_waits_for_the_stopping_one_which_can_still_win,
             f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
+            f28_group_max_in_flight_is_enforced_exactly_across_parallel_claimers,
+            f30_the_unassigned_queue_is_claimable_by_any_group_once,
+            f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of_an_attempt,
+            f91_two_ops_of_one_registration_are_limited_each_by_its_own_limit,
+            f164_an_unassigned_invocation_with_allowed_groups_is_claimable_by_those_groups_only,
+            f165_an_unassigned_invocation_expires_ends_with_its_call_and_avoids_a_session_like_a_group_queue,
+            f166_a_group_claims_from_the_unassigned_queue_up_to_its_own_limit,
+            f167_admit_rejects_a_group_limit_it_cannot_enforce,
+            f168_a_claim_sent_again_holds_one_place_and_an_end_executed_twice_frees_one,
+            f169_an_attempt_whose_lease_has_passed_does_not_count_and_a_renewed_lease_does,
+            f170_a_time_beyond_the_backend_time_range_is_invalid_and_writes_nothing,
+            f171_the_next_attempt_ending_without_winning_while_an_older_one_stops_keeps_every_place_truthful,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
