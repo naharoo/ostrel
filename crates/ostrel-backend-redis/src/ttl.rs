@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use ostrel_backend::types::check_time_range;
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
 
@@ -12,7 +13,7 @@ pub(crate) const MAX_EXACT_INTEGER: i64 = ostrel_backend::types::MAX_BACKEND_TIM
 
 /// Whether scripts hold `at` exactly, as a Lua number and a sorted-set score.
 pub(crate) fn is_within_time_range(at: Ts) -> bool {
-    at.unix_micros() <= MAX_EXACT_INTEGER
+    check_time_range(at).is_ok()
 }
 
 pub(crate) use ostrel_backend::types::{Ttl, TtlError};

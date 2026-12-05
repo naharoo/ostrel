@@ -16,6 +16,7 @@ mod dispatch;
 mod error;
 mod eviction;
 mod expiry;
+mod group_limits;
 mod keys;
 mod layout;
 mod membership;

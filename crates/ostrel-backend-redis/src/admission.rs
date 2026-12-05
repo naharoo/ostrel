@@ -7,7 +7,7 @@ use redis::Value;
 
 use crate::call_record::text_value;
 use crate::dedup::{DedupClaim, DedupWindow, hash, record_state};
-use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::error::RedisBackendError;
 use crate::quotas::{push_args, throttled};
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
@@ -63,18 +63,14 @@ pub(crate) struct Admitting<'c> {
     dedup: Option<DedupClaim>,
     /// The quotas the call is checked against.
     quotas: Vec<QuotaTerms>,
+    /// The group limits the call keeps for the claims that look them up, as `admit` is told of them.
+    group_limits: String,
 }
 
 impl<'c> Admitting<'c> {
     pub(crate) fn new(call: &'c NewCall) -> Result<Self, AdmissionError> {
         let call_id = call.call_id;
         let validated = ValidatedCall::parse(call)?;
-        if !validated.group_limits.is_unlimited() {
-            return Err(AdmissionError::Record(CallRecordError::Unsupported {
-                call_id,
-                feature: UnsupportedFeature::GroupMaxInFlight,
-            }));
-        }
         if !is_within_time_range(call.deadline) {
             return Err(AdmissionError::DeadlineBeyondRange {
                 call_id,
@@ -96,6 +92,7 @@ impl<'c> Admitting<'c> {
             result_retention: validated.result_retention,
             dedup,
             quotas: validated.quotas,
+            group_limits: crate::group_limits::encode(&validated.group_limits),
         })
     }
 
@@ -123,7 +120,7 @@ impl<'c> Admitting<'c> {
             Some(claim) => claim.push_args(args),
             None => DedupClaim::none_args(args),
         };
-        push_args(&self.quotas, args)
+        push_args(&self.quotas, args.text(&self.group_limits))
     }
 
     /// A call id admitted already, or answered already, is a replay when it was sent with the same record,

@@ -32,6 +32,7 @@ local function renew(entry)
   record.node = entry.node
   record.lease_expires_at = digits(entry.lease_expires_at)
   redis.call('ZADD', keys.expiry('AttemptLease'), entry.lease_expires_at, id)
+  enter_group(call.op, record.group, id, entry.lease_expires_at)
   if entry.reported then
     record.progress_from = digits(now)
     redis.call('HSET', call.key, 'progress', entry.report)
