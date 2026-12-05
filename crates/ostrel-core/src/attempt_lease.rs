@@ -16,6 +16,8 @@ pub enum AttemptLeaseEnded {
     /// The attempt ended `RESPONDER_LOST`, and its call is queued again in the group the attempt was claimed
     /// from, as the next attempt.
     Redelivered,
+    /// The attempt ended `RESPONDER_LOST`, and its call waits for the retry its policy asks for.
+    Retried,
     /// The attempt is still live, so its lease was renewed between the claim and the transition. The entry is
     /// left where the renewal moved it.
     Renewed,

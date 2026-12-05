@@ -8,7 +8,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::{Branch, CallId, NodeId};
+use ostrel_proto::identifiers::{CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
@@ -213,6 +213,7 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
             ExpiryKind::StopGrace,
             ExpiryKind::Queue,
             ExpiryKind::CallDeadline,
+            ExpiryKind::RetryDue,
         ]
     );
     assert_eq!(
@@ -224,10 +225,9 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
             ExpiryKind::AttemptTimeout,
             ExpiryKind::Progress,
             ExpiryKind::Wait,
-            ExpiryKind::RetryDue,
             ExpiryKind::StreamIdle,
         ],
-        "an attempt timeout, a progress interval, a wait for a responder, a retry and a stream's idle time \
+        "an attempt timeout, a progress interval, a wait for a responder and a stream's idle time \
          need policies the core loop does not serve"
     );
 }
@@ -584,17 +584,12 @@ async fn every_expiry_kind_outside_the_core_loop_is_refused() {
     let id = ExpiryId::try_from("entry-1").expect("the test entry id is not empty");
     let attempt = ExpirySubject::Attempt(node.fixture.attempt.clone());
     let call = ExpirySubject::Call(node.call_id());
-    let branch = ExpirySubject::Branch {
-        call_id: node.call_id(),
-        branch: Branch::Unicast,
-    };
 
     for (kind, subject) in [
         (ExpiryKind::AttemptTimeout, attempt.clone()),
         (ExpiryKind::Progress, attempt),
         (ExpiryKind::Wait, call.clone()),
         (ExpiryKind::StreamIdle, call),
-        (ExpiryKind::RetryDue, branch),
     ] {
         let entry = Expired::new(id.clone(), kind, subject).expect("the subject matches the kind");
 
@@ -921,4 +916,43 @@ fn the_work_on_a_lost_node_runs_in_no_call_span_and_the_work_on_a_call_in_its_ow
 
     assert!(of_a_node.is_none(), "a node is no call's");
     assert!(!of_a_call.is_none(), "a call has its own");
+}
+
+#[tokio::test]
+async fn the_retry_reaper_dispatches_the_attempt_a_due_retry_waited_for() {
+    use ostrel_backend::types::GroupInfo;
+    use ostrel_proto::ostrel::RetryOn;
+
+    use crate::test_support::{op, retrying};
+
+    let node = Node::of(
+        CallFixture::admitted_with(OUTLIVES_THE_LEASE, retrying(2, &[RetryOn::NoResponders])).await,
+    )
+    .await;
+    let create = op("acme.orders.v1.Orders/Create");
+    node.fixture.backend.set_members(&create, Vec::new());
+    node.advance(DISPATCH_GRACE);
+    node.reapers()
+        .pass(ExpiryKind::Dispatch)
+        .await
+        .expect("the watchdog ends the first attempt");
+    assert_eq!(node.state(), Some(CallState::Backoff));
+    node.fixture.backend.set_members(
+        &create,
+        vec![GroupInfo {
+            group: "eu".parse().expect("the test group name is valid"),
+            live_registrations: 1,
+            advertised_credits: 4,
+        }],
+    );
+    node.advance(Duration::from_secs(1));
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::RetryDue)
+        .await
+        .expect("the reaper claims the due retry");
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    assert_eq!(node.state(), Some(CallState::Queued));
 }

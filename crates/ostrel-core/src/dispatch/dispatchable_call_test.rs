@@ -232,20 +232,16 @@ fn a_record_that_waits_for_a_responder_is_not_dispatched_yet() {
 }
 
 #[test]
-fn a_record_of_a_retried_attempt_is_not_dispatched_yet() {
+fn a_record_of_a_retried_attempt_dispatches_the_attempt_it_is_on() {
     let call_id = CallId::generate();
     let mut stored = admitted_record(call_id);
-    stored.branches[0].current_attempt = AttemptNumber::try_from(2).expect("attempt 2 is a number");
+    let second = AttemptNumber::try_from(2).expect("attempt 2 is a number");
+    stored.branches[0].current_attempt = second;
 
-    let refused = DispatchableCall::of_record(call_id, &stored);
+    let dispatchable = DispatchableCall::of_record(call_id, &stored)
+        .expect("a call waiting for its retry is dispatchable");
 
-    assert_eq!(
-        refused,
-        Err(NotDispatchable::Unsupported {
-            call_id,
-            feature: UnsupportedFeature::Retries,
-        })
-    );
+    assert_eq!(dispatchable.attempt(), second);
 }
 
 #[test]

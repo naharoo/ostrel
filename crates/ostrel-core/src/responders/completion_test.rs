@@ -17,10 +17,12 @@ use ostrel_backend::BackendError;
 
 use super::*;
 use crate::responders::result::{INVALID_RESPONSE, UNDECLARED_ERROR};
-use crate::test_backend::{CompleteReply, FailingMethod, FakeBackend};
+use crate::test_backend::{CompleteReply, FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
     LOCAL_START_MICROS, SERVED_CONTRACT, backend_clock, orders_revision, synced_revisions,
 };
+use ostrel_backend::types::CallState;
+use ostrel_proto::ostrel::{Delivery, Jitter, RetryOn};
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const OUT_OF_STOCK: &str = "acme.orders.v1.OutOfStock";
@@ -518,28 +520,179 @@ async fn a_backend_failure_no_repetition_fixes_does_not_ask_for_a_retry() {
     );
 }
 
+/// A call of `Create` that allows `max_attempts` attempts, waits one second before the first retry and
+/// retries the outcomes of `retry_on`.
+fn retrying_call(max_attempts: u32, delivery: Delivery, retry_on: &[RetryOn]) -> NewCall {
+    let mut call = new_call(max_attempts, 1024);
+    let policy = call
+        .record
+        .policy
+        .as_mut()
+        .expect("the test call has a policy");
+    policy.delivery = delivery.into();
+    policy.retry = Some(policy_snapshot::Retry {
+        max_attempts,
+        backoff: Some(policy_snapshot::Backoff {
+            initial_ms: 1000,
+            multiplier: 2.0,
+            max_ms: 30_000,
+            jitter: Jitter::None.into(),
+        }),
+        retry_on: retry_on.iter().map(|value| i32::from(*value)).collect(),
+        prefer_different_responder: false,
+    });
+    call
+}
+
+fn retry_one_second_from_now(fixture: &Fixture) -> Next {
+    Next::RetryAt(
+        Ts::try_from(fixture.backend.now_micros() + 1_000_000).expect("the test instant is valid"),
+    )
+}
+
 #[tokio::test]
-async fn a_call_whose_policy_allows_a_second_attempt_is_refused_by_name() {
-    let fixture = fixture_of(new_call(2, 1024)).await;
+async fn a_declared_error_that_is_retryable_is_completed_with_the_retry_of_the_policy() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtMostOnce,
+        &[RetryOn::AppErrorRetryable],
+    ))
+    .await;
+    let next = retry_one_second_from_now(&fixture);
 
-    let refused = complete(&fixture, ReportedResult::Cancelled)
-        .await
-        .expect_err("retries are not decided yet");
+    let accepted = complete(
+        &fixture,
+        ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload: encoded(OUT_OF_STOCK, "sku", "A-1"),
+            retryable: true,
+            message: String::new(),
+        },
+    )
+    .await;
 
+    assert_eq!(accepted, Ok(()));
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete { next: sent, .. } if *sent == next
+    )));
     assert_eq!(
-        refused,
-        ResultRefused::NotYetSupported {
-            call_id: fixture.call_id,
-            feature: UnsupportedFeature::Retries,
-        }
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Backoff)
     );
+}
+
+#[tokio::test]
+async fn a_declared_error_that_is_not_retryable_is_completed_final_whatever_the_policy() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtMostOnce,
+        &[RetryOn::AppErrorRetryable],
+    ))
+    .await;
+
+    complete(
+        &fixture,
+        ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload: encoded(OUT_OF_STOCK, "sku", "A-1"),
+            retryable: false,
+            message: String::new(),
+        },
+    )
+    .await
+    .expect("the result is accepted");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
     assert_eq!(
-        refused.ack(),
-        ResultAck {
-            accepted: false,
-            retry: false
-        }
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Completed)
     );
+}
+
+#[tokio::test]
+async fn a_failure_of_an_at_least_once_call_is_completed_with_the_retry_of_the_policy() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    let next = retry_one_second_from_now(&fixture);
+
+    complete(
+        &fixture,
+        ReportedResult::Failure {
+            detail: "boom".to_owned(),
+            detail_code: "BOOM".to_owned(),
+        },
+    )
+    .await
+    .expect("the result is accepted");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete { next: sent, .. } if *sent == next
+    )));
+}
+
+#[tokio::test]
+async fn a_failure_of_an_at_most_once_call_is_never_retried() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtMostOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+
+    complete(
+        &fixture,
+        ReportedResult::Failure {
+            detail: "boom".to_owned(),
+            detail_code: "BOOM".to_owned(),
+        },
+    )
+    .await
+    .expect("the result is accepted");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn a_response_is_never_retried() {
+    let fixture = fixture_of(retrying_call(
+        3,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed, RetryOn::AppErrorRetryable],
+    ))
+    .await;
+
+    complete(
+        &fixture,
+        ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+    )
+    .await
+    .expect("the result is accepted");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
 }
 
 #[tokio::test]

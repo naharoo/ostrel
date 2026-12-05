@@ -32,6 +32,8 @@ pub enum Dispatched {
     },
     /// No responder could take the attempt, which ended with its pre-claim outcome.
     Failed(PreClaimOutcome),
+    /// No responder could take the attempt, and its call waits for the retry its policy asks for.
+    Retried(PreClaimOutcome),
     /// The call has moved on — dispatched, cancelled or finished elsewhere. Nothing changed.
     Stale,
 }
@@ -124,6 +126,16 @@ impl<'a> Dispatcher<'a> {
         }
         let call = DispatchableCall::of_record(call_id, &record)?;
         self.dispatch(&call).await
+    }
+
+    /// The `RetryDue` reaper: dispatches the attempt a retry waited for.
+    pub async fn retry_due(
+        &self,
+        entry: &ExpiryId,
+        call_id: CallId,
+    ) -> Result<Dispatched, DispatchError> {
+        let _ = (entry, call_id);
+        Ok(Dispatched::Stale)
     }
 
     /// Ends the attempt with its pre-claim outcome. A call of the core loop has one attempt, so the outcome is

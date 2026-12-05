@@ -687,13 +687,13 @@ async fn the_fake_refuses_a_resolution_of_something_other_than_a_pre_claim_outco
             },
         ),
         (
-            "a continuation other than Next::Final",
+            "a continuation that stops an attempt",
             Resolve {
                 reason: ResolveReason::Fail {
                     outcome: no_responders(),
                 },
                 target: ResolveTarget::Call(call.call_id),
-                next: Next::RetryAt(call.deadline),
+                next: Next::StopAndRetryAt(call.deadline),
             },
         ),
         (
@@ -1811,7 +1811,7 @@ async fn the_fake_reports_an_unknown_attempt_as_gone() {
 }
 
 #[tokio::test]
-async fn the_fake_refuses_a_completion_with_a_continuation_other_than_final() {
+async fn the_fake_refuses_a_completion_with_a_continuation_that_stops_an_attempt() {
     let backend = FakeBackend::new(backend_clock());
     let (call, attempt) = running(&backend).await;
 
@@ -1819,7 +1819,7 @@ async fn the_fake_refuses_a_completion_with_a_continuation_other_than_final() {
         .complete(
             &attempt,
             AttemptResult::Cancelled,
-            Next::RetryAt(call.deadline),
+            Next::StopAndRetryAt(call.deadline),
         )
         .await;
 

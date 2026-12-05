@@ -401,3 +401,73 @@ async fn a_queue_expiry_of_a_record_whose_op_is_not_an_op_id_is_refused() {
         "{refused:?}"
     );
 }
+
+fn long_call() -> crate::test_support::CallSettings {
+    crate::test_support::CallSettings {
+        timeout: Duration::from_secs(120),
+        ..crate::test_support::CallSettings::default()
+    }
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_the_policy_retries_sends_its_call_to_backoff() {
+    use crate::test_support::{CallFixture, retrying};
+    use ostrel_proto::ostrel::RetryOn;
+
+    let fixture = CallFixture::queued_with(long_call(), retrying(2, &[RetryOn::Overloaded])).await;
+    fixture
+        .backend
+        .set_members(&crate::test_support::op(CREATE), vec![group("eu", 2, 4)]);
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::Queue)
+        .expect("a queued invocation has a Queue entry");
+    let now = fixture.clock.now();
+
+    let expired = expire_unclaimed(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the expiry is handled");
+
+    assert_eq!(expired, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
+    assert!(
+        fixture
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::QueueExpired {
+                    outcome: PreClaimOutcome::Overloaded.outcome(),
+                },
+                target: ResolveTarget::Attempt(fixture.attempt.clone()),
+                next: Next::RetryAt(
+                    Ts::try_from(now.unix_micros() + 1_000_000).expect("the test instant is valid")
+                ),
+            }))
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Backoff)
+    );
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
+    use crate::test_support::{CallFixture, retrying};
+    use ostrel_proto::ostrel::RetryOn;
+
+    let fixture = CallFixture::queued_with(long_call(), retrying(2, &[RetryOn::Throttled])).await;
+    fixture
+        .backend
+        .set_members(&crate::test_support::op(CREATE), Vec::new());
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::Queue)
+        .expect("a queued invocation has a Queue entry");
+
+    let expired = expire_unclaimed(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the expiry is handled");
+
+    assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::NoResponders));
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Completed)
+    );
+}

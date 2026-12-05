@@ -15,6 +15,9 @@ use super::pre_claim::PreClaimOutcome;
 pub enum QueueExpiry {
     /// The attempt ended with the outcome of an invocation nobody claimed.
     Ended(PreClaimOutcome),
+    /// The attempt ended with the outcome of an invocation nobody claimed, and its call waits for the retry its
+    /// policy asks for.
+    Retried(PreClaimOutcome),
     /// The invocation has moved on, or Backend time has reached the call's deadline, which then decides the
     /// outcome alone. The entry is acknowledged and nothing else changed.
     Stale,

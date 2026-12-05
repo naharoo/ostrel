@@ -2,6 +2,7 @@
 
 pub mod admission;
 pub mod attachments;
+pub mod attempt_end;
 pub mod attempt_lease;
 pub mod call_authz;
 pub mod call_deadline;

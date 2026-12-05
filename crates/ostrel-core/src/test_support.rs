@@ -30,7 +30,7 @@ use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::group_selection;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
-use ostrel_proto::ostrel::{Delivery, Dispatch};
+use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, RetryOn};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
@@ -573,6 +573,27 @@ impl CallFixture {
         fixture
     }
 
+    /// A call the Backend admitted, nothing dispatched yet, whose policy snapshot `tweak` changed.
+    pub(crate) async fn admitted_with(
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        let fixture = Self::new_with(settings, tweak).await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// A call whose invocation waits unclaimed, whose policy snapshot `tweak` changed.
+    pub(crate) async fn queued_with(
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        let fixture = Self::new_with(settings, tweak).await;
+        fixture.enqueue().await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
     /// A call whose attempt a responder claimed and still holds.
     pub(crate) async fn running(settings: CallSettings) -> Self {
         Self::running_with(settings, |_policy| {}).await
@@ -719,6 +740,27 @@ pub(crate) fn at_least_once(max_redeliveries: u32) -> impl FnOnce(&mut PolicySna
     move |policy| {
         policy.delivery = Delivery::AtLeastOnce.into();
         policy.max_redeliveries = max_redeliveries;
+    }
+}
+
+/// The policy of an op that retries the outcomes of `retry_on` up to `max_attempts` attempts, waiting one
+/// second, then two, and so on, without jitter.
+pub(crate) fn retrying(
+    max_attempts: u32,
+    retry_on: &[RetryOn],
+) -> impl FnOnce(&mut PolicySnapshot) + '_ {
+    move |policy| {
+        policy.retry = Some(policy_snapshot::Retry {
+            max_attempts,
+            backoff: Some(policy_snapshot::Backoff {
+                initial_ms: 1000,
+                multiplier: 2.0,
+                max_ms: 30_000,
+                jitter: Jitter::None.into(),
+            }),
+            retry_on: retry_on.iter().map(|value| i32::from(*value)).collect(),
+            prefer_different_responder: false,
+        });
     }
 }
 

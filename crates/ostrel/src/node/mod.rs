@@ -433,6 +433,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         stop_grace,
         queue,
         call_deadline,
+        retry_due,
     ] = Reapers::KINDS;
     let reaping = async {
         tokio::join!(
@@ -442,6 +443,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             reapers.run_until(stop_grace, stop.clone().signal()),
             reapers.run_until(queue, stop.clone().signal()),
             reapers.run_until(call_deadline, stop.clone().signal()),
+            reapers.run_until(retry_due, stop.clone().signal()),
         );
     };
     tokio::join!(

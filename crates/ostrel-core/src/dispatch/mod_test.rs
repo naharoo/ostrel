@@ -798,3 +798,261 @@ async fn the_admission_hands_the_dispatch_the_instant_it_admitted_the_call() {
         "its deadline is its timeout after that"
     );
 }
+
+mod retries {
+    use ostrel_proto::ostrel::RetryOn;
+
+    use super::*;
+    use crate::test_support::{CallFixture, CallSettings, at_least_once, retrying};
+
+    const LONG: CallSettings = CallSettings {
+        timeout: Duration::from_secs(120),
+        stop_grace: None,
+        result_retention: Duration::from_secs(3600),
+    };
+
+    fn eu(credits: u64) -> Vec<GroupInfo> {
+        vec![group("eu", 1, credits)]
+    }
+
+    fn create() -> OpId {
+        crate::test_support::op(CREATE)
+    }
+
+    struct Node<'a> {
+        clock: NodeClock,
+        fixture: &'a CallFixture,
+    }
+
+    async fn node(fixture: &CallFixture) -> Node<'_> {
+        let clock = NodeClock::sync(
+            Arc::clone(&fixture.clock) as Arc<dyn Clock>,
+            &fixture.backend,
+        )
+        .await
+        .expect("the fake Backend answers its time");
+        Node { clock, fixture }
+    }
+
+    impl Node<'_> {
+        fn dispatcher(&self) -> Dispatcher<'_> {
+            Dispatcher::new(&self.fixture.backend, &self.clock, &housekeeping(), first())
+        }
+
+        async fn call(&self) -> DispatchableCall {
+            DispatchableCall::of_record(self.fixture.call_id, &self.fixture.record().await)
+                .expect("the test call is dispatchable")
+        }
+
+        fn retry_entry(&self) -> Option<(ExpiryId, Ts)> {
+            self.fixture.backend.expiry_entry(
+                ExpiryKind::RetryDue,
+                &ExpirySubject::Branch {
+                    call_id: self.fixture.call_id,
+                    branch: Branch::Unicast,
+                },
+            )
+        }
+    }
+
+    fn one_second_after(now: Ts) -> Ts {
+        Ts::try_from(now.unix_micros() + 1_000_000).expect("the test instant is valid")
+    }
+
+    #[tokio::test]
+    async fn a_pre_claim_failure_the_policy_retries_sends_the_call_to_backoff() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        let now = fixture.clock.now();
+
+        let dispatched = node
+            .dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+
+        assert_eq!(
+            dispatched,
+            Dispatched::Retried(PreClaimOutcome::NoResponders)
+        );
+        assert!(
+            fixture
+                .backend
+                .take_calls()
+                .contains(&FakeCall::Resolve(Resolve {
+                    reason: ResolveReason::Fail {
+                        outcome: PreClaimOutcome::NoResponders.outcome(),
+                    },
+                    target: ResolveTarget::Call(fixture.call_id),
+                    next: Next::RetryAt(one_second_after(now)),
+                }))
+        );
+        assert_eq!(
+            node.retry_entry().map(|(_, due_at)| due_at),
+            Some(one_second_after(now))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_is_due_dispatches_the_next_attempt_and_only_once() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture.backend.set_members(&create(), eu(4));
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        fixture.backend.take_calls();
+
+        let dispatched = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the retry is dispatched");
+
+        assert!(
+            matches!(
+                &dispatched,
+                Dispatched::Queued { group, .. } if group.as_str() == "eu"
+            ),
+            "{dispatched:?}"
+        );
+        assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+            call,
+            FakeCall::Dispatch { spec, .. }
+                if spec.attempt == AttemptNumber::try_from(2).expect("attempt 2 is a number")
+                    && spec.avoid_session.is_none()
+        )));
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Queued)
+        );
+        assert_eq!(node.retry_entry(), None);
+        assert_eq!(
+            node.dispatcher()
+                .retry_due(&entry, fixture.call_id)
+                .await
+                .expect("a second reaper finds the call moved on"),
+            Dispatched::Stale
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_finds_no_responder_again_goes_through_the_retry_decision_again() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(3, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        let now = fixture.clock.now();
+
+        let dispatched = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the retry is decided again");
+
+        assert_eq!(
+            dispatched,
+            Dispatched::Retried(PreClaimOutcome::NoResponders)
+        );
+        assert_eq!(
+            node.retry_entry().map(|(_, due_at)| due_at),
+            Some(Ts::try_from(now.unix_micros() + 2_000_000).expect("the test instant is valid")),
+            "the second retry waits the second backoff"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_last_retry_that_finds_no_responder_ends_the_call_with_its_last_outcome() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+
+        let dispatched = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the call ends");
+
+        assert_eq!(
+            dispatched,
+            Dispatched::Failed(PreClaimOutcome::NoResponders)
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Completed)
+        );
+        assert_eq!(
+            fixture
+                .backend
+                .outcome_of(&fixture.call_id)
+                .map(|outcome| (outcome.code(), outcome.attempts)),
+            Some((OutcomeCode::NoResponders, 2))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_prefers_another_responder_avoids_the_session_of_the_attempt_that_failed()
+    {
+        let fixture = CallFixture::running_with(LONG, |policy| {
+            at_least_once(0)(policy);
+            retrying(2, &[RetryOn::ResponderLost])(policy);
+            if let Some(retry) = policy.retry.as_mut() {
+                retry.prefer_different_responder = true;
+            }
+        })
+        .await;
+        fixture.backend.set_members(&create(), eu(4));
+        fixture
+            .clock
+            .advance(Duration::from_secs(31))
+            .expect("the test clock stays in range");
+        let (lease, _) = fixture
+            .attempt_entry(ExpiryKind::AttemptLease)
+            .expect("a claimed attempt has a lease");
+        crate::attempt_lease::lease_lost(&fixture.backend, &lease, &fixture.attempt)
+            .await
+            .expect("the lost lease ends the attempt");
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let node = node(&fixture).await;
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        fixture.backend.take_calls();
+
+        node.dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the retry is dispatched");
+
+        assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+            call,
+            FakeCall::Dispatch { spec, .. } if spec.avoid_session.as_ref() == Some(&fixture.session)
+        )));
+    }
+}

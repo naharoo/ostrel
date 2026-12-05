@@ -214,6 +214,8 @@ struct StoredCall {
     attempt: Option<StoredAttempt>,
     /// How many times the call's attempt was redelivered to its group.
     redeliveries: u32,
+    /// How many retries the call scheduled.
+    retries: u32,
 }
 
 impl StoredAttempt {
@@ -459,6 +461,11 @@ impl FakeBackend {
     }
 
     /// The methods received since the last call, in order.
+    /// Backend time, in microseconds, as a test reads it.
+    pub(crate) fn now_micros(&self) -> i64 {
+        self.clock.now().unix_micros()
+    }
+
     pub(crate) fn take_calls(&self) -> Vec<FakeCall> {
         std::mem::take(&mut self.state().calls)
     }
@@ -616,6 +623,7 @@ impl FakeBackend {
                 queued_in: None,
                 attempt: None,
                 redeliveries: 0,
+                retries: 0,
             },
         );
         schedule_call_entry(
@@ -918,9 +926,9 @@ impl FakeBackend {
             Some(CompleteReply::Answer(completion)) => return Ok(*completion),
             None => {}
         }
-        if !matches!(next, Next::Final) {
+        if !matches!(next, Next::Final | Next::RetryAt(_)) {
             drop(state);
-            return self.refused("complete with a continuation other than Next::Final");
+            return self.refused("complete with a continuation other than Final or RetryAt");
         }
         if let AttemptResult::AppError { err, retryable } = &result {
             err.app_error(*retryable)
@@ -952,6 +960,21 @@ impl FakeBackend {
         let response = response_of(&result);
         attempt.record.outcome = Some(reported.outcome.clone());
         attempt.record.ended_at = Some(now);
+        if let (Next::RetryAt(retry_at), false) = (next, reported.wins) {
+            let moved = back_off(&mut state, attempt_ref.call_id, *retry_at);
+            let completion = Completion::Accepted {
+                is_final: false,
+                moved,
+            };
+            if let Some(attempt) = state
+                .admitted
+                .get_mut(&attempt_ref.call_id)
+                .and_then(|stored| stored.attempt.as_mut())
+            {
+                attempt.accepted = Some((result, completion.clone()));
+            }
+            return Ok(completion);
+        }
         let decided = stored.decided_outcome(&reported.outcome);
         let decisive = match stored.pending_outcome.clone() {
             Some(pending) if !reported.wins => pending,
@@ -1021,13 +1044,13 @@ impl FakeBackend {
             return self.refused("dispatch to a target other than one group of a unicast call");
         };
         let group = group.clone();
-        let Some(stored) = state
-            .admitted
-            .get_mut(&call_id)
-            .filter(|stored| stored.state == CallState::Admitted)
-        else {
+        let Some(stored) = state.admitted.get_mut(&call_id).filter(|stored| {
+            stored.state == CallState::Admitted
+                || (stored.state == CallState::Backoff && stored.current_attempt == spec.attempt)
+        }) else {
             return Ok(Transition::Stale);
         };
+        let left = stored.state;
         stored.state = CallState::Queued;
         stored.current_attempt = spec.attempt;
         stored.queued_in = Some((group, spec.queue_expires_at));
@@ -1035,17 +1058,14 @@ impl FakeBackend {
         state
             .expiry
             .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(call_id)));
+        state.expiry.remove(&retry_due_key(call_id));
         schedule_attempt_entry(
             &mut state.expiry,
             ExpiryKind::Queue,
             attempt,
             spec.queue_expires_at,
         );
-        Ok(Transition::Applied(moved(
-            CallState::Admitted,
-            CallState::Queued,
-            None,
-        )))
+        Ok(Transition::Applied(moved(left, CallState::Queued, None)))
     }
 
     /// `resolve` of the outcomes the core decides for a call no responder claimed: a pre-claim failure of the
@@ -1074,9 +1094,12 @@ impl FakeBackend {
                 now,
             ));
         }
+        if let Next::RetryAt(retry_at) = &resolve.next {
+            return Ok(resolve_retry(&mut state, resolve, *retry_at, now));
+        }
         if !matches!(resolve.next, Next::Final) {
             drop(state);
-            return self.refused("resolve with a continuation other than Next::Final");
+            return self.refused("resolve with a continuation other than Final or RetryAt");
         }
         let (outcome, queued_attempt) = match (&resolve.reason, &resolve.target) {
             (ResolveReason::Fail { outcome }, ResolveTarget::Call(_)) => (outcome, None),
@@ -1147,7 +1170,7 @@ impl FakeBackend {
                 branch: Branch::Unicast,
                 state: stored.state,
                 current_attempt: stored.current_attempt,
-                retries: 0,
+                retries: stored.retries,
                 redeliveries: stored.redeliveries,
                 pending_outcome: stored.pending_outcome.clone(),
                 outcome: stored.outcome.clone(),
@@ -1272,6 +1295,87 @@ fn resolve_attempt_lost(state: &mut FakeState, attempt: &AttemptRef, now: Ts) ->
     };
     forget_completed(state, call_id, attempt.clone());
     Transition::Applied(ended)
+}
+
+fn retry_due_key(call_id: CallId) -> (ExpiryKind, ExpirySubject) {
+    (
+        ExpiryKind::RetryDue,
+        ExpirySubject::Branch {
+            call_id,
+            branch: Branch::Unicast,
+        },
+    )
+}
+
+/// `resolve` with `RetryAt`: an attempt that never ran, or whose lease ran out, ends and its call waits in
+/// `BACKOFF` for the retry.
+fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts) -> Transition {
+    let (call_id, applicable) = match (&resolve.reason, &resolve.target) {
+        (ResolveReason::Fail { .. }, ResolveTarget::Call(call_id)) => (
+            *call_id,
+            state.admitted.get(call_id).is_some_and(|stored| {
+                matches!(stored.state, CallState::Admitted | CallState::Queued)
+            }),
+        ),
+        (ResolveReason::QueueExpired { .. }, ResolveTarget::Attempt(attempt)) => (
+            attempt.call_id,
+            state.admitted.get(&attempt.call_id).is_some_and(|stored| {
+                stored.state == CallState::Queued
+                    && stored.current_attempt == attempt.attempt
+                    && now < stored.call.deadline
+            }),
+        ),
+        (ResolveReason::AttemptLost, ResolveTarget::Attempt(attempt)) => (
+            attempt.call_id,
+            state
+                .admitted
+                .get_mut(&attempt.call_id)
+                .and_then(|stored| {
+                    let code = stored.decided(OutcomeCode::ResponderLost);
+                    stored
+                        .live_attempt()
+                        .filter(|live| live.record.attempt == attempt.attempt)
+                        .filter(|live| live.record.stopping.is_none())
+                        .filter(|live| now >= live.record.lease_expires_at)
+                        .map(|live| live.end(as_attempt_outcome(&code), now))
+                })
+                .is_some(),
+        ),
+        _ => return Transition::Stale,
+    };
+    if !applicable {
+        return Transition::Stale;
+    }
+    Transition::Applied(back_off(state, call_id, retry_at))
+}
+
+/// The call's current attempt ended, and the call waits in `BACKOFF` until `retry_at` for the next one.
+fn back_off(state: &mut FakeState, call_id: CallId, retry_at: Ts) -> Moved {
+    let stored = state
+        .admitted
+        .get_mut(&call_id)
+        .expect("a call that backs off was admitted");
+    let left = stored.state;
+    let ended = attempt_ref(call_id, stored.current_attempt);
+    let next = AttemptNumber::try_from(stored.current_attempt.get() + 1)
+        .expect("the number after an attempt is not zero");
+    stored.retries += 1;
+    stored.current_attempt = next;
+    stored.state = CallState::Backoff;
+    stored.queued_in = None;
+    state.expiry.remove(&(
+        ExpiryKind::AttemptLease,
+        ExpirySubject::Attempt(ended.clone()),
+    ));
+    state
+        .expiry
+        .remove(&(ExpiryKind::Queue, ExpirySubject::Attempt(ended)));
+    state
+        .expiry
+        .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(call_id)));
+    let id = ExpiryId::try_from(format!("{call_id}|")).expect("a call id is never empty");
+    state.expiry.insert(retry_due_key(call_id), (id, retry_at));
+    moved(left, CallState::Backoff, None)
 }
 
 /// `resolve(AttemptLost)` with `Redeliver`: the running attempt whose lease has run out ends
