@@ -30,7 +30,7 @@ const TOKEN: &str = "at-1";
 
 /// How long a test waits for the fake node to report a frame before it fails, so that a frame lost on the way
 /// ends the test with a message instead of hanging it.
-const NODE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
+const NODE_PATIENCE: Duration = Duration::from_secs(15);
 
 /// What a test asserts about the one request its node received.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
