@@ -1735,3 +1735,131 @@ pub async fn f179_a_broadcast_caches_the_decided_results_together_against_the_si
     }
     Ok(())
 }
+
+const WAIT: Duration = Duration::from_secs(10);
+
+/// A Broadcast call admitted and waiting for responders until `WAIT` from now.
+async fn waiting_broadcast<B: Backend>(
+    backend: &FaultyBackend<B>,
+) -> Result<NewCall, ConformanceError> {
+    let call = broadcast_call(conformance_start());
+    backend.admit(call.clone()).await?;
+    backend
+        .wait(&call.call_id, later(conformance_start(), WAIT), None)
+        .await?;
+    Ok(call)
+}
+
+pub async fn f83_a_broadcast_waits_backend_driven_and_a_reaper_dispatches_it_when_members_appear<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = waiting_broadcast(backend).await?;
+    let id = call.call_id;
+    let record = record_of(backend, &id).await?;
+    assert_eq!(
+        (record.state, record.wait_until, record.branches),
+        (
+            CallState::Waiting,
+            Some(later(conformance_start(), WAIT)),
+            Vec::new()
+        ),
+        "a Broadcast waits as a call does, with no branch"
+    );
+
+    fixture.clock().set(later(conformance_start(), WAIT))?;
+    assert_eq!(
+        claimed_of(backend, ExpiryKind::Wait).await?,
+        vec![(ExpiryKind::Wait, ExpirySubject::Call(id))],
+        "its Wait entry is due at the end of the wait"
+    );
+    let Transition::Applied(moved) = backend
+        .dispatch(
+            &id,
+            broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline),
+        )
+        .await?
+    else {
+        return Err(ConformanceError::Setup {
+            what: "a reaper dispatches the waiting Broadcast",
+        });
+    };
+    assert_eq!(
+        moved.call,
+        call_moved(CallState::Waiting, CallState::Queued, None)
+    );
+    assert_eq!(
+        record_of(backend, &id).await?.branches.len(),
+        2,
+        "the members that appeared are its branches"
+    );
+    fixture.clock().set(later(conformance_start(), 2 * WAIT))?;
+    assert_eq!(
+        claimed_of(backend, ExpiryKind::Wait).await?,
+        Vec::new(),
+        "and dispatching removed the Wait entry"
+    );
+    Ok(())
+}
+
+pub async fn f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_ends_without_responders<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = waiting_broadcast(backend).await?;
+    let id = call.call_id;
+    let until = later(conformance_start(), WAIT);
+    let recheck = later(conformance_start(), 2 * SECOND);
+
+    let Transition::Applied(moved) = backend.wait(&id, until, Some(recheck)).await? else {
+        return Err(ConformanceError::Setup {
+            what: "a waiting Broadcast is rescheduled",
+        });
+    };
+    assert_eq!(moved.made, Made::New);
+    assert_eq!(
+        moved.call,
+        call_moved(CallState::Waiting, CallState::Waiting, None)
+    );
+    assert_eq!(
+        backend.wait(&id, until, Some(recheck)).await?,
+        Transition::Applied(super::retrying::made_again(
+            CallState::Waiting,
+            None,
+            Vec::new()
+        )),
+        "the same wait sent again is a replay"
+    );
+    fixture.clock().set(recheck)?;
+    assert_eq!(
+        claimed_of(backend, ExpiryKind::Wait).await?,
+        vec![(ExpiryKind::Wait, ExpirySubject::Call(id))],
+        "its entry is due at the re-check"
+    );
+
+    fixture.clock().set(until)?;
+    let Transition::Applied(moved) = backend
+        .resolve(super::retrying::wait_expired(id, Next::Final))
+        .await?
+    else {
+        return Err(ConformanceError::Setup {
+            what: "the wait of a Broadcast expires",
+        });
+    };
+    assert_eq!(
+        moved.call,
+        call_moved(
+            CallState::Waiting,
+            CallState::Completed,
+            Some(of_branch(id, OutcomeCode::NoResponders, Executed::No, 0))
+        ),
+        "no group after the wait ends the call NO_RESPONDERS with no branch"
+    );
+    Ok(())
+}
