@@ -28,21 +28,27 @@ const RESERVED: [&str; 5] = [TS, LEVEL, TARGET, MSG, NODE_ID];
 /// The field the `tracing` macros give an event's message.
 const MESSAGE: &str = "message";
 
-/// The fields an event may carry whose value is written as [`REDACTED`], because they name what is never
-/// logged: a payload or a token.
-const NEVER_LOGGED: [&str; 11] = [
+/// The words a field name ends in when its value is never logged: a payload, or what authenticates.
+/// A name matches whole, or as its last `_`-separated words, so that `client_secret` is redacted and
+/// `payload_bytes` or `idempotency_key` is not.
+const NEVER_LOGGED: [&str; 9] = [
     "payload",
-    "request_payload",
-    "response_payload",
     "token",
-    "client_token",
-    "user_token",
-    "access_token",
-    "refresh_token",
-    "authorization",
     "secret",
     "password",
+    "authorization",
+    "bearer",
+    "credentials",
+    "api_key",
+    "private_key",
 ];
+
+fn is_never_logged(name: &str) -> bool {
+    NEVER_LOGGED.iter().any(|word| {
+        name.strip_suffix(word)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('_'))
+    })
+}
 
 const REDACTED: &str = "[redacted]";
 
@@ -118,7 +124,7 @@ impl Fields<'_> {
                 self.into.insert(MSG.to_owned(), value);
             }
             Origin::Event if RESERVED.contains(&name) => {}
-            Origin::Event if NEVER_LOGGED.contains(&name) => {
+            Origin::Event if is_never_logged(name) => {
                 self.into.insert(name.to_owned(), Value::from(REDACTED));
             }
             Origin::Event => {
