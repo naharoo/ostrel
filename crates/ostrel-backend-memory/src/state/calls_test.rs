@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    BranchRecord, CallFilter, CollectRule, Cursor, Page, SessionId, StateFilter,
+    BranchRecord, CallFilter, CancelMark, CollectRule, Cursor, Page, SessionId, StateFilter,
 };
 use ostrel_proto::identifiers::{NodeId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
@@ -13,7 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::TraceContext;
 
 use super::*;
 use crate::state::test_support::{
-    BEFORE_EXPIRY, attempt, create, dispatch_to, group, new_call, op, session, ts,
+    BEFORE_EXPIRY, attempt, create, dispatch_to, group, idempotent_call, new_call, op, session, ts,
 };
 
 fn admitted(calls: &mut CallsState, deadline: Ts) -> NewCall {
@@ -864,4 +864,78 @@ fn a_cursor_that_is_no_call_id_is_rejected_as_an_invalid_argument() {
         BackendError::Invalid { detail }
             if detail == "the calls listing did not hand out cursor r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f"
     ));
+}
+
+#[test]
+fn a_call_not_admitted_yet_is_no_replay() {
+    let calls = CallsState::default();
+
+    assert_eq!(
+        calls.is_replay(&new_call(&create(), ts(500)), ts(0)),
+        Ok(false)
+    );
+}
+
+#[test]
+fn a_call_admitted_with_the_same_values_is_a_replay() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+
+    assert_eq!(calls.is_replay(&call, ts(20)), Ok(true));
+}
+
+#[test]
+fn a_call_id_admitted_with_other_values_is_reused() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+    let other = NewCall {
+        deadline: ts(600),
+        ..call.clone()
+    };
+
+    assert_eq!(
+        calls.is_replay(&other, ts(20)),
+        Err(AdmitCallError::Reused {
+            call_id: call.call_id
+        })
+    );
+}
+
+#[test]
+fn an_expired_call_is_no_replay() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+    calls.get_mut(&call.call_id, ts(20)).unwrap().cancel(
+        CancelMark {
+            requested_at: ts(30),
+            reason: "stop".to_owned(),
+            by: "client-a".to_owned(),
+        },
+        ts(30),
+    );
+    let expired = calls
+        .record(&call.call_id, BEFORE_EXPIRY)
+        .unwrap()
+        .expires_at
+        .unwrap();
+
+    assert_eq!(calls.is_replay(&call, expired), Ok(false));
+}
+
+#[test]
+fn the_settlement_of_a_call_is_read_whether_or_not_it_expired() {
+    let mut calls = CallsState::default();
+    let call = idempotent_call(&create(), ts(500), 1);
+    calls.admit(call.clone(), ts(0)).unwrap();
+    calls.get_mut(&call.call_id, ts(20)).unwrap().cancel(
+        CancelMark {
+            requested_at: ts(30),
+            reason: "stop".to_owned(),
+            by: "client-a".to_owned(),
+        },
+        ts(30),
+    );
+
+    assert!(calls.dedup_settlement(&call.call_id).is_some());
+    assert_eq!(calls.dedup_settlement(&CallId::generate()), None);
 }

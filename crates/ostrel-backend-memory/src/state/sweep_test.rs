@@ -1,8 +1,10 @@
 use std::num::NonZeroU32;
 
+use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    CallSelector, CallState, CancelRequest, Channel, Event, NodeInfo, SweepKind,
+    AttemptResult, CallSelector, CallState, CancelRequest, Channel, DedupSpec, Event, NewCall,
+    Next, NodeInfo, SweepKind,
 };
 use ostrel_proto::identifiers::{NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -11,7 +13,8 @@ use super::*;
 use crate::error::{MemoryBackendError, UnsupportedFeature};
 use crate::state::State;
 use crate::state::test_support::{
-    BEFORE_EXPIRY, RESULT_RETENTION_MS, create, drain, new_call, op, registration, ts,
+    BEFORE_EXPIRY, RESULT_RETENTION_MS, attempt, create, drain, idempotent_call, new_call, op,
+    registration, run, ts,
 };
 
 fn batch(size: u32) -> NonZeroU32 {
@@ -107,7 +110,6 @@ fn kinds_the_memory_backend_keeps_no_records_of_sweep_nothing() {
     let mut state = State::default();
 
     for kind in [
-        SweepKind::Dedup,
         SweepKind::Streams,
         SweepKind::Quotas,
         SweepKind::Deks,
@@ -143,5 +145,42 @@ fn revisions_are_not_swept_as_the_memory_backend_knows_no_revision_retention() {
         Some(MemoryBackendError::Unsupported {
             feature: UnsupportedFeature::RevisionRetention
         })
+    );
+}
+
+#[test]
+fn sweeping_dedup_deletes_expired_completed_records_and_answers_and_nothing_else() {
+    let mut state = State::default();
+    let original = idempotent_call(&create(), ts(5_000_000), 1);
+    run(&mut state, &original);
+    state
+        .complete(
+            &attempt(original.call_id, 1),
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"ok"),
+            },
+            &Next::Final,
+            ts(200),
+        )
+        .unwrap();
+    let in_flight = NewCall {
+        dedup: Some(DedupSpec::of("tenant:acme", "order-18", [1; 32])),
+        ..idempotent_call(&create(), ts(5_000_000), 1)
+    };
+    state.admit(in_flight, ts(0)).unwrap();
+    state
+        .admit(idempotent_call(&create(), ts(900), 1), ts(300))
+        .unwrap();
+    let window_ends = 1_000_000;
+
+    assert_eq!(state.sweep(SweepKind::Dedup, batch(10), ts(899)), Ok(0));
+    assert_eq!(
+        state.sweep(SweepKind::Dedup, batch(10), ts(window_ends)),
+        Ok(2),
+        "the completed record and the answer of the attach"
+    );
+    assert_eq!(
+        state.sweep(SweepKind::Dedup, batch(10), ts(window_ends)),
+        Ok(0)
     );
 }

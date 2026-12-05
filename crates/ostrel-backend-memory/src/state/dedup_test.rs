@@ -1,0 +1,325 @@
+use std::num::NonZeroU32;
+
+use ostrel_backend::types::{DedupRecordState, Made};
+use ostrel_proto::identifiers::CallId;
+
+use super::*;
+use crate::state::test_support::{DEDUP_KEY, DEDUP_SCOPE, create, idempotent_call, op, ts};
+
+fn batch(size: u32) -> NonZeroU32 {
+    NonZeroU32::new(size).unwrap()
+}
+
+fn key() -> RecordKey {
+    RecordKey::named(&create(), DEDUP_SCOPE, DEDUP_KEY)
+}
+
+fn claimed(state: &mut DedupState, request: u8) -> CallId {
+    let call_id = CallId::generate();
+    state.claim(key(), call_id, [request; 32], ts(10));
+    call_id
+}
+
+fn settlement(call_id: CallId, effect: RecordEffect, expires_at: i64) -> Settlement {
+    Settlement {
+        key: key(),
+        call_id,
+        effect,
+        expires_at: ts(expires_at),
+    }
+}
+
+fn attached(call_id: CallId) -> Admission {
+    Admission::Attached {
+        call_id,
+        record_state: DedupRecordState::InFlight,
+        made: Made::New,
+    }
+}
+
+#[test]
+fn a_record_is_named_by_its_op_its_scope_and_its_key() {
+    let spec = idempotent_call(&create(), ts(500), 1).dedup.unwrap();
+
+    assert_eq!(
+        RecordKey::of(&create(), &spec),
+        RecordKey::named(&create(), DEDUP_SCOPE, DEDUP_KEY)
+    );
+    assert_ne!(
+        RecordKey::named(&create(), DEDUP_SCOPE, DEDUP_KEY),
+        RecordKey::named(&op("acme.orders.v1.Orders/Ship"), DEDUP_SCOPE, DEDUP_KEY)
+    );
+    assert_ne!(
+        RecordKey::named(&create(), DEDUP_SCOPE, DEDUP_KEY),
+        RecordKey::named(&create(), "tenant:other", DEDUP_KEY)
+    );
+    assert_ne!(
+        RecordKey::named(&create(), DEDUP_SCOPE, DEDUP_KEY),
+        RecordKey::named(&create(), DEDUP_SCOPE, "order-18")
+    );
+}
+
+#[test]
+fn a_key_nobody_claimed_has_no_record() {
+    let state = DedupState::default();
+
+    assert_eq!(state.record(&key(), ts(0)), None);
+}
+
+#[test]
+fn a_claimed_key_has_an_in_flight_record_that_never_expires_by_time() {
+    let mut state = DedupState::default();
+    let call_id = claimed(&mut state, 1);
+
+    let expected = Some(DedupRecord {
+        call_id,
+        request_hash: [1; 32],
+        state: DedupRecordState::InFlight,
+        admitted_at: ts(10),
+        expires_at: None,
+    });
+    assert_eq!(state.record(&key(), ts(10)), expected);
+    assert_eq!(state.record(&key(), ts(i64::MAX / 2)), expected);
+}
+
+#[test]
+fn a_completed_record_is_live_until_its_expiry_and_absent_from_it_on() {
+    let mut state = DedupState::default();
+    let call_id = claimed(&mut state, 1);
+
+    state.settle(&settlement(
+        call_id,
+        RecordEffect::Complete { cached: true },
+        500,
+    ));
+
+    let completed = Some(DedupRecord {
+        call_id,
+        request_hash: [1; 32],
+        state: DedupRecordState::Completed { cached: true },
+        admitted_at: ts(10),
+        expires_at: Some(ts(500)),
+    });
+    assert_eq!(state.record(&key(), ts(499)), completed);
+    assert_eq!(state.record(&key(), ts(500)), None);
+    assert_eq!(state.record(&key(), ts(501)), None);
+}
+
+#[test]
+fn a_completed_record_remembers_that_its_result_was_not_cached() {
+    let mut state = DedupState::default();
+    let call_id = claimed(&mut state, 1);
+
+    state.settle(&settlement(
+        call_id,
+        RecordEffect::Complete { cached: false },
+        500,
+    ));
+
+    assert_eq!(
+        state.record(&key(), ts(20)).map(|record| record.state),
+        Some(DedupRecordState::Completed { cached: false })
+    );
+}
+
+#[test]
+fn releasing_a_record_deletes_it_so_the_key_is_free() {
+    let mut state = DedupState::default();
+    let call_id = claimed(&mut state, 1);
+
+    state.settle(&settlement(call_id, RecordEffect::Release, 500));
+
+    assert_eq!(state.record(&key(), ts(20)), None);
+}
+
+#[test]
+fn a_settlement_of_a_call_that_does_not_own_the_record_changes_nothing() {
+    let mut state = DedupState::default();
+    let owner = claimed(&mut state, 1);
+
+    state.settle(&settlement(CallId::generate(), RecordEffect::Release, 500));
+    state.settle(&settlement(
+        CallId::generate(),
+        RecordEffect::Complete { cached: true },
+        500,
+    ));
+
+    assert_eq!(
+        state
+            .record(&key(), ts(20))
+            .map(|record| (record.call_id, record.state)),
+        Some((owner, DedupRecordState::InFlight))
+    );
+}
+
+#[test]
+fn a_settlement_of_a_record_that_is_no_longer_in_flight_changes_nothing() {
+    let mut state = DedupState::default();
+    let call_id = claimed(&mut state, 1);
+    state.settle(&settlement(
+        call_id,
+        RecordEffect::Complete { cached: true },
+        500,
+    ));
+
+    state.settle(&settlement(call_id, RecordEffect::Release, 900));
+    state.settle(&settlement(
+        call_id,
+        RecordEffect::Complete { cached: false },
+        900,
+    ));
+
+    assert_eq!(
+        state
+            .record(&key(), ts(20))
+            .map(|record| (record.state, record.expires_at)),
+        Some((DedupRecordState::Completed { cached: true }, Some(ts(500))))
+    );
+}
+
+#[test]
+fn a_settlement_of_an_unknown_key_changes_nothing() {
+    let mut state = DedupState::default();
+
+    state.settle(&settlement(CallId::generate(), RecordEffect::Release, 500));
+
+    assert_eq!(state.record(&key(), ts(20)), None);
+}
+
+#[test]
+fn claiming_a_key_whose_record_expired_replaces_it() {
+    let mut state = DedupState::default();
+    let first = claimed(&mut state, 1);
+    state.settle(&settlement(
+        first,
+        RecordEffect::Complete { cached: true },
+        500,
+    ));
+    let second = CallId::generate();
+
+    state.claim(key(), second, [2; 32], ts(500));
+
+    assert_eq!(
+        state.record(&key(), ts(500)).map(|record| (
+            record.call_id,
+            record.request_hash,
+            record.admitted_at
+        )),
+        Some((second, [2; 32], ts(500)))
+    );
+}
+
+#[test]
+fn an_answer_sent_again_is_replayed_as_it_was_given() {
+    let mut state = DedupState::default();
+    let call = idempotent_call(&create(), ts(500), 1);
+    let original = CallId::generate();
+    let answer = attached(original);
+    state.remember(&call, &answer);
+
+    let replay = state.answer(&call, ts(100)).unwrap();
+
+    assert_eq!(
+        replay,
+        Some(Admission::Attached {
+            call_id: original,
+            record_state: DedupRecordState::InFlight,
+            made: Made::Replay,
+        })
+    );
+}
+
+#[test]
+fn a_conflict_sent_again_is_replayed_as_a_conflict() {
+    let mut state = DedupState::default();
+    let call = idempotent_call(&create(), ts(500), 1);
+    let original = CallId::generate();
+    state.remember(
+        &call,
+        &Admission::Conflict {
+            call_id: original,
+            made: Made::New,
+        },
+    );
+
+    assert_eq!(
+        state.answer(&call, ts(100)).unwrap(),
+        Some(Admission::Conflict {
+            call_id: original,
+            made: Made::Replay,
+        })
+    );
+}
+
+#[test]
+fn a_call_id_nobody_answered_has_no_answer() {
+    let state = DedupState::default();
+
+    assert_eq!(
+        state.answer(&idempotent_call(&create(), ts(500), 1), ts(0)),
+        Ok(None)
+    );
+}
+
+#[test]
+fn a_call_id_answered_for_another_request_is_reused() {
+    let mut state = DedupState::default();
+    let call = idempotent_call(&create(), ts(500), 1);
+    state.remember(&call, &attached(CallId::generate()));
+    let other = NewCall {
+        dedup: idempotent_call(&create(), ts(500), 2).dedup,
+        ..call.clone()
+    };
+
+    assert_eq!(
+        state.answer(&other, ts(100)),
+        Err(AdmitCallError::Reused {
+            call_id: call.call_id
+        })
+    );
+}
+
+#[test]
+fn an_answer_is_kept_until_the_deadline_of_the_call_it_answered() {
+    let mut state = DedupState::default();
+    let call = idempotent_call(&create(), ts(500), 1);
+    state.remember(&call, &attached(CallId::generate()));
+
+    assert!(state.answer(&call, ts(499)).unwrap().is_some());
+    assert_eq!(state.answer(&call, ts(500)), Ok(None));
+}
+
+#[test]
+fn sweeping_deletes_expired_completed_records_and_expired_answers_up_to_the_batch() {
+    let mut state = DedupState::default();
+    let call_id = claimed(&mut state, 1);
+    state.settle(&settlement(
+        call_id,
+        RecordEffect::Complete { cached: true },
+        500,
+    ));
+    let call = idempotent_call(&create(), ts(400), 1);
+    state.remember(&call, &attached(call_id));
+
+    assert_eq!(state.sweep(ts(399), batch(10)), 0, "nothing has expired");
+    assert_eq!(
+        state.sweep(ts(500), batch(1)),
+        1,
+        "a sweep stops at its batch"
+    );
+    assert_eq!(
+        state.sweep(ts(500), batch(10)),
+        1,
+        "and the next takes the rest"
+    );
+    assert_eq!(state.sweep(ts(500), batch(10)), 0, "there is nothing more");
+}
+
+#[test]
+fn sweeping_never_deletes_an_in_flight_record() {
+    let mut state = DedupState::default();
+    claimed(&mut state, 1);
+
+    assert_eq!(state.sweep(ts(i64::MAX / 2), batch(10)), 0);
+    assert!(state.record(&key(), ts(i64::MAX / 2)).is_some());
+}

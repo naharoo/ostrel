@@ -1537,3 +1537,237 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
         }
     );
 }
+
+mod dedup_settlement {
+    use ostrel_backend::types::RecordEffect;
+
+    use super::*;
+    use crate::state::dedup::{RecordKey, Settlement};
+    use crate::state::test_support::idempotent_call;
+
+    /// The microseconds of test time in the window of an idempotent sample call, admitted at 0.
+    const WINDOW_ENDS: i64 = 1_000_000;
+
+    fn running_idempotent() -> StoredCall {
+        running_with(|call| *call = idempotent_call(&create(), ts(10_000), 1)).0
+    }
+
+    fn ok(text: &'static str) -> crate::state::outcomes::ReportedResult {
+        reported(AttemptResult::Ok {
+            result: Bytes::from_static(text.as_bytes()),
+        })
+    }
+
+    fn settlement(stored: &StoredCall, effect: RecordEffect, expires_at: i64) -> Settlement {
+        Settlement {
+            key: RecordKey::of(&create(), &stored.admitted().dedup.unwrap()),
+            call_id: call_id(stored),
+            effect,
+            expires_at: ts(expires_at),
+        }
+    }
+
+    #[test]
+    fn a_call_that_claims_no_record_has_no_settlement() {
+        let (mut stored, _) = running();
+        let first = first(&stored);
+        stored.complete_result(
+            &first,
+            reported(AttemptResult::Ok {
+                result: Bytes::new(),
+            }),
+            ts(200),
+        );
+
+        assert_eq!(stored.dedup_settlement(), None);
+    }
+
+    #[test]
+    fn a_call_that_has_not_completed_has_no_settlement() {
+        assert_eq!(running_idempotent().dedup_settlement(), None);
+    }
+
+    #[test]
+    fn an_ok_within_the_cache_limit_completes_the_record_cached_until_the_window_ends() {
+        let mut stored = running_idempotent();
+        let first = first(&stored);
+
+        stored.complete_result(&first, ok("12345678"), ts(200));
+
+        assert_eq!(
+            stored.dedup_settlement(),
+            Some(settlement(
+                &stored,
+                RecordEffect::Complete { cached: true },
+                WINDOW_ENDS
+            ))
+        );
+    }
+
+    #[test]
+    fn an_ok_over_the_cache_limit_completes_the_record_not_cached() {
+        let mut stored = running_idempotent();
+        let first = first(&stored);
+
+        stored.complete_result(&first, ok("123456789"), ts(200));
+
+        assert_eq!(
+            stored.dedup_settlement(),
+            Some(settlement(
+                &stored,
+                RecordEffect::Complete { cached: false },
+                WINDOW_ENDS
+            ))
+        );
+    }
+
+    #[test]
+    fn a_non_retryable_declared_error_completes_the_record_by_the_size_of_its_blob() {
+        let mut stored = running_idempotent();
+        let first = first(&stored);
+
+        stored.complete_result(&first, reported(app_error_result(false)), ts(200));
+
+        assert_eq!(
+            stored.dedup_settlement(),
+            Some(settlement(
+                &stored,
+                RecordEffect::Complete { cached: false },
+                WINDOW_ENDS
+            )),
+            "the blob of the sample error is larger than the cache limit"
+        );
+    }
+
+    #[test]
+    fn a_retryable_declared_error_releases_the_record() {
+        let mut stored = running_idempotent();
+        let first = first(&stored);
+
+        stored.complete_result(&first, reported(app_error_result(true)), ts(200));
+
+        assert_eq!(
+            stored
+                .dedup_settlement()
+                .map(|settlement| settlement.effect),
+            Some(RecordEffect::Release)
+        );
+    }
+
+    #[test]
+    fn a_lost_attempt_releases_the_record() {
+        let mut stored = running_idempotent();
+        let first = first(&stored);
+
+        stored.end_attempt(&first, &AttemptEnd::Lost, ts(300));
+
+        assert_eq!(
+            stored
+                .dedup_settlement()
+                .map(|settlement| settlement.effect),
+            Some(RecordEffect::Release)
+        );
+    }
+
+    #[test]
+    fn an_unclaimed_call_that_is_cancelled_releases_the_record() {
+        let mut stored = admitted(|call| *call = idempotent_call(&create(), ts(10_000), 1));
+
+        stored.cancel(
+            CancelMark {
+                requested_at: ts(5),
+                reason: REASON.to_owned(),
+                by: "client-a".to_owned(),
+            },
+            ts(5),
+        );
+
+        assert_eq!(
+            stored
+                .dedup_settlement()
+                .map(|settlement| settlement.effect),
+            Some(RecordEffect::Release)
+        );
+    }
+
+    #[test]
+    fn a_call_that_completes_after_its_window_leaves_a_record_that_expires_at_its_completion() {
+        let mut stored = running_idempotent();
+        let first = first(&stored);
+
+        stored.complete_result(&first, ok("ok"), ts(WINDOW_ENDS + 7));
+
+        assert_eq!(
+            stored.dedup_settlement(),
+            Some(settlement(
+                &stored,
+                RecordEffect::Complete { cached: true },
+                WINDOW_ENDS + 7
+            ))
+        );
+    }
+
+    #[test]
+    fn a_kept_record_extends_the_calls_expiry_to_its_own_when_the_window_is_longer_than_the_retention()
+     {
+        let retention_micros = i64::try_from(RESULT_RETENTION_MS).unwrap() * 1_000;
+        let mut stored = running_with(|call| {
+            *call = idempotent_call(&create(), ts(10_000), 1);
+            call.record
+                .policy
+                .as_mut()
+                .unwrap()
+                .idempotency
+                .as_mut()
+                .unwrap()
+                .window_ms = RESULT_RETENTION_MS * 2;
+        })
+        .0;
+        let first = first(&stored);
+
+        stored.complete_result(&first, ok("ok"), ts(200));
+
+        assert_eq!(
+            stored.record().expires_at,
+            Some(ts(retention_micros * 2)),
+            "the call is kept until its record expires"
+        );
+    }
+
+    #[test]
+    fn a_window_shorter_than_the_retention_leaves_the_calls_expiry_alone() {
+        let mut stored = running_idempotent();
+        let first = first(&stored);
+
+        stored.complete_result(&first, ok("ok"), ts(200));
+
+        assert_eq!(
+            stored.record().expires_at,
+            Some(ts(200 + i64::try_from(RESULT_RETENTION_MS).unwrap() * 1_000))
+        );
+    }
+
+    #[test]
+    fn a_released_record_leaves_the_calls_expiry_at_its_retention_whatever_the_window() {
+        let mut stored = running_with(|call| {
+            *call = idempotent_call(&create(), ts(10_000), 1);
+            call.record
+                .policy
+                .as_mut()
+                .unwrap()
+                .idempotency
+                .as_mut()
+                .unwrap()
+                .window_ms = RESULT_RETENTION_MS * 2;
+        })
+        .0;
+        let first = first(&stored);
+
+        stored.complete_result(&first, reported(app_error_result(true)), ts(200));
+
+        assert_eq!(
+            stored.record().expires_at,
+            Some(ts(200 + i64::try_from(RESULT_RETENTION_MS).unwrap() * 1_000))
+        );
+    }
+}

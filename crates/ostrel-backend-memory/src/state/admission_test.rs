@@ -1,11 +1,18 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{CallState, ExpirySubject, Made};
+use bytes::Bytes;
+use ostrel_backend::types::{
+    AttemptResult, CallState, DedupRecordState, DedupRef, ExpirySubject, Made, Next,
+};
 
 use crate::state::call_snapshot::CallSnapshotError;
 
 use super::*;
-use crate::state::test_support::{BEFORE_EXPIRY, create, due, new_call, ts};
+use crate::state::dedup::RecordKey;
+use crate::state::test_support::{
+    BEFORE_EXPIRY, DEDUP_KEY, DEDUP_SCOPE, DEDUP_WINDOW_MS, attempt, create, due, idempotent_call,
+    new_call, run, ts,
+};
 
 #[test]
 fn admitting_stores_the_call_with_its_dispatch_watchdog_and_call_deadline_entries() {
@@ -126,4 +133,273 @@ fn admission_errors_keep_the_backend_error_of_their_cause() {
         matches!(&reused, BackendError::Conflict { detail } if *detail == format!("call {call_id} is already admitted as another call")),
         "{reused:?}"
     );
+}
+
+fn record_of(state: &State, now: i64) -> Option<ostrel_backend::types::DedupRecord> {
+    state.dedup.record(
+        &RecordKey::named(&create(), DEDUP_SCOPE, DEDUP_KEY),
+        ts(now),
+    )
+}
+
+fn attached(call: &NewCall, record_state: DedupRecordState, made: Made) -> Admission {
+    Admission::Attached {
+        call_id: call.call_id,
+        record_state,
+        made,
+    }
+}
+
+#[test]
+fn admitting_a_call_that_claims_a_key_makes_a_call_and_an_in_flight_record_it_names() {
+    let mut state = State::default();
+    let call = idempotent_call(&create(), ts(500), 1);
+
+    let admission = state.admit(call.clone(), ts(10)).unwrap();
+
+    assert_eq!(
+        admission,
+        Admission::Admitted {
+            call_id: call.call_id,
+            made: Made::New
+        }
+    );
+    let record = record_of(&state, 11).unwrap();
+    assert_eq!(
+        (
+            record.call_id,
+            record.request_hash,
+            record.state,
+            record.admitted_at,
+            record.expires_at
+        ),
+        (
+            call.call_id,
+            [1; 32],
+            DedupRecordState::InFlight,
+            ts(10),
+            None
+        )
+    );
+    let spec = call.dedup.unwrap();
+    assert_eq!(
+        state.calls.record(&call.call_id, ts(11)).unwrap().dedup,
+        Some(DedupRef {
+            scope_hash: spec.scope_hash,
+            key_hash: spec.key_hash,
+        })
+    );
+}
+
+#[test]
+fn an_equal_request_under_the_key_of_a_running_call_attaches_and_writes_no_call() {
+    let mut state = State::default();
+    let original = idempotent_call(&create(), ts(500), 1);
+    state.admit(original.clone(), ts(10)).unwrap();
+    let duplicate = idempotent_call(&create(), ts(600), 1);
+
+    let admission = state.admit(duplicate.clone(), ts(20)).unwrap();
+
+    assert_eq!(
+        admission,
+        attached(&original, DedupRecordState::InFlight, Made::New)
+    );
+    assert_eq!(state.calls.record(&duplicate.call_id, ts(21)), None);
+    assert_eq!(
+        due(&mut state, ExpiryKind::Dispatch, ts(1_000)),
+        vec![ExpirySubject::Call(original.call_id)]
+    );
+    assert_eq!(
+        due(&mut state, ExpiryKind::CallDeadline, ts(1_000)),
+        vec![ExpirySubject::Call(original.call_id)]
+    );
+}
+
+#[test]
+fn another_request_under_the_key_of_a_running_call_conflicts_with_it_and_writes_no_call() {
+    let mut state = State::default();
+    let original = idempotent_call(&create(), ts(500), 1);
+    state.admit(original.clone(), ts(10)).unwrap();
+    let rival = idempotent_call(&create(), ts(600), 2);
+
+    let admission = state.admit(rival.clone(), ts(20)).unwrap();
+
+    assert_eq!(
+        admission,
+        Admission::Conflict {
+            call_id: original.call_id,
+            made: Made::New
+        }
+    );
+    assert_eq!(state.calls.record(&rival.call_id, ts(21)), None);
+    assert_eq!(record_of(&state, 21).unwrap().call_id, original.call_id);
+}
+
+#[test]
+fn an_attach_and_a_conflict_sent_again_replay_their_answers() {
+    let mut state = State::default();
+    let original = idempotent_call(&create(), ts(500), 1);
+    state.admit(original.clone(), ts(10)).unwrap();
+    let duplicate = idempotent_call(&create(), ts(600), 1);
+    let rival = idempotent_call(&create(), ts(600), 2);
+    state.admit(duplicate.clone(), ts(20)).unwrap();
+    state.admit(rival.clone(), ts(20)).unwrap();
+
+    assert_eq!(
+        state.admit(duplicate.clone(), ts(30)).unwrap(),
+        attached(&original, DedupRecordState::InFlight, Made::Replay)
+    );
+    assert_eq!(
+        state.admit(rival, ts(30)).unwrap(),
+        Admission::Conflict {
+            call_id: original.call_id,
+            made: Made::Replay
+        }
+    );
+}
+
+#[test]
+fn the_call_that_owns_the_key_sent_again_is_a_replay_that_keeps_its_record() {
+    let mut state = State::default();
+    let original = idempotent_call(&create(), ts(500), 1);
+    state.admit(original.clone(), ts(10)).unwrap();
+
+    let replay = state.admit(original.clone(), ts(20)).unwrap();
+
+    assert_eq!(
+        replay,
+        Admission::Admitted {
+            call_id: original.call_id,
+            made: Made::Replay
+        }
+    );
+    assert_eq!(record_of(&state, 21).unwrap().admitted_at, ts(10));
+}
+
+#[test]
+fn a_call_id_answered_for_one_request_and_sent_for_another_is_reused() {
+    let mut state = State::default();
+    state
+        .admit(idempotent_call(&create(), ts(500), 1), ts(10))
+        .unwrap();
+    let duplicate = idempotent_call(&create(), ts(600), 1);
+    state.admit(duplicate.clone(), ts(20)).unwrap();
+    let changed = NewCall {
+        dedup: idempotent_call(&create(), ts(600), 2).dedup,
+        ..duplicate.clone()
+    };
+
+    let error = state.admit(changed, ts(30)).unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmitError::Call(AdmitCallError::Reused {
+            call_id: duplicate.call_id
+        })
+    );
+}
+
+#[test]
+fn a_key_whose_completed_record_expired_makes_a_new_call_with_a_new_record() {
+    let mut state = State::default();
+    let original = idempotent_call(&create(), ts(5_000_000), 1);
+    run(&mut state, &original);
+    state
+        .complete(
+            &attempt(original.call_id, 1),
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"ok"),
+            },
+            &Next::Final,
+            ts(200),
+        )
+        .unwrap();
+    let window_ends = i64::try_from(DEDUP_WINDOW_MS).unwrap() * 1_000;
+    let later = idempotent_call(&create(), ts(window_ends + 500), 1);
+
+    assert_eq!(
+        state.admit(later.clone(), ts(window_ends - 1)).unwrap(),
+        attached(
+            &original,
+            DedupRecordState::Completed { cached: true },
+            Made::New
+        ),
+        "the record is live until the end of its window"
+    );
+    let admission = state
+        .admit(
+            idempotent_call(&create(), ts(window_ends + 500), 1),
+            ts(window_ends),
+        )
+        .unwrap();
+
+    assert!(
+        matches!(
+            admission,
+            Admission::Admitted {
+                made: Made::New,
+                ..
+            }
+        ),
+        "{admission:?}"
+    );
+}
+
+#[test]
+fn a_dedup_window_that_ends_beyond_the_backend_time_range_is_rejected_and_admits_nothing() {
+    let mut state = State::default();
+    let mut call = idempotent_call(&create(), ts(500), 1);
+    call.record
+        .policy
+        .as_mut()
+        .unwrap()
+        .idempotency
+        .as_mut()
+        .unwrap()
+        .window_ms = u64::MAX / 4;
+
+    let error = state.admit(call.clone(), ts(10)).unwrap_err();
+
+    assert!(
+        matches!(error, AdmitError::DedupWindow(TtlError::OutOfRange { .. })),
+        "{error:?}"
+    );
+    assert_eq!(state.calls.record(&call.call_id, BEFORE_EXPIRY), None);
+    assert_eq!(record_of(&state, 11), None);
+    assert!(
+        BackendError::from(error)
+            .to_string()
+            .contains("dedup window")
+    );
+}
+
+#[test]
+fn a_dedup_claim_its_record_does_not_back_is_rejected_and_makes_no_record() {
+    let mut state = State::default();
+    let mut call = idempotent_call(&create(), ts(500), 1);
+    call.record.policy.as_mut().unwrap().idempotency = None;
+
+    let error = state.admit(call.clone(), ts(10)).unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmitError::Call(AdmitCallError::Snapshot(
+            CallSnapshotError::DedupWithoutPolicy {
+                call_id: call.call_id
+            }
+        ))
+    );
+    assert_eq!(record_of(&state, 11), None);
+}
+
+#[test]
+fn a_rejected_attach_leaves_no_answer_to_replay() {
+    let mut state = State::default();
+    let original = idempotent_call(&create(), ts(500), 1);
+    state.admit(original.clone(), ts(10)).unwrap();
+    let mut invalid = idempotent_call(&create(), ts(600), 1);
+    invalid.record.idempotency_key.clear();
+
+    assert!(state.admit(invalid.clone(), ts(20)).is_err());
+    assert!(state.admit(invalid, ts(21)).is_err());
 }
