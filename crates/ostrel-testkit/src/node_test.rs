@@ -305,12 +305,10 @@ async fn a_responder_of_a_contract_the_node_serves_no_revision_of_is_refused_and
 
     assert_eq!(
         ended,
-        Err(StopError::Serve(
-            ostrel_sdk::ServeError::RegistrationRefused {
-                reason: RejectReason::NotFound,
-                violations: vec!["this node serves no revision of acme.orders.v1".to_owned()],
-            }
-        ))
+        Err(StopError::Serve(ServeError::RegistrationRefused {
+            reason: RejectReason::NotFound,
+            violations: vec!["this node serves no revision of acme.orders.v1".to_owned()],
+        }))
     );
     node.shutdown().await?;
     Ok(())
