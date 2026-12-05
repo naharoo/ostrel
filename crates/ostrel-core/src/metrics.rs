@@ -22,7 +22,6 @@ use prometheus_client::registry::Registry;
 
 use crate::observation::{AttemptEnded, CallFinished};
 
-/// The `Content-Type` a scraper reads the exposition as.
 pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
 
 /// What `ostrel_build_info` reports about this node.
@@ -290,7 +289,6 @@ impl Metrics {
     }
 }
 
-/// The `kind` label of a failed Backend method call.
 fn failure_kind(error: &BackendError) -> &'static str {
     match error {
         BackendError::NotExecuted { .. } => "not_executed",

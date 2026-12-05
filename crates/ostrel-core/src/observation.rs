@@ -13,7 +13,6 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
 use crate::node_clock::BackendTimeOutOfRange;
 
-/// A call that reached its final outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallFinished {
     pub op: OpId,
@@ -24,7 +23,6 @@ pub struct CallFinished {
     pub duration: Duration,
 }
 
-/// An attempt that ended, with the outcome it ended with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptEnded {
     pub op: OpId,
