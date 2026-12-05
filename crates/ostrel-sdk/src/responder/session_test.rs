@@ -1332,3 +1332,67 @@ async fn an_unreadable_invocation_the_responder_granted_no_credit_for_ends_the_r
         )))
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_its_deregister() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    let mut written = Vec::new();
+
+    written.extend(session.frame().await);
+    session.send(server::Frame::Welcome(welcome())).await;
+    written.extend(session.frame().await);
+    session.send(registered("registration")).await;
+    written.extend(session.frame().await);
+    session
+        .send(invocation(CALL, 1, CREATE, b"the request"))
+        .await;
+    written.extend(session.frame().await);
+    session.send(result_ack(CALL, 1, true, false)).await;
+    written.extend(session.frame().await);
+    running.shut_down();
+    written.extend(session.frame().await);
+    written.extend(session.frame().await);
+
+    assert_eq!(
+        written,
+        vec![
+            client::Frame::Hello(wire::Hello {
+                sdk: SDK_NAME.to_owned(),
+                sdk_version: SDK_VERSION.to_owned(),
+                protocol: "ostrel.gateway.v1".to_owned(),
+                capabilities: vec!["progress".to_owned(), "resume".to_owned()],
+                instance_labels: Default::default(),
+                resume: None,
+            }),
+            client::Frame::Register(wire::Register {
+                reg_ref: "registration".to_owned(),
+                reg_id: String::new(),
+                group: "billing".to_owned(),
+                ops: vec![CREATE.to_owned()],
+                capacity: 2,
+                descriptor_set: DESCRIPTOR_SET.to_vec(),
+                descriptor_hash: CONTENT_HASH.to_owned(),
+            }),
+            client::Frame::Grant(wire::GrantInvocations {
+                reg_id: REG.to_owned(),
+                n: 2,
+            }),
+            client::Frame::Result(wire::Result {
+                r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+                result: Some(Answer::Payload(b"the request".to_vec())),
+            }),
+            client::Frame::Grant(wire::GrantInvocations {
+                reg_id: REG.to_owned(),
+                n: 1,
+            }),
+            client::Frame::Drain(wire::Drain {}),
+            client::Frame::Deregister(wire::Deregister {
+                reg_id: REG.to_owned(),
+            }),
+        ]
+    );
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(running.ended().await, Ok(()));
+}
