@@ -22,8 +22,8 @@ use crate::types::{
 };
 use crate::{Backend, BackendError};
 
-const SCOPE: &str = "user:https://issuer.example|alice";
-const KEY: &str = "order-17";
+pub(super) const SCOPE: &str = "user:https://issuer.example|alice";
+pub(super) const KEY: &str = "order-17";
 const WINDOW: Duration = Duration::from_secs(3600);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
@@ -33,17 +33,17 @@ const ROOMY_LIMIT: u64 = 1 << 20;
 
 /// What an idempotent sample call is told by its op's policy.
 #[derive(Debug, Clone, Copy)]
-struct Terms {
-    window: Duration,
-    max_cached_result_bytes: u64,
+pub(super) struct Terms {
+    pub(super) window: Duration,
+    pub(super) max_cached_result_bytes: u64,
 }
 
-const TERMS: Terms = Terms {
+pub(super) const TERMS: Terms = Terms {
     window: WINDOW,
     max_cached_result_bytes: SMALL_LIMIT,
 };
 
-fn create() -> OpId {
+pub(super) fn create() -> OpId {
     op("acme.orders.v1.Orders/Create")
 }
 
@@ -65,7 +65,7 @@ fn request_hash(request: &str) -> [u8; 32] {
     clippy::expect_used,
     reason = "a sample call always has a policy snapshot"
 )]
-fn keyed_with(
+pub(super) fn keyed_with(
     op: &OpId,
     at: Ts,
     (scope, key): (&str, &str),
@@ -89,18 +89,18 @@ fn keyed_with(
     call
 }
 
-fn idempotent(at: Ts, request: &str) -> NewCall {
+pub(super) fn idempotent(at: Ts, request: &str) -> NewCall {
     keyed_with(&create(), at, (SCOPE, KEY), request, TERMS)
 }
 
-fn admitted(call: &NewCall) -> Admission {
+pub(super) fn admitted(call: &NewCall) -> Admission {
     Admission::Admitted {
         call_id: call.call_id,
         made: Made::New,
     }
 }
 
-fn attached(original: &NewCall, record_state: DedupRecordState) -> Admission {
+pub(super) fn attached(original: &NewCall, record_state: DedupRecordState) -> Admission {
     Admission::Attached {
         call_id: original.call_id,
         record_state,
@@ -108,14 +108,14 @@ fn attached(original: &NewCall, record_state: DedupRecordState) -> Admission {
     }
 }
 
-fn conflicting(original: &NewCall) -> Admission {
+pub(super) fn conflicting(original: &NewCall) -> Admission {
     Admission::Conflict {
         call_id: original.call_id,
         made: Made::New,
     }
 }
 
-fn replayed(admission: Admission) -> Admission {
+pub(super) fn replayed(admission: Admission) -> Admission {
     match admission {
         Admission::Admitted { call_id, .. } => Admission::Admitted {
             call_id,
@@ -138,7 +138,7 @@ fn replayed(admission: Admission) -> Admission {
     }
 }
 
-fn in_flight() -> DedupRecordState {
+pub(super) fn in_flight() -> DedupRecordState {
     DedupRecordState::InFlight
 }
 
@@ -152,14 +152,14 @@ fn stop(code: OutcomeCode, detail_code: &str) -> Next {
     }
 }
 
-fn cancel_request() -> CancelRequest {
+pub(super) fn cancel_request() -> CancelRequest {
     CancelRequest {
         reason: "caller gave up".to_owned(),
         by: "client-a".to_owned(),
     }
 }
 
-async fn record<B: Backend>(
+pub(super) async fn record<B: Backend>(
     backend: &B,
     op: &OpId,
 ) -> Result<Option<DedupRecord>, ConformanceError> {
@@ -175,7 +175,10 @@ async fn state_of<B: Backend>(
 }
 
 /// Every call of `op` the Backend lists, sorted.
-async fn calls_of<B: Backend>(backend: &B, op: &OpId) -> Result<Vec<CallId>, ConformanceError> {
+pub(super) async fn calls_of<B: Backend>(
+    backend: &B,
+    op: &OpId,
+) -> Result<Vec<CallId>, ConformanceError> {
     let page = first_page(NonZeroU32::MIN.saturating_add(99));
     let listed = backend
         .calls(
@@ -191,13 +194,13 @@ async fn calls_of<B: Backend>(backend: &B, op: &OpId) -> Result<Vec<CallId>, Con
     Ok(call_ids)
 }
 
-fn sorted(mut call_ids: Vec<CallId>) -> Vec<CallId> {
+pub(super) fn sorted(mut call_ids: Vec<CallId>) -> Vec<CallId> {
     call_ids.sort();
     call_ids
 }
 
 /// Polls every future in turn until all are ready, so the calls are in flight together.
-async fn concurrently<T>(futures: Vec<impl Future<Output = T>>) -> Vec<T> {
+pub(super) async fn concurrently<T>(futures: Vec<impl Future<Output = T>>) -> Vec<T> {
     let mut pending: Vec<Pin<Box<_>>> = futures.into_iter().map(Box::pin).collect();
     let mut done: Vec<Option<T>> = pending.iter().map(|_| None).collect();
     std::future::poll_fn(|cx| {
