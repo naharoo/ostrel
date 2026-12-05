@@ -22,6 +22,7 @@ mod moved;
 mod nodes;
 mod notifications;
 mod outcomes;
+mod quotas;
 mod reply;
 mod resolution;
 mod scripts;
