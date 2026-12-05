@@ -923,3 +923,91 @@ service Orders {
         }
     );
 }
+
+fn service_named(name: &str) -> Contract {
+    orders_contract(&format!(
+        "message M {{}}\nservice {name} {{\n  rpc Create(M) returns (M);\n}}\n"
+    ))
+}
+
+#[track_caller]
+fn assert_service_name_refused(name: &str) {
+    assert_eq!(
+        generate(&service_named(name), &rust_parameters())
+            .expect_err("the service takes a name the stub already uses"),
+        RustStubError::ReservedItem {
+            name: name.to_owned(),
+            element: format!("acme.orders.v1.{name}"),
+        },
+        "service {name}"
+    );
+}
+
+fn imported_names(stub: &str) -> Vec<String> {
+    stub.lines()
+        .skip_while(|line| !line.starts_with("use "))
+        .take_while(|line| *line != "use prost::Message as _;")
+        .flat_map(|line| line.split(|c: char| !(c.is_alphanumeric() || c == '_')))
+        .filter(|word| word.starts_with(|first: char| first.is_uppercase()))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_service_named_like_an_item_the_stub_imports_is_refused() {
+    let imported = imported_names(&orders_stub(ONE_OP));
+    assert!(
+        imported.len() > 20 && imported.iter().any(|name| name == "Client"),
+        "the imports were not read: {imported:?}"
+    );
+
+    for name in &imported {
+        assert_service_name_refused(name);
+    }
+}
+
+#[test]
+fn a_service_named_like_the_group_name_a_targeted_stub_imports_is_refused() {
+    assert_service_name_refused("GroupName");
+}
+
+#[test]
+fn a_service_named_like_a_prelude_item_the_stub_writes_is_refused() {
+    for name in [
+        "Option", "Result", "Vec", "Box", "String", "Send", "Sync", "Sized", "Default", "Ok",
+        "Err", "Some",
+    ] {
+        assert_service_name_refused(name);
+    }
+}
+
+#[test]
+fn an_op_named_like_a_member_the_client_already_has_is_refused() {
+    for (rpc, member) in [("New", "new"), ("Ostrel", "ostrel")] {
+        let contract = orders_contract(&format!(
+            "message M {{}}\nservice Orders {{\n  rpc {rpc}(M) returns (M);\n}}\n"
+        ));
+
+        assert_eq!(
+            generate(&contract, &rust_parameters()).expect_err("the member is reserved"),
+            RustStubError::ReservedItem {
+                name: member.to_owned(),
+                element: format!("acme.orders.v1.Orders/{rpc}"),
+            },
+            "rpc {rpc}"
+        );
+    }
+}
+
+#[test]
+fn a_reserved_item_error_says_the_stub_already_uses_the_name() {
+    assert_eq!(
+        RustStubError::ReservedItem {
+            name: "Client".to_owned(),
+            element: "acme.orders.v1.Client".to_owned(),
+        }
+        .to_string(),
+        "`acme.orders.v1.Client` generates the Rust item `Client`, which every stub of this plugin \
+         already uses"
+    );
+}
