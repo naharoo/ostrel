@@ -27,6 +27,8 @@ use crate::support::{
 
 /// What a caller gives a call, which the cluster's timeout allows.
 const CALL_TIMEOUT: Duration = Duration::from_mins(20);
+/// How far the clock moves to leave a call five seconds before its deadline.
+const FIVE_SECONDS_BEFORE_THE_DEADLINE: Duration = Duration::from_secs(20 * 60 - 5);
 /// The longest a call may last on these clusters, and so the longest a caller may give one.
 const LONGEST_CALL: Duration = Duration::from_mins(31);
 /// How much more than the node's refresh of its clock offset a wait on the clock is given: a node learns of a
@@ -72,7 +74,7 @@ async fn a_result_that_arrives_just_before_the_deadline_ends_the_call_ok_and_the
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    cluster.advance_clock(CALL_TIMEOUT - Duration::from_secs(5))?;
+    cluster.advance_clock(FIVE_SECONDS_BEFORE_THE_DEADLINE)?;
     responder.release("held").await?;
     let completion = bounded("the result", GRACE, handle.result()).await?;
     cluster.advance_clock(Duration::from_secs(10))?;

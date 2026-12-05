@@ -318,7 +318,7 @@ impl Cluster {
         capacity: u32,
     ) -> Result<ResponderProcess, ClusterError> {
         let token_endpoint = self.node(node).data_endpoint();
-        let mut args = self.responder_args(endpoint, group, capacity, false);
+        let mut args = Self::responder_args(endpoint, group, capacity, false);
         args.token_endpoint = Some(format!("{token_endpoint}/oauth2/token"));
         Ok(ResponderProcess::start(&self.responder_binary, &args)?)
     }
@@ -332,17 +332,11 @@ impl Cluster {
     ) -> Result<ResponderProcess, ClusterError> {
         Ok(ResponderProcess::start(
             &self.responder_binary,
-            &self.responder_args(endpoint, group, capacity, shipping),
+            &Self::responder_args(endpoint, group, capacity, shipping),
         )?)
     }
 
-    fn responder_args(
-        &self,
-        endpoint: &str,
-        group: &str,
-        capacity: u32,
-        shipping: bool,
-    ) -> ResponderArgs {
+    fn responder_args(endpoint: &str, group: &str, capacity: u32, shipping: bool) -> ResponderArgs {
         ResponderArgs {
             endpoint: endpoint.to_owned(),
             client_id: CLIENT_ID.to_owned(),
