@@ -1,6 +1,6 @@
 # 0046. Backend port types
 
-- Status: Proposed; amended by [0052](0052-contracts-nodes-and-membership-in-the-backend.md), [0055](0055-admission-dispatch-and-claim-in-the-backend.md), [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md)
+- Status: Accepted; amended by [0052](0052-contracts-nodes-and-membership-in-the-backend.md), [0055](0055-admission-dispatch-and-claim-in-the-backend.md), [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md)
 - Date: 2026-12-03
 
 ## Context

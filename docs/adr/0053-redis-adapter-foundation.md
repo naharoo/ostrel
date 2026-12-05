@@ -1,6 +1,6 @@
 # 0053. Redis adapter foundation
 
-- Status: Proposed; amended by [0058](0058-redis-contracts-nodes-and-membership.md), [0065](0065-redis-tls.md)
+- Status: Accepted; amended by [0058](0058-redis-contracts-nodes-and-membership.md), [0065](0065-redis-tls.md)
 - Date: 2026-12-03
 
 ## Context

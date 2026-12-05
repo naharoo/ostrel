@@ -1,6 +1,6 @@
 # 0086. `ostrel dev`: a deliberate hole that no config can open
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-05
 
 ## Context

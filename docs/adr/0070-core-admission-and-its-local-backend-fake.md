@@ -1,6 +1,6 @@
 # 0070. Core admission: its local Backend fake and the choices the spec leaves open
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

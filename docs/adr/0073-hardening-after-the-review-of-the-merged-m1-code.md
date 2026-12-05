@@ -1,6 +1,6 @@
 # 0073. Hardening after the review of the merged core, control and Redis code
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context

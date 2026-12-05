@@ -1,6 +1,6 @@
 # 0078. The gRPC edge for callers: frames, statuses and the shape of the Gateway service
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context

@@ -1,6 +1,6 @@
 # 0060. Semantic rules: what they judge, where they point and how they report
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

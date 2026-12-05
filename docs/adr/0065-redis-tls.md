@@ -1,6 +1,6 @@
 # 0065. Redis TLS
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

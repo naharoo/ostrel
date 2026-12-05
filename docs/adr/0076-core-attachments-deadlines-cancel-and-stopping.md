@@ -1,6 +1,6 @@
 # 0076. Core attachments, the call deadline, cancel and the bound on a stop
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context

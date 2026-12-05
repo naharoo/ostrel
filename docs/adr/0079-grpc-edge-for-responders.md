@@ -1,6 +1,6 @@
 # 0079. The gRPC edge for responders: the Session, its identity and what a claim can carry
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context

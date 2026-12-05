@@ -1,6 +1,6 @@
 # 0075. Core responder sessions: registration, credits and the result a responder reports
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context

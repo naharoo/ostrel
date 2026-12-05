@@ -1,6 +1,6 @@
 # 0052. Contracts, nodes and membership in the Backend
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

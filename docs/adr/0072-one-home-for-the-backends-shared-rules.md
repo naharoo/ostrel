@@ -1,6 +1,6 @@
 # 0072. One home for the Backends' shared rules
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

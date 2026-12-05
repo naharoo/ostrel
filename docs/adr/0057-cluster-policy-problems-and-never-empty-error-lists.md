@@ -1,6 +1,6 @@
 # 0057. Cluster policy problems, never-empty error lists and caps on unlimited values
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context
