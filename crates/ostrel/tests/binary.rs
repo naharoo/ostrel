@@ -221,3 +221,97 @@ fn reads_ready(ops: u16) -> bool {
     let mut answered = String::new();
     probe.read_to_string(&mut answered).is_ok() && answered.starts_with("HTTP/1.1 200")
 }
+
+/// A node process that is killed when the test ends, however it ends.
+struct RunningNode(std::process::Child);
+
+impl Drop for RunningNode {
+    fn drop(&mut self) {
+        let _killed = self.0.kill();
+        let _reaped = self.0.wait();
+    }
+}
+
+/// Waits for `child` at most `within`; `None` when it is still running then.
+fn exit_within(
+    child: &mut std::process::Child,
+    within: Duration,
+) -> Result<Option<std::process::ExitStatus>, Box<dyn Error>> {
+    let started = Instant::now();
+    while started.elapsed() < within {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(None)
+}
+
+#[test]
+fn a_node_keeps_answering_after_a_contract_is_pushed_to_it() -> Ok {
+    let (ops, control) = (free_port()?, free_port()?);
+    let yaml = format!(
+        "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:{}
+control:
+  bind: 127.0.0.1:{control}
+  ui:
+    enabled: false
+ops:
+  bind: 127.0.0.1:{ops}
+",
+        free_port()?,
+    );
+    let path = config_file("binary-push", &yaml)?;
+    let config = path.display().to_string();
+    let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
+    let protos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proto");
+
+    let _node = RunningNode(
+        Command::new(OSTREL)
+            .args(["--config", &config, "dev"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    assert!(
+        ready_within(ops, Duration::from_secs(20)),
+        "the node never became ready"
+    );
+
+    let mut push = Command::new(OSTREL)
+        .args(["--config", &config, "contract", "push", "--control"])
+        .arg(format!("http://127.0.0.1:{control}"))
+        .args(["--package", "acme.orders.v1", "--proto-path"])
+        .arg(&contracts)
+        .arg("--proto-path")
+        .arg(&protos)
+        .arg(contracts.join("acme/orders/v1/orders.proto"))
+        .env("OSTREL_CONTROL_TOKEN", "dev")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let pushed = exit_within(&mut push, Duration::from_secs(20))?;
+    if pushed.is_none() {
+        let _killed = push.kill();
+        let _reaped = push.wait();
+    }
+
+    assert_eq!(
+        pushed.and_then(|status| status.code()),
+        Some(0),
+        "the push did not finish: the node stopped answering its control port"
+    );
+    assert!(
+        ready_within(ops, Duration::from_secs(10)),
+        "the node stopped answering its ops port after a contract push"
+    );
+    Ok(())
+}
