@@ -4,7 +4,7 @@ use ostrel_proto::identifiers::{CallId, Ts};
 use super::State;
 use super::call_effects::CallEffects;
 use super::calls::DeadlineCompletion;
-use super::stored_call::Observed;
+use super::stored::{Seen, Stored};
 
 impl State {
     /// Once Backend time has reached the call's deadline, completes a call none of whose attempts was claimed
@@ -13,10 +13,14 @@ impl State {
         let before = self.calls.observe(&call_id);
         let effects = match self.calls.complete_at_deadline(&call_id, now) {
             DeadlineCompletion::Stale => None,
-            DeadlineCompletion::AttemptRunning => self
-                .calls
-                .get_mut(&call_id, now)
-                .and_then(|stored| stored.stop_at_deadline(now)),
+            DeadlineCompletion::AttemptRunning => {
+                self.calls
+                    .get_mut(&call_id, now)
+                    .and_then(|stored| match stored {
+                        Stored::Unicast(stored) => stored.stop_at_deadline(now),
+                        Stored::Broadcast(stored) => stored.at_deadline(now),
+                    })
+            }
             DeadlineCompletion::Completed { effects } => Some(*effects),
         };
         self.apply_transition(call_id, before.as_ref(), effects)
@@ -26,7 +30,7 @@ impl State {
     pub(crate) fn apply_transition(
         &mut self,
         call_id: CallId,
-        before: Option<&Observed>,
+        before: Option<&Seen>,
         effects: Option<CallEffects>,
     ) -> Transition {
         let Some(effects) = effects else {

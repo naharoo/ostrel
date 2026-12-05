@@ -6,7 +6,6 @@ use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{DedupRecordState, QuotaCheck, ResolveReason, ResolveTarget, Target};
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
-use ostrel_proto::ostrel::Dispatch;
 
 use super::*;
 use crate::UnsupportedFeature;
@@ -223,28 +222,6 @@ fn unsupported_feature(error: &BackendError) -> Option<UnsupportedFeature> {
     match source.downcast_ref::<MemoryBackendError>()? {
         MemoryBackendError::Unsupported { feature } => Some(*feature),
         MemoryBackendError::NotImplemented { .. } | MemoryBackendError::StatePoisoned => None,
-    }
-}
-
-#[tokio::test]
-async fn admitting_a_call_beyond_the_core_loop_fails_naming_the_unsupported_feature() {
-    let (backend, _clock) = manual_clock_backend();
-    let call = || new_call(&create(), ts(5_000));
-    let with_policy = |change: fn(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot)| {
-        let mut call = call();
-        change(call.record.policy.as_mut().unwrap());
-        call
-    };
-    let beyond = [(
-        with_policy(|policy| policy.dispatch = Dispatch::Broadcast.into()),
-        UnsupportedFeature::Broadcast,
-    )];
-
-    for (call, feature) in beyond {
-        let error = backend.admit(call.clone()).await.unwrap_err();
-
-        assert_eq!(unsupported_feature(&error), Some(feature), "{error:?}");
-        assert_eq!(backend.call(&call.call_id).await.unwrap(), None);
     }
 }
 

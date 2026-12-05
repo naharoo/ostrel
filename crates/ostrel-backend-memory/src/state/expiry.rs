@@ -126,16 +126,16 @@ pub(crate) fn call_entry(kind: ExpiryKind, call_id: CallId) -> Expired {
     Expired::new(id, kind, ExpirySubject::Call(call_id)).expect("the entry kind is about a call")
 }
 
-/// The entry of `kind` about the unicast branch of a call; a call has at most one of each kind, identified by
-/// `{call_id}/` and the empty name of its branch.
+/// The entry of `kind` about a branch of a call; a branch has at most one of each kind, identified by `{call_id}/`
+/// and the name of its branch, which is empty for a unicast call.
 #[expect(
     clippy::expect_used,
     reason = "the id starts with a call id, so it is never empty, and callers pass the kinds whose entries are about a branch"
 )]
-pub(crate) fn branch_entry(kind: ExpiryKind, call_id: CallId) -> Expired {
-    let branch = Branch::Unicast;
+pub(crate) fn branch_entry(kind: ExpiryKind, call_id: CallId, branch: &Branch) -> Expired {
     let id = ExpiryId::try_from(format!("{call_id}/{branch}"))
         .expect("a branch entry id starts with a call id");
+    let branch = branch.clone();
     Expired::new(id, kind, ExpirySubject::Branch { call_id, branch })
         .expect("the entry kind is about a branch")
 }

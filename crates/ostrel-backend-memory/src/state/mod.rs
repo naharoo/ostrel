@@ -23,6 +23,8 @@ mod outcomes;
 mod queues;
 mod quotas;
 mod resolution;
+mod stored;
+mod stored_broadcast;
 mod stored_call;
 mod sweep;
 #[cfg(test)]

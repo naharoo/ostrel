@@ -53,6 +53,7 @@ fn a_unicast_at_most_once_call_parses_into_what_the_backend_delivers() {
         CallSnapshot {
             revision: RevisionNumber::try_from(3).unwrap(),
             exchange_pattern: ExchangePattern::RequestResponse,
+            dispatch: Dispatch::Unicast,
             idempotency_key: None,
             attempt_timeout: None,
             progress_interval: None,
@@ -233,12 +234,12 @@ fn zero_attempt_timers_are_rejected() {
 }
 
 #[test]
-fn a_broadcast_call_is_unsupported() {
+fn a_broadcast_call_parses_with_its_dispatch() {
     let call = with_policy(|policy| policy.dispatch = Dispatch::Broadcast.into());
 
     assert_eq!(
-        rejection(&call),
-        unsupported(&call, UnsupportedFeature::Broadcast)
+        CallSnapshot::parse(&call).unwrap().dispatch,
+        Dispatch::Broadcast
     );
 }
 

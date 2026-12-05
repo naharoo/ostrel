@@ -1,8 +1,11 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{Admission, CallRecordError, Made, NewCall, QuotaTerms, ValidatedCall};
+use ostrel_backend::types::{
+    Admission, CallRecordError, Made, NewCall, QuotaTerms, UnsupportedFeature, ValidatedCall,
+};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::ostrel::Dispatch;
 use redis::Value;
 
 use crate::call_record::text_value;
@@ -71,6 +74,13 @@ impl<'c> Admitting<'c> {
     pub(crate) fn new(call: &'c NewCall) -> Result<Self, AdmissionError> {
         let call_id = call.call_id;
         let validated = ValidatedCall::parse(call)?;
+        if validated.dispatch == Dispatch::Broadcast {
+            return Err(CallRecordError::Unsupported {
+                call_id,
+                feature: UnsupportedFeature::Broadcast,
+            }
+            .into());
+        }
         if !is_within_time_range(call.deadline) {
             return Err(AdmissionError::DeadlineBeyondRange {
                 call_id,

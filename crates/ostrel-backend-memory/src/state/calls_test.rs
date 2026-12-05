@@ -193,11 +193,11 @@ fn queueing_an_admitted_call_makes_it_and_its_branch_queued_at_the_dispatched_at
 
     assert_eq!(
         queued,
-        Some(QueuedInvocation {
+        Some(vec![QueuedInvocation {
             op: create(),
             group: QueueGroup::Group(group("default")),
             attempt_ref: attempt(call.call_id, 2),
-        })
+        }])
     );
     let record = calls.record(&call.call_id, BEFORE_EXPIRY).unwrap();
     assert_eq!(record.state, CallState::Queued);
@@ -295,11 +295,11 @@ fn a_dispatch_to_the_unassigned_queue_queues_the_call_there() {
 
     assert_eq!(
         calls.queue(&call.call_id, &spec),
-        Ok(Some(QueuedInvocation {
+        Ok(Some(vec![QueuedInvocation {
             op: create(),
             group: QueueGroup::Unassigned,
             attempt_ref: attempt(call.call_id, 1),
-        }))
+        }]))
     );
     assert_eq!(
         state_of(&calls, &call.call_id),

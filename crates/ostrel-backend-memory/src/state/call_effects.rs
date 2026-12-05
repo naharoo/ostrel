@@ -1,5 +1,5 @@
 use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind};
-use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
+use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, NodeId, Ts};
 
 use super::State;
 use super::expiry::{attempt_entry, branch_entry, call_entry};
@@ -27,6 +27,9 @@ pub(crate) struct CallEffects {
     pub(crate) schedule_retry: Option<Ts>,
     /// The call no longer backs off, so its `RetryDue` entry has done its job.
     pub(crate) cancel_retry: bool,
+    /// What the transition does to the branches of a Broadcast, each of which releases and announces as a
+    /// unicast call does; a unicast call has none.
+    pub(crate) branches: Vec<(Branch, CallEffects)>,
 }
 
 /// An invocation to queue, with its queue expiry and the time it was enqueued.
@@ -49,6 +52,7 @@ impl CallEffects {
         self.enqueue = later.enqueue.or(self.enqueue.take());
         self.schedule_retry = later.schedule_retry.or(self.schedule_retry);
         self.cancel_retry |= later.cancel_retry;
+        self.branches.extend(later.branches);
     }
 }
 
@@ -86,7 +90,16 @@ const CALL_ENTRIES: [ExpiryKind; 3] = [
 ];
 
 impl State {
-    pub(crate) fn apply_call_effects(&mut self, call_id: CallId, effects: CallEffects) {
+    pub(crate) fn apply_call_effects(&mut self, call_id: CallId, mut effects: CallEffects) {
+        for (branch, branch_effects) in std::mem::take(&mut effects.branches) {
+            self.apply_branch_effects(call_id, &branch, branch_effects);
+        }
+        self.apply_branch_effects(call_id, &Branch::Unicast, effects);
+    }
+
+    /// Applies what a transition of one branch releases and announces: its queued invocation, the entries of its
+    /// attempts and its retry, and the state change of the call it is of.
+    fn apply_branch_effects(&mut self, call_id: CallId, branch: &Branch, effects: CallEffects) {
         if let Some(queued) = effects.dequeued {
             self.expiry
                 .remove(&attempt_entry(ExpiryKind::Queue, &queued.attempt_ref));
@@ -94,7 +107,7 @@ impl State {
         }
         if effects.cancel_retry {
             self.expiry
-                .remove(&branch_entry(ExpiryKind::RetryDue, call_id));
+                .remove(&branch_entry(ExpiryKind::RetryDue, call_id, branch));
         }
         for stopped in effects.stopped {
             self.remove_attempt_entries(&stopped.attempt_ref, &STOPPED_TIMERS);
@@ -126,7 +139,7 @@ impl State {
                 self.expiry.remove(&call_entry(kind, call_id));
             }
             self.expiry
-                .schedule(branch_entry(ExpiryKind::RetryDue, call_id), due);
+                .schedule(branch_entry(ExpiryKind::RetryDue, call_id, branch), due);
         }
         if effects.deadline_handled {
             self.expiry
@@ -138,7 +151,7 @@ impl State {
                     self.expiry.remove(&call_entry(kind, call_id));
                 }
                 self.expiry
-                    .remove(&branch_entry(ExpiryKind::RetryDue, call_id));
+                    .remove(&branch_entry(ExpiryKind::RetryDue, call_id, branch));
             }
             if state.is_terminal()
                 && let Some(settlement) = self.calls.dedup_settlement(&call_id)

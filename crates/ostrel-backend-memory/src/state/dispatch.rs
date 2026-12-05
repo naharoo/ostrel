@@ -1,7 +1,7 @@
 use ostrel_backend::types::{
     CallState, Channel, DispatchSpec, Event, ExpiryKind, Target, Transition,
 };
-use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::identifiers::{Branch, CallId, Ts};
 
 use super::State;
 use super::calls::QueueCallError;
@@ -17,41 +17,51 @@ impl State {
         now: Ts,
     ) -> Result<Transition, QueueCallError> {
         let before = self.calls.observe(call_id);
-        let Some(invocation) = self.calls.queue(call_id, spec)? else {
+        let Some(invocations) = self.calls.queue(call_id, spec)? else {
             return Ok(Transition::Stale);
         };
         self.expiry
             .remove(&call_entry(ExpiryKind::Dispatch, *call_id));
         self.expiry.remove(&call_entry(ExpiryKind::Wait, *call_id));
-        self.expiry
-            .remove(&branch_entry(ExpiryKind::RetryDue, *call_id));
-        self.expiry.schedule(
-            attempt_entry(ExpiryKind::Queue, &invocation.attempt_ref),
-            spec.queue_expires_at,
-        );
-        let queue_group = invocation.group.clone();
-        self.notifications.publish(
-            &Channel::Queue {
-                op: invocation.op.clone(),
-                group: queue_group.clone(),
-            },
-            &Event::Enqueued {
-                op: invocation.op.clone(),
-                group: queue_group,
-            },
-        );
-        self.publish_call_changed(*call_id, CallState::Queued);
         let allowed_groups = match &spec.target {
             Target::Unassigned { allowed_groups } => allowed_groups.clone(),
             Target::Group { .. } | Target::Broadcast { .. } => None,
         };
-        self.queues.enqueue(
-            invocation,
-            spec.queue_expires_at,
-            spec.avoid_session.clone(),
-            allowed_groups,
-            now,
-        );
+        for invocation in invocations {
+            if let Target::Group { branch, .. } = &spec.target {
+                self.expiry
+                    .remove(&branch_entry(ExpiryKind::RetryDue, *call_id, branch));
+            } else {
+                self.expiry.remove(&branch_entry(
+                    ExpiryKind::RetryDue,
+                    *call_id,
+                    &Branch::Unicast,
+                ));
+            }
+            self.expiry.schedule(
+                attempt_entry(ExpiryKind::Queue, &invocation.attempt_ref),
+                spec.queue_expires_at,
+            );
+            let queue_group = invocation.group.clone();
+            self.notifications.publish(
+                &Channel::Queue {
+                    op: invocation.op.clone(),
+                    group: queue_group.clone(),
+                },
+                &Event::Enqueued {
+                    op: invocation.op.clone(),
+                    group: queue_group,
+                },
+            );
+            self.queues.enqueue(
+                invocation,
+                spec.queue_expires_at,
+                spec.avoid_session.clone(),
+                allowed_groups.clone(),
+                now,
+            );
+        }
+        self.publish_call_changed(*call_id, CallState::Queued);
         Ok(self
             .calls
             .moved_since(call_id, before.as_ref())
