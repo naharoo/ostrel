@@ -94,3 +94,55 @@ fn the_logger_before_it_is_told_anything_keeps_the_tenant_and_names_no_node() {
     assert_eq!(named.node_id, None);
     assert!(named.include_tenant);
 }
+
+#[test]
+fn a_field_that_names_a_secret_is_logged_without_its_value() {
+    let lines = lines_of(|| {
+        tracing::info!(
+            client_secret = "v1",
+            api_key = "v2",
+            bearer = "v3",
+            bearer_token = "v4",
+            private_key = "v5",
+            credentials = "v6",
+            db_password = "v7",
+            signing_secret = "v8",
+            "logged"
+        );
+    });
+
+    let line = lines.first().expect("a line");
+    for name in [
+        "client_secret",
+        "api_key",
+        "bearer",
+        "bearer_token",
+        "private_key",
+        "credentials",
+        "db_password",
+        "signing_secret",
+    ] {
+        assert_eq!(line[name], "[redacted]", "{name}");
+    }
+}
+
+#[test]
+fn a_field_that_only_looks_like_a_secret_keeps_its_value() {
+    let lines = lines_of(|| {
+        tracing::info!(
+            idempotency_key = "k_1",
+            tokens_issued = 3_u64,
+            secretary = "s",
+            payload_bytes = 12_u64,
+            monkey = "m",
+            "logged"
+        );
+    });
+
+    let line = lines.first().expect("a line");
+    assert_eq!(line["idempotency_key"], "k_1");
+    assert_eq!(line["tokens_issued"], 3);
+    assert_eq!(line["secretary"], "s");
+    assert_eq!(line["payload_bytes"], 12);
+    assert_eq!(line["monkey"], "m");
+}
