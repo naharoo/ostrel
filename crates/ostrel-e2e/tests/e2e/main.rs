@@ -5,6 +5,7 @@ mod admission;
 mod calls;
 mod chaos;
 mod clock;
+mod deadlines;
 mod drain;
 mod handler_errors;
 mod options;

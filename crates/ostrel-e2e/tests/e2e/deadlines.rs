@@ -1,0 +1,225 @@
+//! A result against the deadline of its call, the deadline of a party that joined the call, and a call
+//! that lives for half an hour of cluster time.
+//!
+//! Every order of events is the one the scenario makes: a gate holds the handler, and the manual clock moves
+//! the cluster across the deadline. No margin of real time decides which comes first.
+
+use std::time::Duration;
+
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::ConfigOptions;
+use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
+use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::warehouse::{Behaviour, invoice_number};
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
+};
+use ostrel_sdk::{Attachment, CallTimeout, Executed, OutcomeCode};
+use ostrel_testkit::billing_contract::pb as billing;
+use prost::Message as _;
+
+use crate::support::{
+    Test, accepted, cluster_with, failed, invoice_of, issue_call, options, outcome_of, recorded,
+    triple,
+};
+
+/// What a caller gives a call, which the cluster's timeout allows.
+const CALL_TIMEOUT: Duration = Duration::from_mins(20);
+/// The longest a call may last on these clusters, and so the longest a caller may give one.
+const LONGEST_CALL: Duration = Duration::from_mins(31);
+/// How much more than the node's refresh of its clock offset a wait on the clock is given: a node learns of a
+/// move of the manual clock when it next reads Backend time.
+const CLOCK_REFRESH: Duration = Duration::from_secs(10);
+
+fn on_a_manual_clock(nodes: usize, lease_ttl: Duration) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                op_timeout: Some(LONGEST_CALL),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        timing: Timing {
+            lease_ttl,
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
+
+async fn state_of(
+    cluster: &Cluster,
+    call_id: CallId,
+) -> Result<WireState, Box<dyn std::error::Error>> {
+    Ok(recorded(cluster, 2, call_id).await?.state())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_that_arrives_just_before_the_deadline_ends_the_call_ok_and_the_deadline_changes_nothing()
+-> Test {
+    let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("before");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster.advance_clock(CALL_TIMEOUT - Duration::from_secs(5))?;
+    responder.release("held").await?;
+    let completion = bounded("the result", GRACE, handle.result()).await?;
+    cluster.advance_clock(Duration::from_secs(10))?;
+
+    assert_eq!(invoice_of(completion)?, invoice_number(&order));
+    let status = until("the call read back", GRACE + CLOCK_REFRESH, || async {
+        let status = recorded(&cluster, 2, call_id).await.ok()?;
+        (status.state() == WireState::Completed).then_some(status)
+    })
+    .await?;
+    assert_eq!(
+        triple(outcome_of(&status)?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_that_arrives_after_the_deadline_is_recorded_as_the_outcome_and_the_caller_keeps_the_deadline_it_was_told()
+-> Test {
+    let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("after");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster.advance_clock(CALL_TIMEOUT + Duration::from_secs(1))?;
+    let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
+    responder.release("held").await?;
+    responder
+        .event("the handler ending", &format!("finished {order}"), GRACE)
+        .await?;
+
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    let status = until("the call completed", GRACE, || async {
+        let status = recorded(&cluster, 2, call_id).await.ok()?;
+        (status.state() == WireState::Completed).then_some(status)
+    })
+    .await?;
+    assert_eq!(
+        triple(outcome_of(&status)?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    assert_eq!(
+        billing::Invoice::decode(status.payload.as_slice())?.number,
+        invoice_number(&order)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_party_that_attached_with_a_shorter_deadline_gets_deadline_exceeded_while_the_call_runs_on()
+-> Test {
+    let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("joined");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    let attacher = cluster.client(2).await?;
+    let Attachment::Running(joined) = attacher
+        .attach(
+            call_id,
+            Some(CallTimeout::try_from(Duration::from_mins(1))?),
+        )
+        .await
+        .map_err(|failure| format!("{failure:?}"))?
+    else {
+        return Err("the call that was still running had ended".into());
+    };
+
+    cluster.advance_clock(Duration::from_secs(61))?;
+    let joined_ending = bounded(
+        "the attachment's deadline",
+        GRACE + CLOCK_REFRESH,
+        joined.result(),
+    )
+    .await?;
+
+    let failure = failed(joined_ending)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    assert_eq!(state_of(&cluster, call_id).await?, WireState::Running);
+    responder.release("held").await?;
+    let completion = bounded("the result", GRACE, handle.result()).await?;
+    assert_eq!(invoice_of(completion)?, invoice_number(&order));
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_without_a_second_attempt()
+-> Test {
+    const LEASE: Duration = Duration::from_mins(10);
+    const STEP: Duration = Duration::from_mins(2);
+    const STEPS: u32 = 15;
+    let cluster = cluster_with(on_a_manual_clock(3, LEASE)).await?;
+    let through_relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
+    let mut responder = cluster.responder_through(&through_relay.endpoint(), 1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("half-an-hour");
+    let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    let mut heartbeats = through_relay.count(Rpc::Session, Direction::ToNode, "Heartbeat")?;
+
+    for _step in 0..STEPS {
+        cluster.advance_clock(STEP)?;
+        heartbeats = through_relay
+            .until_count(
+                "a heartbeat of the responder after the clock moved",
+                Rpc::Session,
+                Direction::ToNode,
+                "Heartbeat",
+                heartbeats + 1,
+                GRACE,
+            )
+            .await?;
+    }
+    let still_running = state_of(&cluster, call_id).await?;
+    responder.release("held").await?;
+    let completion = bounded("the result", GRACE, handle.result()).await?;
+
+    assert_eq!(still_running, WireState::Running);
+    assert_eq!(invoice_of(completion)?, invoice_number(&order));
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    let status = recorded(&cluster, 2, call_id).await?;
+    let outcome = outcome_of(&status)?;
+    assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(outcome.attempts, 1);
+    Ok(())
+}
