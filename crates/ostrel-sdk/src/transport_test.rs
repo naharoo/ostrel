@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -26,6 +27,10 @@ use crate::test_support::{at, responded};
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 const OP: &str = "acme.orders.v1.Orders/Create";
 const TOKEN: &str = "at-1";
+
+/// How long a test waits for the fake node to report a frame before it fails, so that a frame lost on the way
+/// ends the test with a message instead of hanging it.
+const NODE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// What a test asserts about the one request its node received.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -140,11 +145,12 @@ impl Gateway for FakeNode {
         }
         self.remember(received);
         let detached = self.detached.clone();
-        tokio::spawn(async move { watch_for_a_detach(frames, detached).await });
-        Ok(Response::new(Box::pin(answering(vec![
-            accepted_frame(),
-            responded(b"the response"),
-        ]))))
+        let (closed, open_until_detached) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move { watch_for_a_detach(frames, detached, closed).await });
+        Ok(Response::new(Box::pin(
+            answering(vec![accepted_frame(), responded(b"the response")])
+                .open_until(open_until_detached),
+        )))
     }
 
     async fn attach(
@@ -229,12 +235,13 @@ fn accepted_frame() -> invoke_server_frame::Frame {
 }
 
 fn answering(frames: Vec<invoke_server_frame::Frame>) -> Answering {
-    Answering(
-        frames
+    Answering {
+        frames: frames
             .into_iter()
             .map(|frame| InvokeServerFrame { frame: Some(frame) })
             .collect(),
-    )
+        open_until: None,
+    }
 }
 
 struct AnsweringSession(VecDeque<SessionServerFrame>);
@@ -247,23 +254,48 @@ impl Stream for AnsweringSession {
     }
 }
 
-struct Answering(VecDeque<InvokeServerFrame>);
+/// The frames a node answers with. Like a gateway, a stream given an `open_until` stays open after its last
+/// frame until that completes.
+struct Answering {
+    frames: VecDeque<InvokeServerFrame>,
+    open_until: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+impl Answering {
+    fn open_until(mut self, until: tokio::sync::oneshot::Receiver<()>) -> Self {
+        self.open_until = Some(until);
+        self
+    }
+}
 
 impl Stream for Answering {
     type Item = Result<InvokeServerFrame, Status>;
 
-    fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Ready(self.get_mut().0.pop_front().map(Ok))
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let answering = self.get_mut();
+        if let Some(frame) = answering.frames.pop_front() {
+            return Poll::Ready(Some(Ok(frame)));
+        }
+        match answering.open_until.as_mut() {
+            Some(until) => Pin::new(until).poll(context).map(|_closed| None),
+            None => Poll::Ready(None),
+        }
     }
 }
 
 /// Reports the detach a caller sent on a call stream, which is the last frame that stream carries.
-async fn watch_for_a_detach(mut frames: Streaming<InvokeClientFrame>, detached: Sender<()>) {
+async fn watch_for_a_detach(
+    mut frames: Streaming<InvokeClientFrame>,
+    detached: Sender<()>,
+    closed: tokio::sync::oneshot::Sender<()>,
+) {
     while let Ok(Some(frame)) = frames.message().await {
         if matches!(frame.frame, Some(invoke_client_frame::Frame::Detach(_))) {
             let _reported = detached.send(()).await;
+            break;
         }
     }
+    let _closed = closed.send(());
 }
 
 /// Serves one node on a port of its own and answers the connection a client reaches it over.
@@ -530,7 +562,8 @@ async fn detaching_carries_a_detach_frame_to_the_node_and_closes_the_stream() {
 
     conversation.detach().await;
 
-    assert_eq!(detaches.recv().await, Some(()), "the node was told");
+    let told = tokio::time::timeout(NODE_PATIENCE, detaches.recv()).await;
+    assert_eq!(told, Ok(Some(())), "the node was told");
 }
 
 #[tokio::test(flavor = "multi_thread")]
