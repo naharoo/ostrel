@@ -1,3 +1,221 @@
+//! The settings of a dev node: the config it runs on, and what it leaves out of the config file it was given.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use ostrel_config::{
+    AuthzDefaults, BackendConfig, BackendKind, ClientAuthConfig, ClusterConfig, ConfigDuration,
+    SecretRef,
+};
+
+use crate::cli::DEFAULT_CONFIG_PATH;
+use crate::config_check::{self, ConfigProblems};
+
+/// The config a dev node runs on when it is given none: one gRPC Listener, the control port and the ops port,
+/// on the loopback ports the deployment defaults name.
+const BUILT_IN: &str = "\
+cluster:
+  name: dev
+backend:
+  kind: memory
+listeners:
+  - name: dev
+    kind: grpc
+    bind: 127.0.0.1:7700
+control:
+  bind: 127.0.0.1:7790
+  ui:
+    enabled: false
+ops:
+  bind: 127.0.0.1:9090
+";
+
+/// The `iss` of the tokens a dev node issues, which nothing resolves.
+const DEV_ISSUER: &str = "http://localhost";
+
+/// The environment variable the placeholder `auth.client` names its signing keys by. A dev node signs with a
+/// key it generates and never reads it, so naming it only keeps the placeholder a well-formed section.
+const UNREAD_SIGNING_KEYS_VAR: &str = "OSTREL_DEV_SIGNING_KEYS_ARE_GENERATED";
+
+/// Where the config of a dev node came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigSource {
+    BuiltIn,
+    File(PathBuf),
+}
+
+/// A section of a config file that a dev node replaces, so that what it protects does not apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IgnoredSection {
+    BackendKind(BackendKind),
+    BackendRedis,
+    AuthClient,
+    AuthUser,
+    AuthControl,
+    AuthAuthz,
+}
+
+impl fmt::Display for IgnoredSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BackendKind(kind) => write!(f, "backend.kind: {kind}"),
+            Self::BackendRedis => f.write_str("backend.redis"),
+            Self::AuthClient => f.write_str("auth.client"),
+            Self::AuthUser => f.write_str("auth.user"),
+            Self::AuthControl => f.write_str("auth.control"),
+            Self::AuthAuthz => f.write_str("auth.authz"),
+        }
+    }
+}
+
+/// A bind a dev node refuses, with the config key that sets it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`{key}` is `{address}`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+)]
+pub struct NonLoopbackBind {
+    pub key: String,
+    pub address: String,
+}
+
+/// Every bind a dev node refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NonLoopbackBinds(Vec<NonLoopbackBind>);
+
+impl fmt::Display for NonLoopbackBinds {
+    /// One bind per line, so that a refusal is read and grepped line by line.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lines: Vec<String> = self.0.iter().map(ToString::to_string).collect();
+        f.write_str(&lines.join("\n"))
+    }
+}
+
+/// Why `ostrel dev` does not start.
+#[derive(Debug, thiserror::Error)]
+pub enum DevRefused {
+    #[error("{0}")]
+    Config(#[from] ConfigProblems),
+    #[error("{0}")]
+    NotLoopback(NonLoopbackBinds),
+}
+
+/// What a dev node runs on: the config of its file, less the sections a dev node replaces, so that none of
+/// what a deployment's backend or auth sections name is reached.
+#[derive(Debug, Clone)]
+pub struct DevSettings {
+    pub config: ClusterConfig,
+    pub source: ConfigSource,
+    pub ignored: Vec<IgnoredSection>,
+}
+
+/// The `auth.client` section of a dev node. It exists so that the node sees client auth where it expects it;
+/// the client auth itself is built by [`crate::dev::auth::client_auth`] and reads nothing this names.
+pub fn client_auth_config() -> ClientAuthConfig {
+    ClientAuthConfig {
+        issuer: DEV_ISSUER.to_owned(),
+        token_endpoint: None,
+        audience: None,
+        token_ttl: ConfigDuration::from_mins(15),
+        signing_keys: SecretRef::Env(UNREAD_SIGNING_KEYS_VAR.to_owned()),
+        federation: Vec::new(),
+        clients: Vec::new(),
+        clients_files: Vec::new(),
+    }
+}
+
+impl DevSettings {
+    /// The settings of a dev node that was given no config file.
+    #[expect(
+        clippy::expect_used,
+        reason = "the built-in config is a constant of this crate, and a test parses it"
+    )]
+    pub fn built_in() -> Self {
+        let parsed = ClusterConfig::from_yaml(BUILT_IN).expect("the built-in dev config parses");
+        Self::replacing(parsed, ConfigSource::BuiltIn)
+    }
+
+    /// The settings of the config file at `path`, or why a dev node will not run on it.
+    pub fn from_file(path: &Path) -> Result<Self, DevRefused> {
+        let parsed = config_check::read(path)?;
+        let settings = Self::replacing(parsed, ConfigSource::File(path.to_owned()));
+        settings.loopback_only()?;
+        Ok(settings)
+    }
+
+    /// The settings the command line asks for: the built-in ones when it names no config file, which is to
+    /// say when it leaves `path` at the default and nothing is mounted there. A path the user gave is read,
+    /// and refused when it cannot be.
+    pub fn load(path: &Path, exists: &dyn Fn(&Path) -> bool) -> Result<Self, DevRefused> {
+        if path == Path::new(DEFAULT_CONFIG_PATH) && !exists(path) {
+            return Ok(Self::built_in());
+        }
+        Self::from_file(path)
+    }
+
+    fn replacing(parsed: ClusterConfig, source: ConfigSource) -> Self {
+        let ignored = ignored_sections(&parsed);
+        let mut config = parsed;
+        config.backend = BackendConfig {
+            kind: BackendKind::Memory,
+            redis: None,
+        };
+        config.auth.client = Some(client_auth_config());
+        config.auth.user = None;
+        config.auth.control = None;
+        config.auth.authz = AuthzDefaults::allow_all();
+        Self {
+            config,
+            source,
+            ignored,
+        }
+    }
+
+    fn loopback_only(&self) -> Result<(), DevRefused> {
+        let config = &self.config;
+        let binds = config
+            .listeners
+            .iter()
+            .enumerate()
+            .map(|(index, listener)| (format!("listeners[{index}].bind"), &listener.bind))
+            .chain([
+                ("control.bind".to_owned(), &config.control.bind),
+                ("ops.bind".to_owned(), &config.ops.bind),
+            ]);
+        let refused: Vec<NonLoopbackBind> = binds
+            .filter(|(_key, address)| !address.is_loopback())
+            .map(|(key, address)| NonLoopbackBind {
+                key,
+                address: address.to_string(),
+            })
+            .collect();
+        if refused.is_empty() {
+            Ok(())
+        } else {
+            Err(DevRefused::NotLoopback(NonLoopbackBinds(refused)))
+        }
+    }
+}
+
+fn ignored_sections(config: &ClusterConfig) -> Vec<IgnoredSection> {
+    let auth = &config.auth;
+    [
+        (
+            config.backend.kind != BackendKind::Memory,
+            IgnoredSection::BackendKind(config.backend.kind),
+        ),
+        (config.backend.redis.is_some(), IgnoredSection::BackendRedis),
+        (auth.client.is_some(), IgnoredSection::AuthClient),
+        (auth.user.is_some(), IgnoredSection::AuthUser),
+        (auth.control.is_some(), IgnoredSection::AuthControl),
+        (
+            auth.authz != AuthzDefaults::default(),
+            IgnoredSection::AuthAuthz,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(set, section)| set.then_some(section))
+    .collect()
+}
 
 #[cfg(test)]
 #[path = "settings_test.rs"]

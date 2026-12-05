@@ -77,10 +77,14 @@ pub fn responder_use_cases(
             let auth = Arc::clone(&authenticating);
             let now = Arc::clone(&authenticating_now);
             Box::pin(async move {
-                let token = token.ok_or(Rejection::ClientTokenMissing)?;
-                let authenticated = auth
-                    .validate_access_token(&token, now())
-                    .map_err(Rejection::ClientTokenInvalid)?;
+                let authenticated = match token {
+                    Some(token) => auth
+                        .validate_access_token(&token, now())
+                        .map_err(Rejection::ClientTokenInvalid)?,
+                    None => auth
+                        .tokenless_client(now())
+                        .ok_or(Rejection::ClientTokenMissing)?,
+                };
                 Ok(SessionToken::new(&authenticated))
             })
         }),

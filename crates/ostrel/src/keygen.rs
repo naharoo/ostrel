@@ -48,7 +48,7 @@ pub enum KeygenRefused {
 
 /// The keys document the generated key is printed as, so that the output of `keygen` can be used as the
 /// secret the config key reads. One key is generated, and rotation adds the next one to the array by hand.
-fn document_of_one_key(entry: &str) -> String {
+pub fn document_of_one_key(entry: &str) -> String {
     format!(r#"{{"keys":[{entry}]}}"#)
 }
 

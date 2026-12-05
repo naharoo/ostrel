@@ -36,7 +36,7 @@ auth:
     roles:
       admin: 'true'
   authz:
-    default_call: 'false'
+    default_call: 'true'
 ";
 
 fn nothing() -> SecretSource<'static> {
@@ -140,7 +140,10 @@ fn a_config_file_keeps_everything_but_its_backend_and_its_auth() {
     let settings = settings_of("production", PRODUCTION);
 
     assert_eq!(settings.config.cluster.name, "production");
-    assert_eq!(binds(&settings), ["127.0.0.1:7700", "127.0.0.1:7790", "127.0.0.1:9090"]);
+    assert_eq!(
+        binds(&settings),
+        ["127.0.0.1:7700", "127.0.0.1:7790", "127.0.0.1:9090"]
+    );
     assert_eq!(
         settings.source,
         ConfigSource::File(file("production", PRODUCTION))
@@ -213,8 +216,10 @@ fn an_ignored_section_is_named_by_its_config_key() {
 
 #[test]
 fn a_config_file_that_names_the_in_memory_backend_and_no_auth_loses_nothing() {
-    let yaml = PRODUCTION
-        .replace("kind: redis\n  redis:\n    url_env: PRODUCTION_REDIS_URL", "kind: memory");
+    let yaml = PRODUCTION.replace(
+        "kind: redis\n  redis:\n    url_env: PRODUCTION_REDIS_URL",
+        "kind: memory",
+    );
     let without_auth = yaml.split("auth:").next().expect("the config has a head");
 
     let settings = settings_of("memory-only", without_auth);
@@ -226,7 +231,10 @@ fn a_config_file_that_names_the_in_memory_backend_and_no_auth_loses_nothing() {
 fn the_user_auth_of_a_config_file_is_reported_as_ignored() {
     let yaml = format!(
         "{}  user:\n    issuers:\n      - name: users\n        issuer: https://users.acme.com\n        audiences: [ostrel]\n",
-        PRODUCTION.split("  control:").next().expect("the config has a head")
+        PRODUCTION
+            .split("  control:")
+            .next()
+            .expect("the config has a head")
     );
 
     let settings = settings_of("user-auth", &yaml);
@@ -247,7 +255,10 @@ fn the_settings_of_a_production_config_pass_every_check_a_node_makes_without_rea
     let asked = std::sync::Mutex::new(Vec::new());
     let secrets = SecretSource {
         env_var: &|name| {
-            asked.lock().expect("the recorder is not poisoned").push(name.to_owned());
+            asked
+                .lock()
+                .expect("the recorder is not poisoned")
+                .push(name.to_owned());
             None
         },
         read_file: &|path| {
@@ -294,7 +305,10 @@ fn a_config_file_with_a_key_dev_mode_would_need_is_refused_as_config_check_refus
     let refused = DevSettings::from_file(&path).err();
 
     assert!(as_check_refuses_it.is_some());
-    assert_eq!(refused.map(|refusal| refusal.to_string()), as_check_refuses_it);
+    assert_eq!(
+        refused.map(|refusal| refusal.to_string()),
+        as_check_refuses_it
+    );
 }
 
 const OPEN: &str = "\
@@ -395,7 +409,10 @@ ops:
 fn the_default_config_path_that_is_absent_gives_the_built_in_settings() {
     let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| false);
 
-    assert_eq!(loaded.map(|settings| settings.source).ok(), Some(ConfigSource::BuiltIn));
+    assert_eq!(
+        loaded.map(|settings| settings.source).ok(),
+        Some(ConfigSource::BuiltIn)
+    );
 }
 
 #[test]

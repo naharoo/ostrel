@@ -12,6 +12,7 @@ mod start;
 pub mod use_cases;
 
 use std::future::Future;
+use std::io::Write;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -45,14 +46,17 @@ use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 
-use self::auth::{ClientAuthUnavailable, ClientAuthentication, client_auth};
+use self::auth::{ClientAuthUnavailable, ClientAuthentication};
 use self::drain::{DrainOf, Stopper, Switch, drain};
 use self::listeners::{ListenerUnsupported, servable};
 use self::readiness::{Readiness, ReadinessCheck};
 use self::serving::{BindFailed, bound, serving};
+use self::start::Start;
 use crate::backend::{self, BackendOpenError};
 use crate::cli::Cli;
-use crate::config_check::{self, ConfigProblems, Secrets};
+use crate::config_check::ConfigProblems;
+use crate::dev::auth::DevAuthUnavailable;
+use crate::dev::settings::{DevRefused, DevSettings};
 use crate::version;
 
 /// Why a node did not start. The steps of the startup sequence are taken in order, and the first one that
@@ -81,6 +85,12 @@ pub enum StartupAbort {
     Ownership(#[from] OwnershipRuleError),
     #[error("{0}")]
     Bind(#[from] BindFailed),
+    #[error("{0}")]
+    Dev(#[from] DevRefused),
+    #[error("{0}")]
+    DevAuth(#[from] DevAuthUnavailable),
+    #[error("the dev banner cannot be written, so the node does not start: {0}")]
+    Banner(std::io::Error),
 }
 
 /// Every Listener of the config this release cannot serve.
@@ -104,6 +114,34 @@ fn wall_clock() -> Arc<dyn Fn() -> SystemTime + Send + Sync> {
     Arc::new(SystemTime::now)
 }
 
+/// Runs the node the config file names until `shutdown` resolves, then drains it.
+pub async fn serve(
+    cli: &Cli,
+    secrets: &SecretSource<'_>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), StartupAbort> {
+    run(Start::Serve { cli }, secrets, shutdown).await
+}
+
+/// Runs a dev node, which says what it is on `banner` before it binds a port, until `shutdown` resolves.
+pub async fn dev(
+    cli: &Cli,
+    secrets: &SecretSource<'_>,
+    banner: &mut dyn Write,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), StartupAbort> {
+    let settings = DevSettings::load(&cli.config, &|path| path.exists())?;
+    run(
+        Start::Dev {
+            settings: &settings,
+            banner,
+        },
+        secrets,
+        shutdown,
+    )
+    .await
+}
+
 /// Runs a node until `shutdown` resolves, then drains it.
 ///
 /// The steps are [§6.4](../../../docs/spec/06-deployment-runtime.md)'s, in order: the config, the secrets,
@@ -114,14 +152,14 @@ fn wall_clock() -> Arc<dyn Fn() -> SystemTime + Send + Sync> {
     clippy::too_many_lines,
     reason = "the startup sequence is one ordered list of steps, and splitting it hides the order"
 )]
-pub async fn serve(
-    cli: &Cli,
+async fn run(
+    mut start: Start<'_>,
     secrets: &SecretSource<'_>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
     let readiness = Arc::new(Readiness::starting());
 
-    let checked = config_check::checked(&cli.config, Secrets::Resolve, secrets)?;
+    let checked = start.config(secrets)?;
     readiness.satisfy(ReadinessCheck::ConfigValid);
     let config = checked.config;
     let served_listeners: Vec<ListenerConfig> = servable(&config.listeners)
@@ -135,7 +173,7 @@ pub async fn serve(
         });
     }
 
-    let client = client_auth(&config, secrets, checked.federation)?;
+    let client = start.client_auth(&config, secrets, checked.federation)?;
     readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
 
     let opened = backend::open(&config.backend, secrets).await?;
@@ -198,6 +236,7 @@ pub async fn serve(
     let mut ports = Switch::new();
     let mut ops = Switch::new();
 
+    start.announce()?;
     let ops_listener = bound(&config.ops.bind).await?;
     let stop = ops.signal();
     ops.run(serving(
@@ -206,7 +245,7 @@ pub async fn serve(
         stop,
     ));
 
-    if let (Some(_client), Some(control_auth)) = (client.as_ref(), checked.control) {
+    if let (Some(_client), Some(control_auth)) = (client.as_ref(), start.control(checked.control)) {
         let pipeline: &'static ContractPipeline = Box::leak(Box::new(ContractPipeline::new(
             Arc::clone(rules),
             &config.registry.ownership,

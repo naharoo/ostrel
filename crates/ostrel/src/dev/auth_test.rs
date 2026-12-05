@@ -13,7 +13,7 @@ use ostrel_config::ConfigDuration;
 use super::*;
 use crate::dev::settings::DevSettings;
 
-fn client_config() -> ostrel_config::ClientAuthConfig {
+fn client_config() -> ClientAuthConfig {
     DevSettings::built_in()
         .config
         .auth
@@ -120,7 +120,9 @@ async fn a_token_of_another_start_is_refused() {
         .to_owned();
 
     assert_eq!(
-        second.auth.validate_access_token(issued.token.expose(), now),
+        second
+            .auth
+            .validate_access_token(issued.token.expose(), now),
         Err(AccessTokenError::Jws(JwsError::KeySelection(
             KeySelectionError::UnknownKey { kid: Some(kid) }
         )))

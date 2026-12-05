@@ -8,7 +8,7 @@ use ostrel_config::SigningAlgorithm;
 use tracing::level_filters::LevelFilter;
 
 /// Where the config file is mounted in the Kubernetes objects Ostrel ships.
-const DEFAULT_CONFIG_PATH: &str = "/etc/ostrel/ostrel.yaml";
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/ostrel/ostrel.yaml";
 
 /// The environment variable the control plane's bearer token is read from. It is never a flag, so that it
 /// stays out of shell histories and out of the process listing of the machine the CLI runs on.
@@ -58,6 +58,8 @@ impl LogLevel {
 pub enum Command {
     /// Run a node: its data Listeners, its control port, its ops port and its housekeeping.
     Serve,
+    /// Run a single-process node for development: no authentication, the in-memory Backend, loopback only.
+    Dev,
     /// Initialise or upgrade the Backend's data layout.
     Migrate,
     Config {

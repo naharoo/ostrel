@@ -5,7 +5,7 @@ use std::error::Error;
 use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use clap::Parser as _;
@@ -19,6 +19,7 @@ use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use tonic::Code;
 use tonic::metadata::MetadataValue;
+use tonic::transport::Channel;
 
 type Ok = Result<(), Box<dyn Error>>;
 
@@ -109,11 +110,17 @@ impl Asked {
     }
 
     fn note(&self, what: String) {
-        self.0.lock().expect("the recorder is not poisoned").push(what);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(what);
     }
 
     fn all(&self) -> Vec<String> {
-        self.0.lock().expect("the recorder is not poisoned").clone()
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -162,7 +169,7 @@ async fn running<T>(
     secrets: &SecretSource<'_>,
     banner: &mut dyn Write,
     ops_port: u16,
-    body: impl std::future::Future<Output = Result<T, Box<dyn Error>>>,
+    body: impl Future<Output = Result<T, Box<dyn Error>>>,
 ) -> Result<(Result<(), StartupAbort>, T), Box<dyn Error>> {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let node = dev(cli, secrets, banner, async move {
@@ -179,8 +186,8 @@ async fn running<T>(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_dev_node_runs_the_in_memory_backend_whatever_the_config_names_and_reads_no_secret()
--> Ok {
+async fn a_dev_node_runs_the_in_memory_backend_whatever_the_config_names_and_reads_no_secret() -> Ok
+{
     let ports = Ports::free()?;
     let path = config_file("production", &production(&ports))?;
     let cli = dev_cli(&path)?;
@@ -245,7 +252,10 @@ async fn a_dev_node_prints_its_banner_before_any_of_its_ports_accepts() -> Ok {
     assert!(served.is_ok());
     assert_eq!(banner.accepting_while_written, [false, false, false]);
     assert_eq!(accepting_after, [true, true, true]);
-    assert!(!banner.written.is_empty());
+    assert_eq!(
+        String::from_utf8(banner.written)?,
+        banner::text(&DevSettings::from_file(&path)?)
+    );
     Ok(())
 }
 
@@ -259,7 +269,8 @@ async fn a_dev_node_prints_its_banner_on_every_start() -> Ok {
 
     for _start in 0..2 {
         let mut banner = Vec::new();
-        let (served, ()) = running(&cli, &secrets, &mut banner, ports.ops, async { Ok(()) }).await?;
+        let (served, ()) =
+            running(&cli, &secrets, &mut banner, ports.ops, async { Ok(()) }).await?;
         assert!(served.is_ok());
         banners.push(String::from_utf8(banner)?);
     }
@@ -404,16 +415,20 @@ async fn a_dev_node_issues_a_token_to_any_client_id_and_lets_a_caller_without_on
 /// The code `GetCall` answers for a call that does not exist, which is the code of whoever got far enough
 /// to ask.
 async fn get_call(port: u16, token: Option<&str>) -> Result<Code, Box<dyn Error>> {
-    let mut client = GatewayClient::connect(format!("http://127.0.0.1:{port}")).await?;
+    let channel = Channel::from_shared(format!("http://127.0.0.1:{port}"))?
+        .connect()
+        .await?;
+    let mut client = GatewayClient::new(channel);
     let mut request = tonic::Request::new(GetCallRequest {
         call_id: "c_01890000-0000-7000-8000-000000000000".to_owned(),
         include_result: false,
         on_behalf_of: String::new(),
     });
     if let Some(token) = token {
-        request
-            .metadata_mut()
-            .insert("authorization", MetadataValue::try_from(format!("Bearer {token}"))?);
+        request.metadata_mut().insert(
+            "authorization",
+            MetadataValue::try_from(format!("Bearer {token}"))?,
+        );
     }
     Ok(client
         .get_call(request)
@@ -448,7 +463,7 @@ async fn a_dev_control_port_accepts_any_bearer_token_and_refuses_a_request_with_
 
     assert!(served.is_ok());
     assert_eq!(none, 401);
-    assert_eq!(anything, 422);
+    assert_eq!(anything, 400);
     Ok(())
 }
 
@@ -560,9 +575,15 @@ async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
 
         let message = aborted.err().map(|abort| abort.to_string());
         let expected = if name == "auth" {
-            format!("invalid config file `{}`: auth: unknown field `dev`, expected one of client, user, control, authz, cel at line 18 column 3", path.display())
+            format!(
+                "invalid config file `{}`: line 16, column 3: unknown field `dev`, expected one of client, user, control, authz, cel",
+                path.display()
+            )
         } else {
-            format!("invalid config file `{}`: unknown field `dev`, expected one of cluster, node, backend, listeners, control, ops, responders, defaults, caps, groups, tenancy, metadata, auth, registry, quotas, crypto, observability, audit, housekeeping, sdk at line 1 column 1", path.display())
+            format!(
+                "invalid config file `{}`: line 1, column 1: unknown field `dev`, expected one of cluster, node, backend, listeners, control, ops, responders, defaults, caps, groups, tenancy, metadata, auth, registry, quotas, crypto, observability, audit, housekeeping, sdk",
+                path.display()
+            )
         };
         assert_eq!(message, Some(expected), "{name}");
     }

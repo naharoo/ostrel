@@ -81,7 +81,8 @@ fn the_global_flags_are_read_from_their_own_names() -> Ok {
 
 #[test]
 fn a_subcommand_the_binary_does_not_have_is_a_usage_error() {
-    let error = Cli::try_parse_from(["ostrel", "dev"]).expect_err("there is no dev subcommand yet");
+    let error = Cli::try_parse_from(["ostrel", "frobnicate"])
+        .expect_err("there is no frobnicate subcommand");
 
     assert_eq!(error.exit_code(), 2);
 }

@@ -123,6 +123,19 @@ pub async fn run(cli: &Cli, io: &mut Io<'_>) -> Exit {
                 Err(abort) => refuse(io.err, &abort),
             }
         }
+        Command::Dev => {
+            match Box::pin(node::dev(
+                cli,
+                &io.secrets,
+                &mut *io.err,
+                signals::terminated(),
+            ))
+            .await
+            {
+                Ok(()) => Exit::Ok,
+                Err(abort) => refuse(io.err, &abort),
+            }
+        }
         Command::Migrate => {
             let migrated = migrated(cli, io)
                 .await

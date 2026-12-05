@@ -409,7 +409,7 @@ pub async fn check(
 }
 
 /// Reads and parses the config file, which nothing else can be checked without.
-fn read(path: &Path) -> Result<ClusterConfig, ConfigProblems> {
+pub fn read(path: &Path) -> Result<ClusterConfig, ConfigProblems> {
     let yaml = std::fs::read_to_string(path).map_err(|source| {
         ConfigProblems(vec![ConfigProblem::Unreadable(LoadError::Read {
             path: path.to_owned(),
