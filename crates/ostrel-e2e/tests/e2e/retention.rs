@@ -21,9 +21,6 @@ use crate::support::{
     outcome_of, recorded, triple,
 };
 
-/// How long a finished call stays readable when its op sets no retention of its own.
-const RETENTION: Duration = Duration::from_mins(15);
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_finished_call_is_read_and_attached_to_until_its_retention_has_passed_and_is_unknown_to_both_after()
 -> Test {
@@ -50,7 +47,7 @@ async fn a_finished_call_is_read_and_attached_to_until_its_retention_has_passed_
     handle.result().await;
     let raw = cluster.raw_client(1).await?;
 
-    cluster.advance_clock(RETENTION - Duration::from_mins(1))?;
+    cluster.advance_clock(Duration::from_mins(14))?;
     let retained = recorded(&cluster, 1, call_id).await?;
     let mut attaching = raw.attach();
     attaching.send(attach_header_frame(call_id)).await?;
@@ -84,7 +81,7 @@ async fn a_finished_call_is_read_and_attached_to_until_its_retention_has_passed_
         "the result is still there"
     );
     assert_eq!(
-        attached.outcome.as_ref().map(|outcome| triple(outcome)),
+        attached.outcome.as_ref().map(triple),
         Some((WireCode::Ok, WireExecuted::Yes, ""))
     );
     assert_eq!(

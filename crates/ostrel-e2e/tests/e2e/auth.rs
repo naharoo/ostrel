@@ -19,8 +19,8 @@ const FEDERATED_CLIENT: &str = "e2e-federated";
 const AUDIENCE: &str = "e2e-federation-audience";
 const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
-fn federated(nodes: usize) -> Result<ClusterOptions, Box<dyn std::error::Error>> {
-    Ok(ClusterOptions {
+fn federated(nodes: usize) -> ClusterOptions {
+    ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
                 clients: vec![
@@ -33,7 +33,7 @@ fn federated(nodes: usize) -> Result<ClusterOptions, Box<dyn std::error::Error>>
             ..Extra::default()
         },
         ..options(nodes)
-    })
+    }
 }
 
 /// What the token endpoint of `cluster`'s first node answers to `form`, with the credentials of `basic` in a header.
@@ -148,7 +148,7 @@ async fn the_token_endpoint_grants_a_token_that_works_to_a_client_with_its_secre
 #[tokio::test(flavor = "multi_thread")]
 async fn an_assertion_of_the_federated_issuer_is_granted_a_token_as_the_client_its_subject_maps_to_and_one_of_another_issuer_or_audience_is_refused()
 -> Test {
-    let cluster = cluster_with(federated(2)?).await?;
+    let cluster = cluster_with(federated(2)).await?;
     let issuer = cluster
         .federated_issuer
         .as_ref()

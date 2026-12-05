@@ -19,8 +19,9 @@ const NODES: usize = 3;
 fn key_id_of(token: &str) -> Result<String, Box<dyn std::error::Error>> {
     let header = token.split('.').next().ok_or("the token has no header")?;
     let header: Value = serde_json::from_slice(&BASE64URL.decode(header)?)?;
-    Ok(header["kid"]
-        .as_str()
+    Ok(header
+        .get("kid")
+        .and_then(Value::as_str)
         .ok_or("the token header names no key")?
         .to_owned())
 }
