@@ -17,7 +17,7 @@ use ostrel_proto::identifiers::{
 };
 
 use crate::error::MemoryBackendError;
-use crate::state::{State, expires_at, node_lease};
+use crate::state::{RecordKey, State, expires_at, node_lease};
 
 /// Nothing persists and nothing is shared beyond the process; payload size limits are the gateway's caps, not
 /// this Backend's.
@@ -253,13 +253,9 @@ impl Backend for MemoryBackend {
         Ok(state.calls.result(id, now))
     }
 
-    async fn dedup_record(
-        &self,
-        _op: &OpId,
-        _scope: &str,
-        _key: &str,
-    ) -> Result<Option<DedupRecord>> {
-        not_implemented("dedup_record")
+    async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.dedup.record(&RecordKey::named(op, scope, key), now))
     }
 
     async fn grant(&self, _s: &StreamRef, _granted_seq: u64, _granted_bytes: u64) -> Result<()> {

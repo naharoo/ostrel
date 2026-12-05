@@ -1,8 +1,8 @@
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
-    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Made, Moved, NewCall,
-    SessionId, StoppingMark, StoredResult,
+    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef, Made,
+    Moved, NewCall, RecordEffect, SessionId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -10,6 +10,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress
 use super::call_effects::{CallEffects, CancelNotice, StoppedAttempt};
 use super::call_snapshot::CallSnapshot;
 use super::calls::attempts_made;
+use super::dedup::{RecordKey, Settlement};
 use super::outcomes::{
     ReportedResult, ResultOutcome, call_executed, for_attempt, for_call, of_code, of_result,
 };
@@ -40,6 +41,10 @@ pub(crate) struct StoredCall {
     queued_in: Option<QueuePlace>,
     /// What the call keeps for attachments once completed, until its results are swept.
     result: Option<StoredResult>,
+    /// When the call completed, once it has.
+    completed_at: Option<Ts>,
+    /// The bytes of the winning result that count against the cache limit of the call's Dedup Record.
+    result_size: u64,
 }
 
 /// The queue of the group a queued invocation waits in, and when its queue expiry comes.
@@ -178,7 +183,10 @@ impl StoredCall {
     pub(crate) fn new(admitted: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
         let record = CallRecord {
             init: admitted.record.clone(),
-            dedup: None,
+            dedup: admitted.dedup.map(|spec| DedupRef {
+                scope_hash: spec.scope_hash,
+                key_hash: spec.key_hash,
+            }),
             admitted_at: now,
             deadline: admitted.deadline,
             wait_until: None,
@@ -211,6 +219,8 @@ impl StoredCall {
             deadline_applied: false,
             queued_in: None,
             result: None,
+            completed_at: None,
+            result_size: 0,
         }
     }
 
@@ -319,6 +329,23 @@ impl StoredCall {
         }
     }
 
+    /// What the call's completion does to the Dedup Record it claimed; none for a call that claimed none or has
+    /// not completed.
+    pub(crate) fn dedup_settlement(&self) -> Option<Settlement> {
+        let spec = self.admitted.dedup?;
+        let terms = self.snapshot.dedup?;
+        let outcome = self.branch.outcome.as_ref()?;
+        let completed_at = self.completed_at?;
+        Some(Settlement {
+            key: RecordKey::of(&self.admitted.op, &spec),
+            call_id: self.admitted.call_id,
+            effect: RecordEffect::of(outcome, self.result_size, &terms),
+            expires_at: terms
+                .expiry(self.record.admitted_at, completed_at)
+                .unwrap_or(completed_at),
+        })
+    }
+
     /// Whether the call is past its `expires_at`, after which every read treats it as absent.
     pub(crate) fn is_expired(&self, now: Ts) -> bool {
         self.record
@@ -409,21 +436,41 @@ impl StoredCall {
     /// Makes `source` the call's final outcome, with what only the Backend knows filled in, keeps it as the
     /// call's result with the winning response, if any, and starts the call's result retention.
     fn complete(&mut self, source: &Outcome, decider: Decider, now: Ts) -> Outcome {
-        let (won, response) = match decider {
-            Decider::WinningResult { response } => (true, response),
-            Decider::Other => (false, Bytes::new()),
+        let (won, response, size) = match decider {
+            Decider::WinningResult { response, size } => (true, response, size),
+            Decider::Other => (false, Bytes::new(), 0),
         };
         let outcome = self.call_outcome(source, won);
         self.branch.state = CallState::Completed;
         self.branch.pending_outcome = None;
         self.branch.outcome = Some(outcome.clone());
-        self.record.expires_at = retained_until(now, self.snapshot.result_retention);
+        self.completed_at = Some(now);
+        self.result_size = size;
+        self.record.expires_at = self.expiry_after_completion(now);
         self.result = Some(StoredResult {
             outcome: Some(outcome.clone()),
             payload: response.to_vec(),
             branches: Vec::new(),
         });
         outcome
+    }
+
+    /// When the completed call expires: once it has kept its result for its result retention, and no sooner than
+    /// the Dedup Record it keeps. None if that is beyond Backend time.
+    fn expiry_after_completion(&self, now: Ts) -> Option<Ts> {
+        let retained = retained_until(now, self.snapshot.result_retention);
+        match self.dedup_settlement() {
+            Some(Settlement {
+                effect: RecordEffect::Complete { .. },
+                expires_at,
+                ..
+            }) => retained.map(|retained| retained.max(expires_at)),
+            Some(Settlement {
+                effect: RecordEffect::Release,
+                ..
+            })
+            | None => retained,
+        }
     }
 
     fn call_outcome(&self, source: &Outcome, won: bool) -> Outcome {
@@ -471,6 +518,7 @@ impl StoredCall {
         let decider = if wins {
             Decider::WinningResult {
                 response: response_of(&result),
+                size: result.size(),
             }
         } else {
             Decider::Other
@@ -740,7 +788,7 @@ impl StoredCall {
 /// What decided a call's final outcome: a responder's winning result, with its response (none for a declared
 /// error), or anything else.
 enum Decider {
-    WinningResult { response: Bytes },
+    WinningResult { response: Bytes, size: u64 },
     Other,
 }
 

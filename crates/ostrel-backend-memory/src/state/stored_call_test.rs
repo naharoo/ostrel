@@ -1552,7 +1552,7 @@ mod dedup_settlement {
         running_with(|call| *call = idempotent_call(&create(), ts(10_000), 1)).0
     }
 
-    fn ok(text: &'static str) -> crate::state::outcomes::ReportedResult {
+    fn ok(text: &'static str) -> ReportedResult {
         reported(AttemptResult::Ok {
             result: Bytes::from_static(text.as_bytes()),
         })
