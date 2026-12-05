@@ -1,0 +1,45 @@
+//! The ops of the shipping contract, which set no idempotency key and so are served by a node of this release.
+
+use std::time::Duration;
+
+use ostrel_e2e::warehouse::label_number;
+use ostrel_testkit::shipping_contract::{Shipments, ShipmentsClient, pb};
+
+use crate::support::{Test, cluster_serving_shipping};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shipping_contract_is_pushed_and_dispatch_answers_the_label_of_its_parcel() -> Test {
+    let cluster = cluster_serving_shipping(2).await?;
+    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+
+    let label = ShipmentsClient::new(&caller)?
+        .dispatch(pb::Parcel {
+            parcel_id: "p-1".to_owned(),
+        })
+        .await?;
+
+    assert_eq!(label.number, label_number("p-1"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn route_answers_the_label_of_its_parcel_in_the_group_the_caller_names() -> Test {
+    let cluster = cluster_serving_shipping(2).await?;
+    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+
+    let label = ShipmentsClient::new(&caller)?
+        .route(pb::Parcel {
+            parcel_id: "p-2".to_owned(),
+        })
+        .target_group("warehouse".parse()?)
+        .timeout(Duration::from_secs(20).try_into()?)
+        .await?;
+
+    assert_eq!(label.number, label_number("p-2"));
+    assert_eq!(Shipments::ROUTE, "acme.shipping.v1.Shipments/Route");
+    Ok(())
+}
