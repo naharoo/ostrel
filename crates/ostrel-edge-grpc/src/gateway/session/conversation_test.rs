@@ -4,7 +4,7 @@ use ostrel_core::responders::{
     AttemptState, BackendError, Invocation, LeaseState, RegisterError, RegisterRefused,
     RegistrationError, ReportedResult, ResultRefused, Unauthenticated, UnknownRegistration,
 };
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptHeartbeat, CancelAck, Deregister, GrantInvocations, Heartbeat, HeartbeatAck, ReAuth,
     ReAuthOk, RegState, RegisterFailed, Registered, RejectReason, ResultAck, SessionItem,
@@ -714,4 +714,143 @@ async fn a_session_claiming_for_a_responder_that_stopped_reading_is_over() {
         2,
         "the claim that found the responder gone is the last one"
     );
+}
+
+const BILLING_OP: &str = "acme.billing.v1.Invoices/Issue";
+
+fn billing_reg_id() -> RegId {
+    "r_0192f8a4-7b3c-7d2e-9f10-aabbccddeeff"
+        .parse()
+        .expect("a registration id")
+}
+
+fn billing_registered() -> ostrel_core::responders::Registered {
+    ostrel_core::responders::Registered {
+        reg_id: billing_reg_id(),
+        group: "billing".parse().expect("a group name"),
+        ops: vec![BILLING_OP.parse().expect("an op id")],
+        ..registration()
+    }
+}
+
+fn billing_register() -> wire::Register {
+    wire::Register {
+        reg_ref: "the-billing".to_owned(),
+        group: "billing".to_owned(),
+        ops: vec![BILLING_OP.to_owned()],
+        ..register()
+    }
+}
+
+fn billing_invocation(attempt: AttemptRef) -> Invocation {
+    Invocation {
+        op: BILLING_OP.parse().expect("an op id"),
+        ..claimed(attempt)
+    }
+}
+
+fn grant_of(reg_id: &RegId, credits: u32) -> wire::SessionClientFrame {
+    session_frame(Client::Grant(GrantInvocations {
+        reg_id: reg_id.to_string(),
+        n: credits,
+    }))
+}
+
+fn invocation_of(frame: wire::SessionServerFrame) -> wire::Invocation {
+    let Some(Server::Invocation(invocation)) = frame.frame else {
+        panic!("an invocation frame");
+    };
+    invocation
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_registrations_of_two_contracts_on_one_session_are_served_each_by_its_own_credits() {
+    let node = FakeNode::new();
+    let orders = attempt_of(CallId::generate());
+    let billing = attempt_of(CallId::generate());
+    let surplus = attempt_of(CallId::generate());
+    node.will_register(Ok(registration()))
+        .will_register(Ok(billing_registered()))
+        .will_claim(Ok(vec![claimed(orders.clone())]))
+        .will_claim(Ok(vec![
+            billing_invocation(billing.clone()),
+            billing_invocation(surplus),
+        ]))
+        .will_complete(Ok(()))
+        .will_complete(Ok(()));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    session
+        .send(session_frame(Client::Register(billing_register())))
+        .await;
+    let registered_ids: Vec<(String, String)> = vec![
+        match session.next_frame().await.frame {
+            Some(Server::Registered(registered)) => (registered.reg_ref, registered.reg_id),
+            other => panic!("a Registered frame, got {other:?}"),
+        },
+        match session.next_frame().await.frame {
+            Some(Server::Registered(registered)) => (registered.reg_ref, registered.reg_id),
+            other => panic!("a Registered frame, got {other:?}"),
+        },
+    ];
+    assert_eq!(
+        registered_ids,
+        vec![
+            ("the-orders".to_owned(), reg_id().to_string()),
+            ("the-billing".to_owned(), billing_reg_id().to_string()),
+        ]
+    );
+
+    session.send(grant_of(&reg_id(), 1)).await;
+    let first = invocation_of(session.next_frame().await);
+    assert_eq!(
+        (first.r#ref, first.op),
+        (Some(wire_attempt(&orders)), claimed_op())
+    );
+    assert_eq!(node.asked().claimed, vec![reg_id()]);
+
+    session.send(grant_of(&billing_reg_id(), 1)).await;
+    let second = invocation_of(session.next_frame().await);
+    assert_eq!(
+        (second.r#ref, second.op),
+        (Some(wire_attempt(&billing)), BILLING_OP.to_owned())
+    );
+    assert_eq!(node.asked().claimed, vec![reg_id(), billing_reg_id()]);
+
+    session
+        .send(session_frame_of_result(&billing, b"issued".to_vec()))
+        .await;
+    session
+        .send(session_frame_of_result(&orders, b"created".to_vec()))
+        .await;
+    session.hang_up();
+    for acknowledged in [&billing, &orders] {
+        assert_eq!(
+            session.next_frame().await.frame,
+            Some(Server::ResultAck(ResultAck {
+                r#ref: Some(wire_attempt(acknowledged)),
+                accepted: true,
+                retry: false,
+            }))
+        );
+    }
+    assert!(
+        session.ended().await,
+        "one credit of billing carried one invocation of billing, and none of orders"
+    );
+    assert_eq!(
+        node.asked().completed,
+        vec![
+            (billing, ReportedResult::Response(b"issued".to_vec())),
+            (orders, ReportedResult::Response(b"created".to_vec())),
+        ]
+    );
+}
+
+fn claimed_op() -> String {
+    "acme.orders.v1.Orders/Create".to_owned()
 }
