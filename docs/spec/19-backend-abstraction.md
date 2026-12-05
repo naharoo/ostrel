@@ -83,6 +83,10 @@ pub trait Backend: Send + Sync + 'static {
         // per-branch precondition: call not terminal/cancelled and target branch(es) ∈ {ADMITTED, WAITING, BACKOFF}
         // (the call itself may be RUNNING when retrying one broadcast branch). → QUEUED.
         // DispatchSpec{target, attempt, queue_expires_at, avoid_session, collect: Option<CollectRule>}
+        // Invalid (nothing written): a Broadcast with no group, a group named twice, no `collect`, a quorum above
+        // the number of groups, `collect` with any other target, a branch retried in another group, a branch
+        // the call does not have, a unicast or unassigned target for a Broadcast call, a Broadcast or branch
+        // target for a unicast call. A Broadcast dispatches once (a second is `Stale`); ADR 0108.
         // Target::Group{branch, group} | Unassigned{allowed_groups} | Broadcast{groups}
         // from BACKOFF the spec's attempt MUST equal the branch's current_attempt (already advanced by
         // RetryAt/StopAndRetryAt), else the dispatch is Stale; otherwise sets current_attempt = attempt.
