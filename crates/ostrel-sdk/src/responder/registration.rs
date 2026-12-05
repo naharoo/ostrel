@@ -110,6 +110,16 @@ impl Registration {
             .first()
             .map(|op| op.package().clone())
             .ok_or(RegistrationError::OpsEmpty)?;
+        if let Some(other) = ops
+            .iter()
+            .map(OpId::package)
+            .find(|package| **package != contract)
+        {
+            return Err(RegistrationError::OpsOfTwoContracts {
+                first: contract,
+                other: other.clone(),
+            });
+        }
         Ok(Self {
             contract,
             group,
