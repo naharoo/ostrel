@@ -17,13 +17,20 @@ use ostrel_testkit::example_contract::{Orders, OrdersHandler};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args = match ResponderArgs::parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(unusable) => return failed(&unusable),
     };
-    match run(args).await {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(unbuildable) => return failed(&unbuildable),
+    };
+    let ended = runtime.block_on(run(args));
+    // A task waiting on standard input would hold a shutdown that waits for it, and a test that has not closed
+    // the input would wait for a process that has nothing left to do.
+    runtime.shutdown_background();
+    match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => failed(&failure),
     }
