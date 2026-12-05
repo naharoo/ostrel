@@ -7,7 +7,7 @@ The single binary `ostrel` exposes these subcommands (clap). Global flags: `--co
 | `ostrel serve` | Run a node (data listeners, control port, ops port, reapers). |
 | `ostrel migrate` | Initialize/upgrade the backend's layout; idempotent; run as a k8s Job before rollout. Exits 0 on success. |
 | `ostrel dev` | Single-process development mode: in-memory backend, permissive auth ([§5.2](05-binary-subcommands.md)), all listeners on localhost defaults, UI enabled without login. |
-| `ostrel config check` | Load and fully validate the config file (incl. CEL compilation, key material presence via env, issuer URLs syntactically valid). Exits non-zero with a list of errors. Does not contact the backend unless `--with-backend`. |
+| `ostrel config check` | Load and fully validate the config file (incl. CEL compilation, key material presence via env, issuer URLs syntactically valid). Exits non-zero with a list of errors. Does not contact the backend unless `--with-backend`; does not resolve secret references with `--no-secrets`. |
 | `ostrel ctl <…>` | Control-plane CLI ([§29.4](29-control-plane.md)). |
 | `ostrel contract check <files…>` | Dry-run contract validation against a cluster (calls Admin API `:check`), or `--offline` for local-only checks (no breaking-change check). |
 | `ostrel contract push <files…>` | Push a contract (calls Admin API). Flags: `--force` (admin only, breaking rollback). |
