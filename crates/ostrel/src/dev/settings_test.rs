@@ -450,6 +450,8 @@ fn free_ports_keep_the_loopback_host_of_every_bind() {
     let yaml = "\
 cluster:
   name: dev
+backend:
+  kind: memory
 listeners:
   - name: first
     kind: grpc
@@ -470,7 +472,13 @@ ops:
         binds(&settings),
         ["localhost:0", "[::1]:0", "127.0.0.1:0", "localhost:0"]
     );
-    assert!(settings.config.listeners.iter().all(|l| l.bind.is_loopback()));
+    assert!(
+        settings
+            .config
+            .listeners
+            .iter()
+            .all(|l| l.bind.is_loopback())
+    );
 }
 
 #[test]

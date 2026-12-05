@@ -2,13 +2,18 @@
 //! nothing else. The node that runs afterwards is the same.
 
 use std::io::Write;
+use std::sync::Arc;
 
 use ostrel_auth::client::Federation;
 use ostrel_auth::control::ControlAuth;
-use ostrel_config::{ClusterConfig, SecretSource};
+use ostrel_backend::{Clock, SystemClock};
+use ostrel_config::{BackendConfig, ClusterConfig, SecretSource};
 
 use super::StartupAbort;
 use super::auth::{ClientAuthentication, client_auth};
+use super::embedding::{Embedding, Port};
+use super::serving::{BindFailed, bound};
+use crate::backend::{self, BackendOpenError, OpenedBackend};
 use crate::cli::Cli;
 use crate::config_check::{self, CheckedConfig, Secrets};
 use crate::dev;
@@ -22,6 +27,10 @@ pub(super) enum Start<'a> {
         settings: &'a DevSettings,
         banner: &'a mut dyn Write,
     },
+    Embedded {
+        settings: &'a DevSettings,
+        embedding: Embedding,
+    },
 }
 
 impl Start<'_> {
@@ -30,7 +39,7 @@ impl Start<'_> {
     pub(super) fn config(&self, secrets: &SecretSource<'_>) -> Result<CheckedConfig, StartupAbort> {
         Ok(match self {
             Self::Serve { cli } => config_check::checked(&cli.config, Secrets::Resolve, secrets)?,
-            Self::Dev { settings, .. } => {
+            Self::Dev { settings, .. } | Self::Embedded { settings, .. } => {
                 CheckedConfig::of(settings.config.clone(), Secrets::Skip, secrets)?
             }
         })
@@ -45,7 +54,7 @@ impl Start<'_> {
     ) -> Result<Option<ClientAuthentication>, StartupAbort> {
         Ok(match self {
             Self::Serve { .. } => client_auth(config, secrets, federation)?,
-            Self::Dev { .. } => Some(dev::auth::client_auth(
+            Self::Dev { .. } | Self::Embedded { .. } => Some(dev::auth::client_auth(
                 &dev::settings::client_auth_config(),
                 &config.cluster.name,
             )?),
@@ -56,14 +65,55 @@ impl Start<'_> {
     pub(super) fn control(&self, configured: Option<ControlAuth>) -> Option<ControlAuth> {
         match self {
             Self::Serve { .. } => configured,
-            Self::Dev { .. } => Some(dev::auth::control_auth()),
+            Self::Dev { .. } | Self::Embedded { .. } => Some(dev::auth::control_auth()),
+        }
+    }
+
+    /// The Backend the config names, which reads the clock of an embedding where there is one.
+    pub(super) async fn open_backend(
+        &self,
+        config: &BackendConfig,
+        secrets: &SecretSource<'_>,
+    ) -> Result<OpenedBackend, BackendOpenError> {
+        backend::open_on(config, secrets, self.local_clock()).await
+    }
+
+    /// The clock the node reads: the system's, or the one of its embedding.
+    pub(super) fn local_clock(&self) -> Arc<dyn Clock> {
+        match self {
+            Self::Serve { .. } | Self::Dev { .. } => Arc::new(SystemClock),
+            Self::Embedded { embedding, .. } => embedding.clock(),
+        }
+    }
+
+    /// Takes the address of `port`, and tells an embedding which one it got.
+    pub(super) async fn bind(
+        &mut self,
+        port: Port<'_>,
+        address: &ostrel_config::HostPort,
+    ) -> Result<tokio::net::TcpListener, BindFailed> {
+        let listener = bound(address).await?;
+        if let Self::Embedded { embedding, .. } = self {
+            let taken = listener.local_addr().map_err(|source| BindFailed {
+                address: address.to_string(),
+                source,
+            })?;
+            embedding.note(port, taken);
+        }
+        Ok(listener)
+    }
+
+    /// Tells an embedding that every port is bound and the node is ready.
+    pub(super) fn ready(&mut self) {
+        if let Self::Embedded { embedding, .. } = self {
+            embedding.report();
         }
     }
 
     /// Says what this node is before any port of it is bound. A dev node that cannot say it does not start.
     pub(super) fn announce(&mut self) -> Result<(), StartupAbort> {
         match self {
-            Self::Serve { .. } => Ok(()),
+            Self::Serve { .. } | Self::Embedded { .. } => Ok(()),
             Self::Dev { settings, banner } => banner
                 .write_all(dev::banner::text(settings).as_bytes())
                 .and_then(|()| banner.flush())

@@ -1,3 +1,118 @@
+//! A dev node a program runs inside itself: the clock it reads is the program's, and the ports it binds are
+//! the program's to learn, because it asked the operating system for free ones.
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use ostrel_backend::Clock;
+use tokio::sync::oneshot;
+
+use super::start::Start;
+use super::{StartupAbort, run};
+use crate::dev::settings::DevSettings;
+
+/// A port of a node, as it is told of to an [`Embedding`] once bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Port<'a> {
+    Ops,
+    Control,
+    Listener(&'a str),
+}
+
+/// The addresses a node bound, which differ from its config's wherever that asked for port zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundPorts {
+    pub ops: SocketAddr,
+    pub control: Option<SocketAddr>,
+    listeners: Vec<(String, SocketAddr)>,
+}
+
+impl BoundPorts {
+    /// The address of the Listener the config names `name`.
+    #[must_use]
+    pub fn listener(&self, name: &str) -> Option<SocketAddr> {
+        self.listeners
+            .iter()
+            .find_map(|(listener, address)| (listener == name).then_some(*address))
+    }
+}
+
+/// What a program hands a node it runs inside itself, and gets back from it.
+pub struct Embedding {
+    clock: Arc<dyn Clock>,
+    report: Option<oneshot::Sender<BoundPorts>>,
+    ops: Option<SocketAddr>,
+    control: Option<SocketAddr>,
+    listeners: Vec<(String, SocketAddr)>,
+}
+
+impl Embedding {
+    /// An embedding whose node reads `clock`, and the receiver that is told the bound ports once the node is
+    /// ready. A node that aborts before it is ready tells nothing, and the receiver reports the sender gone.
+    #[must_use]
+    pub fn on(clock: Arc<dyn Clock>) -> (Self, oneshot::Receiver<BoundPorts>) {
+        let (report, bound) = oneshot::channel();
+        let embedding = Self {
+            clock,
+            report: Some(report),
+            ops: None,
+            control: None,
+            listeners: Vec::new(),
+        };
+        (embedding, bound)
+    }
+
+    #[must_use]
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock)
+    }
+
+    pub(super) fn note(&mut self, port: Port<'_>, address: SocketAddr) {
+        match port {
+            Port::Ops => self.ops = Some(address),
+            Port::Control => self.control = Some(address),
+            Port::Listener(name) => self.listeners.push((name.to_owned(), address)),
+        }
+    }
+
+    /// Tells the receiver the ports noted so far, once. A receiver that was dropped is not told.
+    pub(super) fn report(&mut self) {
+        let (Some(report), Some(ops)) = (self.report.take(), self.ops) else {
+            return;
+        };
+        let bound = BoundPorts {
+            ops,
+            control: self.control,
+            listeners: std::mem::take(&mut self.listeners),
+        };
+        drop(report.send(bound));
+    }
+}
+
+/// Runs a dev node on `settings` until `shutdown` resolves, reading the clock of `embedding` and telling it
+/// the ports once the node is ready. Unlike [`super::dev`] it prints no banner, because a program running a
+/// node inside itself is not a developer who needs telling what a dev node is.
+pub async fn dev_embedded(
+    settings: &DevSettings,
+    embedding: Embedding,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), StartupAbort> {
+    let secrets = ostrel_config::SecretSource {
+        env_var: &|_| None,
+        read_file: &|_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+    };
+    run(
+        Start::Embedded {
+            settings,
+            embedding,
+        },
+        &secrets,
+        shutdown,
+    )
+    .await
+}
+
 #[cfg(test)]
 #[path = "embedding_test.rs"]
 mod embedding_test;

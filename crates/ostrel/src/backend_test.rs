@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_redis::LAYOUT_VERSION;
-use ostrel_proto::identifiers::Ts;
 use ostrel_config::{BackendConfig, BackendKind, ClusterConfig, SecretSource};
+use ostrel_proto::identifiers::Ts;
 
 use super::*;
 
@@ -192,7 +192,10 @@ async fn a_memory_backend_opened_on_a_clock_reads_backend_time_from_it() {
         .await
         .expect("a memory backend opens");
 
-    assert_eq!(opened.backend.now().await.expect("it tells the time"), start);
+    assert_eq!(
+        opened.backend.now().await.expect("it tells the time"),
+        start
+    );
     clock
         .advance(Duration::from_secs(90))
         .expect("the clock moves forward");

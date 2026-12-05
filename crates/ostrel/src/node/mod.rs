@@ -22,7 +22,7 @@ use axum::Router;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{AuthorizationServerMetadata, TrustedProxies};
 use ostrel_backend::types::NodeInfo;
-use ostrel_backend::{Backend, BackendError, SystemClock};
+use ostrel_backend::{Backend, BackendError};
 use ostrel_backend_redis::{LayoutCheckError, check_layout};
 use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
 use ostrel_core::admission::AdmissionPipeline;
@@ -51,12 +51,13 @@ use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
 use self::drain::{DrainOf, Stopper, Switch, drain};
+use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
-use self::serving::{BindFailed, bound, serving};
+use self::serving::{BindFailed, serving};
 use self::start::Start;
-use crate::backend::{self, BackendOpenError};
+use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
 use crate::dev::auth::DevAuthUnavailable;
@@ -181,12 +182,12 @@ async fn run(
     let client = start.client_auth(&config, secrets, checked.federation)?;
     readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
 
-    let opened = backend::open(&config.backend, secrets).await?;
+    let opened = start.open_backend(&config.backend, secrets).await?;
     let unmeasured: &'static dyn Backend = Box::leak(opened.backend);
     check_layout(unmeasured.layout_version().await?)?;
 
     let clock: &'static NodeClock = Box::leak(Box::new(
-        NodeClock::sync(Arc::new(SystemClock), unmeasured).await?,
+        NodeClock::sync(start.local_clock(), unmeasured).await?,
     ));
     let node_id = NodeId::generate();
     telemetry::announce_node(node_id, &config.observability.logs);
@@ -257,7 +258,7 @@ async fn run(
     let mut ops = Switch::new();
 
     start.announce()?;
-    let ops_listener = bound(&config.ops.bind).await?;
+    let ops_listener = start.bind(Port::Ops, &config.ops.bind).await?;
     let stop = ops.signal();
     ops.run(serving(
         ops_listener,
@@ -276,7 +277,7 @@ async fn run(
             Arc::clone(rules),
             &config.registry.ownership,
         )?));
-        let control_listener = bound(&config.control.bind).await?;
+        let control_listener = start.bind(Port::Control, &config.control.bind).await?;
         let stop = ports.signal();
         ports.run(serving(
             control_listener,
@@ -342,7 +343,9 @@ async fn run(
         let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock());
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
         for listener in &served_listeners {
-            let bound_listener = bound(&listener.bind).await?;
+            let bound_listener = start
+                .bind(Port::Listener(&listener.name), &listener.bind)
+                .await?;
             let service = GatewayService {
                 calls: calls.clone(),
                 responders: responders.clone(),
@@ -367,6 +370,7 @@ async fn run(
     }
 
     readiness.satisfy(ReadinessCheck::NotDraining);
+    start.ready();
     tracing::info!(%node_id, "this node is ready");
 
     tokio::select! {
