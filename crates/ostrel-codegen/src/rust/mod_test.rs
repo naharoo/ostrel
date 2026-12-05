@@ -708,3 +708,214 @@ fn embedded_descriptor_set(stub: &str) -> Vec<u8> {
         })
         .collect()
 }
+
+const TWO_OPS_ONE_ERROR: &str = r#"
+message CreateOrderRequest { string order_id = 1; }
+message CreateOrderResponse {}
+message InsufficientStock {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (CreateOrderResponse) {
+    option (ostrel.op) = {
+      errors: ["acme.orders.v1.InsufficientStock"]
+    };
+  }
+  rpc Cancel(CreateOrderRequest) returns (CreateOrderResponse);
+}
+"#;
+
+#[test]
+fn a_service_has_a_handler_trait_with_one_method_per_op_that_answers_with_the_ops_error_union() {
+    let stub = orders_stub(TWO_OPS_ONE_ERROR);
+
+    assert_declares(&stub, "pub trait OrdersHandler: Send + Sync + 'static {");
+    assert_declares(
+        &stub,
+        "    fn create(\n        &self,\n        ctx: Ctx,\n        request: crate::pb::CreateOrderRequest,\n    \
+         ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, OrdersCreateError>> + Send;",
+    );
+    assert_declares(
+        &stub,
+        "    fn cancel(\n        &self,\n        ctx: Ctx,\n        request: crate::pb::CreateOrderRequest,\n    \
+         ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, OrdersCancelError>> + Send;",
+    );
+}
+
+#[test]
+fn the_handler_trait_adds_no_error_union_of_its_own() {
+    let stub = orders_stub(TWO_OPS_ONE_ERROR);
+
+    assert_eq!(
+        stub.matches("pub enum ").count(),
+        2,
+        "one union per op, which a caller and a handler share"
+    );
+    assert_does_not_declare(&stub, "HandlerError");
+}
+
+#[test]
+fn a_handler_trait_turns_into_the_handlers_of_every_op_of_its_service() {
+    let stub = orders_stub(TWO_OPS_ONE_ERROR);
+
+    assert_declares(
+        &stub,
+        "    /// The handlers of every op of the service, which `Client::serve` runs.\n    \
+         fn handlers(self) -> Result<Handlers, HandlersError>\n    where\n        Self: Sized,\n    {\n        \
+         let handler = Arc::new(self);\n        Handlers::new(\n            DESCRIPTOR_SET,\n            \
+         CONTENT_HASH,\n            vec![\n                Handler::of(Orders::CREATE, {\n                    \
+         let handler = Arc::clone(&handler);\n                    \
+         move |ctx, payload| orders_create_dispatch(Arc::clone(&handler), ctx, payload)\n                \
+         })?,\n                Handler::of(Orders::CANCEL, {",
+    );
+}
+
+#[test]
+fn an_invocation_is_decoded_handled_and_encoded_by_the_dispatch_of_its_op() {
+    let stub = orders_stub(TWO_OPS_ONE_ERROR);
+
+    assert_declares(
+        &stub,
+        "fn orders_create_dispatch<H: OrdersHandler>(\n    handler: Arc<H>,\n    ctx: Ctx,\n    \
+         payload: Vec<u8>,\n) -> Pin<Box<dyn Future<Output = Handled> + Send>> {\n    \
+         Box::pin(async move {\n        \
+         let request = match crate::pb::CreateOrderRequest::decode(payload.as_slice()) {\n            \
+         Ok(request) => request,\n            Err(source) => {\n                \
+         return Handled::Undeclared {\n                    description: format!(\n                        \
+         \"the request does not decode as `acme.orders.v1.CreateOrderRequest`: {source}\"\n                    \
+         ),\n                };\n            }\n        };\n        \
+         match handler.create(ctx, request).await {\n            \
+         Ok(response) => Handled::Response(response.encode_to_vec()),\n            \
+         Err(error) => Handled::Declared(orders_create_reply(error)),\n        }\n    })\n}",
+    );
+}
+
+#[test]
+fn an_error_an_op_declares_is_sent_as_its_type_and_its_encoding() {
+    let stub = orders_stub(TWO_OPS_ONE_ERROR);
+
+    assert_declares(
+        &stub,
+        "fn orders_create_reply(error: OrdersCreateError) -> DeclaredReply {\n    match error {\n        \
+         OrdersCreateError::InsufficientStock(error) => {\n            \
+         DeclaredReply::new(\"acme.orders.v1.InsufficientStock\", error.encode_to_vec())\n        }\n    }\n}",
+    );
+}
+
+#[test]
+fn an_op_that_declares_no_error_has_a_reply_nothing_can_reach() {
+    let stub = orders_stub(TWO_OPS_ONE_ERROR);
+
+    assert_declares(
+        &stub,
+        "fn orders_cancel_reply(error: OrdersCancelError) -> DeclaredReply {\n    match error {}\n}",
+    );
+}
+
+#[test]
+fn a_deprecated_op_has_a_handler_method_that_is_not_annotated() {
+    let stub = orders_stub(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) { option deprecated = true; }
+}
+",
+    );
+
+    assert_declares(&stub, "    fn create(\n        &self,");
+    assert_does_not_declare(&stub, "    #[deprecated(note = \"the contract deprecates `acme.orders.v1.Orders/Create`\")]\n    fn create(");
+}
+
+#[test]
+fn two_services_of_one_contract_each_have_a_handler_trait_that_names_the_whole_contract() {
+    let stub = orders_stub(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+}
+service Quotes {
+  rpc Create(M) returns (M);
+}
+",
+    );
+
+    assert_declares(&stub, "pub trait OrdersHandler: Send + Sync + 'static {");
+    assert_declares(&stub, "pub trait QuotesHandler: Send + Sync + 'static {");
+    assert_eq!(
+        stub.matches("            DESCRIPTOR_SET,\n            CONTENT_HASH,\n").count(),
+        2
+    );
+    assert_declares(&stub, "fn orders_create_dispatch<H: OrdersHandler>(");
+    assert_declares(&stub, "fn quotes_create_dispatch<H: QuotesHandler>(");
+}
+
+#[test]
+fn a_method_whose_rust_name_is_a_keyword_is_called_as_one_in_its_dispatch() {
+    let stub = orders_stub(
+        r"
+message M {}
+service Orders {
+  rpc Move(M) returns (M);
+}
+",
+    );
+
+    assert_declares(&stub, "    fn r#move(\n        &self,");
+    assert_declares(&stub, "match handler.r#move(ctx, request).await {");
+}
+
+#[test]
+fn the_stub_imports_what_its_handler_trait_is_made_of() {
+    let stub = orders_stub(ONE_OP);
+
+    assert_declares(&stub, "use std::sync::Arc;");
+    assert_declares(
+        &stub,
+        "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,\n    \
+         Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,\n};",
+    );
+}
+
+#[test]
+fn a_service_whose_handler_trait_would_take_the_name_of_another_service_is_refused() {
+    let contract = orders_contract(
+        r"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+}
+service OrdersHandler {
+  rpc Create(M) returns (M);
+}
+",
+    );
+
+    assert_eq!(
+        generate(&contract, &rust_parameters()).expect_err("the clash is refused"),
+        RustStubError::ClashingItems {
+            name: "OrdersHandler".to_owned(),
+            first: "acme.orders.v1.Orders".to_owned(),
+            second: "acme.orders.v1.OrdersHandler".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn an_op_named_like_the_method_that_turns_a_handler_into_handlers_is_refused() {
+    let contract = orders_contract(
+        r"
+message M {}
+service Orders {
+  rpc Handlers(M) returns (M);
+}
+",
+    );
+
+    assert_eq!(
+        generate(&contract, &rust_parameters()).expect_err("the method is reserved"),
+        RustStubError::ReservedItem {
+            name: "handlers".to_owned(),
+            element: "acme.orders.v1.Orders/Handlers".to_owned(),
+        }
+    );
+}
