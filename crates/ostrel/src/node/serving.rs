@@ -43,3 +43,7 @@ pub async fn serving(
         tracing::error!(%error, "a port of this node stopped serving");
     }
 }
+
+#[cfg(test)]
+#[path = "serving_test.rs"]
+mod serving_test;
