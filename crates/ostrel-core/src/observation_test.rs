@@ -299,3 +299,212 @@ fn an_attempt_that_ended_without_an_outcome_is_refused() {
         })
     );
 }
+
+fn time_out_of_range() -> BackendTimeOutOfRange {
+    BackendTimeOutOfRange {
+        local: ts(ADMITTED_MICROS),
+        offset_micros: i64::MAX,
+    }
+}
+
+fn unreadable() -> BackendError {
+    BackendError::Ambiguous {
+        source: "the connection was lost".into(),
+    }
+}
+
+fn reasons(measured: &Measured) -> Vec<String> {
+    measured
+        .unmeasured
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn the_end_of_an_attempt_and_of_its_call_are_both_measured() {
+    let call_id = CallId::generate();
+    let record = record(
+        call_id,
+        CallState::Completed,
+        Some(outcome(OutcomeCode::Ok)),
+        vec![attempt_record(Some(OutcomeCode::Ok))],
+    );
+
+    let measured = measure_end(
+        Ok(Some(record)),
+        Ok(ts(ADMITTED_MICROS + 250_000)),
+        Some(&attempt_ref(call_id)),
+    );
+
+    assert_eq!(
+        measured.attempt,
+        Some(AttemptEnded {
+            op: op(),
+            group: group(),
+            outcome: OutcomeCode::Ok
+        })
+    );
+    assert_eq!(
+        measured.call,
+        Some(CallFinished {
+            op: op(),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            outcome: OutcomeCode::Ok,
+            duration: Duration::from_millis(250),
+        })
+    );
+    assert_eq!(reasons(&measured), Vec::<String>::new());
+}
+
+#[test]
+fn a_transition_that_left_the_call_running_measures_only_the_attempt_it_ended() {
+    let call_id = CallId::generate();
+    let record = record(
+        call_id,
+        CallState::Backoff,
+        None,
+        vec![attempt_record(Some(OutcomeCode::ResponderLost))],
+    );
+
+    let measured = measure_end(
+        Ok(Some(record)),
+        Err(time_out_of_range()),
+        Some(&attempt_ref(call_id)),
+    );
+
+    assert_eq!(
+        measured.attempt.as_ref().map(|ended| ended.outcome),
+        Some(OutcomeCode::ResponderLost)
+    );
+    assert_eq!(measured.call, None);
+    assert_eq!(
+        reasons(&measured),
+        Vec::<String>::new(),
+        "a call that did not finish needs no time, so a clock that cannot give one is not at fault"
+    );
+}
+
+#[test]
+fn a_transition_that_ended_no_attempt_measures_only_the_call() {
+    let record = record(
+        CallId::generate(),
+        CallState::Completed,
+        Some(outcome(OutcomeCode::Cancelled)),
+        Vec::new(),
+    );
+
+    let measured = measure_end(Ok(Some(record)), Ok(ts(ADMITTED_MICROS + 1_000)), None);
+
+    assert_eq!(measured.attempt, None);
+    assert_eq!(
+        measured.call.as_ref().map(|finished| finished.outcome),
+        Some(OutcomeCode::Cancelled)
+    );
+}
+
+#[test]
+fn a_call_that_is_no_longer_there_has_nothing_to_measure() {
+    let measured = measure_end(Ok(None), Ok(ts(ADMITTED_MICROS)), None);
+
+    assert_eq!(measured.attempt, None);
+    assert_eq!(measured.call, None);
+    assert_eq!(reasons(&measured), Vec::<String>::new());
+}
+
+#[test]
+fn a_call_that_could_not_be_read_measures_nothing_and_says_why() {
+    let measured = measure_end(Err(unreadable()), Ok(ts(ADMITTED_MICROS)), None);
+
+    assert_eq!(measured.attempt, None);
+    assert_eq!(measured.call, None);
+    assert_eq!(
+        reasons(&measured),
+        vec!["the call could not be read: backend operation outcome unknown".to_owned()]
+    );
+}
+
+#[test]
+fn a_finish_the_node_cannot_date_is_not_measured_but_the_attempt_it_ended_is() {
+    let call_id = CallId::generate();
+    let record = record(
+        call_id,
+        CallState::Completed,
+        Some(outcome(OutcomeCode::Ok)),
+        vec![attempt_record(Some(OutcomeCode::Ok))],
+    );
+
+    let measured = measure_end(
+        Ok(Some(record)),
+        Err(time_out_of_range()),
+        Some(&attempt_ref(call_id)),
+    );
+
+    assert_eq!(
+        measured.attempt.as_ref().map(|ended| ended.outcome),
+        Some(OutcomeCode::Ok)
+    );
+    assert_eq!(measured.call, None);
+    assert_eq!(
+        reasons(&measured),
+        vec!["backend time is beyond the largest representable instant".to_owned()]
+    );
+}
+
+#[test]
+fn a_record_that_cannot_be_measured_is_reported_without_losing_the_part_that_can() {
+    let call_id = CallId::generate();
+    let record = record(
+        call_id,
+        CallState::Completed,
+        None,
+        vec![attempt_record(Some(OutcomeCode::Ok))],
+    );
+
+    let measured = measure_end(
+        Ok(Some(record)),
+        Ok(ts(ADMITTED_MICROS)),
+        Some(&attempt_ref(call_id)),
+    );
+
+    assert_eq!(
+        measured.attempt.as_ref().map(|ended| ended.outcome),
+        Some(OutcomeCode::Ok)
+    );
+    assert_eq!(measured.call, None);
+    assert_eq!(
+        reasons(&measured),
+        vec![format!("call {call_id} is completed and has no outcome")]
+    );
+}
+
+#[test]
+fn an_attempt_that_cannot_be_measured_is_reported_without_losing_the_call() {
+    let call_id = CallId::generate();
+    let mut attempt = attempt_record(Some(OutcomeCode::Ok));
+    attempt.outcome = None;
+    let record = record(
+        call_id,
+        CallState::Completed,
+        Some(outcome(OutcomeCode::Ok)),
+        vec![attempt],
+    );
+
+    let measured = measure_end(
+        Ok(Some(record)),
+        Ok(ts(ADMITTED_MICROS)),
+        Some(&attempt_ref(call_id)),
+    );
+
+    assert_eq!(measured.attempt, None);
+    assert_eq!(
+        measured.call.as_ref().map(|finished| finished.outcome),
+        Some(OutcomeCode::Ok)
+    );
+    assert_eq!(
+        reasons(&measured),
+        vec![format!(
+            "attempt 1 of call {call_id} ended and has no outcome"
+        )]
+    );
+}

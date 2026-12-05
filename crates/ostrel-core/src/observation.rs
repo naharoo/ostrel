@@ -6,9 +6,12 @@
 
 use std::time::Duration;
 
+use ostrel_backend::BackendError;
 use ostrel_backend::types::CallRecord;
 use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, OpIdError, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+
+use crate::node_clock::BackendTimeOutOfRange;
 
 /// A call that reached its final outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +50,37 @@ pub enum Unobservable {
     CompletedWithoutOutcome { call_id: String },
     #[error("attempt {attempt} of call {call_id} ended and has no outcome")]
     AttemptEndedWithoutOutcome { call_id: String, attempt: u32 },
+}
+
+/// What a node measured of the end a transition made, and what it could not measure.
+#[derive(Debug, Default)]
+pub struct Measured {
+    pub attempt: Option<AttemptEnded>,
+    pub call: Option<CallFinished>,
+    pub unmeasured: Vec<Unmeasured>,
+}
+
+/// Why part of an end was not measured. The transition itself is not affected: a measurement never fails
+/// what it measures.
+#[derive(Debug, thiserror::Error)]
+pub enum Unmeasured {
+    #[error("the call could not be read: {0}")]
+    Read(BackendError),
+    #[error("{0}")]
+    Time(BackendTimeOutOfRange),
+    #[error("{0}")]
+    Record(Unobservable),
+}
+
+/// What there is to measure in `record`, the call as the node read it after a transition applied, given the
+/// attempt that transition ended, if it ended one, and the node's estimate of Backend time. A call that is
+/// no longer there was swept, and has nothing left to measure.
+pub fn measure_end(
+    _record: Result<Option<CallRecord>, BackendError>,
+    _finished_at: Result<Ts, BackendTimeOutOfRange>,
+    _attempt: Option<&AttemptRef>,
+) -> Measured {
+    unimplemented!()
 }
 
 /// The end of the call, if its record is final. `finished_at` is the node's estimate of Backend time.

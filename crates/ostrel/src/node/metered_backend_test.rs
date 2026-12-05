@@ -1,0 +1,601 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use ostrel_backend::conformance::{FaultyBackend, call_every_method, conformance_start};
+use ostrel_backend::types::{
+    ClaimId, ClaimRequest, DispatchSpec, Registration, ResolveReason, Target,
+};
+use ostrel_backend::{Clock, ManualClock};
+use ostrel_backend_memory::MemoryBackend;
+use ostrel_core::metrics::BuildInfo;
+use ostrel_proto::identifiers::{AttemptNumber, Branch, GroupName, RegId};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_proto::ostrel::{Delivery, Dispatch};
+
+use super::*;
+
+const OP: &str = "acme.orders.v1.Orders/Create";
+const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const DISPATCH_GRACE: Duration = Duration::from_secs(5);
+
+/// A node's Backend: a memory Backend with fault injection under the wrapper, and the clocks of both.
+struct World {
+    metered: MeteredBackend,
+    faulty: &'static FaultyBackend<MemoryBackend>,
+    backend_clock: Arc<ManualClock>,
+    node_clock: Arc<ManualClock>,
+    metrics: Arc<Metrics>,
+    node: NodeId,
+}
+
+/// A world whose backend is `ahead` ahead of the node's own clock when the node syncs with it.
+async fn world_ahead_by(ahead: Duration) -> World {
+    let start = conformance_start();
+    let backend_clock = Arc::new(ManualClock::new(start));
+    let node_clock = Arc::new(ManualClock::new(start));
+    backend_clock.advance(ahead).expect("the clock advances");
+    let faulty: &'static FaultyBackend<MemoryBackend> = Box::leak(Box::new(FaultyBackend::new(
+        MemoryBackend::new(Arc::clone(&backend_clock) as Arc<dyn Clock>),
+    )));
+    let synced: &'static NodeClock = Box::leak(Box::new(
+        NodeClock::sync(Arc::clone(&node_clock) as Arc<dyn Clock>, faulty)
+            .await
+            .expect("the node syncs with the backend"),
+    ));
+    let node = NodeId::generate();
+    let metrics = Arc::new(Metrics::new(
+        node,
+        true,
+        &BuildInfo {
+            version: "test",
+            protocol: "test",
+        },
+    ));
+    World {
+        metered: MeteredBackend::new(faulty, synced, Arc::clone(&metrics)),
+        faulty,
+        backend_clock,
+        node_clock,
+        metrics,
+        node,
+    }
+}
+
+async fn world() -> World {
+    world_ahead_by(Duration::ZERO).await
+}
+
+impl World {
+    /// Moves backend time and the node's own clock together.
+    fn advance(&self, by: Duration) {
+        self.backend_clock.advance(by).expect("the clock advances");
+        self.node_clock.advance(by).expect("the clock advances");
+    }
+
+    fn exposition(&self) -> String {
+        self.metrics.render()
+    }
+
+    /// What a series of `name` with every one of `labels` adds up to, or none where there is no such series.
+    fn total(&self, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
+        let exposition = self.exposition();
+        let matching: Vec<f64> = exposition
+            .lines()
+            .filter(|line| line.starts_with(&format!("{name}{{")))
+            .filter(|line| {
+                labels
+                    .iter()
+                    .all(|(key, value)| line.contains(&format!("{key}=\"{value}\"")))
+            })
+            .map(|line| {
+                line.rsplit_once(' ')
+                    .expect("a series ends in its value")
+                    .1
+                    .parse()
+                    .expect("the value is a number")
+            })
+            .collect();
+        (!matching.is_empty()).then(|| matching.iter().sum())
+    }
+
+    fn backend_time(&self) -> Ts {
+        self.backend_clock.now()
+    }
+}
+
+fn op() -> OpId {
+    OP.parse().expect("an op id")
+}
+
+fn group() -> GroupName {
+    GroupName::try_from("payments").expect("a group name")
+}
+
+fn later(at: Ts, by: Duration) -> Ts {
+    Ts::try_from(at.unix_micros() + i64::try_from(by.as_micros()).expect("a small duration"))
+        .expect("a valid time")
+}
+
+/// A unicast, at-most-once request-response call of the op, admitted at `admitted_at`.
+fn new_call(admitted_at: Ts) -> NewCall {
+    let call_id = CallId::generate();
+    NewCall {
+        call_id,
+        op: op(),
+        record: CallRecordInit {
+            call_id: call_id.to_string(),
+            op_id: OP.to_owned(),
+            contract: "acme.orders.v1".to_owned(),
+            revision: 1,
+            content_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+                .to_owned(),
+            exchange_pattern: ExchangePattern::RequestResponse.into(),
+            policy: Some(PolicySnapshot {
+                dispatch: Dispatch::Unicast.into(),
+                delivery: Delivery::AtMostOnce.into(),
+                timeout_ms: 60_000,
+                result_retention_ms: 86_400_000,
+                ..PolicySnapshot::default()
+            }),
+            tenant: "tenant-a".to_owned(),
+            scope: "client-a".to_owned(),
+            client_id: "client-a".to_owned(),
+            request: b"the request".to_vec(),
+            forward: b"the forward".to_vec(),
+            metadata: b"the metadata".to_vec(),
+            caller_node: "caller-node".to_owned(),
+            ..CallRecordInit::default()
+        },
+        deadline: later(admitted_at, CALL_TIMEOUT),
+        dispatch_grace: DISPATCH_GRACE,
+        dedup: None,
+        quotas: Vec::new(),
+    }
+}
+
+async fn admitted(world: &World) -> CallId {
+    let call = new_call(world.backend_time());
+    let call_id = call.call_id;
+    world
+        .metered
+        .admit(call)
+        .await
+        .expect("the call is admitted");
+    call_id
+}
+
+fn registration(world: &World) -> Registration {
+    Registration {
+        reg_id: RegId::generate(),
+        session_id: SessionId::try_from("session-1").expect("a session id"),
+        node_id: world.node,
+        group: group(),
+        ops: vec![op()],
+        capacity: 4,
+        labels: BTreeMap::new(),
+        lease_ttl: Duration::from_secs(30),
+    }
+}
+
+/// A call a responder claimed: dispatched to the group, and claimed by its registration.
+async fn running(world: &World) -> AttemptRef {
+    let registration = registration(world);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let call_id = admitted(world).await;
+    world
+        .metered
+        .dispatch(
+            &call_id,
+            DispatchSpec {
+                target: Target::Group {
+                    branch: Branch::Unicast,
+                    group: group(),
+                },
+                attempt: AttemptNumber::FIRST,
+                queue_expires_at: later(world.backend_time(), Duration::from_secs(30)),
+                avoid_session: None,
+                collect: None,
+            },
+        )
+        .await
+        .expect("the call is dispatched");
+    let claimed = world
+        .metered
+        .claim_invocations(ClaimRequest {
+            claim_id: ClaimId::try_from("claim-1").expect("a claim id"),
+            reg_id: registration.reg_id,
+            session_id: registration.session_id,
+            node_id: registration.node_id,
+            max: 1,
+            lease_ttl: Duration::from_secs(30),
+        })
+        .await
+        .expect("the invocation is claimed");
+    claimed
+        .into_iter()
+        .next()
+        .expect("one invocation is claimed")
+        .attempt_ref
+}
+
+fn ok_result() -> AttemptResult {
+    AttemptResult::Ok {
+        result: Bytes::from_static(b"the response"),
+    }
+}
+
+fn cancel_request() -> CancelRequest {
+    CancelRequest {
+        reason: "caller gave up".to_owned(),
+        by: "client-a".to_owned(),
+    }
+}
+
+fn node_label(world: &World) -> String {
+    world.node.to_string()
+}
+
+#[tokio::test]
+async fn every_method_is_forwarded_and_timed_under_its_own_name() {
+    let world = world().await;
+
+    let called = call_every_method(&world.metered).await;
+
+    assert_eq!(called.len(), 42, "the port has 42 async methods");
+    for call in &called {
+        assert_eq!(
+            world.total(
+                "ostrel_backend_requests_seconds_count",
+                &[("method", call.method)]
+            ),
+            Some(1.0),
+            "{} is timed once",
+            call.method
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_method_answers_what_the_backend_it_wraps_answers() {
+    let world = world().await;
+    let bare = world_ahead_by(Duration::ZERO).await;
+
+    let through_the_wrapper = call_every_method(&world.metered).await;
+    let directly = call_every_method(bare.faulty).await;
+
+    let answers = |calls: &[ostrel_backend::conformance::MethodCall]| {
+        calls
+            .iter()
+            .map(|call| (call.method, call.result.is_ok()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(answers(&through_the_wrapper), answers(&directly));
+}
+
+#[tokio::test]
+async fn every_failed_method_is_counted_once_under_its_name() {
+    let world = world().await;
+
+    let called = call_every_method(&world.metered).await;
+
+    for call in called.iter().filter(|call| call.result.is_err()) {
+        assert_eq!(
+            world.total("ostrel_backend_errors_total", &[("method", call.method)]),
+            Some(1.0),
+            "{} failed once",
+            call.method
+        );
+    }
+    for call in called.iter().filter(|call| call.result.is_ok()) {
+        assert_eq!(
+            world.total("ostrel_backend_errors_total", &[("method", call.method)]),
+            None,
+            "{} did not fail",
+            call.method
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_capabilities_of_the_wrapped_backend_are_its_own() {
+    let world = world().await;
+
+    assert_eq!(
+        format!("{:?}", world.metered.capabilities()),
+        format!("{:?}", world.faulty.capabilities())
+    );
+}
+
+#[tokio::test]
+async fn a_method_that_failed_is_counted_by_the_kind_of_its_failure() {
+    let world = world().await;
+    world.faulty.faults().make_unavailable(1);
+
+    let answered = world.metered.now().await;
+
+    assert_eq!(
+        answered.map_err(|error| error.proves_not_executed()),
+        Err(true),
+        "the failure of the Backend is the caller's too"
+    );
+    assert_eq!(
+        world.total(
+            "ostrel_backend_errors_total",
+            &[("method", "now"), ("kind", "not_executed")]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        world.total(
+            "ostrel_backend_requests_seconds_count",
+            &[("method", "now")]
+        ),
+        Some(1.0),
+        "a failed call is timed too"
+    );
+}
+
+#[tokio::test]
+async fn a_call_cancelled_before_a_claim_is_counted_cancelled_with_the_time_it_lived() {
+    let world = world().await;
+    let call_id = admitted(&world).await;
+    world.advance(Duration::from_secs(2));
+
+    let cancelled = world
+        .metered
+        .cancel(CallSelector::CallId(call_id), cancel_request())
+        .await
+        .expect("the cancel is answered");
+
+    assert!(
+        matches!(cancelled, CancelResult::Finished { .. }),
+        "{cancelled:?}"
+    );
+    let node = node_label(&world);
+    let labels = [
+        ("op", OP),
+        ("outcome", "CANCELLED"),
+        ("node", node.as_str()),
+    ];
+    assert_eq!(
+        world.total(
+            "ostrel_calls_total",
+            &[
+                ("op", OP),
+                ("exchange_pattern", "REQUEST_RESPONSE"),
+                ("outcome", "CANCELLED")
+            ]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        world.total("ostrel_call_duration_seconds_sum", &labels),
+        Some(2.0)
+    );
+    assert_eq!(
+        world.total("ostrel_attempts_total", &[]),
+        None,
+        "no attempt ran"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_that_only_stops_a_running_attempt_does_not_finish_the_call() {
+    let world = world().await;
+    let attempt = running(&world).await;
+
+    let cancelled = world
+        .metered
+        .cancel(CallSelector::CallId(attempt.call_id), cancel_request())
+        .await
+        .expect("the cancel is answered");
+
+    assert!(
+        matches!(cancelled, CancelResult::Stopping { .. }),
+        "{cancelled:?}"
+    );
+    assert_eq!(world.total("ostrel_calls_total", &[]), None);
+    assert_eq!(world.total("ostrel_attempts_total", &[]), None);
+}
+
+#[tokio::test]
+async fn a_deadline_that_applied_counts_the_call_deadline_exceeded() {
+    let world = world().await;
+    let call_id = admitted(&world).await;
+    world.advance(CALL_TIMEOUT + Duration::from_secs(1));
+
+    let transition = world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::Deadline,
+            target: ResolveTarget::Call(call_id),
+            next: Next::Final,
+        })
+        .await
+        .expect("the resolution is answered");
+
+    assert_eq!(transition, Transition::Applied);
+    assert_eq!(
+        world.total(
+            "ostrel_calls_total",
+            &[("op", OP), ("outcome", "DEADLINE_EXCEEDED")]
+        ),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn a_resolution_that_did_not_apply_measures_nothing() {
+    let world = world().await;
+    let call_id = admitted(&world).await;
+
+    let transition = world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::Deadline,
+            target: ResolveTarget::Call(call_id),
+            next: Next::Final,
+        })
+        .await
+        .expect("the resolution is answered");
+
+    assert_eq!(transition, Transition::Stale, "the deadline is not due");
+    assert_eq!(world.total("ostrel_calls_total", &[]), None);
+}
+
+#[tokio::test]
+async fn a_transition_that_failed_measures_nothing() {
+    let world = world().await;
+    let call_id = admitted(&world).await;
+    world.faulty.faults().make_unavailable(1);
+
+    let cancelled = world
+        .metered
+        .cancel(CallSelector::CallId(call_id), cancel_request())
+        .await;
+
+    assert!(cancelled.is_err(), "the Backend was unavailable");
+    assert_eq!(world.total("ostrel_calls_total", &[]), None);
+}
+
+#[tokio::test]
+async fn a_result_the_backend_accepted_ends_the_attempt_and_the_call() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    world.advance(Duration::from_millis(250));
+
+    let completion = world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+
+    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert_eq!(
+        world.total(
+            "ostrel_attempts_total",
+            &[("op", OP), ("group", "payments"), ("outcome", "OK")]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        world.total("ostrel_calls_total", &[("op", OP), ("outcome", "OK")]),
+        Some(1.0)
+    );
+    assert_eq!(
+        world.total(
+            "ostrel_call_duration_seconds_sum",
+            &[("op", OP), ("outcome", "OK")]
+        ),
+        Some(0.25)
+    );
+}
+
+#[tokio::test]
+async fn a_result_that_arrives_after_the_final_one_is_not_measured_again() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the first result is answered");
+
+    let second = world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the second result is answered");
+
+    assert_ne!(second, Completion::Accepted { is_final: true });
+    assert_eq!(world.total("ostrel_calls_total", &[]), Some(1.0));
+    assert_eq!(world.total("ostrel_attempts_total", &[]), Some(1.0));
+}
+
+#[tokio::test]
+async fn an_attempt_whose_lease_was_lost_ends_with_no_result_and_so_does_its_call() {
+    let world = world().await;
+    let attempt = running(&world).await;
+
+    let transition = world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptLost,
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::Final,
+        })
+        .await
+        .expect("the resolution is answered");
+
+    assert_eq!(transition, Transition::Applied);
+    assert_eq!(
+        world.total(
+            "ostrel_attempts_total",
+            &[("group", "payments"), ("outcome", "RESPONDER_LOST")]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        world.total("ostrel_calls_total", &[("outcome", "RESPONDER_LOST")]),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn a_finish_the_nodes_clock_cannot_date_is_not_counted_but_the_attempt_that_ended_is() {
+    let world = world_ahead_by(Duration::from_secs(1)).await;
+    let attempt = running(&world).await;
+    world
+        .node_clock
+        .set(Ts::try_from(i64::MAX).expect("the largest backend time"))
+        .expect("the clock moves forward");
+
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+
+    assert_eq!(world.total("ostrel_attempts_total", &[]), Some(1.0));
+    assert_eq!(world.total("ostrel_calls_total", &[]), None);
+}
+
+#[tokio::test]
+async fn the_entries_a_reaper_claimed_are_counted_by_their_kind() {
+    let world = world().await;
+    admitted(&world).await;
+    world.advance(DISPATCH_GRACE + Duration::from_secs(1));
+
+    let claimed = world
+        .metered
+        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .await
+        .expect("the entries are claimed");
+
+    assert_eq!(claimed.len(), 1, "the call's dispatch watchdog is due");
+    assert_eq!(
+        world.total("ostrel_reaper_claims_total", &[("kind", "Dispatch")]),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn a_pass_that_found_nothing_due_counts_nothing() {
+    let world = world().await;
+
+    let claimed = world
+        .metered
+        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .await
+        .expect("the entries are claimed");
+
+    assert_eq!(claimed.len(), 0);
+    assert_eq!(world.total("ostrel_reaper_claims_total", &[]), None);
+}
