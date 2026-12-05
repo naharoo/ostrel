@@ -2382,3 +2382,35 @@ async fn a_call_queued_before_the_retry_continuations_completes_with_the_attempt
     let record = backend.call(&call.call_id).await.unwrap().unwrap();
     assert_eq!(record.outcome.map(|outcome| outcome.attempts), Some(1));
 }
+
+#[tokio::test]
+async fn an_invocation_queued_before_the_retry_continuations_is_claimed_by_any_session() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    backend.admit(call.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    let queued = scored(&redis, QUEUE).await;
+    let [(inv_id, _)] = queued.as_slice() else {
+        panic!("expected one queued invocation, got {queued:?}");
+    };
+    let _: () = redis
+        .admin()
+        .await
+        .hdel(format!("test:inv:{inv_id}"), "avoid_session")
+        .await
+        .unwrap();
+
+    let claimed = backend
+        .claim_invocations(claim_of(&r, "claim-of-an-old-invocation", 1))
+        .await
+        .unwrap();
+
+    assert_eq!(claimed.len(), 1);
+}

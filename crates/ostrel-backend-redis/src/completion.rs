@@ -1,9 +1,9 @@
-use ostrel_backend::types::{AppErrorBlobError, AttemptResult, Completion, Next};
+use ostrel_backend::types::{AppErrorBlobError, AttemptResult, Completion, Next, NextError};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::AttemptRef;
 use redis::Value;
 
-use crate::continuation::{Continuation, ContinuationError};
+use crate::continuation::Continuation;
 use crate::moved::moved;
 use crate::outcomes::ReportedResult;
 use crate::reply::Fields;
@@ -19,7 +19,7 @@ pub(crate) enum CompleteError {
     #[error(transparent)]
     AppError(#[from] AppErrorBlobError),
     #[error(transparent)]
-    Continuation(#[from] ContinuationError),
+    Continuation(#[from] NextError),
 }
 
 impl From<CompleteError> for BackendError {

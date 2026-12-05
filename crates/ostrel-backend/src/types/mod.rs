@@ -23,9 +23,9 @@ pub use calls::{
     Admission, AppErrorBlob, AppErrorBlobError, AttemptProgress, AttemptRecord, AttemptResult,
     AttemptState, BranchRecord, CallFilter, CallRecord, CallSelector, CallState, CallSummary,
     CancelMark, CancelRequest, CancelResult, ClaimRequest, CollectRule, Completion, DecidedOutcome,
-    DedupRecord, DedupRecordState, DedupRef, DedupSpec, DispatchSpec, Invocation, NewCall, Next,
-    QuotaCheck, Resolve, ResolveReason, ResolveTarget, StateFilter, StoppingMark, Target,
-    Transition,
+    DedupRecord, DedupRecordState, DedupRef, DedupSpec, DispatchSpec, Invocation,
+    MAX_BACKEND_TIME_MICROS, NewCall, Next, NextError, QuotaCheck, Resolve, ResolveReason,
+    ResolveTarget, StateFilter, StoppingMark, Target, Transition,
 };
 pub use capabilities::Capabilities;
 pub use contracts::{

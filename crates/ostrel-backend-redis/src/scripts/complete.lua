@@ -18,7 +18,8 @@ if not attempt then
   return {'gone'}
 end
 if attempt.record.accepted == identity then
-  return {'accepted', attempt.record.accepted_final, replayed(call, attempts, function(other) return other == attempt end)}
+  -- A result accepted before `accepted_final` was kept made its call final.
+  return {'accepted', attempt.record.accepted_final or '1', replayed(call, attempts, function(other) return other == attempt end)}
 end
 if call.outcome then
   return {'already_completed'}

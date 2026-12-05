@@ -1,10 +1,10 @@
-use ostrel_backend::types::{Next, Resolve, ResolveReason, ResolveTarget, Transition};
+use ostrel_backend::types::{Next, NextError, Resolve, ResolveReason, ResolveTarget, Transition};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptRef, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use redis::Value;
 
-use crate::continuation::{Continuation, ContinuationError};
+use crate::continuation::Continuation;
 use crate::error::{RedisBackendError, UnsupportedFeature};
 use crate::moved::moved;
 use crate::outcomes::{DecidedOutcome, DecidedOutcomeError};
@@ -37,7 +37,7 @@ pub(crate) enum ResolveError {
     #[error(transparent)]
     Outcome(#[from] DecidedOutcomeError),
     #[error(transparent)]
-    Continuation(#[from] ContinuationError),
+    Continuation(#[from] NextError),
 }
 
 impl From<ResolveError> for BackendError {

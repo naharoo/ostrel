@@ -227,3 +227,35 @@ fn a_failure_and_a_cancel_acknowledgement_have_no_size() {
 
     assert_eq!((failed.size(), AttemptResult::Cancelled.size()), (0, 0));
 }
+
+#[test]
+fn a_continuation_names_its_time_and_refuses_one_beyond_the_range() {
+    let at = |micros: i64| Ts::try_from(micros).unwrap();
+    let limit = at(MAX_BACKEND_TIME_MICROS);
+    let beyond = at(MAX_BACKEND_TIME_MICROS + 1);
+
+    assert_eq!(Next::Final.time(), None);
+    assert_eq!(Next::RetryAt(limit).time(), Some(limit));
+    assert_eq!(Next::StopAndRetryAt(limit).time(), Some(limit));
+    assert_eq!(
+        Next::Redeliver {
+            queue_expires_at: limit
+        }
+        .time(),
+        Some(limit)
+    );
+    assert_eq!(Next::RetryAt(limit).check_range(), Ok(()));
+    for next in [
+        Next::RetryAt(beyond),
+        Next::StopAndRetryAt(beyond),
+        Next::Redeliver {
+            queue_expires_at: beyond,
+        },
+    ] {
+        assert_eq!(
+            next.check_range(),
+            Err(NextError::BeyondTimeRange { at: beyond }),
+            "{next:?}"
+        );
+    }
+}

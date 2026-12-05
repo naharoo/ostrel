@@ -1,12 +1,11 @@
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AppErrorBlob, AttemptMove, AttemptPhase, CallMove, CallState, Made, Moved,
+    AppErrorBlob, AttemptMove, AttemptPhase, CallMove, CallState, Made, Moved, NextError,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
-use crate::continuation::ContinuationError;
 use crate::error::RedisBackendError;
 use crate::test_support::ts;
 
@@ -114,7 +113,7 @@ fn a_continuation_that_keeps_the_attempt_live_or_names_a_time_beyond_the_range_i
     );
     assert_eq!(
         Completing::new(&attempt, &ok(), &Next::RetryAt(beyond)).unwrap_err(),
-        CompleteError::Continuation(ContinuationError::BeyondTimeRange { at: beyond })
+        CompleteError::Continuation(NextError::BeyondTimeRange { at: beyond })
     );
 }
 

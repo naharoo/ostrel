@@ -8,7 +8,7 @@ use crate::reply::Fields;
 /// The largest integer a Lua number (a double) and a sorted-set score hold exactly: 2^53. Scripts compute
 /// times, sequences and revision numbers as Lua numbers, so Backend time, every ttl and the contracts
 /// sequence stay within it.
-pub(crate) const MAX_EXACT_INTEGER: i64 = 1 << 53;
+pub(crate) const MAX_EXACT_INTEGER: i64 = ostrel_backend::types::MAX_BACKEND_TIME_MICROS;
 
 /// Whether scripts hold `at` exactly, as a Lua number and a sorted-set score.
 pub(crate) fn is_within_time_range(at: Ts) -> bool {

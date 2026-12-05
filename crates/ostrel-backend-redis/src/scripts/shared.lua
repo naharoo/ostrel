@@ -302,6 +302,18 @@ local function take_slots(quotas, call_id, now)
   end
 end
 
+-- The number of the last attempt dispatched. A call written before `begun` was kept has none: it had dispatched the
+-- attempt it was on once it was past ADMITTED and WAITING, and it could not be in BACKOFF.
+local function attempts_begun(state, current_attempt, stored)
+  if stored then
+    return stored
+  end
+  if state == 'ADMITTED' or state == 'WAITING' or state == 'BACKOFF' then
+    return 0
+  end
+  return current_attempt
+end
+
 -- A unicast call as the transitions of its attempts read it, or nil if it is unknown or has expired by `now`.
 local function load_call(call_id, now)
   local call = keys.call(call_id)
@@ -319,7 +331,7 @@ local function load_call(call_id, now)
     inv = f[11], group = f[12], pending = decoded(f[13]), outcome = decoded(f[14]), dedup = f[16] or nil,
     dedup_window = tonumber(f[17]), max_cached = tonumber(f[18]), admitted_at = tonumber(f[19]),
     wait_until = tonumber(f[20]), retries = tonumber(f[21]) or 0, redeliveries = tonumber(f[22]) or 0,
-    begun = tonumber(f[23]) or 0}
+    begun = attempts_begun(f[9], tonumber(f[10]), tonumber(f[23]))}
 end
 
 -- The claimed attempts of the call, oldest first, each `{number, record}` with its record decoded.
@@ -570,6 +582,7 @@ end
 local function back_off(call, at)
   local following, retries = call.current_attempt + 1, call.retries + 1
   redis.call('HSET', call.key, 'state', 'BACKOFF', branch_field(UNICAST, 'state'), 'BACKOFF',
+    branch_field(UNICAST, 'begun'), digits(call.begun),
     branch_field(UNICAST, 'current_attempt'), digits(following), branch_field(UNICAST, 'retries'), digits(retries))
   redis.call('ZREM', keys.expiry('Dispatch'), call.id)
   redis.call('ZREM', keys.expiry('Wait'), call.id)
