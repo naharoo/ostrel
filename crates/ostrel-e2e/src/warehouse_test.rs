@@ -1,6 +1,5 @@
 use ostrel_sdk::{DeclaredReply, Handled};
 use ostrel_testkit::shipping_contract::pb as shipping;
-use prost::Message as _;
 
 use super::*;
 

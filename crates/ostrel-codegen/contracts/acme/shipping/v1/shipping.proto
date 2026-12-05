@@ -1,0 +1,35 @@
+// A third example contract whose ops set no idempotency key, which a node of this release serves: one op
+// with a declared error, and one pinned to the group a caller names. It is generated with the same
+// generator as the contract of the golden stub.
+
+syntax = "proto3";
+
+package acme.shipping.v1;
+
+import "ostrel/options.proto";
+
+message Parcel {
+  string parcel_id = 1;
+}
+
+message Label {
+  string number = 1;
+}
+
+message CarrierUnavailable {
+  string carrier = 1;
+}
+
+service Shipments {
+  rpc Dispatch(Parcel) returns (Label) {
+    option (ostrel.op) = {
+      errors: ["acme.shipping.v1.CarrierUnavailable"]
+    };
+  }
+
+  rpc Route(Parcel) returns (Label) {
+    option (ostrel.op) = {
+      group_selection: {mode: TARGETED}
+    };
+  }
+}
