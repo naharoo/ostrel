@@ -354,6 +354,21 @@ async fn stopping_a_responder_that_could_not_register_answers_why_it_ended() -> 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_nodes_in_one_process_each_serve_their_own_metrics() -> TestResult {
+    let (first, second) = tokio::join!(Node::start(), Node::start());
+    let (first, second) = (first?, second?);
+
+    for node in [&first, &second] {
+        let scraped = reqwest::get(format!("http://{}/metrics", node.ports().ops)).await?;
+        assert_eq!(scraped.status().as_u16(), 200);
+        assert!(scraped.text().await?.contains("ostrel_build_info"));
+    }
+    first.shutdown().await?;
+    second.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_nobody_serves_ends_no_responders_once_the_dispatch_grace_has_passed() -> TestResult
 {
     let (node, clock) = Node::start_with_manual_clock().await?;
