@@ -1,0 +1,675 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use ostrel_proto::identifiers::GroupName;
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+
+use super::*;
+
+const OP: &str = "acme.orders.v1.Orders/Create";
+
+/// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
+/// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
+const TABLE: [(&str, &str, &[&str], bool); 22] = [
+    (
+        "ostrel_calls_total",
+        "counter",
+        &["op", "exchange_pattern", "outcome", "node"],
+        true,
+    ),
+    (
+        "ostrel_call_duration_seconds",
+        "histogram",
+        &["op", "outcome", "node"],
+        true,
+    ),
+    (
+        "ostrel_admission_duration_seconds",
+        "histogram",
+        &["op", "node"],
+        true,
+    ),
+    (
+        "ostrel_attempts_total",
+        "counter",
+        &["op", "group", "outcome", "node"],
+        true,
+    ),
+    (
+        "ostrel_redeliveries_total",
+        "counter",
+        &["op", "group", "node"],
+        false,
+    ),
+    (
+        "ostrel_retries_total",
+        "counter",
+        &["op", "outcome", "node"],
+        false,
+    ),
+    ("ostrel_calls_in_flight", "gauge", &["op"], false),
+    ("ostrel_queue_depth", "gauge", &["op", "group"], false),
+    ("ostrel_registrations", "gauge", &["op", "group"], false),
+    (
+        "ostrel_responder_free_credits",
+        "gauge",
+        &["op", "group"],
+        false,
+    ),
+    (
+        "ostrel_stream_items_total",
+        "counter",
+        &["op", "direction", "node"],
+        false,
+    ),
+    (
+        "ostrel_dedup_total",
+        "counter",
+        &["op", "result", "node"],
+        false,
+    ),
+    (
+        "ostrel_throttled_total",
+        "counter",
+        &["op", "quota", "node"],
+        false,
+    ),
+    (
+        "ostrel_deprecated_calls_total",
+        "counter",
+        &["op", "node"],
+        true,
+    ),
+    ("ostrel_connections", "gauge", &["listener", "node"], false),
+    ("ostrel_sessions", "gauge", &["node"], false),
+    (
+        "ostrel_auth_failures_total",
+        "counter",
+        &["surface", "reason", "node"],
+        false,
+    ),
+    (
+        "ostrel_backend_requests_seconds",
+        "histogram",
+        &["method", "node"],
+        true,
+    ),
+    (
+        "ostrel_backend_errors_total",
+        "counter",
+        &["method", "kind", "node"],
+        true,
+    ),
+    (
+        "ostrel_reaper_claims_total",
+        "counter",
+        &["kind", "node"],
+        true,
+    ),
+    ("ostrel_registry_invalid_ops", "gauge", &["node"], true),
+    (
+        "ostrel_kms_requests_total",
+        "counter",
+        &["operation", "outcome", "node"],
+        false,
+    ),
+];
+
+/// `ostrel_build_info`, which the table lists last.
+const BUILD_INFO: (&str, &str, &[&str]) = (
+    "ostrel_build_info",
+    "gauge",
+    &["version", "protocol", "node"],
+);
+
+/// The labels the metrics spec and the decision on auxiliary labels allow on any metric.
+const ALLOWED_LABELS: [&str; 16] = [
+    "op",
+    "group",
+    "exchange_pattern",
+    "outcome",
+    "node",
+    "direction",
+    "result",
+    "quota",
+    "listener",
+    "kind",
+    "method",
+    "surface",
+    "reason",
+    "operation",
+    "version",
+    "protocol",
+];
+
+/// What identifies one call, one caller or one user, and so never labels a metric.
+const FORBIDDEN_LABELS: [&str; 10] = [
+    "trace_id",
+    "span_id",
+    "call_id",
+    "client_id",
+    "client",
+    "tenant",
+    "user",
+    "subject",
+    "idempotency_key",
+    "attempt",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+struct Sample {
+    name: String,
+    labels: BTreeMap<String, String>,
+    value: f64,
+}
+
+/// An exposition read back: the type each metric declared and every sample.
+#[derive(Debug, Default)]
+struct Exposed {
+    types: BTreeMap<String, String>,
+    samples: Vec<Sample>,
+}
+
+fn labels_of(inside: &str) -> BTreeMap<String, String> {
+    let mut labels = BTreeMap::new();
+    let mut rest = inside;
+    while let Some((name, after_name)) = rest.split_once("=\"") {
+        let (value, after_value) = after_name.split_once('"').expect("a closing quote");
+        labels.insert(name.to_owned(), value.to_owned());
+        rest = after_value.strip_prefix(',').unwrap_or(after_value);
+    }
+    labels
+}
+
+fn exposed(text: &str) -> Exposed {
+    let mut read = Exposed::default();
+    for line in text.lines() {
+        if let Some(declared) = line.strip_prefix("# TYPE ") {
+            let (name, kind) = declared.split_once(' ').expect("a name and a type");
+            read.types.insert(name.to_owned(), kind.to_owned());
+        } else if !line.starts_with('#') && !line.is_empty() {
+            let (series, value) = line.rsplit_once(' ').expect("a series and a value");
+            let (name, labels) = match series.split_once('{') {
+                Some((name, labelled)) => (
+                    name,
+                    labels_of(labelled.strip_suffix('}').expect("a closing brace")),
+                ),
+                None => (series, BTreeMap::new()),
+            };
+            read.samples.push(Sample {
+                name: name.to_owned(),
+                labels,
+                value: value.parse().expect("a number"),
+            });
+        }
+    }
+    read
+}
+
+impl Exposed {
+    /// The label names of every sample of the metric declared as `name`, without the bucket bound.
+    fn label_names(&self, name: &str) -> BTreeSet<String> {
+        self.samples
+            .iter()
+            .filter(|sample| {
+                sample.name == name
+                    || ["_bucket", "_sum", "_count"]
+                        .iter()
+                        .any(|suffix| sample.name == format!("{name}{suffix}"))
+            })
+            .flat_map(|sample| sample.labels.keys().cloned())
+            .filter(|label| label != "le")
+            .collect()
+    }
+
+    /// The value of the one sample called `name` that carries every one of `labels`.
+    fn value(&self, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
+        let found: Vec<&Sample> = self
+            .samples
+            .iter()
+            .filter(|sample| {
+                sample.name == name
+                    && labels.iter().all(|(key, value)| {
+                        sample.labels.get(*key).map(String::as_str) == Some(*value)
+                    })
+            })
+            .collect();
+        match found.as_slice() {
+            [only] => Some(only.value),
+            _ => None,
+        }
+    }
+}
+
+fn node() -> NodeId {
+    NodeId::generate()
+}
+
+fn build() -> BuildInfo<'static> {
+    BuildInfo {
+        version: "1.2.3",
+        protocol: "ostrel.gateway.v1",
+    }
+}
+
+fn metrics_of(node: NodeId) -> Metrics {
+    Metrics::new(node, true, &build())
+}
+
+fn op() -> OpId {
+    OP.parse().expect("an op id")
+}
+
+fn finished(outcome: OutcomeCode) -> CallFinished {
+    CallFinished {
+        op: op(),
+        exchange_pattern: ExchangePattern::RequestResponse,
+        outcome,
+        duration: Duration::from_millis(250),
+    }
+}
+
+fn ended(outcome: OutcomeCode) -> AttemptEnded {
+    AttemptEnded {
+        op: op(),
+        group: GroupName::try_from("payments").expect("a group name"),
+        outcome,
+    }
+}
+
+fn failing(kind: &str) -> BackendError {
+    let source = || kind.to_owned().into();
+    match kind {
+        "not_executed" => BackendError::NotExecuted { source: source() },
+        "ambiguous" => BackendError::Ambiguous { source: source() },
+        "conflict" => BackendError::Conflict {
+            detail: kind.to_owned(),
+        },
+        "invalid" => BackendError::Invalid {
+            detail: kind.to_owned(),
+        },
+        _ => BackendError::Internal { source: source() },
+    }
+}
+
+/// A node that has measured one of everything it measures.
+fn measured() -> (Metrics, NodeId) {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.admission_observed(&op(), Duration::from_millis(5));
+    metrics.deprecated_call_admitted(&op());
+    metrics.call_finished(&finished(OutcomeCode::Ok));
+    metrics.attempt_ended(&ended(OutcomeCode::Ok));
+    metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
+    metrics.backend_request(
+        "admit",
+        Duration::from_millis(3),
+        Some(&failing("ambiguous")),
+    );
+    metrics.set_registry_invalid_ops(1);
+    (metrics, node)
+}
+
+#[test]
+fn the_exposition_is_the_text_format_a_scraper_reads() {
+    assert_eq!(CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8");
+}
+
+#[test]
+fn every_shipped_metric_has_the_name_type_and_labels_of_the_spec_table() {
+    let (metrics, _node) = measured();
+
+    let read = exposed(&metrics.render());
+
+    for (name, kind, labels, shipped) in
+        TABLE
+            .iter()
+            .copied()
+            .chain([(BUILD_INFO.0, BUILD_INFO.1, BUILD_INFO.2, true)])
+    {
+        if !shipped {
+            assert_eq!(read.types.get(name), None, "{name} is not shipped");
+            continue;
+        }
+        assert_eq!(
+            read.types.get(name).map(String::as_str),
+            Some(kind),
+            "the type of {name}"
+        );
+        let expected: BTreeSet<String> = labels.iter().map(|label| (*label).to_owned()).collect();
+        assert_eq!(read.label_names(name), expected, "the labels of {name}");
+    }
+}
+
+#[test]
+fn nothing_is_exposed_that_the_spec_table_does_not_list() {
+    let (metrics, _node) = measured();
+
+    let read = exposed(&metrics.render());
+
+    let listed: BTreeSet<&str> = TABLE
+        .iter()
+        .map(|row| row.0)
+        .chain([BUILD_INFO.0])
+        .collect();
+    for name in read.types.keys() {
+        assert!(listed.contains(name.as_str()), "{name} is not in the table");
+    }
+}
+
+#[test]
+fn no_metric_carries_a_label_outside_the_allowed_set_or_one_that_identifies_a_call() {
+    let (metrics, _node) = measured();
+
+    let read = exposed(&metrics.render());
+
+    for sample in &read.samples {
+        for label in sample.labels.keys().filter(|label| *label != "le") {
+            assert!(
+                ALLOWED_LABELS.contains(&label.as_str()),
+                "{label} on {} is not an allowed label",
+                sample.name
+            );
+            assert!(
+                !FORBIDDEN_LABELS.contains(&label.as_str()),
+                "{label} on {} identifies a call, a caller or a user",
+                sample.name
+            );
+        }
+    }
+}
+
+#[test]
+fn every_sample_carries_the_node_it_was_measured_on() {
+    let (metrics, node) = measured();
+
+    let read = exposed(&metrics.render());
+
+    assert!(!read.samples.is_empty());
+    for sample in &read.samples {
+        assert_eq!(
+            sample.labels.get("node").map(String::as_str),
+            Some(node.to_string().as_str()),
+            "{}",
+            sample.name
+        );
+    }
+}
+
+#[test]
+fn a_finished_call_is_counted_by_op_pattern_and_outcome_and_timed_by_op_and_outcome() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.call_finished(&finished(OutcomeCode::Ok));
+    metrics.call_finished(&finished(OutcomeCode::Ok));
+    metrics.call_finished(&finished(OutcomeCode::DeadlineExceeded));
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_calls_total",
+            &[
+                ("op", OP),
+                ("exchange_pattern", "REQUEST_RESPONSE"),
+                ("outcome", "OK"),
+                ("node", &node)
+            ]
+        ),
+        Some(2.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_calls_total",
+            &[("outcome", "DEADLINE_EXCEEDED"), ("node", &node)]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_call_duration_seconds_count",
+            &[("op", OP), ("outcome", "OK"), ("node", &node)]
+        ),
+        Some(2.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_call_duration_seconds_sum",
+            &[("op", OP), ("outcome", "OK"), ("node", &node)]
+        ),
+        Some(0.5)
+    );
+}
+
+#[test]
+fn an_ended_attempt_is_counted_by_op_group_and_outcome() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.attempt_ended(&ended(OutcomeCode::ResponderLost));
+
+    let read = exposed(&metrics.render());
+
+    assert_eq!(
+        read.value(
+            "ostrel_attempts_total",
+            &[
+                ("op", OP),
+                ("group", "payments"),
+                ("outcome", "RESPONDER_LOST"),
+                ("node", &node.to_string())
+            ]
+        ),
+        Some(1.0)
+    );
+}
+
+#[test]
+fn the_group_label_is_left_out_where_the_config_turns_it_off() {
+    let node = node();
+    let metrics = Metrics::new(node, false, &build());
+    metrics.attempt_ended(&ended(OutcomeCode::Ok));
+    metrics.attempt_ended(&AttemptEnded {
+        group: GroupName::try_from("shipping").expect("a group name"),
+        ..ended(OutcomeCode::Ok)
+    });
+
+    let read = exposed(&metrics.render());
+
+    let expected: BTreeSet<String> = ["op", "outcome", "node"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(read.label_names("ostrel_attempts_total"), expected);
+    assert_eq!(
+        read.value(
+            "ostrel_attempts_total",
+            &[("op", OP), ("outcome", "OK"), ("node", &node.to_string())]
+        ),
+        Some(2.0),
+        "both groups count under the one series"
+    );
+}
+
+#[test]
+fn an_admission_is_timed_by_op() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.admission_observed(&op(), Duration::from_millis(5));
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_admission_duration_seconds_count",
+            &[("op", OP), ("node", &node)]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_admission_duration_seconds_sum",
+            &[("op", OP), ("node", &node)]
+        ),
+        Some(0.005)
+    );
+}
+
+#[test]
+fn a_deprecated_call_is_counted_by_op() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.deprecated_call_admitted(&op());
+    metrics.deprecated_call_admitted(&op());
+
+    let read = exposed(&metrics.render());
+
+    assert_eq!(
+        read.value(
+            "ostrel_deprecated_calls_total",
+            &[("op", OP), ("node", &node.to_string())]
+        ),
+        Some(2.0)
+    );
+}
+
+#[test]
+fn reaper_claims_add_the_entries_a_pass_claimed_under_the_name_of_their_kind() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
+    metrics.reaper_claimed(ExpiryKind::Dispatch, 1);
+    metrics.reaper_claimed(ExpiryKind::AttemptLease, 4);
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_reaper_claims_total",
+            &[("kind", "Dispatch"), ("node", &node)]
+        ),
+        Some(3.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_reaper_claims_total",
+            &[("kind", "AttemptLease"), ("node", &node)]
+        ),
+        Some(4.0)
+    );
+}
+
+#[test]
+fn a_pass_that_claimed_nothing_adds_no_series() {
+    let metrics = metrics_of(node());
+    metrics.reaper_claimed(ExpiryKind::Queue, 0);
+
+    let read = exposed(&metrics.render());
+
+    assert_eq!(
+        read.samples
+            .iter()
+            .filter(|sample| sample.name == "ostrel_reaper_claims_total")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn a_backend_request_is_timed_by_method_and_a_failure_is_counted_by_its_kind() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.backend_request("admit", Duration::from_millis(30), None);
+    for kind in [
+        "not_executed",
+        "ambiguous",
+        "conflict",
+        "invalid",
+        "internal",
+    ] {
+        metrics.backend_request("admit", Duration::from_millis(1), Some(&failing(kind)));
+    }
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_backend_requests_seconds_count",
+            &[("method", "admit"), ("node", &node)]
+        ),
+        Some(6.0),
+        "a failed request is timed too"
+    );
+    for kind in [
+        "not_executed",
+        "ambiguous",
+        "conflict",
+        "invalid",
+        "internal",
+    ] {
+        assert_eq!(
+            read.value(
+                "ostrel_backend_errors_total",
+                &[("method", "admit"), ("kind", kind), ("node", &node)]
+            ),
+            Some(1.0),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_backend_request_that_succeeded_counts_no_error() {
+    let metrics = metrics_of(node());
+    metrics.backend_request("now", Duration::from_millis(1), None);
+
+    let read = exposed(&metrics.render());
+
+    assert_eq!(
+        read.samples
+            .iter()
+            .filter(|sample| sample.name == "ostrel_backend_errors_total")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn the_invalid_ops_of_the_registry_are_a_gauge_that_follows_the_last_value_set() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.set_registry_invalid_ops(3);
+    metrics.set_registry_invalid_ops(1);
+
+    let read = exposed(&metrics.render());
+
+    assert_eq!(
+        read.value(
+            "ostrel_registry_invalid_ops",
+            &[("node", &node.to_string())]
+        ),
+        Some(1.0)
+    );
+}
+
+#[test]
+fn the_build_info_gauge_is_one_for_this_nodes_version_and_protocol() {
+    let node = node();
+    let metrics = metrics_of(node);
+
+    let read = exposed(&metrics.render());
+
+    assert_eq!(
+        read.value(
+            "ostrel_build_info",
+            &[
+                ("version", "1.2.3"),
+                ("protocol", "ostrel.gateway.v1"),
+                ("node", &node.to_string())
+            ]
+        ),
+        Some(1.0)
+    );
+}
