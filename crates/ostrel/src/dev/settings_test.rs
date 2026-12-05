@@ -1,5 +1,5 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ostrel_config::{AuthzDefaults, BackendConfig, BackendKind, ConfigDuration, SecretSource};
 
@@ -46,14 +46,36 @@ fn nothing() -> SecretSource<'static> {
     }
 }
 
-fn file(name: &str, yaml: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("ostrel-dev-settings-{name}.yaml"));
+/// A config file in the temp directory that no other process or test shares, removed with the fixture.
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_file(&self.0);
+    }
+}
+
+fn fixture_path(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "ostrel-dev-settings-{}-{name}.yaml",
+        std::process::id()
+    ))
+}
+
+fn file(name: &str, yaml: &str) -> Fixture {
+    let path = fixture_path(name);
     std::fs::write(&path, yaml).expect("the fixture is written");
-    path
+    Fixture(path)
 }
 
 fn settings_of(name: &str, yaml: &str) -> DevSettings {
-    DevSettings::from_file(&file(name, yaml)).expect("the fixture's settings load")
+    DevSettings::from_file(file(name, yaml).path()).expect("the fixture's settings load")
 }
 
 fn binds(settings: &DevSettings) -> Vec<String> {
@@ -146,7 +168,7 @@ fn a_config_file_keeps_everything_but_its_backend_and_its_auth() {
     );
     assert_eq!(
         settings.source,
-        ConfigSource::File(file("production", PRODUCTION))
+        ConfigSource::File(fixture_path("production"))
     );
 }
 
@@ -297,12 +319,13 @@ fn a_config_file_that_cannot_be_read_is_refused_as_config_check_refuses_it() {
 
 #[test]
 fn a_config_file_with_a_key_dev_mode_would_need_is_refused_as_config_check_refuses_it() {
-    let path = file("dev-key", &format!("dev: true\n{PRODUCTION}"));
-    let as_check_refuses_it = config_check::checked(&path, Secrets::Skip, &nothing())
+    let fixture = file("dev-key", &format!("dev: true\n{PRODUCTION}"));
+    let path = fixture.path();
+    let as_check_refuses_it = config_check::checked(path, Secrets::Skip, &nothing())
         .err()
         .map(|problems| problems.to_string());
 
-    let refused = DevSettings::from_file(&path).err();
+    let refused = DevSettings::from_file(path).err();
 
     assert!(as_check_refuses_it.is_some());
     assert_eq!(
@@ -324,7 +347,7 @@ listeners:
 
 #[test]
 fn a_bind_that_is_not_loopback_is_refused_with_the_key_that_sets_it() {
-    let refused = DevSettings::from_file(&file("open", OPEN)).err();
+    let refused = DevSettings::from_file(file("open", OPEN).path()).err();
 
     assert_eq!(
         refused.map(|refusal| refusal.to_string()),
@@ -357,7 +380,7 @@ ops:
   bind: 127.0.0.1:9090
 ";
 
-    let refused = DevSettings::from_file(&file("half-open", yaml)).err();
+    let refused = DevSettings::from_file(file("half-open", yaml).path()).err();
 
     assert_eq!(
         refused.map(|refusal| refusal.to_string()),
