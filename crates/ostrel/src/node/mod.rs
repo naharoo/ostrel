@@ -149,9 +149,8 @@ pub async fn dev(
 
 /// Runs a node until `shutdown` resolves, then drains it.
 ///
-/// The steps are [§6.4](../../../docs/spec/06-deployment-runtime.md)'s, in order: the config, the secrets,
-/// the Backend and its layout, the node's lease, the contracts, the housekeeping, then the ports, then
-/// ready. Anything a node cannot do it aborts on, because a node that answers on some of its ports is worse
+/// The steps are the startup sequence of the deployment-runtime spec, in order: the config, the secrets, the
+/// Backend and its layout, the node's lease, the contracts, the housekeeping, then the ports, then ready. Anything a node cannot do it aborts on, because a node that answers on some of its ports is worse
 /// than one that is not there.
 #[expect(
     clippy::too_many_lines,
@@ -428,7 +427,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     );
     let sweepers = Sweepers::new(backend, &config.housekeeping, IntervalJitter::UNIFORM);
     let [
-        lease_kind,
+        node_lease,
         dispatch,
         attempt_lease,
         stop_grace,
@@ -437,7 +436,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     ] = Reapers::KINDS;
     let reaping = async {
         tokio::join!(
-            reapers.run_until(lease_kind, stop.clone().signal()),
+            reapers.run_until(node_lease, stop.clone().signal()),
             reapers.run_until(dispatch, stop.clone().signal()),
             reapers.run_until(attempt_lease, stop.clone().signal()),
             reapers.run_until(stop_grace, stop.clone().signal()),
