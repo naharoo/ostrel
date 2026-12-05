@@ -29,6 +29,7 @@ mod moves;
 mod nodes;
 mod notifications;
 mod progress;
+mod quotas;
 #[cfg(test)]
 mod recording_backend;
 mod resolution;
@@ -163,6 +164,17 @@ pub use progress::{
     f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
     f44_progress_of_an_ended_attempt_is_gone, f105_only_progress_reports_rearm_the_progress_entry,
     f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
+};
+pub use quotas::{
+    f18_a_rate_quota_admits_exactly_its_burst_under_50_parallel_admits,
+    f19_a_concurrency_slot_is_released_when_its_call_is_terminal,
+    f20_a_concurrency_slot_of_a_missing_or_terminal_call_is_pruned_and_never_released_by_time,
+    f21_a_throttled_admit_writes_nothing_and_a_later_refusal_leaves_the_earlier_quotas_unconsumed,
+    f23_a_dedup_attach_consumes_rate_and_not_concurrency,
+    f146_a_rate_quota_follows_gcra_exactly_at_the_burst_and_the_steady_rate,
+    f147_admit_rejects_quota_terms_it_cannot_enforce,
+    f148_a_lost_answer_never_consumes_a_quota_twice,
+    f149_sweep_deletes_the_rate_state_that_cannot_throttle_any_more,
 };
 pub use resolution::{
     f40_a_resolution_whose_target_has_moved_on_is_stale,
@@ -308,6 +320,15 @@ macro_rules! run_conformance {
             f143_dedup_record_reads_the_record_of_an_op_scope_and_key_and_sweep_deletes_the_expired,
             f144_a_lost_answer_and_a_duplicated_admit_make_one_call,
             f145_a_completed_record_attaches_with_its_cached_flag_by_the_size_of_the_result,
+            f18_a_rate_quota_admits_exactly_its_burst_under_50_parallel_admits,
+            f19_a_concurrency_slot_is_released_when_its_call_is_terminal,
+            f20_a_concurrency_slot_of_a_missing_or_terminal_call_is_pruned_and_never_released_by_time,
+            f21_a_throttled_admit_writes_nothing_and_a_later_refusal_leaves_the_earlier_quotas_unconsumed,
+            f23_a_dedup_attach_consumes_rate_and_not_concurrency,
+            f146_a_rate_quota_follows_gcra_exactly_at_the_burst_and_the_steady_rate,
+            f147_admit_rejects_quota_terms_it_cannot_enforce,
+            f148_a_lost_answer_never_consumes_a_quota_twice,
+            f149_sweep_deletes_the_rate_state_that_cannot_throttle_any_more,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
