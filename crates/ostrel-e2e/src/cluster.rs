@@ -267,6 +267,26 @@ impl Cluster {
         .await
     }
 
+    /// A client of the gateway at `endpoint`, such as a relay's, which asks `node` for its tokens, since a
+    /// relay serves none.
+    pub async fn client_through(
+        &self,
+        endpoint: &str,
+        node: usize,
+    ) -> Result<Client, ClusterError> {
+        let secret = ClientSecret::try_from(self.secret_of(CLIENT_ID)?).map_err(io_error)?;
+        let client_id: ClientId = CLIENT_ID.parse().map_err(io_error)?;
+        let gateway: Endpoint = endpoint.parse().map_err(io_error)?;
+        let tokens: Endpoint = self.node(node).data_endpoint().parse().map_err(io_error)?;
+        Ok(Client::connect(&Config {
+            token_endpoint: tokens.serving_tokens(),
+            endpoint: gateway,
+            credentials: Credentials::ClientSecret { client_id, secret },
+            certificate_authority: None,
+        })
+        .await?)
+    }
+
     async fn connect(endpoint: &str, credentials: Credentials) -> Result<Client, ClusterError> {
         let endpoint: Endpoint = endpoint.parse().map_err(io_error)?;
         Ok(Client::connect(&Config {
