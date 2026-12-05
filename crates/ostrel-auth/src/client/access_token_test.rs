@@ -159,6 +159,17 @@ fn issue_writes_the_rfc9068_claims_and_the_client_labels() {
 }
 
 #[test]
+fn a_token_issued_part_way_into_a_second_lives_at_least_the_lifetime_it_reports() {
+    let now = at(NOW) + Duration::from_millis(400);
+
+    let issued = issue_at(&tokens(), &billing_registry(), now);
+
+    assert_eq!(issued.expires_in, Duration::from_mins(15));
+    assert_eq!(issued.expires_at, at(NOW + 901));
+    assert!(issued.expires_at.duration_since(now).unwrap() >= issued.expires_in);
+}
+
+#[test]
 fn issue_reports_the_lifetime_of_the_token() {
     let issued = issue();
     assert_eq!(issued.expires_in, Duration::from_mins(15));
