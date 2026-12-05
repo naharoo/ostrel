@@ -1,6 +1,6 @@
 # 0097. A transition says what it made, and a registration names its owner
 
-- Status: Accepted. Amends [0085](0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md)
+- Status: Accepted. Amends [0085](0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md). Amended by [0102](0102-a-call-waits-for-a-responder-by-a-wait-entry-the-backend-expires-and-never-decides.md)
 - Date: 2026-12-05
 
 ## Context

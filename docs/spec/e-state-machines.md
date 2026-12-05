@@ -8,7 +8,7 @@
 | ADMITTED | no members & W>0 (AMO unicast, any broadcast) → `wait` | WAITING |
 | ADMITTED / WAITING | `dispatch` (node, or `Dispatch`/`Wait` reaper) | QUEUED |
 | ADMITTED / WAITING | pre-claim `NO_RESPONDERS`/`OVERLOADED` → [§13.3](13-retries-redelivery.md) | BACKOFF (retry) or COMPLETED |
-| WAITING | `Wait` expiry: members → dispatch; none & before wait_until → reschedule; else pre-claim outcome | QUEUED / WAITING / BACKOFF / COMPLETED |
+| WAITING | `Wait` expiry: members → dispatch; none & before wait_until → reschedule (`wait`); else `resolve(WaitExpired)` at or after `wait_until` and before the deadline → pre-claim outcome | QUEUED / WAITING / BACKOFF / COMPLETED |
 | QUEUED | `claim` (current attempt, non-terminal only) | RUNNING |
 | QUEUED | `Queue` expiry → [§13.3](13-retries-redelivery.md) | BACKOFF or COMPLETED(OVERLOADED/NO_RESPONDERS) |
 | RUNNING | `complete` winning `OK`/declared error | COMPLETED |

@@ -73,8 +73,11 @@ pub trait Backend: Send + Sync + 'static {
         // `made` is Made::New for the admission this request made and Made::Replay for a call id sent again;
         // an Attached or Conflict answer is kept until the deadline of the call it answered, to be replayed
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition>;
-        // ADMITTED → WAITING, or WAITING → WAITING (re-schedule, stale-checked);
-        // Wait expiry at recheck_at.unwrap_or(until); removes Dispatch entry
+        // ADMITTED → WAITING, or WAITING → WAITING (re-schedule, stale-checked); the call keeps `until` as its
+        // `wait_until`; Wait expiry at recheck_at.unwrap_or(until); removes Dispatch entry
+        // Transition::Applied(Moved) | Stale (unknown, expired or in another state); the same `until` and due time
+        // sent again for a waiting call is a replay (moved.made = Replay), anything else a new re-schedule, also while
+        // a reaper holds the entry. A re-check after `until`, or an `until` after the call's deadline → Invalid
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
         // per-branch precondition: call not terminal/cancelled and target branch(es) ∈ {ADMITTED, WAITING, BACKOFF}
         // (the call itself may be RUNNING when retrying one broadcast branch). → QUEUED.
@@ -105,6 +108,8 @@ pub trait Backend: Send + Sync + 'static {
         // node/reaper-produced outcomes, each with core-computed Next:
         // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, WaitExpired, Deadline,
         //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, Fail{outcome}}
+        //   WaitExpired targets a call and takes Next::Final: once Backend time has reached its `wait_until` and is
+        //   before its deadline, a WAITING call completes NO_RESPONDERS, executed NO; otherwise Stale
         //   QueueExpired carries the core's OVERLOADED or NO_RESPONDERS (§11.5 step 4), so `next` can depend on it
         //   + target (attempt ref or call/branch)
         //   + Next::{Final, RetryAt, Redeliver{queue_expires_at}, Stop{pending_outcome}, StopAndRetryAt}
@@ -229,7 +234,7 @@ pub enum AttemptPhase { Running, Stopping, Ended }
 - `Made::New`: this request made the change. `CallMove` names the state the call left and the state it entered (equal while a running call has an attempt start stopping), with the call's final `outcome` once it is `COMPLETED`; an `AttemptMove` is listed for each attempt that ended or began stopping, with its own `outcome` once it ended. An attempt that was queued and never claimed moves no attempt.
 - `Made::Replay`: an earlier send of the same request had made the change, so nothing moved now: every state a replay names is the state the call and its attempts are in, and the attempts it lists are the ones the request concerned (an exact `complete` replay lists its attempt, a repeated `cancel` of a running call lists the stopping attempts, a repeated `cancel` of a finished call lists none). A replay is what a transition whose answer was lost reports when it is sent again.
 - Only the identity of a request that the Backend can recognise is a replay: an `admit` by `call_id` and a `complete` by attempt and result, a `cancel` that finds its flag set or its call finished. A `dispatch` or `resolve` sent again finds its precondition gone and is `Stale`, as before; only the answer to its first send says what it made.
-- A node counts each call and attempt outcome once, when it reads `Made::New` with an `outcome`. `wait`, `claim_invocations`, `progress` and `register` report no move: none of them ends an attempt or a call.
+- A node counts each call and attempt outcome once, when it reads `Made::New` with an `outcome`. `claim_invocations`, `progress` and `register` report no move, and `wait` reports the call entering or staying in `WAITING` with no outcome and no attempt: none of them ends an attempt or a call.
 
 Transitions that change call state publish `CallChanged` on `Call(call_id)`; dispatch publishes `Enqueued` on `Queue{op, group}`; register/deregister/expiry publish `MembershipChanged`; cancel of a running attempt publishes `CancelAttempt` on `Node(attempt.node_id)`. Publishing happens inside the atomic transition where the backend supports it, otherwise immediately after.
 
