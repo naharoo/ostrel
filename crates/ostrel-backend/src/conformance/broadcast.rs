@@ -1911,3 +1911,70 @@ pub async fn f180_a_branch_still_running_when_the_collect_is_decided_is_decided_
     assert_eq!(record.outcome, None, "the running branch is still stopping");
     Ok(())
 }
+
+async fn keyed_record_state<B: Backend>(
+    backend: &FaultyBackend<B>,
+) -> Result<Option<DedupRecordState>, ConformanceError> {
+    Ok(backend
+        .dedup_record(&alerts(), "scope", "key")
+        .await?
+        .map(|record| record.state))
+}
+
+pub async fn f181_an_incomplete_broadcast_completes_its_dedup_record_when_its_last_branch_ends<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let keyed = || {
+        as_broadcast(keyed_with(
+            &alerts(),
+            conformance_start(),
+            ("scope", "key"),
+            "request",
+            TERMS,
+        ))
+    };
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start_call(&fixture, keyed(), &["eu", "us"], CollectRule::All).await?;
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+    fleet.finish(backend, "eu", ok_result("e")).await?;
+    fleet.finish(backend, "us", app_error(false)).await?;
+    assert_eq!(
+        fleet.record(backend).await?.outcome.map(|o| o.code()),
+        Some(OutcomeCode::Incomplete)
+    );
+    assert_eq!(
+        keyed_record_state(backend).await?,
+        Some(DedupRecordState::Completed { cached: false }),
+        "INCOMPLETE by count (its results are over the limit of the sample policy) keeps the record, so the same key does not run the handlers again"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start_call(&fixture, keyed(), &["eu", "us"], CollectRule::All).await?;
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+    fixture.clock().set(fleet.call.deadline)?;
+    backend.resolve(deadline_of(fleet.call_id())).await?;
+    assert_eq!(
+        keyed_record_state(backend).await?,
+        Some(DedupRecordState::InFlight),
+        "a branch is still stopping"
+    );
+    for name in ["eu", "us"] {
+        fleet
+            .finish(backend, name, AttemptResult::Cancelled)
+            .await?;
+    }
+    assert_eq!(
+        fleet.record(backend).await?.outcome.map(|o| o.code()),
+        Some(OutcomeCode::Incomplete)
+    );
+    assert_eq!(
+        keyed_record_state(backend).await?,
+        Some(DedupRecordState::Completed { cached: true }),
+        "INCOMPLETE at the deadline keeps the record once the last branch ends"
+    );
+    Ok(())
+}
