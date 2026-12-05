@@ -18,6 +18,10 @@ use crate::responder::registrations::Registrations;
 use crate::responder::session::{Broken, Ended, Opening, Responder, Shutdown};
 use crate::token::TokenError;
 
+/// How long a Session that opened with a renewed token must stay open for the node to be taken to accept that
+/// token: a Session that ends `UNAUTHENTICATED` sooner, after a renewal, ends the responder.
+const RENEWED_TOKEN_HELD: Duration = Duration::from_secs(60);
+
 /// Why a responder stopped serving.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ServeError {
@@ -159,6 +163,7 @@ impl Serve {
         let mut shutdown = Shutdown::new(shutdown, registrations.longest_drain_timeout());
         let mut responder = Responder::new(Arc::clone(&self.gateway), registrations);
         let mut failures = 0_u32;
+        let mut renewed = false;
         loop {
             let deadline = shutdown.deadline();
             if deadline
@@ -172,6 +177,7 @@ impl Serve {
                 () = shutdown.requested() => continue,
                 () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => continue,
             };
+            let session_opened = Instant::now();
             let ended = match opened {
                 Ok(stream) => {
                     responder
@@ -196,11 +202,23 @@ impl Serve {
                         failures = 0;
                     }
                     tracing::info!("the responder reconnects: {broken}");
+                    if session_opened.elapsed() >= RENEWED_TOKEN_HELD {
+                        renewed = false;
+                    }
                     match broken {
                         Broken::Rpc {
                             code: Code::Unauthenticated,
-                            ..
-                        } => self.gateway.renew_token(),
+                            message,
+                        } => {
+                            if renewed {
+                                return Err(ServeError::Refused {
+                                    code: Code::Unauthenticated,
+                                    message,
+                                });
+                            }
+                            renewed = true;
+                            self.gateway.renew_token();
+                        }
                         Broken::Rpc { code, message } if !is_transient(code) => {
                             return Err(ServeError::Refused { code, message });
                         }
