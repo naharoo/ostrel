@@ -10,6 +10,7 @@ mod cancel_reason;
 mod chaos;
 mod clock;
 mod cluster_deaths;
+mod contract_cli;
 mod contract_revisions;
 mod deadlines;
 mod drain;
