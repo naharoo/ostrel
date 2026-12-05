@@ -113,8 +113,9 @@ impl Warehouse {
             Behaviour::Sleep(duration) => tokio::time::sleep(duration).await,
             Behaviour::Hang => std::future::pending().await,
             Behaviour::AfterCancelled(name) => {
-                let _cancelled = ctx.cancelled().await;
+                let stopped = ctx.cancelled().await;
                 (self.report)("cancelled", order_id);
+                (self.report)("stopped", &format!("{order_id}: {stopped}"));
                 self.gates.wait(&name).await;
             }
             Behaviour::Gate(name) => self.gates.wait(&name).await,
