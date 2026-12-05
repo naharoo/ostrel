@@ -1,0 +1,280 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::*;
+use crate::responder::test_support::{CALL, DEADLINE, attempt, built, details, identity};
+use crate::test_support::at;
+
+#[test]
+fn a_context_tells_a_handler_what_the_invocation_told_the_runtime() {
+    let details = CallDetails {
+        attempt: attempt(CALL, 3),
+        idempotency_key: Some("order-7".to_owned()),
+        metadata: BTreeMap::from([("x-ostrel-meta-region".to_owned(), "eu".to_owned())]),
+        user: Some(identity("alice")),
+        tenant: "acme".to_owned(),
+        forwarded_token: Some(ForwardedToken::new("jwt-of-alice".to_owned())),
+        ..details()
+    };
+
+    let ctx = built(details).ctx;
+
+    assert_eq!(ctx.call_id().to_string(), CALL);
+    assert_eq!(ctx.attempt().get(), 3);
+    assert_eq!(ctx.idempotency_key(), Some("order-7"));
+    assert_eq!(ctx.deadline(), at(DEADLINE));
+    assert_eq!(ctx.client().id(), "billing-worker");
+    assert_eq!(ctx.user().map(Identity::id), Some("alice"));
+    assert_eq!(ctx.tenant(), "acme");
+    assert_eq!(
+        ctx.metadata()
+            .get("x-ostrel-meta-region")
+            .map(String::as_str),
+        Some("eu")
+    );
+    assert_eq!(
+        ctx.forwarded_token().map(ForwardedToken::expose),
+        Some("jwt-of-alice")
+    );
+}
+
+#[test]
+fn a_context_of_a_call_with_no_key_no_user_and_no_token_says_so() {
+    let ctx = built(details()).ctx;
+
+    assert_eq!(ctx.idempotency_key(), None);
+    assert!(ctx.user().is_none());
+    assert_eq!(ctx.tenant(), "");
+    assert!(ctx.metadata().is_empty());
+    assert!(ctx.forwarded_token().is_none());
+}
+
+#[test]
+fn an_identity_tells_its_id_its_labels_and_its_attributes() {
+    let attributes = prost_types::Struct {
+        fields: BTreeMap::from([(
+            "team".to_owned(),
+            prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("billing".to_owned())),
+            },
+        )]),
+    };
+
+    let identity = Identity::new(
+        "billing-worker".to_owned(),
+        BTreeMap::from([("env".to_owned(), "prod".to_owned())]),
+        Some(attributes.clone()),
+    );
+
+    assert_eq!(identity.id(), "billing-worker");
+    assert_eq!(
+        identity.labels(),
+        &BTreeMap::from([("env".to_owned(), "prod".to_owned())])
+    );
+    assert_eq!(identity.attributes(), Some(&attributes));
+}
+
+#[test]
+fn the_token_a_call_forwards_is_never_printed() {
+    let token = ForwardedToken::new("jwt-of-alice".to_owned());
+
+    assert_eq!(format!("{token:?}"), "ForwardedToken(<redacted>)");
+}
+
+#[test]
+fn a_context_is_not_cancelled_until_the_runtime_stops_the_attempt() {
+    let built = built(details());
+
+    assert!(!built.ctx.is_cancelled());
+    assert_eq!(built.ctx.cancelled_error(), None);
+}
+
+#[test]
+fn a_context_reports_why_the_attempt_was_stopped() {
+    let built = built(details());
+    let why = Cancelled::Requested {
+        reason: "the customer gave up".to_owned(),
+    };
+
+    built.stop.send_replace(Some(why.clone()));
+
+    assert!(built.ctx.is_cancelled());
+    assert_eq!(built.ctx.cancelled_error(), Some(why));
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_cancel_ends_when_the_attempt_is_stopped() {
+    let built = built(details());
+    let waiting = tokio::spawn({
+        let ctx = built.ctx.clone();
+        async move { ctx.cancelled().await }
+    });
+
+    built.stop.send_replace(Some(Cancelled::DeadlinePassed));
+
+    assert_eq!(
+        waiting.await.expect("the waiting task ran"),
+        Cancelled::DeadlinePassed
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_cancel_of_an_attempt_that_runs_on_never_ends() {
+    let built = built(details());
+
+    tokio::select! {
+        stopped = built.ctx.cancelled() => panic!("an attempt that runs on was stopped: {stopped}"),
+        () = tokio::time::sleep(Duration::from_secs(3600)) => {}
+    }
+}
+
+#[test]
+fn every_way_an_attempt_is_stopped_says_why() {
+    assert_eq!(
+        Cancelled::Requested {
+            reason: "the customer gave up".to_owned()
+        }
+        .to_string(),
+        "the call was cancelled: the customer gave up"
+    );
+    assert_eq!(
+        Cancelled::Requested {
+            reason: String::new()
+        }
+        .to_string(),
+        "the call was cancelled"
+    );
+    assert_eq!(
+        Cancelled::DeadlinePassed.to_string(),
+        "the attempt's deadline passed"
+    );
+    assert_eq!(
+        Cancelled::Gone.to_string(),
+        "the attempt has ended on the node"
+    );
+    assert_eq!(
+        Cancelled::DrainTimeout.to_string(),
+        "the responder's drain timeout passed"
+    );
+}
+
+#[test]
+fn progress_is_held_for_the_runtime_and_wakes_it() {
+    let built = built(details());
+
+    built
+        .ctx
+        .progress(Some(40), "exporting")
+        .expect("a percentage and a message within bounds");
+
+    assert_eq!(
+        built.progress.take(),
+        Some(Progress {
+            percent: Some(40),
+            message: "exporting".to_owned()
+        })
+    );
+    assert_eq!(built.progress.take(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_wakes_the_session_that_waits_to_send_it() {
+    let built = built(details());
+    let woken = tokio::spawn({
+        let woken = Arc::clone(&built.woken);
+        async move { woken.notified().await }
+    });
+    tokio::task::yield_now().await;
+
+    built
+        .ctx
+        .progress(None, "exporting")
+        .expect("a message within bounds");
+
+    woken.await.expect("the session was woken");
+}
+
+#[test]
+fn a_later_progress_replaces_one_that_was_not_sent_yet() {
+    let built = built(details());
+    built.ctx.progress(Some(10), "one").expect("within bounds");
+
+    built.ctx.progress(Some(20), "two").expect("within bounds");
+
+    assert_eq!(
+        built.progress.take(),
+        Some(Progress {
+            percent: Some(20),
+            message: "two".to_owned()
+        })
+    );
+}
+
+#[test]
+fn progress_of_a_hundred_percent_is_accepted_and_one_more_is_refused() {
+    let built = built(details());
+
+    built.ctx.progress(Some(100), "").expect("the bound itself");
+    let error = built
+        .ctx
+        .progress(Some(101), "")
+        .expect_err("a percentage is 0 to 100");
+
+    assert_eq!(error, ProgressError::PercentOver100 { percent: 101 });
+    assert_eq!(
+        error.to_string(),
+        "a progress of 101 percent is more than 100"
+    );
+    assert_eq!(
+        built.progress.take(),
+        Some(Progress {
+            percent: Some(100),
+            message: String::new()
+        })
+    );
+}
+
+#[test]
+fn a_progress_message_of_256_characters_is_accepted_and_one_more_is_refused() {
+    let built = built(details());
+    let longest = "é".repeat(256);
+
+    built
+        .ctx
+        .progress(None, &longest)
+        .expect("the bound is in characters, not bytes");
+    let error = built
+        .ctx
+        .progress(None, &"é".repeat(257))
+        .expect_err("a message is at most 256 characters");
+
+    assert_eq!(error, ProgressError::MessageTooLong { characters: 257 });
+    assert_eq!(
+        error.to_string(),
+        "a progress message of 257 characters is longer than the 256 allowed"
+    );
+    assert_eq!(
+        built.progress.take().map(|progress| progress.message),
+        Some(longest)
+    );
+}
+
+#[test]
+fn a_refused_progress_leaves_what_was_held_untouched() {
+    let built = built(details());
+    built.ctx.progress(Some(10), "kept").expect("within bounds");
+
+    built
+        .ctx
+        .progress(Some(200), "refused")
+        .expect_err("over a hundred");
+
+    assert_eq!(
+        built.progress.take(),
+        Some(Progress {
+            percent: Some(10),
+            message: "kept".to_owned()
+        })
+    );
+}

@@ -19,7 +19,7 @@ use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tonic::{Code, Status};
 
 use crate::conversation::{AcceptedCall, Conversation, ServerFrames};
-use crate::gateway::GatewayRpcs;
+use crate::gateway::{GatewayRpcs, Rpc};
 use crate::token::{AccessToken, ReadFile};
 
 /// The point in time the tests of this crate call their wall clock's now.
@@ -253,6 +253,7 @@ impl FakeGateway {
                     gateway.status()
                 })
             }),
+            ..refusing_every_call()
         }
     }
 
@@ -358,4 +359,22 @@ pub(crate) fn declared(type_name: &str) -> invoke_server_frame::Frame {
         payload: Vec::new(),
         branches: Vec::new(),
     })
+}
+
+/// An rpc no test of the call lifecycle opens a session with.
+fn refused<Request: 'static, Answer: 'static>() -> Rpc<Request, Answer> {
+    Arc::new(|_request, _token| {
+        Box::pin(async { Err(Status::unimplemented("this test serves no such rpc")) })
+    })
+}
+
+/// Rpcs that answer `UNIMPLEMENTED` to every call, which a test overrides for the ones it is about.
+pub(crate) fn refusing_every_call() -> GatewayRpcs {
+    GatewayRpcs {
+        invoke: refused(),
+        attach: refused(),
+        cancel: refused(),
+        call_status: refused(),
+        session: refused(),
+    }
 }

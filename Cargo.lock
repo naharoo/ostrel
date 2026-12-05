@@ -2104,6 +2104,7 @@ dependencies = [
  "http",
  "ostrel-proto",
  "proptest",
+ "prost",
  "prost-types",
  "rand",
  "rcgen",

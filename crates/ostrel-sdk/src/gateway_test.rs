@@ -7,6 +7,7 @@ use super::*;
 use crate::backoff::ReconnectBackoff;
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
+use crate::responder::test_support::FakeNode;
 use crate::snapshot::CallState;
 use crate::test_support::{Answer, FakeGateway, NOW, at, no_assertion, responded};
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
@@ -305,4 +306,96 @@ async fn an_rpc_of_a_federated_client_whose_assertion_is_not_projected_sends_not
          `/var/run/secrets/ostrel/token`: entity not found"
     );
     assert_eq!(fake.headers().len(), 0);
+}
+
+fn session_gateway(node: &Arc<FakeNode>, source: TokenSource) -> Gateway {
+    gateway(node.rpcs(), source)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_is_opened_with_the_client_s_access_token_and_carries_frames_both_ways() {
+    let issued = Arc::new(Mutex::new(0));
+    let node = FakeNode::new();
+    let gateway = session_gateway(&node, issuing_tokens(&issued));
+
+    let stream = gateway
+        .session()
+        .await
+        .expect("the node accepts the session");
+    let mut session = node.session().await;
+
+    assert_eq!(node.tokens(), ["at-1"]);
+    stream
+        .outgoing
+        .try_send(crate::responder::frames::drain())
+        .expect("the session has room for a frame");
+    session.drain().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_the_gateway_answers_unauthenticated_is_opened_once_more_with_a_renewed_token() {
+    let issued = Arc::new(Mutex::new(0));
+    let node = FakeNode::new();
+    node.refuses(tonic::Status::unauthenticated("the token expired"));
+    let gateway = session_gateway(&node, issuing_tokens(&issued));
+
+    gateway
+        .session()
+        .await
+        .expect("the renewed token is accepted");
+
+    assert_eq!(node.tokens(), ["at-1", "at-2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_unauthenticated_answer_to_a_session_reaches_the_responder_rather_than_looping() {
+    let issued = Arc::new(Mutex::new(0));
+    let node = FakeNode::new();
+    node.refuses(tonic::Status::unauthenticated("the client is disabled"));
+    node.refuses(tonic::Status::unauthenticated("the client is disabled"));
+    let gateway = session_gateway(&node, issuing_tokens(&issued));
+
+    let refused = gateway
+        .session()
+        .await
+        .expect_err("the gateway refuses the renewed token too");
+
+    assert_eq!(
+        refused,
+        RpcFailed::Refused {
+            code: Code::Unauthenticated,
+            message: "the client is disabled".to_owned()
+        }
+    );
+    assert_eq!(node.tokens().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_current_token_is_the_held_one_until_it_is_renewed() {
+    let issued = Arc::new(Mutex::new(0));
+    let gateway = gateway(
+        FakeGateway::answering(Vec::new()).rpcs(),
+        issuing_tokens(&issued),
+    );
+
+    let first = gateway.current_token().await.expect("a token");
+    let same = gateway.current_token().await.expect("a token");
+    gateway.renew_token();
+    let renewed = gateway.current_token().await.expect("a token");
+
+    assert_eq!(first.expose(), "at-1");
+    assert_eq!(same.expose(), "at-1");
+    assert_eq!(renewed.expose(), "at-2");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_current_token_of_a_client_that_has_none_says_why() {
+    let gateway = gateway(FakeGateway::answering(Vec::new()).rpcs(), no_tokens());
+
+    let error = gateway
+        .current_token()
+        .await
+        .expect_err("no token endpoint answers");
+
+    assert_eq!(error, TokenError::UnexpectedStatus { status: 503 });
 }

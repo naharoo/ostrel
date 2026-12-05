@@ -604,3 +604,37 @@ fn a_token_is_renewed_once_two_thirds_of_its_lifetime_have_passed() {
         "the longest lifetime has a renewal point of its own rather than overflowing"
     );
 }
+
+#[test]
+fn only_an_endpoint_that_could_not_be_reached_or_that_failed_on_its_side_is_worth_asking_again() {
+    let transient = [
+        TokenError::endpoint_unreachable("connection reset"),
+        TokenError::UnexpectedStatus { status: 500 },
+        TokenError::UnexpectedStatus { status: 503 },
+    ];
+    let final_ = [
+        TokenError::UnexpectedStatus { status: 499 },
+        TokenError::UnexpectedStatus { status: 302 },
+        TokenError::Refused {
+            detail: "invalid_client".to_owned(),
+        },
+        TokenError::AssertionEmpty {
+            path: PathBuf::from("/var/run/secrets/ostrel/token"),
+        },
+        TokenError::AssertionNotText {
+            path: PathBuf::from("/var/run/secrets/ostrel/token"),
+        },
+        TokenError::AssertionUnreadable {
+            path: PathBuf::from("/var/run/secrets/ostrel/token"),
+            kind: io::ErrorKind::NotFound,
+        },
+        TokenError::Malformed(MalformedTokenResponse::NoAccessToken),
+    ];
+
+    for error in transient {
+        assert!(error.is_transient(), "{error} is worth another ask");
+    }
+    for error in final_ {
+        assert!(!error.is_transient(), "{error} is not worth another ask");
+    }
+}

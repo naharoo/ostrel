@@ -1,0 +1,637 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use ostrel_proto::identifiers::AttemptRef;
+use tokio::sync::Notify;
+use tokio::time::{Instant, advance};
+
+use super::*;
+use crate::responder::ctx::{Cancelled, Ctx, Progress};
+use crate::responder::handlers::{Handled, Handler};
+use crate::responder::reported::{Failed, Reported};
+use crate::responder::test_support::{
+    CALL, CREATE, DEADLINE, OTHER_CALL, attempt, captured, echoing, handler, invoked,
+};
+use crate::test_support::{NOW, at};
+
+fn now() -> SystemTime {
+    at(NOW)
+}
+
+/// A handler that answers why its attempt was stopped, once it was.
+fn answering_why_it_was_stopped() -> Handler {
+    handler(CREATE, |ctx, _payload| async move {
+        let why = ctx.cancelled().await;
+        Handled::Response(why.to_string().into_bytes())
+    })
+}
+
+/// A handler that runs until the test lets it answer.
+fn waiting_for(release: &Arc<Notify>) -> Handler {
+    let release = Arc::clone(release);
+    handler(CREATE, move |_ctx, payload| {
+        let release = Arc::clone(&release);
+        async move {
+            release.notified().await;
+            Handled::Response(payload)
+        }
+    })
+}
+
+fn started(attempts: &mut Attempts, call: &str, number: u32, handler: Handler) {
+    attempts
+        .start(invoked(call, number), handler, now())
+        .expect("a new attempt starts");
+}
+
+fn due(attempts: &mut Attempts) -> Vec<(AttemptRef, Reported)> {
+    attempts.due_results()
+}
+
+/// Waits long enough for every handler that can finish to have finished, and fails if one is reported.
+async fn nothing_finishes(attempts: &mut Attempts) {
+    tokio::select! {
+        finished = attempts.finish_next() => panic!("an attempt finished: {finished:?}"),
+        () = tokio::time::sleep(Duration::from_secs(1)) => {}
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_whose_handler_answers_has_its_response_to_report_once() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+
+    let finished = attempts.finish_next().await;
+
+    assert_eq!(finished, Some(attempt(CALL, 1)));
+    assert_eq!(
+        due(&mut attempts),
+        vec![(
+            attempt(CALL, 1),
+            Reported::Response(b"the request".to_vec())
+        )]
+    );
+    assert_eq!(due(&mut attempts), Vec::new());
+    assert_eq!(attempts.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_is_not_started_twice() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+
+    let error = attempts
+        .start(invoked(CALL, 1), echoing(CREATE), now())
+        .expect_err("one attempt runs once");
+
+    assert_eq!(
+        error,
+        AttemptsError::AlreadyRunning {
+            attempt: attempt(CALL, 1)
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("the attempt {CALL}//1 is already running")
+    );
+    assert_eq!(attempts.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_an_attempt_to_finish_waits_while_none_runs() {
+    let mut attempts = Attempts::new();
+
+    tokio::select! {
+        finished = attempts.finish_next() => panic!("nothing runs, yet {finished:?} finished"),
+        () = tokio::time::sleep(Duration::from_secs(3600)) => {}
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panic_is_reported_as_a_failure_and_what_it_said_stays_in_the_log() {
+    let (logs, _logging) = captured();
+    let mut attempts = Attempts::new();
+    started(
+        &mut attempts,
+        CALL,
+        1,
+        handler(CREATE, |_ctx, _payload| async move {
+            panic!("connection to db-7.internal:5432 refused");
+        }),
+    );
+
+    attempts.finish_next().await;
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Failed(Failed::Panicked))]
+    );
+    let logged = logs.text();
+    assert!(
+        logged.contains("connection to db-7.internal:5432 refused"),
+        "the panic's message is logged locally: {logged}"
+    );
+    assert!(
+        logged.contains(CALL),
+        "the log names the call the handler panicked in: {logged}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_the_op_does_not_declare_is_reported_as_a_failure_and_what_it_said_stays_in_the_log()
+ {
+    let (logs, _logging) = captured();
+    let mut attempts = Attempts::new();
+    started(
+        &mut attempts,
+        CALL,
+        1,
+        handler(CREATE, |_ctx, _payload| async move {
+            Handled::Undeclared {
+                description: "the request does not decode as CreateOrderRequest".to_owned(),
+            }
+        }),
+    );
+
+    attempts.finish_next().await;
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Failed(Failed::Undeclared))]
+    );
+    assert!(
+        logs.text()
+            .contains("the request does not decode as CreateOrderRequest"),
+        "the description is logged locally: {}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_no_handler_can_run_is_reported_as_the_failure_it_is() {
+    let mut attempts = Attempts::new();
+
+    attempts
+        .report_unrunnable(attempt(CALL, 1), Failed::NoHandler)
+        .expect("a new attempt");
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Failed(Failed::NoHandler))]
+    );
+    assert_eq!(attempts.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unrunnable_attempt_that_is_already_known_is_refused() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+
+    let error = attempts
+        .report_unrunnable(attempt(CALL, 1), Failed::NoHandler)
+        .expect_err("one attempt runs once");
+
+    assert_eq!(
+        error,
+        AttemptsError::AlreadyRunning {
+            attempt: attempt(CALL, 1)
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_accepted_result_ends_the_attempt() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+    due(&mut attempts);
+
+    let acknowledged = attempts.acknowledged(&attempt(CALL, 1), Ack::ACCEPTED);
+
+    assert_eq!(acknowledged, Acknowledged::Accepted);
+    assert_eq!(attempts.len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_the_node_refuses_for_good_ends_the_attempt_all_the_same() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+    due(&mut attempts);
+
+    let acknowledged = attempts.acknowledged(&attempt(CALL, 1), Ack::REFUSED);
+
+    assert_eq!(acknowledged, Acknowledged::Refused);
+    assert_eq!(attempts.len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_the_node_asks_for_again_is_due_again_at_the_next_beat_and_not_before() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+    due(&mut attempts);
+
+    let acknowledged = attempts.acknowledged(&attempt(CALL, 1), Ack::SEND_AGAIN);
+
+    assert_eq!(acknowledged, Acknowledged::SendAgain);
+    assert_eq!(due(&mut attempts), Vec::new());
+    attempts.retry_due();
+    assert_eq!(
+        due(&mut attempts),
+        vec![(
+            attempt(CALL, 1),
+            Reported::Response(b"the request".to_vec())
+        )]
+    );
+    assert_eq!(attempts.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_nobody_acknowledged_yet_is_not_sent_again_at_a_beat() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+    due(&mut attempts);
+
+    attempts.retry_due();
+
+    assert_eq!(due(&mut attempts), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_result_not_yet_accepted_is_due_again_on_a_new_session_and_a_running_attempt_is_not()
+{
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+    due(&mut attempts);
+    let release = Arc::new(Notify::new());
+    started(&mut attempts, OTHER_CALL, 1, waiting_for(&release));
+
+    attempts.resend_all();
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(
+            attempt(CALL, 1),
+            Reported::Response(b"the request".to_vec())
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_acknowledgement_of_an_attempt_nobody_runs_is_unknown() {
+    let mut attempts = Attempts::new();
+
+    assert_eq!(
+        attempts.acknowledged(&attempt(CALL, 1), Ack::ACCEPTED),
+        Acknowledged::Unknown
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_acknowledgement_of_an_attempt_that_still_runs_is_unknown_too() {
+    let release = Arc::new(Notify::new());
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, waiting_for(&release));
+
+    assert_eq!(
+        attempts.acknowledged(&attempt(CALL, 1), Ack::ACCEPTED),
+        Acknowledged::Unknown
+    );
+    assert_eq!(attempts.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_the_node_says_is_gone_stops_its_handler_and_drops_the_result() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, answering_why_it_was_stopped());
+
+    attempts.gone(&attempt(CALL, 1));
+    nothing_finishes(&mut attempts).await;
+
+    assert_eq!(due(&mut attempts), Vec::new());
+    assert_eq!(attempts.len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_handler_of_an_attempt_that_is_gone_is_told_why_it_was_stopped() {
+    let mut attempts = Attempts::new();
+    let sees = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&sees);
+    started(
+        &mut attempts,
+        CALL,
+        1,
+        handler(CREATE, move |ctx, _payload| {
+            let seen = Arc::clone(&seen);
+            async move {
+                let why = ctx.cancelled().await;
+                *seen.lock().expect("the test's own cell") = Some(why);
+                Handled::Response(Vec::new())
+            }
+        }),
+    );
+
+    attempts.gone(&attempt(CALL, 1));
+    nothing_finishes(&mut attempts).await;
+
+    assert_eq!(
+        sees.lock().expect("the test's own cell").clone(),
+        Some(Cancelled::Gone)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_that_is_gone_after_its_result_was_sent_is_forgotten_at_once() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+    due(&mut attempts);
+
+    attempts.gone(&attempt(CALL, 1));
+
+    assert_eq!(attempts.len(), 0);
+    attempts.retry_due();
+    attempts.resend_all();
+    assert_eq!(due(&mut attempts), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_that_is_gone_before_its_result_was_sent_is_forgotten_at_once_too() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+
+    attempts.gone(&attempt(CALL, 1));
+
+    assert_eq!(attempts.len(), 0);
+    assert_eq!(due(&mut attempts), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gone_attempt_nobody_runs_is_ignored() {
+    let mut attempts = Attempts::new();
+
+    attempts.gone(&attempt(CALL, 1));
+
+    assert_eq!(attempts.len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_tells_the_handler_why_and_the_first_reason_is_the_one_it_keeps() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, answering_why_it_was_stopped());
+
+    attempts.stop(
+        &attempt(CALL, 1),
+        Cancelled::Requested {
+            reason: "the customer gave up".to_owned(),
+        },
+    );
+    attempts.stop(&attempt(CALL, 1), Cancelled::DeadlinePassed);
+    attempts.finish_next().await;
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(
+            attempt(CALL, 1),
+            Reported::Response(b"the call was cancelled: the customer gave up".to_vec())
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_of_an_attempt_nobody_runs_is_ignored() {
+    let mut attempts = Attempts::new();
+
+    attempts.stop(&attempt(CALL, 1), Cancelled::DeadlinePassed);
+
+    assert_eq!(attempts.len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_attempts_in_flight_are_the_running_ones_and_those_whose_result_nobody_accepted_yet() {
+    let release = Arc::new(Notify::new());
+    let mut attempts = Attempts::new();
+    started(&mut attempts, OTHER_CALL, 2, waiting_for(&release));
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+    due(&mut attempts);
+
+    assert_eq!(
+        attempts.in_flight(),
+        vec![attempt(CALL, 1), attempt(OTHER_CALL, 2)]
+    );
+    attempts.acknowledged(&attempt(CALL, 1), Ack::ACCEPTED);
+    assert_eq!(attempts.in_flight(), vec![attempt(OTHER_CALL, 2)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_is_told_its_deadline_passed_when_it_does_and_not_before() {
+    let mut attempts = Attempts::new();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&stopped);
+    started(
+        &mut attempts,
+        CALL,
+        1,
+        handler(CREATE, move |ctx, _payload| {
+            let seen = Arc::clone(&seen);
+            async move {
+                ctx.cancelled().await;
+                seen.store(true, Ordering::SeqCst);
+                Handled::Response(Vec::new())
+            }
+        }),
+    );
+    let remaining = Duration::from_secs(DEADLINE - NOW);
+
+    advance(remaining - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !stopped.load(Ordering::SeqCst),
+        "the deadline is not here yet"
+    );
+    advance(Duration::from_secs(1)).await;
+    attempts.finish_next().await;
+
+    assert!(stopped.load(Ordering::SeqCst), "the deadline passed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_started_after_its_deadline_is_told_so_at_once() {
+    let mut attempts = Attempts::new();
+    let mut late = invoked(CALL, 1);
+    late.details.deadline = at(NOW - 1);
+    attempts
+        .start(late, answering_why_it_was_stopped(), now())
+        .expect("a new attempt");
+
+    attempts.finish_next().await;
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(
+            attempt(CALL, 1),
+            Reported::Response(b"the attempt's deadline passed".to_vec())
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_attempts_still_running_when_the_drain_timeout_passes_are_stopped_and_reported_as_failed()
+ {
+    let mut attempts = Attempts::new();
+    let held = attempt_with_a_context(&mut attempts, CALL).await;
+    started(&mut attempts, OTHER_CALL, 1, echoing(CREATE));
+    attempts.finish_next().await;
+    due(&mut attempts);
+
+    attempts.stop_all_for_drain();
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Failed(Failed::DrainTimeout))]
+    );
+    assert_eq!(
+        held.lock()
+            .expect("the test's own cell")
+            .as_ref()
+            .expect("the handler holds its context")
+            .cancelled_error(),
+        Some(Cancelled::DrainTimeout)
+    );
+    assert_eq!(
+        attempts.in_flight(),
+        vec![attempt(CALL, 1), attempt(OTHER_CALL, 1)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_handlers_aborted_by_a_drain_leave_behind_is_not_a_result() {
+    let mut attempts = Attempts::new();
+    let release = Arc::new(Notify::new());
+    started(&mut attempts, CALL, 1, waiting_for(&release));
+    attempts.stop_all_for_drain();
+    due(&mut attempts);
+
+    release.notify_one();
+    nothing_finishes(&mut attempts).await;
+
+    assert_eq!(due(&mut attempts), Vec::new());
+}
+
+fn progress(percent: u8, message: &str) -> Progress {
+    Progress {
+        percent: Some(percent),
+        message: message.to_owned(),
+    }
+}
+
+/// An attempt whose handler holds on to its context, so the test can report progress through it.
+async fn attempt_with_a_context(attempts: &mut Attempts, call: &str) -> Arc<Mutex<Option<Ctx>>> {
+    let held = Arc::new(Mutex::new(None));
+    let keep = Arc::clone(&held);
+    started(
+        attempts,
+        call,
+        1,
+        handler(CREATE, move |ctx, _payload| {
+            let keep = Arc::clone(&keep);
+            async move {
+                *keep.lock().expect("the test's own cell") = Some(ctx);
+                std::future::pending().await
+            }
+        }),
+    );
+    tokio::task::yield_now().await;
+    held
+}
+
+fn reporting(held: &Arc<Mutex<Option<Ctx>>>, percent: u8, message: &str) {
+    held.lock()
+        .expect("the test's own cell")
+        .as_ref()
+        .expect("the handler holds its context")
+        .progress(Some(percent), message)
+        .expect("within bounds");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_progress_of_an_attempt_is_due_at_once() {
+    let mut attempts = Attempts::new();
+    let held = attempt_with_a_context(&mut attempts, CALL).await;
+
+    reporting(&held, 10, "one");
+
+    assert_eq!(
+        attempts.next_progress_due(Instant::now()),
+        Some(Instant::now())
+    );
+    assert_eq!(
+        attempts.due_progress(Instant::now()),
+        vec![(attempt(CALL, 1), progress(10, "one"))]
+    );
+    assert_eq!(attempts.due_progress(Instant::now()), Vec::new());
+    assert_eq!(attempts.next_progress_due(Instant::now()), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_within_a_second_of_the_last_is_held_until_the_second_has_passed_and_the_latest_wins()
+ {
+    let mut attempts = Attempts::new();
+    let held = attempt_with_a_context(&mut attempts, CALL).await;
+    reporting(&held, 10, "one");
+    let first = Instant::now();
+    attempts.due_progress(first);
+
+    advance(Duration::from_millis(100)).await;
+    reporting(&held, 20, "two");
+    advance(Duration::from_millis(100)).await;
+    reporting(&held, 30, "three");
+
+    assert_eq!(attempts.due_progress(Instant::now()), Vec::new());
+    assert_eq!(
+        attempts.next_progress_due(Instant::now()),
+        Some(first + Duration::from_secs(1))
+    );
+    advance(Duration::from_millis(799)).await;
+    assert_eq!(attempts.due_progress(Instant::now()), Vec::new());
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(
+        attempts.due_progress(Instant::now()),
+        vec![(attempt(CALL, 1), progress(30, "three"))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_attempt_is_coalesced_on_its_own() {
+    let mut attempts = Attempts::new();
+    let one = attempt_with_a_context(&mut attempts, CALL).await;
+    let other = attempt_with_a_context(&mut attempts, OTHER_CALL).await;
+    reporting(&one, 10, "one");
+    attempts.due_progress(Instant::now());
+
+    reporting(&one, 20, "one again");
+    reporting(&other, 50, "other");
+
+    assert_eq!(
+        attempts.due_progress(Instant::now()),
+        vec![(attempt(OTHER_CALL, 1), progress(50, "other"))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_progress_of_an_attempt_that_ended_is_not_reported() {
+    let mut attempts = Attempts::new();
+    let held = attempt_with_a_context(&mut attempts, CALL).await;
+    reporting(&held, 10, "one");
+
+    attempts.gone(&attempt(CALL, 1));
+
+    assert_eq!(attempts.due_progress(Instant::now()), Vec::new());
+    assert_eq!(attempts.next_progress_due(Instant::now()), None);
+}
