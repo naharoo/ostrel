@@ -102,6 +102,11 @@ impl DedupLookup {
         ScriptArgs::new().text(&self.record)
     }
 
+    /// The name of the record.
+    pub(crate) fn name(&self) -> &str {
+        &self.record
+    }
+
     /// Reads the `dedup_record` script's reply: `absent`, or `record, call_id, request_hash, state, cached,
     /// admitted_at, [expires_at]`.
     pub(crate) fn record(reply: Value) -> Result<Option<DedupRecord>> {
