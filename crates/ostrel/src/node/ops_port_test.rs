@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use ostrel_core::metrics::BuildInfo;
+use ostrel_proto::identifiers::{NodeId, OpId};
 use tower::ServiceExt as _;
 
 use super::*;
@@ -13,8 +15,30 @@ struct Answered {
     body: String,
 }
 
+fn metrics() -> Arc<Metrics> {
+    Arc::new(Metrics::new(
+        NodeId::generate(),
+        true,
+        &BuildInfo {
+            version: "test",
+            protocol: "test",
+        },
+    ))
+}
+
+fn scraping(metrics: &Arc<Metrics>, invalid_ops: usize) -> Scrape {
+    Scrape {
+        metrics: Arc::clone(metrics),
+        invalid_ops: Arc::new(move || invalid_ops),
+    }
+}
+
 async fn get(readiness: Arc<Readiness>, path: &str) -> Answered {
-    let response = router(readiness)
+    get_scraped(readiness, scraping(&metrics(), 0), path).await
+}
+
+async fn get_scraped(readiness: Arc<Readiness>, scrape: Scrape, path: &str) -> Answered {
+    let response = router(readiness, scrape)
         .oneshot(
             Request::builder()
                 .uri(path)
@@ -111,4 +135,48 @@ async fn the_ops_port_serves_nothing_else() {
     let answered = get(ready(), "/anything-else").await;
 
     assert_eq!(answered.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn metrics_answers_the_exposition_of_the_nodes_metrics() {
+    let metrics = metrics();
+    let op: OpId = "acme.orders.v1.Orders/Legacy".parse().expect("an op id");
+    metrics.deprecated_call_admitted(&op);
+
+    let answered = get_scraped(ready(), scraping(&metrics, 0), METRICS_PATH).await;
+
+    assert_eq!(answered.status, StatusCode::OK);
+    assert_eq!(answered.body, metrics.render());
+    assert!(
+        answered
+            .body
+            .contains("ostrel_deprecated_calls_total{op=\"acme.orders.v1.Orders/Legacy\""),
+        "{}",
+        answered.body
+    );
+}
+
+#[tokio::test]
+async fn a_scrape_samples_the_invalid_ops_of_the_registry_as_they_are_then() {
+    let metrics = metrics();
+    let invalid = Arc::new(std::sync::atomic::AtomicUsize::new(3));
+    let sampled = Arc::clone(&invalid);
+    let scrape = Scrape {
+        metrics: Arc::clone(&metrics),
+        invalid_ops: Arc::new(move || sampled.load(std::sync::atomic::Ordering::Relaxed)),
+    };
+
+    let first = get_scraped(ready(), scrape.clone(), METRICS_PATH).await;
+    invalid.store(1, std::sync::atomic::Ordering::Relaxed);
+    let second = get_scraped(ready(), scrape, METRICS_PATH).await;
+
+    let value = |exposition: &str| {
+        exposition
+            .lines()
+            .find(|line| line.starts_with("ostrel_registry_invalid_ops{"))
+            .and_then(|line| line.rsplit_once(' '))
+            .map(|(_series, value)| value.to_owned())
+    };
+    assert_eq!(value(&first.body), Some("3".to_owned()));
+    assert_eq!(value(&second.body), Some("1".to_owned()));
 }

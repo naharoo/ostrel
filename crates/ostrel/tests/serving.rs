@@ -267,3 +267,146 @@ async fn a_node_refuses_to_start_on_a_config_it_would_not_check() -> Ok {
     );
     Ok(())
 }
+
+/// The JSON lines a logger wrote to a buffer the test reads back.
+#[derive(Clone, Default)]
+struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Captured {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Captured {
+    fn lines(&self) -> Vec<serde_json::Value> {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+}
+
+/// Runs a node of `config`, with `extra` appended to it, until its ops port has answered `/metrics`, and
+/// returns what it answered and what the node's own task logged on the way.
+async fn scraped_and_logged(
+    name: &str,
+    extra: &str,
+) -> Result<(String, Vec<serde_json::Value>), Box<dyn Error>> {
+    use tracing::instrument::WithSubscriber as _;
+
+    let ports = Ports::free()?;
+    let path = config_file(name, &format!("{}{extra}", config(&ports)))?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let ops = format!("http://127.0.0.1:{}", ports.ops);
+    let captured = Captured::default();
+    let logger = ostrel::telemetry::json_subscriber(
+        tracing_subscriber::filter::LevelFilter::INFO,
+        captured.clone(),
+    );
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger);
+    let scraping = async {
+        answered(&format!("{ops}/readyz")).await?;
+        let metrics = answered(&format!("{ops}/metrics")).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(metrics.1)
+    };
+    let (served, scraped) = tokio::join!(Box::pin(serving), scraping);
+    served?;
+    Ok((scraped?, captured.lines()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_names_itself_the_same_in_its_logs_and_in_its_metrics() -> Ok {
+    let (exposition, logged) = scraped_and_logged("serving-names", "").await?;
+
+    let build_info = exposition
+        .lines()
+        .find(|line| line.starts_with("ostrel_build_info{"))
+        .ok_or("the node exposes its build")?;
+    assert!(
+        build_info.contains("protocol=\"ostrel.gateway.v1\""),
+        "{build_info}"
+    );
+    assert!(build_info.ends_with(" 1"), "{build_info}");
+    let node = build_info
+        .split("node=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .ok_or("the build names its node")?;
+    let ready = logged
+        .iter()
+        .find(|line| line["msg"] == "this node is ready")
+        .ok_or("the node logs that it is ready")?;
+    assert_eq!(ready["node_id"], node);
+    assert!(
+        exposition.contains(&format!("ostrel_registry_invalid_ops{{node=\"{node}\"}} 0")),
+        "{exposition}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_metrics_of_a_node_count_the_requests_it_made_of_its_backend() -> Ok {
+    let (exposition, _logged) = scraped_and_logged("serving-backend", "").await?;
+
+    assert!(
+        exposition.lines().any(|line| {
+            line.starts_with("ostrel_backend_requests_seconds_count{")
+                && line.contains("method=\"node_heartbeat\"")
+        }),
+        "the node registered its lease through the measured Backend: {exposition}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_configured_to_export_spans_says_that_this_release_does_not() -> Ok {
+    let (_exposition, logged) = scraped_and_logged(
+        "serving-otlp",
+        "observability:\n  otlp:\n    endpoint: http://127.0.0.1:4317\n",
+    )
+    .await?;
+
+    let warned = logged
+        .iter()
+        .find(|line| {
+            line["level"] == "WARN"
+                && line["msg"]
+                    .as_str()
+                    .is_some_and(|msg| msg.starts_with("observability.otlp"))
+        })
+        .ok_or("the node warns about the endpoint")?;
+    assert_eq!(
+        warned["msg"],
+        "observability.otlp is configured, and this release exports no spans: nothing is sent to its endpoint"
+    );
+    Ok(())
+}
