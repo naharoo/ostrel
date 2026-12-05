@@ -60,6 +60,10 @@ const WIDTH: usize = 100;
 /// change the gateway protocol, which semver's caret already means.
 const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
 
+/// The method of a handler trait that turns an implementor into the handlers `Client::serve` runs, which no
+/// op may be named like.
+const HANDLERS_METHOD: &str = "handlers";
+
 /// The items every stub declares, which no contract's own name may take.
 const RESERVED_ITEMS: [&str; 5] = [
     "CONTENT_HASH",
@@ -100,15 +104,27 @@ fn check_names(contract: &Contract) -> Result<(), RustStubError> {
     let mut items: Vec<(String, String)> = Vec::new();
     for service in contract.services() {
         let element = format!("{}.{}", contract.package(), service.name());
-        for name in [namespace_of(service), client_of(service)] {
+        for name in [
+            namespace_of(service),
+            client_of(service),
+            handler_of(service),
+        ] {
             claim(&mut items, name, element.clone())?;
         }
         for op in service.ops() {
             let element = op.id().to_string();
+            if method_of(op) == HANDLERS_METHOD {
+                return Err(RustStubError::ReservedItem {
+                    name: HANDLERS_METHOD.to_owned(),
+                    element,
+                });
+            }
             for name in [
                 call_of(service, op),
                 error_of(service, op),
                 decoder_of(service, op),
+                dispatcher_of(service, op),
+                replier_of(service, op),
             ] {
                 claim(&mut items, name, element.clone())?;
             }
@@ -175,10 +191,13 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
     for service in contract.services() {
         blocks.push(namespace(contract, service));
         blocks.push(client(contract, service, messages));
+        blocks.push(handler(contract, service, messages));
         for op in service.ops() {
             blocks.push(declared_error(service, op, messages));
             blocks.push(decoder(service, op, messages));
             blocks.push(call(service, op, messages));
+            blocks.push(reply(service, op));
+            blocks.push(dispatch(service, op, messages));
         }
     }
     joined(&blocks)
@@ -226,12 +245,14 @@ fn imports(contract: &Contract) -> Vec<String> {
         "use std::fmt;".to_owned(),
         "use std::future::{Future, IntoFuture};".to_owned(),
         "use std::pin::Pin;".to_owned(),
+        "use std::sync::Arc;".to_owned(),
         String::new(),
         identifiers.to_owned(),
         "use ostrel_sdk::{".to_owned(),
-        "    Call, CallError, CallTimeout, Client, Completion, DeclaredError, Failure, Interruption,"
+        "    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,"
             .to_owned(),
-        "    MetadataName, UserToken,".to_owned(),
+        "    Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,"
+            .to_owned(),
         "};".to_owned(),
         "use prost::Message as _;".to_owned(),
     ]
@@ -384,6 +405,74 @@ fn client(contract: &Contract, service: &Service, messages: &MessagesPath) -> Ve
         lines.extend(op_method(service, op, messages));
     }
     lines.push("}".to_owned());
+    lines
+}
+
+/// The trait a responder implements for one service, and the method that turns its implementor into the
+/// handlers of the service's ops.
+fn handler(contract: &Contract, service: &Service, messages: &MessagesPath) -> Vec<String> {
+    let mut lines = doc(
+        0,
+        &format!(
+            "The handler of the service `{}`: one method per op, each given what the node told the \
+             responder of the call and answering with the response of the op or an error it declares.",
+            qualified(contract, service)
+        ),
+    );
+    lines.push(format!(
+        "pub trait {}: Send + Sync + 'static {{",
+        handler_of(service)
+    ));
+    for op in service.ops() {
+        lines.extend([
+            format!("    fn {}(", method_of(op)),
+            "        &self,".to_owned(),
+            "        ctx: Ctx,".to_owned(),
+            format!(
+                "        request: {},",
+                type_path(messages, op.request_type())
+            ),
+            format!(
+                "    ) -> impl Future<Output = Result<{}, {}>> + Send;",
+                type_path(messages, op.response_type()),
+                error_of(service, op)
+            ),
+            String::new(),
+        ]);
+    }
+    lines.extend([
+        "    /// The handlers of every op of the service, which `Client::serve` runs.".to_owned(),
+        format!("    fn {HANDLERS_METHOD}(self) -> Result<Handlers, HandlersError>"),
+        "    where".to_owned(),
+        "        Self: Sized,".to_owned(),
+        "    {".to_owned(),
+        "        let handler = Arc::new(self);".to_owned(),
+        "        Handlers::new(".to_owned(),
+        "            DESCRIPTOR_SET,".to_owned(),
+        "            CONTENT_HASH,".to_owned(),
+        "            vec![".to_owned(),
+    ]);
+    for op in service.ops() {
+        lines.extend([
+            format!(
+                "                Handler::of({}::{}, {{",
+                namespace_of(service),
+                names::screaming_snake(op.method())
+            ),
+            "                    let handler = Arc::clone(&handler);".to_owned(),
+            format!(
+                "                    move |ctx, payload| {}(Arc::clone(&handler), ctx, payload)",
+                dispatcher_of(service, op)
+            ),
+            "                })?,".to_owned(),
+        ]);
+    }
+    lines.extend([
+        "            ],".to_owned(),
+        "        )".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]);
     lines
 }
 
@@ -714,6 +803,77 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     lines
 }
 
+/// What the node is told when the handler of an op returns one of the errors the op declares: its type and
+/// its encoding.
+fn reply(service: &Service, op: &Op) -> Vec<String> {
+    let union = error_of(service, op);
+    let mut lines = vec![format!(
+        "fn {}(error: &{union}) -> DeclaredReply {{",
+        replier_of(service, op)
+    )];
+    if op.declared_errors().is_empty() {
+        lines.push("    match *error {}".to_owned());
+    } else {
+        lines.push("    match error {".to_owned());
+        for declared in op.declared_errors() {
+            lines.extend([
+                format!("        {union}::{}(error) => {{", variant_of(declared)),
+                format!(
+                    "            DeclaredReply::new({:?}, error.encode_to_vec())",
+                    declared.full_name()
+                ),
+                "        }".to_owned(),
+            ]);
+        }
+        lines.push("    }".to_owned());
+    }
+    lines.push("}".to_owned());
+    lines
+}
+
+/// Runs the handler of an op for one invocation: decodes the request, awaits the handler, and encodes what
+/// it answered.
+fn dispatch(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
+    let request = type_path(messages, op.request_type());
+    vec![
+        format!(
+            "fn {}<H: {}>(",
+            dispatcher_of(service, op),
+            handler_of(service)
+        ),
+        "    handler: Arc<H>,".to_owned(),
+        "    ctx: Ctx,".to_owned(),
+        "    payload: Vec<u8>,".to_owned(),
+        ") -> Pin<Box<dyn Future<Output = Handled> + Send>> {".to_owned(),
+        "    Box::pin(async move {".to_owned(),
+        format!("        let request = match {request}::decode(payload.as_slice()) {{"),
+        "            Ok(request) => request,".to_owned(),
+        "            Err(source) => {".to_owned(),
+        "                return Handled::Undeclared {".to_owned(),
+        "                    description: format!(".to_owned(),
+        format!(
+            "                        \"the request does not decode as `{}`: {{source}}\"",
+            op.request_type().full_name()
+        ),
+        "                    ),".to_owned(),
+        "                };".to_owned(),
+        "            }".to_owned(),
+        "        };".to_owned(),
+        format!(
+            "        match handler.{}(ctx, request).await {{",
+            method_of(op)
+        ),
+        "            Ok(response) => Handled::Response(response.encode_to_vec()),".to_owned(),
+        format!(
+            "            Err(error) => Handled::Declared({}(&error)),",
+            replier_of(service, op)
+        ),
+        "        }".to_owned(),
+        "    })".to_owned(),
+        "}".to_owned(),
+    ]
+}
+
 fn descriptor_source(contract: &Contract) -> String {
     let mut lines = vec![
         format!(
@@ -771,6 +931,10 @@ fn client_of(service: &Service) -> String {
     format!("{}Client", namespace_of(service))
 }
 
+fn handler_of(service: &Service) -> String {
+    format!("{}Handler", namespace_of(service))
+}
+
 fn call_of(service: &Service, op: &Op) -> String {
     format!(
         "{}{}Call",
@@ -789,6 +953,14 @@ fn error_of(service: &Service, op: &Op) -> String {
 
 fn decoder_of(service: &Service, op: &Op) -> String {
     names::snake(&format!("{}_{}_error", service.name(), op.method()))
+}
+
+fn dispatcher_of(service: &Service, op: &Op) -> String {
+    names::snake(&format!("{}_{}_dispatch", service.name(), op.method()))
+}
+
+fn replier_of(service: &Service, op: &Op) -> String {
+    names::snake(&format!("{}_{}_reply", service.name(), op.method()))
 }
 
 fn method_of(op: &Op) -> String {

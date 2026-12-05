@@ -121,6 +121,53 @@ impl OrdersClient {
         })
     }
 
+    pub fn create(&self, request: crate::pb::CreateOrderRequest) -> OrdersCreateCall {
+        OrdersCreateCall {
+            ostrel: self.ostrel.clone(),
+            op: self.create.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    #[deprecated(note = "the contract deprecates `acme.orders.v1.Orders/Cancel`")]
+    pub fn cancel(&self, request: crate::pb::CancelOrderRequest) -> OrdersCancelCall {
+        OrdersCancelCall {
+            ostrel: self.ostrel.clone(),
+            op: self.cancel.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn reserve(&self, request: crate::pb::ReserveRequest) -> OrdersReserveCall {
+        OrdersReserveCall {
+            ostrel: self.ostrel.clone(),
+            op: self.reserve.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn track(&self, request: crate::pb::TrackRequest) -> OrdersTrackCall {
+        OrdersTrackCall {
+            ostrel: self.ostrel.clone(),
+            op: self.track.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn r#move(&self, request: crate::pb::CancelOrderRequest) -> OrdersMoveCall {
+        OrdersMoveCall {
+            ostrel: self.ostrel.clone(),
+            op: self.r#move.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+}
+
 /// The handler of the service `acme.orders.v1.Orders`: one method per op, each given what the node
 /// told the responder of the call and answering with the response of the op or an error it
 /// declares.
@@ -187,53 +234,6 @@ pub trait OrdersHandler: Send + Sync + 'static {
                 })?,
             ],
         )
-    }
-}
-
-    pub fn create(&self, request: crate::pb::CreateOrderRequest) -> OrdersCreateCall {
-        OrdersCreateCall {
-            ostrel: self.ostrel.clone(),
-            op: self.create.clone(),
-            request,
-            options: CallOptions::default(),
-        }
-    }
-
-    #[deprecated(note = "the contract deprecates `acme.orders.v1.Orders/Cancel`")]
-    pub fn cancel(&self, request: crate::pb::CancelOrderRequest) -> OrdersCancelCall {
-        OrdersCancelCall {
-            ostrel: self.ostrel.clone(),
-            op: self.cancel.clone(),
-            request,
-            options: CallOptions::default(),
-        }
-    }
-
-    pub fn reserve(&self, request: crate::pb::ReserveRequest) -> OrdersReserveCall {
-        OrdersReserveCall {
-            ostrel: self.ostrel.clone(),
-            op: self.reserve.clone(),
-            request,
-            options: CallOptions::default(),
-        }
-    }
-
-    pub fn track(&self, request: crate::pb::TrackRequest) -> OrdersTrackCall {
-        OrdersTrackCall {
-            ostrel: self.ostrel.clone(),
-            op: self.track.clone(),
-            request,
-            options: CallOptions::default(),
-        }
-    }
-
-    pub fn r#move(&self, request: crate::pb::CancelOrderRequest) -> OrdersMoveCall {
-        OrdersMoveCall {
-            ostrel: self.ostrel.clone(),
-            op: self.r#move.clone(),
-            request,
-            options: CallOptions::default(),
-        }
     }
 }
 
@@ -324,7 +324,22 @@ impl IntoFuture for OrdersCreateCall {
     type Output = Result<crate::pb::CreateOrderResponse, CallError<OrdersCreateError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
-fn orders_create_reply(error: OrdersCreateError) -> DeclaredReply {
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.order_id.is_empty() {
+                return Err(missing_idempotency_key(Orders::CREATE, "order_id"));
+            }
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                orders_create_error,
+            )
+        })
+    }
+}
+
+fn orders_create_reply(error: &OrdersCreateError) -> DeclaredReply {
     match error {
         OrdersCreateError::InsufficientStock(error) => {
             DeclaredReply::new("acme.orders.v1.InsufficientStock", error.encode_to_vec())
@@ -353,24 +368,9 @@ fn orders_create_dispatch<H: OrdersHandler>(
         };
         match handler.create(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_create_reply(error)),
+            Err(error) => Handled::Declared(orders_create_reply(&error)),
         }
     })
-}
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            if self.request.order_id.is_empty() {
-                return Err(missing_idempotency_key(Orders::CREATE, "order_id"));
-            }
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
-            completed(
-                self.ostrel.call(self.options.apply(call)).await,
-                orders_create_error,
-            )
-        })
-    }
 }
 
 /// The errors `acme.orders.v1.Orders/Cancel` declares.
@@ -427,8 +427,20 @@ impl IntoFuture for OrdersCancelCall {
     type Output = Result<crate::pb::Acknowledgement, CallError<OrdersCancelError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
-fn orders_cancel_reply(error: OrdersCancelError) -> DeclaredReply {
-    match error {}
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                orders_cancel_error,
+            )
+        })
+    }
+}
+
+fn orders_cancel_reply(error: &OrdersCancelError) -> DeclaredReply {
+    match *error {}
 }
 
 fn orders_cancel_dispatch<H: OrdersHandler>(
@@ -449,21 +461,9 @@ fn orders_cancel_dispatch<H: OrdersHandler>(
         };
         match handler.cancel(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_cancel_reply(error)),
+            Err(error) => Handled::Declared(orders_cancel_reply(&error)),
         }
     })
-}
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
-            completed(
-                self.ostrel.call(self.options.apply(call)).await,
-                orders_cancel_error,
-            )
-        })
-    }
 }
 
 /// The errors `acme.orders.v1.Orders/Reserve` declares.
@@ -523,8 +523,23 @@ impl IntoFuture for OrdersReserveCall {
     type Output = Result<crate::pb::Acknowledgement, CallError<OrdersReserveError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
-fn orders_reserve_reply(error: OrdersReserveError) -> DeclaredReply {
-    match error {}
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.reservation_id.as_deref().unwrap_or_default().is_empty() {
+                return Err(missing_idempotency_key(Orders::RESERVE, "reservation_id"));
+            }
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.ReserveRequest".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                orders_reserve_error,
+            )
+        })
+    }
+}
+
+fn orders_reserve_reply(error: &OrdersReserveError) -> DeclaredReply {
+    match *error {}
 }
 
 fn orders_reserve_dispatch<H: OrdersHandler>(
@@ -545,24 +560,9 @@ fn orders_reserve_dispatch<H: OrdersHandler>(
         };
         match handler.reserve(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_reserve_reply(error)),
+            Err(error) => Handled::Declared(orders_reserve_reply(&error)),
         }
     })
-}
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            if self.request.reservation_id.as_deref().unwrap_or_default().is_empty() {
-                return Err(missing_idempotency_key(Orders::RESERVE, "reservation_id"));
-            }
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.ReserveRequest".to_owned());
-            completed(
-                self.ostrel.call(self.options.apply(call)).await,
-                orders_reserve_error,
-            )
-        })
-    }
 }
 
 /// The errors `acme.orders.v1.Orders/Track` declares.
@@ -622,8 +622,23 @@ impl IntoFuture for OrdersTrackCall {
     type Output = Result<crate::pb::Acknowledgement, CallError<OrdersTrackError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
-fn orders_track_reply(error: OrdersTrackError) -> DeclaredReply {
-    match error {}
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.sequence == 0 {
+                return Err(missing_idempotency_key(Orders::TRACK, "sequence"));
+            }
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.TrackRequest".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                orders_track_error,
+            )
+        })
+    }
+}
+
+fn orders_track_reply(error: &OrdersTrackError) -> DeclaredReply {
+    match *error {}
 }
 
 fn orders_track_dispatch<H: OrdersHandler>(
@@ -644,24 +659,9 @@ fn orders_track_dispatch<H: OrdersHandler>(
         };
         match handler.track(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_track_reply(error)),
+            Err(error) => Handled::Declared(orders_track_reply(&error)),
         }
     })
-}
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            if self.request.sequence == 0 {
-                return Err(missing_idempotency_key(Orders::TRACK, "sequence"));
-            }
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.TrackRequest".to_owned());
-            completed(
-                self.ostrel.call(self.options.apply(call)).await,
-                orders_track_error,
-            )
-        })
-    }
 }
 
 /// The errors `acme.orders.v1.Orders/Move` declares.
@@ -718,8 +718,20 @@ impl IntoFuture for OrdersMoveCall {
     type Output = Result<crate::pb::Acknowledgement, CallError<OrdersMoveError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
-fn orders_move_reply(error: OrdersMoveError) -> DeclaredReply {
-    match error {}
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                orders_move_error,
+            )
+        })
+    }
+}
+
+fn orders_move_reply(error: &OrdersMoveError) -> DeclaredReply {
+    match *error {}
 }
 
 fn orders_move_dispatch<H: OrdersHandler>(
@@ -740,21 +752,9 @@ fn orders_move_dispatch<H: OrdersHandler>(
         };
         match handler.r#move(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_move_reply(error)),
+            Err(error) => Handled::Declared(orders_move_reply(&error)),
         }
     })
-}
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.CancelOrderRequest".to_owned());
-            completed(
-                self.ostrel.call(self.options.apply(call)).await,
-                orders_move_error,
-            )
-        })
-    }
 }
 
 /// The ops of the service `acme.orders.v1.Quotes`, as a responder names the subset it serves.
@@ -785,6 +785,25 @@ impl QuotesClient {
             price: Quotes::PRICE.parse()?,
         })
     }
+
+    pub fn create(&self, request: crate::pb::Quote) -> QuotesCreateCall {
+        QuotesCreateCall {
+            ostrel: self.ostrel.clone(),
+            op: self.create.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn price(&self, request: crate::pb::quote::Line) -> QuotesPriceCall {
+        QuotesPriceCall {
+            ostrel: self.ostrel.clone(),
+            op: self.price.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+}
 
 /// The handler of the service `acme.orders.v1.Quotes`: one method per op, each given what the node
 /// told the responder of the call and answering with the response of the op or an error it
@@ -822,25 +841,6 @@ pub trait QuotesHandler: Send + Sync + 'static {
                 })?,
             ],
         )
-    }
-}
-
-    pub fn create(&self, request: crate::pb::Quote) -> QuotesCreateCall {
-        QuotesCreateCall {
-            ostrel: self.ostrel.clone(),
-            op: self.create.clone(),
-            request,
-            options: CallOptions::default(),
-        }
-    }
-
-    pub fn price(&self, request: crate::pb::quote::Line) -> QuotesPriceCall {
-        QuotesPriceCall {
-            ostrel: self.ostrel.clone(),
-            op: self.price.clone(),
-            request,
-            options: CallOptions::default(),
-        }
     }
 }
 
@@ -925,7 +925,22 @@ impl IntoFuture for QuotesCreateCall {
     type Output = Result<crate::pb::QuoteResponse, CallError<QuotesCreateError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
-fn quotes_create_reply(error: QuotesCreateError) -> DeclaredReply {
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
+                return Err(missing_idempotency_key(Quotes::CREATE, "line.sku"));
+            }
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Quote".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                quotes_create_error,
+            )
+        })
+    }
+}
+
+fn quotes_create_reply(error: &QuotesCreateError) -> DeclaredReply {
     match error {
         QuotesCreateError::InsufficientStock(error) => {
             DeclaredReply::new("acme.orders.v1.InsufficientStock", error.encode_to_vec())
@@ -951,24 +966,9 @@ fn quotes_create_dispatch<H: QuotesHandler>(
         };
         match handler.create(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(quotes_create_reply(error)),
+            Err(error) => Handled::Declared(quotes_create_reply(&error)),
         }
     })
-}
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            if self.request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
-                return Err(missing_idempotency_key(Quotes::CREATE, "line.sku"));
-            }
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Quote".to_owned());
-            completed(
-                self.ostrel.call(self.options.apply(call)).await,
-                quotes_create_error,
-            )
-        })
-    }
 }
 
 /// The errors `acme.orders.v1.Quotes/Price` declares.
@@ -1049,7 +1049,19 @@ impl IntoFuture for QuotesPriceCall {
     type Output = Result<crate::pb::QuoteResponse, CallError<QuotesPriceError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
-fn quotes_price_reply(error: QuotesPriceError) -> DeclaredReply {
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Quote.Line".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                quotes_price_error,
+            )
+        })
+    }
+}
+
+fn quotes_price_reply(error: &QuotesPriceError) -> DeclaredReply {
     match error {
         QuotesPriceError::InsufficientStock(error) => {
             DeclaredReply::new("acme.orders.v1.InsufficientStock", error.encode_to_vec())
@@ -1075,19 +1087,7 @@ fn quotes_price_dispatch<H: QuotesHandler>(
         };
         match handler.price(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(quotes_price_reply(error)),
+            Err(error) => Handled::Declared(quotes_price_reply(&error)),
         }
     })
-}
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let call = Call::of(self.op, self.request.encode_to_vec())
-                .request_type("acme.orders.v1.Quote.Line".to_owned());
-            completed(
-                self.ostrel.call(self.options.apply(call)).await,
-                quotes_price_error,
-            )
-        })
-    }
 }
