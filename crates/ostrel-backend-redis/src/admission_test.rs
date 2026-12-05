@@ -98,6 +98,7 @@ fn admit_sends_the_call_its_encoded_record_its_deadline_and_its_grace_in_microse
             .text("")
             .text("")
             .text("")
+            .text(0)
     );
 }
 
@@ -129,6 +130,7 @@ fn admit_sends_the_attempt_timers_in_microseconds() {
             .text("")
             .text("")
             .text("")
+            .text(0)
     );
 }
 
@@ -158,6 +160,7 @@ fn admit_sends_the_stop_grace_in_microseconds() {
             .text("")
             .text("")
             .text("")
+            .text(0)
     );
 }
 
@@ -274,6 +277,7 @@ fn an_attempt_timer_of_any_length_is_accepted_as_it_merely_never_comes_due() {
             .text("")
             .text("")
             .text("")
+            .text(0)
     );
 }
 
@@ -303,19 +307,12 @@ fn a_stop_grace_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text("")
             .text("")
             .text("")
+            .text(0)
     );
 }
 
 #[test]
 fn a_call_needing_a_feature_beyond_the_core_loop_is_refused_naming_it() {
-    let with_quotas = NewCall {
-        quotas: vec![QuotaCheck::Concurrency {
-            name: "per-client".to_owned(),
-            key_hash: [4; 32],
-            max_in_flight: 1,
-        }],
-        ..sample_call()
-    };
     let default_limit = with_policy(|policy| {
         policy.group_max_in_flight = Some(GroupLimits {
             default_limit: Some(1),
@@ -331,7 +328,6 @@ fn a_call_needing_a_feature_beyond_the_core_loop_is_refused_naming_it() {
     let broadcast = with_policy(|policy| policy.dispatch = Dispatch::Broadcast.into());
 
     for (call, feature) in [
-        (with_quotas, UnsupportedFeature::ExactQuotas),
         (default_limit, UnsupportedFeature::GroupMaxInFlight),
         (per_group_limit, UnsupportedFeature::GroupMaxInFlight),
         (broadcast, UnsupportedFeature::Broadcast),
@@ -362,7 +358,8 @@ fn group_limits_without_a_limit_are_no_limit() {
             .text("")
             .text("")
             .text("")
-            .text(""))
+            .text("")
+            .text(0))
     );
 }
 
@@ -416,7 +413,8 @@ fn a_deadline_beyond_the_backend_time_range_is_rejected() {
             .text("")
             .text("")
             .text("")
-            .text(""))
+            .text("")
+            .text(0))
     );
 
     let beyond = NewCall {
@@ -671,6 +669,7 @@ fn admit_sends_the_result_retention_in_microseconds() {
             .text("")
             .text("")
             .text("")
+            .text(0)
     );
 }
 
@@ -699,6 +698,7 @@ fn a_result_retention_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text("")
             .text("")
             .text("")
+            .text(0)
     );
 }
 
@@ -730,6 +730,7 @@ fn admit_sends_the_tenant_scope_and_client_the_calls_listing_filters_on() {
             .text("")
             .text("")
             .text("")
+            .text(0)
     );
 }
 
@@ -784,6 +785,7 @@ fn admit_sends_the_key_the_request_hash_the_window_and_the_cache_limit_of_a_dedu
             .text("07".repeat(32))
             .text(3_600_000_000_u64)
             .text(256)
+            .text(0)
     );
 }
 
@@ -1013,4 +1015,112 @@ fn a_dedup_window_that_ends_beyond_the_time_range_is_invalid() {
     .unwrap_err();
 
     assert!(detail(error).contains("dedup window"));
+}
+
+fn quoted(quotas: Vec<QuotaCheck>) -> NewCall {
+    NewCall {
+        quotas,
+        ..sample_call()
+    }
+}
+
+#[test]
+fn admit_sends_each_quota_of_the_call_after_the_dedup_claim() {
+    let call = quoted(vec![
+        QuotaCheck::Rate {
+            name: "tenant-rate".to_owned(),
+            key_hash: [1; 32],
+            rate_per_second: 10.0,
+            burst: 3,
+        },
+        QuotaCheck::Concurrency {
+            name: "tenant-calls".to_owned(),
+            key_hash: [2; 32],
+            max_in_flight: 4,
+        },
+    ]);
+
+    let args = Admitting::new(&call).unwrap().args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text(call.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&call.record.encode_to_vec())
+            .text(61_000_000)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text("")
+            .text(0)
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text(2)
+            .text("rate")
+            .text("tenant-rate")
+            .text(crate::dedup::hex(&[1; 32]))
+            .text(100_000)
+            .text(200_000)
+            .text("slots")
+            .text("tenant-calls")
+            .text(crate::dedup::hex(&[2; 32]))
+            .text(4)
+            .text(0)
+    );
+}
+
+#[test]
+fn a_quota_the_backend_cannot_enforce_is_refused_before_anything_is_sent() {
+    let call = quoted(vec![QuotaCheck::Concurrency {
+        name: "tenant-calls".to_owned(),
+        key_hash: [2; 32],
+        max_in_flight: 0,
+    }]);
+
+    assert_eq!(
+        rejection(&call),
+        AdmissionError::Record(CallRecordError::Quota {
+            call_id: call.call_id,
+            quota: "tenant-calls".to_owned(),
+            error: ostrel_backend::types::QuotaTermsError::ZeroSlots,
+        })
+    );
+    assert!(detail(BackendError::from(rejection(&call))).contains("tenant-calls"));
+}
+
+#[test]
+fn a_throttled_reply_is_the_admission_that_names_the_quota() {
+    let call = quoted(Vec::new());
+    let reply = Value::Array(vec![
+        text("throttled"),
+        text("tenant-rate"),
+        Value::Int(250_000),
+    ]);
+
+    assert_eq!(
+        outcome(&call, reply).unwrap(),
+        Admission::Throttled {
+            quota: "tenant-rate".to_owned(),
+            retry_after: Duration::from_millis(250)
+        }
+    );
+}
+
+#[test]
+fn a_throttled_reply_with_something_more_is_an_unexpected_reply() {
+    let call = quoted(Vec::new());
+    let reply = Value::Array(vec![
+        text("throttled"),
+        text("tenant-rate"),
+        Value::Int(1),
+        Value::Int(2),
+    ]);
+
+    assert!(outcome(&call, reply).is_err());
 }
