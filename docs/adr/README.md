@@ -130,3 +130,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0102](0102-a-call-waits-for-a-responder-by-a-wait-entry-the-backend-expires-and-never-decides.md) | A call waits for a responder by a `Wait` entry the Backend expires and never decides | Accepted. Amends [0097](0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md) |
 | [0103](0103-what-the-cluster-and-operations-scenarios-pin-where-the-spec-is-silent-and-the-places-a-node-does-not-follow-it.md) | What the cluster and operations scenarios pin where the spec is silent, and the places a node does not follow it | Accepted |
 | [0104](0104-how-the-backend-applies-retries-redelivery-and-stopping-attempts.md) | How the Backend applies retries, redelivery and stopping attempts | Accepted |
+| [0107](0107-group-concurrency-is-a-set-of-running-attempts-counted-at-the-claim.md) | Group concurrency is a set of running attempts, counted at the claim | Accepted |

@@ -67,6 +67,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn admit(&self, c: NewCall) -> Result<Admission>;
         // atomic: rate quotas → dedup lookup → concurrency quotas → dedup claim, call record (ADMITTED), CallDeadline + Dispatch expiry entries;
         // nothing is written, and no quota consumed, unless every check passes (§26.2)
+        // a deadline beyond MAX_BACKEND_TIME_MICROS (2^53 µs), or a group limit of zero, is Invalid
         // idempotent by c.call_id (a replay returns the original Admitted/Attached/Conflict; Throttled is re-evaluated)
         // Admission::Admitted{call_id, made} | Attached{call_id, record_state, made} | Conflict{call_id, made}
         //          | Throttled{quota, retry_after}
@@ -88,6 +89,9 @@ pub trait Backend: Send + Sync + 'static {
         // `avoid_session`: a claim by that Session skips the invocation while it is younger than 1 s of Backend time
         // enqueues invocation(s), Queue expiry entries; removes Dispatch/Wait/RetryDue
         // entries; notifies queue channels
+        // `Target::Unassigned` queues the invocation in the op's unassigned queue, which a registration of any group
+        // serving the op (or of `allowed_groups` only, when given) claims from; the attempt runs in the claimer's group
+        // `queue_expires_at` beyond MAX_BACKEND_TIME_MICROS (2^53 µs) → Invalid, nothing written (as a deadline and a wait's end)
         // Transition::Applied(Moved) | Stale — a dispatch sent again finds the call queued already: Stale
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>>;
         // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl}
@@ -98,6 +102,9 @@ pub trait Backend: Send + Sync + 'static {
         // limit for the claimer's group read from the candidate call's `group_limits` field (written at
         // admission from the PolicySnapshot), and avoid_session. → RUNNING; creates attempt assignment, adds the
         // attempt to the group in-flight set, AttemptLease (+ AttemptTimeout, Progress) expiry entries.
+        // The group in-flight set counts attempts that are live (stopping ones too) and whose lease has not passed;
+        // an invocation taken from the unassigned queue counts against the claimer's group; the check and the entry
+        // are one step, so parallel claimers take exactly the limit.
         // Idempotent by claim_id (replay returns the same invocations).
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
         // responder-produced result; rules of §13.5 (first-wins, attempt currency, stopping).
