@@ -354,10 +354,15 @@ async fn a_call_cancelled_before_a_claim_is_counted_cancelled_with_the_time_it_l
         .await
         .expect("the cancel is answered");
 
-    assert!(
-        matches!(cancelled, CancelResult::Finished { .. }),
-        "{cancelled:?}"
-    );
+    let CancelResult::Finished {
+        call_id: finished,
+        outcome,
+    } = cancelled
+    else {
+        panic!("a call nobody claimed finishes at once, got {cancelled:?}");
+    };
+    assert_eq!(finished, call_id);
+    assert_eq!(outcome.code(), OutcomeCode::Cancelled);
     let node = node_label(&world);
     let labels = [
         ("op", OP),
@@ -397,9 +402,11 @@ async fn a_cancel_that_only_stops_a_running_attempt_does_not_finish_the_call() {
         .await
         .expect("the cancel is answered");
 
-    assert!(
-        matches!(cancelled, CancelResult::Stopping { .. }),
-        "{cancelled:?}"
+    assert_eq!(
+        cancelled,
+        CancelResult::Stopping {
+            call_id: attempt.call_id
+        }
     );
     assert_eq!(world.total("ostrel_calls_total", &[]), None);
     assert_eq!(world.total("ostrel_attempts_total", &[]), None);
@@ -510,11 +517,18 @@ async fn a_result_that_arrives_after_the_final_one_is_not_measured_again() {
 
     let second = world
         .metered
-        .complete(&attempt, ok_result(), Next::Final)
+        .complete(
+            &attempt,
+            AttemptResult::Failed {
+                detail: "a different result".to_owned(),
+                detail_code: "HANDLER_FAILED".to_owned(),
+            },
+            Next::Final,
+        )
         .await
         .expect("the second result is answered");
 
-    assert_ne!(second, Completion::Accepted { is_final: true });
+    assert_eq!(second, Completion::AlreadyCompleted);
     assert_eq!(world.total("ostrel_calls_total", &[]), Some(1.0));
     assert_eq!(world.total("ostrel_attempts_total", &[]), Some(1.0));
 }
@@ -523,6 +537,7 @@ async fn a_result_that_arrives_after_the_final_one_is_not_measured_again() {
 async fn an_attempt_whose_lease_was_lost_ends_with_no_result_and_so_does_its_call() {
     let world = world().await;
     let attempt = running(&world).await;
+    world.advance(Duration::from_secs(31));
 
     let transition = world
         .metered
