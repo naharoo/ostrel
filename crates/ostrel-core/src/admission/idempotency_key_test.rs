@@ -347,7 +347,7 @@ fn an_at_least_once_op_that_reads_its_key_from_the_header_requires_one() {
             &IdempotencyKeySource::Header,
             Some(key.clone())
         ),
-        Ok(Some(key.clone()))
+        Ok(Some(key))
     );
     assert_eq!(
         require_key(Delivery::AtMostOnce, &IdempotencyKeySource::Header, None),

@@ -61,7 +61,12 @@ async fn a_lost_lease_ends_the_attempt_and_its_call_responder_lost() {
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(
         fixture.backend.take_calls(),
-        vec![FakeCall::Resolve(lost(&fixture.attempt))],
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id,
+            },
+            FakeCall::Resolve(lost(&fixture.attempt)),
+        ],
         "the transition out of a live attempt removes the entry itself"
     );
     assert_eq!(
@@ -120,6 +125,9 @@ async fn a_lease_renewed_since_it_was_claimed_is_left_for_the_next_reaper() {
     assert_eq!(
         fixture.backend.take_calls(),
         vec![
+            FakeCall::Call {
+                call_id: fixture.call_id,
+            },
             FakeCall::Resolve(lost(&fixture.attempt)),
             FakeCall::Call {
                 call_id: fixture.call_id,
@@ -162,6 +170,9 @@ async fn the_lease_of_an_attempt_that_already_ended_is_acknowledged() {
     assert_eq!(
         fixture.backend.take_calls(),
         vec![
+            FakeCall::Call {
+                call_id: fixture.call_id,
+            },
             FakeCall::Resolve(lost(&fixture.attempt)),
             FakeCall::Call {
                 call_id: fixture.call_id,
@@ -268,9 +279,12 @@ fn resolved(fixture: &CallFixture) -> Vec<Resolve> {
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Resolve(resolve) => Some(resolve),
-            _other => None,
+        .filter_map(|call| {
+            if let FakeCall::Resolve(resolve) = call {
+                Some(resolve)
+            } else {
+                None
+            }
         })
         .collect()
 }

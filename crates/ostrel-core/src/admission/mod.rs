@@ -39,7 +39,7 @@ use crate::admission::caller_options::{
     tightened_policy,
 };
 use crate::admission::custom_metadata::validate_metadata;
-use crate::admission::idempotency_key::{IdempotencyKey, key_of_call};
+use crate::admission::idempotency_key::{IdempotencyKey, key_of_call, require_key};
 use crate::admission::op_expressions::{
     CallContext, authorize_call, resolve_scope, resolve_target,
 };
@@ -450,6 +450,7 @@ fn call_key(
         return Ok(None);
     };
     key_of_call(source, request, tightened.idempotency_key.as_deref())
+        .and_then(|key| require_key(op.policy.delivery.value, source, key))
         .map_err(Rejection::IdempotencyKey)
 }
 

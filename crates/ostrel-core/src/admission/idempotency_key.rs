@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ostrel_proto::ostrel::Delivery;
 use ostrel_registry::op_policy::IdempotencyKeySource;
 use prost_reflect::{DynamicMessage, FieldDescriptor, Kind, ReflectMessage as _, Value};
 
@@ -28,6 +29,8 @@ pub enum KeyError {
     NotPrintable,
     #[error("the idempotency key field {path} is missing or empty")]
     FieldMissing { path: String },
+    #[error("an AT_LEAST_ONCE op needs the idempotency key in the header of the call")]
+    HeaderMissing,
 }
 
 impl IdempotencyKey {
@@ -72,6 +75,19 @@ pub fn key_of_call(
             field_key(request, path).map(Some)
         }
         IdempotencyKeySource::Header => header_key.map(IdempotencyKey::parse).transpose(),
+    }
+}
+
+/// The key a call of `delivery` claims, given the key it carries: an at-least-once call may be delivered more
+/// than once, so one whose key comes from the header cannot go without it.
+pub fn require_key(
+    delivery: Delivery,
+    source: &IdempotencyKeySource,
+    key: Option<IdempotencyKey>,
+) -> Result<Option<IdempotencyKey>, KeyError> {
+    match (delivery, source, key) {
+        (Delivery::AtLeastOnce, IdempotencyKeySource::Header, None) => Err(KeyError::HeaderMissing),
+        (_delivery, _source, key) => Ok(key),
     }
 }
 

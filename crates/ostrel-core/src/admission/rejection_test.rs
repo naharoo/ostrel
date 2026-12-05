@@ -270,12 +270,12 @@ fn an_uncompilable_expression_names_the_policy_field() {
 fn a_feature_not_supported_yet_is_named() {
     assert_eq!(
         AdmissionError::from(Rejection::NotYetSupported(
-            UnsupportedFeature::AtLeastOnceDelivery
+            UnsupportedFeature::BroadcastDispatch
         ))
         .outcome(),
         rejected(
             RejectReason::Unsupported,
-            "AT_LEAST_ONCE delivery is not supported yet"
+            "BROADCAST dispatch is not supported yet"
         )
     );
 }
