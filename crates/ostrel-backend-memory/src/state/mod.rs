@@ -30,6 +30,8 @@ mod time;
 use calls::CallsState;
 use claim_replays::ClaimReplaysState;
 use contracts::ContractsState;
+use dedup::DedupState;
+pub(crate) use dedup::RecordKey;
 use expiry::ExpiryState;
 pub(crate) use expiry::node_lease;
 use layout::LayoutState;
@@ -49,6 +51,7 @@ pub(crate) struct State {
     pub(crate) nodes: NodesState,
     pub(crate) membership: MembershipState,
     pub(crate) calls: CallsState,
+    pub(crate) dedup: DedupState,
     pub(crate) queues: QueuesState,
     pub(crate) claim_replays: ClaimReplaysState,
     pub(crate) expiry: ExpiryState,

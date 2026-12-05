@@ -246,7 +246,7 @@ fn an_attach_and_a_conflict_sent_again_replay_their_answers() {
     state.admit(rival.clone(), ts(20)).unwrap();
 
     assert_eq!(
-        state.admit(duplicate.clone(), ts(30)).unwrap(),
+        state.admit(duplicate, ts(30)).unwrap(),
         attached(&original, DedupRecordState::InFlight, Made::Replay)
     );
     assert_eq!(
@@ -318,7 +318,7 @@ fn a_key_whose_completed_record_expired_makes_a_new_call_with_a_new_record() {
     let later = idempotent_call(&create(), ts(window_ends + 500), 1);
 
     assert_eq!(
-        state.admit(later.clone(), ts(window_ends - 1)).unwrap(),
+        state.admit(later, ts(window_ends - 1)).unwrap(),
         attached(
             &original,
             DedupRecordState::Completed { cached: true },
@@ -393,13 +393,19 @@ fn a_dedup_claim_its_record_does_not_back_is_rejected_and_makes_no_record() {
 }
 
 #[test]
-fn a_rejected_attach_leaves_no_answer_to_replay() {
+fn a_rejected_attach_is_rejected_again_when_sent_again() {
     let mut state = State::default();
-    let original = idempotent_call(&create(), ts(500), 1);
-    state.admit(original.clone(), ts(10)).unwrap();
+    state
+        .admit(idempotent_call(&create(), ts(500), 1), ts(10))
+        .unwrap();
     let mut invalid = idempotent_call(&create(), ts(600), 1);
     invalid.record.idempotency_key.clear();
+    let rejection = AdmitError::Call(AdmitCallError::Snapshot(
+        CallSnapshotError::DedupWithoutKey {
+            call_id: invalid.call_id,
+        },
+    ));
 
-    assert!(state.admit(invalid.clone(), ts(20)).is_err());
-    assert!(state.admit(invalid, ts(21)).is_err());
+    assert_eq!(state.admit(invalid.clone(), ts(20)), Err(rejection.clone()));
+    assert_eq!(state.admit(invalid, ts(21)), Err(rejection));
 }

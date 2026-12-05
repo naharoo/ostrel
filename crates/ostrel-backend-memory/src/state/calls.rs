@@ -13,6 +13,7 @@ use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Group
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::call_snapshot::{CallSnapshot, CallSnapshotError};
+use super::dedup::Settlement;
 use super::outcomes::of_code;
 use super::queues::QueuedInvocation;
 use super::stored_call::{Observed, StoredCall};
@@ -118,16 +119,27 @@ pub(crate) enum DeadlineCompletion {
 }
 
 impl CallsState {
+    /// Whether `call` was admitted already, with the same values; an error if its call id was admitted for another
+    /// call. An expired call no longer holds its call id.
+    pub(crate) fn is_replay(&self, call: &NewCall, now: Ts) -> Result<bool, AdmitCallError> {
+        match self.live(&call.call_id, now) {
+            None => Ok(false),
+            Some(stored) if *stored.admitted() == *call => Ok(true),
+            Some(_) => Err(AdmitCallError::Reused {
+                call_id: call.call_id,
+            }),
+        }
+    }
+
+    /// What the completion of the call did to the Dedup Record it claimed, whether or not the call has expired.
+    pub(crate) fn dedup_settlement(&self, call_id: &CallId) -> Option<Settlement> {
+        self.calls.get(call_id)?.dedup_settlement()
+    }
+
     /// An expired call no longer holds its call id, which is admitted as a new call.
     pub(crate) fn admit(&mut self, call: NewCall, now: Ts) -> Result<Admitted, AdmitCallError> {
-        if let Some(stored) = self.live(&call.call_id, now) {
-            return if *stored.admitted() == call {
-                Ok(Admitted::Replayed)
-            } else {
-                Err(AdmitCallError::Reused {
-                    call_id: call.call_id,
-                })
-            };
+        if self.is_replay(&call, now)? {
+            return Ok(Admitted::Replayed);
         }
         let snapshot = CallSnapshot::parse(&call)?;
         self.calls

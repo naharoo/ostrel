@@ -1,9 +1,11 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Admission, ExpiryKind, Made, NewCall};
+use ostrel_backend::types::{Admission, DedupSpec, ExpiryKind, Made, NewCall};
 use ostrel_proto::identifiers::Ts;
 
 use super::State;
-use super::calls::{AdmitCallError, Admitted};
+use super::call_snapshot::CallSnapshot;
+use super::calls::AdmitCallError;
+use super::dedup::RecordKey;
 use super::expiry::call_entry;
 use super::time::{TtlError, expires_at};
 
@@ -13,13 +15,15 @@ pub(crate) enum AdmitError {
     Call(#[from] AdmitCallError),
     #[error("the dispatch grace is unusable: {0}")]
     DispatchGrace(#[from] TtlError),
+    #[error("the dedup window is unusable: {0}")]
+    DedupWindow(TtlError),
 }
 
 impl From<AdmitError> for BackendError {
     fn from(error: AdmitError) -> Self {
         match error {
             AdmitError::Call(call) => call.into(),
-            AdmitError::DispatchGrace(_) => Self::Invalid {
+            AdmitError::DispatchGrace(_) | AdmitError::DedupWindow(_) => Self::Invalid {
                 detail: error.to_string(),
             },
         }
@@ -27,24 +31,83 @@ impl From<AdmitError> for BackendError {
 }
 
 impl State {
-    /// Stores a new call `ADMITTED` with its `Dispatch` watchdog and `CallDeadline` entries. A replay of an
-    /// admitted call returns the same admission and changes nothing.
+    /// Stores a new call `ADMITTED` with its `Dispatch` watchdog and `CallDeadline` entries and, if it claims a
+    /// key nobody holds, the Dedup Record that names it. A call that claims a key somebody holds is stored
+    /// nowhere: it attaches to the call that holds it, or conflicts with it, and its answer is kept for a replay.
+    /// A replay of an admission returns the same admission and changes nothing.
     pub(crate) fn admit(&mut self, call: NewCall, now: Ts) -> Result<Admission, AdmitError> {
         let dispatch_due = expires_at(now, call.dispatch_grace)?;
         let call_id = call.call_id;
-        let deadline = call.deadline;
-        let made = match self.calls.admit(call, now)? {
-            Admitted::New => {
-                self.expiry
-                    .schedule(call_entry(ExpiryKind::Dispatch, call_id), dispatch_due);
-                self.expiry
-                    .schedule(call_entry(ExpiryKind::CallDeadline, call_id), deadline);
-                Made::New
+        if self.calls.is_replay(&call, now)? {
+            return Ok(Admission::Admitted {
+                call_id,
+                made: Made::Replay,
+            });
+        }
+        if let Some(answer) = self.dedup.answer(&call, now)? {
+            return Ok(answer);
+        }
+        let claim = match self.claim_of(&call, now)? {
+            Claim::Answered(admission) => {
+                self.dedup.remember(&call, &admission);
+                return Ok(admission);
             }
-            Admitted::Replayed => Made::Replay,
+            claim @ (Claim::Holds(_) | Claim::None) => claim,
         };
-        Ok(Admission::Admitted { call_id, made })
+        let op = call.op.clone();
+        let deadline = call.deadline;
+        self.calls.admit(call, now)?;
+        self.expiry
+            .schedule(call_entry(ExpiryKind::Dispatch, call_id), dispatch_due);
+        self.expiry
+            .schedule(call_entry(ExpiryKind::CallDeadline, call_id), deadline);
+        if let Claim::Holds(spec) = claim {
+            self.dedup
+                .claim(RecordKey::of(&op, &spec), call_id, spec.request_hash, now);
+        }
+        Ok(Admission::Admitted {
+            call_id,
+            made: Made::New,
+        })
     }
+
+    /// What the key `call` claims, if any, means for it: nobody holds it, or the call that holds it gives the
+    /// answer.
+    fn claim_of(&self, call: &NewCall, now: Ts) -> Result<Claim, AdmitError> {
+        let Some(spec) = call.dedup else {
+            return Ok(Claim::None);
+        };
+        let snapshot = CallSnapshot::parse(call).map_err(AdmitCallError::Snapshot)?;
+        if let Some(terms) = snapshot.dedup {
+            terms.expiry(now, now).map_err(AdmitError::DedupWindow)?;
+        }
+        let Some(held) = self.dedup.record(&RecordKey::of(&call.op, &spec), now) else {
+            return Ok(Claim::Holds(spec));
+        };
+        let call_id = held.call_id;
+        Ok(Claim::Answered(if held.request_hash == spec.request_hash {
+            Admission::Attached {
+                call_id,
+                record_state: held.state,
+                made: Made::New,
+            }
+        } else {
+            Admission::Conflict {
+                call_id,
+                made: Made::New,
+            }
+        }))
+    }
+}
+
+/// What a call's claim on a Dedup Record comes to.
+enum Claim {
+    /// The call claims no key.
+    None,
+    /// The call claims a key nobody holds.
+    Holds(DedupSpec),
+    /// Somebody holds the key; this is the answer.
+    Answered(Admission),
 }
 
 #[cfg(test)]

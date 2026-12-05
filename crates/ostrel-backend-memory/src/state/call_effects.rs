@@ -90,6 +90,11 @@ impl State {
                     self.expiry.remove(&call_entry(kind, call_id));
                 }
             }
+            if state.is_terminal()
+                && let Some(settlement) = self.calls.dedup_settlement(&call_id)
+            {
+                self.dedup.settle(&settlement);
+            }
             self.publish_call_changed(call_id, state);
         }
     }
