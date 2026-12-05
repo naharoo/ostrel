@@ -287,9 +287,11 @@ impl StoppingEnd {
         let backend = fixture.backend();
         match self {
             Self::Result(result) => {
-                assert_eq!(
-                    backend.complete(attempt, result, Next::Final).await?,
-                    Completion::Accepted { is_final: true },
+                assert!(
+                    matches!(
+                        backend.complete(attempt, result, Next::Final).await?,
+                        Completion::Accepted { is_final: true, .. }
+                    ),
                     "the stopping attempt's result is accepted as final"
                 );
                 Ok(stopped_at)
@@ -298,7 +300,10 @@ impl StoppingEnd {
                 let lease_ends = later(conformance_start(), ATTEMPT_LEASE_TTL);
                 fixture.clock().set(lease_ends)?;
                 let lost = of_attempt(ResolveReason::AttemptLost, attempt, Next::Final);
-                assert_eq!(backend.resolve(lost).await?, Transition::Applied);
+                assert!(matches!(
+                    backend.resolve(lost).await?,
+                    Transition::Applied(_)
+                ));
                 Ok(lease_ends)
             }
             Self::StopGrace => {
@@ -311,7 +316,10 @@ impl StoppingEnd {
                     "the stop grace has not ended yet"
                 );
                 fixture.clock().set(grace_ends)?;
-                assert_eq!(backend.resolve(grace_ended).await?, Transition::Applied);
+                assert!(matches!(
+                    backend.resolve(grace_ended).await?,
+                    Transition::Applied(_)
+                ));
                 Ok(grace_ends)
             }
         }
@@ -421,7 +429,10 @@ async fn missing_progress_stops_the_attempt_until_its_stop_grace<F: BackendFacto
         &attempt,
         stop(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT"),
     );
-    assert_eq!(backend.resolve(missed).await?, Transition::Applied);
+    assert!(matches!(
+        backend.resolve(missed).await?,
+        Transition::Applied(_)
+    ));
     let pending = with_detail_code(
         call_outcome(
             running.call_id(),
@@ -525,7 +536,10 @@ async fn an_attempt_timeout_stops_the_attempt_without_a_stop_grace<F: BackendFac
         "the attempt has not timed out yet"
     );
     fixture.clock().set(timed_out_at)?;
-    assert_eq!(backend.resolve(timeout).await?, Transition::Applied);
+    assert!(matches!(
+        backend.resolve(timeout).await?,
+        Transition::Applied(_)
+    ));
 
     let pending = with_detail_code(
         call_outcome(
@@ -586,9 +600,11 @@ pub async fn f121_the_deadline_of_a_running_call_stops_its_attempt_with_deadline
     let deadline = running.call.deadline;
     fixture.clock().set(deadline)?;
 
-    assert_eq!(
-        backend.resolve(deadline_of(running.call_id())).await?,
-        Transition::Applied,
+    assert!(
+        matches!(
+            backend.resolve(deadline_of(running.call_id())).await?,
+            Transition::Applied(_)
+        ),
         "the deadline has come"
     );
     let pending = call_outcome(
@@ -672,7 +688,10 @@ async fn the_stopped_attempt_keeps_only_its_lease_and_ends_the_call<B: Backend>(
         "the stopping attempt keeps its lease"
     );
     let lost = of_attempt(ResolveReason::AttemptLost, &attempt, Next::Final);
-    assert_eq!(backend.resolve(lost).await?, Transition::Applied);
+    assert!(matches!(
+        backend.resolve(lost).await?,
+        Transition::Applied(_)
+    ));
     await_event(
         &mut call_events,
         &Event::CallChanged {
@@ -722,12 +741,12 @@ async fn a_failure_completes_an_admitted_call<F: BackendFactory>(
         outcome: no_responders,
     };
 
-    assert_eq!(
+    assert!(matches!(
         backend
             .resolve(of_call(failure, admitted.call_id, Next::Final))
             .await?,
-        Transition::Applied
-    );
+        Transition::Applied(_)
+    ));
     assert_eq!(
         record_of(backend, &admitted.call_id).await?.outcome,
         Some(Outcome {
@@ -767,12 +786,12 @@ async fn a_failure_completes_a_queued_call_and_deletes_its_invocation<F: Backend
     backend.register(responder.clone()).await?;
 
     let overloaded = fail(OutcomeCode::Overloaded, "");
-    assert_eq!(
+    assert!(matches!(
         backend
             .resolve(of_call(overloaded, queued.call_id, Next::Final))
             .await?,
-        Transition::Applied
-    );
+        Transition::Applied(_)
+    ));
     assert_eq!(
         record_of(backend, &queued.call_id).await?.outcome,
         Some(call_outcome(
@@ -807,12 +826,12 @@ async fn a_failure_ends_a_running_attempt_and_its_call<F: BackendFactory>(
     let before = record_of(backend, &running.call_id()).await?;
 
     let drained = fail(OutcomeCode::ResponderFailed, "DRAIN_TIMEOUT");
-    assert_eq!(
+    assert!(matches!(
         backend
             .resolve(of_attempt(drained, &running.attempt(), Next::Final))
             .await?,
-        Transition::Applied
-    );
+        Transition::Applied(_)
+    ));
     assert_eq!(
         record_of(backend, &running.call_id()).await?,
         completed_record(
@@ -850,12 +869,12 @@ async fn a_failure_of_a_running_call_becomes_its_pending_outcome<F: BackendFacto
     let failed_at = fixture.clock().advance(Duration::from_secs(1))?;
 
     let key_unavailable = fail(OutcomeCode::Internal, "KEY_UNAVAILABLE");
-    assert_eq!(
+    assert!(matches!(
         backend
             .resolve(of_call(key_unavailable, running.call_id(), Next::Final))
             .await?,
-        Transition::Applied
-    );
+        Transition::Applied(_)
+    ));
     let pending = with_detail_code(
         call_outcome(
             running.call_id(),

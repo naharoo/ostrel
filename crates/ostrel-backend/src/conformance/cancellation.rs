@@ -101,14 +101,10 @@ pub async fn f45_cancelling_an_unclaimed_call_completes_it_cancelled_without_exe
         ("a queued call", &queued, 1),
     ] {
         let outcome = cancelled(call.call_id, Executed::No, attempts);
-        assert_eq!(
-            backend
+        assert!(
+            matches!(backend
                 .cancel(by_id(call.call_id), cancel_request(REASON))
-                .await?,
-            CancelResult::Finished {
-                call_id: call.call_id,
-                outcome: outcome.clone(),
-            },
+                .await?, CancelResult::Finished { call_id: finished, outcome: result, .. } if finished == call.call_id && result == outcome),
             "cancelling {what} finishes it"
         );
         let record = record_of(backend, &call.call_id).await?;
@@ -188,14 +184,9 @@ pub async fn f46_cancelling_a_running_call_stops_its_attempt_and_tells_the_attem
         .await?;
     let cancelled_at = fixture.clock().advance(Duration::from_secs(1))?;
 
-    assert_eq!(
-        backend
+    assert!(matches!(backend
             .cancel(by_id(running.call_id()), cancel_request(REASON))
-            .await?,
-        CancelResult::Stopping {
-            call_id: running.call_id(),
-        }
-    );
+            .await?, CancelResult::Stopping { call_id, .. } if call_id == running.call_id()));
     let pending = cancelled(running.call_id(), Executed::Unknown, 1);
     assert_eq!(
         record_of(backend, &running.call_id()).await?,
@@ -264,14 +255,10 @@ pub async fn f47_cancelling_a_finished_call_changes_nothing_and_returns_its_outc
         .subscribe(&[Channel::Call(running.call_id())])
         .await?;
 
-    assert_eq!(
-        backend
+    assert!(
+        matches!(backend
             .cancel(by_id(running.call_id()), cancel_request(REASON))
-            .await?,
-        CancelResult::Finished {
-            call_id: running.call_id(),
-            outcome: call_outcome(running.call_id(), OutcomeCode::Ok, Executed::Yes, 1),
-        },
+            .await?, CancelResult::Finished { call_id, outcome, .. } if call_id == running.call_id() && outcome == call_outcome(running.call_id(), OutcomeCode::Ok, Executed::Yes, 1)),
         "a completed call keeps its outcome"
     );
     assert_eq!(
@@ -339,11 +326,13 @@ async fn an_acknowledged_cancel_completes_the_call_cancelled<F: BackendFactory>(
         .await?;
     let stopping = record_of(backend, &running.call_id()).await?;
 
-    assert_eq!(
-        backend
-            .complete(&running.attempt(), AttemptResult::Cancelled, Next::Final)
-            .await?,
-        Completion::Accepted { is_final: true },
+    assert!(
+        matches!(
+            backend
+                .complete(&running.attempt(), AttemptResult::Cancelled, Next::Final)
+                .await?,
+            Completion::Accepted { is_final: true, .. }
+        ),
         "the responder acknowledges the cancel"
     );
     assert_eq!(
@@ -399,7 +388,10 @@ async fn an_ignored_cancel_completes_the_call_when_its_stop_grace_ends<F: Backen
         )],
         "the StopGrace entry is due stop_grace after the cancel"
     );
-    assert_eq!(backend.resolve(grace_ended).await?, Transition::Applied);
+    assert!(matches!(
+        backend.resolve(grace_ended).await?,
+        Transition::Applied(_)
+    ));
     assert_eq!(
         record_of(backend, &running.call_id()).await?.outcome,
         Some(cancelled(running.call_id(), Executed::Unknown, 1)),
@@ -490,13 +482,10 @@ async fn a_cancel_after_the_deadline_keeps_deadline_exceeded<F: BackendFactory>(
     let stopped = record_of(backend, &running.call_id()).await?;
     let cancelled_at = fixture.clock().advance(Duration::from_secs(1))?;
 
-    assert_eq!(
-        backend
+    assert!(
+        matches!(backend
             .cancel(by_id(running.call_id()), cancel_request(REASON))
-            .await?,
-        CancelResult::Stopping {
-            call_id: running.call_id(),
-        },
+            .await?, CancelResult::Stopping { call_id, .. } if call_id == running.call_id()),
         "a cancel after the deadline leaves the call stopping"
     );
     let deadline_exceeded = call_outcome(
@@ -552,9 +541,11 @@ async fn the_deadline_after_a_cancel_keeps_cancelled<F: BackendFactory>(
     let cancelled_record = record_of(backend, &running.call_id()).await?;
     fixture.clock().set(running.call.deadline)?;
 
-    assert_eq!(
-        backend.resolve(deadline_of(running.call_id())).await?,
-        Transition::Applied,
+    assert!(
+        matches!(
+            backend.resolve(deadline_of(running.call_id())).await?,
+            Transition::Applied(_)
+        ),
         "the deadline of a cancelled call that is still stopping applies"
     );
     let pending = cancelled(running.call_id(), Executed::Unknown, 1);
@@ -688,13 +679,10 @@ pub async fn f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_r
 
     let longest = "é".repeat(256);
     let cancelled_at = fixture.clock().advance(Duration::from_secs(1))?;
-    assert_eq!(
-        backend
+    assert!(
+        matches!(backend
             .cancel(by_id(running.call_id()), cancel_request(&longest))
-            .await?,
-        CancelResult::Stopping {
-            call_id: running.call_id(),
-        },
+            .await?, CancelResult::Stopping { call_id, .. } if call_id == running.call_id()),
         "a reason of 256 characters is accepted"
     );
     assert_eq!(
@@ -706,13 +694,10 @@ pub async fn f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_r
     );
     let first_cancel = record_of(backend, &running.call_id()).await?;
     fixture.clock().advance(Duration::from_secs(1))?;
-    assert_eq!(
-        backend
+    assert!(
+        matches!(backend
             .cancel(by_id(running.call_id()), cancel_request("again"))
-            .await?,
-        CancelResult::Stopping {
-            call_id: running.call_id(),
-        },
+            .await?, CancelResult::Stopping { call_id, .. } if call_id == running.call_id()),
         "cancelling again is idempotent"
     );
     assert_eq!(

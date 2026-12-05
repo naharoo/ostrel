@@ -5,7 +5,7 @@ use ostrel_proto::identifiers::{NodeId, RegId};
 
 use super::events::next_event;
 use super::samples::{
-    CAPACITY, LEASE_TTL, cursor, first_page, group, later, op, registration, session,
+    CAPACITY, LEASE_TTL, OWNING_CLIENT, cursor, first_page, group, later, op, registration, session,
 };
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
@@ -644,6 +644,101 @@ pub async fn f113_register_rejects_a_registration_without_ops_or_with_a_repeated
     assert_eq!(
         backend.members(&create).await?,
         Vec::new(),
+        "a rejected registration stores nothing"
+    );
+    Ok(())
+}
+
+pub async fn f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let create = op("acme.orders.v1.Orders/Create");
+    let original = registration(
+        &session("s1"),
+        NodeId::generate(),
+        &group("default"),
+        std::slice::from_ref(&create),
+    );
+    backend.register(original.clone()).await?;
+
+    let listed = backend
+        .registrations(RegFilter::default(), first_page(TEN))
+        .await?;
+    assert_eq!(
+        listed
+            .items
+            .iter()
+            .map(|info| info.registration.client_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![OWNING_CLIENT],
+        "a registration is listed with the client that owns it"
+    );
+
+    let resumed = Registration {
+        session_id: session("s2"),
+        node_id: NodeId::generate(),
+        ..original.clone()
+    };
+    assert_eq!(
+        backend.register(resumed.clone()).await?,
+        original.reg_id,
+        "the owning client re-binds its registration to a new Session and node"
+    );
+    let listed = backend
+        .registrations(RegFilter::default(), first_page(TEN))
+        .await?;
+    assert_eq!(
+        listed
+            .items
+            .iter()
+            .map(|info| info.registration.clone())
+            .collect::<Vec<_>>(),
+        vec![resumed.clone()],
+        "the re-bound registration keeps its owner"
+    );
+
+    let taken = backend
+        .register(Registration {
+            client_id: "client-b".to_owned(),
+            session_id: session("s3"),
+            ..resumed.clone()
+        })
+        .await;
+    assert!(
+        matches!(taken, Err(BackendError::Conflict { .. })),
+        "another client cannot take over a live registration by naming its reg_id: {taken:?}"
+    );
+    let listed = backend
+        .registrations(RegFilter::default(), first_page(TEN))
+        .await?;
+    assert_eq!(
+        listed
+            .items
+            .iter()
+            .map(|info| info.registration.clone())
+            .collect::<Vec<_>>(),
+        vec![resumed.clone()],
+        "the refused takeover changed nothing"
+    );
+
+    let anonymous = backend
+        .register(Registration {
+            reg_id: RegId::generate(),
+            client_id: String::new(),
+            ..resumed
+        })
+        .await;
+    assert!(
+        matches!(anonymous, Err(BackendError::Invalid { .. })),
+        "a registration without an owning client is invalid: {anonymous:?}"
+    );
+    assert_eq!(
+        backend.members(&create).await?.len(),
+        1,
         "a rejected registration stores nothing"
     );
     Ok(())

@@ -12,7 +12,7 @@ use super::samples::{
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     Admission, BranchRecord, CallRecord, CallState, Channel, Event, ExpiryKind, ExpirySubject,
-    NewCall, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    Made, NewCall, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -69,7 +69,8 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
     assert_eq!(
         admission,
         Admission::Admitted {
-            call_id: call.call_id
+            call_id: call.call_id,
+            made: Made::New,
         },
         "a new call is admitted"
     );
@@ -142,13 +143,24 @@ pub async fn f72_admit_replayed_by_call_id_returns_the_same_admission<F: Backend
     let call = new_call(&op("acme.orders.v1.Orders/Create"), conformance_start());
     let admitted = Admission::Admitted {
         call_id: call.call_id,
+        made: Made::Replay,
     };
-    backend.admit(call.clone()).await?;
+    assert_eq!(
+        backend.admit(call.clone()).await?,
+        Admission::Admitted {
+            call_id: call.call_id,
+            made: Made::New,
+        },
+        "the first admission made the call"
+    );
 
     let replayed_at = fixture.clock().advance(Duration::from_secs(1))?;
     let replay = backend.admit(call.clone()).await?;
 
-    assert_eq!(replay, admitted, "a replay returns the original admission");
+    assert_eq!(
+        replay, admitted,
+        "a replay returns the original admission and says it is a replay"
+    );
     assert_eq!(
         backend.call(&call.call_id).await?,
         Some(admitted_record(&call, conformance_start())),
@@ -162,7 +174,7 @@ pub async fn f72_admit_replayed_by_call_id_returns_the_same_admission<F: Backend
 
     assert_eq!(
         replay_after_dispatch, admitted,
-        "a replay after the call moved on still returns the original admission"
+        "a replay after the call moved on still returns the original admission, as a replay"
     );
     assert_eq!(
         backend
@@ -178,9 +190,10 @@ pub async fn f72_admit_replayed_by_call_id_returns_the_same_admission<F: Backend
     assert_eq!(
         backend.admit(duplicated.clone()).await?,
         Admission::Admitted {
-            call_id: duplicated.call_id
+            call_id: duplicated.call_id,
+            made: Made::Replay,
         },
-        "an admit executed twice, as after a lost reply, is admitted"
+        "an admit executed twice, as after a lost reply, reports the replay"
     );
     fixture.clock().set(later(replayed_at, DISPATCH_GRACE))?;
     assert_eq!(
@@ -236,7 +249,10 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
         call_id: call.call_id.to_string(),
         ..Outcome::default()
     };
-    assert_eq!(resolved, Transition::Applied, "the deadline has passed");
+    assert!(
+        matches!(resolved, Transition::Applied(_)),
+        "the deadline has passed"
+    );
     assert_eq!(
         backend.call(&call.call_id).await?,
         Some(CallRecord {

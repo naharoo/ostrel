@@ -41,9 +41,8 @@ pub async fn f25_dispatch_queues_the_call_and_publishes_enqueued<F: BackendFacto
         )
         .await?;
 
-    assert_eq!(
-        dispatched,
-        Transition::Applied,
+    assert!(
+        matches!(dispatched, Transition::Applied(_)),
         "an admitted call is dispatched"
     );
     let record = backend.call(&call.call_id).await?;
@@ -227,9 +226,11 @@ pub async fn f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_
         "a rejected dispatch leaves the call ADMITTED"
     );
 
-    assert_eq!(
-        backend.dispatch(&call.call_id, to_default.clone()).await?,
-        Transition::Applied,
+    assert!(
+        matches!(
+            backend.dispatch(&call.call_id, to_default.clone()).await?,
+            Transition::Applied(_)
+        ),
         "the admitted call is dispatched"
     );
     assert_eq!(

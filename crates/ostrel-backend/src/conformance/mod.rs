@@ -24,6 +24,7 @@ mod faulty_backend;
 mod fixture;
 mod membership;
 mod meta;
+mod moves;
 mod nodes;
 mod notifications;
 mod progress;
@@ -121,9 +122,17 @@ pub use membership::{
     f110_registering_a_live_reg_id_with_another_group_or_ops_is_a_conflict,
     f112_registrations_lists_live_registrations_by_filter_in_pages,
     f113_register_rejects_a_registration_without_ops_or_with_a_repeated_op,
+    f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
 };
 pub use meta::{
     f1_now_is_monotonic_non_decreasing, f114_migrate_sets_the_layout_version_idempotently,
+};
+pub use moves::{
+    f132_admit_says_whether_it_made_the_call_or_replayed_its_admission,
+    f133_dispatch_reports_the_call_moving_from_admitted_to_queued,
+    f134_complete_reports_the_attempt_and_call_it_ended_and_a_replay_reports_none,
+    f135_resolve_reports_what_each_reason_ended_or_stopped,
+    f136_cancel_reports_what_it_stopped_or_finished_and_a_repeat_reports_a_replay,
 };
 pub use nodes::{
     f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires,
@@ -266,6 +275,12 @@ macro_rules! run_conformance {
             f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
             f130_a_non_terminal_listing_of_one_finds_a_live_call_of_the_op_among_completed_ones,
             f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
+            f132_admit_says_whether_it_made_the_call_or_replayed_its_admission,
+            f133_dispatch_reports_the_call_moving_from_admitted_to_queued,
+            f134_complete_reports_the_attempt_and_call_it_ended_and_a_replay_reports_none,
+            f135_resolve_reports_what_each_reason_ended_or_stopped,
+            f136_cancel_reports_what_it_stopped_or_finished_and_a_repeat_reports_a_replay,
+            f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

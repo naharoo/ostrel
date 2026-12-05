@@ -182,11 +182,14 @@ pub async fn f60_parallel_reapers_never_both_transition_an_expired_entry<F: Back
         next: Next::Final,
     };
     let (first, second) = tokio::join!(backend.resolve(lost.clone()), backend.resolve(lost));
-    let mut transitions = vec![first?, second?];
-    transitions.sort_by_key(|transition| *transition == Transition::Stale);
+    let mut applied = vec![
+        matches!(first?, Transition::Applied(_)),
+        matches!(second?, Transition::Applied(_)),
+    ];
+    applied.sort_unstable();
     assert_eq!(
-        transitions,
-        vec![Transition::Applied, Transition::Stale],
+        applied,
+        vec![false, true],
         "of two reapers handling the same lost lease, one transitions the call and the other finds it stale"
     );
     backend
@@ -201,11 +204,14 @@ pub async fn f60_parallel_reapers_never_both_transition_an_expired_entry<F: Back
         backend.resolve(expired_queue.clone()),
         backend.resolve(expired_queue)
     );
-    let mut transitions = vec![first?, second?];
-    transitions.sort_by_key(|transition| *transition == Transition::Stale);
+    let mut applied = vec![
+        matches!(first?, Transition::Applied(_)),
+        matches!(second?, Transition::Applied(_)),
+    ];
+    applied.sort_unstable();
     assert_eq!(
-        transitions,
-        vec![Transition::Applied, Transition::Stale],
+        applied,
+        vec![false, true],
         "of two reapers handling the same queue expiry, one completes the call"
     );
     assert_eq!(
@@ -504,7 +510,8 @@ pub async fn f63_every_record_is_absent_once_expired_without_a_sweep<F: BackendF
     assert_eq!(
         backend.admit(running.call.clone()).await?,
         crate::types::Admission::Admitted {
-            call_id: running.call_id()
+            call_id: running.call_id(),
+            made: crate::types::Made::New,
         },
         "the call id of an expired call is free to admit again"
     );
@@ -560,9 +567,11 @@ pub async fn f73_the_dispatch_watchdog_dispatches_a_call_its_admitting_node_left
         "another reaper claims the watchdog once the dead reaper's claim ends"
     );
     let spec = dispatch_to(&group(GROUP), call.deadline);
-    assert_eq!(
-        backend.dispatch(&call.call_id, spec.clone()).await?,
-        Transition::Applied,
+    assert!(
+        matches!(
+            backend.dispatch(&call.call_id, spec.clone()).await?,
+            Transition::Applied(_)
+        ),
         "the reaper dispatches the call left ADMITTED"
     );
     assert_eq!(
@@ -641,9 +650,11 @@ async fn assert_queue_expiry_defers_to_the_deadline<B: Backend>(
         .ack_expired(ExpiryKind::Queue, &ids(&claimed))
         .await?;
 
-    assert_eq!(
-        backend.resolve(deadline_of(call.call_id)).await?,
-        Transition::Applied,
+    assert!(
+        matches!(
+            backend.resolve(deadline_of(call.call_id)).await?,
+            Transition::Applied(_)
+        ),
         "{what}: the deadline handling decides"
     );
     assert_eq!(
@@ -704,14 +715,16 @@ pub async fn f103_a_queue_expiry_handled_after_the_deadline_defers_to_deadline_h
     fixture
         .clock()
         .set(earlier(in_time.deadline, ONE_MICROSECOND))?;
-    assert_eq!(
-        backend
-            .resolve(queue_expired(
-                unicast_attempt(in_time.call_id, 1),
-                OutcomeCode::Overloaded
-            ))
-            .await?,
-        Transition::Applied,
+    assert!(
+        matches!(
+            backend
+                .resolve(queue_expired(
+                    unicast_attempt(in_time.call_id, 1),
+                    OutcomeCode::Overloaded
+                ))
+                .await?,
+            Transition::Applied(_)
+        ),
         "a queue expiry handled just before the deadline applies"
     );
 
@@ -847,11 +860,13 @@ pub async fn f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcom
         (&overloaded, OutcomeCode::Overloaded),
         (&no_responders, OutcomeCode::NoResponders),
     ] {
-        assert_eq!(
-            backend
-                .resolve(queue_expired(unicast_attempt(call.call_id, 1), code))
-                .await?,
-            Transition::Applied,
+        assert!(
+            matches!(
+                backend
+                    .resolve(queue_expired(unicast_attempt(call.call_id, 1), code))
+                    .await?,
+                Transition::Applied(_)
+            ),
             "the queue expiry of a queued call applies"
         );
         assert_eq!(

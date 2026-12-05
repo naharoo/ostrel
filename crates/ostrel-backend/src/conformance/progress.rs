@@ -187,9 +187,11 @@ pub async fn f44_progress_of_an_ended_attempt_is_gone<F: BackendFactory>(
         vec![AttemptState::Gone],
         "the attempt's lease has ended, though nothing resolved it yet"
     );
-    assert_eq!(
-        backend.resolve(lost(&attempt)).await?,
-        Transition::Applied,
+    assert!(
+        matches!(
+            backend.resolve(lost(&attempt)).await?,
+            Transition::Applied(_)
+        ),
         "the heartbeat after the lease end renewed nothing"
     );
     assert_eq!(
