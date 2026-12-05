@@ -2043,6 +2043,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "futures-core",
  "ostrel",
  "ostrel-auth",
  "ostrel-config",
@@ -2058,6 +2059,7 @@ dependencies = [
  "testcontainers",
  "thiserror",
  "tokio",
+ "tonic",
  "uuid",
 ]
 

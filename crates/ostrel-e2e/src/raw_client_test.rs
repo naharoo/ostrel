@@ -1,0 +1,224 @@
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use axum::Router;
+use futures_core::Stream as _;
+use axum::http::StatusCode;
+use axum::routing::post;
+use ostrel_proto::ostrel::gateway::v1::{
+    CallHeader, Detach, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
+};
+use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+use tonic::{Code, Status};
+
+use super::*;
+
+fn detach() -> InvokeClientFrame {
+    InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Detach(Detach {})),
+    }
+}
+
+async fn next_request_frame(frames: &mut Frames<InvokeClientFrame>) -> Option<InvokeClientFrame> {
+    std::future::poll_fn(|context| {
+        std::pin::Pin::new(&mut *frames)
+            .poll_next(context)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn frames_the_scenario_sends_are_written_in_the_order_it_sent_them() {
+    let (sender, receiver) = mpsc::channel(4);
+    let mut written = Frames(receiver);
+    let header = InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Header(CallHeader {
+            op: "acme.billing.v1.Invoices/Issue".to_owned(),
+            ..CallHeader::default()
+        })),
+    };
+
+    sender.send(header.clone()).await.expect("the stream takes a frame");
+    sender.send(detach()).await.expect("the stream takes a frame");
+
+    assert_eq!(next_request_frame(&mut written).await, Some(header));
+    assert_eq!(next_request_frame(&mut written).await, Some(detach()));
+}
+
+#[tokio::test]
+async fn the_request_stream_ends_when_the_scenario_closes_it() {
+    let (sender, receiver) = mpsc::channel(4);
+    let mut written: Frames<InvokeClientFrame> = Frames(receiver);
+
+    drop(sender);
+
+    assert_eq!(next_request_frame(&mut written).await, None);
+}
+
+#[tokio::test]
+async fn a_frame_sent_after_the_stream_was_closed_is_refused() {
+    let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (_answer, answering) = oneshot::channel();
+    let mut stream = RawStream::from_parts(sender, answering);
+
+    stream.close();
+    let sent = stream.send(detach()).await;
+
+    assert_eq!(sent.err().map(|error| error.to_string()), Some("the stream is closed".to_owned()));
+}
+
+#[tokio::test]
+async fn a_frame_sent_to_a_stream_the_node_ended_is_refused() {
+    let (sender, receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (_answer, answering) = oneshot::channel();
+    let stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
+
+    drop(receiver);
+    let sent = stream.send(detach()).await;
+
+    assert_eq!(sent.err().map(|error| error.to_string()), Some("the stream is closed".to_owned()));
+}
+
+#[tokio::test]
+async fn an_rpc_the_node_refuses_reports_the_status_it_refused_with() {
+    let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (answer, answering) = oneshot::channel();
+    let mut stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
+    answer
+        .send(Err(Status::unauthenticated("no token")))
+        .expect("the stream is waiting");
+
+    let next = stream.next(Duration::from_secs(5)).await;
+
+    assert!(
+        matches!(&next, Err(RawError::Status(status)) if status.code() == Code::Unauthenticated),
+        "{next:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_rpc_the_node_does_not_answer_stalls_naming_what_it_waited_for() {
+    let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (_answer, answering) = oneshot::channel();
+    let mut stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
+
+    let next = stream.next(Duration::from_secs(3)).await;
+
+    assert!(
+        matches!(&next, Err(RawError::Stalled(stalled)) if stalled.what == "the next frame of the stream" && stalled.within == Duration::from_secs(3)),
+        "{next:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_rpc_whose_answer_was_dropped_is_a_closed_stream() {
+    let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
+    let (answer, answering) = oneshot::channel();
+    let mut stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
+    drop(answer);
+
+    let next = stream.next(Duration::from_secs(5)).await;
+
+    assert!(matches!(next, Err(RawError::Closed)), "{next:?}");
+}
+
+type Forms = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+
+async fn token_endpoint(status: StatusCode, body: serde_json::Value) -> (String, Forms) {
+    let forms: Forms = Arc::default();
+    let seen = Arc::clone(&forms);
+    let app = Router::new().route(
+        "/oauth2/token",
+        post(move |form: String| {
+            let seen = Arc::clone(&seen);
+            let body = body.clone();
+            async move {
+                let form = form
+                    .split('&')
+                    .filter_map(|pair| pair.split_once('='))
+                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                    .collect();
+                seen.lock().unwrap_or_else(PoisonError::into_inner).push(form);
+                (status, axum::Json(body))
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port is free");
+    let address = listener.local_addr().expect("an address");
+    tokio::spawn(async move { drop(axum::serve(listener, app).await) });
+    (format!("http://{address}"), forms)
+}
+
+#[tokio::test]
+async fn the_client_asks_the_token_endpoint_for_the_client_credentials_grant() {
+    let (endpoint, forms) = token_endpoint(
+        StatusCode::OK,
+        json!({"access_token": "tok-1", "token_type": "Bearer", "expires_in": 60}),
+    )
+    .await;
+
+    let client = RawClient::connect(&endpoint, "e2e-client", "e2e-secret")
+        .await
+        .expect("the token endpoint answers a token");
+
+    assert_eq!(client.token(), "tok-1");
+    let forms = forms.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(
+        forms.as_slice(),
+        [vec![
+            ("grant_type".to_owned(), "client_credentials".to_owned()),
+            ("client_id".to_owned(), "e2e-client".to_owned()),
+            ("client_secret".to_owned(), "e2e-secret".to_owned()),
+        ]]
+    );
+}
+
+#[tokio::test]
+async fn a_token_endpoint_that_refuses_is_reported_with_its_status() {
+    let (endpoint, _forms) =
+        token_endpoint(StatusCode::UNAUTHORIZED, json!({"error": "invalid_client"})).await;
+
+    let connected = RawClient::connect(&endpoint, "e2e-client", "wrong").await;
+
+    assert_eq!(
+        connected.err().map(|error| error.to_string()),
+        Some(r#"the token endpoint answered 401: {"error":"invalid_client"}"#.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_holds_no_token_is_reported_as_unreadable() {
+    let (endpoint, _forms) = token_endpoint(StatusCode::OK, json!({"expires_in": 60})).await;
+
+    let connected = RawClient::connect(&endpoint, "e2e-client", "e2e-secret").await;
+
+    assert!(
+        matches!(connected, Err(RawError::TokenUnreadable(_))),
+        "{:?}",
+        connected.err()
+    );
+}
+
+#[test]
+fn an_endpoint_that_is_no_uri_is_refused() {
+    let connected = RawClient::with_token("not an endpoint", "tok-1");
+
+    assert!(
+        matches!(&connected, Err(RawError::Endpoint(text)) if text == "not an endpoint"),
+        "{:?}",
+        connected.err()
+    );
+}
+
+#[test]
+fn a_token_that_no_header_can_carry_is_refused() {
+    let connected = RawClient::with_token("http://127.0.0.1:1", "line\nbreak");
+
+    assert!(matches!(connected, Err(RawError::TokenNotMetadata)), "{:?}", connected.err());
+}

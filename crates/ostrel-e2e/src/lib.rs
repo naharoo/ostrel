@@ -14,6 +14,7 @@ pub mod node_config;
 pub mod ports;
 pub mod proxy;
 pub mod redis;
+pub mod raw_client;
 pub mod responder_args;
 pub mod responder_process;
 pub mod wait;
