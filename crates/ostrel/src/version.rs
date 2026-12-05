@@ -22,7 +22,7 @@ pub fn binary_release() -> SdkVersion {
 }
 
 /// The version of the Gateway protocol, which is the protobuf package its service is declared in.
-fn gateway_protocol() -> &'static str {
+pub fn gateway_protocol() -> &'static str {
     SERVICE_NAME
         .rsplit_once('.')
         .map_or(SERVICE_NAME, |(package, _service)| package)

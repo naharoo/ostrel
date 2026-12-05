@@ -20,7 +20,7 @@ pub const READYZ_PATH: &str = "/readyz";
 pub const METRICS_PATH: &str = "/metrics";
 
 /// The Prometheus text exposition format a scraper reads `/metrics` as.
-pub const METRICS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+pub const METRICS_CONTENT_TYPE: &str = ostrel_core::metrics::CONTENT_TYPE;
 
 /// What a probe answers when it holds.
 const ALIVE: &str = "ok";
@@ -75,12 +75,16 @@ async fn readyz(State(state): State<OpsState>) -> Response {
         .into_response()
 }
 
-/// The metrics of this node. What it exposes is the observability work package's; the route is here so that
-/// a scraper configured for a node of this release finds it.
-async fn metrics() -> Response {
+/// The metrics of this node, with the ones that are sampled here read as they are now.
+async fn metrics(State(state): State<OpsState>) -> Response {
+    let Scrape {
+        metrics,
+        invalid_ops,
+    } = &state.scrape;
+    metrics.set_registry_invalid_ops(invalid_ops());
     (
         [(header::CONTENT_TYPE, METRICS_CONTENT_TYPE)],
-        String::new(),
+        metrics.render(),
     )
         .into_response()
 }
