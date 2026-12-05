@@ -62,7 +62,7 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     let drain_timeout = Duration::from_millis(args.drain_timeout_ms);
     let serving = client
         .serve(OrdersHandler::handlers(warehouse.clone())?)
-        .only(&[Orders::CANCEL, Orders::MOVE])
+        .only(&[Orders::CANCEL, Orders::CREATE, Orders::MOVE])
         .group(&args.group)
         .capacity(args.capacity)
         .drain_timeout(drain_timeout)

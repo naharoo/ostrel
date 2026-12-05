@@ -183,6 +183,7 @@ async fn another_request_under_the_same_key_ends_idempotency_conflict_naming_the
 
     other.send(create_header_frame(&order, "B-2")).await?;
     let done = final_of(&mut other).await?;
+    let after = written(&cluster).await?.call_keys;
     responder.release("conflict").await?;
     let result = bounded("the first call ending", GRACE, first.result()).await?;
 
@@ -202,11 +203,7 @@ async fn another_request_under_the_same_key_ends_idempotency_conflict_naming_the
         outcome.detail,
         "the idempotency key is held by another request"
     );
-    assert_eq!(
-        written(&cluster).await?.call_keys,
-        before,
-        "no call was written for the refused request"
-    );
+    assert_eq!(after, before, "no call was written for the refused request");
     assert_eq!(order_of(result)?, order);
     assert_eq!(responder.count(&format!("started {order}")), 1);
     Ok(())
