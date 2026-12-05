@@ -8,7 +8,7 @@ local result_size = tonumber(ARGV[13])
 local upon = next_of(ARGV[14], ARGV[15])
 
 local now = backend_now()
-local call = load_call(call_id, now)
+local call = load_call(call_id, now, branch)
 if not call then
   return {'gone'}
 end
