@@ -21,8 +21,8 @@ use prost::Message as _;
 use tonic::Code;
 
 use crate::support::{
-    Test, cluster_serving_contracts, cluster_serving_shipping, cluster_with, issue_call, options,
-    written,
+    Test, cluster_serving_contracts, cluster_serving_shipping, cluster_serving_shipping_with,
+    issue_call, options, written,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -319,9 +319,18 @@ async fn a_call_with_no_request_at_all_is_rejected_invalid_argument_and_nothing_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_over_the_payload_limit_is_rejected_payload_too_large_and_nothing_is_written()
 -> Test {
-    let cluster = cluster_serving_shipping_with_limits(Limits {
-        max_request_bytes: Some(32),
-        max_response_bytes: None,
+    let cluster = cluster_serving_shipping_with(ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                limits: Limits {
+                    max_request_bytes: Some(32),
+                    max_response_bytes: None,
+                },
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        ..options(2)
     })
     .await?;
     let raw = cluster.raw_client(0).await?;
@@ -345,29 +354,6 @@ async fn a_request_over_the_payload_limit_is_rejected_payload_too_large_and_noth
         )
     );
     Ok(())
-}
-
-async fn cluster_serving_shipping_with_limits(limits: Limits) -> Result<Cluster, Box<dyn Error>> {
-    let cluster = cluster_with(ClusterOptions {
-        extra: Extra {
-            options: ConfigOptions {
-                limits,
-                ..ConfigOptions::default()
-            },
-            ..Extra::default()
-        },
-        ..options(2)
-    })
-    .await?;
-    let pushed = cluster
-        .push_everywhere(
-            0,
-            ostrel_testkit::shipping_contract::PACKAGE,
-            ostrel_testkit::shipping_contract::DESCRIPTOR_SET,
-        )
-        .await?;
-    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
-    Ok(cluster)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -437,7 +423,7 @@ async fn a_call_with_a_metadata_key_the_gateway_reserves_is_rejected_invalid_arg
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_the_call_rule_does_not_name_is_rejected_permission_denied_without_the_clause_and_nothing_is_written()
 -> Test {
-    let cluster = cluster_with(ClusterOptions {
+    let cluster = cluster_serving_shipping_with(ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
                 clients: vec![
@@ -455,14 +441,6 @@ async fn a_caller_the_call_rule_does_not_name_is_rejected_permission_denied_with
         ..options(2)
     })
     .await?;
-    let pushed = cluster
-        .push_everywhere(
-            0,
-            ostrel_testkit::shipping_contract::PACKAGE,
-            ostrel_testkit::shipping_contract::DESCRIPTOR_SET,
-        )
-        .await?;
-    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
     let raw = cluster.raw_client_as(1, OTHER_CLIENT).await?;
 
     let outcome = refused(
