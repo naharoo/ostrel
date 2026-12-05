@@ -5,8 +5,7 @@ use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    GetCallRequest, InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode,
-    invoke_client_frame, invoke_server_frame,
+    GetCallRequest, InvokeClientFrame, InvokeServerFrame, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_testkit::billing_contract::{Invoices, pb as billing};
 use prost::Message as _;

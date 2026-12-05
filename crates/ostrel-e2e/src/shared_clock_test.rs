@@ -116,10 +116,11 @@ fn a_file_that_holds_no_number_keeps_the_offset_the_clock_last_read() {
     let first = clock.now();
 
     std::fs::write(&path, "not a number").expect("the file is written by hand");
+    let before = SystemClock.now();
     let second = clock.now();
 
     assert!(micros(second) >= micros(first), "{first:?} then {second:?}");
-    assert!(micros(second) >= micros(SystemClock.now()) - 5_000_000 + 1_800_000_000 - 1);
+    assert!(micros(second) >= micros(before) + 1_800_000_000, "{second:?}");
 }
 
 #[test]
