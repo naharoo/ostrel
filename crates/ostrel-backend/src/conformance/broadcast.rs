@@ -691,7 +691,16 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         vec![queued("eu"), queued("us")],
         "one queued branch per group, in the order the dispatch names them"
     );
-    fixture.clock().set(call.deadline)?;
+    f172_queue_entries(factory).await?;
+
+    f172_claims(backend, &fleet).await
+}
+
+async fn f172_queue_entries<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us"], CollectRule::All).await?;
+    fixture.clock().set(fleet.call.deadline)?;
     assert_eq!(
         set(claimed_of(backend, ExpiryKind::Queue).await?),
         set(vec![
@@ -706,9 +715,7 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         ]),
         "each branch's invocation has a Queue entry of its own"
     );
-    fixture.clock().set(conformance_start())?;
-
-    f172_claims(backend, &fleet).await
+    Ok(())
 }
 
 async fn f172_claims<B: Backend>(
@@ -787,7 +794,10 @@ pub async fn f173_a_branch_retries_redelivers_and_stops_alone<F: BackendFactory>
             &fleet.attempt("eu", 1),
             AttemptPhase::Running,
             AttemptPhase::Ended,
-            Some(attempt_outcome(OutcomeCode::AppError, Executed::No)),
+            Some(with_declared_error(
+                attempt_outcome(OutcomeCode::AppError, Executed::No),
+                true
+            )),
         )],
         "the move names the branch whose attempt ended"
     );

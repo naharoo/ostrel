@@ -22,6 +22,8 @@ const ATTEMPT_TIMEOUT: &str = "ATTEMPT_TIMEOUT";
 const PROGRESS_TIMEOUT: &str = "PROGRESS_TIMEOUT";
 /// Why an attempt is stopped when another attempt of its call won.
 const SUPERSEDED: &str = "SUPERSEDED";
+/// Why a branch is cancelled when its Broadcast's Collect Policy is decided.
+pub(crate) const COLLECT_SATISFIED: &str = "COLLECT_SATISFIED";
 
 /// A unicast call with its one branch and the attempts claimed of it, and the rules of first-wins, attempt
 /// currency, stopping and pending outcomes applied to them. A call has one current attempt and, after a retry
@@ -94,6 +96,12 @@ struct StoredAttempt {
 pub(crate) struct Observed {
     state: CallState,
     phases: Vec<AttemptPhase>,
+}
+
+impl Observed {
+    pub(crate) fn state(&self) -> CallState {
+        self.state
+    }
 }
 
 impl StoredAttempt {
@@ -261,8 +269,78 @@ impl StoredCall {
         }
     }
 
+    /// A branch of a Broadcast: a call of its own that every rule of a unicast call applies to, named `branch`.
+    pub(crate) fn new_branch(
+        admitted: NewCall,
+        snapshot: CallSnapshot,
+        branch: Branch,
+        now: Ts,
+    ) -> Self {
+        let mut stored = Self::new(admitted, snapshot, now);
+        stored.branch.branch = branch;
+        stored
+    }
+
     pub(crate) fn admitted(&self) -> &NewCall {
         &self.admitted
+    }
+
+    pub(crate) fn branch(&self) -> &Branch {
+        &self.branch.branch
+    }
+
+    /// The branch's own outcome, once it is terminal.
+    pub(crate) fn branch_outcome(&self) -> Option<&Outcome> {
+        self.branch.outcome.as_ref()
+    }
+
+    pub(crate) fn progress(&self) -> Option<Progress> {
+        self.record.progress.clone()
+    }
+
+    /// The outcome the branch takes once its last live attempt ends.
+    pub(crate) fn pending_outcome(&self) -> Option<&Outcome> {
+        self.branch.pending_outcome.as_ref()
+    }
+
+    /// The response of the branch's winning result, and how many bytes it counts against the cache limit.
+    pub(crate) fn winning_result(&self) -> (Vec<u8>, u64) {
+        (
+            self.result
+                .as_ref()
+                .map_or_else(Vec::new, |result| result.payload.clone()),
+            self.result_size,
+        )
+    }
+
+    /// The branch with its attempts, as a call record lists it.
+    pub(crate) fn branch_record(&self) -> BranchRecord {
+        BranchRecord {
+            attempts: self
+                .attempts
+                .iter()
+                .map(|attempt| attempt.record.clone())
+                .collect(),
+            ..self.branch.clone()
+        }
+    }
+
+    /// Cancels the branch because its Broadcast's Collect Policy is decided: a branch with no live attempt ends
+    /// at once, `CANCELLED` and not executed; one with live attempts stops them with that outcome pending.
+    pub(crate) fn stop_for_collect(&mut self, now: Ts) -> CallEffects {
+        let source = Outcome {
+            detail_code: COLLECT_SATISFIED.to_owned(),
+            ..of_code(OutcomeCode::Cancelled)
+        };
+        if self.branch.state == CallState::Completed {
+            return CallEffects::default();
+        }
+        if self.has_live_attempt() {
+            self.offer_pending(&source, PendingKind::Firm);
+            self.stop_live_attempts(COLLECT_SATISFIED, now)
+        } else {
+            self.complete_unclaimed(&source, now).1
+        }
     }
 
     pub(crate) fn snapshot(&self) -> &CallSnapshot {
@@ -361,7 +439,7 @@ impl StoredCall {
     fn attempt_ref(&self, attempt: AttemptNumber) -> AttemptRef {
         AttemptRef {
             call_id: self.admitted.call_id,
-            branch: Branch::Unicast,
+            branch: self.branch.branch.clone(),
             attempt,
         }
     }
@@ -632,10 +710,11 @@ impl StoredCall {
     /// Ends every attempt still live once another attempt won, and tells each one's node to cancel it.
     fn supersede_live_attempts(&mut self, now: Ts, effects: &mut CallEffects) {
         let call_id = self.admitted.call_id;
+        let branch = self.branch.branch.clone();
         for attempt in self.attempts.iter_mut().filter(|attempt| attempt.is_live()) {
             let attempt_ref = AttemptRef {
                 call_id,
-                branch: Branch::Unicast,
+                branch: branch.clone(),
                 attempt: attempt.record.attempt,
             };
             attempt.end(
@@ -780,7 +859,7 @@ impl StoredCall {
     }
 
     fn attempt_index(&self, attempt_ref: &AttemptRef) -> Option<usize> {
-        if attempt_ref.branch != Branch::Unicast {
+        if attempt_ref.branch != self.branch.branch {
             return None;
         }
         self.attempts
@@ -970,6 +1049,7 @@ impl StoredCall {
     /// already, and sends its node a cancel.
     fn stop_one(&mut self, index: usize, reason: &str, now: Ts, effects: &mut CallEffects) {
         let call_id = self.admitted.call_id;
+        let branch = self.branch.branch.clone();
         let stop_grace_due = self
             .snapshot
             .stop_grace
@@ -979,7 +1059,7 @@ impl StoredCall {
         };
         let attempt_ref = AttemptRef {
             call_id,
-            branch: Branch::Unicast,
+            branch,
             attempt: attempt.record.attempt,
         };
         if attempt.stop(reason, now) {

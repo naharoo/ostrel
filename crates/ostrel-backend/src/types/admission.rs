@@ -45,6 +45,8 @@ impl std::fmt::Display for UnsupportedFeature {
 pub struct ValidatedCall {
     pub revision: RevisionNumber,
     pub exchange_pattern: ExchangePattern,
+    /// Whether the call goes to one group or to every group.
+    pub dispatch: Dispatch,
     pub idempotency_key: Option<String>,
     pub attempt_timeout: Option<Duration>,
     pub progress_interval: Option<Duration>,
@@ -164,16 +166,15 @@ impl ValidatedCall {
             .policy
             .as_ref()
             .ok_or(CallRecordError::NoPolicy { call_id })?;
-        match Dispatch::try_from(policy.dispatch) {
+        let dispatch = match Dispatch::try_from(policy.dispatch) {
             Ok(Dispatch::Unspecified) | Err(_) => {
                 return Err(CallRecordError::UnknownDispatch {
                     call_id,
                     value: policy.dispatch,
                 });
             }
-            Ok(_) => {}
-        }
-        check_supported(call, policy)?;
+            Ok(dispatch) => dispatch,
+        };
         let dedup = dedup_terms(call, policy)?;
         let group_limits = GroupLimits::parse(policy.group_max_in_flight.as_ref())
             .map_err(|error| CallRecordError::GroupLimits { call_id, error })?;
@@ -191,6 +192,7 @@ impl ValidatedCall {
         Ok(Self {
             revision,
             exchange_pattern,
+            dispatch,
             idempotency_key: Some(record.idempotency_key.clone()).filter(|key| !key.is_empty()),
             attempt_timeout,
             progress_interval,
@@ -219,18 +221,6 @@ impl From<CallRecordError> for crate::BackendError {
             detail: error.to_string(),
         }
     }
-}
-
-fn check_supported(
-    call: &NewCall,
-    policy: &ostrel_proto::ostrel::internal::v1::PolicySnapshot,
-) -> Result<(), CallRecordError> {
-    let call_id = call.call_id;
-    let unsupported = |feature| CallRecordError::Unsupported { call_id, feature };
-    if policy.dispatch == i32::from(Dispatch::Broadcast) {
-        return Err(unsupported(UnsupportedFeature::Broadcast));
-    }
-    Ok(())
 }
 
 fn quota_terms(call: &NewCall) -> Result<Vec<QuotaTerms>, CallRecordError> {

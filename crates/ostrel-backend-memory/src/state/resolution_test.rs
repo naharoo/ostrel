@@ -211,14 +211,51 @@ fn a_queue_expiry_takes_an_attempt_and_next_final() {
 }
 
 #[test]
+fn the_backend_decides_a_collect_itself() {
+    let mut state = State::default();
+    let resolve = of_call(
+        ResolveReason::CollectSatisfied,
+        CallId::generate(),
+        Next::Final,
+    );
+
+    assert_eq!(
+        state.resolve(&resolve, ts(0)),
+        Err(ResolveError::CollectIsTheBackends)
+    );
+    assert!(matches!(
+        BackendError::from(ResolveError::CollectIsTheBackends),
+        BackendError::Invalid { .. }
+    ));
+}
+
+#[test]
+fn a_deadline_applies_to_a_call_and_not_to_one_of_its_branches() {
+    let mut state = State::default();
+    let call_id = CallId::generate();
+    let resolve = Resolve {
+        reason: ResolveReason::Deadline,
+        target: ResolveTarget::Branch {
+            call_id,
+            branch: Branch::Group(group("default")),
+        },
+        next: Next::Final,
+    };
+
+    assert_eq!(
+        state.resolve(&resolve, ts(0)),
+        Err(ResolveError::WrongTarget {
+            reason: "Deadline",
+            expected: "a call"
+        })
+    );
+}
+
+#[test]
 fn resolutions_beyond_the_core_loop_are_unsupported() {
     let mut state = State::default();
     let call_id = CallId::generate();
     let beyond = [
-        (
-            of_call(ResolveReason::CollectSatisfied, call_id, Next::Final),
-            UnsupportedFeature::Broadcast,
-        ),
         (
             of_call(ResolveReason::StreamInterrupted, call_id, Next::Final),
             UnsupportedFeature::Streams,
@@ -226,17 +263,6 @@ fn resolutions_beyond_the_core_loop_are_unsupported() {
         (
             of_call(ResolveReason::StreamIdle, call_id, Next::Final),
             UnsupportedFeature::Streams,
-        ),
-        (
-            Resolve {
-                reason: ResolveReason::Deadline,
-                target: ResolveTarget::Branch {
-                    call_id,
-                    branch: Branch::Group(group("default")),
-                },
-                next: Next::Final,
-            },
-            UnsupportedFeature::Broadcast,
         ),
     ];
 

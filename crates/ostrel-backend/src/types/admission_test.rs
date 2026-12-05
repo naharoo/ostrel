@@ -59,6 +59,7 @@ fn a_valid_call_is_parsed_into_the_values_the_backend_uses() {
         ValidatedCall {
             revision: RevisionNumber::try_from(3).unwrap(),
             exchange_pattern: ExchangePattern::RequestResponse,
+            dispatch: Dispatch::Unicast,
             idempotency_key: Some("order-42".to_owned()),
             attempt_timeout: Some(Duration::from_millis(20)),
             progress_interval: Some(Duration::from_millis(10)),

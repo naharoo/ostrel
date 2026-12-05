@@ -6,9 +6,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, CallFilter, CallRecord, CallRecordError, CallState, CallSummary, Cursor,
-    DispatchSpec, Invocation, Moved, NewCall, Page, Paged, QueueGroup, StoredResult, Target,
-    check_time_range,
+    AttemptRecord, CallFilter, CallRecord, CallRecordError, CallState, CallSummary, CollectRule,
+    Cursor, DispatchSpec, Invocation, Moved, NewCall, Page, Paged, QueueGroup, StoredResult,
+    Target, check_time_range,
 };
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -18,14 +18,16 @@ use super::call_snapshot::{CallSnapshot, CallSnapshotError};
 use super::dedup::Settlement;
 use super::outcomes::of_code;
 use super::queues::QueuedInvocation;
-use super::stored_call::{Observed, StoredCall};
+use super::stored::{Seen, Stored};
+use super::stored_call::StoredCall;
 use super::sweep::{batch_size, count};
 use crate::error::MemoryBackendError;
 
-/// Call records with their branches and attempts. Every call is unicast: Broadcast is refused at admission.
+/// Call records with their branches and attempts: a unicast call is a call of one branch, a Broadcast one of a
+/// branch per group.
 #[derive(Debug, Default)]
 pub(crate) struct CallsState {
-    calls: BTreeMap<CallId, StoredCall>,
+    calls: BTreeMap<CallId, Stored>,
 }
 
 /// Whether `admit` created the call or found it admitted already with the same request.
@@ -57,9 +59,35 @@ impl From<AdmitCallError> for BackendError {
     }
 }
 
-/// Why a dispatch cannot apply to a unicast call, whatever the call's state.
+/// Why a dispatch cannot apply to a call, whatever the call's state.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum QueueCallError {
+    #[error("call {call_id} is a Broadcast: it takes a Broadcast target or one of its branches")]
+    UnicastTarget { call_id: CallId },
+    #[error("call {call_id} is a Broadcast: it has no unassigned queue")]
+    UnassignedTarget { call_id: CallId },
+    #[error("a Broadcast of call {call_id} needs a Collect Policy")]
+    NoCollect { call_id: CallId },
+    #[error("a Broadcast of call {call_id} has no group")]
+    NoGroups { call_id: CallId },
+    #[error("a Broadcast of call {call_id} names group {group} twice")]
+    RepeatedGroup { call_id: CallId, group: GroupName },
+    #[error("a quorum of {quorum} cannot be reached by the {branches} branches of call {call_id}")]
+    QuorumAboveBranches {
+        call_id: CallId,
+        quorum: u32,
+        branches: usize,
+    },
+    #[error("call {call_id} has no branch {branch}")]
+    NoSuchBranch { call_id: CallId, branch: Branch },
+    #[error("branch {branch} of call {call_id} is retried in group {group}, not its own")]
+    BranchOfOtherGroup {
+        call_id: CallId,
+        branch: Branch,
+        group: GroupName,
+    },
+    #[error("a branch of call {call_id} takes no Collect Policy")]
+    CollectOnBranch { call_id: CallId },
     #[error("call {call_id} is unicast: it has no Broadcast target")]
     BroadcastTarget { call_id: CallId },
     #[error("call {call_id} is unicast: it has no branch {branch}")]
@@ -138,7 +166,8 @@ impl CallsState {
     /// its lease has not passed.
     pub(crate) fn holds_group_place(&self, attempt_ref: &AttemptRef, now: Ts) -> bool {
         self.live(&attempt_ref.call_id, now)
-            .is_some_and(|stored| stored.holds_group_place(attempt_ref, now))
+            .and_then(|stored| stored.engine(&attempt_ref.branch))
+            .is_some_and(|branch| branch.holds_group_place(attempt_ref, now))
     }
 
     /// How many attempts of the call's op its policy lets `group` run at once, if it limits it.
@@ -162,28 +191,28 @@ impl CallsState {
         }
         let snapshot = CallSnapshot::parse(&call)?;
         self.calls
-            .insert(call.call_id, StoredCall::new(call, snapshot, now));
+            .insert(call.call_id, Stored::admit(call, snapshot, now));
         Ok(Admitted::New)
     }
 
     /// Where the call and its attempts are, whether or not it has expired: the starting point of a transition
     /// whose effect on them `moved_since` reports.
-    pub(crate) fn observe(&self, call_id: &CallId) -> Option<Observed> {
-        self.calls.get(call_id).map(StoredCall::observe)
+    pub(crate) fn observe(&self, call_id: &CallId) -> Option<Seen> {
+        self.calls.get(call_id).map(Stored::observe)
     }
 
     /// What a transition made of the call since `before`; `None` if the call was absent before it or is gone.
-    pub(crate) fn moved_since(&self, call_id: &CallId, before: Option<&Observed>) -> Option<Moved> {
+    pub(crate) fn moved_since(&self, call_id: &CallId, before: Option<&Seen>) -> Option<Moved> {
         let stored = self.calls.get(call_id)?;
         Some(stored.moved_since(before?))
     }
 
     pub(crate) fn record(&self, call_id: &CallId, now: Ts) -> Option<CallRecord> {
-        self.live(call_id, now).map(StoredCall::record)
+        self.live(call_id, now).map(Stored::record)
     }
 
     pub(crate) fn result(&self, call_id: &CallId, now: Ts) -> Option<StoredResult> {
-        self.live(call_id, now).and_then(StoredCall::result)
+        self.live(call_id, now).and_then(Stored::result)
     }
 
     /// The calls matching every field of `filter`, by call id, skipping expired ones. A page's cursor is the call
@@ -203,7 +232,7 @@ impl CallsState {
             .range((start, Bound::Unbounded))
             .map(|(_, stored)| stored)
             .filter(|stored| !stored.is_expired(now))
-            .map(StoredCall::summary)
+            .map(Stored::summary)
             .filter(|summary| matches(filter, summary));
         let items: Vec<CallSummary> = matching.by_ref().take(batch_size(page.limit)).collect();
         let next = matching
@@ -214,13 +243,13 @@ impl CallsState {
     }
 
     /// The call, unless it has expired by `now`: every read treats an expired call as absent.
-    fn live(&self, call_id: &CallId, now: Ts) -> Option<&StoredCall> {
+    fn live(&self, call_id: &CallId, now: Ts) -> Option<&Stored> {
         self.calls
             .get(call_id)
             .filter(|stored| !stored.is_expired(now))
     }
 
-    pub(crate) fn get_mut(&mut self, call_id: &CallId, now: Ts) -> Option<&mut StoredCall> {
+    pub(crate) fn get_mut(&mut self, call_id: &CallId, now: Ts) -> Option<&mut Stored> {
         self.calls
             .get_mut(call_id)
             .filter(|stored| !stored.is_expired(now))
@@ -261,38 +290,52 @@ impl CallsState {
     }
 
     /// Moves an `ADMITTED` or `WAITING` call, or a `BACKOFF` call whose current attempt is the dispatched one, to
-    /// `QUEUED` at the dispatched attempt and returns the invocation to enqueue; any other call is stale.
+    /// `QUEUED` at the dispatched attempt and returns the invocation to enqueue; a Broadcast is given one
+    /// invocation per branch, and a branch in `BACKOFF` its next attempt's. Any other call is stale.
     pub(crate) fn queue(
         &mut self,
         call_id: &CallId,
         spec: &DispatchSpec,
-    ) -> Result<Option<QueuedInvocation>, QueueCallError> {
-        let group = unicast_group(*call_id, spec)?;
-        Ok(self
-            .calls
-            .get_mut(call_id)
-            .filter(|stored| stored.accepts_dispatch_of(spec.attempt))
-            .map(|stored| stored.queue(spec.attempt, group, spec.queue_expires_at)))
+    ) -> Result<Option<Vec<QueuedInvocation>>, QueueCallError> {
+        let Some(stored) = self.calls.get_mut(call_id) else {
+            check_expiry(*call_id, spec)?;
+            return Ok(None);
+        };
+        let plan = plan(stored, *call_id, spec)?;
+        Ok(match (stored, plan) {
+            (Stored::Unicast(stored), Plan::One(group)) => stored
+                .accepts_dispatch_of(spec.attempt)
+                .then(|| vec![stored.queue(spec.attempt, group, spec.queue_expires_at)]),
+            (Stored::Broadcast(stored), Plan::Every { groups, rule }) => stored
+                .accepts_dispatch_of(spec.attempt)
+                .then(|| stored.dispatch(&groups, rule, spec.attempt, spec.queue_expires_at)),
+            (Stored::Broadcast(stored), Plan::Branch { branch, group }) => stored
+                .dispatch_branch(&branch, spec.attempt, group, spec.queue_expires_at)
+                .map(|invocation| vec![invocation]),
+            (Stored::Unicast(_), Plan::Every { .. } | Plan::Branch { .. })
+            | (Stored::Broadcast(_), Plan::One(_)) => None,
+        })
     }
 
-    /// Records the claimed attempt and moves its call to `RUNNING`; `None` unless the attempt is the current one
-    /// of a `QUEUED` call.
+    /// Records the claimed attempt and moves its branch to `RUNNING`; `None` unless the attempt is the current one
+    /// of a `QUEUED` branch.
     pub(crate) fn start_attempt(
         &mut self,
         attempt_ref: &AttemptRef,
         attempt: AttemptRecord,
     ) -> Option<StartedAttempt> {
-        let stored = self
+        let branch = self
             .calls
-            .get_mut(&attempt_ref.call_id)
-            .filter(|stored| stored.state() == CallState::Queued)
-            .filter(|stored| stored.current_attempt() == *attempt_ref)?;
-        let invocation = invocation(stored, attempt_ref, attempt.lease_expires_at);
-        stored.start(attempt);
+            .get_mut(&attempt_ref.call_id)?
+            .engine_mut(&attempt_ref.branch)
+            .filter(|branch| branch.state() == CallState::Queued)
+            .filter(|branch| branch.current_attempt() == *attempt_ref)?;
+        let invocation = invocation(branch, attempt_ref, attempt.lease_expires_at);
+        branch.start(attempt);
         Some(StartedAttempt {
             invocation,
-            attempt_timeout: stored.snapshot().attempt_timeout,
-            progress_interval: stored.snapshot().progress_interval,
+            attempt_timeout: branch.snapshot().attempt_timeout,
+            progress_interval: branch.snapshot().progress_interval,
         })
     }
 
@@ -307,6 +350,18 @@ impl CallsState {
         if stored.state() == CallState::Completed {
             return DeadlineCompletion::Stale;
         }
+        let stored = match stored {
+            Stored::Broadcast(broadcast) => {
+                return broadcast
+                    .at_deadline(now)
+                    .map_or(DeadlineCompletion::Stale, |effects| {
+                        DeadlineCompletion::Completed {
+                            effects: Box::new(effects),
+                        }
+                    });
+            }
+            Stored::Unicast(stored) => stored,
+        };
         if stored.has_live_attempt() {
             return DeadlineCompletion::AttemptRunning;
         }
@@ -350,17 +405,109 @@ fn cursor_after(call_id: CallId) -> Cursor {
     Cursor::try_from(call_id.to_string()).expect("a call id is never empty")
 }
 
-/// The queue a dispatch puts a unicast call in, or why the dispatch cannot apply to one.
-fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<QueueGroup, QueueCallError> {
-    if spec.collect.is_some() {
-        return Err(QueueCallError::Collect { call_id });
+/// What a dispatch asks of a call, once its target and Collect Policy are checked against the call.
+enum Plan {
+    One(QueueGroup),
+    Every {
+        groups: Vec<GroupName>,
+        rule: CollectRule,
+    },
+    Branch {
+        branch: Branch,
+        group: GroupName,
+    },
+}
+
+fn plan(stored: &Stored, call_id: CallId, spec: &DispatchSpec) -> Result<Plan, QueueCallError> {
+    match stored {
+        Stored::Unicast(_) => unicast_group(call_id, spec).map(Plan::One),
+        Stored::Broadcast(broadcast) => {
+            check_expiry(call_id, spec)?;
+            match &spec.target {
+                Target::Broadcast { groups } => every_group(call_id, groups, spec.collect),
+                Target::Group {
+                    branch: Branch::Group(named),
+                    group,
+                } => {
+                    let branch = Branch::Group(named.clone());
+                    if spec.collect.is_some() {
+                        return Err(QueueCallError::CollectOnBranch { call_id });
+                    }
+                    if named != group {
+                        return Err(QueueCallError::BranchOfOtherGroup {
+                            call_id,
+                            branch,
+                            group: group.clone(),
+                        });
+                    }
+                    if !broadcast.has_branch(&branch) {
+                        return Err(QueueCallError::NoSuchBranch { call_id, branch });
+                    }
+                    Ok(Plan::Branch {
+                        branch,
+                        group: group.clone(),
+                    })
+                }
+                Target::Group {
+                    branch: Branch::Unicast,
+                    ..
+                } => Err(QueueCallError::UnicastTarget { call_id }),
+                Target::Unassigned { .. } => Err(QueueCallError::UnassignedTarget { call_id }),
+            }
+        }
     }
+}
+
+fn every_group(
+    call_id: CallId,
+    groups: &[GroupName],
+    collect: Option<CollectRule>,
+) -> Result<Plan, QueueCallError> {
+    let rule = collect.ok_or(QueueCallError::NoCollect { call_id })?;
+    if groups.is_empty() {
+        return Err(QueueCallError::NoGroups { call_id });
+    }
+    for (index, group) in groups.iter().enumerate() {
+        if groups
+            .get(..index)
+            .is_some_and(|earlier| earlier.contains(group))
+        {
+            return Err(QueueCallError::RepeatedGroup {
+                call_id,
+                group: group.clone(),
+            });
+        }
+    }
+    if let CollectRule::Quorum(quorum) = rule
+        && usize::try_from(quorum.get()).map_or(true, |quorum| quorum > groups.len())
+    {
+        return Err(QueueCallError::QuorumAboveBranches {
+            call_id,
+            quorum: quorum.get(),
+            branches: groups.len(),
+        });
+    }
+    Ok(Plan::Every {
+        groups: groups.to_vec(),
+        rule,
+    })
+}
+
+fn check_expiry(call_id: CallId, spec: &DispatchSpec) -> Result<(), QueueCallError> {
     check_time_range(spec.queue_expires_at).map_err(|beyond| {
         QueueCallError::QueueExpiryBeyondRange {
             call_id,
             queue_expires_at: beyond.at,
         }
-    })?;
+    })
+}
+
+/// The queue a dispatch puts a unicast call in, or why the dispatch cannot apply to one.
+fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<QueueGroup, QueueCallError> {
+    if spec.collect.is_some() {
+        return Err(QueueCallError::Collect { call_id });
+    }
+    check_expiry(call_id, spec)?;
     match &spec.target {
         Target::Group {
             branch: Branch::Unicast,
