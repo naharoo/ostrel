@@ -233,7 +233,8 @@ impl Ctx {
     }
 
     /// Waits until the attempt is stopped, whether by a cancel, by its deadline, because the node no longer
-    /// holds it or because the responder is shutting down.
+    /// holds it or because the responder is shutting down. An attempt the runtime has forgotten is one the
+    /// node no longer holds.
     pub async fn cancelled(&self) -> Cancelled {
         let mut stopped = self.stopped.clone();
         let waited = stopped
@@ -241,8 +242,8 @@ impl Ctx {
             .await
             .map(|stop| stop.clone());
         match waited {
-            Ok(why) => why.unwrap_or(Cancelled::Gone),
-            Err(_runtime_gone) => std::future::pending().await,
+            Ok(Some(why)) => why,
+            Ok(None) | Err(_) => Cancelled::Gone,
         }
     }
 
