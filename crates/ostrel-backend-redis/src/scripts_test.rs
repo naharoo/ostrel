@@ -85,6 +85,8 @@ fn every_script_has_a_distinct_name() {
             "sweep_registrations",
             "sweep_nodes",
             "calls",
+            "sweep_dedup",
+            "dedup_record",
         ]
     );
 }

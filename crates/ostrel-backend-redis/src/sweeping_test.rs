@@ -33,6 +33,7 @@ fn calls_results_and_nodes_are_swept_by_their_scripts_in_batches() {
         (SweepKind::Calls, ScriptName::SweepCalls),
         (SweepKind::Results, ScriptName::SweepResults),
         (SweepKind::Nodes, ScriptName::SweepNodes),
+        (SweepKind::Dedup, ScriptName::SweepDedup),
     ];
 
     for (kind, script) in cases {
@@ -62,7 +63,6 @@ fn registrations_are_swept_with_the_channel_their_membership_changes_are_publish
 #[test]
 fn kinds_of_record_the_backend_never_stores_have_nothing_to_sweep() {
     for kind in [
-        SweepKind::Dedup,
         SweepKind::Streams,
         SweepKind::Quotas,
         SweepKind::Deks,
