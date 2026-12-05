@@ -1,0 +1,89 @@
+//! The command line of the responder process, written by the test that starts it and read by the process.
+
+/// Why a command line is not one a responder runs on.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ArgsError {
+    #[error("`{0}` is not an argument of the responder")]
+    Unknown(String),
+    #[error("`{0}` needs a value")]
+    NoValue(String),
+    #[error("`{flag}` is {value}, which is not a number")]
+    NotANumber { flag: &'static str, value: String },
+    #[error("the responder needs `{0}`")]
+    Missing(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponderArgs {
+    pub endpoint: String,
+    pub client_id: String,
+    pub secret: String,
+    pub group: String,
+    pub capacity: u32,
+    pub drain_timeout_ms: u64,
+}
+
+impl ResponderArgs {
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, ArgsError> {
+        let mut endpoint = None;
+        let mut client_id = None;
+        let mut secret = None;
+        let mut group = None;
+        let mut capacity = None;
+        let mut drain_timeout_ms = None;
+        let mut args = args.into_iter();
+        while let Some(flag) = args.next() {
+            let value = args
+                .next()
+                .ok_or_else(|| ArgsError::NoValue(flag.clone()))?;
+            match flag.as_str() {
+                "--endpoint" => endpoint = Some(value),
+                "--client-id" => client_id = Some(value),
+                "--secret" => secret = Some(value),
+                "--group" => group = Some(value),
+                "--capacity" => capacity = Some(number("--capacity", &value)?),
+                "--drain-timeout-ms" => {
+                    drain_timeout_ms = Some(number("--drain-timeout-ms", &value)?);
+                }
+                _unknown => return Err(ArgsError::Unknown(flag)),
+            }
+        }
+        Ok(Self {
+            endpoint: endpoint.ok_or(ArgsError::Missing("--endpoint"))?,
+            client_id: client_id.ok_or(ArgsError::Missing("--client-id"))?,
+            secret: secret.ok_or(ArgsError::Missing("--secret"))?,
+            group: group.ok_or(ArgsError::Missing("--group"))?,
+            capacity: capacity.ok_or(ArgsError::Missing("--capacity"))?,
+            drain_timeout_ms: drain_timeout_ms.unwrap_or(5_000),
+        })
+    }
+
+    /// The command line that [`ResponderArgs::parse`] reads back into these arguments.
+    pub fn to_args(&self) -> Vec<String> {
+        vec![
+            "--endpoint".to_owned(),
+            self.endpoint.clone(),
+            "--client-id".to_owned(),
+            self.client_id.clone(),
+            "--secret".to_owned(),
+            self.secret.clone(),
+            "--group".to_owned(),
+            self.group.clone(),
+            "--capacity".to_owned(),
+            self.capacity.to_string(),
+            "--drain-timeout-ms".to_owned(),
+            self.drain_timeout_ms.to_string(),
+        ]
+    }
+}
+
+fn number<T: std::str::FromStr>(flag: &'static str, value: &str) -> Result<T, ArgsError> {
+    value.parse().map_err(|_unparsable| ArgsError::NotANumber {
+        flag,
+        value: value.to_owned(),
+    })
+}
+
+#[cfg(test)]
+#[path = "responder_args_test.rs"]
+mod responder_args_test;

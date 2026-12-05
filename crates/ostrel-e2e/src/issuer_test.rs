@@ -1,0 +1,80 @@
+use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+
+use super::*;
+
+async fn served_key(issuer: &Issuer) -> Vec<u8> {
+    let key_set: Value = reqwest::get(issuer.jwks_uri())
+        .await
+        .expect("the key set is served")
+        .json()
+        .await
+        .expect("the key set is JSON");
+    let key = &key_set["keys"][0];
+    let coordinate = |name: &str| {
+        BASE64URL
+            .decode(key[name].as_str().expect("the coordinate is a string"))
+            .expect("the coordinate is base64url")
+    };
+    [vec![UNCOMPRESSED_POINT], coordinate("x"), coordinate("y")].concat()
+}
+
+#[tokio::test]
+async fn a_token_verifies_against_the_key_set_the_issuer_serves() {
+    let issuer = Issuer::start().await.expect("the issuer starts");
+    let token = issuer.token("e2e-admin").expect("the issuer signs");
+
+    let parts: Vec<&str> = token.split('.').collect();
+    let [header, claims, signature] = parts.as_slice() else {
+        panic!("a token has three parts: {token}");
+    };
+    let verified = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, served_key(&issuer).await)
+        .verify(
+            format!("{header}.{claims}").as_bytes(),
+            &BASE64URL
+                .decode(signature)
+                .expect("the signature is base64url"),
+        );
+
+    assert!(verified.is_ok(), "{verified:?}");
+}
+
+#[tokio::test]
+async fn a_token_names_the_issuer_the_audience_and_the_subject() {
+    let issuer = Issuer::start().await.expect("the issuer starts");
+    let token = issuer.token("e2e-admin").expect("the issuer signs");
+
+    let claims = token.split('.').nth(1).expect("a token has claims");
+    let claims: Value = serde_json::from_slice(&BASE64URL.decode(claims).expect("base64url"))
+        .expect("the claims are JSON");
+
+    assert_eq!(claims["iss"], issuer.issuer());
+    assert_eq!(claims["aud"], CONTROL_AUDIENCE);
+    assert_eq!(claims["sub"], "e2e-admin");
+}
+
+#[tokio::test]
+async fn a_token_expires_after_the_lifetime_it_was_given() {
+    let issuer = Issuer::start().await.expect("the issuer starts");
+    let token = issuer
+        .token_valid_for("e2e-admin", Duration::from_secs(90))
+        .expect("the issuer signs");
+
+    let claims = token.split('.').nth(1).expect("a token has claims");
+    let claims: Value = serde_json::from_slice(&BASE64URL.decode(claims).expect("base64url"))
+        .expect("the claims are JSON");
+
+    assert_eq!(
+        claims["exp"].as_u64().expect("exp is a number") - claims["iat"].as_u64().expect("iat"),
+        90
+    );
+}
+
+#[test]
+fn a_public_key_that_is_not_an_uncompressed_point_is_refused() {
+    let refused = key_set(&[0x02; 33]);
+
+    assert!(
+        matches!(refused, Err(IssuerError::Key(ref why)) if why == "the public key is not an uncompressed P-256 point"),
+        "{refused:?}"
+    );
+}

@@ -1,0 +1,410 @@
+//! A cluster of `ostrel serve` processes on one Redis, with the clients and responders that talk to it.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use ostrel_sdk::{
+    Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
+};
+use ostrel_testkit::billing_contract::{Invoices, pb as billing};
+use ostrel_testkit::example_contract::{DESCRIPTOR_SET, PACKAGE};
+use prost::Message as _;
+use serde_json::{Value, json};
+use tokio::process::Command;
+
+use crate::issuer::{Issuer, IssuerError};
+use crate::node::{Launch, Node, StartError};
+use crate::node_config::{
+    CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
+    signing_keys,
+};
+use crate::ports::Ports;
+use crate::redis::{Redis, RedisUnavailable};
+use crate::responder_args::ResponderArgs;
+use crate::responder_process::ResponderProcess;
+use crate::wait::{GRACE, Stalled, until};
+
+/// The subject of the control tokens a cluster signs for its tests.
+const ADMIN_SUBJECT: &str = "e2e-admin";
+
+/// What a cluster is made of.
+#[derive(Debug, Clone)]
+pub struct ClusterOptions {
+    pub node_binary: PathBuf,
+    pub responder_binary: PathBuf,
+    pub nodes: usize,
+    pub timing: Timing,
+    pub extra: Extra,
+}
+
+impl ClusterOptions {
+    pub fn new(node_binary: &str, responder_binary: &str, nodes: usize) -> Self {
+        Self {
+            node_binary: node_binary.into(),
+            responder_binary: responder_binary.into(),
+            nodes,
+            timing: Timing::default(),
+            extra: Extra::default(),
+        }
+    }
+}
+
+/// Why a cluster did not come up, or a step of a scenario did not hold.
+#[derive(Debug, thiserror::Error)]
+pub enum ClusterError {
+    #[error(transparent)]
+    Redis(#[from] RedisUnavailable),
+    #[error(transparent)]
+    Issuer(#[from] IssuerError),
+    #[error(transparent)]
+    Node(#[from] StartError),
+    #[error("the working directory of the cluster cannot be made: {0}")]
+    Directory(std::io::Error),
+    #[error("`ostrel migrate` failed: {0}")]
+    Migrate(String),
+    #[error(transparent)]
+    Stalled(#[from] Stalled),
+    #[error(transparent)]
+    Client(#[from] ClientError),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("the control port cannot be reached: {0}")]
+    Control(#[from] reqwest::Error),
+}
+
+/// What the control port answered to a contract push or check.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ControlAnswer {
+    pub status: u16,
+    pub body: Value,
+}
+
+/// Nodes, Redis and the issuer of a test, and the directory the config files live in.
+pub struct Cluster {
+    pub redis: Redis,
+    pub issuer: Issuer,
+    pub nodes: Vec<Node>,
+    launch: Launch,
+    responder_binary: PathBuf,
+    http: reqwest::Client,
+}
+
+impl Cluster {
+    /// Starts Redis, migrates it, and starts `options.nodes` nodes that all answer `/readyz` with 200.
+    pub async fn start(options: ClusterOptions) -> Result<Self, ClusterError> {
+        let redis = Redis::start().await?;
+        let issuer = Issuer::start().await?;
+        let dir = std::env::temp_dir().join(format!("ostrel-e2e-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).map_err(ClusterError::Directory)?;
+        let launch = Launch {
+            binary: options.node_binary,
+            dir,
+            cluster_name: format!("e2e-{}", uuid::Uuid::now_v7().simple()),
+            redis_url: redis.url().to_owned(),
+            control_issuer: issuer.issuer(),
+            control_jwks_uri: issuer.jwks_uri(),
+            timing: options.timing,
+            extra: options.extra,
+        };
+        migrate(&launch).await?;
+        let nodes = started_together(&launch, redis.url(), options.nodes).await?;
+        Ok(Self {
+            redis,
+            issuer,
+            nodes,
+            launch,
+            responder_binary: options.responder_binary,
+            http: reqwest::Client::new(),
+        })
+    }
+
+    /// Starts one more node, and answers its index.
+    pub async fn spawn_node(&mut self) -> Result<usize, ClusterError> {
+        let node = Node::start(&self.launch, self.redis.url()).await?;
+        self.nodes.push(node);
+        Ok(self.nodes.len() - 1)
+    }
+
+    /// The timing every node of the cluster was started with.
+    pub fn timing(&self) -> Timing {
+        self.launch.timing
+    }
+
+    /// The directory of the config files, which goes when the cluster does.
+    pub fn dir(&self) -> &Path {
+        &self.launch.dir
+    }
+
+    /// The node a scenario started at `index`.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a scenario names the nodes it started, and a wrong index is its own defect that stops that test"
+    )]
+    pub fn node(&self, index: usize) -> &Node {
+        &self.nodes[index]
+    }
+
+    /// The address `node` serves its data Listener on.
+    pub fn data_address(&self, node: usize) -> std::net::SocketAddr {
+        std::net::SocketAddr::from(([127, 0, 0, 1], self.node(node).ports.data))
+    }
+
+    /// A client of `node`, authenticated as the cluster's registered client.
+    pub async fn client(&self, node: usize) -> Result<Client, ClusterError> {
+        self.client_of(&self.node(node).data_endpoint()).await
+    }
+
+    pub async fn client_of(&self, endpoint: &str) -> Result<Client, ClusterError> {
+        let endpoint: Endpoint = endpoint
+            .parse()
+            .map_err(|error| ClusterError::Io(std::io::Error::other(format!("{error}"))))?;
+        let client_id: ClientId = CLIENT_ID
+            .parse()
+            .map_err(|error| ClusterError::Io(std::io::Error::other(format!("{error}"))))?;
+        let secret = ClientSecret::try_from(CLIENT_SECRET.to_owned())
+            .map_err(|error| ClusterError::Io(std::io::Error::other(format!("{error}"))))?;
+        Ok(Client::connect(&Config {
+            token_endpoint: endpoint.serving_tokens(),
+            endpoint,
+            credentials: Credentials::ClientSecret { client_id, secret },
+            certificate_authority: None,
+        })
+        .await?)
+    }
+
+    /// Starts a responder process of the group `group` that reaches the cluster through `node`.
+    pub fn responder(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        self.responder_at(&self.node(node).data_endpoint(), group, capacity)
+    }
+
+    /// Starts a responder process that reaches the cluster at `endpoint`, such as a proxy's.
+    pub fn responder_at(
+        &self,
+        endpoint: &str,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        Ok(ResponderProcess::start(
+            &self.responder_binary,
+            &ResponderArgs {
+                endpoint: endpoint.to_owned(),
+                client_id: CLIENT_ID.to_owned(),
+                secret: CLIENT_SECRET.to_owned(),
+                group: group.to_owned(),
+                capacity,
+                drain_timeout_ms: 3_000,
+            },
+        )?)
+    }
+
+    /// Waits until a responder serves the orders contract, which a call of an op nobody serves cannot tell
+    /// from a responder that has not registered yet: it asks the cheapest op until it is answered.
+    pub async fn until_serving(&self, client: &Client) -> Result<(), ClusterError> {
+        let probe = billing::IssueRequest {
+            order_id: "probe".to_owned(),
+        }
+        .encode_to_vec();
+        let last = std::sync::Mutex::new(String::new());
+        let served = until("a responder serving the contracts", GRACE * 3, || {
+            let probe = probe.clone();
+            let last = &last;
+            async move {
+                let call = Call::of(Invoices::ISSUE.parse().ok()?, probe);
+                match client.call(call).await {
+                    Completion::Response(_) => Some(()),
+                    other @ (Completion::Declared(_) | Completion::Failed(_)) => {
+                        *last
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            format!("{other:?}");
+                        None
+                    }
+                }
+            }
+        })
+        .await;
+        served.map_err(|stalled| {
+            let last = last
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ClusterError::Io(std::io::Error::other(format!(
+                "{stalled}; the last probe ended {last}"
+            )))
+        })
+    }
+
+    /// A control token of the cluster's admin.
+    pub fn admin_token(&self) -> Result<String, ClusterError> {
+        Ok(self.issuer.token(ADMIN_SUBJECT)?)
+    }
+
+    /// Pushes a contract through the control port of `node`, as `token` says, and answers what the port said.
+    pub async fn push_with(
+        &self,
+        node: usize,
+        token: Option<&str>,
+        package: &str,
+        descriptor_set: &[u8],
+        force: bool,
+    ) -> Result<ControlAnswer, ClusterError> {
+        self.control(
+            node,
+            "contracts:push",
+            token,
+            package,
+            descriptor_set,
+            force,
+        )
+        .await
+    }
+
+    /// Pushes the orders contract as the admin.
+    pub async fn push_orders(&self, node: usize) -> Result<ControlAnswer, ClusterError> {
+        self.push(node, PACKAGE, DESCRIPTOR_SET).await
+    }
+
+    pub async fn push(
+        &self,
+        node: usize,
+        package: &str,
+        descriptor_set: &[u8],
+    ) -> Result<ControlAnswer, ClusterError> {
+        let token = self.admin_token()?;
+        self.push_with(node, Some(&token), package, descriptor_set, false)
+            .await
+    }
+
+    /// Checks a contract through the control port of `node`, which makes the node read the revisions the
+    /// cluster holds.
+    pub async fn check(
+        &self,
+        node: usize,
+        package: &str,
+        descriptor_set: &[u8],
+    ) -> Result<ControlAnswer, ClusterError> {
+        let token = self.admin_token()?;
+        self.control(
+            node,
+            "contracts:check",
+            Some(&token),
+            package,
+            descriptor_set,
+            false,
+        )
+        .await
+    }
+
+    /// Pushes through `node` and waits until every node serves the revision the push wrote: a node that was
+    /// asked to check the same descriptor set has read the cluster's revisions.
+    pub async fn push_everywhere(
+        &self,
+        node: usize,
+        package: &str,
+        descriptor_set: &[u8],
+    ) -> Result<ControlAnswer, ClusterError> {
+        let pushed = self.push(node, package, descriptor_set).await?;
+        for index in 0..self.nodes.len() {
+            self.check(index, package, descriptor_set).await?;
+        }
+        Ok(pushed)
+    }
+
+    async fn control(
+        &self,
+        node: usize,
+        endpoint: &str,
+        token: Option<&str>,
+        package: &str,
+        descriptor_set: &[u8],
+        force: bool,
+    ) -> Result<ControlAnswer, ClusterError> {
+        let mut request = self
+            .http
+            .post(format!(
+                "{}/api/v1/{endpoint}",
+                self.node(node).control_url()
+            ))
+            .json(&json!({
+                "package": package,
+                "descriptor_set": BASE64.encode(descriptor_set),
+                "force": force,
+            }))
+            .timeout(Duration::from_secs(10));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let answer = request.send().await?;
+        let status = answer.status().as_u16();
+        let text = answer.text().await?;
+        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        Ok(ControlAnswer { status, body })
+    }
+}
+
+impl Drop for Cluster {
+    fn drop(&mut self) {
+        drop(std::fs::remove_dir_all(&self.launch.dir));
+    }
+}
+
+/// Runs `ostrel migrate` against the cluster's Redis.
+async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
+    let ports = Ports::allocate()?;
+    let config = NodeConfig {
+        cluster_name: launch.cluster_name.clone(),
+        ports,
+        timing: launch.timing,
+        control_issuer: launch.control_issuer.clone(),
+        control_jwks_uri: launch.control_jwks_uri.clone(),
+        extra: launch.extra.clone(),
+    };
+    let path = launch.dir.join("migrate.yaml");
+    std::fs::write(&path, config.render()).map_err(ClusterError::Directory)?;
+    let ran = Command::new(&launch.binary)
+        .arg("--config")
+        .arg(&path)
+        .arg("migrate")
+        .env(REDIS_URL_VAR, &launch.redis_url)
+        .env(SIGNING_KEYS_VAR, signing_keys())
+        .stdin(Stdio::null())
+        .output()
+        .await?;
+    if ran.status.success() {
+        Ok(())
+    } else {
+        Err(ClusterError::Migrate(format!(
+            "{}: {}",
+            ran.status,
+            String::from_utf8_lossy(&ran.stderr)
+        )))
+    }
+}
+
+/// Starts `count` nodes at once, which answer in the order they became ready.
+async fn started_together(
+    launch: &Launch,
+    redis_url: &str,
+    count: usize,
+) -> Result<Vec<Node>, ClusterError> {
+    let mut starting = tokio::task::JoinSet::new();
+    for _node in 0..count {
+        let launch = launch.clone();
+        let redis_url = redis_url.to_owned();
+        starting.spawn(async move { Node::start(&launch, &redis_url).await });
+    }
+    let mut nodes = Vec::with_capacity(count);
+    while let Some(joined) = starting.join_next().await {
+        let node = joined
+            .map_err(|failed| ClusterError::Io(std::io::Error::other(failed.to_string())))??;
+        nodes.push(node);
+    }
+    Ok(nodes)
+}

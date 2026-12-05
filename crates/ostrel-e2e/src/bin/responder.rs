@@ -1,0 +1,93 @@
+//! A responder that runs as a process of its own, so that a scenario can kill it.
+//!
+//! It serves the warehouse of the orders contract. It says what its handlers do on its standard output, one
+//! `<event> <order_id>` line each, and releases a gate when a line `release <name>` arrives on its standard
+//! input. It drains and exits when it is sent `SIGTERM`.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_e2e::gates::Gates;
+use ostrel_e2e::responder_args::ResponderArgs;
+use ostrel_e2e::warehouse::Warehouse;
+use ostrel_sdk::{Client, Config, Credentials, Endpoint};
+use ostrel_testkit::billing_contract::InvoicesHandler;
+use ostrel_testkit::example_contract::{Orders, OrdersHandler};
+use tokio::io::{AsyncBufReadExt as _, BufReader};
+use tokio::signal::unix::{SignalKind, signal};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args = match ResponderArgs::parse(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(unusable) => return failed(&unusable),
+    };
+    match run(args).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => failed(&failure),
+    }
+}
+
+async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let endpoint: Endpoint = args.endpoint.parse()?;
+    let client = Client::connect(&Config {
+        token_endpoint: endpoint.serving_tokens(),
+        endpoint,
+        credentials: Credentials::ClientSecret {
+            client_id: args.client_id.parse()?,
+            secret: args.secret.clone().try_into()?,
+        },
+        certificate_authority: None,
+    })
+    .await?;
+    let gates = Gates::default();
+    let warehouse = Warehouse {
+        gates: gates.clone(),
+        report: Arc::new(|event, order_id| say(&format!("{event} {order_id}"))),
+    };
+    tokio::spawn(releasing(gates));
+    let mut terminated = signal(SignalKind::terminate())?;
+    let drain_timeout = Duration::from_millis(args.drain_timeout_ms);
+    client
+        .serve(OrdersHandler::handlers(warehouse.clone())?)
+        .only(&[Orders::CANCEL, Orders::MOVE])
+        .group(&args.group)
+        .capacity(args.capacity)
+        .drain_timeout(drain_timeout)
+        .and_serve(InvoicesHandler::handlers(warehouse)?)
+        .group(&args.group)
+        .capacity(args.capacity)
+        .drain_timeout(drain_timeout)
+        .run_until(async move {
+            terminated.recv().await;
+        })
+        .await?;
+    Ok(())
+}
+
+async fn releasing(gates: Gates) {
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        if let Some(name) = line.strip_prefix("release ") {
+            gates.release(name);
+        }
+    }
+}
+
+#[expect(
+    clippy::print_stdout,
+    reason = "the test that started this process reads what the handlers do from its standard output"
+)]
+fn say(line: &str) {
+    println!("{line}");
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "the process says why it ended on the one stream a test collects for that"
+)]
+fn failed(why: &dyn std::fmt::Display) -> ExitCode {
+    eprintln!("{why}");
+    ExitCode::FAILURE
+}

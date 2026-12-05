@@ -6,5 +6,39 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+axum = { workspace = true, features = ["http1", "json", "tokio"] }
+base64 = { workspace = true }
+ostrel = { path = "../ostrel" }
+ostrel-proto = { path = "../ostrel-proto" }
+ostrel-sdk = { path = "../ostrel-sdk" }
+ostrel-testkit = { path = "../ostrel-testkit" }
+prost = { workspace = true }
+prost-types = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+ring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+testcontainers = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+uuid = { workspace = true }
+
+[dev-dependencies]
+ostrel-config = { path = "../ostrel-config" }
+tokio = { workspace = true, features = ["test-util"] }
+
+[[bin]]
+name = "ostrel-e2e-node"
+path = "src/bin/node.rs"
+
+[[bin]]
+name = "ostrel-e2e-responder"
+path = "src/bin/responder.rs"
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+
 [lints]
 workspace = true

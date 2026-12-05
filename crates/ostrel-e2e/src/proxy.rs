@@ -1,0 +1,172 @@
+//! A TCP relay a scenario controls: the load balancer in front of a cluster, which can point at other nodes,
+//! cut every connection, or swallow what crosses it.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+/// How long the relay gives a backend to accept before it tries the next.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const CHUNK: usize = 16 * 1024;
+
+#[derive(Debug)]
+struct State {
+    backends: Mutex<Vec<SocketAddr>>,
+    next: AtomicUsize,
+    swallowing: AtomicBool,
+    accepted: AtomicUsize,
+    cut: watch::Sender<u64>,
+}
+
+/// A relay on a loopback port of its own, until it is dropped.
+#[derive(Debug)]
+pub struct Proxy {
+    address: SocketAddr,
+    state: Arc<State>,
+    accepting: JoinHandle<()>,
+}
+
+impl Proxy {
+    /// Relays every connection to the next backend that accepts it, in turn.
+    pub async fn start(backends: Vec<SocketAddr>) -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let state = Arc::new(State {
+            backends: Mutex::new(backends),
+            next: AtomicUsize::new(0),
+            swallowing: AtomicBool::new(false),
+            accepted: AtomicUsize::new(0),
+            cut: watch::channel(0).0,
+        });
+        let accepting = tokio::spawn(accept(listener, Arc::clone(&state)));
+        Ok(Self {
+            address,
+            state,
+            accepting,
+        })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub fn endpoint(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// The backends new connections go to from now on. Connections already open stay where they are.
+    pub fn point_at(&self, backends: Vec<SocketAddr>) {
+        *self
+            .state
+            .backends
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = backends;
+    }
+
+    /// Closes every connection that is open, as a network that drops them does.
+    pub fn cut_connections(&self) {
+        self.state.cut.send_modify(|generation| *generation += 1);
+    }
+
+    /// Reads and drops everything that crosses the open and the new connections, in both directions, and
+    /// keeps them open: a link that is half open.
+    pub fn swallow(&self) {
+        self.state.swallowing.store(true, Ordering::SeqCst);
+    }
+
+    /// Forwards again.
+    pub fn forward(&self) {
+        self.state.swallowing.store(false, Ordering::SeqCst);
+    }
+
+    /// How many connections the relay has accepted.
+    pub fn accepted(&self) -> usize {
+        self.state.accepted.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.accepting.abort();
+        self.state.cut.send_modify(|generation| *generation += 1);
+    }
+}
+
+async fn accept(listener: TcpListener, state: Arc<State>) {
+    while let Ok((client, _peer)) = listener.accept().await {
+        state.accepted.fetch_add(1, Ordering::SeqCst);
+        tokio::spawn(relay(client, Arc::clone(&state)));
+    }
+}
+
+async fn relay(client: TcpStream, state: Arc<State>) {
+    let Some(backend) = connect_to_a_backend(&state).await else {
+        return;
+    };
+    let (from_client, to_client) = client.into_split();
+    let (from_backend, to_backend) = backend.into_split();
+    let mut cut = state.cut.subscribe();
+    tokio::select! {
+        () = pump(from_client, to_backend, Arc::clone(&state)) => {}
+        () = pump(from_backend, to_client, Arc::clone(&state)) => {}
+        _changed = cut.changed() => {}
+    }
+}
+
+async fn connect_to_a_backend(state: &State) -> Option<TcpStream> {
+    let backends = state
+        .backends
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if backends.is_empty() {
+        return None;
+    }
+    let first = state.next.fetch_add(1, Ordering::SeqCst);
+    for backend in backends
+        .iter()
+        .cycle()
+        .skip(first % backends.len())
+        .take(backends.len())
+        .copied()
+    {
+        if let Ok(Ok(stream)) =
+            tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(backend)).await
+        {
+            return Some(stream);
+        }
+    }
+    None
+}
+
+async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, state: Arc<State>) {
+    let mut buffer = vec![0_u8; CHUNK];
+    loop {
+        let Ok(read) = from.read(&mut buffer).await else {
+            return;
+        };
+        if read == 0 {
+            return;
+        }
+        if state.swallowing.load(Ordering::SeqCst) {
+            continue;
+        }
+        let Some(chunk) = buffer.get(..read) else {
+            return;
+        };
+        if to.write_all(chunk).await.is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "proxy_test.rs"]
+mod proxy_test;
