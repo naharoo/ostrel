@@ -47,7 +47,14 @@ pub(crate) async fn cluster_with(options: ClusterOptions) -> Result<Cluster, Box
 
 /// A cluster of `nodes` nodes with the shipping contract pushed too, on every node.
 pub(crate) async fn cluster_serving_shipping(nodes: usize) -> Result<Cluster, Box<dyn Error>> {
-    let cluster = cluster_serving_contracts(nodes).await?;
+    cluster_serving_shipping_with(options(nodes)).await
+}
+
+/// A cluster started as `options` say, with the shipping contract pushed too, on every node.
+pub(crate) async fn cluster_serving_shipping_with(
+    options: ClusterOptions,
+) -> Result<Cluster, Box<dyn Error>> {
+    let cluster = cluster_with(options).await?;
     let pushed = cluster
         .push_everywhere(
             0,
