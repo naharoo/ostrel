@@ -202,3 +202,13 @@ fn a_declared_reply_a_handler_marked_retryable_and_worded_is_both() {
     assert!(reply.is_retryable());
     assert_eq!(reply.message(), "counting");
 }
+
+#[test]
+fn a_handler_prints_the_op_it_serves_and_nothing_of_the_function_it_runs() {
+    let handler = echoing(CREATE);
+
+    assert_eq!(
+        format!("{handler:?}"),
+        format!("Handler {{ op: {:?}, .. }}", op(CREATE))
+    );
+}

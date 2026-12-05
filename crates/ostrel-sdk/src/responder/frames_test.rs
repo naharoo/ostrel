@@ -746,3 +746,66 @@ fn a_first_frame_that_is_no_welcome_has_a_violation_that_names_it() {
         "the node welcomed the session twice"
     );
 }
+
+#[test]
+fn an_invocation_whose_attempt_number_is_zero_cannot_be_answered() {
+    let unreadable = unreadable(wire::Invocation {
+        r#ref: Some(wire::AttemptRef {
+            call_id: CALL.to_owned(),
+            branch: String::new(),
+            attempt: 0,
+        }),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(
+        unreadable,
+        UnreadableInvocation {
+            attempt: None,
+            fault: InvocationFault::AttemptUnreadable {
+                attempt: format!("{CALL}//0")
+            }
+        }
+    );
+}
+
+#[test]
+fn an_invocation_whose_branch_is_no_group_name_cannot_be_answered() {
+    let unreadable = unreadable(wire::Invocation {
+        r#ref: Some(wire::AttemptRef {
+            call_id: CALL.to_owned(),
+            branch: "Not A Group".to_owned(),
+            attempt: 1,
+        }),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(
+        unreadable.fault,
+        InvocationFault::AttemptUnreadable {
+            attempt: format!("{CALL}/Not A Group/1")
+        }
+    );
+}
+
+#[test]
+fn an_invocation_whose_attempt_deadline_is_no_time_is_unreadable_but_answerable() {
+    let unreadable = unreadable(wire::Invocation {
+        attempt_deadline: Some(prost_types::Timestamp {
+            seconds: i64::MIN,
+            nanos: -1,
+        }),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(unreadable.attempt, Some(attempt(CALL, 1)));
+    assert_eq!(unreadable.fault, InvocationFault::DeadlineNotATime);
+}
+
+#[test]
+fn a_first_frame_that_carries_no_frame_is_a_violation() {
+    let violation = first_welcome(wire::SessionServerFrame { frame: None })
+        .expect_err("a session that opens with nothing");
+
+    assert_eq!(violation, SessionViolation::EmptyFrame);
+}

@@ -9,16 +9,18 @@ use tokio::time::Instant;
 use tonic::{Code, Status};
 
 use super::*;
+use crate::gateway::RpcFailed;
 use crate::responder::ctx::Cancelled;
 use crate::responder::handlers::{Handled, Handler};
 use crate::responder::labels::InstanceLabelsError;
 use crate::responder::registration::RegistrationError;
 use crate::responder::test_support::{
-    CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, REG, SESSION, attempt, client_of,
-    echoing, go_away, gone_state, handler, handlers, heartbeat_ack, invocation, issuing_tokens,
-    registered, result_ack, running, serving, settled, welcome, wire_attempt,
+    CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, REG, SESSION, attempt, captured,
+    client_of, echoing, go_away, gone_state, handler, handlers, heartbeat_ack, invocation, issued,
+    issuing_tokens, registered, result_ack, running, serving, settled, tokens_that_answer, welcome,
+    wire_attempt,
 };
-use crate::token::{EndpointAnswer, TokenError, TokenSource};
+use crate::token::{EndpointAnswer, TokenError};
 
 fn gated(gate: &Arc<Semaphore>) -> Handler {
     let gate = Arc::clone(gate);
@@ -373,30 +375,6 @@ async fn a_session_the_node_ended_unauthenticated_is_reopened_with_a_renewed_tok
     assert_eq!(node.tokens(), ["at-1", "at-2"]);
 }
 
-fn tokens_that_answer(answers: Vec<Result<EndpointAnswer, TokenError>>) -> TokenSource {
-    let answers = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
-        answers,
-    )));
-    TokenSource {
-        read_file: crate::test_support::no_assertion(),
-        ask: Arc::new(move |_form| {
-            let answer = answers
-                .lock()
-                .expect("the test's own answers")
-                .pop_front()
-                .expect("the test programmed an answer for every grant");
-            Box::pin(async move { answer })
-        }),
-    }
-}
-
-fn issued(token: &str) -> EndpointAnswer {
-    EndpointAnswer {
-        status: 200,
-        body: format!(r#"{{"access_token": "{token}", "expires_in": 900}}"#).into_bytes(),
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_token_endpoint_that_cannot_be_reached_is_tried_again_after_a_backoff() {
     let node = FakeNode::new();
@@ -575,4 +553,91 @@ async fn a_responder_that_shuts_down_with_attempts_it_cannot_deliver_gives_up_wh
 
     assert_eq!(ended, Ok(()));
     assert_eq!(asked.elapsed(), Duration::from_secs(5));
+}
+
+#[test]
+fn only_what_a_later_attempt_may_pass_is_worth_opening_a_session_for_again() {
+    assert_eq!(
+        transient(RpcFailed::Refused {
+            code: Code::Unavailable,
+            message: "the node is down".to_owned()
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        transient(RpcFailed::Refused {
+            code: Code::PermissionDenied,
+            message: "no client of this name".to_owned()
+        }),
+        Err(ServeError::Refused {
+            code: Code::PermissionDenied,
+            message: "no client of this name".to_owned()
+        })
+    );
+    assert_eq!(
+        transient(RpcFailed::NoToken(TokenError::endpoint_unreachable("down"))),
+        Ok(())
+    );
+    assert_eq!(
+        transient(RpcFailed::NoToken(TokenError::Refused {
+            detail: "invalid_client".to_owned()
+        })),
+        Err(ServeError::NoToken(TokenError::Refused {
+            detail: "invalid_client".to_owned()
+        }))
+    );
+}
+
+#[test]
+fn a_gateway_that_breaks_the_call_protocol_opening_a_session_is_an_internal_refusal() {
+    let ended = transient(RpcFailed::Violated(
+        crate::outcome::ProtocolViolation::EmptyFrame,
+    ));
+
+    assert_eq!(
+        ended,
+        Err(ServeError::Refused {
+            code: Code::Internal,
+            message: "a server frame of the call's stream carries no frame".to_owned()
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_that_reconnects_says_why_in_its_log() {
+    let (logs, _logging) = captured();
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+
+    first.fail(Status::unavailable("the node died")).await;
+    node.session().await;
+
+    assert!(
+        logs.text().contains(
+            "the responder reconnects: the node ended the session Unavailable: the node died"
+        ),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_keeps_growing_while_no_session_gets_as_far_as_being_registered() {
+    let node = FakeNode::new();
+    node.refuses(Status::unavailable("the node is down"));
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.hello().await;
+    let broke = Instant::now();
+
+    first.fail(Status::unavailable("the node died")).await;
+    node.session().await;
+
+    assert_eq!(
+        broke.elapsed(),
+        Duration::from_millis(200),
+        "the refused open was the first failure and this session is the second"
+    );
 }

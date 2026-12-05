@@ -32,7 +32,7 @@ use crate::responder::frames::Invoked;
 use crate::responder::handlers::{Handled, Handler, Handlers};
 use crate::responder::serve::{Serve, ServeError};
 use crate::test_support::{NOW, at, no_assertion};
-use crate::token::{ClientTokens, EndpointAnswer, TokenSource};
+use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
 pub(crate) const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 pub(crate) const OTHER_CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e70";
@@ -282,6 +282,11 @@ impl NodeSession {
         }
     }
 
+    /// Stops reading what the sdk writes, as a node that hung does, and leaves the session open.
+    pub(crate) fn stop_reading(&mut self) {
+        self.from_sdk.close();
+    }
+
     /// Whether the sdk closed its stream, having written nothing more.
     pub(crate) async fn closed_by_the_sdk(&mut self) -> bool {
         self.from_sdk.recv().await.is_none()
@@ -439,6 +444,30 @@ pub(crate) fn issuing_tokens() -> TokenSource {
                 })
             })
         }),
+    }
+}
+
+/// Tokens that answer what the test lists, one answer per grant.
+pub(crate) fn tokens_that_answer(answers: Vec<Result<EndpointAnswer, TokenError>>) -> TokenSource {
+    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    TokenSource {
+        read_file: no_assertion(),
+        ask: Arc::new(move |_form| {
+            let answer = answers
+                .lock()
+                .expect("the test's own answers")
+                .pop_front()
+                .expect("the test programmed an answer for every grant");
+            Box::pin(async move { answer })
+        }),
+    }
+}
+
+/// The answer of a token endpoint that issues `token`, which lives 900 seconds.
+pub(crate) fn issued(token: &str) -> EndpointAnswer {
+    EndpointAnswer {
+        status: 200,
+        body: format!(r#"{{"access_token": "{token}", "expires_in": 900}}"#).into_bytes(),
     }
 }
 
