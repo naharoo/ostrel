@@ -547,17 +547,54 @@ fn reaper_claims_add_the_entries_a_pass_claimed_under_the_name_of_their_kind() {
     assert_eq!(
         read.value(
             "ostrel_reaper_claims_total",
-            &[("kind", "Dispatch"), ("node", &node)]
+            &[("kind", "dispatch"), ("node", &node)]
         ),
         Some(3.0)
     );
     assert_eq!(
         read.value(
             "ostrel_reaper_claims_total",
-            &[("kind", "AttemptLease"), ("node", &node)]
+            &[("kind", "attempt_lease"), ("node", &node)]
         ),
         Some(4.0)
     );
+}
+
+#[test]
+fn every_expiry_kind_is_labelled_in_snake_case() {
+    let expected = [
+        (ExpiryKind::NodeLease, "node_lease"),
+        (ExpiryKind::Dispatch, "dispatch"),
+        (ExpiryKind::AttemptLease, "attempt_lease"),
+        (ExpiryKind::AttemptTimeout, "attempt_timeout"),
+        (ExpiryKind::Progress, "progress"),
+        (ExpiryKind::StopGrace, "stop_grace"),
+        (ExpiryKind::Queue, "queue"),
+        (ExpiryKind::Wait, "wait"),
+        (ExpiryKind::RetryDue, "retry_due"),
+        (ExpiryKind::CallDeadline, "call_deadline"),
+        (ExpiryKind::StreamIdle, "stream_idle"),
+    ];
+    assert_eq!(expected.len(), ExpiryKind::ALL.len());
+    let node = node();
+    let metrics = metrics_of(node);
+    for (kind, _) in expected {
+        metrics.reaper_claimed(kind, 1);
+    }
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    for (kind, label) in expected {
+        assert_eq!(
+            read.value(
+                "ostrel_reaper_claims_total",
+                &[("kind", label), ("node", &node)]
+            ),
+            Some(1.0),
+            "{kind:?}"
+        );
+    }
 }
 
 #[test]

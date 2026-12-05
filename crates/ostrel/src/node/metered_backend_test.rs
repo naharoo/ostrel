@@ -596,7 +596,7 @@ async fn the_entries_a_reaper_claimed_are_counted_by_their_kind() {
 
     assert_eq!(claimed.len(), 1, "the call's dispatch watchdog is due");
     assert_eq!(
-        world.total("ostrel_reaper_claims_total", &[("kind", "Dispatch")]),
+        world.total("ostrel_reaper_claims_total", &[("kind", "dispatch")]),
         Some(1.0)
     );
 }
