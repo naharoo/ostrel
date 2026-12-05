@@ -8,7 +8,7 @@ use crate::responder::credits::CapacityError;
 use crate::responder::handlers::Handlers;
 use crate::responder::labels::InstanceLabelsError;
 use crate::responder::test_support::{
-    CONTENT_HASH, CREATE, DESCRIPTOR_SET, REG, TRACK, echoing, handlers,
+    CONTENT_HASH, CREATE, DESCRIPTOR_SET, ISSUE, REG, TRACK, echoing, handlers,
 };
 
 fn orders() -> Handlers {
@@ -280,6 +280,38 @@ fn a_registration_whose_labels_break_the_bounds_is_refused() {
         RegistrationError::Labels(InstanceLabelsError::EmptyName)
     );
     assert_eq!(error.to_string(), "an instance label has no name");
+}
+
+#[test]
+fn handlers_of_two_packages_are_refused_as_one_registration() {
+    let mixed = handlers(vec![echoing(CREATE), echoing(ISSUE)]);
+
+    let refused = Registration::of(draft(), &mixed).expect_err("two packages are two contracts");
+
+    assert_eq!(
+        refused,
+        RegistrationError::OpsOfTwoContracts {
+            first: "acme.billing.v1".parse().expect("a package"),
+            other: "acme.orders.v1".parse().expect("a package"),
+        }
+    );
+    assert_eq!(
+        refused.to_string(),
+        "the ops of one registration belong to two contracts, `acme.billing.v1` and `acme.orders.v1`"
+    );
+}
+
+#[test]
+fn a_registration_narrowed_to_the_ops_of_one_package_of_mixed_handlers_is_accepted() {
+    let mixed = handlers(vec![echoing(CREATE), echoing(ISSUE)]);
+    let narrowed = Draft {
+        only: Some(vec![CREATE.to_owned()]),
+        ..draft()
+    };
+
+    let registration = Registration::of(narrowed, &mixed).expect("one package is one contract");
+
+    assert_eq!(registration.ops(), [op(CREATE)]);
 }
 
 #[test]

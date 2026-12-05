@@ -70,6 +70,11 @@ pub enum RegistrationError {
         contract: ContractPackage,
         group: GroupName,
     },
+    #[error("the ops of one registration belong to two contracts, `{first}` and `{other}`")]
+    OpsOfTwoContracts {
+        first: ContractPackage,
+        other: ContractPackage,
+    },
     #[error("the op `{op}` is served by two registrations, and an invocation does not say which")]
     OpServedTwice { op: OpId },
 }

@@ -524,6 +524,27 @@ async fn what_the_handlers_aborted_by_a_drain_leave_behind_is_not_a_result() {
     assert_eq!(due(&mut attempts), Vec::new());
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_handler_that_finishes_after_its_attempt_was_reported_stopped_for_the_drain_sends_nothing_more()
+ {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    sleep(Duration::from_millis(1)).await;
+    attempts
+        .running
+        .get_mut(&attempt(CALL, 1))
+        .expect("the attempt is running")
+        .state = State::Reported {
+        reported: Reported::Failed(Failed::DrainTimeout),
+        delivery: Delivery::Awaiting,
+    };
+
+    nothing_finishes(&mut attempts).await;
+
+    assert_eq!(due(&mut attempts), Vec::new());
+    assert_eq!(attempts.in_flight(), vec![attempt(CALL, 1)]);
+}
+
 fn progress(percent: u8, message: &str) -> Progress {
     Progress {
         percent: Some(percent),
