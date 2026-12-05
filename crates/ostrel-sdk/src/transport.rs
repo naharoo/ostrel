@@ -81,7 +81,7 @@ impl Connection {
     }
 
     /// The rpcs of the Gateway service over this connection. Each carries the caller's access token, the sdk
-    /// it comes from and the optional features it uses, which §23.1 asks of every rpc.
+    /// it comes from and the optional features it uses, which a gateway listener asks of every rpc.
     pub(crate) fn rpcs(self) -> GatewayRpcs {
         let invoking = self.0.clone();
         let attaching = self.0.clone();

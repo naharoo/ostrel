@@ -150,7 +150,8 @@ impl Attempts {
         }
     }
 
-    /// Starts the handler of an invocation.
+    /// Starts the handler of an invocation, unless the responder already holds that attempt, running or not
+    /// yet acknowledged: that is `AlreadyRunning`.
     pub(crate) fn start(
         &mut self,
         invoked: Invoked,
@@ -356,8 +357,8 @@ impl Attempts {
         }
     }
 
-    /// The progress to send now: at most one report per attempt, and only when the attempt's last was sent a
-    /// second ago.
+    /// The progress to send now: at most one report per attempt, and only when the attempt's last was sent
+    /// `PROGRESS_GAP` ago.
     pub(crate) fn due_progress(&mut self, now: Instant) -> Vec<(AttemptRef, Progress)> {
         let mut due = Vec::new();
         for (attempt, entry) in &mut self.running {
