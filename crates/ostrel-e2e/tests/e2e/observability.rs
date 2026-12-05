@@ -1,0 +1,300 @@
+//! What a node says of a call: the trace it is in, the log lines it leaves, the counters it adds to, and what
+//! no log may hold.
+
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::{ClientSpec, ConfigOptions};
+use ostrel_e2e::metrics;
+use ostrel_e2e::node_config::Extra;
+use ostrel_e2e::raw_client::call_header;
+use ostrel_e2e::wait::GRACE;
+use ostrel_e2e::warehouse::Behaviour;
+use ostrel_proto::ostrel::gateway::v1::{
+    GrantInvocations, InvokeClientFrame, TraceContext, invoke_client_frame, session_client_frame,
+    session_server_frame,
+};
+use ostrel_testkit::billing_contract::{Invoices, pb as billing};
+use prost::Message as _;
+use serde_json::Value;
+
+use crate::session::{
+    Answer, billing_registration, frame, next_frame, open, register, result_frame,
+};
+use crate::support::{
+    LONG_CALL, Test, accepted, accepted_call_id, cancel_frame, cluster_serving_shipping,
+    cluster_with, dispatch_call, final_of, issue_call, options, summed,
+};
+
+const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
+const CALLER_SPAN: &str = "b7ad6b7169203331";
+
+fn debugging(nodes: usize) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            log_level: Some("debug".to_owned()),
+            ..Extra::default()
+        },
+        ..options(nodes)
+    }
+}
+
+fn traced_header(order_id: &str) -> InvokeClientFrame {
+    let mut header = call_header(
+        Invoices::ISSUE,
+        billing::IssueRequest {
+            order_id: order_id.to_owned(),
+        }
+        .encode_to_vec(),
+    );
+    header.trace = Some(TraceContext {
+        traceparent: format!("00-{TRACE_ID}-{CALLER_SPAN}-01"),
+        ..TraceContext::default()
+    });
+    InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Header(header)),
+    }
+}
+
+fn logged(cluster: &Cluster) -> Vec<Value> {
+    cluster
+        .nodes
+        .iter()
+        .flat_map(|node| node.logs.lines())
+        .filter_map(|line| serde_json::from_str(&line).ok())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_trace_a_caller_names_reaches_the_responder_and_the_log_lines_of_the_call_carry_its_context()
+-> Test {
+    let cluster = cluster_with(debugging(2)).await?;
+    let mut session = open(&cluster.raw_client(1).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, billing_registration("trace", "raw")).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    let raw = cluster.raw_client(0).await?;
+    let mut cancelled = raw.invoke();
+    cancelled.send(traced_header("o-cancelled")).await?;
+    let cancelled_id = accepted_call_id(&mut cancelled).await?;
+    cancelled.send(cancel_frame("changed my mind")).await?;
+    final_of(&mut cancelled).await?;
+    session
+        .send(frame(session_client_frame::Frame::Grant(
+            GrantInvocations {
+                reg_id: registered.reg_id,
+                n: 1,
+            },
+        )))
+        .await?;
+    let mut served = raw.invoke();
+    served.send(traced_header("o-served")).await?;
+    accepted_call_id(&mut served).await?;
+    let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut session).await?
+    else {
+        return Err("the session was given no invocation".into());
+    };
+    session
+        .send(result_frame(
+            invocation.r#ref.as_ref().ok_or("no attempt")?,
+            "INV",
+        ))
+        .await?;
+    final_of(&mut served).await?;
+
+    let lines = logged(&cluster);
+    let of_the_call: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["call_id"] == cancelled_id.to_string())
+        .collect();
+
+    let trace = invocation.trace.ok_or("the invocation carries no trace")?;
+    assert!(
+        trace.traceparent.starts_with(&format!("00-{TRACE_ID}-")),
+        "{trace:?}"
+    );
+    assert_eq!(of_the_call.len(), 1, "{of_the_call:?}");
+    let line = of_the_call[0];
+    assert_eq!(line["msg"], "a party cancelled the call it waits on");
+    assert_eq!(line["trace_id"], TRACE_ID);
+    assert_eq!(line["op"], Invoices::ISSUE);
+    assert_eq!(line["client_id"], "e2e-client");
+    assert_eq!(line["call_id"], cancelled_id.to_string());
+    Ok(())
+}
+
+const FORBIDDEN_LABELS: [&str; 4] = ["call_id", "trace_id", "client_id", "tenant"];
+
+#[derive(Debug, PartialEq)]
+struct Counted {
+    ok: f64,
+    no_responders: f64,
+    responder_lost: f64,
+    calls: f64,
+    admitted: f64,
+    attempts_ok: f64,
+    attempts_lost: f64,
+}
+
+async fn counted(cluster: &Cluster) -> Result<Counted, Box<dyn std::error::Error>> {
+    Ok(Counted {
+        ok: summed(cluster, "ostrel_calls_total", &[("outcome", "OK")]).await?,
+        no_responders: summed(
+            cluster,
+            "ostrel_calls_total",
+            &[("outcome", "NO_RESPONDERS")],
+        )
+        .await?,
+        responder_lost: summed(
+            cluster,
+            "ostrel_calls_total",
+            &[("outcome", "RESPONDER_LOST")],
+        )
+        .await?,
+        calls: summed(cluster, "ostrel_calls_total", &[]).await?,
+        admitted: summed(cluster, "ostrel_admission_duration_seconds_count", &[]).await?,
+        attempts_ok: summed(cluster, "ostrel_attempts_total", &[("outcome", "OK")]).await?,
+        attempts_lost: summed(
+            cluster,
+            "ostrel_attempts_total",
+            &[("outcome", "RESPONDER_LOST")],
+        )
+        .await?,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_counters_of_a_known_workload_add_up_to_its_calls_across_the_nodes_and_carry_no_identity_label()
+-> Test {
+    let cluster = cluster_serving_shipping(3).await?;
+    let callers = [
+        cluster.client(0).await?,
+        cluster.client(1).await?,
+        cluster.client(2).await?,
+    ];
+    let mut responder = cluster.responder(1, "warehouse", 4)?;
+    cluster.until_serving(&callers[0]).await?;
+    let before = counted(&cluster).await?;
+
+    for caller in &callers[..2] {
+        caller.call(dispatch_call("unserved", LONG_CALL)?).await;
+    }
+    for (index, caller) in callers.iter().enumerate() {
+        caller
+            .call(issue_call(&format!("answered-{index}"), LONG_CALL)?)
+            .await;
+    }
+    let lost = Behaviour::Hang.order_id("lost");
+    let hanging = accepted(&callers[2], issue_call(&lost, LONG_CALL)?).await?;
+    responder
+        .event("the handler starting", &format!("started {lost}"), GRACE)
+        .await?;
+    responder.kill().await?;
+    hanging.result().await;
+    let after = counted(&cluster).await?;
+
+    assert_eq!(
+        (
+            after.ok - before.ok,
+            after.no_responders - before.no_responders,
+            after.responder_lost - before.responder_lost,
+            after.calls - before.calls,
+            after.admitted - before.admitted,
+            after.attempts_ok - before.attempts_ok,
+            after.attempts_lost - before.attempts_lost,
+        ),
+        (3.0, 2.0, 1.0, 6.0, 6.0, 3.0, 1.0)
+    );
+    for node in &cluster.nodes {
+        for sample in metrics::parse(&node.metrics().await?) {
+            for label in FORBIDDEN_LABELS {
+                assert_eq!(sample.label(label), None, "{sample:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unique_markers() -> Result<(ClientSpec, String), Box<dyn std::error::Error>> {
+    let secret = "marker-secret-7f3a91c2d8e04b65".to_owned();
+    Ok((ClientSpec::with_secret("e2e-marked", &secret)?, secret))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_secret_token_key_or_payload_a_workload_used_appears_in_any_log_of_any_node() -> Test {
+    let (marked, secret) = unique_markers()?;
+    let config = ConfigOptions {
+        clients: vec![ConfigOptions::default().clients.remove(0), marked],
+        ..ConfigOptions::default()
+    };
+    let signing_key_marker = config.signing_keys_json();
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            options: config,
+            log_level: Some("debug".to_owned()),
+            ..Extra::default()
+        },
+        ..options(2)
+    })
+    .await?;
+    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client_as(0, "e2e-marked").await?;
+    cluster.until_serving(&caller).await?;
+    let payload = "payload-marker-5b1e8c0a93d2447f";
+    caller.call(issue_call(payload, LONG_CALL)?).await;
+    let token = cluster
+        .raw_client_as(1, "e2e-marked")
+        .await?
+        .token()
+        .to_owned();
+    let refused = reqwest::Client::new()
+        .post(format!("{}/oauth2/token", cluster.node(0).data_endpoint()))
+        .form(&[
+            ("grant_type", "client_credentials"),
+            ("client_id", "e2e-marked"),
+            ("client_secret", "wrong-secret-marker-c41d"),
+        ])
+        .send()
+        .await?;
+    let control_token = cluster.admin_token()?;
+    cluster
+        .push_with(
+            0,
+            Some(&control_token),
+            "acme.billing.v1",
+            b"not a descriptor set",
+            false,
+        )
+        .await?;
+
+    let keys: Value = serde_json::from_str(&signing_key_marker)?;
+    let private_key = keys["keys"][0]["jwk"]["d"]
+        .as_str()
+        .ok_or("the signing key has no private part")?
+        .to_owned();
+    let secrets = [
+        secret.as_str(),
+        "wrong-secret-marker-c41d",
+        payload,
+        token.as_str(),
+        control_token.as_str(),
+        private_key.as_str(),
+    ];
+    let lines: Vec<String> = cluster
+        .nodes
+        .iter()
+        .flat_map(|node| node.logs.lines())
+        .collect();
+
+    assert_eq!(refused.status().as_u16(), 401);
+    assert!(
+        lines.len() > 10,
+        "the nodes logged at debug level: {} lines",
+        lines.len()
+    );
+    for marker in secrets {
+        let leaking: Vec<&String> = lines.iter().filter(|line| line.contains(marker)).collect();
+        assert!(leaking.is_empty(), "{marker}: {leaking:?}");
+    }
+    Ok(())
+}

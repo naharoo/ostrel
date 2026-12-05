@@ -17,6 +17,7 @@ mod deadlines;
 mod drain;
 mod handler_errors;
 mod key_rotation;
+mod observability;
 mod operations;
 mod options;
 mod payload_limits;
