@@ -6,11 +6,12 @@ include!("acme.orders.v1.ostrel.descriptor.rs");
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
+use std::sync::Arc;
 
 use ostrel_sdk::identifiers::{GroupName, OpId, OpIdError};
 use ostrel_sdk::{
-    Call, CallError, CallTimeout, Client, Completion, DeclaredError, Failure, Interruption,
-    MetadataName, UserToken,
+    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,
+    Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,
 };
 use prost::Message as _;
 
@@ -119,6 +120,75 @@ impl OrdersClient {
             r#move: Orders::MOVE.parse()?,
         })
     }
+
+/// The handler of the service `acme.orders.v1.Orders`: one method per op, each given what the node
+/// told the responder of the call and answering with the response of the op or an error it
+/// declares.
+pub trait OrdersHandler: Send + Sync + 'static {
+    fn create(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, OrdersCreateError>> + Send;
+
+    fn cancel(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::CancelOrderRequest,
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersCancelError>> + Send;
+
+    fn reserve(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::ReserveRequest,
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersReserveError>> + Send;
+
+    fn track(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::TrackRequest,
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersTrackError>> + Send;
+
+    fn r#move(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::CancelOrderRequest,
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersMoveError>> + Send;
+
+    /// The handlers of every op of the service, which `Client::serve` runs.
+    fn handlers(self) -> Result<Handlers, HandlersError>
+    where
+        Self: Sized,
+    {
+        let handler = Arc::new(self);
+        Handlers::new(
+            DESCRIPTOR_SET,
+            CONTENT_HASH,
+            vec![
+                Handler::of(Orders::CREATE, {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| orders_create_dispatch(Arc::clone(&handler), ctx, payload)
+                })?,
+                Handler::of(Orders::CANCEL, {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| orders_cancel_dispatch(Arc::clone(&handler), ctx, payload)
+                })?,
+                Handler::of(Orders::RESERVE, {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| orders_reserve_dispatch(Arc::clone(&handler), ctx, payload)
+                })?,
+                Handler::of(Orders::TRACK, {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| orders_track_dispatch(Arc::clone(&handler), ctx, payload)
+                })?,
+                Handler::of(Orders::MOVE, {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| orders_move_dispatch(Arc::clone(&handler), ctx, payload)
+                })?,
+            ],
+        )
+    }
+}
 
     pub fn create(&self, request: crate::pb::CreateOrderRequest) -> OrdersCreateCall {
         OrdersCreateCall {
@@ -254,6 +324,40 @@ impl IntoFuture for OrdersCreateCall {
     type Output = Result<crate::pb::CreateOrderResponse, CallError<OrdersCreateError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
+fn orders_create_reply(error: OrdersCreateError) -> DeclaredReply {
+    match error {
+        OrdersCreateError::InsufficientStock(error) => {
+            DeclaredReply::new("acme.orders.v1.InsufficientStock", error.encode_to_vec())
+        }
+        OrdersCreateError::OrderAlreadyExists(error) => {
+            DeclaredReply::new("acme.orders.v1.OrderAlreadyExists", error.encode_to_vec())
+        }
+    }
+}
+
+fn orders_create_dispatch<H: OrdersHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::CreateOrderRequest::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.CreateOrderRequest`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.create(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => Handled::Declared(orders_create_reply(error)),
+        }
+    })
+}
+
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             if self.request.order_id.is_empty() {
@@ -323,6 +427,33 @@ impl IntoFuture for OrdersCancelCall {
     type Output = Result<crate::pb::Acknowledgement, CallError<OrdersCancelError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
+fn orders_cancel_reply(error: OrdersCancelError) -> DeclaredReply {
+    match error {}
+}
+
+fn orders_cancel_dispatch<H: OrdersHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::CancelOrderRequest::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.CancelOrderRequest`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.cancel(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => Handled::Declared(orders_cancel_reply(error)),
+        }
+    })
+}
+
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             let call = Call::of(self.op, self.request.encode_to_vec())
@@ -391,6 +522,33 @@ impl OrdersReserveCall {
 impl IntoFuture for OrdersReserveCall {
     type Output = Result<crate::pb::Acknowledgement, CallError<OrdersReserveError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+fn orders_reserve_reply(error: OrdersReserveError) -> DeclaredReply {
+    match error {}
+}
+
+fn orders_reserve_dispatch<H: OrdersHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::ReserveRequest::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.ReserveRequest`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.reserve(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => Handled::Declared(orders_reserve_reply(error)),
+        }
+    })
+}
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
@@ -464,6 +622,33 @@ impl IntoFuture for OrdersTrackCall {
     type Output = Result<crate::pb::Acknowledgement, CallError<OrdersTrackError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
+fn orders_track_reply(error: OrdersTrackError) -> DeclaredReply {
+    match error {}
+}
+
+fn orders_track_dispatch<H: OrdersHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::TrackRequest::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.TrackRequest`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.track(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => Handled::Declared(orders_track_reply(error)),
+        }
+    })
+}
+
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             if self.request.sequence == 0 {
@@ -533,6 +718,33 @@ impl IntoFuture for OrdersMoveCall {
     type Output = Result<crate::pb::Acknowledgement, CallError<OrdersMoveError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
+fn orders_move_reply(error: OrdersMoveError) -> DeclaredReply {
+    match error {}
+}
+
+fn orders_move_dispatch<H: OrdersHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::CancelOrderRequest::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.CancelOrderRequest`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.r#move(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => Handled::Declared(orders_move_reply(error)),
+        }
+    })
+}
+
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             let call = Call::of(self.op, self.request.encode_to_vec())
@@ -573,6 +785,45 @@ impl QuotesClient {
             price: Quotes::PRICE.parse()?,
         })
     }
+
+/// The handler of the service `acme.orders.v1.Quotes`: one method per op, each given what the node
+/// told the responder of the call and answering with the response of the op or an error it
+/// declares.
+pub trait QuotesHandler: Send + Sync + 'static {
+    fn create(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Quote,
+    ) -> impl Future<Output = Result<crate::pb::QuoteResponse, QuotesCreateError>> + Send;
+
+    fn price(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::quote::Line,
+    ) -> impl Future<Output = Result<crate::pb::QuoteResponse, QuotesPriceError>> + Send;
+
+    /// The handlers of every op of the service, which `Client::serve` runs.
+    fn handlers(self) -> Result<Handlers, HandlersError>
+    where
+        Self: Sized,
+    {
+        let handler = Arc::new(self);
+        Handlers::new(
+            DESCRIPTOR_SET,
+            CONTENT_HASH,
+            vec![
+                Handler::of(Quotes::CREATE, {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| quotes_create_dispatch(Arc::clone(&handler), ctx, payload)
+                })?,
+                Handler::of(Quotes::PRICE, {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| quotes_price_dispatch(Arc::clone(&handler), ctx, payload)
+                })?,
+            ],
+        )
+    }
+}
 
     pub fn create(&self, request: crate::pb::Quote) -> QuotesCreateCall {
         QuotesCreateCall {
@@ -674,6 +925,37 @@ impl IntoFuture for QuotesCreateCall {
     type Output = Result<crate::pb::QuoteResponse, CallError<QuotesCreateError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
+fn quotes_create_reply(error: QuotesCreateError) -> DeclaredReply {
+    match error {
+        QuotesCreateError::InsufficientStock(error) => {
+            DeclaredReply::new("acme.orders.v1.InsufficientStock", error.encode_to_vec())
+        }
+    }
+}
+
+fn quotes_create_dispatch<H: QuotesHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Quote::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Quote`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.create(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => Handled::Declared(quotes_create_reply(error)),
+        }
+    })
+}
+
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             if self.request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
@@ -766,6 +1048,37 @@ impl QuotesPriceCall {
 impl IntoFuture for QuotesPriceCall {
     type Output = Result<crate::pb::QuoteResponse, CallError<QuotesPriceError>>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+fn quotes_price_reply(error: QuotesPriceError) -> DeclaredReply {
+    match error {
+        QuotesPriceError::InsufficientStock(error) => {
+            DeclaredReply::new("acme.orders.v1.InsufficientStock", error.encode_to_vec())
+        }
+    }
+}
+
+fn quotes_price_dispatch<H: QuotesHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::quote::Line::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Quote.Line`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.price(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => Handled::Declared(quotes_price_reply(error)),
+        }
+    })
+}
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
