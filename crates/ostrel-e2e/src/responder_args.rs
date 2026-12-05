@@ -9,6 +9,8 @@ pub enum ArgsError {
     NoValue(String),
     #[error("`{flag}` is {value}, which is not a number")]
     NotANumber { flag: &'static str, value: String },
+    #[error("`{flag}` is {value}, which is neither true nor false")]
+    NotABoolean { flag: &'static str, value: String },
     #[error("the responder needs `{0}`")]
     Missing(&'static str),
 }
@@ -21,6 +23,8 @@ pub struct ResponderArgs {
     pub group: String,
     pub capacity: u32,
     pub drain_timeout_ms: u64,
+    /// Whether the responder also serves the shipping contract, which only a cluster that pushed it accepts.
+    pub shipping: bool,
 }
 
 impl ResponderArgs {
@@ -31,6 +35,7 @@ impl ResponderArgs {
         let mut group = None;
         let mut capacity = None;
         let mut drain_timeout_ms = None;
+        let mut shipping = false;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let value = args
@@ -45,6 +50,7 @@ impl ResponderArgs {
                 "--drain-timeout-ms" => {
                     drain_timeout_ms = Some(number("--drain-timeout-ms", &value)?);
                 }
+                "--shipping" => shipping = boolean("--shipping", &value)?,
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -55,6 +61,7 @@ impl ResponderArgs {
             group: group.ok_or(ArgsError::Missing("--group"))?,
             capacity: capacity.ok_or(ArgsError::Missing("--capacity"))?,
             drain_timeout_ms: drain_timeout_ms.unwrap_or(5_000),
+            shipping,
         })
     }
 
@@ -73,7 +80,20 @@ impl ResponderArgs {
             self.capacity.to_string(),
             "--drain-timeout-ms".to_owned(),
             self.drain_timeout_ms.to_string(),
+            "--shipping".to_owned(),
+            self.shipping.to_string(),
         ]
+    }
+}
+
+fn boolean(flag: &'static str, value: &str) -> Result<bool, ArgsError> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _other => Err(ArgsError::NotABoolean {
+            flag,
+            value: value.to_owned(),
+        }),
     }
 }
 

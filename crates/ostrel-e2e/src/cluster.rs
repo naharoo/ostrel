@@ -240,12 +240,32 @@ impl Cluster {
         self.responder_at(&self.node(node).data_endpoint(), group, capacity)
     }
 
+    /// Starts a responder process that also serves the shipping contract, which the cluster must have pushed.
+    pub fn shipping_responder(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        self.responder_with(&self.node(node).data_endpoint(), group, capacity, true)
+    }
+
     /// Starts a responder process that reaches the cluster at `endpoint`, such as a proxy's.
     pub fn responder_at(
         &self,
         endpoint: &str,
         group: &str,
         capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        self.responder_with(endpoint, group, capacity, false)
+    }
+
+    fn responder_with(
+        &self,
+        endpoint: &str,
+        group: &str,
+        capacity: u32,
+        shipping: bool,
     ) -> Result<ResponderProcess, ClusterError> {
         Ok(ResponderProcess::start(
             &self.responder_binary,
@@ -256,6 +276,7 @@ impl Cluster {
                 group: group.to_owned(),
                 capacity,
                 drain_timeout_ms: 3_000,
+                shipping,
             },
         )?)
     }
