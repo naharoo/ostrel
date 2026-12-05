@@ -479,6 +479,40 @@ fn payload_limits_are_the_op_policy_defaults_of_the_config() {
 }
 
 #[test]
+fn the_call_timeout_a_scenario_sets_is_the_op_policy_default_timeout() {
+    let options = ConfigOptions {
+        op_timeout: Some(Duration::from_mins(31)),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.timeout, Some(ConfigDuration::from_secs(31 * 60)));
+}
+
+#[test]
+fn a_call_timeout_that_is_no_time_at_all_is_refused() {
+    let options = ConfigOptions {
+        op_timeout: Some(Duration::ZERO),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroInterval { name: "op_timeout" })
+    );
+}
+
+#[test]
+fn no_call_timeout_leaves_the_policy_default_of_the_config() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.timeout, None);
+}
+
+#[test]
 fn a_payload_limit_of_zero_is_refused() {
     let options = ConfigOptions {
         limits: Limits {
