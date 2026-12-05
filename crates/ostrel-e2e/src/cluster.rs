@@ -22,6 +22,7 @@ use crate::node_config::{
     CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
 };
 use crate::ports::Ports;
+use crate::raw_client::{RawClient, RawError};
 use crate::redis::{Redis, RedisUnavailable};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
@@ -72,6 +73,8 @@ pub enum ClusterError {
     Client(#[from] ClientError),
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Raw(#[from] RawError),
     #[error("the control port cannot be reached: {0}")]
     Control(#[from] reqwest::Error),
 }
@@ -181,18 +184,31 @@ impl Cluster {
             .await
     }
 
-    /// A client at `endpoint`, authenticated as the registered client `client`.
-    pub async fn client_of_as(&self, endpoint: &str, client: &str) -> Result<Client, ClusterError> {
-        let secret = self
-            .launch
+    /// A raw client of `node`, authenticated as the cluster's registered client.
+    pub async fn raw_client(&self, node: usize) -> Result<RawClient, ClusterError> {
+        self.raw_client_as(node, CLIENT_ID).await
+    }
+
+    /// A raw client of `node`, authenticated as the registered client `client`.
+    pub async fn raw_client_as(&self, node: usize, client: &str) -> Result<RawClient, ClusterError> {
+        let secret = self.secret_of(client)?;
+        Ok(RawClient::connect(&self.node(node).data_endpoint(), client, &secret).await?)
+    }
+
+    fn secret_of(&self, client: &str) -> Result<String, ClusterError> {
+        self.launch
             .extra
             .options
             .clients
             .iter()
             .find(|registered| registered.id == client)
             .and_then(|registered| registered.secret.clone())
-            .ok_or_else(|| ClusterError::UnknownClient(client.to_owned()))?;
-        let secret = ClientSecret::try_from(secret).map_err(io_error)?;
+            .ok_or_else(|| ClusterError::UnknownClient(client.to_owned()))
+    }
+
+    /// A client at `endpoint`, authenticated as the registered client `client`.
+    pub async fn client_of_as(&self, endpoint: &str, client: &str) -> Result<Client, ClusterError> {
+        let secret = ClientSecret::try_from(self.secret_of(client)?).map_err(io_error)?;
         let client_id: ClientId = client.parse().map_err(io_error)?;
         Self::connect(endpoint, Credentials::ClientSecret { client_id, secret }).await
     }
