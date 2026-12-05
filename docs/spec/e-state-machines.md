@@ -14,6 +14,7 @@
 | RUNNING | `complete` winning `OK`/declared error | COMPLETED |
 | RUNNING | current-attempt retryable error / failure → [§13.3](13-retries-redelivery.md) | BACKOFF, or COMPLETED — but RUNNING with a pending outcome if another (stopping) attempt is still live ([§11.10](11-call-lifecycle.md) step 4a) |
 | RUNNING | `AttemptLease` expiry of the **current** attempt, ALO, redeliveries left | QUEUED (attempt+1, queue expiry = deadline) |
+| RUNNING, BACKOFF or QUEUED with another attempt live | a winning result of any live attempt, current or not | COMPLETED; the queued invocation and `RetryDue` entry are deleted and every other live attempt ends `CANCELLED` (superseded) |
 | any non-terminal | any end of a **non-current** attempt (other than a winning result) | unchanged, unless the branch has a pending outcome and no live attempt remains → COMPLETED ([§11.10](11-call-lifecycle.md) step 5) |
 | RUNNING | `AttemptLease` expiry, not redelivered/retried | COMPLETED(RESPONDER_LOST) |
 | RUNNING | `AttemptTimeout`/`Progress` expiry with retry (`Next::StopAndRetryAt`) | BACKOFF (current_attempt = n+1; attempt n stopping, non-current) |

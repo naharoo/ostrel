@@ -1057,7 +1057,7 @@ async fn dispatch_enqueues_the_invocation_in_its_group_queue_with_its_queue_entr
         text_hash(&redis, &format!("test:inv:{inv_id}")).await,
         BTreeMap::from([
             ("attempt".to_owned(), "1".to_owned()),
-            ("avoid".to_owned(), String::new()),
+            ("avoid_session".to_owned(), String::new()),
             ("branch".to_owned(), String::new()),
             ("call_id".to_owned(), call.call_id.to_string()),
             ("enqueued_at".to_owned(), enqueued_at.to_string()),

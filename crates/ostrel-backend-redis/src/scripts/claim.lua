@@ -73,7 +73,7 @@ local function claimable_head(op, group)
     local dropped = 0
     for i = 1, #window, 2 do
       local inv_id = window[i]
-      local invocation = redis.call('HMGET', keys.inv(inv_id), 'call_id', 'branch', 'attempt', 'expires_at', 'avoid',
+      local invocation = redis.call('HMGET', keys.inv(inv_id), 'call_id', 'branch', 'attempt', 'expires_at', 'avoid_session',
         'enqueued_at')
       if is_stale(invocation) then
         drop(queue, inv_id, invocation)

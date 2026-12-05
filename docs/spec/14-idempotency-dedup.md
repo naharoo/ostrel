@@ -63,7 +63,7 @@ Rate quotas are consumed by every admission including attaches; the concurrency 
 
 While a call is retrying (`BACKOFF`), its record stays `IN_FLIGHT`; release happens only on the final outcome. A call whose final outcome is decided while its attempt is still stopping is not final until the attempt ends, so a duplicate of a stopping call attaches and starts no second execution.
 
-The size a result counts against `max_cached_result_bytes` is the length of an `OK`'s response and of a declared error's encoded error; a result over the limit is not cached, and the record of such a call still completes.
+The size a result counts against `max_cached_result_bytes` is the length of an `OK`'s response and of a declared error's encoded error; a result over the limit is not cached, and the record of such a call still completes. Only the record is affected: the call keeps its stored result for its result retention ([§14.7](14-idempotency-dedup.md)) and its own caller reads it by call id, while a duplicate that finds `cached` false is answered `RESULT_EXPIRED` by the core ([ADR 0104](../adr/0104-how-the-backend-applies-retries-redelivery-and-stopping-attempts.md)).
 
 ## 14.7 Retention
 
