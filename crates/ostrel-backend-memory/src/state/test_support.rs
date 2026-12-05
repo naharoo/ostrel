@@ -197,7 +197,7 @@ pub(crate) fn run(state: &mut State, call: &NewCall) -> Registration {
     state.membership.register(responder.clone(), ts(0)).unwrap();
     state.admit(call.clone(), ts(0)).unwrap();
     state
-        .dispatch(&call.call_id, &dispatch_to("default", call.deadline))
+        .dispatch(&call.call_id, &dispatch_to("default", call.deadline), ts(0))
         .unwrap();
     let claimed = state
         .claim(

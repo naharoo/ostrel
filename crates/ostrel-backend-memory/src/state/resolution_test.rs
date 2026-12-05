@@ -81,7 +81,7 @@ fn queued_until_50(state: &mut State) -> NewCall {
     let call = new_call(&create(), ts(1_000));
     state.admit(call.clone(), ts(0)).unwrap();
     state
-        .dispatch(&call.call_id, &dispatch_to("default", ts(50)))
+        .dispatch(&call.call_id, &dispatch_to("default", ts(50)), ts(0))
         .unwrap();
     call
 }
@@ -205,7 +205,7 @@ fn a_queue_expiry_takes_an_attempt_and_next_final() {
         ),
         Err(ResolveError::WrongContinuation {
             reason: "QueueExpired",
-            expected: "Next::Final"
+            expected: "Next::Final or Next::RetryAt"
         })
     );
 }
@@ -214,7 +214,6 @@ fn a_queue_expiry_takes_an_attempt_and_next_final() {
 fn resolutions_beyond_the_core_loop_are_unsupported() {
     let mut state = State::default();
     let call_id = CallId::generate();
-    let lost = |next| of_attempt(ResolveReason::AttemptLost, attempt(call_id, 1), next);
     let beyond = [
         (
             of_call(ResolveReason::CollectSatisfied, call_id, Next::Final),
@@ -238,17 +237,6 @@ fn resolutions_beyond_the_core_loop_are_unsupported() {
                 next: Next::Final,
             },
             UnsupportedFeature::Broadcast,
-        ),
-        (lost(Next::RetryAt(ts(100))), UnsupportedFeature::Retries),
-        (
-            lost(Next::Redeliver {
-                queue_expires_at: ts(100),
-            }),
-            UnsupportedFeature::Retries,
-        ),
-        (
-            lost(Next::StopAndRetryAt(ts(100))),
-            UnsupportedFeature::Retries,
         ),
     ];
 
@@ -325,7 +313,7 @@ fn a_resolution_with_the_wrong_continuation_is_rejected() {
         (
             of_attempt(ResolveReason::AttemptLost, attempt_ref.clone(), held()),
             "AttemptLost",
-            "Next::Final",
+            "Next::Final, Next::RetryAt or Next::Redeliver",
         ),
         (
             of_attempt(ResolveReason::StopGraceExpired, attempt_ref.clone(), held()),
@@ -339,7 +327,7 @@ fn a_resolution_with_the_wrong_continuation_is_rejected() {
                 held(),
             ),
             "Fail",
-            "Next::Final",
+            "Next::Final, Next::RetryAt or Next::Redeliver",
         ),
         (
             of_attempt(
@@ -348,12 +336,12 @@ fn a_resolution_with_the_wrong_continuation_is_rejected() {
                 Next::Final,
             ),
             "AttemptTimedOut",
-            "Next::Stop",
+            "Next::Stop or Next::StopAndRetryAt",
         ),
         (
             of_attempt(ResolveReason::ProgressMissed, attempt_ref, Next::Final),
             "ProgressMissed",
-            "Next::Stop",
+            "Next::Stop or Next::StopAndRetryAt",
         ),
     ];
 
@@ -856,7 +844,7 @@ fn a_wait_expiry_takes_a_call_and_next_final() {
         ),
         Err(ResolveError::WrongContinuation {
             reason: "WaitExpired",
-            expected: "Next::Final"
+            expected: "Next::Final or Next::RetryAt"
         })
     );
     assert_eq!(state_of(&state, &call.call_id), Some(CallState::Waiting));

@@ -969,9 +969,9 @@ pub async fn f101_a_non_winning_end_of_the_next_attempt_waits_for_the_stopping_o
                 )])
                 .await?,
             vec![AttemptState::CancelRequested {
-                reason: REASON.to_owned()
+                reason: "RESPONDER_FAILED".to_owned()
             }],
-            "attempt 1 is still stopping and live"
+            "attempt 1 is still stopping and live, and was told the later reason"
         );
 
         if first_wins {

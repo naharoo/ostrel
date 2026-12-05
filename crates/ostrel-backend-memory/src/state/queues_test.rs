@@ -3,6 +3,10 @@ use ostrel_proto::identifiers::CallId;
 use super::*;
 use crate::state::test_support::{attempt, create, group, op, ts};
 
+fn session() -> SessionId {
+    SessionId::try_from("s1").unwrap()
+}
+
 fn ship() -> OpId {
     op("acme.orders.v1.Orders/Ship")
 }
@@ -24,7 +28,7 @@ fn enqueued(queues: &mut QueuesState, of: &[(&OpId, &str)]) -> Vec<QueuedInvocat
     of.iter()
         .map(|(op, group_name)| {
             let added = invocation(op, group_name);
-            queues.enqueue(added.clone(), ts(100));
+            queues.enqueue(added.clone(), ts(100), None, ts(0));
             added
         })
         .collect()
@@ -35,7 +39,7 @@ fn an_empty_queue_yields_nothing() {
     let mut queues = QueuesState::default();
 
     assert_eq!(
-        queues.take(&[create()], &group("default"), max(5), ts(0)),
+        queues.take(&[create()], &group("default"), &session(), max(5), ts(0)),
         Vec::new()
     );
 }
@@ -56,12 +60,14 @@ fn a_take_returns_at_most_max_invocations_oldest_first_and_removes_them() {
     let first = queues.take(
         std::slice::from_ref(&create),
         &group("default"),
+        &session(),
         max(2),
         ts(0),
     );
     let rest = queues.take(
         std::slice::from_ref(&create),
         &group("default"),
+        &session(),
         max(5),
         ts(0),
     );
@@ -83,6 +89,7 @@ fn a_take_reads_only_the_queues_of_the_given_group_and_ops() {
     let taken = queues.take(
         std::slice::from_ref(&create),
         &group("default"),
+        &session(),
         max(5),
         ts(0),
     );
@@ -106,7 +113,13 @@ fn each_round_takes_the_head_of_every_op_oldest_head_first() {
         ],
     );
 
-    let taken = queues.take(&[create, ship], &group("default"), max(5), ts(0));
+    let taken = queues.take(
+        &[create, ship],
+        &group("default"),
+        &session(),
+        max(5),
+        ts(0),
+    );
 
     assert_eq!(
         taken,
@@ -135,7 +148,13 @@ fn a_round_cut_short_by_max_takes_the_oldest_heads() {
         ],
     );
 
-    let taken = queues.take(&[ship, create], &group("default"), max(1), ts(0));
+    let taken = queues.take(
+        &[ship, create],
+        &group("default"),
+        &session(),
+        max(1),
+        ts(0),
+    );
 
     assert_eq!(taken, vec![added[0].clone()]);
 }
@@ -146,18 +165,20 @@ fn an_invocation_is_not_taken_once_its_queue_expiry_has_come_and_stays_queued() 
     let create = create();
     let expiring = invocation(&create, "default");
     let lasting = invocation(&create, "default");
-    queues.enqueue(expiring.clone(), ts(10));
-    queues.enqueue(lasting.clone(), ts(20));
+    queues.enqueue(expiring.clone(), ts(10), None, ts(0));
+    queues.enqueue(lasting.clone(), ts(20), None, ts(0));
 
     let at_expiry = queues.take(
         std::slice::from_ref(&create),
         &group("default"),
+        &session(),
         max(5),
         ts(10),
     );
     let before_expiry = queues.take(
         std::slice::from_ref(&create),
         &group("default"),
+        &session(),
         max(5),
         ts(9),
     );
@@ -184,9 +205,38 @@ fn removing_an_invocation_takes_it_out_of_its_queue_only() {
         queues.take(
             std::slice::from_ref(&create),
             &group("default"),
+            &session(),
             max(5),
             ts(0)
         ),
         vec![added[1].clone()]
+    );
+}
+
+#[test]
+fn an_invocation_that_avoids_a_session_is_kept_from_it_for_one_second_and_never_from_another() {
+    let other = SessionId::try_from("s2").unwrap();
+    let mut queues = QueuesState::default();
+    let avoiding = invocation(&create(), "default");
+    queues.enqueue(avoiding.clone(), ts(5_000_000), Some(session()), ts(0));
+    let ops = [create()];
+    let default = group("default");
+
+    assert_eq!(
+        queues.take(&ops, &default, &session(), max(1), ts(999_999)),
+        Vec::new(),
+        "the avoided Session finds nothing while the invocation is younger than a second"
+    );
+    assert_eq!(
+        queues.take(&ops, &default, &other, max(1), ts(999_999)),
+        vec![avoiding.clone()],
+        "another Session takes it at once"
+    );
+
+    queues.enqueue(avoiding.clone(), ts(5_000_000), Some(session()), ts(0));
+    assert_eq!(
+        queues.take(&ops, &default, &session(), max(1), ts(1_000_000)),
+        vec![avoiding],
+        "the avoided Session is allowed it once it is a second old"
     );
 }

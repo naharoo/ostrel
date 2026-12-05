@@ -5,7 +5,7 @@ use ostrel_proto::identifiers::CallId;
 
 use super::*;
 use crate::state::expiry::{attempt_entry, call_entry};
-use crate::state::test_support::{attempt, create, drain, due, group, ts};
+use crate::state::test_support::{attempt, create, drain, due, group, session, ts};
 
 const EVERY_ATTEMPT_KIND: [ExpiryKind; 4] = [
     ExpiryKind::AttemptLease,
@@ -55,7 +55,7 @@ fn dequeuing_deletes_the_invocation_and_its_queue_entry() {
         attempt_ref: attempt(call_id, 1),
     };
     let mut state = State::default();
-    state.queues.enqueue(queued.clone(), ts(500));
+    state.queues.enqueue(queued.clone(), ts(500), None, ts(0));
     state.expiry.schedule(
         attempt_entry(ExpiryKind::Queue, &queued.attempt_ref),
         ts(100),
@@ -70,9 +70,13 @@ fn dequeuing_deletes_the_invocation_and_its_queue_entry() {
     );
 
     assert_eq!(
-        state
-            .queues
-            .take(&[create()], &group("default"), NonZeroU32::MIN, ts(0)),
+        state.queues.take(
+            &[create()],
+            &group("default"),
+            &session("s1"),
+            NonZeroU32::MIN,
+            ts(0)
+        ),
         Vec::new()
     );
     assert_eq!(due(&mut state, ExpiryKind::Queue, ts(100)), Vec::new());

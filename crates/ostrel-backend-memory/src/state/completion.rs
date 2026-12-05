@@ -4,14 +4,13 @@ use ostrel_proto::identifiers::{AttemptRef, Ts};
 
 use super::State;
 use super::outcomes::ReportedResult;
-use crate::error::{MemoryBackendError, UnsupportedFeature};
 
 /// Why the in-memory Backend refuses a result before looking at its attempt.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CompleteError {
-    #[error("completing needs {feature}, which the memory backend does not support yet")]
-    Unsupported { feature: UnsupportedFeature },
-    #[error("a result ends its attempt, so its continuation cannot be Next::Stop")]
+    #[error(
+        "a result ends its attempt, so its continuation cannot keep it live (Next::Stop, Next::StopAndRetryAt)"
+    )]
     KeepsAttemptLive,
     #[error(transparent)]
     AppError(#[from] AppErrorBlobError),
@@ -20,9 +19,6 @@ pub(crate) enum CompleteError {
 impl From<CompleteError> for BackendError {
     fn from(error: CompleteError) -> Self {
         match error {
-            CompleteError::Unsupported { feature } => {
-                MemoryBackendError::Unsupported { feature }.into()
-            }
             CompleteError::KeepsAttemptLive | CompleteError::AppError(_) => Self::Invalid {
                 detail: error.to_string(),
             },
@@ -41,19 +37,16 @@ impl State {
         now: Ts,
     ) -> Result<Completion, CompleteError> {
         match next {
-            Next::Final => {}
-            Next::Stop { .. } => return Err(CompleteError::KeepsAttemptLive),
-            Next::RetryAt(_) | Next::Redeliver { .. } | Next::StopAndRetryAt(_) => {
-                return Err(CompleteError::Unsupported {
-                    feature: UnsupportedFeature::Retries,
-                });
+            Next::Final | Next::RetryAt(_) | Next::Redeliver { .. } => {}
+            Next::Stop { .. } | Next::StopAndRetryAt(_) => {
+                return Err(CompleteError::KeepsAttemptLive);
             }
         }
         let reported = ReportedResult::parse(result)?;
         let Some(stored) = self.calls.get_mut(&attempt_ref.call_id, now) else {
             return Ok(Completion::Gone);
         };
-        let (completion, effects) = stored.complete_result(attempt_ref, reported, now);
+        let (completion, effects) = stored.complete_result(attempt_ref, reported, next, now);
         self.apply_call_effects(attempt_ref.call_id, effects);
         Ok(completion)
     }

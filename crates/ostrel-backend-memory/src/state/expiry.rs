@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{Expired, ExpiryId, ExpiryKind, ExpirySubject};
-use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
+use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, NodeId, Ts};
 
 /// The claimable expiry index, one ordered index per expiry kind.
 #[derive(Debug, Default)]
@@ -124,6 +124,20 @@ pub(crate) fn node_lease(node_id: NodeId) -> Expired {
 pub(crate) fn call_entry(kind: ExpiryKind, call_id: CallId) -> Expired {
     let id = ExpiryId::try_from(call_id.to_string()).expect("a call id is never empty");
     Expired::new(id, kind, ExpirySubject::Call(call_id)).expect("the entry kind is about a call")
+}
+
+/// The entry of `kind` about the unicast branch of a call; a call has at most one of each kind, identified by
+/// `{call_id}/` and the empty name of its branch.
+#[expect(
+    clippy::expect_used,
+    reason = "the id starts with a call id, so it is never empty, and callers pass the kinds whose entries are about a branch"
+)]
+pub(crate) fn branch_entry(kind: ExpiryKind, call_id: CallId) -> Expired {
+    let branch = Branch::Unicast;
+    let id = ExpiryId::try_from(format!("{call_id}/{branch}"))
+        .expect("a branch entry id starts with a call id");
+    Expired::new(id, kind, ExpirySubject::Branch { call_id, branch })
+        .expect("the entry kind is about a branch")
 }
 
 /// The entry of `kind` about an attempt, identified by `{call_id}/{branch}/{attempt}`.

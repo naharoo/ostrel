@@ -4,7 +4,7 @@ use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 use super::*;
-use ostrel_backend::types::AppErrorBlobError;
+use ostrel_backend::types::{AppErrorBlobError, Completion};
 
 use crate::state::test_support::{
     BEFORE_EXPIRY, LEASE_ENDS, attempt, create, drain, due, malformed_app_error_result, new_call,
@@ -18,24 +18,62 @@ fn ok() -> AttemptResult {
 }
 
 #[test]
-fn retry_continuations_are_unsupported() {
+fn a_retry_or_redelivery_follows_a_result_that_does_not_win() {
+    let failed = AttemptResult::Failed {
+        detail: "boom".to_owned(),
+        detail_code: "BOOM".to_owned(),
+    };
+    for (next, entered) in [
+        (Next::RetryAt(ts(100)), CallState::Backoff),
+        (
+            Next::Redeliver {
+                queue_expires_at: ts(100),
+            },
+            CallState::Queued,
+        ),
+    ] {
+        let mut state = State::default();
+        let call = new_call(&create(), ts(5_000));
+        run(&mut state, &call);
+
+        let completion = state.complete(&attempt(call.call_id, 1), failed.clone(), &next, ts(20));
+
+        assert!(
+            matches!(
+                completion,
+                Ok(Completion::Accepted {
+                    is_final: false,
+                    ..
+                })
+            ),
+            "{next:?}: {completion:?}"
+        );
+        assert_eq!(
+            state
+                .calls
+                .record(&call.call_id, BEFORE_EXPIRY)
+                .map(|record| record.state),
+            Some(entered),
+            "{next:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stop_continuation_is_rejected_as_a_result_ends_its_attempt() {
     let mut state = State::default();
     let call = new_call(&create(), ts(5_000));
     run(&mut state, &call);
-
-    for next in [
-        Next::RetryAt(ts(100)),
-        Next::Redeliver {
-            queue_expires_at: ts(100),
+    for keeps_live in [
+        Next::Stop {
+            pending_outcome: Outcome::default(),
         },
         Next::StopAndRetryAt(ts(100)),
     ] {
         assert_eq!(
-            state.complete(&attempt(call.call_id, 1), ok(), &next, ts(20)),
-            Err(CompleteError::Unsupported {
-                feature: UnsupportedFeature::Retries,
-            }),
-            "{next:?}"
+            state.complete(&attempt(call.call_id, 1), ok(), &keeps_live, ts(20)),
+            Err(CompleteError::KeepsAttemptLive),
+            "{keeps_live:?}"
         );
     }
     assert_eq!(
@@ -48,43 +86,11 @@ fn retry_continuations_are_unsupported() {
 }
 
 #[test]
-fn a_stop_continuation_is_rejected_as_a_result_ends_its_attempt() {
-    let mut state = State::default();
-    let call = new_call(&create(), ts(5_000));
-    run(&mut state, &call);
-    let stop = Next::Stop {
-        pending_outcome: Outcome::default(),
-    };
-
-    assert_eq!(
-        state.complete(&attempt(call.call_id, 1), ok(), &stop, ts(20)),
-        Err(CompleteError::KeepsAttemptLive)
-    );
-    assert_eq!(
-        state
-            .calls
-            .record(&call.call_id, BEFORE_EXPIRY)
-            .map(|record| record.state),
-        Some(CallState::Running)
-    );
-}
-
-#[test]
 fn completion_errors_keep_their_backend_error() {
-    assert!(matches!(
-        BackendError::from(CompleteError::Unsupported {
-            feature: UnsupportedFeature::Retries
-        }),
-        BackendError::Internal { source }
-            if source.downcast_ref::<MemoryBackendError>()
-                == Some(&MemoryBackendError::Unsupported {
-                    feature: UnsupportedFeature::Retries
-                })
-    ));
     assert!(matches!(
         BackendError::from(CompleteError::KeepsAttemptLive),
         BackendError::Invalid { detail }
-            if detail == "a result ends its attempt, so its continuation cannot be Next::Stop"
+            if detail == "a result ends its attempt, so its continuation cannot keep it live (Next::Stop, Next::StopAndRetryAt)"
     ));
 }
 

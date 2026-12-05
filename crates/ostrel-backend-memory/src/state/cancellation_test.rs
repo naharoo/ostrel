@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::state::test_support::{
-    BEFORE_EXPIRY, attempt, create, dispatch_to, drain, due, group, new_call, run, ts,
+    BEFORE_EXPIRY, attempt, create, dispatch_to, drain, due, group, new_call, run, session, ts,
 };
 
 fn request(reason: &str) -> CancelRequest {
@@ -124,7 +124,7 @@ fn cancelling_a_queued_call_deletes_its_invocation_and_entries_and_publishes() {
     let call = new_call(&create(), ts(5_000));
     state.admit(call.clone(), ts(0)).unwrap();
     state
-        .dispatch(&call.call_id, &dispatch_to("default", ts(4_000)))
+        .dispatch(&call.call_id, &dispatch_to("default", ts(4_000)), ts(0))
         .unwrap();
     let mut events = state
         .notifications
@@ -145,9 +145,13 @@ fn cancelling_a_queued_call_deletes_its_invocation_and_entries_and_publishes() {
         })
     );
     assert_eq!(
-        state
-            .queues
-            .take(&[create()], &group("default"), NonZeroU32::MIN, ts(1)),
+        state.queues.take(
+            &[create()],
+            &group("default"),
+            &session("s1"),
+            NonZeroU32::MIN,
+            ts(1)
+        ),
         Vec::new()
     );
     assert_eq!(due(&mut state, ExpiryKind::Queue, ts(4_000)), Vec::new());

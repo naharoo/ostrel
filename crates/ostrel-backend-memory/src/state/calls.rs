@@ -9,9 +9,10 @@ use ostrel_backend::types::{
     AttemptRecord, CallFilter, CallRecord, CallRecordError, CallState, CallSummary, Cursor,
     DispatchSpec, Invocation, Moved, NewCall, Page, Paged, StoredResult, Target,
 };
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
+use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
+use super::call_effects::CallEffects;
 use super::call_snapshot::{CallSnapshot, CallSnapshotError};
 use super::dedup::Settlement;
 use super::outcomes::of_code;
@@ -114,8 +115,8 @@ pub(crate) enum DeadlineCompletion {
     Stale,
     /// A claimed attempt is live: the deadline stops it rather than completing the call.
     AttemptRunning,
-    /// Completed `DEADLINE_EXCEEDED`; the invocation it had queued must be deleted.
-    Completed { queued: Option<QueuedInvocation> },
+    /// Completed `DEADLINE_EXCEEDED`, with what the completion releases.
+    Completed { effects: Box<CallEffects> },
 }
 
 impl CallsState {
@@ -247,9 +248,8 @@ impl CallsState {
         count(dropped)
     }
 
-    /// Moves an `ADMITTED` or `WAITING` call to `QUEUED` at the dispatched attempt and returns the invocation to
-    /// enqueue; any other call is stale. Calls reach `BACKOFF` only by retrying, which this Backend does not
-    /// support.
+    /// Moves an `ADMITTED` or `WAITING` call, or a `BACKOFF` call whose current attempt is the dispatched one, to
+    /// `QUEUED` at the dispatched attempt and returns the invocation to enqueue; any other call is stale.
     pub(crate) fn queue(
         &mut self,
         call_id: &CallId,
@@ -259,7 +259,7 @@ impl CallsState {
         Ok(self
             .calls
             .get_mut(call_id)
-            .filter(|stored| matches!(stored.state(), CallState::Admitted | CallState::Waiting))
+            .filter(|stored| stored.accepts_dispatch_of(spec.attempt))
             .map(|stored| stored.queue(spec.attempt, group, spec.queue_expires_at)))
     }
 
@@ -292,16 +292,16 @@ impl CallsState {
         else {
             return DeadlineCompletion::Stale;
         };
-        match stored.state() {
-            CallState::Completed => DeadlineCompletion::Stale,
-            CallState::Running => DeadlineCompletion::AttemptRunning,
-            CallState::Admitted | CallState::Waiting | CallState::Queued | CallState::Backoff => {
-                let (_outcome, effects) =
-                    stored.complete_unclaimed(&of_code(OutcomeCode::DeadlineExceeded), now);
-                DeadlineCompletion::Completed {
-                    queued: effects.dequeued,
-                }
-            }
+        if stored.state() == CallState::Completed {
+            return DeadlineCompletion::Stale;
+        }
+        if stored.has_live_attempt() {
+            return DeadlineCompletion::AttemptRunning;
+        }
+        let (_outcome, effects) =
+            stored.complete_unclaimed(&of_code(OutcomeCode::DeadlineExceeded), now);
+        DeadlineCompletion::Completed {
+            effects: Box::new(effects),
         }
     }
 }
@@ -341,9 +341,6 @@ fn cursor_after(call_id: CallId) -> Cursor {
 /// The group a dispatch queues a unicast call for, or why the dispatch cannot apply to one.
 fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<GroupName, QueueCallError> {
     let unsupported = |feature| QueueCallError::Unsupported { call_id, feature };
-    if spec.avoid_session.is_some() {
-        return Err(unsupported(UnsupportedFeature::AvoidSession));
-    }
     if spec.collect.is_some() {
         return Err(QueueCallError::Collect { call_id });
     }
@@ -377,17 +374,6 @@ fn invocation(stored: &StoredCall, attempt_ref: &AttemptRef, lease_expires_at: T
         forward: Bytes::from(record.forward.clone()),
         trace: record.trace.clone().unwrap_or_default(),
         lease_expires_at,
-    }
-}
-
-/// How many attempts a branch has made: none before its first dispatch, else up to its current attempt, as an
-/// attempt that was dispatched but never claimed still ended with an outcome of its own.
-pub(super) fn attempts_made(state: CallState, current_attempt: AttemptNumber) -> u32 {
-    match state {
-        CallState::Admitted | CallState::Waiting => 0,
-        CallState::Queued | CallState::Running | CallState::Backoff | CallState::Completed => {
-            current_attempt.get()
-        }
     }
 }
 

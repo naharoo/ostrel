@@ -18,7 +18,7 @@ fn one_queued(state: &mut State, change: impl FnOnce(&mut NewCall)) -> (Registra
     change(&mut call);
     state.admit(call.clone(), ts(0)).unwrap();
     state
-        .dispatch(&call.call_id, &dispatch_to("default", ts(3_000)))
+        .dispatch(&call.call_id, &dispatch_to("default", ts(3_000)), ts(0))
         .unwrap();
     (r, call)
 }
@@ -200,7 +200,7 @@ fn a_replayed_claim_returns_its_invocations_and_starts_nothing_more() {
     let second = new_call(&create(), ts(5_000));
     state.admit(second.clone(), ts(0)).unwrap();
     state
-        .dispatch(&second.call_id, &dispatch_to("default", ts(3_000)))
+        .dispatch(&second.call_id, &dispatch_to("default", ts(3_000)), ts(0))
         .unwrap();
     let request = claim_request(&r, "claim-1", 1);
     let claimed = state.claim(request.clone(), ts(40)).unwrap();

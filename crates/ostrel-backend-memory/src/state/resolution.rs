@@ -5,7 +5,7 @@ use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use super::State;
 use super::outcomes::{DecidedOutcomeError, decided};
-use super::stored_call::{AttemptEnd, AttemptStop};
+use super::stored_call::{AttemptEnd, AttemptStop, Followed};
 use crate::error::{MemoryBackendError, UnsupportedFeature};
 
 /// Why the in-memory Backend refuses a resolution before looking at its target.
@@ -48,17 +48,19 @@ impl From<ResolveError> for BackendError {
 /// A resolution the in-memory Backend applies, with its target and decided outcome parsed.
 enum Resolution {
     Deadline(CallId),
-    FailCall(CallId, Outcome),
-    EndAttempt(AttemptRef, AttemptEnd),
+    FailCall(CallId, Outcome, Next),
+    EndAttempt(AttemptRef, AttemptEnd, Next),
     StopAttempt(AttemptRef, AttemptStop),
-    ExpireQueued(AttemptRef, Outcome),
-    ExpireWait(CallId),
+    ExpireQueued(AttemptRef, Outcome, Next),
+    ExpireWait(CallId, Next),
 }
 
 const A_CALL: &str = "a call";
 const AN_ATTEMPT: &str = "an attempt";
 const FINAL: &str = "Next::Final";
-const STOP: &str = "Next::Stop";
+const FINAL_OR_RETRY: &str = "Next::Final or Next::RetryAt";
+const ENDING: &str = "Next::Final, Next::RetryAt or Next::Redeliver";
+const STOPPING: &str = "Next::Stop or Next::StopAndRetryAt";
 
 impl State {
     pub(crate) fn resolve(
@@ -71,26 +73,26 @@ impl State {
         let before = self.calls.observe(&call_id);
         let effects = match resolution {
             Resolution::Deadline(call_id) => return Ok(self.resolve_deadline(call_id, now)),
-            Resolution::FailCall(call_id, outcome) => self
+            Resolution::FailCall(call_id, outcome, next) => self
                 .calls
                 .get_mut(&call_id, now)
-                .and_then(|stored| stored.fail(&outcome, now)),
-            Resolution::EndAttempt(attempt_ref, end) => self
+                .and_then(|stored| stored.fail(&outcome, &next, now)),
+            Resolution::EndAttempt(attempt_ref, end, next) => self
                 .calls
                 .get_mut(&attempt_ref.call_id, now)
-                .and_then(|stored| stored.end_attempt(&attempt_ref, &end, now)),
+                .and_then(|stored| stored.end_attempt(&attempt_ref, &end, &next, now)),
             Resolution::StopAttempt(attempt_ref, stop) => self
                 .calls
                 .get_mut(&attempt_ref.call_id, now)
                 .and_then(|stored| stored.stop_attempt(&attempt_ref, &stop, now)),
-            Resolution::ExpireQueued(attempt_ref, outcome) => self
+            Resolution::ExpireQueued(attempt_ref, outcome, next) => self
                 .calls
                 .get_mut(&attempt_ref.call_id, now)
-                .and_then(|stored| stored.expire_queued(&attempt_ref, &outcome, now)),
-            Resolution::ExpireWait(call_id) => self
+                .and_then(|stored| stored.expire_queued(&attempt_ref, &outcome, &next, now)),
+            Resolution::ExpireWait(call_id, next) => self
                 .calls
                 .get_mut(&call_id, now)
-                .and_then(|stored| stored.expire_wait(now)),
+                .and_then(|stored| stored.expire_wait(&next, now)),
         };
         Ok(self.apply_transition(call_id, before.as_ref(), effects))
     }
@@ -103,11 +105,10 @@ fn call_of(target: &ResolveTarget) -> CallId {
     }
 }
 
-/// Checks, in order, that the in-memory Backend supports the reason, the continuation and the target, then that
-/// the reason takes this target and continuation.
+/// Checks, in order, that the in-memory Backend supports the reason and the target, then that the reason takes
+/// this target and continuation.
 fn parse(resolve: &Resolve) -> Result<Resolution, ResolveError> {
     let reason = applied_reason(&resolve.reason)?;
-    check_supported_next(&resolve.next)?;
     let target = match &resolve.target {
         ResolveTarget::Branch { .. } => {
             return Err(ResolveError::Unsupported {
@@ -155,17 +156,6 @@ fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
     }
 }
 
-fn check_supported_next(next: &Next) -> Result<(), ResolveError> {
-    match next {
-        Next::Final | Next::Stop { .. } => Ok(()),
-        Next::RetryAt(_) | Next::Redeliver { .. } | Next::StopAndRetryAt(_) => {
-            Err(ResolveError::Unsupported {
-                feature: UnsupportedFeature::Retries,
-            })
-        }
-    }
-}
-
 impl Reason {
     fn name(&self) -> &'static str {
         match self {
@@ -190,50 +180,63 @@ impl Reason {
                 Ok(Resolution::Deadline(call_id))
             }
             (Self::Fail(outcome), target) => {
-                final_only(next).ok_or_else(|| wrong_next(FINAL))?;
                 let outcome = decided(&outcome)?;
                 Ok(match target {
-                    Target::Call(call_id) => Resolution::FailCall(call_id, outcome),
+                    Target::Call(call_id) => {
+                        final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
+                        Resolution::FailCall(call_id, outcome, next.clone())
+                    }
                     Target::Attempt(attempt_ref) => {
-                        Resolution::EndAttempt(attempt_ref, AttemptEnd::Failed(outcome))
+                        ending(next).ok_or_else(|| wrong_next(ENDING))?;
+                        Resolution::EndAttempt(
+                            attempt_ref,
+                            AttemptEnd::Failed(outcome),
+                            next.clone(),
+                        )
                     }
                 })
             }
             (Self::AttemptLost, Target::Attempt(attempt_ref)) => {
-                final_only(next).ok_or_else(|| wrong_next(FINAL))?;
-                Ok(Resolution::EndAttempt(attempt_ref, AttemptEnd::Lost))
+                ending(next).ok_or_else(|| wrong_next(ENDING))?;
+                Ok(Resolution::EndAttempt(
+                    attempt_ref,
+                    AttemptEnd::Lost,
+                    next.clone(),
+                ))
             }
             (Self::StopGraceExpired, Target::Attempt(attempt_ref)) => {
                 final_only(next).ok_or_else(|| wrong_next(FINAL))?;
                 Ok(Resolution::EndAttempt(
                     attempt_ref,
                     AttemptEnd::StopGraceEnded,
+                    Next::Final,
                 ))
             }
             (Self::AttemptTimedOut, Target::Attempt(attempt_ref)) => {
-                let pending = stop_only(next).ok_or_else(|| wrong_next(STOP))?;
+                let followed = followed(next)?.ok_or_else(|| wrong_next(STOPPING))?;
                 Ok(Resolution::StopAttempt(
                     attempt_ref,
-                    AttemptStop::TimedOut(decided(pending)?),
+                    AttemptStop::TimedOut(followed),
                 ))
             }
             (Self::ProgressMissed, Target::Attempt(attempt_ref)) => {
-                let pending = stop_only(next).ok_or_else(|| wrong_next(STOP))?;
+                let followed = followed(next)?.ok_or_else(|| wrong_next(STOPPING))?;
                 Ok(Resolution::StopAttempt(
                     attempt_ref,
-                    AttemptStop::ProgressMissed(decided(pending)?),
+                    AttemptStop::ProgressMissed(followed),
                 ))
             }
             (Self::QueueExpired(outcome), Target::Attempt(attempt_ref)) => {
-                final_only(next).ok_or_else(|| wrong_next(FINAL))?;
+                final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
                 Ok(Resolution::ExpireQueued(
                     attempt_ref,
                     queue_expiry_outcome(&outcome)?,
+                    next.clone(),
                 ))
             }
             (Self::WaitExpired, Target::Call(call_id)) => {
-                final_only(next).ok_or_else(|| wrong_next(FINAL))?;
-                Ok(Resolution::ExpireWait(call_id))
+                final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
+                Ok(Resolution::ExpireWait(call_id, next.clone()))
             }
             (Self::Deadline | Self::WaitExpired, Target::Attempt(_)) => Err(wrong_target(A_CALL)),
             (
@@ -278,11 +281,26 @@ fn final_only(next: &Next) -> Option<()> {
     matches!(next, Next::Final).then_some(())
 }
 
-fn stop_only(next: &Next) -> Option<&Outcome> {
+/// What follows an attempt that is stopped for a timer, or `None` for a continuation that does not stop it.
+fn followed(next: &Next) -> Result<Option<Followed>, ResolveError> {
     match next {
-        Next::Stop { pending_outcome } => Some(pending_outcome),
-        Next::Final | Next::RetryAt(_) | Next::Redeliver { .. } | Next::StopAndRetryAt(_) => None,
+        Next::Stop { pending_outcome } => Ok(Some(Followed::Pending(decided(pending_outcome)?))),
+        Next::StopAndRetryAt(at) => Ok(Some(Followed::Retry(*at))),
+        Next::Final | Next::RetryAt(_) | Next::Redeliver { .. } => Ok(None),
     }
+}
+
+fn final_or_retry(next: &Next) -> Option<()> {
+    matches!(next, Next::Final | Next::RetryAt(_)).then_some(())
+}
+
+/// A continuation that ends the attempt it follows.
+fn ending(next: &Next) -> Option<()> {
+    matches!(
+        next,
+        Next::Final | Next::RetryAt(_) | Next::Redeliver { .. }
+    )
+    .then_some(())
 }
 
 #[cfg(test)]
