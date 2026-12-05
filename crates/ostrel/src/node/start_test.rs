@@ -24,10 +24,20 @@ fn serve_cli(path: &str) -> Cli {
     Cli::try_parse_from(["ostrel", "--config", path, "serve"]).expect("the command line parses")
 }
 
-fn config_file(name: &str, yaml: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("ostrel-start-{name}.yaml"));
+/// A config file in the temp directory that no other process or test shares, removed with the fixture.
+struct ConfigFile(PathBuf);
+
+impl Drop for ConfigFile {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_file(&self.0);
+    }
+}
+
+fn config_file(name: &str, yaml: &str) -> ConfigFile {
+    let path =
+        std::env::temp_dir().join(format!("ostrel-start-{}-{name}.yaml", std::process::id()));
     std::fs::write(&path, yaml).expect("the fixture is written");
-    path
+    ConfigFile(path)
 }
 
 const WITHOUT_AUTH: &str = "\
@@ -48,7 +58,7 @@ control:
 #[test]
 fn a_serve_start_reads_the_config_file_the_command_line_names() {
     let path = config_file("serve-config", WITHOUT_AUTH);
-    let cli = serve_cli(&path.display().to_string());
+    let cli = serve_cli(&path.0.display().to_string());
 
     let checked = Start::Serve { cli: &cli }.config(&nothing());
 
@@ -73,7 +83,7 @@ fn a_serve_start_whose_config_file_is_missing_aborts_naming_the_file() {
 #[test]
 fn a_serve_start_configures_no_client_auth_the_config_has_not_got() {
     let path = config_file("serve-no-client-auth", WITHOUT_AUTH);
-    let cli = serve_cli(&path.display().to_string());
+    let cli = serve_cli(&path.0.display().to_string());
     let start = Start::Serve { cli: &cli };
     let checked = start.config(&nothing()).expect("the config holds");
 
