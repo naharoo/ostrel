@@ -1,0 +1,38 @@
+//! Nodes and processes that die under calls.
+
+use std::time::Duration;
+
+use ostrel_e2e::proxy::Proxy;
+use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::warehouse::{Behaviour, invoice_number};
+
+use crate::support::{Test, accepted, cluster_serving_contracts, invoice_of, issue_call};
+
+const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_nodes_of_both_the_caller_and_the_responder_die_and_a_third_node_carries_the_one_result()
+-> Test {
+    let mut cluster = cluster_serving_contracts(3).await?;
+    let in_front_of_caller = Proxy::start(vec![cluster.data_address(0)]).await?;
+    let in_front_of_responder = Proxy::start(vec![cluster.data_address(1)]).await?;
+    let mut responder = cluster.responder_at(&in_front_of_responder.endpoint(), "warehouse", 4)?;
+    let caller = cluster.client_of(&in_front_of_caller.endpoint()).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("o-chaos-1");
+    let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster.nodes[0].kill().await?;
+    cluster.nodes[1].kill().await?;
+    in_front_of_caller.point_at(vec![cluster.data_address(2)]);
+    in_front_of_responder.point_at(vec![cluster.data_address(2)]);
+    responder.release("held").await?;
+    let completion = bounded("the result", GRACE * 3, handle.result()).await?;
+
+    assert_eq!(invoice_of(completion)?, invoice_number(&order));
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
