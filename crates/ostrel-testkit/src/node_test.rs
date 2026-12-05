@@ -21,7 +21,7 @@ use crate::example_contract::{
     CONTENT_HASH, DESCRIPTOR_SET, Orders, OrdersCancelError, OrdersClient, OrdersCreateError,
     OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersTrackError, PACKAGE, pb,
 };
-use crate::stall::within;
+use crate::stall::{Stalled, within};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -394,5 +394,44 @@ async fn a_call_nobody_serves_ends_no_responders_once_the_dispatch_grace_has_pas
     assert_eq!(failure.code(), OutcomeCode::NoResponders);
     assert_eq!(failure.executed(), Executed::No);
     node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_that_registers_right_after_a_push_is_never_refused_for_want_of_the_revision()
+-> TestResult {
+    for _round in 0..15 {
+        let node = Node::start().await?;
+        node.push(PACKAGE, DESCRIPTOR_SET).await?;
+        let client = node.client().await?;
+        let handlers = Stuck {
+            started: CallLog::new(),
+        }
+        .handlers()?;
+        let responder = Responder::start(
+            client
+                .serve(handlers)
+                .only(&[Orders::MOVE])
+                .group("warehouse")
+                .capacity(1),
+        );
+
+        let ended = within(
+            "the responder ending",
+            Duration::from_millis(300),
+            responder.ended(),
+        )
+        .await;
+
+        assert_eq!(
+            ended,
+            Err(Stalled {
+                what: "the responder ending".to_owned(),
+                after: Duration::from_millis(300),
+            }),
+            "a responder that serves ends only when it is refused"
+        );
+        node.shutdown().await?;
+    }
     Ok(())
 }
