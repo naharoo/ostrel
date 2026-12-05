@@ -41,10 +41,11 @@ pub(crate) async fn open_with_welcome(
 ) -> Result<(Session, Welcome), Box<dyn std::error::Error>> {
     let mut session = raw.session();
     session.send(hello()).await?;
-    match next_frame(&mut session).await? {
-        session_server_frame::Frame::Welcome(welcome) => Ok((session, welcome)),
-        other => Err(format!("the session was answered {other:?}, not welcomed").into()),
-    }
+    let answered = next_frame(&mut session).await?;
+    let session_server_frame::Frame::Welcome(welcome) = answered else {
+        return Err(format!("the session was answered {answered:?}, not welcomed").into());
+    };
+    Ok((session, welcome))
 }
 
 pub(crate) fn billing_registration(reg_ref: &str, group: &str) -> Register {
@@ -71,10 +72,13 @@ pub(crate) async fn register(
     session
         .send(frame(session_client_frame::Frame::Register(registration)))
         .await?;
-    match next_frame(session).await? {
-        session_server_frame::Frame::Registered(registered) => Ok(Answer::Registered(registered)),
-        session_server_frame::Frame::RegisterFailed(refused) => Ok(Answer::Refused(refused)),
-        other => Err(format!("a registration was answered {other:?}").into()),
+    let answered = next_frame(session).await?;
+    if let session_server_frame::Frame::Registered(registered) = answered {
+        Ok(Answer::Registered(registered))
+    } else if let session_server_frame::Frame::RegisterFailed(refused) = answered {
+        Ok(Answer::Refused(refused))
+    } else {
+        Err(format!("a registration was answered {answered:?}").into())
     }
 }
 

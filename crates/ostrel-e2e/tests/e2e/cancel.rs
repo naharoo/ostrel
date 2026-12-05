@@ -288,7 +288,7 @@ async fn a_cancel_on_the_callers_stream_and_a_cancel_rpc_end_the_call_alike() ->
             (WireCode::Cancelled, WireExecuted::Unknown, "")
         );
         assert_eq!(outcome.attempts, 1);
-        assert!(done.payload.is_empty());
+        assert_eq!(done.payload, [] as [u8; 0]);
     }
     for read in [&first_read, &second_read] {
         assert_eq!(read.state(), WireState::Running);

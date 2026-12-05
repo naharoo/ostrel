@@ -27,9 +27,11 @@ async fn a_result_sent_twice_is_accepted_both_times_and_the_call_ends_once_while
 
     let acks: Vec<_> = [first, replay, other]
         .into_iter()
-        .map(|answer| match answer {
-            session_server_frame::Frame::ResultAck(ack) => Ok((ack.accepted, ack.retry)),
-            unexpected => Err(format!("a result was answered {unexpected:?}")),
+        .map(|answer| {
+            let session_server_frame::Frame::ResultAck(ack) = answer else {
+                return Err(format!("a result was answered {answer:?}"));
+            };
+            Ok((ack.accepted, ack.retry))
         })
         .collect::<Result<_, _>>()?;
     assert_eq!(acks, [(true, false), (true, false), (false, false)]);

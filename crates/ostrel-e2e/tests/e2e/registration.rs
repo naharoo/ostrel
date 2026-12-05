@@ -20,21 +20,8 @@ use crate::support::{
 
 const WRONG_HASH: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
-#[tokio::test(flavor = "multi_thread")]
-async fn every_registration_a_node_refuses_is_answered_with_its_reference_its_reason_and_its_violations_and_the_session_serves_on()
--> Test {
-    let cluster = cluster_serving_contracts(2).await?;
-    let caller = cluster.client(1).await?;
-    let raw = cluster.raw_client(0).await?;
-    let mut session = open(&raw).await?;
-    let Answer::Registered(good) =
-        register(&mut session, billing_registration("good", "raw")).await?
-    else {
-        return Err("the first registration was refused".into());
-    };
-
-    let mut refusals = Vec::new();
-    for registration in [
+fn refused_registrations() -> Vec<Register> {
+    vec![
         Register {
             ops: vec![Shipments::DISPATCH.to_owned()],
             descriptor_set: shipping_contract::DESCRIPTOR_SET.to_vec(),
@@ -83,10 +70,10 @@ async fn every_registration_a_node_refuses_is_answered_with_its_reference_its_re
             reg_id: "not-a-reg-id".to_owned(),
             ..billing_registration("reg-id-malformed", "raw")
         },
-    ] {
-        refusals.push(refusal(register(&mut session, registration).await?)?);
-    }
+    ]
+}
 
+fn expected_refusals() -> Vec<(String, WireReason, Vec<String>)> {
     let hash_mismatch = format!(
         "the responder's descriptor set hashes to {}, not to the {WRONG_HASH} it declares",
         billing_contract::CONTENT_HASH
@@ -153,13 +140,33 @@ async fn every_registration_a_node_refuses_is_answered_with_its_reference_its_re
             "reg_id \"not-a-reg-id\" is not a registration id: identifier must start with `r_`",
         ),
     ];
-    let expected: Vec<_> = expected
+    expected
         .into_iter()
         .map(|(reg_ref, reason, violation)| {
             (reg_ref.to_owned(), reason, vec![violation.to_owned()])
         })
-        .collect();
-    assert_eq!(refusals, expected);
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_registration_a_node_refuses_is_answered_with_its_reference_its_reason_and_its_violations_and_the_session_serves_on()
+-> Test {
+    let cluster = cluster_serving_contracts(2).await?;
+    let caller = cluster.client(1).await?;
+    let raw = cluster.raw_client(0).await?;
+    let mut session = open(&raw).await?;
+    let Answer::Registered(good) =
+        register(&mut session, billing_registration("good", "raw")).await?
+    else {
+        return Err("the first registration was refused".into());
+    };
+
+    let mut refusals = Vec::new();
+    for registration in refused_registrations() {
+        refusals.push(refusal(register(&mut session, registration).await?)?);
+    }
+
+    assert_eq!(refusals, expected_refusals());
     session
         .send(frame(session_client_frame::Frame::Grant(
             GrantInvocations {
