@@ -40,13 +40,9 @@ fn generate(out_dir: &PathBuf, contract_file: &str) -> Result<(), Box<dyn Error>
         .out_dir(out_dir)
         .compile_fds(compiler.file_descriptor_set())?;
 
-    let parameters: RustStubParameters =
-        format!("lang=rust,rust_messages_path={MESSAGES_PATH}").parse()?;
-    let request = Request::of(
-        vec![contract_file.to_owned()],
-        format!("lang=rust,rust_messages_path={MESSAGES_PATH}"),
-        &descriptor_set,
-    );
+    let parameter = format!("lang=rust,rust_messages_path={MESSAGES_PATH}");
+    let parameters: RustStubParameters = parameter.parse()?;
+    let request = Request::of(vec![contract_file.to_owned()], parameter, &descriptor_set);
     for file in ostrel_codegen::rust::generate(&Contract::of_request(&request)?, &parameters)? {
         std::fs::write(out_dir.join(file.name()), file.content())?;
     }
