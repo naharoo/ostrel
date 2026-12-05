@@ -83,11 +83,11 @@ mod test_clock {
         assert_eq!(source.script_time_arg(), Some("1005".to_owned()));
     }
 
-    static PROCESS_CLOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static PROCESS_CLOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_connection_reads_redis_time_when_no_process_clock_is_installed() {
-        let _held = PROCESS_CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = PROCESS_CLOCK.lock().unwrap_or_else(PoisonError::into_inner);
         remove_process_clock();
 
         let source = TimeSource::for_connection();
@@ -97,7 +97,7 @@ mod test_clock {
 
     #[test]
     fn a_connection_reads_the_process_clock_when_one_is_installed() {
-        let _held = PROCESS_CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = PROCESS_CLOCK.lock().unwrap_or_else(PoisonError::into_inner);
         install_process_clock(Arc::new(ManualClock::new(ts(1_000))));
 
         let source = TimeSource::for_connection();
@@ -109,7 +109,7 @@ mod test_clock {
 
     #[test]
     fn installing_a_process_clock_replaces_the_one_before_it() {
-        let _held = PROCESS_CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = PROCESS_CLOCK.lock().unwrap_or_else(PoisonError::into_inner);
         install_process_clock(Arc::new(ManualClock::new(ts(1_000))));
         install_process_clock(Arc::new(ManualClock::new(ts(2_000))));
 

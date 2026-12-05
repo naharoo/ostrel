@@ -66,10 +66,19 @@ async fn the_relay_counts_the_frames_of_a_call_and_swallows_the_one_a_scenario_n
     assert_eq!(first_frames, ["Final"]);
     assert_eq!(second_frames, ["Accepted", "Final"]);
     assert_eq!(relay.count(Rpc::Invoke, Direction::ToNode, "Header")?, 2);
-    assert_eq!(relay.count(Rpc::Invoke, Direction::ToClient, "Accepted")?, 2);
+    assert_eq!(
+        relay.count(Rpc::Invoke, Direction::ToClient, "Accepted")?,
+        2
+    );
     assert_eq!(relay.count(Rpc::Invoke, Direction::ToClient, "Final")?, 2);
-    assert_eq!(relay.swallowed(Rpc::Invoke, Direction::ToClient, "Accepted")?, 1);
-    assert_eq!(relay.swallowed(Rpc::Invoke, Direction::ToClient, "Final")?, 0);
+    assert_eq!(
+        relay.swallowed(Rpc::Invoke, Direction::ToClient, "Accepted")?,
+        1
+    );
+    assert_eq!(
+        relay.swallowed(Rpc::Invoke, Direction::ToClient, "Final")?,
+        0
+    );
     Ok(())
 }
 
@@ -91,7 +100,10 @@ async fn the_relay_passes_a_unary_rpc_and_counts_its_request_and_its_response() 
     };
     assert_eq!(status.code(), Code::NotFound);
     assert_eq!(relay.count(Rpc::GetCall, Direction::ToNode, "Request")?, 1);
-    assert_eq!(relay.count(Rpc::GetCall, Direction::ToClient, "Response")?, 0);
+    assert_eq!(
+        relay.count(Rpc::GetCall, Direction::ToClient, "Response")?,
+        0
+    );
     Ok(())
 }
 

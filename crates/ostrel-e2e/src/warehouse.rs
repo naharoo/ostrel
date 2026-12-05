@@ -105,7 +105,6 @@ impl Warehouse {
     async fn behave(&self, ctx: &Ctx, order_id: &str) {
         (self.report)("started", order_id);
         match Behaviour::of(order_id) {
-            Behaviour::Answer => {}
             Behaviour::Sleep(duration) => tokio::time::sleep(duration).await,
             Behaviour::Hang => std::future::pending().await,
             Behaviour::AfterCancelled(name) => {
@@ -115,7 +114,8 @@ impl Warehouse {
             }
             Behaviour::Gate(name) => self.gates.wait(&name).await,
             Behaviour::Panic(marker) => panic!("{marker}"),
-            Behaviour::DeclaredError
+            Behaviour::Answer
+            | Behaviour::DeclaredError
             | Behaviour::UndeclaredError
             | Behaviour::UndecodableReply => {}
         }

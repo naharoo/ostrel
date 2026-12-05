@@ -8,9 +8,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::node_config::{
-    Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
-};
+use crate::node_config::{Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing};
 use crate::ports::Ports;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR};
 use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};

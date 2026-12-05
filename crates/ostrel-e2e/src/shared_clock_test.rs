@@ -5,9 +5,9 @@ use ostrel_proto::identifiers::Ts;
 
 use super::*;
 
-const HALF_AN_HOUR: Duration = Duration::from_secs(30 * 60);
+const HALF_AN_HOUR: Duration = Duration::from_mins(30);
 
-fn path() -> (tempdir_guard::Dir, std::path::PathBuf) {
+fn path() -> (tempdir_guard::Dir, PathBuf) {
     let dir = tempdir_guard::Dir::new();
     let path = dir.path().join("clock-offset");
     (dir, path)
@@ -20,7 +20,8 @@ mod tempdir_guard {
 
     impl Dir {
         pub(super) fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("ostrel-e2e-clock-{}", uuid::Uuid::now_v7()));
+            let path =
+                std::env::temp_dir().join(format!("ostrel-e2e-clock-{}", uuid::Uuid::now_v7()));
             std::fs::create_dir_all(&path).expect("a temporary directory");
             Self(path)
         }
@@ -88,7 +89,8 @@ fn advances_add_up() {
     let file = ClockFile::create(path).expect("the file is made");
 
     file.advance(HALF_AN_HOUR).expect("the file is written");
-    file.advance(Duration::from_secs(60)).expect("the file is written");
+    file.advance(Duration::from_secs(60))
+        .expect("the file is written");
 
     assert_eq!(file.offset(), Ok(HALF_AN_HOUR + Duration::from_secs(60)));
 }
@@ -120,7 +122,10 @@ fn a_file_that_holds_no_number_keeps_the_offset_the_clock_last_read() {
     let second = clock.now();
 
     assert!(micros(second) >= micros(first), "{first:?} then {second:?}");
-    assert!(micros(second) >= micros(before) + 1_800_000_000, "{second:?}");
+    assert!(
+        micros(second) >= micros(before) + 1_800_000_000,
+        "{second:?}"
+    );
 }
 
 #[test]

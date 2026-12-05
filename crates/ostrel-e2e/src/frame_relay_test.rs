@@ -1,8 +1,9 @@
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachClientFrame, AttachHeader, CallHeader, Credits, Detach, HalfClose, Hello,
-    InvokeClientFrame, InvokeServerFrame, Item, Keepalive, SessionClientFrame, SessionServerFrame,
-    Welcome, attach_client_frame, invoke_client_frame, invoke_server_frame, session_client_frame,
-    session_server_frame,
+    Accepted, AttachClientFrame, AttachHeader, BranchResult, CallHeader, CancelCall,
+    CancelInvocation, Credits, Detach, Final, HalfClose, Hello, InvokeClientFrame,
+    InvokeServerFrame, Item, Keepalive, Moved, Progress, ResultAck, SessionClientFrame,
+    SessionServerFrame, Welcome, attach_client_frame, invoke_client_frame, invoke_server_frame,
+    session_client_frame, session_server_frame,
 };
 
 use super::*;
@@ -115,24 +116,24 @@ fn every_frame_variant_of_every_stream_is_named_by_a_kind_the_stream_lists() {
         invoke_client_frame::Frame::Item(Item::default()),
         invoke_client_frame::Frame::Credits(Credits::default()),
         invoke_client_frame::Frame::HalfClose(HalfClose::default()),
-        invoke_client_frame::Frame::Cancel(Default::default()),
+        invoke_client_frame::Frame::Cancel(CancelCall::default()),
         invoke_client_frame::Frame::Detach(Detach {}),
     ]
     .map(|frame| InvokeClientFrame { frame: Some(frame) }.kind());
     let invoke_to_client = [
-        invoke_server_frame::Frame::Accepted(Default::default()),
+        invoke_server_frame::Frame::Accepted(Accepted::default()),
         invoke_server_frame::Frame::Item(Item::default()),
         invoke_server_frame::Frame::Credits(Credits::default()),
-        invoke_server_frame::Frame::Progress(Default::default()),
-        invoke_server_frame::Frame::Branch(Default::default()),
-        invoke_server_frame::Frame::Final(Default::default()),
-        invoke_server_frame::Frame::Moved(Default::default()),
+        invoke_server_frame::Frame::Progress(Progress::default()),
+        invoke_server_frame::Frame::Branch(BranchResult::default()),
+        invoke_server_frame::Frame::Final(Final::default()),
+        invoke_server_frame::Frame::Moved(Moved::default()),
         invoke_server_frame::Frame::Keepalive(Keepalive {}),
     ]
     .map(|frame| InvokeServerFrame { frame: Some(frame) }.kind());
     let attach_to_node = [
         attach_client_frame::Frame::Header(AttachHeader::default()),
-        attach_client_frame::Frame::Cancel(Default::default()),
+        attach_client_frame::Frame::Cancel(CancelCall::default()),
         attach_client_frame::Frame::Detach(Detach {}),
     ]
     .map(|frame| AttachClientFrame { frame: Some(frame) }.kind());
@@ -188,10 +189,12 @@ fn the_frames_of_a_session_are_named_in_both_directions() {
         frame: Some(session_server_frame::Frame::Welcome(Welcome::default())),
     };
     let result_ack = SessionServerFrame {
-        frame: Some(session_server_frame::Frame::ResultAck(Default::default())),
+        frame: Some(session_server_frame::Frame::ResultAck(ResultAck::default())),
     };
     let cancel = SessionServerFrame {
-        frame: Some(session_server_frame::Frame::Cancel(Default::default())),
+        frame: Some(session_server_frame::Frame::Cancel(
+            CancelInvocation::default(),
+        )),
     };
 
     assert_eq!(hello.kind(), "Hello");
@@ -244,5 +247,5 @@ fn the_relay_forwards_to_the_backends_in_turn() {
 
 #[test]
 fn a_relay_with_no_backend_has_none_to_try() {
-    assert!(state().next_backends().is_empty());
+    assert_eq!(state().next_backends(), Vec::<SocketAddr>::new());
 }

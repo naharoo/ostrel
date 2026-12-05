@@ -32,10 +32,7 @@ impl ShipmentsHandler for Depot {
 fn the_op_constants_of_the_contract_are_op_ids_of_its_package() {
     for op in [Shipments::DISPATCH, Shipments::ROUTE] {
         assert_eq!(
-            op.parse::<OpId>()
-                .expect("an op id")
-                .package()
-                .to_string(),
+            op.parse::<OpId>().expect("an op id").package().to_string(),
             PACKAGE,
             "{op}"
         );

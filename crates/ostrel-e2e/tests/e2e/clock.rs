@@ -9,9 +9,11 @@ use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Executed, OutcomeCode};
 
-use crate::support::{Test, accepted, cluster_serving_contracts, cluster_with, failed, issue_call, options};
+use crate::support::{
+    Test, accepted, cluster_serving_contracts, cluster_with, failed, issue_call, options,
+};
 
-const LONG_DEADLINE: Duration = Duration::from_secs(20 * 60);
+const LONG_DEADLINE: Duration = Duration::from_mins(20);
 
 fn manual_clock(nodes: usize) -> ClusterOptions {
     ClusterOptions {
@@ -23,7 +25,7 @@ fn manual_clock(nodes: usize) -> ClusterOptions {
             ..Extra::default()
         },
         timing: Timing {
-            lease_ttl: Duration::from_secs(3 * 60 * 60),
+            lease_ttl: Duration::from_hours(3),
             ..Timing::default()
         },
         ..options(nodes)
@@ -49,7 +51,10 @@ async fn a_call_with_a_long_deadline_ends_deadline_exceeded_once_the_clock_is_ad
     cluster.advance_clock(LONG_DEADLINE + Duration::from_secs(1))?;
     let completion = bounded("the call ending", GRACE, ending).await?;
 
-    assert!(early.is_err(), "the call ended before the clock moved: {early:?}");
+    assert!(
+        early.is_err(),
+        "the call ended before the clock moved: {early:?}"
+    );
     let failure = failed(completion)?;
     assert_eq!(
         (failure.code(), failure.executed(), failure.detail_code()),

@@ -1,6 +1,6 @@
+use std::sync::atomic::{AtomicI64, Ordering};
 #[cfg(feature = "test-clock")]
 use std::sync::{Arc, Mutex, PoisonError};
-use std::sync::atomic::{AtomicI64, Ordering};
 
 use ostrel_backend::BackendError;
 #[cfg(feature = "test-clock")]
