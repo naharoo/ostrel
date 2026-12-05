@@ -1,10 +1,11 @@
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
-    CallState, Event, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    CallMove, CallState, Event, ExpiryKind, Made, Moved, Next, Resolve, ResolveReason,
+    ResolveTarget, Transition,
 };
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use ostrel_backend::types::Channel;
 
@@ -34,7 +35,23 @@ fn the_deadline_completes_an_admitted_call_removes_its_entries_and_publishes() {
 
     let transition = state.resolve(&deadline_of(call.call_id), ts(500)).unwrap();
 
-    assert_eq!(transition, Transition::Applied);
+    assert_eq!(
+        transition,
+        Transition::Applied(Moved {
+            made: Made::New,
+            call: CallMove {
+                left: CallState::Admitted,
+                entered: CallState::Completed,
+                outcome: Some(Outcome {
+                    code: OutcomeCode::DeadlineExceeded.into(),
+                    executed: Executed::No.into(),
+                    call_id: call.call_id.to_string(),
+                    ..Outcome::default()
+                }),
+            },
+            attempts: Vec::new(),
+        })
+    );
     assert_eq!(
         state
             .calls
@@ -124,7 +141,7 @@ fn the_deadline_of_a_running_call_stops_its_attempt_once() {
 
     let transition = state.resolve(&deadline_of(call.call_id), ts(500)).unwrap();
 
-    assert_eq!(transition, Transition::Applied);
+    assert!(matches!(transition, Transition::Applied(_)));
     let record = state.calls.record(&call.call_id, BEFORE_EXPIRY).unwrap();
     assert_eq!(
         (

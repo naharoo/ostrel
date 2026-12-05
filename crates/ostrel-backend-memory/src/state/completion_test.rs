@@ -110,7 +110,10 @@ fn a_result_completes_the_call_releases_its_entries_and_publishes() {
 
     let completion = state.complete(&attempt(call.call_id, 1), ok(), &Next::Final, ts(20));
 
-    assert_eq!(completion, Ok(Completion::Accepted { is_final: true }));
+    assert!(matches!(
+        completion,
+        Ok(Completion::Accepted { is_final: true, .. })
+    ));
     assert_eq!(
         state
             .calls
@@ -150,7 +153,10 @@ fn an_answered_replay_publishes_nothing() {
 
     let replayed = state.complete(&attempt(call.call_id, 1), ok(), &Next::Final, ts(30));
 
-    assert_eq!(replayed, Ok(Completion::Accepted { is_final: true }));
+    assert!(matches!(
+        replayed,
+        Ok(Completion::Accepted { is_final: true, .. })
+    ));
     assert_eq!(drain(&mut events), Vec::new());
 }
 

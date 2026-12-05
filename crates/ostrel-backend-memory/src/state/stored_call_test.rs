@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use ostrel_backend::types::{CallSummary, CancelResult, StoppingMark, StoredResult};
+use ostrel_backend::types::{
+    AttemptMove, AttemptPhase, CallMove, CallSummary, CancelResult, Made, Moved, StoppingMark,
+    StoredResult,
+};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Progress};
 
@@ -188,7 +191,10 @@ fn an_ok_completes_the_call_and_ends_its_attempt() {
 
     let (completion, effects) = stored.complete_result(&attempt_ref, reported(ok()), ts(150));
 
-    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert!(matches!(
+        completion,
+        Completion::Accepted { is_final: true, .. }
+    ));
     assert_eq!(effects, completed(&attempt_ref));
     let record = stored.record();
     let outcome = call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1);
@@ -219,7 +225,10 @@ fn a_winning_result_of_a_stopping_attempt_replaces_its_pending_outcome() {
 
     let (completion, _effects) = stored.complete_result(&attempt_ref, reported(ok()), ts(150));
 
-    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert!(matches!(
+        completion,
+        Completion::Accepted { is_final: true, .. }
+    ));
     assert_eq!(
         stored.record().outcome,
         Some(call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1))
@@ -281,7 +290,10 @@ fn an_acknowledged_cancel_makes_the_pending_outcome_final() {
     let (completion, effects) =
         stored.complete_result(&attempt_ref, reported(AttemptResult::Cancelled), ts(150));
 
-    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert!(matches!(
+        completion,
+        Completion::Accepted { is_final: true, .. }
+    ));
     assert_eq!(effects, completed(&attempt_ref));
     assert_eq!(
         stored.record().outcome,
@@ -336,7 +348,23 @@ fn an_exact_replay_returns_the_original_completion_and_changes_nothing() {
     assert_eq!(
         replayed,
         (
-            Completion::Accepted { is_final: true },
+            Completion::Accepted {
+                is_final: true,
+                moved: Moved {
+                    made: Made::Replay,
+                    call: CallMove {
+                        left: CallState::Completed,
+                        entered: CallState::Completed,
+                        outcome: Some(call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1)),
+                    },
+                    attempts: vec![AttemptMove {
+                        attempt: attempt_ref.clone(),
+                        left: AttemptPhase::Ended,
+                        entered: AttemptPhase::Ended,
+                        outcome: Some(of(OutcomeCode::Ok, Executed::Yes)),
+                    }],
+                },
+            },
             CallEffects::default()
         )
     );
@@ -771,12 +799,8 @@ fn cancelling_an_admitted_call_completes_it_cancelled_without_attempts() {
     let (result, effects) = stored.cancel(mark(50), ts(50));
 
     let outcome = call_level(&stored, OutcomeCode::Cancelled, Executed::No, 0);
-    assert_eq!(
-        result,
-        CancelResult::Finished {
-            call_id: call_id(&stored),
-            outcome: outcome.clone(),
-        }
+    assert!(
+        matches!(result, CancelResult::Finished { call_id: b_call_id, outcome: b_outcome, .. } if b_call_id == call_id(&stored) && b_outcome == outcome.clone())
     );
     assert_eq!(
         effects,
@@ -798,12 +822,8 @@ fn cancelling_a_queued_call_hands_back_its_invocation() {
 
     let (result, effects) = stored.cancel(mark(50), ts(50));
 
-    assert_eq!(
-        result,
-        CancelResult::Finished {
-            call_id: call_id(&stored),
-            outcome: call_level(&stored, OutcomeCode::Cancelled, Executed::No, 1),
-        }
+    assert!(
+        matches!(result, CancelResult::Finished { call_id: b_call_id, outcome: b_outcome, .. } if b_call_id == call_id(&stored) && b_outcome == call_level(&stored, OutcomeCode::Cancelled, Executed::No, 1))
     );
     assert_eq!(
         effects.dequeued,
@@ -822,11 +842,8 @@ fn cancelling_a_running_call_stops_its_attempt_with_cancelled_pending() {
 
     let (result, effects) = stored.cancel(mark(150), ts(150));
 
-    assert_eq!(
-        result,
-        CancelResult::Stopping {
-            call_id: call_id(&stored),
-        }
+    assert!(
+        matches!(result, CancelResult::Stopping { call_id: b_call_id, .. } if b_call_id == call_id(&stored))
     );
     assert_eq!(
         effects,
@@ -941,11 +958,8 @@ fn a_cancel_after_the_deadline_keeps_the_deadline_outcome_and_forwards_its_reaso
 
     let (result, effects) = stored.cancel(mark(10_100), ts(10_100));
 
-    assert_eq!(
-        result,
-        CancelResult::Stopping {
-            call_id: call_id(&stored),
-        }
+    assert!(
+        matches!(result, CancelResult::Stopping { call_id: b_call_id, .. } if b_call_id == call_id(&stored))
     );
     assert_eq!(effects, forwarded(&attempt_ref, node_id, REASON));
     assert_eq!(
@@ -968,12 +982,8 @@ fn cancelling_a_completed_call_returns_its_outcome_and_changes_nothing() {
 
     let (result, effects) = stored.cancel(mark(160), ts(160));
 
-    assert_eq!(
-        result,
-        CancelResult::Finished {
-            call_id: call_id(&stored),
-            outcome: call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1),
-        }
+    assert!(
+        matches!(result, CancelResult::Finished { call_id: b_call_id, outcome: b_outcome, .. } if b_call_id == call_id(&stored) && b_outcome == call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1))
     );
     assert_eq!(effects, CallEffects::default());
     assert_eq!(stored.record(), completed_record);
@@ -1142,7 +1152,10 @@ fn a_winning_declared_error_completes_the_call_carrying_it() {
     let (completion, _effects) =
         stored.complete_result(&first(&stored), reported(app_error_result(false)), ts(150));
 
-    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert!(matches!(
+        completion,
+        Completion::Accepted { is_final: true, .. }
+    ));
     assert_eq!(
         stored.record().outcome,
         Some(Outcome {
@@ -1404,5 +1417,127 @@ fn a_summary_lists_the_call_its_identities_times_and_final_outcome() {
             CallState::Completed,
             Some(call_level(&stored, OutcomeCode::Cancelled, Executed::No, 0))
         )
+    );
+}
+
+#[test]
+fn an_ok_reports_the_call_and_attempt_it_ended() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+
+    let (completion, _effects) = stored.complete_result(&attempt_ref, reported(ok()), ts(150));
+
+    assert_eq!(
+        completion,
+        Completion::Accepted {
+            is_final: true,
+            moved: Moved {
+                made: Made::New,
+                call: CallMove {
+                    left: CallState::Running,
+                    entered: CallState::Completed,
+                    outcome: Some(call_level(&stored, OutcomeCode::Ok, Executed::Yes, 1)),
+                },
+                attempts: vec![AttemptMove {
+                    attempt: attempt_ref,
+                    left: AttemptPhase::Running,
+                    entered: AttemptPhase::Ended,
+                    outcome: Some(of(OutcomeCode::Ok, Executed::Yes)),
+                }],
+            },
+        }
+    );
+}
+
+#[test]
+fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a_replay() {
+    let (mut stored, _node) = running();
+    let attempt_ref = first(&stored);
+
+    let (first_cancel, _effects) = stored.cancel(mark(150), ts(150));
+    let (repeated, repeated_effects) = stored.cancel(mark(160), ts(160));
+
+    assert_eq!(
+        first_cancel,
+        CancelResult::Stopping {
+            call_id: call_id(&stored),
+            moved: Moved {
+                made: Made::New,
+                call: CallMove {
+                    left: CallState::Running,
+                    entered: CallState::Running,
+                    outcome: None,
+                },
+                attempts: vec![AttemptMove {
+                    attempt: attempt_ref.clone(),
+                    left: AttemptPhase::Running,
+                    entered: AttemptPhase::Stopping,
+                    outcome: None,
+                }],
+            },
+        }
+    );
+    assert_eq!(
+        repeated,
+        CancelResult::Stopping {
+            call_id: call_id(&stored),
+            moved: Moved {
+                made: Made::Replay,
+                call: CallMove {
+                    left: CallState::Running,
+                    entered: CallState::Running,
+                    outcome: None,
+                },
+                attempts: vec![AttemptMove {
+                    attempt: attempt_ref,
+                    left: AttemptPhase::Stopping,
+                    entered: AttemptPhase::Stopping,
+                    outcome: None,
+                }],
+            },
+        }
+    );
+    assert_eq!(repeated_effects, CallEffects::default());
+}
+
+#[test]
+fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
+    let mut stored = queued();
+    let outcome = call_level(&stored, OutcomeCode::Cancelled, Executed::No, 1);
+
+    let (first_cancel, _effects) = stored.cancel(mark(50), ts(50));
+    let (repeated, _effects) = stored.cancel(mark(60), ts(60));
+
+    assert_eq!(
+        first_cancel,
+        CancelResult::Finished {
+            call_id: call_id(&stored),
+            outcome: outcome.clone(),
+            moved: Moved {
+                made: Made::New,
+                call: CallMove {
+                    left: CallState::Queued,
+                    entered: CallState::Completed,
+                    outcome: Some(outcome.clone()),
+                },
+                attempts: Vec::new(),
+            },
+        }
+    );
+    assert_eq!(
+        repeated,
+        CancelResult::Finished {
+            call_id: call_id(&stored),
+            outcome: outcome.clone(),
+            moved: Moved {
+                made: Made::Replay,
+                call: CallMove {
+                    left: CallState::Completed,
+                    entered: CallState::Completed,
+                    outcome: Some(outcome),
+                },
+                attempts: Vec::new(),
+            },
+        }
     );
 }

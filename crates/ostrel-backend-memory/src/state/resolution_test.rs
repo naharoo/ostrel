@@ -1,4 +1,7 @@
-use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind, ExpirySubject, NewCall};
+use ostrel_backend::types::{
+    AttemptMove, AttemptPhase, CallMove, CallState, Channel, Event, ExpiryKind, ExpirySubject,
+    Made, Moved, NewCall,
+};
 use ostrel_proto::identifiers::{Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
@@ -95,7 +98,7 @@ fn a_queue_expiry_completes_the_queued_call_with_the_cores_outcome_and_deletes_i
 
         let applied = state.resolve(&queue_expired(code, attempt(call.call_id, 1)), ts(50));
 
-        assert_eq!(applied, Ok(Transition::Applied));
+        assert!(matches!(applied, Ok(Transition::Applied(_))));
         assert_eq!(
             state
                 .calls
@@ -479,10 +482,10 @@ fn a_lost_lease_completes_the_running_call_once_the_lease_has_ended() {
         state.resolve(&lost, ts(LEASE_ENDS - 1)),
         Ok(Transition::Stale)
     );
-    assert_eq!(
+    assert!(matches!(
         state.resolve(&lost, ts(LEASE_ENDS)),
-        Ok(Transition::Applied)
-    );
+        Ok(Transition::Applied(_))
+    ));
 
     assert_eq!(state_of(&state, &call.call_id), Some(CallState::Completed));
     assert_eq!(
@@ -519,10 +522,10 @@ fn an_attempt_timeout_stops_the_attempt_and_tells_its_node() {
         state.resolve(&timed_out, ts(timed_out_at - 1)),
         Ok(Transition::Stale)
     );
-    assert_eq!(
+    assert!(matches!(
         state.resolve(&timed_out, ts(timed_out_at)),
-        Ok(Transition::Applied)
-    );
+        Ok(Transition::Applied(_))
+    ));
 
     assert_eq!(state_of(&state, &call.call_id), Some(CallState::Running));
     assert_eq!(
@@ -561,10 +564,10 @@ fn missed_progress_stops_the_attempt_once_due() {
         state.resolve(&missed, ts(CLAIMED_AT + 999)),
         Ok(Transition::Stale)
     );
-    assert_eq!(
+    assert!(matches!(
         state.resolve(&missed, ts(CLAIMED_AT + 1_000)),
-        Ok(Transition::Applied)
-    );
+        Ok(Transition::Applied(_))
+    ));
     assert_eq!(
         state
             .calls
@@ -598,10 +601,10 @@ fn an_ended_stop_grace_completes_the_call_with_its_pending_outcome() {
         state.resolve(&grace_ended, ts(CLAIMED_AT + 1_999)),
         Ok(Transition::Stale)
     );
-    assert_eq!(
+    assert!(matches!(
         state.resolve(&grace_ended, ts(CLAIMED_AT + 2_000)),
-        Ok(Transition::Applied)
-    );
+        Ok(Transition::Applied(_))
+    ));
     assert_eq!(
         state
             .calls
@@ -631,7 +634,7 @@ fn a_failure_of_an_admitted_call_completes_it_and_publishes() {
         ts(1),
     );
 
-    assert_eq!(failed, Ok(Transition::Applied));
+    assert!(matches!(failed, Ok(Transition::Applied(_))));
     assert_eq!(
         drain(&mut events),
         vec![Event::CallChanged {
@@ -682,6 +685,53 @@ fn a_failure_of_an_attempt_completes_its_call() {
         ts(20),
     );
 
-    assert_eq!(failed, Ok(Transition::Applied));
+    assert!(matches!(failed, Ok(Transition::Applied(_))));
     assert_eq!(state_of(&state, &call.call_id), Some(CallState::Completed));
+}
+
+#[test]
+fn a_lost_attempt_reports_the_attempt_and_call_it_ended() {
+    let mut state = State::default();
+    let call = new_call(&create(), ts(1_000));
+    run(&mut state, &call);
+
+    let lost = state
+        .resolve(
+            &of_attempt(
+                ResolveReason::AttemptLost,
+                attempt(call.call_id, 1),
+                Next::Final,
+            ),
+            ts(LEASE_ENDS),
+        )
+        .unwrap();
+
+    let outcome = |attempts| Outcome {
+        code: OutcomeCode::ResponderLost.into(),
+        executed: Executed::Unknown.into(),
+        attempts,
+        call_id: if attempts == 0 {
+            String::new()
+        } else {
+            call.call_id.to_string()
+        },
+        ..Outcome::default()
+    };
+    assert_eq!(
+        lost,
+        Transition::Applied(Moved {
+            made: Made::New,
+            call: CallMove {
+                left: CallState::Running,
+                entered: CallState::Completed,
+                outcome: Some(outcome(1)),
+            },
+            attempts: vec![AttemptMove {
+                attempt: attempt(call.call_id, 1),
+                left: AttemptPhase::Running,
+                entered: AttemptPhase::Ended,
+                outcome: Some(outcome(0)),
+            }],
+        })
+    );
 }
