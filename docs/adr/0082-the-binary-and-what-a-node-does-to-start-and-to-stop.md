@@ -42,9 +42,23 @@ and a scripted environment. The composition root is additionally covered by runn
 task and by running the real executable as a process.
 
 **Everything before clap lives in one place.** `entry::start` is the only code that reads `argv`, and the
-dispatch [§5.1](../spec/05-binary-subcommands.md) asks for — a `protoc-gen-ostrel` invocation, which carries
-no subcommand at all — belongs at its top, before the arguments are given to clap. This release does not
-serve it: `ostrel-codegen` is empty, so there is nothing to serve it with.
+dispatch [§5.1](../spec/05-binary-subcommands.md) asks for is its first statement, before the arguments are
+given to clap: a `protoc-gen-ostrel` invocation carries no subcommand at all, only a request on stdin.
+
+**Only the file name of `argv[0]` decides, and the name is spelled once.** `protoc` and `buf` invoke the
+plugin through a symlink or a copy, so the path in front of the name is wherever an operator put it and says
+nothing; a name the plugin's name is merely part of is not the plugin. `entry::PLUGIN_NAME` is the one place
+in the tree that spells it — the generator's crate has no such constant — and both the dispatch and its
+tests read it from there.
+
+**In plugin mode no logger is installed at all.** `protoc` reads the response from the plugin's stdout, so
+the bytes of the one `CodeGeneratorResponse` must be the only bytes that ever go there, and the only
+subscriber this binary has writes to stdout. Rather than give it a second destination for one mode, the
+plugin path installs nothing: nothing on the generator's path logs, so there is nothing to lose, and the two
+things that can go wrong are already accounted for elsewhere — a contract or parameter the generator refuses
+travels in the response's own `error` field with exit status zero, and a request that does not decode or
+cannot be read is written to **stderr** and exits non-zero. A failed write of the response is an error of the
+process too, reported the same way.
 
 **`config check` and a node's first step are the same code.** `config_check::checked` reads the file, runs
 every structural rule, resolves the secret references, builds the cluster Op Policy and compiles every
@@ -120,8 +134,11 @@ an example that documents a public HTTP Listener nothing serves is worse than no
   the address the refusal is about.
 - A node either serves everything its config describes or does not start, so a half-served cluster is not a
   state Ostrel can be in.
-- The second round of this work package adds the `argv[0]` dispatch at the top of `entry::start` and nothing
-  else moves.
+- One binary serves two protocols: an operator installs `protoc-gen-ostrel` as a link to `ostrel` and
+  `protoc` finds it. A subcommand added to the command line can never shadow the plugin, and the plugin can
+  never shadow a subcommand, because the two are told apart before clap sees anything.
+- Anything that ever wants to print on the plugin's path has to be told to use stderr, and a logger that
+  wrote to stderr would be the only way to give plugin mode one.
 - The drain steps that concern SSE streams and streaming calls have nothing to act on while there is no
   HTTP+SSE edge and no streaming; when they arrive, each adds its step where the order already puts it.
 - `config check` grows with every section that gains an expression or a secret, in one place.
@@ -140,3 +157,9 @@ an example that documents a public HTTP Listener nothing serves is worse than no
 - **Generating a payload master key's name from the date.** Rejected: two keys generated in one day would
   collide, and a name that does not follow the key means a rotated-out key can be renamed under the wrapped
   DEKs that reference it.
+- **A `--plugin` flag or an `ostrel codegen` subcommand instead of the `argv[0]` dispatch.** Rejected:
+  `protoc` and `buf` decide how they invoke a plugin, and they invoke it by name with no arguments at all.
+- **Installing the logger in plugin mode with stdout left alone.** Rejected: it would make a stream nothing
+  on that path writes to the one thing standing between a response and an unreadable one.
+- **Matching `argv[0]` whole rather than its file name.** Rejected: a plugin is found on `PATH` and invoked
+  as `/usr/local/bin/protoc-gen-ostrel`, so a whole-string match would never fire where it matters.
