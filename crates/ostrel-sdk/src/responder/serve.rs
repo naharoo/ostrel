@@ -40,7 +40,6 @@ pub enum ServeError {
 
 /// A responder that is built and not yet running: the handlers it serves, and the settings that can only
 /// narrow what the node sends it. Nothing is checked until it runs, and nothing is sent before it is.
-#[derive(Debug)]
 pub struct Serve {
     gateway: Arc<Gateway>,
     handlers: Handlers,

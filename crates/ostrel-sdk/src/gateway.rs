@@ -1,6 +1,5 @@
 //! The gateway listener a client reaches, and the rules every rpc on it follows.
 
-use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -55,12 +54,6 @@ pub(crate) struct SessionStream {
 impl SessionStream {
     pub(crate) fn new(outgoing: Sender<SessionClientFrame>, incoming: SessionFrames) -> Self {
         Self { outgoing, incoming }
-    }
-}
-
-impl fmt::Debug for SessionStream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SessionStream")
     }
 }
 
@@ -228,12 +221,6 @@ impl Gateway {
     pub(crate) fn renew_token(&self) {
         let _renewing = self.renewing.lock();
         self.tokens.renew();
-    }
-}
-
-impl fmt::Debug for Gateway {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Gateway")
     }
 }
 

@@ -361,10 +361,9 @@ async fn a_second_unauthenticated_answer_to_a_session_reaches_the_responder_rath
     node.refuses(Status::unauthenticated("the client is disabled"));
     let gateway = session_gateway(&node, issuing_tokens(&issued));
 
-    let refused = gateway
-        .session(opening())
-        .await
-        .expect_err("the gateway refuses the renewed token too");
+    let Err(refused) = gateway.session(opening()).await else {
+        panic!("the gateway refuses the renewed token too");
+    };
 
     assert_eq!(
         refused,
