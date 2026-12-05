@@ -136,6 +136,16 @@ message Ticketed { optional uint32 ticket = 1; string sku = 2; }
 message Filed { bytes digest = 1; }
 message Deep { message Inner { string ref = 1; } Inner inner = 1; }
 message Tagged { string tag = 1; map<string, string> labels = 2; repeated uint32 numbers = 3; }
+message Numbered { int32 small = 1; sint64 wide = 2; uint32 tiny = 3; sfixed32 fixed = 4; }
+message Scalars {
+  enum Level { ZERO = 0; ONE = 1; }
+  message Part { string name = 1; }
+  double d = 1; float f = 2; int32 i32 = 3; int64 i64 = 4; uint32 u32 = 5; uint64 u64 = 6;
+  sint32 s32 = 7; sint64 s64 = 8; fixed32 x32 = 9; fixed64 x64 = 10; sfixed32 sx32 = 11;
+  sfixed64 sx64 = 12; bool flag = 13; bytes raw = 14; Level level = 15;
+  repeated sint32 signed = 16; repeated string names = 17; repeated Part parts = 18; Part part = 19;
+  repeated double doubles = 20;
+}
 message Order { string id = 1; }
 service Keyed {
   rpc Reserve(Reservation) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "reservation_id" } }; }
@@ -153,6 +163,13 @@ service Keyed {
   rpc Tight(Stamped) returns (Order) {
     option (ostrel.op) = { idempotency: { key_header: true, window: "1m", max_cached_result_bytes: 8 } };
   }
+  rpc Unscoped(Stamped) returns (Order) {
+    option (ostrel.op) = { idempotency: { key_header: true, scope: "user.subject" } };
+  }
+  rpc Numbered(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "small" } }; }
+  rpc Wide(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "wide" } }; }
+  rpc Tiny(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "tiny" } }; }
+  rpc Fixed(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "fixed" } }; }
   rpc Plain(Stamped) returns (Order);
 }
 "#;

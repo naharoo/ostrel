@@ -99,6 +99,27 @@ fn an_integer_field_is_the_key_in_decimal_and_zero_is_a_key() {
 }
 
 #[test]
+fn every_integer_type_is_a_key_in_decimal_and_a_negative_one_keeps_its_sign() {
+    let mut request = keyed_message("Numbered");
+    request.set_field_by_name("small", Value::I32(-5));
+    request.set_field_by_name("wide", Value::I64(i64::MIN));
+    request.set_field_by_name("tiny", Value::U32(u32::MAX));
+    request.set_field_by_name("fixed", Value::I32(-1));
+
+    let keys = ["small", "wide", "tiny", "fixed"].map(|path| key_of(&field(path), &request, None));
+
+    assert_eq!(
+        keys,
+        [
+            Ok(Some("-5".to_owned())),
+            Ok(Some("-9223372036854775808".to_owned())),
+            Ok(Some("4294967295".to_owned())),
+            Ok(Some("-1".to_owned())),
+        ]
+    );
+}
+
+#[test]
 fn an_integer_field_with_presence_must_be_present_and_zero_present_is_a_key() {
     let mut request = keyed_message("Ticketed");
 

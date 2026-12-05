@@ -372,8 +372,9 @@ struct FakeState {
     /// The nodes that heartbeated, with their leases.
     nodes: BTreeMap<NodeId, StoredNode>,
     admitted: BTreeMap<CallId, StoredCall>,
-    /// The call that claimed each key, by op, scope hash and key hash.
-    claims: BTreeMap<(OpId, [u8; 32], [u8; 32]), CallId>,
+    /// The record each claimed key holds, by op, scope hash and key hash, which outlives the call it names as a
+    /// real record may outlive a call a sweep deleted.
+    claims: BTreeMap<(OpId, [u8; 32], [u8; 32]), DedupRecord>,
     /// The records a test set, which `call` answers instead of the admitted call's.
     records: BTreeMap<CallId, CallRecord>,
     registrations: BTreeMap<RegId, StoredRegistration>,
@@ -586,9 +587,16 @@ impl FakeBackend {
         let watchdog_due = due_at(admitted_at, call.dispatch_grace);
         let deadline = call.deadline;
         if let Some(spec) = call.dedup {
-            state
-                .claims
-                .insert((call.op.clone(), spec.scope_hash, spec.key_hash), call_id);
+            state.claims.insert(
+                (call.op.clone(), spec.scope_hash, spec.key_hash),
+                DedupRecord {
+                    call_id,
+                    request_hash: spec.request_hash,
+                    state: DedupRecordState::InFlight,
+                    admitted_at,
+                    expires_at: None,
+                },
+            );
         }
         state.admitted.insert(
             call_id,
@@ -2002,7 +2010,7 @@ impl Backend for FakeBackend {
                     .state()
                     .claims
                     .get(&(op, dedup_hash(&scope), dedup_hash(&key)))
-                    .copied();
+                    .map(|record| record.call_id);
                 let Some(held) = held else {
                     return Ok(CancelResult::NotFound);
                 };
@@ -2047,26 +2055,11 @@ impl Backend for FakeBackend {
             scope: scope.to_owned(),
             key: key.to_owned(),
         });
-        let state = self.state();
-        let Some(call_id) = state
+        Ok(self
+            .state()
             .claims
             .get(&(op.clone(), dedup_hash(scope), dedup_hash(key)))
-        else {
-            return Ok(None);
-        };
-        let Some(stored) = state.admitted.get(call_id) else {
-            return Ok(None);
-        };
-        let Some(spec) = stored.call.dedup else {
-            return Ok(None);
-        };
-        Ok(Some(DedupRecord {
-            call_id: *call_id,
-            request_hash: spec.request_hash,
-            state: DedupRecordState::InFlight,
-            admitted_at: stored.admitted_at,
-            expires_at: None,
-        }))
+            .cloned())
     }
 
     async fn grant(&self, _s: &StreamRef, _granted_seq: u64, _granted_bytes: u64) -> Result<()> {

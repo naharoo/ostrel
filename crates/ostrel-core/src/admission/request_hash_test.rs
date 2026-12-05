@@ -1,6 +1,8 @@
+use std::collections::HashMap;
+
 use proptest::prelude::*;
 use prost::Message as _;
-use prost_reflect::{DynamicMessage, MapKey, ReflectMessage as _, Value};
+use prost_reflect::{DynamicMessage, Kind, MapKey, ReflectMessage as _, Value};
 
 use super::*;
 use crate::test_support::keyed_message;
@@ -118,6 +120,65 @@ fn the_hash_is_that_of_the_bytes_a_decoded_request_encodes_to_when_it_has_no_map
     request.set_field_by_name("sku", Value::String("A-1".to_owned()));
 
     assert_eq!(canonical_encoding(&request), request.encode_to_vec());
+}
+
+#[test]
+fn every_kind_of_field_is_written_as_protobuf_writes_it() {
+    let mut part = keyed_message("Scalars");
+    let part_type = part
+        .descriptor()
+        .get_field_by_name("part")
+        .and_then(|field| field.kind().as_message().cloned())
+        .expect("Scalars has a part");
+    let mut named = DynamicMessage::new(part_type);
+    named.set_field_by_name("name", Value::String("p".to_owned()));
+    part.set_field_by_name("d", Value::F64(1.5));
+    part.set_field_by_name("f", Value::F32(-2.5));
+    part.set_field_by_name("i32", Value::I32(-7));
+    part.set_field_by_name("i64", Value::I64(-8));
+    part.set_field_by_name("u32", Value::U32(9));
+    part.set_field_by_name("u64", Value::U64(10));
+    part.set_field_by_name("s32", Value::I32(-11));
+    part.set_field_by_name("s64", Value::I64(-12));
+    part.set_field_by_name("x32", Value::U32(13));
+    part.set_field_by_name("x64", Value::U64(14));
+    part.set_field_by_name("sx32", Value::I32(-15));
+    part.set_field_by_name("sx64", Value::I64(-16));
+    part.set_field_by_name("flag", Value::Bool(true));
+    part.set_field_by_name("raw", Value::Bytes(vec![1, 2, 3].into()));
+    part.set_field_by_name("level", Value::EnumNumber(1));
+    part.set_field_by_name("signed", Value::List(vec![Value::I32(-1), Value::I32(2)]));
+    part.set_field_by_name(
+        "names",
+        Value::List(vec![
+            Value::String("a".to_owned()),
+            Value::String("b".to_owned()),
+        ]),
+    );
+    part.set_field_by_name(
+        "parts",
+        Value::List(vec![
+            Value::Message(named.clone()),
+            Value::Message(named.clone()),
+        ]),
+    );
+    part.set_field_by_name("part", Value::Message(named));
+    part.set_field_by_name(
+        "doubles",
+        Value::List(vec![Value::F64(0.5), Value::F64(1.0)]),
+    );
+
+    assert_eq!(canonical_encoding(&part), part.encode_to_vec());
+}
+
+#[test]
+fn a_list_or_a_map_has_no_payload_of_its_own() {
+    let mut bytes = Vec::new();
+
+    encode_payload(&Kind::Int32, &Value::List(vec![Value::I32(1)]), &mut bytes);
+    encode_payload(&Kind::Int32, &Value::Map(HashMap::new()), &mut bytes);
+
+    assert_eq!(bytes, Vec::<u8>::new());
 }
 
 proptest! {

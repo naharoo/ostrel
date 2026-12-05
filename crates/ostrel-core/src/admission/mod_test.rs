@@ -1718,3 +1718,46 @@ async fn a_result_that_was_not_cached_of_a_call_the_backend_cannot_read_is_ambig
 
     assert_eq!(error, AdmissionError::BackendAmbiguous { call_id: first });
 }
+
+#[tokio::test]
+async fn a_result_that_was_not_cached_of_a_call_that_has_no_outcome_is_a_backend_contradiction() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    fixture
+        .backend
+        .set_members(&op(&keyed_op("Stamp")), vec![group("eu", 2, 4)]);
+    let stored = pipeline(&fixture)
+        .admit(AdmissionRequest {
+            options: CallOptions::default(),
+            ..fixture.request.clone()
+        })
+        .await
+        .unwrap();
+    let record = fixture
+        .backend
+        .call(&stored.call_id)
+        .await
+        .unwrap()
+        .expect("the call has a record");
+    assert_eq!(record.outcome, None);
+    fixture.backend.set_record(first, record);
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: false },
+            made: Made::New,
+        },
+    );
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::BackendContradicted { call_id: first }
+    );
+}

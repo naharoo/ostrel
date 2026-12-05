@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     AttemptProgress, AttemptRecord, AttemptState, CallSelector, CallState, CancelReason,
-    CancelRequest, Channel, DedupSpec, Event, NewCall,
+    CancelRequest, Channel, DedupSpec, Event, NewCall, SweepKind,
 };
 use ostrel_backend::{BackendError, Clock as _};
 use ostrel_proto::identifiers::CallId;
@@ -18,10 +18,11 @@ use crate::admission::idempotency_key::KeyError;
 use crate::attachments::CallRefused;
 use crate::call_authz::CallAuthz;
 use crate::call_deadline::reach_deadline;
-use crate::test_backend::{FailingMethod, FakeCall};
+use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings, authz_defaults, caller,
-    calling_client, cel_compiler, config, new_call, op,
+    CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings, KEYED_CONTRACT,
+    authz_defaults, backend_clock, caller, calling_client, cel_compiler, config, new_call, op,
+    orders_revision, synced_revisions,
 };
 
 const WENT_AWAY: &str = "the caller went away";
@@ -769,4 +770,81 @@ fn every_refusal_of_a_cancel_by_key_has_the_outcome_the_spec_gives_it() {
             ..Outcome::default()
         }
     );
+}
+
+#[tokio::test]
+async fn a_record_whose_call_the_backend_no_longer_holds_is_not_found() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+    fixture
+        .backend
+        .cancel(CallSelector::CallId(call.call_id), cancel_by_key_request())
+        .await
+        .expect("the call is cancelled");
+    fixture
+        .clock
+        .advance(Duration::from_secs(3601))
+        .expect("the test clock stays in range");
+    fixture
+        .backend
+        .sweep(SweepKind::Calls, 10)
+        .await
+        .expect("the finished call is swept");
+    fixture.backend.take_calls();
+
+    let answer = cancel_by_key_as(&fixture, &calling_client(), KEY)
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(answer, CancelResult::NotFound);
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Cancel { .. })),
+        "nothing is cancelled for a record whose call is gone"
+    );
+}
+
+#[tokio::test]
+async fn a_party_whose_scope_the_op_cannot_compute_is_refused_and_the_backend_is_not_asked() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.store_revision(orders_revision(KEYED_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    backend.take_calls();
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+
+    let refused = Cancellations::new(&backend, CallAuthz::new(&latest, &cel, &defaults))
+        .cancel_by_key(
+            &calling_client(),
+            &op("acme.orders.v1.Keyed/Unscoped"),
+            KEY,
+            &reason(),
+        )
+        .await;
+
+    assert_eq!(refused, Err(KeyCancelRefused::ScopeUnresolved));
+    assert_eq!(backend.take_calls(), Vec::new());
+}
+
+#[test]
+fn two_refusals_of_a_cancel_by_key_are_equal_when_they_say_the_same_and_a_backend_error_never_is() {
+    let backend_error = || {
+        KeyCancelRefused::Backend(BackendError::Internal {
+            source: "gone".into(),
+        })
+    };
+
+    assert_eq!(KeyCancelRefused::UnknownOp, KeyCancelRefused::UnknownOp);
+    assert_ne!(
+        KeyCancelRefused::UnknownOp,
+        KeyCancelRefused::AnonymousParty
+    );
+    assert_ne!(
+        KeyCancelRefused::ScopeUnresolved,
+        KeyCancelRefused::UnknownOp
+    );
+    assert_ne!(backend_error(), backend_error());
 }
