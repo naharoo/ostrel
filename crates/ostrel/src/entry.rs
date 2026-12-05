@@ -49,8 +49,10 @@ pub fn start() -> ExitCode {
         Ok(runtime) => runtime,
         Err(unavailable) => return refused(&unavailable),
     };
-    let mut out = std::io::stdout().lock();
-    let mut err = std::io::stderr().lock();
+    // Never `.lock()` these two: the logger writes to them from every thread of the runtime, and a guard held
+    // by this thread for the whole run blocks each of those writes until the run ends.
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
     let mut input = std::io::stdin().lock();
     let exit = runtime.block_on(run(
         &cli,
