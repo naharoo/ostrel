@@ -267,7 +267,7 @@ async fn reschedule<B: Backend>(
         "the Wait entry is due at the re-check"
     );
 
-    let later_recheck = later(recheck, RECHECK);
+    let later_recheck = later(recheck, Duration::from_secs(4));
     assert_eq!(
         backend
             .wait(&call.call_id, wait_until, Some(later_recheck))
@@ -346,7 +346,7 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
         wait_of(&call),
         "the waiting node died: its lease ran out and a reaper claims the Wait entry"
     );
-    let second_lease = later(lease, 2 * RECHECK);
+    let second_lease = later(lease, Duration::from_secs(2));
     assert_eq!(
         backend
             .wait(&call.call_id, wait_until, Some(second_lease))
