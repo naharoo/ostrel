@@ -65,7 +65,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0037](0037-stop-grace-default-unset.md) | `stop_grace` is unset by default | Accepted |
 | [0038](0038-attach-and-cancel-by-creating-client.md) | Attach and cancel by the creating client | Accepted |
 | [0039](0039-cancelled-broadcast-outcome.md) | Outcome of a cancelled Broadcast call | Accepted |
-| [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted |
+| [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted. Amended by 0095 |
 | [0041](0041-protobuf-compilation-and-internal-records.md) | Protobuf compilation and internal records | Accepted |
 | [0042](0042-identifier-and-value-formats.md) | Identifier and value formats | Accepted |
 | [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049; mirrored enums amended by 0054; secret resolution amended by 0056 |
@@ -120,3 +120,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) | Contract answers, `config check --no-secrets` and the reach of the dev containment scan | Accepted |
 | [0093](0093-responder-runtime-a-token-fetch-that-never-answers-and-an-unauthenticated-that-repeats.md) | The responder runtime: a token fetch that never answers, and an `UNAUTHENTICATED` that repeats | Accepted. Amends [0084](0084-rust-sdk-responder-runtime-and-handler-trait.md) |
 | [0094](0094-the-end-to-end-harness-node-processes-on-redis-in-one-test-binary.md) | The end-to-end harness: node processes on Redis, in one test binary | Accepted |
+| [0095](0095-a-work-package-built-in-stages-on-one-branch.md) | A work package built in stages on one branch | Accepted. Amends 0040 |
