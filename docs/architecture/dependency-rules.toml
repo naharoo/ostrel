@@ -167,7 +167,7 @@ layer = "test-support"
 may_depend_on = [
     "ostrel-proto", "ostrel-config", "ostrel-backend", "ostrel-auth", "ostrel-crypto", "ostrel-registry", "ostrel-core",
     "ostrel-backend-memory", "ostrel-backend-redis", "ostrel-edge-grpc", "ostrel-edge-http", "ostrel-control",
-    "ostrel-sdk", "ostrel-codegen",
+    "ostrel-sdk", "ostrel-codegen", "ostrel",
 ]
 dev_may_depend_on = []
 
