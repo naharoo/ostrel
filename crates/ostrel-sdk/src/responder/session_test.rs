@@ -862,6 +862,43 @@ async fn the_handlers_still_running_when_the_drain_timeout_passes_are_reported_f
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_drained_responder_returns_only_once_the_node_has_ended_the_stream_it_wrote_its_last_frames_to()
+ {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    running.shut_down();
+    session.drain().await;
+    session.deregister().await;
+    assert!(session.closed_by_the_sdk().await);
+    settled().await;
+
+    assert!(
+        running.is_serving(),
+        "the responder returned before the node ended its stream, so what it wrote may never have left"
+    );
+    drop(session);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drained_responder_returns_when_the_node_never_ends_the_stream_after_a_grace() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    running.shut_down();
+    session.drain().await;
+    session.deregister().await;
+    let closed_at = Instant::now();
+
+    assert_eq!(running.ended().await, Ok(()));
+    assert_eq!(closed_at.elapsed(), Duration::from_secs(2));
+    drop(session);
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_session_is_re_authenticated_once_the_client_s_token_was_renewed() {
     let node = FakeNode::new();
     let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));

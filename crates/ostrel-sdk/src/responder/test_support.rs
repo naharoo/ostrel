@@ -532,6 +532,11 @@ impl Running {
         self.stop.notify_one();
     }
 
+    /// Whether the responder is still serving.
+    pub(crate) fn is_serving(&self) -> bool {
+        !self.task.is_finished()
+    }
+
     /// How the responder ended.
     pub(crate) async fn ended(self) -> Result<(), ServeError> {
         self.task.await.expect("the responder never panics")
