@@ -4,8 +4,8 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 
 | Milestone | Plan | Status |
 |---|---|---|
-| M1 — Core loop (Rust only) | [M1.md](M1.md) | Approved, in progress |
-| M2 — Reliability semantics | decomposed when M1's acceptance criteria pass | Not started |
+| M1 — Core loop (Rust only) | [M1.md](M1.md) | Delivered: every work package merged, acceptance criteria pass |
+| M2 — Reliability semantics | to be decomposed and approved by the maintainer | Not started |
 | M3 — Streaming & polyglot SDKs | decomposed when M2 is accepted | Not started |
 | M4 — External edge & users | decomposed when M3 is accepted | Not started |
 | M5 — Control plane & security | decomposed when M4 is accepted | Not started |
