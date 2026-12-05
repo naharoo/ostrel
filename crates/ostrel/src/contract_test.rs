@@ -219,7 +219,8 @@ fn refusal_of(status: u16, answered: &Value) -> Option<String> {
 
 #[test]
 fn an_answer_that_says_not_ok_without_a_problem_to_report_is_unexpected_whatever_its_status() {
-    let answered = json!({"ok": false, "content_hash": "sha256:abc", "errors": [], "diff_summary": "x"});
+    let answered =
+        json!({"ok": false, "content_hash": "sha256:abc", "errors": [], "diff_summary": "x"});
 
     assert_eq!(
         refusal_of(200, &answered),
@@ -401,7 +402,8 @@ fn no_file_at_all_is_refused() {
 #[tokio::test]
 async fn the_warnings_of_an_offline_check_are_answered_apart_from_its_summary() {
     let scratch = Scratch::new();
-    let compiled = descriptor_set(&[warned_proto()], &proto_paths()).expect("the contract compiles");
+    let compiled =
+        descriptor_set(&[warned_proto()], &proto_paths()).expect("the contract compiles");
 
     let answered = offline(
         &config_path(&scratch),

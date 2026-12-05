@@ -154,10 +154,9 @@ async fn answered(url: &str) -> Result<(u16, String), Box<dyn Error>> {
                 return Ok((status, answer.text().await?));
             }
             Err(not_yet) if Instant::now() >= deadline => {
-                return Err(format!(
-                    "{url} never answered within {ANSWER_DEADLINE:?}: {not_yet}"
-                )
-                .into());
+                return Err(
+                    format!("{url} never answered within {ANSWER_DEADLINE:?}: {not_yet}").into(),
+                );
             }
             Err(_not_yet) => tokio::time::sleep(ANSWER_POLL).await,
         }
@@ -625,7 +624,9 @@ fn offenders_of(files: &[(String, String)]) -> Vec<String> {
         }
         let may_open = DEFINING_MODULES.contains(&relative.as_str())
             || relative.starts_with("ostrel/src/dev/");
-        let may_embed = EMBEDDERS.iter().any(|crate_dir| relative.starts_with(crate_dir));
+        let may_embed = EMBEDDERS
+            .iter()
+            .any(|crate_dir| relative.starts_with(crate_dir));
         let forbidden = PERMISSIVE_NAMES
             .iter()
             .filter(|_| !may_open)
@@ -735,7 +736,9 @@ fn no_crate_names_a_permissive_constructor_or_the_embedded_entry_point_where_it_
     }
 
     assert!(
-        files.iter().any(|(relative, _)| relative == "ostrel/src/dev/auth.rs"),
+        files
+            .iter()
+            .any(|(relative, _)| relative == "ostrel/src/dev/auth.rs"),
         "the scan reaches the dev module"
     );
     assert_eq!(offenders_of(&files), Vec::<String>::new());
