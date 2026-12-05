@@ -16,6 +16,7 @@ pub mod observation;
 pub mod policy_snapshot;
 pub mod reapers;
 pub mod responders;
+pub mod retry_decision;
 pub mod sdk_support;
 pub mod stop_grace;
 pub mod subscriptions;
