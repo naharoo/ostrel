@@ -2414,3 +2414,169 @@ async fn an_invocation_queued_before_the_retry_continuations_is_claimed_by_any_s
 
     assert_eq!(claimed.len(), 1);
 }
+
+const GINFLIGHT: &str = "test:ginflight:acme.orders.v1.Orders/Create:default";
+
+fn limited_call(limit: u32) -> NewCall {
+    let mut call = sample_call();
+    call.record.policy.as_mut().unwrap().group_max_in_flight = Some(
+        ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits {
+            default_limit: Some(limit),
+            per_group: std::collections::HashMap::new(),
+        },
+    );
+    call
+}
+
+async fn queue_for_default(redis: &TestRedis, backend: &RedisBackend, call: &NewCall) {
+    backend.admit(call.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_claimed_attempt_is_a_member_of_its_groups_set_scored_by_its_lease_until_it_ends() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = limited_call(2);
+    let attempt = run_call(&redis, &backend, &call).await;
+    let lease_expires_at = scored(&redis, "test:exp:AttemptLease").await[0].1;
+    let member = format!("{}||1", call.call_id);
+
+    assert_eq!(
+        scored(&redis, GINFLIGHT).await,
+        [(member, lease_expires_at)],
+        "the attempt is in the set of its op and group, scored by the end of its lease"
+    );
+    assert_eq!(
+        hash_field(
+            &redis,
+            &format!("test:call:{}", call.call_id),
+            "group_limits"
+        )
+        .await
+        .as_deref(),
+        Some(r#"{"d":2}"#)
+    );
+
+    backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(scored(&redis, GINFLIGHT).await, [], "its end took it out");
+}
+
+#[tokio::test]
+async fn a_call_admitted_before_group_limits_were_kept_is_not_limited() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    let limited = limited_call(1);
+    let old = limited_call(1);
+    queue_for_default(&redis, &backend, &limited).await;
+    queue_for_default(&redis, &backend, &old).await;
+    let _: () = redis
+        .admin()
+        .await
+        .hdel(format!("test:call:{}", old.call_id), "group_limits")
+        .await
+        .unwrap();
+
+    let claimed = backend
+        .claim_invocations(claim_of(&r, "claim-of-both", 5))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        claimed.len(),
+        2,
+        "the call without the field was written by scripts that kept no limit, and runs as unlimited"
+    );
+}
+
+#[tokio::test]
+async fn a_member_whose_call_is_gone_or_ended_does_not_count_and_is_removed_by_the_next_claim() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    let ended = limited_call(1);
+    let attempt = run_call(&redis, &backend, &ended).await;
+    backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+    let far = redis_time_micros(&redis).await + 3_600_000_000;
+    let mut admin = redis.admin().await;
+    for member in [
+        format!("{}||1", ended.call_id),
+        "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f||1".to_owned(),
+    ] {
+        let _: () = admin.zadd(GINFLIGHT, member, far).await.unwrap();
+    }
+    let next = limited_call(1);
+    queue_for_default(&redis, &backend, &next).await;
+
+    let claimed = backend
+        .claim_invocations(claim_of(&r, "claim-after-the-stale", 5))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        claimed.len(),
+        1,
+        "the members of a call that is terminal and of a call that is gone fill no place"
+    );
+    assert_eq!(
+        scored(&redis, GINFLIGHT).await.len(),
+        1,
+        "and only the attempt that was just claimed is left in the set"
+    );
+}
+
+#[tokio::test]
+async fn a_renewal_moves_the_score_of_the_member_to_the_new_end_of_the_lease() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = limited_call(1);
+    let attempt = run_call(&redis, &backend, &call).await;
+    let member = format!("{}||1", call.call_id);
+    let lease_expires_at = scored(&redis, GINFLIGHT).await[0].1;
+    let renewed_for = Duration::from_secs(60);
+
+    backend
+        .progress(&[AttemptProgress {
+            attempt_ref: attempt,
+            session_id: SessionId::try_from("s1").unwrap(),
+            node_id: NodeId::generate(),
+            lease_ttl: renewed_for,
+            progress: None,
+        }])
+        .await
+        .unwrap();
+    let renewed = scored(&redis, GINFLIGHT).await;
+
+    assert_eq!(renewed.len(), 1);
+    assert_eq!(renewed[0].0, member);
+    assert!(
+        renewed[0].1 > lease_expires_at,
+        "a renewal moves the score of the member to the new end of the lease: {renewed:?}"
+    );
+}

@@ -17,9 +17,7 @@ use super::quota::{QuotaTerms, QuotaTermsError};
 pub enum UnsupportedFeature {
     Dedup,
     ExactQuotas,
-    GroupMaxInFlight,
     Broadcast,
-    UnassignedQueue,
     AvoidSession,
     Retries,
     Waiting,
@@ -32,9 +30,7 @@ impl std::fmt::Display for UnsupportedFeature {
         f.write_str(match self {
             Self::Dedup => "deduplication",
             Self::ExactQuotas => "EXACT-mode quotas",
-            Self::GroupMaxInFlight => "group_max_in_flight",
             Self::Broadcast => "Broadcast dispatch",
-            Self::UnassignedQueue => "the unassigned queue",
             Self::AvoidSession => "avoid_session",
             Self::Retries => "retries and redelivery",
             Self::Waiting => "waiting for a live registration",

@@ -2,7 +2,7 @@ use ostrel_backend::types::{CallMove, CallState, CollectRule, Made, Moved, Sessi
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 
 use super::*;
-use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::error::RedisBackendError;
 use crate::test_support::ts;
 use crate::ttl::MAX_EXACT_INTEGER;
 
@@ -56,6 +56,7 @@ fn dispatch_sends_the_call_its_branch_group_attempt_and_queue_expiry() {
             .text(2)
             .text(9_000)
             .text("")
+            .text("")
     );
 }
 
@@ -75,6 +76,7 @@ fn the_session_to_avoid_is_sent_with_the_dispatch() {
             .text(2)
             .text(9_000)
             .text("s0")
+            .text("")
     );
 }
 
@@ -118,7 +120,7 @@ fn a_target_a_unicast_call_cannot_take_is_rejected() {
 }
 
 #[test]
-fn a_dispatch_beyond_the_core_loop_is_refused_naming_the_feature() {
+fn a_dispatch_to_the_unassigned_queue_names_the_star_group_and_no_groups_that_may_claim() {
     let unassigned = DispatchSpec {
         target: Target::Unassigned {
             allowed_groups: None,
@@ -127,12 +129,47 @@ fn a_dispatch_beyond_the_core_loop_is_refused_naming_the_feature() {
     };
 
     assert_eq!(
-        rejection(&unassigned),
-        DispatchError::Unsupported {
-            call_id: call_id(),
-            feature: UnsupportedFeature::UnassignedQueue,
-        }
+        Dispatching::new(call_id(), &unassigned).map(|dispatching| dispatching.args()),
+        Ok(ScriptArgs::new()
+            .text(CALL)
+            .text("")
+            .text("*")
+            .text(2)
+            .text(9_000)
+            .text("")
+            .text(""))
     );
+}
+
+#[test]
+fn the_groups_that_may_claim_from_the_unassigned_queue_are_sent_as_a_list_even_when_there_are_none()
+{
+    let allowing = |groups: Vec<GroupName>| DispatchSpec {
+        target: Target::Unassigned {
+            allowed_groups: Some(groups),
+        },
+        ..to_default()
+    };
+    let sent = |spec: &DispatchSpec| Dispatching::new(call_id(), spec).unwrap().args();
+    let expected = |groups: &str| {
+        ScriptArgs::new()
+            .text(CALL)
+            .text("")
+            .text("*")
+            .text(2)
+            .text(9_000)
+            .text("")
+            .text(groups)
+    };
+
+    assert_eq!(
+        sent(&allowing(vec![
+            "blue".parse().unwrap(),
+            "green".parse().unwrap()
+        ])),
+        expected(r#"["blue","green"]"#)
+    );
+    assert_eq!(sent(&allowing(Vec::new())), expected("[]"));
 }
 
 #[test]
@@ -149,6 +186,7 @@ fn a_queue_expiry_beyond_the_backend_time_range_is_rejected() {
             .text("default")
             .text(2)
             .text(at_limit.queue_expires_at)
+            .text("")
             .text(""))
     );
 
@@ -201,21 +239,6 @@ fn a_rejected_dispatch_is_an_invalid_request_saying_why() {
         };
         assert_eq!(found, &detail);
     }
-}
-
-#[test]
-fn an_unsupported_dispatch_is_an_internal_error_naming_the_feature() {
-    let error = BackendError::from(DispatchError::Unsupported {
-        call_id: call_id(),
-        feature: UnsupportedFeature::AvoidSession,
-    });
-
-    assert_eq!(
-        internal(&error),
-        &RedisBackendError::Unsupported {
-            feature: UnsupportedFeature::AvoidSession
-        }
-    );
 }
 
 #[test]

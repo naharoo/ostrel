@@ -60,10 +60,54 @@ local function is_avoided(invocation)
   return invocation[5] == session and now < tonumber(invocation[6]) + AVOIDING
 end
 
--- The oldest claimable invocation of the op's queue in the group. One whose queue expiry has come stays
--- queued for its Queue reaper.
-local function claimable_head(op, group)
-  local queue = keys.queue(op, group)
+-- The registration this claim is for, and how many attempts of each op already run in its group, counted when a
+-- limit first asks and kept up to date as this claim starts attempts.
+local registration = redis.call('HMGET', keys.reg(reg_id), 'session', 'expires_at', 'group', 'ops', 'labels')
+local claimer_group = registration[3]
+local running = {}
+
+-- The attempts of `op` that run in the claimer's group.
+local function running_of(op)
+  if running[op] == nil then
+    running[op] = running_in_group(op, claimer_group, now)
+  end
+  return running[op]
+end
+
+-- Whether the call's policy leaves the claimer's group room for one more attempt of `op`: the group's own limit,
+-- else the default one, and none at all if the call names neither.
+local function has_room(op, call_id)
+  local json = redis.call('HGET', keys.call(call_id), 'group_limits')
+  if not json then
+    return true
+  end
+  local limits = cjson.decode(json)
+  local limit = limits.d
+  if limits.g and limits.g[claimer_group] then
+    limit = limits.g[claimer_group]
+  end
+  return limit == nil or running_of(op) < tonumber(limit)
+end
+
+-- Whether the invocation may be claimed by the claimer's group: any group may claim it unless it names the groups
+-- that may.
+local function is_allowed(allowed_groups)
+  if not allowed_groups or allowed_groups == '' then
+    return true
+  end
+  for _, allowed in ipairs(cjson.decode(allowed_groups)) do
+    if allowed == claimer_group then
+      return true
+    end
+  end
+  return false
+end
+
+-- The oldest claimable invocation of the op's queue of `queue_group`, the group's own or the unassigned `*`. One
+-- whose queue expiry has come stays queued for its Queue reaper, one that avoids the Session or that the group may
+-- not claim or has no room for stays for the others.
+local function claimable_head(op, queue_group)
+  local queue = keys.queue(op, queue_group)
   local start = 0
   while true do
     local window = redis.call('ZRANGE', queue, start, start + SCAN_WINDOW - 1, 'WITHSCORES')
@@ -74,13 +118,14 @@ local function claimable_head(op, group)
     for i = 1, #window, 2 do
       local inv_id = window[i]
       local invocation = redis.call('HMGET', keys.inv(inv_id), 'call_id', 'branch', 'attempt', 'expires_at', 'avoid_session',
-        'enqueued_at')
+        'enqueued_at', 'allowed_groups')
       if is_stale(invocation) then
         drop(queue, inv_id, invocation)
         dropped = dropped + 1
-      elseif tonumber(invocation[4]) > now and not is_avoided(invocation) then
+      elseif tonumber(invocation[4]) > now and not is_avoided(invocation) and is_allowed(invocation[7])
+        and has_room(op, invocation[1]) then
         return {queue = queue, inv_id = inv_id, enqueued_at = tonumber(window[i + 1]),
-          call_id = invocation[1], branch = invocation[2], attempt = tonumber(invocation[3])}
+          call_id = invocation[1], branch = invocation[2], attempt = tonumber(invocation[3]), op = op}
       end
     end
     start = start + #window / 2 - dropped
@@ -109,6 +154,9 @@ local function start_attempt(head, group, labels)
     attempt_field(head.branch, head.attempt), attempt)
   redis.call('HDEL', call, branch_field(head.branch, 'inv'), branch_field(head.branch, 'group'))
   redis.call('ZADD', keys.expiry('AttemptLease'), lease_expires_at, id)
+  local before = running_of(head.op)
+  enter_group(head.op, group, id, lease_expires_at)
+  running[head.op] = before + 1
   schedule_timer('AttemptTimeout', timers[1], id)
   schedule_timer('Progress', timers[2], id)
   publish_call_changed(head.call_id, 'RUNNING')
@@ -125,13 +173,20 @@ end
 
 -- Rounds: each takes the oldest claimable invocation of every op of the registration, oldest first, so a busy
 -- op cannot starve another.
-local registration = redis.call('HMGET', keys.reg(reg_id), 'session', 'expires_at', 'group', 'ops', 'labels')
 if registration[1] == session and tonumber(registration[2]) > now then
   local group, ops, labels = registration[3], cjson.decode(registration[4]), cjson.decode(registration[5])
   while #rows < max do
     local heads = {}
     for _, op in ipairs(ops) do
-      local head = claimable_head(op, group)
+      local own, unassigned = claimable_head(op, group), claimable_head(op, '*')
+      local head = own
+      if own and unassigned then
+        if oldest_first(unassigned, own) then
+          head = unassigned
+        end
+      else
+        head = own or unassigned
+      end
       if head then
         table.insert(heads, head)
       end

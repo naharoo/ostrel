@@ -249,9 +249,7 @@ fn every_unsupported_feature_has_its_name() {
     let names = [
         (UnsupportedFeature::Dedup, "deduplication"),
         (UnsupportedFeature::ExactQuotas, "EXACT-mode quotas"),
-        (UnsupportedFeature::GroupMaxInFlight, "group_max_in_flight"),
         (UnsupportedFeature::Broadcast, "Broadcast dispatch"),
-        (UnsupportedFeature::UnassignedQueue, "the unassigned queue"),
         (UnsupportedFeature::AvoidSession, "avoid_session"),
         (UnsupportedFeature::Retries, "retries and redelivery"),
         (

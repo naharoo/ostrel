@@ -43,6 +43,7 @@ local keys = {
   quota_rate_expiry = function() return key('quota:rate:expiry') end,
   quota_slots = function(name) return key('quota:slots:' .. name) end,
   quota_slots_index = function() return key('quota:slots:index') end,
+  ginflight = function(op, group) return key('ginflight:' .. op .. ':' .. group) end,
 }
 
 -- The notification channels of the calls and queues a script finds in the state it reads.
@@ -371,6 +372,48 @@ local function save_attempt(call, attempt)
   redis.call('HSET', call.key, attempt_field(UNICAST, attempt.number), cjson.encode(attempt.record))
 end
 
+-- Puts the attempt in the set of its op's attempts running in its group, scored by the end of its lease, and keeps
+-- the set no longer than its last lease: the members past their lease count for nothing.
+local function enter_group(op, group, id, lease_expires_at)
+  local set = keys.ginflight(op, group)
+  redis.call('ZADD', set, digits(lease_expires_at), id)
+  local last = redis.call('ZRANGE', set, -1, -1, 'WITHSCORES')
+  set_native_expiry(set, tonumber(last[2]))
+end
+
+local function leave_group(call, attempt)
+  redis.call('ZREM', keys.ginflight(call.op, attempt.record.group), attempt_id(call.id, UNICAST, attempt.number))
+end
+
+-- Whether a member `call_id|branch|attempt` of a group set is a live attempt of a call that has not ended.
+local function holds_group_place(member, now)
+  local call_id, branch, number = string.match(member, '^([^|]*)|([^|]*)|(%d+)$')
+  if not call_id then
+    return false
+  end
+  local f = redis.call('HMGET', keys.call(call_id), 'state', 'expires_at', attempt_field(branch, tonumber(number)))
+  if f[1] == false or f[1] == 'COMPLETED' or has_expired(f[2], now) or f[3] == false then
+    return false
+  end
+  return cjson.decode(f[3]).ended_at == nil
+end
+
+-- How many attempts of `op` run in `group`: the members of its set whose lease has not passed and that still
+-- hold their place. The others are removed, so a lost node never leaks a place and no sweep is needed.
+local function running_in_group(op, group, now)
+  local set = keys.ginflight(op, group)
+  redis.call('ZREMRANGEBYSCORE', set, '-inf', digits(now))
+  local held = 0
+  for _, member in ipairs(redis.call('ZRANGE', set, 0, -1)) do
+    if holds_group_place(member, now) then
+      held = held + 1
+    else
+      redis.call('ZREM', set, member)
+    end
+  end
+  return held
+end
+
 -- Whether the call executed: YES when a responder's result won it; else UNKNOWN when one of its attempts may have
 -- run its handler, a live attempt included, and NO when none did.
 local function call_executed(won, attempts)
@@ -482,6 +525,7 @@ local function supersede_live_attempts(call, attempts, now)
       attempt.record.ended_at = digits(now)
       save_attempt(call, attempt)
       remove_entries(ATTEMPT_ENTRIES, attempt_id(call.id, UNICAST, attempt.number))
+      leave_group(call, attempt)
       publish(channels.node(attempt.record.node), {event = 'CancelAttempt', call_id = call.id, branch = UNICAST,
         attempt = digits(attempt.number), reason = 'SUPERSEDED'})
     end
@@ -591,13 +635,17 @@ local function back_off(call, at)
   publish_call_changed(call.id, 'BACKOFF')
 end
 
--- Queues the invocation of `attempt` in the group's queue until `queue_expires_at`, as the call's current attempt.
--- A session to avoid may not claim it for a second.
-local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid)
+-- Queues the invocation of `attempt` in the group's queue until `queue_expires_at`, as the call's current attempt;
+-- the group `*` is the op's unassigned queue, which only the registrations of `allowed_groups` (a JSON list, if
+-- any) may claim from. A session to avoid may not claim it for a second.
+local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups)
   -- Fixed-width ids sort as they were issued, so invocations enqueued at the same time are taken in order.
   local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
   redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', UNICAST, 'attempt', digits(attempt),
     'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid_session', avoid or '')
+  if allowed_groups and allowed_groups ~= '' then
+    redis.call('HSET', keys.inv(inv_id), 'allowed_groups', allowed_groups)
+  end
   redis.call('ZADD', keys.queue(call.op, group), now, inv_id)
   redis.call('ZADD', keys.expiry('Queue'), queue_expires_at, attempt_id(call.id, UNICAST, attempt))
   redis.call('HSET', call.key, 'state', 'QUEUED', branch_field(UNICAST, 'state'), 'QUEUED',
@@ -642,6 +690,7 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
   attempt.record.ended_at = digits(now)
   save_attempt(call, attempt)
   remove_entries(ATTEMPT_ENTRIES, attempt_id(call.id, UNICAST, attempt.number))
+  leave_group(call, attempt)
   if won then
     complete_call(call, attempts, source, true, now, payload, result_size)
     return
