@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::config_options::ConfigOptions;
 use crate::ports::Ports;
 
 /// The environment variable the node reads its Redis URL from.
@@ -19,16 +20,10 @@ pub const CLIENT_SECRET: &str = "e2e-secret";
 /// The argon2id hash of [`CLIENT_SECRET`].
 pub const CLIENT_SECRET_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$nXNwLb2jwrqTjKJlVYpJ5w$+8RxEdQP+ksp0TJQe+ZHyBnUtmb7etr8l+b4LNSbisY";
 
-const P256_D: &str = "vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc";
-const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
-const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
-
-/// The signing keys every node of a cluster shares: one active key, so that a token any node issues, every
-/// node accepts.
+/// The signing keys a cluster starts with: one active key, so that a token any node issues, every node
+/// accepts.
 pub fn signing_keys() -> String {
-    format!(
-        r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
-    )
+    ConfigOptions::default().signing_keys_json()
 }
 
 /// Every interval a test shrinks, so that no scenario waits for a production timescale. The ratios the spec
@@ -43,8 +38,13 @@ pub struct Timing {
     pub dispatch_grace: Duration,
     pub claim_grace: Duration,
     pub drain_timeout: Duration,
+    pub stream_drain_grace: Duration,
     pub sweep_interval: Duration,
     pub invoke_keepalive_interval: Duration,
+    /// Unset leaves the config's own interval.
+    pub wait_recheck_interval: Option<Duration>,
+    /// Unset holds a stopping attempt until its handler ends.
+    pub stop_grace: Option<Duration>,
 }
 
 impl Default for Timing {
@@ -58,8 +58,11 @@ impl Default for Timing {
             dispatch_grace: Duration::from_secs(2),
             claim_grace: Duration::from_secs(2),
             drain_timeout: Duration::from_secs(8),
+            stream_drain_grace: Duration::from_secs(1),
             sweep_interval: Duration::from_secs(1),
             invoke_keepalive_interval: Duration::from_secs(2),
+            wait_recheck_interval: None,
+            stop_grace: None,
         }
     }
 }
@@ -73,13 +76,14 @@ pub struct NodeConfig {
     /// The JWKS endpoint and issuer name of the control port's token issuer.
     pub control_issuer: String,
     pub control_jwks_uri: String,
-    /// Further clients, as YAML list items under `clients:`.
     pub extra: Extra,
 }
 
 /// Settings a scenario adds to the common config.
 #[derive(Debug, Clone, Default)]
 pub struct Extra {
+    /// The typed options: clients, authz, tokens, keys, federation, control principals and limits.
+    pub options: ConfigOptions,
     /// Lines appended under `auth:` after the common keys, indented by two spaces already.
     pub auth_lines: Vec<String>,
     /// Whole top-level sections appended at the end of the file.
@@ -101,8 +105,11 @@ impl NodeConfig {
             dispatch_grace,
             claim_grace,
             drain_timeout,
+            stream_drain_grace,
             sweep_interval,
             invoke_keepalive_interval,
+            wait_recheck_interval,
+            stop_grace,
         } = self.timing;
         let Ports { data, control, ops } = self.ports;
         let mut yaml = format!(
@@ -111,7 +118,7 @@ cluster:
   name: {name}
 node:
   drain_timeout: {drain}
-  stream_drain_grace: 1s
+  stream_drain_grace: {stream_drain_grace}
 backend:
   kind: redis
   redis:
@@ -137,16 +144,10 @@ housekeeping:
   claim_grace: {claim}
   sweep_interval: {sweep}
   invoke_keepalive_interval: {keepalive}
-auth:
+{housekeeping_extra}auth:
   client:
     issuer: https://ostrel.e2e.invalid
-    signing_keys_env: {SIGNING_KEYS_VAR}
-    clients:
-      - id: {CLIENT_ID}
-        methods:
-          client_secret:
-            hash: '{CLIENT_SECRET_HASH}'
-  control:
+{client_lines}  control:
     issuers:
       - name: e2e
         issuer: {issuer}
@@ -155,13 +156,11 @@ auth:
         attributes:
           subject: claims.sub
     roles:
-      admin: 'true'
-  authz:
-    default_call: 'true'
-    default_serve: 'true'
-",
+{role_lines}  authz:
+{authz_lines}",
             name = self.cluster_name,
             drain = millis(drain_timeout),
+            stream_drain_grace = millis(stream_drain_grace),
             lease = millis(lease_ttl),
             heartbeat = millis(heartbeat_interval),
             reaper = millis(reaper_interval),
@@ -171,15 +170,35 @@ auth:
             claim = millis(claim_grace),
             sweep = millis(sweep_interval),
             keepalive = millis(invoke_keepalive_interval),
+            housekeeping_extra = housekeeping_extra(wait_recheck_interval, stop_grace),
+            client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),
+            role_lines = self.extra.options.role_lines(),
+            authz_lines = self.extra.options.authz_lines(),
             issuer = self.control_issuer,
             jwks = self.control_jwks_uri,
         );
+        yaml.push_str(&self.extra.options.defaults_section());
         for line in self.extra.auth_lines.iter().chain(&self.extra.sections) {
             yaml.push_str(line);
             yaml.push('\n');
         }
         yaml
     }
+}
+
+/// The housekeeping keys only a scenario that sets them writes, each already ending its line.
+fn housekeeping_extra(
+    wait_recheck_interval: Option<Duration>,
+    stop_grace: Option<Duration>,
+) -> String {
+    let mut lines = String::new();
+    if let Some(interval) = wait_recheck_interval {
+        lines.push_str(&format!("  wait_recheck_interval: {}\n", millis(interval)));
+    }
+    if let Some(grace) = stop_grace {
+        lines.push_str(&format!("  stop_grace: {}\n", millis(grace)));
+    }
+    lines
 }
 
 #[cfg(test)]

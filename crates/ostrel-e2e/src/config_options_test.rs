@@ -34,7 +34,10 @@ fn other_client() -> ClientSpec {
 
 #[test]
 fn the_default_options_are_valid_for_the_default_timing() {
-    assert_eq!(ConfigOptions::default().validate(&Timing::default()), Ok(()));
+    assert_eq!(
+        ConfigOptions::default().validate(&Timing::default()),
+        Ok(())
+    );
 }
 
 #[test]
@@ -61,7 +64,10 @@ fn a_second_client_is_registered_with_the_hash_of_its_own_secret() {
 
     let clients = loaded.auth.client.expect("client auth").clients;
     assert_eq!(
-        clients.iter().map(|client| client.id.as_str()).collect::<Vec<_>>(),
+        clients
+            .iter()
+            .map(|client| client.id.as_str())
+            .collect::<Vec<_>>(),
         [CLIENT_ID, "e2e-other"]
     );
     let hash = clients[1]
@@ -206,8 +212,9 @@ fn a_token_ttl_of_zero_is_refused() {
 
 #[test]
 fn the_default_signing_keys_are_the_one_active_key_every_cluster_has() {
-    let keys: serde_json::Value = serde_json::from_str(&ConfigOptions::default().signing_keys_json())
-        .expect("the signing keys are JSON");
+    let keys: serde_json::Value =
+        serde_json::from_str(&ConfigOptions::default().signing_keys_json())
+            .expect("the signing keys are JSON");
 
     assert_eq!(keys["keys"].as_array().map(Vec::len), Some(1));
     assert_eq!(keys["keys"][0]["kid"], "sk-1");
@@ -240,7 +247,10 @@ fn rotating_the_keys_promotes_the_second_and_demotes_the_first() {
     let first = SigningKey::first(KeyStatus::Active);
     let second = SigningKey::generated(KeyStatus::VerifyOnly).expect("a key generates");
 
-    let rotated = vec![first.with_status(KeyStatus::VerifyOnly), second.with_status(KeyStatus::Active)];
+    let rotated = vec![
+        first.with_status(KeyStatus::VerifyOnly),
+        second.with_status(KeyStatus::Active),
+    ];
 
     let options = ConfigOptions {
         signing_keys: rotated,
@@ -323,7 +333,10 @@ fn a_federated_issuer_is_trusted_and_maps_the_subject_of_its_assertion_to_a_clie
     let entry = &client.federation[0];
     assert_eq!(entry.name, "e2e-federation");
     assert_eq!(entry.issuer, "http://127.0.0.1:17005");
-    assert_eq!(entry.jwks_uri.as_deref(), Some("http://127.0.0.1:17005/jwks"));
+    assert_eq!(
+        entry.jwks_uri.as_deref(),
+        Some("http://127.0.0.1:17005/jwks")
+    );
     assert_eq!(entry.audience, "e2e-federation-audience");
     assert_eq!(entry.client_id.as_str(), "claims.sub");
     assert_eq!(client.clients[1].methods.federation, ["e2e-federation"]);
@@ -497,8 +510,14 @@ fn the_drain_and_housekeeping_timing_a_scenario_sets_is_the_config() {
     let loaded = rendered(ConfigOptions::default(), timing);
 
     assert_eq!(loaded.node.drain_timeout, ConfigDuration::from_secs(3));
-    assert_eq!(loaded.node.stream_drain_grace, ConfigDuration::from_millis(500));
-    assert_eq!(loaded.housekeeping.stop_grace, Some(ConfigDuration::from_secs(2)));
+    assert_eq!(
+        loaded.node.stream_drain_grace,
+        ConfigDuration::from_millis(500)
+    );
+    assert_eq!(
+        loaded.housekeeping.stop_grace,
+        Some(ConfigDuration::from_secs(2))
+    );
     assert_eq!(
         loaded.housekeeping.wait_recheck_interval,
         ConfigDuration::from_millis(300)
