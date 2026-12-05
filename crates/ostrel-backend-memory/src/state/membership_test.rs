@@ -31,6 +31,7 @@ fn create() -> OpId {
 fn registration(session_text: &str, group_text: &str, ops: &[OpId]) -> Registration {
     Registration {
         reg_id: RegId::generate(),
+        client_id: "client-a".to_owned(),
         session_id: session(session_text),
         node_id: NodeId::generate(),
         group: group(group_text),
@@ -170,6 +171,54 @@ fn registering_a_live_registration_with_another_group_or_ops_is_a_conflict() {
         Err(MembershipError::Redefined { reg_id: r.reg_id })
     );
     assert_eq!(listed(&membership, ts(20))[0].registration, r);
+}
+
+#[test]
+fn registering_a_live_registration_as_another_client_is_a_conflict_and_changes_nothing() {
+    let mut membership = MembershipState::default();
+    let r = registration("s1", "default", &[create()]);
+    membership.register(r.clone(), ts(10)).unwrap();
+    let taken = Registration {
+        client_id: "client-b".to_owned(),
+        session_id: session("s2"),
+        ..r.clone()
+    };
+
+    assert_eq!(
+        membership.register(taken, ts(20)),
+        Err(MembershipError::OtherOwner { reg_id: r.reg_id })
+    );
+    assert_eq!(listed(&membership, ts(20))[0].registration, r);
+}
+
+#[test]
+fn a_registration_without_an_owning_client_is_rejected() {
+    let mut membership = MembershipState::default();
+    let r = Registration {
+        client_id: String::new(),
+        ..registration("s1", "default", &[create()])
+    };
+
+    assert_eq!(
+        membership.register(r.clone(), ts(10)),
+        Err(MembershipError::NoOwner { reg_id: r.reg_id })
+    );
+    assert_eq!(listed(&membership, ts(10)), Vec::new());
+}
+
+#[test]
+fn an_expired_registration_may_be_taken_by_another_client() {
+    let mut membership = MembershipState::default();
+    let r = registration("s1", "default", &[create()]);
+    membership.register(r.clone(), ts(10)).unwrap();
+    let taken = Registration {
+        client_id: "client-b".to_owned(),
+        ..r
+    };
+
+    membership.register(taken.clone(), ts(110)).unwrap();
+
+    assert_eq!(listed(&membership, ts(110))[0].registration, taken);
 }
 
 #[test]
@@ -436,8 +485,10 @@ fn a_redefinition_is_a_conflict_and_other_rejections_are_invalid_arguments() {
     let reg_id = RegId::generate();
 
     let conflict = BackendError::from(MembershipError::Redefined { reg_id });
+    let taken = BackendError::from(MembershipError::OtherOwner { reg_id });
     let invalid = [
         MembershipError::NoOps { reg_id },
+        MembershipError::NoOwner { reg_id },
         MembershipError::RepeatedOp {
             reg_id,
             op: create(),
@@ -451,6 +502,10 @@ fn a_redefinition_is_a_conflict_and_other_rejections_are_invalid_arguments() {
     assert!(
         matches!(&conflict, BackendError::Conflict { detail } if *detail == format!("registration {reg_id} is live with another group or other ops")),
         "{conflict:?}"
+    );
+    assert!(
+        matches!(&taken, BackendError::Conflict { detail } if *detail == format!("registration {reg_id} belongs to another client")),
+        "{taken:?}"
     );
     for error in invalid {
         let detail = error.to_string();

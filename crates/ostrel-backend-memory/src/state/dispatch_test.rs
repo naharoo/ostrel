@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use ostrel_backend::types::{CallState, Event, ExpirySubject, QueueGroup};
+use ostrel_backend::types::{CallMove, CallState, Event, ExpirySubject, Made, Moved, QueueGroup};
 use ostrel_proto::identifiers::CallId;
 
 use super::*;
@@ -24,7 +24,18 @@ fn dispatching_enqueues_the_invocation_swaps_the_watchdog_for_a_queue_entry_and_
         .dispatch(&call.call_id, &dispatch_to("default", ts(300)))
         .unwrap();
 
-    assert_eq!(transition, Transition::Applied);
+    assert_eq!(
+        transition,
+        Transition::Applied(Moved {
+            made: Made::New,
+            call: CallMove {
+                left: CallState::Admitted,
+                entered: CallState::Queued,
+                outcome: None,
+            },
+            attempts: Vec::new(),
+        })
+    );
     assert_eq!(
         drain(&mut events),
         vec![

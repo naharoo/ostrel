@@ -72,16 +72,12 @@ fn a_reason_of_256_characters_is_accepted() {
         ts(1),
     );
 
-    assert_eq!(
-        cancelled,
-        Ok(CancelResult::Finished {
-            call_id: call.call_id,
-            outcome: Outcome {
-                code: OutcomeCode::Cancelled.into(),
-                executed: Executed::No.into(),
-                call_id: call.call_id.to_string(),
-                ..Outcome::default()
-            },
+    assert!(
+        matches!(cancelled, Ok(CancelResult::Finished { call_id: b_call_id, outcome: b_outcome, .. }) if b_call_id == call.call_id && b_outcome == Outcome {
+            code: OutcomeCode::Cancelled.into(),
+            executed: Executed::No.into(),
+            call_id: call.call_id.to_string(),
+            ..Outcome::default()
         })
     );
 }
@@ -139,18 +135,14 @@ fn cancelling_a_queued_call_deletes_its_invocation_and_entries_and_publishes() {
         .cancel(&CallSelector::CallId(call.call_id), request("stop"), ts(1))
         .unwrap();
 
-    assert_eq!(
-        cancelled,
-        CancelResult::Finished {
-            call_id: call.call_id,
-            outcome: Outcome {
-                code: OutcomeCode::Cancelled.into(),
-                executed: Executed::No.into(),
-                attempts: 1,
-                call_id: call.call_id.to_string(),
-                ..Outcome::default()
-            },
-        }
+    assert!(
+        matches!(cancelled, CancelResult::Finished { call_id: b_call_id, outcome: b_outcome, .. } if b_call_id == call.call_id && b_outcome == Outcome {
+            code: OutcomeCode::Cancelled.into(),
+            executed: Executed::No.into(),
+            attempts: 1,
+            call_id: call.call_id.to_string(),
+            ..Outcome::default()
+        })
     );
     assert_eq!(
         state
@@ -186,11 +178,8 @@ fn cancelling_a_running_call_tells_the_node_of_its_attempt() {
         .cancel(&CallSelector::CallId(call.call_id), request("stop"), ts(20))
         .unwrap();
 
-    assert_eq!(
-        cancelled,
-        CancelResult::Stopping {
-            call_id: call.call_id,
-        }
+    assert!(
+        matches!(cancelled, CancelResult::Stopping { call_id: b_call_id, .. } if b_call_id == call.call_id)
     );
     assert_eq!(
         drain(&mut node),

@@ -116,6 +116,7 @@ pub(crate) fn attempt(call_id: CallId, number: u32) -> AttemptRef {
 pub(crate) fn registration(session_text: &str, group_name: &str, ops: &[OpId]) -> Registration {
     Registration {
         reg_id: RegId::generate(),
+        client_id: "client-a".to_owned(),
         session_id: session(session_text),
         node_id: NodeId::generate(),
         group: group(group_name),

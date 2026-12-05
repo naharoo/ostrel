@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{CallState, ExpirySubject};
+use ostrel_backend::types::{CallState, ExpirySubject, Made};
 
 use crate::state::call_snapshot::CallSnapshotError;
 
@@ -17,7 +17,8 @@ fn admitting_stores_the_call_with_its_dispatch_watchdog_and_call_deadline_entrie
     assert_eq!(
         admission,
         Admission::Admitted {
-            call_id: call.call_id
+            call_id: call.call_id,
+            made: Made::New
         }
     );
     assert_eq!(
@@ -56,7 +57,8 @@ fn a_replayed_admission_schedules_nothing_again() {
     assert_eq!(
         replay,
         Admission::Admitted {
-            call_id: call.call_id
+            call_id: call.call_id,
+            made: Made::Replay
         }
     );
     assert_eq!(
