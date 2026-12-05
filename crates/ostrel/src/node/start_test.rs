@@ -11,7 +11,7 @@ use ostrel_config::{BackendKind, SecretSource};
 use super::*;
 use crate::dev::banner;
 use crate::dev::settings::{DevRefused, DevSettings};
-use crate::node::embedding::Embedding;
+use crate::node::embedding::{Embedding, Port};
 
 fn nothing() -> SecretSource<'static> {
     SecretSource {
@@ -269,5 +269,161 @@ fn an_embedded_start_refuses_a_bind_that_is_not_loopback_whoever_set_it() {
     assert_eq!(
         aborted.map(|abort| abort.to_string()),
         Some(REFUSED_BINDS.to_owned())
+    );
+}
+
+fn embedded_on(
+    clock: Arc<ostrel_backend::ManualClock>,
+) -> (
+    Start<'static>,
+    tokio::sync::oneshot::Receiver<crate::node::embedding::BoundPorts>,
+) {
+    let settings: &'static DevSettings = Box::leak(Box::new(DevSettings::built_in()));
+    let (embedding, bound) = Embedding::on(clock);
+    (
+        Start::Embedded {
+            settings,
+            embedding,
+        },
+        bound,
+    )
+}
+
+fn manual_clock() -> Arc<ostrel_backend::ManualClock> {
+    Arc::new(ostrel_backend::ManualClock::new(
+        ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+    ))
+}
+
+#[test]
+fn an_embedded_start_runs_the_config_of_its_settings_over_the_in_memory_backend() {
+    let (start, _bound) = embedded_on(manual_clock());
+
+    let checked = start.config(&nothing());
+
+    assert_eq!(
+        checked.map(|checked| checked.config.backend.kind).ok(),
+        Some(BackendKind::Memory)
+    );
+}
+
+#[test]
+fn an_embedded_start_reads_the_clock_of_its_embedding_and_not_the_system_s() {
+    let clock = manual_clock();
+    let (start, _bound) = embedded_on(Arc::clone(&clock));
+    clock
+        .advance(std::time::Duration::from_secs(90))
+        .expect("the clock advances");
+
+    assert_eq!(
+        start.local_clock().now(),
+        ostrel_proto::identifiers::Ts::try_from(90_000_000_i64).expect("an instant")
+    );
+}
+
+#[test]
+fn a_serve_start_and_a_dev_start_read_the_system_clock() {
+    let cli = serve_cli("/nonexistent/ostrel.yaml");
+    let settings = DevSettings::built_in();
+    let mut banner = Vec::new();
+
+    let serving = Start::Serve { cli: &cli }.local_clock().now();
+    let developing = Start::Dev {
+        settings: &settings,
+        banner: &mut banner,
+    }
+    .local_clock()
+    .now();
+
+    let epoch = ostrel_proto::identifiers::Ts::UNIX_EPOCH;
+    assert!(serving > epoch && developing > epoch);
+}
+
+#[test]
+fn an_embedded_start_gives_its_listeners_the_dev_client_auth_and_the_control_port_an_open_one() {
+    let (start, _bound) = embedded_on(manual_clock());
+    let checked = start.config(&nothing()).expect("the settings hold");
+
+    let client = start
+        .client_auth(&checked.config, &nothing(), checked.federation)
+        .expect("the dev client auth builds")
+        .expect("a dev node authenticates its clients");
+
+    assert_eq!(
+        client
+            .auth
+            .tokenless_client(SystemTime::now())
+            .map(|client| client.identity.id),
+        Some("dev".to_owned())
+    );
+    assert!(start.control(None).is_some());
+}
+
+#[test]
+fn an_embedded_start_announces_nothing_because_nobody_is_there_to_read_a_banner() {
+    let (mut start, _bound) = embedded_on(manual_clock());
+
+    assert_eq!(start.announce().map_err(|abort| abort.to_string()), Ok(()));
+}
+
+#[tokio::test]
+async fn an_embedded_start_tells_its_embedding_the_ports_it_took_once_it_is_ready() {
+    let (mut start, bound) = embedded_on(manual_clock());
+    let any = "127.0.0.1:0".parse().expect("an address");
+    let ops = start.bind(Port::Ops, &any).await.expect("a port is taken");
+    let control = start
+        .bind(Port::Control, &any)
+        .await
+        .expect("a port is taken");
+    let data = start
+        .bind(Port::Listener("dev"), &any)
+        .await
+        .expect("a port is taken");
+
+    start.ready();
+
+    let ports = bound.await.expect("the ports are reported");
+    assert_eq!(ports.ops, ops.local_addr().expect("an address"));
+    assert_eq!(
+        ports.control,
+        Some(control.local_addr().expect("an address"))
+    );
+    assert_eq!(
+        ports.listener("dev"),
+        Some(data.local_addr().expect("an address"))
+    );
+}
+
+#[tokio::test]
+async fn an_embedded_start_that_is_not_ready_has_told_its_embedding_nothing() {
+    let (mut start, bound) = embedded_on(manual_clock());
+    let any = "127.0.0.1:0".parse().expect("an address");
+    let _ops = start.bind(Port::Ops, &any).await.expect("a port is taken");
+
+    drop(start);
+
+    assert!(bound.await.is_err());
+}
+
+#[tokio::test]
+async fn an_address_that_cannot_be_taken_is_a_bind_that_failed_for_every_kind_of_start() {
+    let (mut start, _bound) = embedded_on(manual_clock());
+    let taken = start
+        .bind(Port::Ops, &"127.0.0.1:0".parse().expect("an address"))
+        .await
+        .expect("a port is taken");
+    let address = taken.local_addr().expect("an address");
+
+    let failed = start
+        .bind(
+            Port::Control,
+            &address.to_string().parse().expect("an address"),
+        )
+        .await
+        .err();
+
+    assert_eq!(
+        failed.map(|failed| failed.address),
+        Some(address.to_string())
     );
 }
