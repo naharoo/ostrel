@@ -14,6 +14,7 @@ Roadmap work in progress: read `docs/milestones/README.md` before implementing a
 | Crate layers and allowed dependencies | `docs/ARCHITECTURE.md`, `docs/architecture/dependency-rules.toml` |
 | How to test | `docs/TESTING.md` |
 | How to write code and comments | `docs/CODESTYLE.md` |
+| What is deliberately left for later | `docs/DEFERRED.md` |
 
 ## Rules
 
