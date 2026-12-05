@@ -339,10 +339,6 @@ fn resolutions_beyond_the_core_loop_are_unsupported() {
     let lost = |next| of_attempt(ResolveReason::AttemptLost, next);
     let beyond = [
         (
-            of_call(ResolveReason::WaitExpired, Next::Final),
-            UnsupportedFeature::Waiting,
-        ),
-        (
             of_call(ResolveReason::CollectSatisfied, Next::Final),
             UnsupportedFeature::Broadcast,
         ),
@@ -636,5 +632,34 @@ fn an_unknown_resolve_outcome_is_unexpected() {
             expected: "a known reply tag",
             found: "bulk-string('\"stopped\"')".to_owned(),
         }
+    );
+}
+
+#[test]
+fn a_wait_expiry_of_a_call_brings_no_responders_and_stops_nothing() {
+    assert_eq!(
+        args_of(&of_call(ResolveReason::WaitExpired, Next::Final)),
+        expected_args("wait_expired", ("", ""), ("NO_RESPONDERS", &[], ""), "")
+    );
+}
+
+#[test]
+fn a_wait_expiry_applies_to_a_call_and_takes_next_final() {
+    assert_eq!(
+        Resolving::new(&of_attempt(ResolveReason::WaitExpired, Next::Final)),
+        Err(ResolveError::WrongTarget {
+            reason: "WaitExpired",
+            expected: "a call"
+        })
+    );
+    assert_eq!(
+        Resolving::new(&of_call(
+            ResolveReason::WaitExpired,
+            stop(OutcomeCode::NoResponders, "")
+        )),
+        Err(ResolveError::WrongContinuation {
+            reason: "WaitExpired",
+            expected: "Next::Final"
+        })
     );
 }

@@ -34,6 +34,7 @@ mod test_support;
 mod time;
 mod tls;
 mod ttl;
+mod waiting;
 
 pub use backend::RedisBackend;
 pub use error::{ConnectError, RedisBackendError, UnsupportedFeature};
