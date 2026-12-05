@@ -1,6 +1,6 @@
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachClientFrame, AttachHeader, CallHeader, Credits, Detach, HalfClose, Hello, Item,
-    InvokeClientFrame, InvokeServerFrame, Keepalive, SessionClientFrame, SessionServerFrame,
+    AttachClientFrame, AttachHeader, CallHeader, Credits, Detach, HalfClose, Hello,
+    InvokeClientFrame, InvokeServerFrame, Item, Keepalive, SessionClientFrame, SessionServerFrame,
     Welcome, attach_client_frame, invoke_client_frame, invoke_server_frame, session_client_frame,
     session_server_frame,
 };
@@ -19,7 +19,10 @@ fn a_frame_is_counted_under_its_rpc_its_direction_and_its_kind() {
 
     assert_eq!(state.observe(WHAT.0, WHAT.1, WHAT.2), Verdict::Forward);
     assert_eq!(state.observe(WHAT.0, WHAT.1, WHAT.2), Verdict::Forward);
-    assert_eq!(state.observe(Rpc::Invoke, Direction::ToNode, "Detach"), Verdict::Forward);
+    assert_eq!(
+        state.observe(Rpc::Invoke, Direction::ToNode, "Detach"),
+        Verdict::Forward
+    );
 
     assert_eq!(state.seen(WHAT.0, WHAT.1, WHAT.2), 2);
     assert_eq!(state.seen(Rpc::Invoke, Direction::ToNode, "Detach"), 1);
@@ -48,9 +51,18 @@ fn an_armed_swallow_leaves_other_kinds_directions_and_rpcs_alone() {
         .swallow_next(WHAT.0, WHAT.1, WHAT.2)
         .expect("a header is a kind of the caller stream");
 
-    assert_eq!(state.observe(Rpc::Invoke, Direction::ToNode, "Detach"), Verdict::Forward);
-    assert_eq!(state.observe(Rpc::Attach, Direction::ToNode, "Header"), Verdict::Forward);
-    assert_eq!(state.observe(Rpc::Invoke, Direction::ToClient, "Accepted"), Verdict::Forward);
+    assert_eq!(
+        state.observe(Rpc::Invoke, Direction::ToNode, "Detach"),
+        Verdict::Forward
+    );
+    assert_eq!(
+        state.observe(Rpc::Attach, Direction::ToNode, "Header"),
+        Verdict::Forward
+    );
+    assert_eq!(
+        state.observe(Rpc::Invoke, Direction::ToClient, "Accepted"),
+        Verdict::Forward
+    );
     assert_eq!(state.swallowed(WHAT.0, WHAT.1, WHAT.2), 0);
     assert_eq!(state.observe(WHAT.0, WHAT.1, WHAT.2), Verdict::Swallow);
 }
@@ -131,18 +143,39 @@ fn every_frame_variant_of_every_stream_is_named_by_a_kind_the_stream_lists() {
     );
     assert_eq!(
         invoke_to_client,
-        ["Accepted", "Item", "Credits", "Progress", "Branch", "Final", "Moved", "Keepalive"]
+        [
+            "Accepted",
+            "Item",
+            "Credits",
+            "Progress",
+            "Branch",
+            "Final",
+            "Moved",
+            "Keepalive"
+        ]
     );
     assert_eq!(attach_to_node, ["Header", "Cancel", "Detach"]);
     for kind in invoke_to_node {
-        assert!(kinds(Rpc::Invoke, Direction::ToNode).contains(&kind), "{kind}");
+        assert!(
+            kinds(Rpc::Invoke, Direction::ToNode).contains(&kind),
+            "{kind}"
+        );
     }
     for kind in invoke_to_client {
-        assert!(kinds(Rpc::Invoke, Direction::ToClient).contains(&kind), "{kind}");
-        assert!(kinds(Rpc::Attach, Direction::ToClient).contains(&kind), "{kind}");
+        assert!(
+            kinds(Rpc::Invoke, Direction::ToClient).contains(&kind),
+            "{kind}"
+        );
+        assert!(
+            kinds(Rpc::Attach, Direction::ToClient).contains(&kind),
+            "{kind}"
+        );
     }
     for kind in attach_to_node {
-        assert!(kinds(Rpc::Attach, Direction::ToNode).contains(&kind), "{kind}");
+        assert!(
+            kinds(Rpc::Attach, Direction::ToNode).contains(&kind),
+            "{kind}"
+        );
     }
 }
 
@@ -193,8 +226,20 @@ fn the_relay_forwards_to_the_backends_in_turn() {
     let first = state.next_backends();
     let second = state.next_backends();
 
-    assert_eq!(first, ["127.0.0.1:1".parse().expect("an address"), "127.0.0.1:2".parse().expect("an address")]);
-    assert_eq!(second, ["127.0.0.1:2".parse().expect("an address"), "127.0.0.1:1".parse().expect("an address")]);
+    assert_eq!(
+        first,
+        [
+            "127.0.0.1:1".parse().expect("an address"),
+            "127.0.0.1:2".parse().expect("an address")
+        ]
+    );
+    assert_eq!(
+        second,
+        [
+            "127.0.0.1:2".parse().expect("an address"),
+            "127.0.0.1:1".parse().expect("an address")
+        ]
+    );
 }
 
 #[test]
