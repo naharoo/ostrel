@@ -2,8 +2,10 @@ use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
+use ostrel_backend::BackendError;
+
 use super::*;
-use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::error::RedisBackendError;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
 
@@ -43,6 +45,7 @@ fn a_cancel_is_sent_with_its_call_reason_requester_and_the_outcome_it_brings() {
     assert_eq!(
         cancelling.args(),
         ScriptArgs::new()
+            .text("call")
             .text(CALL)
             .text("caller gave up")
             .text("client-a")
@@ -59,6 +62,7 @@ fn a_reason_of_256_characters_is_accepted_and_one_more_is_refused() {
     assert_eq!(
         Cancelling::new(&selector, &longest).map(|cancelling| cancelling.args()),
         Ok(ScriptArgs::new()
+            .text("call")
             .text(CALL)
             .text("é".repeat(256))
             .text("client-a")
@@ -66,16 +70,14 @@ fn a_reason_of_256_characters_is_accepted_and_one_more_is_refused() {
     );
     assert_eq!(
         Cancelling::new(&selector, &too_long).unwrap_err(),
-        CancelError::Reason(CancelReasonError::TooLong { characters: 257 })
+        CancelReasonError::TooLong { characters: 257 }
     );
 }
 
 #[test]
 fn a_reason_too_long_is_an_invalid_request_saying_why() {
     let BackendError::Invalid { detail } =
-        BackendError::from(CancelError::Reason(CancelReasonError::TooLong {
-            characters: 257,
-        }))
+        BackendError::from(CancelReasonError::TooLong { characters: 257 })
     else {
         panic!("expected an invalid request");
     };
@@ -84,27 +86,44 @@ fn a_reason_too_long_is_an_invalid_request_saying_why() {
 }
 
 #[test]
-fn selecting_a_call_by_idempotency_key_needs_deduplication() {
+fn a_call_selected_by_idempotency_key_is_named_by_its_record() {
     let request = request("caller gave up");
     let selector = CallSelector::IdempotencyKey {
         op: "acme.orders.v1.Orders/Create".parse().unwrap(),
         scope: "tenant-a".to_owned(),
         key: "key-1".to_owned(),
     };
-
-    let error = Cancelling::new(&selector, &request).unwrap_err();
-
-    assert_eq!(
-        error,
-        CancelError::Unsupported {
-            feature: UnsupportedFeature::Dedup
-        }
+    let record = DedupLookup::new(
+        &"acme.orders.v1.Orders/Create".parse().unwrap(),
+        "tenant-a",
+        "key-1",
     );
+
+    let cancelling = Cancelling::new(&selector, &request).unwrap();
+
     assert_eq!(
-        internal(&BackendError::from(error)),
-        &RedisBackendError::Unsupported {
-            feature: UnsupportedFeature::Dedup
-        }
+        cancelling.args(),
+        ScriptArgs::new()
+            .text("record")
+            .text(record.name())
+            .text("caller gave up")
+            .text("client-a")
+            .text("CANCELLED")
+    );
+}
+
+#[test]
+fn a_reason_too_long_is_refused_whatever_the_selector() {
+    let too_long = request(&"é".repeat(257));
+    let selector = CallSelector::IdempotencyKey {
+        op: "acme.orders.v1.Orders/Create".parse().unwrap(),
+        scope: "tenant-a".to_owned(),
+        key: "key-1".to_owned(),
+    };
+
+    assert_eq!(
+        Cancelling::new(&selector, &too_long).unwrap_err(),
+        CancelReasonError::TooLong { characters: 257 }
     );
 }
 
@@ -169,6 +188,7 @@ fn moved(
 fn a_running_call_is_stopping_and_says_what_stopped() {
     let reply = Value::Array(vec![
         text("stopping"),
+        text(CALL),
         moved_row(
             "new",
             "RUNNING",
@@ -196,6 +216,7 @@ fn a_running_call_is_stopping_and_says_what_stopped() {
 fn a_cancel_sent_again_to_a_stopping_call_is_a_replay() {
     let reply = Value::Array(vec![
         text("stopping"),
+        text(CALL),
         moved_row(
             "replay",
             "RUNNING",
@@ -232,6 +253,7 @@ fn a_finished_call_returns_its_outcome_naming_the_call() {
     };
     let reply = Value::Array(vec![
         text("finished"),
+        text(CALL),
         cancelled_row(),
         moved_row("new", "QUEUED", "COMPLETED", cancelled_row(), Vec::new()),
     ]);
@@ -256,7 +278,7 @@ fn a_finished_call_returns_its_outcome_naming_the_call() {
 
 #[test]
 fn a_finished_call_without_an_outcome_is_unexpected() {
-    let reply = Value::Array(vec![text("finished"), Value::Array(Vec::new())]);
+    let reply = Value::Array(vec![text("finished"), text(CALL), Value::Array(Vec::new())]);
 
     let error = result_of(reply).unwrap_err();
 
