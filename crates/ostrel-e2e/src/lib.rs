@@ -1,1 +1,19 @@
-//! End-to-end, multi-node, chaos and acceptance tests of the gateway.
+//! End-to-end, multi-node, chaos and acceptance tests of the gateway: the harness they run on.
+//!
+//! A test starts a [`cluster::Cluster`] of `ostrel serve` processes on a Redis container, talks to it through
+//! `ostrel-sdk` clients, and serves its ops from a responder that runs as a process of its own when the
+//! scenario kills it.
+
+pub mod cluster;
+pub mod gates;
+pub mod issuer;
+pub mod metrics;
+pub mod node;
+pub mod node_config;
+pub mod ports;
+pub mod proxy;
+pub mod redis;
+pub mod responder_args;
+pub mod responder_process;
+pub mod wait;
+pub mod warehouse;

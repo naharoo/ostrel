@@ -119,3 +119,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0091](0091-an-embedded-dev-node-refuses-a-public-bind-itself.md) | An embedded dev node refuses a public bind itself | Accepted |
 | [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) | Contract answers, `config check --no-secrets` and the reach of the dev containment scan | Accepted |
 | [0093](0093-responder-runtime-a-token-fetch-that-never-answers-and-an-unauthenticated-that-repeats.md) | The responder runtime: a token fetch that never answers, and an `UNAUTHENTICATED` that repeats | Accepted. Amends [0084](0084-rust-sdk-responder-runtime-and-handler-trait.md) |
+| [0094](0094-the-end-to-end-harness-node-processes-on-redis-in-one-test-binary.md) | The end-to-end harness: node processes on Redis, in one test binary | Accepted |

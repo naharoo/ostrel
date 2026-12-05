@@ -1,0 +1,70 @@
+use super::*;
+
+fn args() -> ResponderArgs {
+    ResponderArgs {
+        endpoint: "http://127.0.0.1:7700".to_owned(),
+        client_id: "e2e-client".to_owned(),
+        secret: "e2e-secret".to_owned(),
+        group: "warehouse".to_owned(),
+        capacity: 4,
+        drain_timeout_ms: 2_500,
+    }
+}
+
+#[test]
+fn arguments_read_back_from_the_command_line_that_was_written_from_them() {
+    assert_eq!(ResponderArgs::parse(args().to_args()), Ok(args()));
+}
+
+#[test]
+fn the_drain_timeout_is_five_seconds_when_the_command_line_names_none() {
+    let line: Vec<String> = args().to_args().into_iter().take(10).collect();
+
+    assert_eq!(
+        ResponderArgs::parse(line).map(|parsed| parsed.drain_timeout_ms),
+        Ok(5_000)
+    );
+}
+
+#[test]
+fn an_unknown_flag_is_refused_by_name() {
+    assert_eq!(
+        ResponderArgs::parse(["--frobnicate".to_owned(), "1".to_owned()]),
+        Err(ArgsError::Unknown("--frobnicate".to_owned()))
+    );
+}
+
+#[test]
+fn a_flag_with_no_value_is_refused_by_name() {
+    assert_eq!(
+        ResponderArgs::parse(["--group".to_owned()]),
+        Err(ArgsError::NoValue("--group".to_owned()))
+    );
+}
+
+#[test]
+fn a_capacity_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        ResponderArgs::parse(["--capacity".to_owned(), "many".to_owned()]),
+        Err(ArgsError::NotANumber {
+            flag: "--capacity",
+            value: "many".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_command_line_without_a_group_is_refused() {
+    let line: Vec<String> = args()
+        .to_args()
+        .chunks(2)
+        .filter(|pair| pair[0] != "--group")
+        .flatten()
+        .cloned()
+        .collect();
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::Missing("--group"))
+    );
+}

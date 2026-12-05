@@ -33,7 +33,7 @@ conformance:
 
 # End-to-end tests (needs Docker)
 e2e:
-    cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn
+    cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn --test-threads 2
 
 # API docs, rustdoc warnings denied
 doc:

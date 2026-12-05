@@ -2039,6 +2039,25 @@ version = "0.1.0"
 [[package]]
 name = "ostrel-e2e"
 version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "ostrel",
+ "ostrel-config",
+ "ostrel-proto",
+ "ostrel-sdk",
+ "ostrel-testkit",
+ "prost",
+ "prost-types",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "testcontainers",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "ostrel-edge-grpc"
