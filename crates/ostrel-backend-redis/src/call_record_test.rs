@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
+use std::num::NonZeroU32;
+
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CancelMark, DedupRef, SessionId, StoppingMark,
+    AttemptRecord, BranchRecord, CancelMark, CollectRule, DedupRef, SessionId, StoppingMark,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -107,10 +109,14 @@ fn call_reply_expiring(
     let Value::Array(mut fields) = call_reply(record, state, outcome, branch) else {
         unreachable!("a call reply is an array");
     };
+    let decided = fields.pop().unwrap();
+    let collect = fields.pop().unwrap();
     let wait_until = fields.pop().unwrap();
     fields.pop();
     fields.push(expires_at);
     fields.push(wait_until);
+    fields.push(collect);
+    fields.push(decided);
     Value::Array(fields)
 }
 
@@ -133,6 +139,8 @@ fn call_reply_with(
         Value::Array(vec![branch]),
         cancel,
         progress,
+        no_outcome(),
+        no_outcome(),
         no_outcome(),
         no_outcome(),
         no_outcome(),
@@ -705,12 +713,16 @@ fn reads_the_hashes_a_call_names_its_dedup_record_by() {
     ) else {
         unreachable!("a call reply is an array");
     };
+    let decided = fields.pop().unwrap();
+    let collect = fields.pop().unwrap();
     let wait_until = fields.pop().unwrap();
     let expires = fields.pop().unwrap();
     fields.pop();
     fields.push(texts(&[&"ab".repeat(32), &"cd".repeat(32)]));
     fields.push(expires);
     fields.push(wait_until);
+    fields.push(collect);
+    fields.push(decided);
 
     let call = stored_call(Value::Array(fields)).unwrap().unwrap();
 
@@ -739,12 +751,16 @@ fn a_dedup_reference_that_is_not_two_hashes_is_unexpected() {
         ) else {
             unreachable!("a call reply is an array");
         };
+        let decided = fields.pop().unwrap();
+        let collect = fields.pop().unwrap();
         let wait_until = fields.pop().unwrap();
         let expires = fields.pop().unwrap();
         fields.pop();
         fields.push(bad);
         fields.push(expires);
         fields.push(wait_until);
+        fields.push(collect);
+        fields.push(decided);
 
         assert!(stored_call(Value::Array(fields)).is_err());
     }
@@ -761,8 +777,12 @@ fn reads_a_waiting_call_with_the_end_of_its_wait() {
     ) else {
         unreachable!("a call reply is an array");
     };
+    let decided = fields.pop().unwrap();
+    let collect = fields.pop().unwrap();
     fields.pop();
     fields.push(Value::Array(vec![Value::Int(21_000)]));
+    fields.push(collect);
+    fields.push(decided);
 
     let stored = stored_call(Value::Array(fields)).unwrap().unwrap();
 
@@ -789,4 +809,128 @@ fn an_unreadable_end_of_the_wait_is_unexpected() {
     let error = stored_call(Value::Array(fields)).unwrap_err();
 
     assert!(matches!(error, BackendError::Internal { .. }));
+}
+
+fn with_collect_and_decided(reply: Value, collect: Value, decided: Value) -> Value {
+    let Value::Array(mut fields) = reply else {
+        unreachable!("a call reply is an array");
+    };
+    fields.pop();
+    fields.pop();
+    fields.push(collect);
+    fields.push(decided);
+    Value::Array(fields)
+}
+
+fn read(reply: Value) -> CallRecord {
+    stored_call(reply).unwrap().unwrap()
+}
+
+#[test]
+fn reads_the_collect_policy_of_a_broadcast() {
+    let record = sample_call().record;
+    let admitted = || {
+        call_reply(
+            &record,
+            "QUEUED",
+            no_outcome(),
+            branch_row("QUEUED", no_outcome(), Vec::new()),
+        )
+    };
+
+    let rules = [
+        (
+            texts(&["ALL", "0"]),
+            Value::Array(vec![text("ALL"), Value::Int(0)]),
+            CollectRule::All,
+        ),
+        (
+            Value::Array(vec![text("FIRST_OK"), Value::Int(0)]),
+            Value::Array(vec![text("FIRST_OK"), Value::Int(0)]),
+            CollectRule::FirstOk,
+        ),
+        (
+            Value::Array(vec![text("QUORUM"), Value::Int(2)]),
+            Value::Array(vec![text("QUORUM"), Value::Int(2)]),
+            CollectRule::Quorum(NonZeroU32::new(2).unwrap()),
+        ),
+    ];
+    for (_, sent, expected) in rules {
+        let call = read(with_collect_and_decided(admitted(), sent, no_outcome()));
+        assert_eq!(call.collect, Some(expected));
+    }
+    assert_eq!(read(admitted()).collect, None);
+}
+
+#[test]
+fn a_collect_policy_that_is_not_one_is_unexpected() {
+    let record = sample_call().record;
+    for sent in [
+        Value::Array(vec![text("QUORUM"), Value::Int(0)]),
+        Value::Array(vec![text("SOME"), Value::Int(0)]),
+    ] {
+        let reply = with_collect_and_decided(
+            call_reply(
+                &record,
+                "QUEUED",
+                no_outcome(),
+                branch_row("QUEUED", no_outcome(), Vec::new()),
+            ),
+            sent,
+            no_outcome(),
+        );
+
+        assert!(matches!(
+            stored_call(reply),
+            Err(BackendError::Internal { .. })
+        ));
+    }
+}
+
+#[test]
+fn reads_the_decided_outcome_with_the_result_of_each_branch() {
+    let record = sample_call().record;
+    let decided = Value::Array(vec![
+        deadline_exceeded(2),
+        Value::Array(vec![
+            Value::Array(vec![
+                text("eu"),
+                deadline_exceeded(1),
+                Value::BulkString(b"response".to_vec()),
+            ]),
+            Value::Array(vec![
+                text("us"),
+                deadline_exceeded(1),
+                Value::BulkString(Vec::new()),
+            ]),
+        ]),
+    ]);
+    let reply = with_collect_and_decided(
+        call_reply(
+            &record,
+            "RUNNING",
+            no_outcome(),
+            branch_row("RUNNING", no_outcome(), Vec::new()),
+        ),
+        Value::Array(vec![text("ALL"), Value::Int(0)]),
+        decided,
+    );
+
+    let call = read(reply);
+
+    let decided = call.decided_outcome.unwrap();
+    assert_eq!(decided.outcome.code(), OutcomeCode::DeadlineExceeded);
+    assert_eq!(decided.outcome.attempts, 2);
+    assert_eq!(
+        decided
+            .branches
+            .iter()
+            .map(|result| (result.group.as_str(), result.payload.as_slice()))
+            .collect::<Vec<_>>(),
+        vec![("eu", b"response".as_slice()), ("us", b"".as_slice())]
+    );
+    assert_eq!(
+        decided.branches[0].outcome.as_ref().unwrap().call_id,
+        record.call_id
+    );
 }

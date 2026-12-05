@@ -3,6 +3,7 @@ use ostrel_backend::types::StoredResult;
 use ostrel_proto::identifiers::CallId;
 use redis::Value;
 
+use crate::call_record::branch_results;
 use crate::outcomes::call_outcome;
 use crate::reply::Fields;
 use crate::scripts::ScriptName;
@@ -20,11 +21,12 @@ pub(crate) fn stored_result(call_id: &CallId, reply: Value) -> Result<Option<Sto
         "result" => {
             let outcome = call_outcome(reply.nested()?, &call_id.to_string())?;
             let payload = reply.bytes()?.to_vec();
+            let branches = branch_results(reply.nested()?, &call_id.to_string())?;
             reply.finish()?;
             Ok(Some(StoredResult {
                 outcome,
                 payload,
-                branches: Vec::new(),
+                branches,
             }))
         }
         _ => Err(reply.unknown_tag(&tag)),

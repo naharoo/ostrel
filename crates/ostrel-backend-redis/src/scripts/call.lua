@@ -25,20 +25,42 @@ local function attempt_row(number, attempt)
     tonumber(attempt.lease_expires_at), stopping, outcome_row(attempt.outcome), ended_at}
 end
 
-local branch = redis.call('HMGET', call, branch_field(UNICAST, 'state'), branch_field(UNICAST, 'current_attempt'),
-  branch_field(UNICAST, 'retries'), branch_field(UNICAST, 'redeliveries'), branch_field(UNICAST, 'outcome'),
-  branch_field(UNICAST, 'pending'))
-local current_attempt = tonumber(branch[2])
-local attempts = {}
-for number = 1, current_attempt do
-  local json = redis.call('HGET', call, attempt_field(UNICAST, number))
-  if json then
-    table.insert(attempts, attempt_row(number, cjson.decode(json)))
+-- The row of the branch `name`: its state, current attempt, retries, redeliveries, outcome, attempts and pending outcome.
+local function branch_row(name)
+  local branch = redis.call('HMGET', call, branch_field(name, 'state'), branch_field(name, 'current_attempt'),
+    branch_field(name, 'retries'), branch_field(name, 'redeliveries'), branch_field(name, 'outcome'),
+    branch_field(name, 'pending'))
+  local current_attempt = tonumber(branch[2])
+  local attempts = {}
+  for number = 1, current_attempt do
+    local json = redis.call('HGET', call, attempt_field(name, number))
+    if json then
+      table.insert(attempts, attempt_row(number, cjson.decode(json)))
+    end
   end
+  return {name, branch[1], current_attempt, tonumber(branch[3]), tonumber(branch[4]),
+    outcome_row(decoded(branch[5])), attempts, outcome_row(decoded(branch[6]))}
 end
-local outcome = outcome_row(decoded(branch[5]))
-local branch_row = {UNICAST, branch[1], current_attempt, tonumber(branch[3]), tonumber(branch[4]), outcome, attempts,
-  outcome_row(decoded(branch[6]))}
+local extra = redis.call('HMGET', call, 'outcome', 'branches', 'collect', 'decided', 'dispatch')
+local names = decoded(extra[2])
+local branch_rows = {}
+if names then
+  for _, name in ipairs(names) do
+    table.insert(branch_rows, branch_row(name))
+  end
+elseif extra[5] ~= 'BROADCAST' then
+  table.insert(branch_rows, branch_row(UNICAST))
+end
+local outcome = outcome_row(decoded(extra[1]))
+local rule = optional(decoded(extra[3]), function(collect) return {collect.kind, tonumber(collect.n or 0)} end)
+local decided = optional(decoded(extra[4]), function(decided)
+  local results = {}
+  for _, name in ipairs(names) do
+    local fields = redis.call('HMGET', call, 'dec:' .. name, 'decp:' .. name)
+    table.insert(results, {name, outcome_row(decoded(fields[1])), fields[2] or ''})
+  end
+  return {outcome_row(decided.outcome), results}
+end)
 local cancel = optional(decoded(stored[5]), function(mark) return {tonumber(mark.requested_at), mark.reason, mark.by} end)
 local progress = optional(stored[6], function(report) return {report} end)
 local expires_at = optional(stored[7], function(at) return {tonumber(at)} end)
@@ -47,5 +69,5 @@ local dedup = optional(stored[8], function(name)
   local scope_hash, key_hash = string.match(name, ':(%x+):(%x+)$')
   return {scope_hash, key_hash}
 end)
-return {'call', stored[1], tonumber(stored[2]), tonumber(stored[3]), stored[4], outcome, {branch_row}, cancel, progress,
-  dedup, expires_at, wait_until}
+return {'call', stored[1], tonumber(stored[2]), tonumber(stored[3]), stored[4], outcome, branch_rows, cancel, progress,
+  dedup, expires_at, wait_until, rule, decided}

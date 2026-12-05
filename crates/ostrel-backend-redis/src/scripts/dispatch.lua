@@ -1,17 +1,77 @@
 local call_id, branch, group = ARGV[1], ARGV[2], ARGV[3]
 local attempt, queue_expires_at, avoid, allowed_groups = tonumber(ARGV[4]), ARGV[5], ARGV[6], ARGV[7]
+local mode, collect = ARGV[8], ARGV[9]
 local now = backend_now()
 local call = load_call(call_id, now)
 if not call then
   return {'stale'}
 end
-local left = call.state
-if left ~= 'ADMITTED' and left ~= 'WAITING' and not (left == 'BACKOFF' and call.current_attempt == attempt) then
-  return {'stale'}
+
+if mode == 'one' then
+  if call.broadcast then
+    return {'invalid', 'call ' .. call_id .. ' is a Broadcast: it takes a Broadcast target or one of its branches'}
+  end
+  local left = call.state
+  if left ~= 'ADMITTED' and left ~= 'WAITING' and not (left == 'BACKOFF' and call.current_attempt == attempt) then
+    return {'stale'}
+  end
+  redis.call('ZREM', keys.expiry('Dispatch'), call_id)
+  redis.call('ZREM', keys.expiry('Wait'), call_id)
+  cancel_retry(call)
+  enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups)
+  return {'applied', {'new', left, 'QUEUED', {}, {}}}
 end
 
-redis.call('ZREM', keys.expiry('Dispatch'), call_id)
-redis.call('ZREM', keys.expiry('Wait'), call_id)
-cancel_retry(call)
-enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups)
-return {'applied', {'new', left, 'QUEUED', {}, {}}}
+if not call.broadcast then
+  return {'invalid', 'call ' .. call_id .. ' is unicast: it has no Broadcast target and no branch ' .. branch}
+end
+
+if mode == 'broadcast' then
+  local left = call.state
+  if call.dispatched or (left ~= 'ADMITTED' and left ~= 'WAITING' and not (left == 'BACKOFF' and call.current_attempt == attempt)) then
+    return {'stale'}
+  end
+  redis.call('ZREM', keys.expiry('Dispatch'), call_id)
+  redis.call('ZREM', keys.expiry('Wait'), call_id)
+  cancel_retry(call)
+  local names = {}
+  for i = 1, tonumber(ARGV[10]) do
+    table.insert(names, ARGV[10 + i])
+  end
+  redis.call('HSET', call.key, 'branches', cjson.encode(names), 'collect', collect,
+    branch_field(UNICAST, 'state'), 'COMPLETED')
+  for _, name in ipairs(names) do
+    local view = {id = call_id, key = call.key, op = call.op, branch = name, dispatched = true,
+      current_attempt = attempt, begun = 0}
+    redis.call('HSET', call.key, branch_field(name, 'retries'), '0', branch_field(name, 'redeliveries'), '0')
+    enqueue_invocation(view, name, attempt, queue_expires_at, now, avoid, nil)
+  end
+  redis.call('HSET', call.key, 'state', 'QUEUED')
+  publish_call_changed(call_id, 'QUEUED')
+  return {'applied', {'new', left, 'QUEUED', {}, {}}}
+end
+
+local named = false
+for _, name in ipairs(call.names) do
+  if name == branch then
+    named = true
+  end
+end
+if not named then
+  return {'invalid', 'call ' .. call_id .. ' has no branch ' .. branch}
+end
+if call.decided then
+  return {'stale'}
+end
+local view = load_call(call_id, now, branch)
+if view.state ~= 'BACKOFF' or view.current_attempt ~= attempt then
+  return {'stale'}
+end
+cancel_retry(view)
+enqueue_invocation(view, group, attempt, queue_expires_at, now, avoid, nil)
+local state = derive_state(branch_views(call, now))
+if state ~= call.call_state then
+  redis.call('HSET', call.key, 'state', state)
+  publish_call_changed(call_id, state)
+end
+return {'applied', {'new', call.call_state, state, {}, {}}}

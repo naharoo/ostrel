@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 
+use std::num::NonZeroU32;
+
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, DedupRef, SessionId,
-    StoppingMark,
+    AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, CollectRule, DecidedOutcome,
+    DedupRef, SessionId, StoppingMark,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::Progress;
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Progress};
 use redis::Value;
 
 use crate::outcomes::{call_outcome, read_outcome};
@@ -69,6 +71,8 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
             let dedup = dedup_ref(reply.nested()?)?;
             let expires_at = optional_ts(reply.nested()?)?;
             let wait_until = optional_ts(reply.nested()?)?;
+            let collect = collect_rule(reply.nested()?)?;
+            let decided_outcome = decided_outcome(reply.nested()?, &init.call_id)?;
             reply.finish()?;
             Ok(Some(CallRecord {
                 init,
@@ -78,9 +82,9 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
                 wait_until,
                 state,
                 cancel,
-                collect: None,
+                collect,
                 branches,
-                decided_outcome: None,
+                decided_outcome,
                 progress,
                 outcome,
                 expires_at,
@@ -88,6 +92,61 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
         }
         _ => Err(reply.unknown_tag(&tag)),
     }
+}
+
+/// Reads nothing, for a call with no Collect Policy, or its kind and quorum.
+fn collect_rule(mut fields: Fields) -> Result<Option<CollectRule>> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let kind = fields.text()?;
+    let quorum: u32 = fields.number()?;
+    fields.finish()?;
+    match kind.as_str() {
+        "ALL" => Ok(Some(CollectRule::All)),
+        "FIRST_OK" => Ok(Some(CollectRule::FirstOk)),
+        "QUORUM" => NonZeroU32::new(quorum)
+            .map(|quorum| Some(CollectRule::Quorum(quorum)))
+            .ok_or_else(|| BackendError::Internal {
+                source: format!("a stored quorum of {quorum} votes").into(),
+            }),
+        _ => Err(BackendError::Internal {
+            source: format!("a stored Collect Policy named {kind}").into(),
+        }),
+    }
+}
+
+/// Reads nothing, for a call whose outcome is not decided, or the decided outcome and the result of each branch.
+pub(crate) fn decided_outcome(mut fields: Fields, call_id: &str) -> Result<Option<DecidedOutcome>> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let outcome =
+        call_outcome(fields.nested()?, call_id)?.ok_or_else(|| BackendError::Internal {
+            source: "a decided outcome without an outcome".into(),
+        })?;
+    let branches = branch_results(fields.nested()?, call_id)?;
+    fields.finish()?;
+    Ok(Some(DecidedOutcome { outcome, branches }))
+}
+
+/// Reads the results of the branches: each `group, [outcome], payload`.
+pub(crate) fn branch_results(fields: Fields, call_id: &str) -> Result<Vec<BranchResult>> {
+    fields
+        .rows()?
+        .into_iter()
+        .map(|mut row| {
+            let group = row.text()?;
+            let outcome = call_outcome(row.nested()?, call_id)?;
+            let payload = row.bytes()?.to_vec();
+            row.finish()?;
+            Ok(BranchResult {
+                group,
+                outcome,
+                payload,
+            })
+        })
+        .collect()
 }
 
 /// Reads `[scope_hash, key_hash]`, the hashes of the Dedup Record a call claimed, in hex.

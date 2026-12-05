@@ -1,4 +1,4 @@
-use ostrel_backend::types::{DispatchSpec, QueueGroup, SessionId, Target, Transition};
+use ostrel_backend::types::{CollectRule, DispatchSpec, QueueGroup, SessionId, Target, Transition};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, Ts};
 use redis::Value;
@@ -8,15 +8,31 @@ use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
 use crate::ttl::is_within_time_range;
 
-/// Why a dispatch cannot apply to a unicast call, whatever the call's state.
+/// Why a dispatch cannot apply to a call, whatever the call and its state.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum DispatchError {
-    #[error("call {call_id} is unicast: it has no Broadcast target")]
-    BroadcastTarget { call_id: CallId },
-    #[error("call {call_id} is unicast: it has no branch {branch}")]
-    BroadcastBranch { call_id: CallId, branch: Branch },
-    #[error("call {call_id} is unicast: it takes no Collect Policy")]
+    #[error(
+        "a Collect Policy goes with a Broadcast target only: call {call_id} is dispatched to one group"
+    )]
     Collect { call_id: CallId },
+    #[error("a Broadcast of call {call_id} needs a Collect Policy")]
+    NoCollect { call_id: CallId },
+    #[error("a Broadcast of call {call_id} has no group")]
+    NoGroups { call_id: CallId },
+    #[error("a Broadcast of call {call_id} names group {group} twice")]
+    RepeatedGroup { call_id: CallId, group: GroupName },
+    #[error("a quorum of {quorum} cannot be reached by the {branches} branches of call {call_id}")]
+    QuorumAboveBranches {
+        call_id: CallId,
+        quorum: u32,
+        branches: usize,
+    },
+    #[error("branch {branch} of call {call_id} is retried in group {group}, not its own")]
+    BranchOfOtherGroup {
+        call_id: CallId,
+        branch: Branch,
+        group: GroupName,
+    },
     #[error(
         "the queue expiry {queue_expires_at} of call {call_id} is beyond the backend time range"
     )]
@@ -28,18 +44,24 @@ pub(crate) enum DispatchError {
 
 impl From<DispatchError> for BackendError {
     fn from(error: DispatchError) -> Self {
-        match error {
-            DispatchError::BroadcastTarget { .. }
-            | DispatchError::BroadcastBranch { .. }
-            | DispatchError::Collect { .. }
-            | DispatchError::QueueExpiryBeyondRange { .. } => Self::Invalid {
-                detail: error.to_string(),
-            },
+        Self::Invalid {
+            detail: error.to_string(),
         }
     }
 }
 
-/// The dispatch of a unicast call's attempt into one group's queue.
+/// What a dispatch asks of a call: one group's queue or the unassigned queue, a branch per group, or one branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mode {
+    One,
+    Every {
+        groups: Vec<GroupName>,
+        collect: String,
+    },
+    Branch(Branch),
+}
+
+/// The dispatch of a call's attempt, or of a Broadcast's branches, into queues.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Dispatching {
     call_id: CallId,
@@ -50,39 +72,59 @@ pub(crate) struct Dispatching {
     queue_expires_at: Ts,
     /// The Session of the previous attempt, which may not claim the invocation for a second.
     avoid_session: Option<SessionId>,
+    mode: Mode,
 }
 
 impl Dispatching {
-    /// Checked before the call is looked up: a target a unicast call cannot take is rejected whatever its state.
+    /// Checked before the call is looked up: what is wrong with a dispatch whatever the call it is for.
     pub(crate) fn new(call_id: CallId, spec: &DispatchSpec) -> Result<Self, DispatchError> {
-        if spec.collect.is_some() {
-            return Err(DispatchError::Collect { call_id });
-        }
-        let (group, allowed_groups) = match &spec.target {
-            Target::Group {
-                branch: Branch::Unicast,
-                group,
-            } => (QueueGroup::Group(group.clone()), String::new()),
-            Target::Group { branch, .. } => {
-                return Err(DispatchError::BroadcastBranch {
-                    call_id,
-                    branch: branch.clone(),
-                });
-            }
-            Target::Broadcast { .. } => return Err(DispatchError::BroadcastTarget { call_id }),
-            Target::Unassigned { allowed_groups } => (
-                QueueGroup::Unassigned,
-                allowed_groups
-                    .as_deref()
-                    .map_or_else(String::new, encode_groups),
-            ),
-        };
         if !is_within_time_range(spec.queue_expires_at) {
             return Err(DispatchError::QueueExpiryBeyondRange {
                 call_id,
                 queue_expires_at: spec.queue_expires_at,
             });
         }
+        if spec.collect.is_some() && !matches!(spec.target, Target::Broadcast { .. }) {
+            return Err(DispatchError::Collect { call_id });
+        }
+        let (group, allowed_groups, mode) = match &spec.target {
+            Target::Group {
+                branch: Branch::Unicast,
+                group,
+            } => (QueueGroup::Group(group.clone()), String::new(), Mode::One),
+            Target::Group { branch, group } => {
+                if *branch != Branch::Group(group.clone()) {
+                    return Err(DispatchError::BranchOfOtherGroup {
+                        call_id,
+                        branch: branch.clone(),
+                        group: group.clone(),
+                    });
+                }
+                (
+                    QueueGroup::Group(group.clone()),
+                    String::new(),
+                    Mode::Branch(branch.clone()),
+                )
+            }
+            Target::Broadcast { groups } => {
+                let collect = every_group(call_id, groups, spec.collect)?;
+                (
+                    QueueGroup::Unassigned,
+                    String::new(),
+                    Mode::Every {
+                        groups: groups.clone(),
+                        collect,
+                    },
+                )
+            }
+            Target::Unassigned { allowed_groups } => (
+                QueueGroup::Unassigned,
+                allowed_groups
+                    .as_deref()
+                    .map_or_else(String::new, encode_groups),
+                Mode::One,
+            ),
+        };
         Ok(Self {
             call_id,
             group,
@@ -90,13 +132,18 @@ impl Dispatching {
             attempt: spec.attempt,
             queue_expires_at: spec.queue_expires_at,
             avoid_session: spec.avoid_session.clone(),
+            mode,
         })
     }
 
     pub(crate) fn args(&self) -> ScriptArgs {
-        ScriptArgs::new()
+        let branch = match &self.mode {
+            Mode::Branch(branch) => branch.clone(),
+            Mode::One | Mode::Every { .. } => Branch::Unicast,
+        };
+        let args = ScriptArgs::new()
             .text(self.call_id)
-            .text(Branch::Unicast)
+            .text(branch)
             .text(&self.group)
             .text(self.attempt)
             .text(self.queue_expires_at)
@@ -105,7 +152,15 @@ impl Dispatching {
                     .as_ref()
                     .map_or(String::new(), ToString::to_string),
             )
-            .text(&self.allowed_groups)
+            .text(&self.allowed_groups);
+        match &self.mode {
+            Mode::One => args.text("one").text(""),
+            Mode::Branch(_) => args.text("branch").text(""),
+            Mode::Every { groups, collect } => groups.iter().fold(
+                args.text("broadcast").text(collect).text(groups.len()),
+                ScriptArgs::text,
+            ),
+        }
     }
 
     pub(crate) fn transition(&self, reply: Value) -> Result<Transition> {
@@ -114,11 +169,53 @@ impl Dispatching {
         let transition = match tag.as_str() {
             "applied" => Transition::Applied(moved(&mut reply, self.call_id)?),
             "stale" => Transition::Stale,
+            "invalid" => {
+                let detail = reply.text()?;
+                reply.finish()?;
+                return Err(BackendError::Invalid { detail });
+            }
             _ => return Err(reply.unknown_tag(&tag)),
         };
         reply.finish()?;
         Ok(transition)
     }
+}
+
+/// The Collect Policy as the JSON the script stores, after the groups of a Broadcast and the policy are checked.
+fn every_group(
+    call_id: CallId,
+    groups: &[GroupName],
+    collect: Option<CollectRule>,
+) -> Result<String, DispatchError> {
+    let rule = collect.ok_or(DispatchError::NoCollect { call_id })?;
+    if groups.is_empty() {
+        return Err(DispatchError::NoGroups { call_id });
+    }
+    for (index, group) in groups.iter().enumerate() {
+        if groups
+            .get(..index)
+            .is_some_and(|earlier| earlier.contains(group))
+        {
+            return Err(DispatchError::RepeatedGroup {
+                call_id,
+                group: group.clone(),
+            });
+        }
+    }
+    Ok(match rule {
+        CollectRule::All => r#"{"kind":"ALL"}"#.to_owned(),
+        CollectRule::FirstOk => r#"{"kind":"FIRST_OK"}"#.to_owned(),
+        CollectRule::Quorum(quorum) => {
+            if usize::try_from(quorum.get()).map_or(true, |quorum| quorum > groups.len()) {
+                return Err(DispatchError::QuorumAboveBranches {
+                    call_id,
+                    quorum: quorum.get(),
+                    branches: groups.len(),
+                });
+            }
+            format!(r#"{{"kind":"QUORUM","n":{}}}"#, quorum.get())
+        }
+    })
 }
 
 /// The groups as the JSON list the script reads, which is never empty text, so that a list of no group stays a list.
