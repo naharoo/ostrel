@@ -230,6 +230,8 @@ pub use superseding::{
     f97_a_stopping_attempt_stays_live_and_non_current_while_the_next_attempt_waits_in_backoff,
     f101_a_non_winning_end_of_the_next_attempt_waits_for_the_stopping_one_which_can_still_win,
     f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
+    f162_a_pre_claim_failure_of_a_call_in_backoff_retries_again_or_waits_for_the_stopping_attempt,
+    f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_and_changes_nothing,
 };
 
 use crate::{BackendError, BoxError, ManualClockError};
@@ -391,6 +393,8 @@ macro_rules! run_conformance {
             f98_a_replayed_admit_consumes_no_rate_and_a_throttled_admit_is_not_cached,
             f159_a_continuation_whose_answer_was_lost_and_is_sent_again_takes_effect_once,
             f161_a_continuation_a_transition_does_not_take_is_invalid_or_stale,
+            f162_a_pre_claim_failure_of_a_call_in_backoff_retries_again_or_waits_for_the_stopping_attempt,
+            f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_and_changes_nothing,
             f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_one_reaper_dispatches_the_next,
             f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_backoff,
             f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call,
