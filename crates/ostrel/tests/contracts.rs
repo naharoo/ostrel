@@ -42,8 +42,8 @@ fn orders_proto() -> String {
         .to_string()
 }
 
-fn config_file() -> Result<PathBuf, Box<dyn Error>> {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("contracts.yaml");
+fn config_file(test: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contracts-{test}.yaml"));
     std::fs::write(
         &path,
         "\
@@ -94,7 +94,7 @@ fn nothing_set(_: &str) -> Option<OsString> {
 
 #[tokio::test]
 async fn contract_check_offline_answers_what_the_config_makes_of_the_contract() -> Ok {
-    let config = config_file()?;
+    let config = config_file("answers")?;
 
     let ran = ostrel(
         &[
@@ -127,7 +127,7 @@ async fn contract_check_offline_answers_what_the_config_makes_of_the_contract() 
 
 #[tokio::test]
 async fn contract_check_offline_refuses_a_contract_the_files_do_not_hold() -> Ok {
-    let config = config_file()?;
+    let config = config_file("refuses")?;
 
     let ran = ostrel(
         &[
