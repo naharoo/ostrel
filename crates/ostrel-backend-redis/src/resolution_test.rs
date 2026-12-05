@@ -1,5 +1,6 @@
+use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made, Moved};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::error::{RedisBackendError, UnsupportedFeature};
@@ -554,19 +555,79 @@ fn a_refused_resolution_is_an_invalid_request_saying_why() {
     }
 }
 
+fn resolving_a_lost_attempt() -> Resolving {
+    Resolving::new(&of_attempt(ResolveReason::AttemptLost, Next::Final)).unwrap()
+}
+
 #[test]
-fn a_resolution_is_applied_or_stale() {
-    for (tag, expected) in [
-        ("applied", Transition::Applied),
-        ("stale", Transition::Stale),
-    ] {
-        assert_eq!(transition(Value::Array(vec![text(tag)])).unwrap(), expected);
-    }
+fn a_resolution_is_applied_with_what_it_moved_or_stale() {
+    let applied = Value::Array(vec![
+        text("applied"),
+        Value::Array(vec![
+            text("new"),
+            text("RUNNING"),
+            text("COMPLETED"),
+            Value::Array(vec![
+                text("RESPONDER_LOST"),
+                text("UNKNOWN"),
+                Value::Int(2),
+                text(""),
+            ]),
+            Value::Array(vec![Value::Array(vec![
+                text(""),
+                Value::Int(2),
+                text("RUNNING"),
+                text("ENDED"),
+                Value::Array(vec![
+                    text("RESPONDER_LOST"),
+                    text("UNKNOWN"),
+                    Value::Int(0),
+                    text(""),
+                ]),
+            ])]),
+        ]),
+    ]);
+
+    assert_eq!(
+        resolving_a_lost_attempt().transition(applied).unwrap(),
+        Transition::Applied(Moved {
+            made: Made::New,
+            call: CallMove {
+                left: CallState::Running,
+                entered: CallState::Completed,
+                outcome: Some(Outcome {
+                    code: OutcomeCode::ResponderLost.into(),
+                    executed: Executed::Unknown.into(),
+                    attempts: 2,
+                    call_id: CALL.to_owned(),
+                    ..Outcome::default()
+                }),
+            },
+            attempts: vec![AttemptMove {
+                attempt: attempt(),
+                left: AttemptPhase::Running,
+                entered: AttemptPhase::Ended,
+                outcome: Some(Outcome {
+                    code: OutcomeCode::ResponderLost.into(),
+                    executed: Executed::Unknown.into(),
+                    ..Outcome::default()
+                }),
+            }],
+        })
+    );
+    assert_eq!(
+        resolving_a_lost_attempt()
+            .transition(Value::Array(vec![text("stale")]))
+            .unwrap(),
+        Transition::Stale
+    );
 }
 
 #[test]
 fn an_unknown_resolve_outcome_is_unexpected() {
-    let error = transition(Value::Array(vec![text("stopped")])).unwrap_err();
+    let error = resolving_a_lost_attempt()
+        .transition(Value::Array(vec![text("stopped")]))
+        .unwrap_err();
 
     assert_eq!(
         internal(&error),

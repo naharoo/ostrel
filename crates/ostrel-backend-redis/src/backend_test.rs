@@ -405,6 +405,7 @@ fn node_info() -> NodeInfo {
 fn registration(group: &str) -> Registration {
     Registration {
         reg_id: RegId::generate(),
+        client_id: "client-a".to_owned(),
         session_id: SessionId::try_from("s1").unwrap(),
         node_id: NodeId::generate(),
         group: group.parse().unwrap(),
@@ -1144,7 +1145,7 @@ async fn the_deadline_of_a_queued_call_deletes_its_invocation_and_moves_it_to_th
 
     let resolved = backend.resolve(deadline_of(call.call_id)).await.unwrap();
 
-    assert_eq!(resolved, Transition::Applied);
+    assert!(matches!(resolved, Transition::Applied(_)));
     assert!(!key_exists(&redis, "test:inv:0000000000000001").await);
     for index in [
         QUEUE,
@@ -1278,7 +1279,10 @@ async fn completing_a_running_call_releases_its_attempt_and_moves_it_to_the_comp
         .await
         .unwrap();
 
-    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert!(matches!(
+        completion,
+        Completion::Accepted { is_final: true, .. }
+    ));
     for index in [
         "test:exp:AttemptLease",
         "test:exp:CallDeadline",
@@ -1791,12 +1795,10 @@ mod test_clock {
             .await
             .unwrap();
 
-        assert_eq!(
+        assert!(matches!(
             cancelled,
-            CancelResult::Stopping {
-                call_id: call.call_id
-            }
-        );
+            CancelResult::Stopping { call_id, .. } if call_id == call.call_id
+        ));
         assert_eq!(scored(&redis, "test:exp:StopGrace").await, []);
         assert_eq!(grace_ended, Transition::Stale);
     }

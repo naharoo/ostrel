@@ -17,6 +17,7 @@ mod expiry;
 mod keys;
 mod layout;
 mod membership;
+mod moved;
 mod nodes;
 mod notifications;
 mod outcomes;
