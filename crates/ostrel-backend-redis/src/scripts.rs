@@ -44,12 +44,13 @@ pub(crate) enum ScriptName {
     SweepNodes,
     Calls,
     SweepDedup,
+    SweepQuotas,
     DedupRecord,
 }
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 33] = [
+    pub(crate) const ALL: [Self; 34] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -82,6 +83,7 @@ impl ScriptName {
         Self::SweepNodes,
         Self::Calls,
         Self::SweepDedup,
+        Self::SweepQuotas,
         Self::DedupRecord,
     ];
 
@@ -119,6 +121,7 @@ impl ScriptName {
             Self::SweepNodes => "sweep_nodes",
             Self::Calls => "calls",
             Self::SweepDedup => "sweep_dedup",
+            Self::SweepQuotas => "sweep_quotas",
             Self::DedupRecord => "dedup_record",
         }
     }
@@ -157,6 +160,7 @@ impl ScriptName {
             Self::SweepNodes => include_str!("scripts/sweep_nodes.lua"),
             Self::Calls => include_str!("scripts/calls.lua"),
             Self::SweepDedup => include_str!("scripts/sweep_dedup.lua"),
+            Self::SweepQuotas => include_str!("scripts/sweep_quotas.lua"),
             Self::DedupRecord => include_str!("scripts/dedup_record.lua"),
         }
     }

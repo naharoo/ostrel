@@ -632,14 +632,14 @@ fn a_dispatch_watchdog_ending_beyond_the_time_range_is_invalid() {
 fn an_unknown_admit_outcome_is_unexpected() {
     let call = sample_call();
 
-    let error = outcome(&call, Value::Array(vec![text("throttled")])).unwrap_err();
+    let error = outcome(&call, Value::Array(vec![text("vanished")])).unwrap_err();
 
     assert_eq!(
         internal(&error),
         &RedisBackendError::UnexpectedReply {
             script: "admit",
             expected: "a known reply tag",
-            found: "bulk-string('\"throttled\"')".to_owned(),
+            found: "bulk-string('\"vanished\"')".to_owned(),
         }
     );
 }

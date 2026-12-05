@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{Admission, CallRecordError, Made, NewCall, ValidatedCall};
+use ostrel_backend::types::{Admission, CallRecordError, Made, NewCall, QuotaTerms, ValidatedCall};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{CallId, Ts};
 use redis::Value;
@@ -8,6 +8,7 @@ use redis::Value;
 use crate::call_record::text_value;
 use crate::dedup::{DedupClaim, DedupWindow, hash, record_state};
 use crate::error::RedisBackendError;
+use crate::quotas::{push_args, throttled};
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
 use crate::ttl::{Ttl, TtlError, is_within_time_range};
@@ -60,6 +61,8 @@ pub(crate) struct Admitting<'c> {
     result_retention: Duration,
     /// The Dedup Record the call claims, if any.
     dedup: Option<DedupClaim>,
+    /// The quotas the call is checked against.
+    quotas: Vec<QuotaTerms>,
 }
 
 impl<'c> Admitting<'c> {
@@ -86,6 +89,7 @@ impl<'c> Admitting<'c> {
             stop_grace: validated.stop_grace,
             result_retention: validated.result_retention,
             dedup,
+            quotas: validated.quotas,
         })
     }
 
@@ -109,10 +113,11 @@ impl<'c> Admitting<'c> {
             .text(&self.call.record.tenant)
             .text(&self.call.record.scope)
             .text(&self.call.record.client_id);
-        match &self.dedup {
+        let args = match &self.dedup {
             Some(claim) => claim.push_args(args),
             None => DedupClaim::none_args(args),
-        }
+        };
+        push_args(&self.quotas, args)
     }
 
     /// A call id admitted already, or answered already, is a replay when it was sent with the same record,
@@ -165,6 +170,11 @@ impl<'c> Admitting<'c> {
                 })
             }
             "answered" => self.answered(reply),
+            "throttled" => {
+                let throttled = throttled(&mut reply)?;
+                reply.finish()?;
+                Ok(throttled)
+            }
             "dedup_window_beyond_time_range" => {
                 let from = reply.ts()?;
                 Err(DedupWindow { call_id, from }.into())
