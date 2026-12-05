@@ -95,7 +95,7 @@ impl FromStr for HostPort {
                 input: owned_input(),
             });
         }
-        if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        if !port.bytes().all(|byte| byte.is_ascii_digit()) || (port.len() > 1 && port.starts_with('0')) {
             return Err(HostPortError::InvalidPort {
                 input: owned_input(),
             });
