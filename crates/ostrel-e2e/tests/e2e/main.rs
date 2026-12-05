@@ -22,6 +22,7 @@ mod observability;
 mod operations;
 mod options;
 mod payload_limits;
+mod protocol;
 mod raw;
 mod reattach;
 mod registration;
