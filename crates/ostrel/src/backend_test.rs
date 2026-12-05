@@ -3,7 +3,6 @@ use std::io;
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
-use ostrel_backend_redis::LAYOUT_VERSION;
 use ostrel_config::{BackendConfig, BackendKind, ClusterConfig, SecretSource};
 use ostrel_proto::identifiers::Ts;
 

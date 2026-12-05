@@ -7,11 +7,8 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use ostrel_backend::{Backend, BoxError};
-use ostrel_backend_redis::{
-    CertificateProblem, ConnectError, LAYOUT_VERSION, LayoutCheckError, RedisBackend,
-    RedisSettings, check_layout,
-};
+use ostrel_backend::{Backend, BoxError, LAYOUT_VERSION, LayoutCheckError, check_layout};
+use ostrel_backend_redis::{CertificateProblem, ConnectError, RedisBackend, RedisSettings};
 use ostrel_config::{
     ConfigDuration, KeyPrefix, RedisClientCertConfig, RedisConfig, RedisMode, RedisTlsConfig,
     SecretRef, SecretSource, SentinelConfig,
