@@ -2046,6 +2046,8 @@ dependencies = [
  "futures-core",
  "ostrel",
  "ostrel-auth",
+ "ostrel-backend",
+ "ostrel-backend-redis",
  "ostrel-config",
  "ostrel-proto",
  "ostrel-sdk",

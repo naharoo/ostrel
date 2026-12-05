@@ -17,6 +17,7 @@ pub mod proxy;
 pub mod redis;
 pub mod raw_client;
 pub mod responder_args;
+pub mod shared_clock;
 pub mod responder_process;
 pub mod wait;
 pub mod warehouse;

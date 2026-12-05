@@ -555,3 +555,8 @@ fn an_interval_of_zero_is_refused() {
         })
     );
 }
+
+#[test]
+fn a_cluster_reads_redis_time_unless_the_options_ask_for_a_manual_clock() {
+    assert!(!ConfigOptions::default().manual_clock);
+}
