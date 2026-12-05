@@ -128,8 +128,9 @@ impl AccessTokens {
         self.keys.jwks()
     }
 
-    /// Issues an RFC 9068 access token for an enabled Client, valid from the start of the current second for
-    /// `token_ttl`.
+    /// Issues an RFC 9068 access token for an enabled Client, valid from the start of the current second and
+    /// expiring `token_ttl` after the next whole second, so that it lives at least as long as `expires_in`
+    /// says.
     pub fn issue(
         &self,
         client: &RegisteredClient,
@@ -150,11 +151,12 @@ impl AccessTokens {
                 client_id: client.id().to_owned(),
             });
         }
-        let issued_at = now
+        let since_epoch = now
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map_err(|_before_epoch| IssueError::ClockBeforeEpoch)?
-            .as_secs();
-        let expires = issued_at
+            .map_err(|_before_epoch| IssueError::ClockBeforeEpoch)?;
+        let issued_at = since_epoch.as_secs();
+        let first_whole_second_after_now = issued_at + u64::from(since_epoch.subsec_nanos() > 0);
+        let expires = first_whole_second_after_now
             .checked_add(self.settings.token_ttl_seconds)
             .ok_or(IssueError::ExpiryOutOfRange)?;
         let expires_at = SystemTime::UNIX_EPOCH
