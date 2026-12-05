@@ -390,10 +390,7 @@ fn an_open_request_names_its_client_by_its_basic_credentials() {
 
 #[test]
 fn an_open_request_names_its_client_by_the_id_it_sends_with_an_assertion() {
-    assert_eq!(
-        open_client(&with_assertion(Some("billing"))),
-        Ok("billing")
-    );
+    assert_eq!(open_client(&with_assertion(Some("billing"))), Ok("billing"));
 }
 
 #[test]

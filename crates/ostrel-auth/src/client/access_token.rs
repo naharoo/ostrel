@@ -193,6 +193,34 @@ impl AccessTokens {
         registry: &ClientRegistry,
         now: SystemTime,
     ) -> Result<AuthenticatedClient, AccessTokenError> {
+        let (client_id, expires_at) = self.verified(token, now)?;
+        let client = registry.enabled_client(&client_id)?;
+        Ok(AuthenticatedClient {
+            identity: client.identity(),
+            expires_at,
+        })
+    }
+
+    /// Verifies a token as [`AccessTokens::validate`] does and trusts its `client_id` without a registry, which
+    /// holds no labels for it.
+    pub fn validate_unregistered(
+        &self,
+        token: &str,
+        now: SystemTime,
+    ) -> Result<AuthenticatedClient, AccessTokenError> {
+        let (client_id, expires_at) = self.verified(token, now)?;
+        Ok(AuthenticatedClient {
+            identity: RegisteredClient::anyone(&client_id).identity(),
+            expires_at,
+        })
+    }
+
+    /// The `client_id` of a token this key set signed, and the instant it expires at.
+    fn verified(
+        &self,
+        token: &str,
+        now: SystemTime,
+    ) -> Result<(String, SystemTime), AccessTokenError> {
         let verified = UnverifiedJws::parse(token)?.verify(
             &[
                 TokenSigningAlgorithm::EdDsa.jws(),
@@ -220,11 +248,7 @@ impl AccessTokens {
         if text_claim(&verified.claims, "sub") != Some(client_id) {
             return Err(AccessTokenError::SubjectMismatch);
         }
-        let client = registry.enabled_client(client_id)?;
-        Ok(AuthenticatedClient {
-            identity: client.identity(),
-            expires_at,
-        })
+        Ok((client_id.to_owned(), expires_at))
     }
 }
 

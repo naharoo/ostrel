@@ -235,6 +235,18 @@ impl RegisteredClient {
         })
     }
 
+    /// A Client nobody registered, for the auth that admits any `client_id`: enabled, with no labels and no
+    /// way to authenticate.
+    pub(super) fn anyone(client_id: &str) -> Self {
+        Self {
+            id: client_id.to_owned(),
+            enabled: true,
+            labels: BTreeMap::new(),
+            federation_entries: BTreeSet::new(),
+            client_secret: None,
+        }
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }

@@ -4,7 +4,7 @@ use ostrel_config::ControlRoles;
 
 use super::roles::{ControlRoleError, ControlRoleRules};
 use super::{ControlPrincipal, ControlRole};
-use crate::cel::{AttributeValue, CelCompiler};
+use crate::cel::{AttributeValue, Attributes, CelCompiler};
 use crate::token_issuers::{BearerToken, IssuedTokenError, TokenIssuers};
 
 /// The attribute naming a control principal.
@@ -12,9 +12,19 @@ const SUBJECT_ATTRIBUTE: &str = "subject";
 
 /// Control auth: verifies the bearer tokens of the control issuers and resolves the principal's role.
 pub struct ControlAuth {
-    issuers: TokenIssuers,
-    roles: ControlRoleRules,
+    who: Who,
 }
+
+enum Who {
+    Issuers {
+        issuers: TokenIssuers,
+        roles: ControlRoleRules,
+    },
+    Anyone,
+}
+
+/// The subject of the principal an open control auth makes of every bearer token.
+const OPEN_SUBJECT: &str = "dev";
 
 /// Why a control-plane request is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -35,9 +45,18 @@ impl ControlAuth {
         cel: &CelCompiler,
     ) -> Result<Self, ControlRoleError> {
         Ok(Self {
-            issuers,
-            roles: ControlRoleRules::compile(roles, cel)?,
+            who: Who::Issuers {
+                issuers,
+                roles: ControlRoleRules::compile(roles, cel)?,
+            },
         })
+    }
+
+    /// A control auth that verifies nothing: every bearer token is an admin named `dev`.
+    ///
+    /// Nothing but a node that is meant to have no control auth may be given this.
+    pub fn open_to_anyone() -> Self {
+        Self { who: Who::Anyone }
     }
 
     pub async fn authenticate(
@@ -45,12 +64,19 @@ impl ControlAuth {
         token: &BearerToken,
         now: SystemTime,
     ) -> Result<ControlPrincipal, ControlAuthError> {
-        let control = self.issuers.verify(token, now).await?;
+        let Who::Issuers { issuers, roles } = &self.who else {
+            return Ok(ControlPrincipal {
+                subject: OPEN_SUBJECT.to_owned(),
+                control: Attributes::default(),
+                role: ControlRole::Admin,
+            });
+        };
+        let control = issuers.verify(token, now).await?;
         let Some(AttributeValue::String(subject)) = control.get(SUBJECT_ATTRIBUTE).cloned() else {
             return Err(ControlAuthError::MissingSubject);
         };
         let role: ControlRole =
-            self.roles
+            roles
                 .resolve(&control, now)
                 .ok_or_else(|| ControlAuthError::NoRole {
                     subject: subject.clone(),
