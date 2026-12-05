@@ -15,7 +15,7 @@ use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use crate::config_options::{ADMIN_SUBJECT, OptionsError};
+use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
 use crate::node::{Launch, Node, StartError};
 use crate::node_config::{
@@ -168,6 +168,29 @@ impl Cluster {
         let node = Node::start(&self.launch, self.redis.url()).await?;
         self.nodes.push(node);
         Ok(self.nodes.len() - 1)
+    }
+
+    /// Replaces the node at `index` with one started on `signing_keys`, as a rolling restart onto a new key set
+    /// does: the old node is asked to drain and must exit zero before the new one starts. Every node started
+    /// from now on gets the same keys.
+    pub async fn restart_node_with_keys(
+        &mut self,
+        index: usize,
+        signing_keys: Vec<SigningKey>,
+    ) -> Result<(), ClusterError> {
+        self.node(index).terminate()?;
+        let drain_timeout = self.launch.timing.drain_timeout;
+        let exit = self.nodes[index]
+            .exited_within(drain_timeout + GRACE)
+            .await?;
+        if exit.code() != Some(0) {
+            return Err(ClusterError::Io(std::io::Error::other(format!(
+                "the node drained and exited with {exit}"
+            ))));
+        }
+        self.launch.extra.options.signing_keys = signing_keys;
+        self.nodes[index] = Node::start(&self.launch, self.redis.url()).await?;
+        Ok(())
     }
 
     /// The timing every node of the cluster was started with.
