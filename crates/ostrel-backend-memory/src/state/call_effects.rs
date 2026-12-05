@@ -1,4 +1,4 @@
-use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind, QueueGroup};
+use ostrel_backend::types::{CallState, Channel, Event, ExpiryKind};
 use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
 
 use super::State;
@@ -107,6 +107,7 @@ impl State {
         }
         for ended in &effects.ended {
             self.remove_attempt_entries(ended, &ATTEMPT_ENTRIES);
+            self.places.leave(ended);
         }
         for notice in effects.cancels {
             self.notifications.publish(
@@ -159,7 +160,7 @@ impl State {
             attempt_entry(ExpiryKind::Queue, &invocation.attempt_ref),
             expires_at,
         );
-        let group = QueueGroup::Group(invocation.group.clone());
+        let group = invocation.group.clone();
         self.notifications.publish(
             &Channel::Queue {
                 op: invocation.op.clone(),
@@ -171,7 +172,7 @@ impl State {
             },
         );
         self.queues
-            .enqueue(invocation, expires_at, None, enqueued_at);
+            .enqueue(invocation, expires_at, None, None, enqueued_at);
     }
 
     fn remove_attempt_entries(&mut self, attempt_ref: &AttemptRef, kinds: &[ExpiryKind]) {

@@ -2,14 +2,11 @@ use std::collections::VecDeque;
 use std::sync::Mutex as TestMutex;
 use std::time::Duration;
 
-use std::collections::HashMap;
-
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{DedupRecordState, QuotaCheck, ResolveReason, ResolveTarget, Target};
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 
 use super::*;
 use crate::UnsupportedFeature;
@@ -238,21 +235,10 @@ async fn admitting_a_call_beyond_the_core_loop_fails_naming_the_unsupported_feat
         change(call.record.policy.as_mut().unwrap());
         call
     };
-    let beyond = [
-        (
-            with_policy(|policy| {
-                policy.group_max_in_flight = Some(GroupLimits {
-                    default_limit: None,
-                    per_group: HashMap::from([("default".to_owned(), 1)]),
-                });
-            }),
-            UnsupportedFeature::GroupMaxInFlight,
-        ),
-        (
-            with_policy(|policy| policy.dispatch = Dispatch::Broadcast.into()),
-            UnsupportedFeature::Broadcast,
-        ),
-    ];
+    let beyond = [(
+        with_policy(|policy| policy.dispatch = Dispatch::Broadcast.into()),
+        UnsupportedFeature::Broadcast,
+    )];
 
     for (call, feature) in beyond {
         let error = backend.admit(call.clone()).await.unwrap_err();
@@ -263,25 +249,23 @@ async fn admitting_a_call_beyond_the_core_loop_fails_naming_the_unsupported_feat
 }
 
 #[tokio::test]
-async fn dispatching_beyond_the_core_loop_fails_naming_the_unsupported_feature() {
+async fn a_dispatch_to_the_unassigned_queue_is_applied() {
     let (backend, _clock) = manual_clock_backend();
     let call = new_call(&create(), ts(5_000));
     backend.admit(call.clone()).await.unwrap();
-    let beyond = [(
-        DispatchSpec {
-            target: Target::Unassigned {
-                allowed_groups: None,
-            },
-            ..dispatch_to("default", ts(3_000))
+    let spec = DispatchSpec {
+        target: Target::Unassigned {
+            allowed_groups: None,
         },
-        UnsupportedFeature::UnassignedQueue,
-    )];
+        ..dispatch_to("default", ts(3_000))
+    };
 
-    for (spec, feature) in beyond {
-        let error = backend.dispatch(&call.call_id, spec).await.unwrap_err();
+    let dispatched = backend.dispatch(&call.call_id, spec).await.unwrap();
 
-        assert_eq!(unsupported_feature(&error), Some(feature), "{error:?}");
-    }
+    assert!(
+        matches!(dispatched, Transition::Applied(_)),
+        "{dispatched:?}"
+    );
 }
 
 #[tokio::test]

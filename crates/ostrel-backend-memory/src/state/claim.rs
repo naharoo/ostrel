@@ -10,7 +10,7 @@ use ostrel_proto::identifiers::{AttemptRef, Ts};
 use super::State;
 use super::claim_replays::ClaimReplayError;
 use super::expiry::attempt_entry;
-use super::queues::QueuedInvocation;
+use super::queues::{QueuedInvocation, Taker};
 use super::time::{TtlError, due_after, expires_at};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -76,19 +76,47 @@ impl State {
         Ok(invocations)
     }
 
+    /// Starts the attempts of up to `max` invocations the registration's group may take, in rounds of one
+    /// invocation per op: each attempt that starts enters its op's place set of the group before the next round
+    /// asks whether the group has room, so a limit is never passed by what one claim takes.
     fn claim_for(&mut self, claimer: &Claimer<'_>, max: NonZeroU32) -> Vec<Invocation> {
         let registration = claimer.registration;
-        self.queues
-            .take(
-                &registration.ops,
-                &registration.group,
-                &claimer.request.session_id,
-                max,
-                claimer.now,
-            )
-            .into_iter()
-            .map(|queued| self.start_attempt(claimer, queued))
-            .collect()
+        let group = &registration.group;
+        let now = claimer.now;
+        let room = usize::try_from(max.get()).unwrap_or(usize::MAX);
+        let calls = &self.calls;
+        for op in &registration.ops {
+            self.places
+                .prune(op, group, |attempt| calls.holds_group_place(attempt, now));
+        }
+        let taker = Taker {
+            ops: &registration.ops,
+            group,
+            session: &claimer.request.session_id,
+            now,
+        };
+        let mut started = Vec::new();
+        while started.len() < room {
+            let calls = &self.calls;
+            let places = &self.places;
+            let round = self
+                .queues
+                .take_round(&taker, room - started.len(), |op, attempt| {
+                    let Some(limit) = calls.group_limit(&attempt.call_id, group) else {
+                        return true;
+                    };
+                    let running =
+                        places.running(op, group, |held| calls.holds_group_place(held, now));
+                    u32::try_from(running).is_ok_and(|running| running < limit.get())
+                });
+            if round.is_empty() {
+                break;
+            }
+            for queued in round {
+                started.push(self.start_attempt(claimer, queued));
+            }
+        }
+        started
     }
 
     #[expect(
@@ -99,7 +127,7 @@ impl State {
         let attempt_ref = queued.attempt_ref;
         let attempt = AttemptRecord {
             attempt: attempt_ref.attempt,
-            group: queued.group,
+            group: claimer.registration.group.clone(),
             reg_id: claimer.registration.reg_id,
             session_id: claimer.request.session_id.clone(),
             node_id: claimer.request.node_id,
@@ -132,6 +160,11 @@ impl State {
             ExpiryKind::Progress,
             &attempt_ref,
             timer_due(started.progress_interval),
+        );
+        self.places.enter(
+            queued.op,
+            claimer.registration.group.clone(),
+            attempt_ref.clone(),
         );
         self.publish_call_changed(attempt_ref.call_id, CallState::Running);
         started.invocation

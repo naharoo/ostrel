@@ -1,5 +1,5 @@
 use ostrel_backend::types::{
-    CallState, Channel, DispatchSpec, Event, ExpiryKind, QueueGroup, Transition,
+    CallState, Channel, DispatchSpec, Event, ExpiryKind, Target, Transition,
 };
 use ostrel_proto::identifiers::{CallId, Ts};
 
@@ -29,7 +29,7 @@ impl State {
             attempt_entry(ExpiryKind::Queue, &invocation.attempt_ref),
             spec.queue_expires_at,
         );
-        let queue_group = QueueGroup::Group(invocation.group.clone());
+        let queue_group = invocation.group.clone();
         self.notifications.publish(
             &Channel::Queue {
                 op: invocation.op.clone(),
@@ -41,10 +41,15 @@ impl State {
             },
         );
         self.publish_call_changed(*call_id, CallState::Queued);
+        let allowed_groups = match &spec.target {
+            Target::Unassigned { allowed_groups } => allowed_groups.clone(),
+            Target::Group { .. } | Target::Broadcast { .. } => None,
+        };
         self.queues.enqueue(
             invocation,
             spec.queue_expires_at,
             spec.avoid_session.clone(),
+            allowed_groups,
             now,
         );
         Ok(self

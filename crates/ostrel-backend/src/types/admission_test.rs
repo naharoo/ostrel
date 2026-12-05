@@ -6,6 +6,7 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::*;
+use crate::BackendError;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
 use std::num::NonZeroU32;
@@ -66,6 +67,7 @@ fn a_valid_call_is_parsed_into_the_values_the_backend_uses() {
             quotas: Vec::new(),
             pinned_group: None,
             dedup: None,
+            group_limits: GroupLimits::default(),
         }
     );
 }
@@ -209,19 +211,61 @@ fn a_zero_progress_interval_is_rejected_naming_the_timer() {
 }
 
 #[test]
-fn a_call_with_a_group_limit_is_rejected_naming_the_feature_it_needs() {
+fn a_call_with_group_limits_carries_them_parsed() {
     let mut call = call();
     call.record.policy.as_mut().unwrap().group_max_in_flight = Some(policy_snapshot::GroupLimits {
         default_limit: Some(2),
+        per_group: std::collections::HashMap::from([("blue".to_owned(), 1)]),
+    });
+
+    let validated = ValidatedCall::try_from(&call).unwrap();
+
+    assert_eq!(
+        validated.group_limits,
+        GroupLimits::parse(
+            call.record
+                .policy
+                .as_ref()
+                .unwrap()
+                .group_max_in_flight
+                .as_ref()
+        )
+        .unwrap()
+    );
+    assert!(!validated.group_limits.is_unlimited());
+}
+
+#[test]
+fn a_call_without_group_limits_is_unlimited() {
+    assert!(
+        ValidatedCall::try_from(&call())
+            .unwrap()
+            .group_limits
+            .is_unlimited()
+    );
+}
+
+#[test]
+fn a_group_limit_that_cannot_be_enforced_is_rejected_naming_it() {
+    let mut call = call();
+    call.record.policy.as_mut().unwrap().group_max_in_flight = Some(policy_snapshot::GroupLimits {
+        default_limit: Some(0),
         per_group: std::collections::HashMap::new(),
     });
 
     assert_eq!(
         ValidatedCall::try_from(&call),
-        Err(CallRecordError::Unsupported {
+        Err(CallRecordError::GroupLimits {
             call_id: call.call_id,
-            feature: UnsupportedFeature::GroupMaxInFlight,
+            error: GroupLimitsError::ZeroDefault,
         })
+    );
+    assert_eq!(
+        BackendError::from(ValidatedCall::try_from(&call).unwrap_err()).to_string(),
+        format!(
+            "backend rejected the request as invalid: the policy snapshot of call {} has group limits that cannot be enforced: the default group limit is zero, which would let no attempt run",
+            call.call_id
+        )
     );
 }
 

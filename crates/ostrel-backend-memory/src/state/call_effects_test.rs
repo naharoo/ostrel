@@ -1,3 +1,4 @@
+use ostrel_backend::types::QueueGroup;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{Channel, Event, ExpiryKind, ExpirySubject};
@@ -51,11 +52,13 @@ fn dequeuing_deletes_the_invocation_and_its_queue_entry() {
     let call_id = CallId::generate();
     let queued = QueuedInvocation {
         op: create(),
-        group: group("default"),
+        group: QueueGroup::Group(group("default")),
         attempt_ref: attempt(call_id, 1),
     };
     let mut state = State::default();
-    state.queues.enqueue(queued.clone(), ts(500), None, ts(0));
+    state
+        .queues
+        .enqueue(queued.clone(), ts(500), None, None, ts(0));
     state.expiry.schedule(
         attempt_entry(ExpiryKind::Queue, &queued.attempt_ref),
         ts(100),

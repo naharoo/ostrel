@@ -259,3 +259,20 @@ fn a_continuation_names_its_time_and_refuses_one_beyond_the_range() {
         );
     }
 }
+
+#[test]
+fn a_time_is_in_the_range_up_to_its_end_and_not_after() {
+    let at = |micros: i64| Ts::try_from(micros).unwrap();
+    let beyond = at(MAX_BACKEND_TIME_MICROS + 1);
+
+    assert_eq!(check_time_range(at(0)), Ok(()));
+    assert_eq!(check_time_range(at(MAX_BACKEND_TIME_MICROS)), Ok(()));
+    assert_eq!(
+        check_time_range(beyond),
+        Err(BeyondTimeRange { at: beyond })
+    );
+    assert_eq!(
+        BeyondTimeRange { at: beyond }.to_string(),
+        format!("the time {beyond} is beyond the backend time range")
+    );
+}

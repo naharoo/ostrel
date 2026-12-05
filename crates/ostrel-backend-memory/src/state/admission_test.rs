@@ -120,7 +120,7 @@ fn a_rejected_call_schedules_nothing() {
 
 #[test]
 fn admission_errors_keep_the_backend_error_of_their_cause() {
-    let call_id = ostrel_proto::identifiers::CallId::generate();
+    let call_id = CallId::generate();
 
     let grace = BackendError::from(AdmitError::DispatchGrace(TtlError::Zero));
     let reused = BackendError::from(AdmitError::Call(AdmitCallError::Reused { call_id }));

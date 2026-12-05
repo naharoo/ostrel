@@ -14,6 +14,7 @@ mod contracts;
 mod dedup;
 mod dispatch;
 mod expiry;
+mod group_places;
 mod layout;
 mod membership;
 mod nodes;
@@ -36,6 +37,7 @@ use dedup::DedupState;
 pub(crate) use dedup::RecordKey;
 use expiry::ExpiryState;
 pub(crate) use expiry::node_lease;
+use group_places::GroupPlacesState;
 use layout::LayoutState;
 use membership::MembershipState;
 use nodes::NodesState;
@@ -57,6 +59,7 @@ pub(crate) struct State {
     pub(crate) dedup: DedupState,
     pub(crate) quotas: QuotasState,
     pub(crate) queues: QueuesState,
+    pub(crate) places: GroupPlacesState,
     pub(crate) claim_replays: ClaimReplaysState,
     pub(crate) expiry: ExpiryState,
     pub(crate) notifications: NotificationsState,
