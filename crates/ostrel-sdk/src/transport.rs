@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use futures_core::Stream;
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
@@ -31,6 +32,9 @@ const DETACHES: usize = 1;
 /// How many frames a responder's session holds that the connection has not carried yet. A responder writes
 /// a few frames a heartbeat, so a node that lets this many pile up has stopped reading.
 const SESSION_FRAMES: usize = 256;
+/// How long one request to the token endpoint may take. A responder's session goes on serving while one is
+/// outstanding, and a caller's rpc waits for it, so an endpoint that never answers must end as unreachable.
+pub(crate) const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 const AUTHORIZATION: &str = "authorization";
 const SDK: &str = "ostrel-sdk";
@@ -281,6 +285,7 @@ fn ask_endpoint(endpoint: &Endpoint) -> AskForToken {
 
 async fn post(endpoint: &str, form: &TokenForm) -> Result<EndpointAnswer, TokenError> {
     let client = reqwest::Client::builder()
+        .timeout(TOKEN_REQUEST_TIMEOUT)
         .build()
         .map_err(TokenError::endpoint_unreachable)?;
     let answer = client

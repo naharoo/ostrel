@@ -23,12 +23,26 @@ use crate::responder::frames::{
 use crate::responder::registrations::{ChargeError, Registrations};
 use crate::responder::reported::Failed;
 use crate::responder::serve::ServeError;
-use crate::token::AccessToken;
+use crate::token::{AccessToken, TokenError};
 
 /// The capability a node lists when it takes the progress a handler reports.
 const PROGRESS: &str = "progress";
 /// The capability a node lists when it re-binds a reconnecting responder's registrations.
 const RESUME: &str = "resume";
+
+/// A request for the client's current token that the Session has started and not yet seen answered. The
+/// Session goes on serving while it is outstanding, since the token endpoint may be slow or down.
+type TokenFetch = Pin<Box<dyn Future<Output = Result<AccessToken, TokenError>> + Send>>;
+
+/// Completes with the answer of the outstanding fetch, if there is one, and waits otherwise.
+async fn fetched(fetch: &mut Option<TokenFetch>) -> Result<AccessToken, TokenError> {
+    let Some(outstanding) = fetch.as_mut() else {
+        return std::future::pending().await;
+    };
+    let token = outstanding.await;
+    *fetch = None;
+    token
+}
 
 /// A requested shutdown of the responder, which completes once.
 pub(crate) struct Shutdown {
@@ -316,6 +330,7 @@ impl Responder {
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let wake = self.attempts.progress_wake();
         let mut authenticated_with = self.gateway.current_token().await.ok();
+        let mut renewal: Option<TokenFetch> = None;
         loop {
             if live.draining.is_none()
                 && let Some(asked) = shutdown.requested_at()
@@ -339,7 +354,14 @@ impl Responder {
                     self.handle(served, &mut live)?;
                 }
                 _finished = self.attempts.finish_next() => {}
-                _tick = beat.tick() => self.beat(&mut live, &mut authenticated_with).await?,
+                _tick = beat.tick() => {
+                    self.beat(&live)?;
+                    renewal.get_or_insert_with(|| {
+                        let gateway = Arc::clone(&self.gateway);
+                        Box::pin(async move { gateway.current_token().await })
+                    });
+                }
+                token = fetched(&mut renewal) => Self::reauthenticate(token, &live, &mut authenticated_with)?,
                 () = sleep_until(progress_due.unwrap_or_else(Instant::now)), if progress_due.is_some() => {}
                 () = wake.notified() => {}
                 () = shutdown.requested(), if live.draining.is_none() => {}
@@ -405,18 +427,25 @@ impl Responder {
         deregistered.err().unwrap_or(Ended::Drained)
     }
 
-    async fn beat(
-        &mut self,
-        live: &mut Live,
-        authenticated_with: &mut Option<AccessToken>,
-    ) -> Result<(), Ended> {
+    fn beat(&mut self, live: &Live) -> Result<(), Ended> {
         let silent = live.last_heard.elapsed();
         if silent >= live.welcomed.lease_ttl() {
             return Err(Ended::Broken(Broken::Silent {
                 without_a_frame: silent,
             }));
         }
-        match self.gateway.current_token().await {
+        self.attempts.retry_due();
+        live.link
+            .send(frames::heartbeat(&self.attempts.in_flight()))
+    }
+
+    /// Tells the node of a token the client renewed since the Session was authenticated.
+    fn reauthenticate(
+        token: Result<AccessToken, TokenError>,
+        live: &Live,
+        authenticated_with: &mut Option<AccessToken>,
+    ) -> Result<(), Ended> {
+        match token {
             Ok(token) if authenticated_with.as_ref() != Some(&token) => {
                 live.link.send(frames::reauth(&token))?;
                 *authenticated_with = Some(token);
@@ -424,9 +453,7 @@ impl Responder {
             Ok(_still_fresh) => {}
             Err(error) => tracing::warn!("the session could not be re-authenticated: {error}"),
         }
-        self.attempts.retry_due();
-        live.link
-            .send(frames::heartbeat(&self.attempts.in_flight()))
+        Ok(())
     }
 
     fn handle(&mut self, served: Served, live: &mut Live) -> Result<(), Ended> {
