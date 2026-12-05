@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package acme.warned.v1;
+
+import "ostrel/options.proto";
+
+message CreateRequest {
+  string sku = 1;
+}
+
+message CreateResponse {
+  string order_id = 1;
+}
+
+service Orders {
+  rpc Create(CreateRequest) returns (CreateResponse) {
+    option (ostrel.op) = { max_redeliveries: 2 };
+  }
+}

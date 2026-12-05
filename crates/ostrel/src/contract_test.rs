@@ -1,20 +1,48 @@
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::cli::ContractArgs;
 
 const PACKAGE: &str = "acme.orders.v1";
 
-/// A path only this test writes, so that two tests never share a file.
-fn scratch(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("ostrel-contract-{name}"))
+/// A directory only one test writes in, removed when the test ends, so that concurrent runs of the suite
+/// never share a file.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "ostrel-contract-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&directory).expect("the scratch directory is created");
+        Self(directory)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).expect("the scratch directory is removed");
+    }
 }
 
 fn contracts() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts")
+}
+
+fn warned_proto() -> PathBuf {
+    contracts().join("acme/warned/v1/warned.proto")
 }
 
 fn orders_proto() -> PathBuf {
@@ -43,7 +71,8 @@ fn proto_sources_are_compiled_into_a_descriptor_set_with_their_whole_closure() {
 fn a_descriptor_set_file_is_read_as_it_is() {
     let compiled =
         descriptor_set(&[orders_proto()], &proto_paths()).expect("the fixture's contract compiles");
-    let path = scratch("orders.binpb");
+    let scratch = Scratch::new();
+    let path = scratch.file("orders.binpb");
     std::fs::write(&path, &compiled).expect("the descriptor set is written");
 
     assert_eq!(
@@ -67,7 +96,8 @@ fn a_file_that_is_not_there_is_named_in_the_refusal() {
 
 #[test]
 fn a_file_that_is_neither_a_descriptor_set_nor_a_proto_source_is_refused() {
-    let path = scratch("not-a-descriptor-set.binpb");
+    let scratch = Scratch::new();
+    let path = scratch.file("not-a-descriptor-set.binpb");
     std::fs::write(&path, b"not a descriptor set at all").expect("the file is written");
 
     let error =
@@ -120,7 +150,10 @@ fn a_cluster_that_accepted_the_contract_answers_what_it_made_of_it() {
 
     assert_eq!(
         accepted(200, &answered).map_err(|refusal| refusal.to_string()),
-        Ok("revision 3 (sha256:abc): 1 op added".to_owned())
+        Ok(ContractAnswer {
+            line: "revision 3 (sha256:abc): 1 op added".to_owned(),
+            warnings: vec![],
+        })
     );
 }
 
@@ -136,7 +169,10 @@ fn a_cluster_that_only_checked_the_contract_names_no_revision() {
 
     assert_eq!(
         accepted(200, &answered).map_err(|refusal| refusal.to_string()),
-        Ok("sha256:abc: no change".to_owned())
+        Ok(ContractAnswer {
+            line: "sha256:abc: no change".to_owned(),
+            warnings: vec![],
+        })
     );
 }
 
@@ -175,10 +211,237 @@ fn a_cluster_that_answered_something_else_is_reported_with_its_status() {
     );
 }
 
+fn refusal_of(status: u16, answered: &Value) -> Option<String> {
+    accepted(status, answered)
+        .err()
+        .map(|refusal| refusal.to_string())
+}
+
+#[test]
+fn an_answer_that_says_not_ok_without_a_problem_to_report_is_unexpected_whatever_its_status() {
+    let answered = json!({"ok": false, "content_hash": "sha256:abc", "errors": [], "diff_summary": "x"});
+
+    assert_eq!(
+        refusal_of(200, &answered),
+        Some(format!("the control plane answered 200: {answered}"))
+    );
+}
+
+#[test]
+fn an_answer_that_says_not_ok_with_problems_reports_them_even_on_a_success_status() {
+    let answered = json!({
+        "ok": false,
+        "errors": [{"path": "acme.orders.v1", "code": "FIELD_DELETED", "message": "field 2 was deleted"}],
+    });
+
+    assert_eq!(
+        refusal_of(200, &answered),
+        Some("acme.orders.v1: FIELD_DELETED: field 2 was deleted".to_owned())
+    );
+}
+
+#[test]
+fn an_answer_with_an_error_status_is_unexpected_even_when_it_says_ok() {
+    let answered = json!({"ok": true, "content_hash": "sha256:abc", "diff_summary": "no change"});
+
+    assert_eq!(
+        refusal_of(502, &answered),
+        Some(format!("the control plane answered 502: {answered}"))
+    );
+}
+
+#[test]
+fn an_answer_without_the_ok_it_is_judged_by_is_unexpected() {
+    let answered = json!({"content_hash": "sha256:abc", "diff_summary": "no change"});
+
+    assert_eq!(
+        refusal_of(200, &answered),
+        Some(format!("the control plane answered 200: {answered}"))
+    );
+}
+
+#[test]
+fn an_ok_answer_without_a_content_hash_is_unexpected() {
+    let answered = json!({"ok": true, "diff_summary": "no change"});
+
+    assert_eq!(
+        refusal_of(200, &answered),
+        Some(format!("the control plane answered 200: {answered}"))
+    );
+}
+
+#[test]
+fn an_ok_answer_with_an_empty_content_hash_is_unexpected() {
+    let answered = json!({"ok": true, "content_hash": "", "diff_summary": "no change"});
+
+    assert_eq!(
+        refusal_of(200, &answered),
+        Some(format!("the control plane answered 200: {answered}"))
+    );
+}
+
+#[test]
+fn the_warnings_of_an_accepted_contract_are_answered_one_per_line_apart_from_the_summary() {
+    let answered = json!({
+        "ok": true,
+        "content_hash": "sha256:abc",
+        "warnings": [
+            {"path": "acme.orders.v1.Orders/Create#ostrel.op.max_redeliveries", "code": "REDELIVERIES_ALO_ONLY", "message": "ignored"},
+            {"path": "acme.orders.v1.M.id", "code": "string.prefix", "message": "ignored"},
+        ],
+        "diff_summary": "first revision",
+    });
+
+    assert_eq!(
+        accepted(200, &answered).map_err(|refusal| refusal.to_string()),
+        Ok(ContractAnswer {
+            line: "sha256:abc: first revision".to_owned(),
+            warnings: vec![
+                "warning: acme.orders.v1.Orders/Create#ostrel.op.max_redeliveries: REDELIVERIES_ALO_ONLY: ignored".to_owned(),
+                "warning: acme.orders.v1.M.id: string.prefix: ignored".to_owned(),
+            ],
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_cluster_that_answers_not_ok_with_a_success_status_is_refused_through_the_wire() {
+    let answered = json!({"ok": false, "content_hash": "", "errors": [], "warnings": []});
+    let reply = answered.clone();
+    let app = axum::Router::new().route(
+        CONTRACT_CHECK_PATH,
+        axum::routing::post(move || {
+            let reply = reply.clone();
+            async move { axum::Json(reply) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is bound");
+    let url = format!("http://{}", listener.local_addr().expect("a bound address"));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        through_control(
+            &url,
+            ContractEndpoint::Check,
+            PACKAGE,
+            &Bytes::new(),
+            PushMode::Normal,
+            "token",
+        ),
+    )
+    .await
+    .expect("the cluster answers within the bound")
+    .err()
+    .map(|refusal| refusal.to_string());
+
+    assert_eq!(
+        refused,
+        Some(format!("the control plane answered 200: {answered}"))
+    );
+}
+
+#[test]
+fn two_descriptor_sets_are_refused_as_such() {
+    let scratch = Scratch::new();
+    let compiled =
+        descriptor_set(&[orders_proto()], &proto_paths()).expect("the fixture's contract compiles");
+    let (one, other) = (scratch.file("one.binpb"), scratch.file("other.binpb"));
+    std::fs::write(&one, &compiled).expect("the descriptor set is written");
+    std::fs::write(&other, &compiled).expect("the descriptor set is written");
+
+    let error = descriptor_set(&[one, other], &[]).expect_err("only one set is read");
+
+    assert_eq!(
+        error.to_string(),
+        "a contract is read from one descriptor set, not from several"
+    );
+}
+
+#[test]
+fn a_descriptor_set_beside_proto_sources_is_refused_as_a_mix() {
+    let scratch = Scratch::new();
+    let compiled =
+        descriptor_set(&[orders_proto()], &proto_paths()).expect("the fixture's contract compiles");
+    let set = scratch.file("orders.binpb");
+    std::fs::write(&set, &compiled).expect("the descriptor set is written");
+
+    let error = descriptor_set(&[set, orders_proto()], &proto_paths())
+        .expect_err("sources and a set do not mix");
+
+    assert_eq!(
+        error.to_string(),
+        "a contract is read from `.proto` sources or from descriptor sets, never from both"
+    );
+}
+
+#[test]
+fn an_empty_descriptor_set_file_is_refused_where_it_is_read() {
+    let scratch = Scratch::new();
+    let path = scratch.file("empty.binpb");
+    std::fs::write(&path, b"").expect("the file is written");
+
+    let error = descriptor_set(std::slice::from_ref(&path), &[]).expect_err("it holds no file");
+
+    assert_eq!(
+        error.to_string(),
+        format!("`{}` is a descriptor set without any file", path.display())
+    );
+}
+
+#[test]
+fn no_file_at_all_is_refused() {
+    let error = descriptor_set(&[], &[]).expect_err("there is nothing to read");
+
+    assert_eq!(error.to_string(), "no contract file was given");
+}
+
+#[tokio::test]
+async fn the_warnings_of_an_offline_check_are_answered_apart_from_its_summary() {
+    let scratch = Scratch::new();
+    let compiled = descriptor_set(&[warned_proto()], &proto_paths()).expect("the contract compiles");
+
+    let answered = offline(
+        &config_path(&scratch),
+        "acme.warned.v1",
+        &compiled,
+        &nothing(),
+    )
+    .await
+    .expect("a warned contract still holds");
+
+    assert_eq!(
+        answered.warnings,
+        vec![
+            "warning: acme.warned.v1.Orders/Create#ostrel.op.max_redeliveries: REDELIVERIES_ALO_ONLY: `max_redeliveries` is ignored with `AT_MOST_ONCE` delivery".to_owned()
+        ]
+    );
+    assert!(answered.line.starts_with("sha256:"), "{}", answered.line);
+}
+
+#[test]
+fn a_cluster_url_is_required_to_reach_a_cluster() {
+    let args = ContractArgs {
+        package: PACKAGE.to_owned(),
+        files: vec![orders_proto()],
+        proto_paths: vec![],
+        offline: false,
+        control: None,
+    };
+
+    assert_eq!(
+        control_url(&args).map_err(|refusal| refusal.to_string()),
+        Err("a contract is checked against a cluster with --control, or against the config alone with --offline".to_owned())
+    );
+}
+
 #[tokio::test]
 async fn an_offline_check_validates_the_contract_against_the_config_alone() {
+    let scratch = Scratch::new();
     let checked = offline(
-        &config_path(),
+        &config_path(&scratch),
         PACKAGE,
         &descriptor_set(&[orders_proto()], &proto_paths()).expect("the contract compiles"),
         &nothing(),
@@ -187,15 +450,18 @@ async fn an_offline_check_validates_the_contract_against_the_config_alone() {
     .expect("the fixture's contract holds");
 
     assert!(
-        checked.starts_with("sha256:"),
-        "{checked} names the content hash the registry gave it"
+        checked.line.starts_with("sha256:"),
+        "{} names the content hash the registry gave it",
+        checked.line
     );
+    assert_eq!(checked.warnings, Vec::<String>::new());
 }
 
 #[tokio::test]
 async fn an_offline_check_refuses_a_contract_whose_package_is_not_the_one_it_names() {
+    let scratch = Scratch::new();
     let refused = offline(
-        &config_path(),
+        &config_path(&scratch),
         "acme.shipping.v1",
         &descriptor_set(&[orders_proto()], &proto_paths()).expect("the contract compiles"),
         &nothing(),
@@ -210,8 +476,8 @@ async fn an_offline_check_refuses_a_contract_whose_package_is_not_the_one_it_nam
     );
 }
 
-fn config_path() -> PathBuf {
-    let path = scratch("offline.yaml");
+fn config_path(scratch: &Scratch) -> PathBuf {
+    let path = scratch.file("offline.yaml");
     std::fs::write(
         &path,
         "\
