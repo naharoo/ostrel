@@ -44,6 +44,8 @@ The **current attempt** of a call/branch is the one whose number equals `current
 | retryable `APP_ERROR`, `Failed` | attempt outcome → [§13.3](13-retries-redelivery.md) via `next` (or pending outcome becomes final if the attempt is stopping) | recorded on that attempt only; no effect on the call/branch |
 | `Cancelled` (cancel ack) | if the attempt is stopping → pending outcome becomes final; otherwise treated as `RESPONDER_FAILED/UNREQUESTED_CANCEL` → [§13.3](13-retries-redelivery.md) | recorded on that attempt only |
 
+When a result wins while another attempt of the call/branch is still live, the Backend ends that attempt too, with outcome `CANCELLED` (executed `UNKNOWN`), sends its node a cancel with the reason `SUPERSEDED` and answers its next heartbeat `GONE`, in the same transition ([ADR 0104](../adr/0104-how-the-backend-applies-retries-redelivery-and-stopping-attempts.md)). A non-current attempt that ends at its `StopGrace` with no pending outcome ends with the outcome of what stopped it (`DEADLINE_EXCEEDED` for an attempt timeout, `RESPONDER_FAILED` for a progress timeout), executed `UNKNOWN`.
+
 "Pending outcome becomes final" is always governed by the completion rule of [§11.10](11-call-lifecycle.md) step 5: after **any** attempt ends (current or non-current), if the call/branch has a pending outcome and no live attempt remains, the pending outcome becomes final. Apart from that rule, lease expiry, cancel ack, failure or `StopGrace` expiry of a **non-current** attempt end only that attempt (no retry decision, no redelivery).
 
 Once a call/branch has a final result, later completions return `Completion::AlreadyCompleted` (SDK gets `ResultAck{accepted:false}` and discards) — **except an exact replay** of the completion that was accepted (same attempt ref and same result hash), which returns `Accepted` again (idempotency, [§19.1](19-backend-abstraction.md) rule 3).
@@ -51,6 +53,7 @@ Once a call/branch has a final result, later completions return `Completion::Alr
 ## 13.6 Redelivery (AT_LEAST_ONCE)
 
 - Trigger: the `ATTEMPT_LEASE` reaper claims an expired attempt lease of an `AT_LEAST_ONCE` call/branch.
+- The core tells the Backend with `resolve(AttemptLost, Next::Redeliver{…})`; the Backend keeps the counters of redeliveries and retries apart and counts the redelivered attempt in `attempts` ([ADR 0104](../adr/0104-how-the-backend-applies-retries-redelivery-and-stopping-attempts.md)).
 - Applies only to the **current** attempt (a non-current attempt's lease expiry ends only that attempt, [§13.5](13-retries-redelivery.md)).
 - If `redeliveries < max_redeliveries` and `now < deadline`: the attempt ends `RESPONDER_LOST`, a new attempt is enqueued **immediately** (no backoff) **in the same group** with queue expiry = **the call deadline** (`Next::Redeliver{queue_expires_at: deadline}`), so it waits in the backend for a replacement responder of that group for as long as the deadline allows (L28, L30); `redeliveries += 1`. The invocation carries the same idempotency key and the new attempt number.
 - Otherwise: fall through to retry evaluation ([§13.3](13-retries-redelivery.md) step 3) with `o = RESPONDER_LOST`.

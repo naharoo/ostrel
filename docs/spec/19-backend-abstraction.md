@@ -84,7 +84,8 @@ pub trait Backend: Send + Sync + 'static {
         // DispatchSpec{target, attempt, queue_expires_at, avoid_session, collect: Option<CollectRule>}
         // Target::Group{branch, group} | Unassigned{allowed_groups} | Broadcast{groups}
         // from BACKOFF the spec's attempt MUST equal the branch's current_attempt (already advanced by
-        // RetryAt/StopAndRetryAt); otherwise sets current_attempt = attempt.
+        // RetryAt/StopAndRetryAt), else the dispatch is Stale; otherwise sets current_attempt = attempt.
+        // `avoid_session`: a claim by that Session skips the invocation while it is younger than 1 s of Backend time
         // enqueues invocation(s), Queue expiry entries; removes Dispatch/Wait/RetryDue
         // entries; notifies queue channels
         // Transition::Applied(Moved) | Stale — a dispatch sent again finds the call queued already: Stale
@@ -101,7 +102,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
         // responder-produced result; rules of §13.5 (first-wins, attempt currency, stopping).
         // `next` = core-computed continuation if this result is a non-final current-attempt outcome:
-        // Next::Final | RetryAt(Ts). Completion::Accepted{is_final: bool, moved: Moved} | AlreadyCompleted | Gone
+        // Next::Final | RetryAt(Ts) | Redeliver{queue_expires_at}; Stop and StopAndRetryAt keep the attempt live and
+        // are Invalid. A winning result is final whatever `next` is; a non-current attempt's result ends only that
+        // attempt. Completion::Accepted{is_final: bool, moved: Moved} | AlreadyCompleted | Gone
         // an exact replay returns the original completion with moved.made = Replay
         // Every attempt-ending effect removes the attempt from the group in-flight set and its expiry entries.
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
@@ -112,7 +115,10 @@ pub trait Backend: Send + Sync + 'static {
         //   before its deadline, a WAITING call completes NO_RESPONDERS, executed NO; otherwise Stale
         //   QueueExpired carries the core's OVERLOADED or NO_RESPONDERS (§11.5 step 4), so `next` can depend on it
         //   + target (attempt ref or call/branch)
-        //   + Next::{Final, RetryAt, Redeliver{queue_expires_at}, Stop{pending_outcome}, StopAndRetryAt}
+        //   + Next::{Final, RetryAt, Redeliver{queue_expires_at}, Stop{pending_outcome}, StopAndRetryAt}; which a reason
+        //   takes is ADR 0104's table (AttemptLost/Fail of an attempt: Final, RetryAt, Redeliver; QueueExpired,
+        //   WaitExpired, Fail of a call: Final, RetryAt for a call that has claimed no attempt; AttemptTimedOut,
+        //   ProgressMissed: Stop, StopAndRetryAt; StopGraceExpired, Deadline: Final); any other pair is Invalid
         // Next::Stop / StopAndRetryAt put a running attempt into stopping (§11.10); a StopGrace entry is added
         // if the call's stored stop_grace is set. Ends of non-current attempts never trigger a retry decision or
         // redelivery; after ANY attempt end, if the branch has a pending outcome and no live attempt remains,

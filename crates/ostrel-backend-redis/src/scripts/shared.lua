@@ -584,7 +584,7 @@ local function enqueue_invocation(call, group, attempt, queue_expires_at, now, a
   -- Fixed-width ids sort as they were issued, so invocations enqueued at the same time are taken in order.
   local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
   redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', UNICAST, 'attempt', digits(attempt),
-    'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid', avoid or '')
+    'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid_session', avoid or '')
   redis.call('ZADD', keys.queue(call.op, group), now, inv_id)
   redis.call('ZADD', keys.expiry('Queue'), queue_expires_at, attempt_id(call.id, UNICAST, attempt))
   redis.call('HSET', call.key, 'state', 'QUEUED', branch_field(UNICAST, 'state'), 'QUEUED',
