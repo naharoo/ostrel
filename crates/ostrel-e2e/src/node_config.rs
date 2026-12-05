@@ -88,6 +88,8 @@ pub struct Extra {
     pub auth_lines: Vec<String>,
     /// Whole top-level sections appended at the end of the file.
     pub sections: Vec<String>,
+    /// The `--log-level` the node starts with, where a scenario needs more than the default.
+    pub log_level: Option<String>,
 }
 
 fn millis(duration: Duration) -> String {

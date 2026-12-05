@@ -13,6 +13,7 @@ mod contract_revisions;
 mod deadlines;
 mod drain;
 mod handler_errors;
+mod operations;
 mod options;
 mod payload_limits;
 mod raw;
@@ -22,6 +23,8 @@ mod relay;
 mod responder_drain;
 mod responders;
 mod result_replay;
+mod retention;
+
 mod session;
 mod shipping;
 mod support;

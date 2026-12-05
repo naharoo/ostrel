@@ -90,7 +90,9 @@ async fn a_node_that_ends_a_renewed_session_unauthenticated_a_second_time_ends_t
     );
     assert_eq!(
         responder.events.lines().last().map(String::as_str),
-        Some("the node refused the session Unauthenticated: the session is no longer authenticated")
+        Some(
+            "the node refused the session Unauthenticated: the session is no longer authenticated"
+        )
     );
     Ok(())
 }

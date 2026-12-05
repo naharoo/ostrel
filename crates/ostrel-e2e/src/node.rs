@@ -112,6 +112,9 @@ impl Node {
         let config_path = launch.dir.join(format!("node-{}.yaml", ports.data));
         std::fs::write(&config_path, config.render()).map_err(StartError::Config)?;
         let mut command = Command::new(&launch.binary);
+        if let Some(level) = &launch.extra.log_level {
+            command.arg("--log-level").arg(level);
+        }
         command
             .arg("--config")
             .arg(&config_path)
