@@ -8,6 +8,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel::contract::{ContractEndpoint, ContractRefused, through_control};
@@ -116,12 +117,12 @@ impl Node {
                 let _stopped = stopped.await;
             }))
         });
-        let reported = within("the node getting ready", PATIENCE, bound).await;
-        let Ok(reported) = reported else {
-            drop(stop);
-            return Err(StartError::Stalled(
-                reported.err().ok_or(StartError::Panicked)?,
-            ));
+        let reported = match within("the node getting ready", PATIENCE, bound).await {
+            Ok(reported) => reported,
+            Err(stalled) => {
+                drop(stop);
+                return Err(StartError::Stalled(stalled));
+            }
         };
         match reported {
             Ok(ports) => Self::ready(ports, stop, thread),
@@ -257,12 +258,35 @@ impl Node {
 }
 
 impl Drop for Node {
+    #[expect(
+        clippy::print_stderr,
+        reason = "a drop cannot return the stall, and panicking in it would hide the failure that dropped the node"
+    )]
     fn drop(&mut self) {
         drop(self.stop.take());
-        if let Some(thread) = self.thread.take() {
-            drop(thread.join());
+        if let Some(thread) = self.thread.take()
+            && let Err(stalled) = joined_within("the dropped node stopping", PATIENCE, thread)
+        {
+            eprintln!("{stalled}; its thread is left running");
         }
     }
+}
+
+/// The result of `thread`, or the stall naming `what` if it has not ended after `after`, in which case the
+/// thread is left running.
+fn joined_within<T: Send + 'static>(
+    what: &str,
+    after: Duration,
+    thread: JoinHandle<T>,
+) -> Result<std::thread::Result<T>, Stalled> {
+    let (ended, joined) = std::sync::mpsc::channel();
+    std::thread::spawn(move || drop(ended.send(thread.join())));
+    joined
+        .recv_timeout(after)
+        .map_err(|_unanswered| Stalled {
+            what: what.to_owned(),
+            after,
+        })
 }
 
 #[expect(
