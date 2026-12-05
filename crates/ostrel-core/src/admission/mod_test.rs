@@ -4,18 +4,22 @@ use std::time::Duration;
 
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Clock;
+use ostrel_backend::types::{
+    CallState, DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Target,
+};
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason, TraceContext,
 };
 use ostrel_registry::latest_revisions::LatestRevisions;
 
 use super::*;
+use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
-use crate::test_backend::{FakeBackend, FakeCall};
+use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
     BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults,
     backend_clock, cel_compiler, client_auth, config, create_order_payload, listener, local_clock,
@@ -894,5 +898,254 @@ async fn a_call_the_pipeline_refuses_is_not_timed() {
             CREATE
         ),
         None
+    );
+}
+
+fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
+    GroupInfo {
+        group: name.parse().unwrap(),
+        live_registrations,
+        advertised_credits,
+    }
+}
+
+fn dispatches_of(calls: Vec<FakeCall>) -> Vec<FakeCall> {
+    calls
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Dispatch { .. }))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    fixture.backend.take_calls();
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let queue_expires_at = Ts::try_from(admitted.admitted_at.unix_micros() + 5_000_000).unwrap();
+    let calls = fixture.backend.take_calls();
+    assert!(
+        matches!(calls.first(), Some(FakeCall::Admit(_))),
+        "{calls:?}"
+    );
+    assert_eq!(
+        calls.get(1..),
+        Some(
+            &[
+                FakeCall::Members { op: op(CREATE) },
+                FakeCall::Dispatch {
+                    call_id: admitted.call_id,
+                    spec: DispatchSpec {
+                        target: Target::Group {
+                            branch: Branch::Unicast,
+                            group: "eu".parse().unwrap(),
+                        },
+                        attempt: AttemptNumber::FIRST,
+                        queue_expires_at,
+                        avoid_session: None,
+                        collect: None,
+                    },
+                },
+            ][..]
+        )
+    );
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn an_admitted_call_without_a_responder_ends_no_responders_at_once() {
+    let fixture = fixture().await;
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Completed)
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .outcome_of(&admitted.call_id)
+            .map(|outcome| outcome.code),
+        Some(i32::from(OutcomeCode::NoResponders))
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(admitted.call_id)),
+        None,
+        "the dispatch took the call out of ADMITTED, which removes the watchdog entry"
+    );
+}
+
+#[tokio::test]
+async fn a_dispatch_that_fails_after_the_admission_leaves_the_call_to_the_watchdog_and_the_caller_accepted()
+ {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    fixture.backend.fail(FailingMethod::Members, 1);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted whatever the dispatch did");
+
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Admitted)
+    );
+    let (entry, _) = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(admitted.call_id))
+        .expect("the call keeps its watchdog entry");
+    let reaper = Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        &housekeeping(),
+        GroupDraw { below: &|_bound| 0 },
+    );
+    let dispatched = reaper
+        .dispatch_due(&entry, admitted.call_id)
+        .await
+        .expect("the watchdog dispatches the call the admitting node could not");
+    assert!(
+        matches!(dispatched, Dispatched::Queued { .. }),
+        "{dispatched:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_dispatch_the_backend_never_applied_leaves_the_admitted_call_to_the_watchdog() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    fixture
+        .backend
+        .script_dispatches([TransitionReply::NotExecuted]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted whatever the dispatch did");
+
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Admitted)
+    );
+    assert!(
+        fixture
+            .backend
+            .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(admitted.call_id))
+            .is_some(),
+        "the call keeps its watchdog entry"
+    );
+}
+
+#[tokio::test]
+async fn a_dispatch_the_backend_finds_stale_after_the_admission_is_not_tried_again() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    fixture.backend.script_dispatches([TransitionReply::Stale]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("a stale dispatch is not a failure");
+
+    assert_eq!(
+        dispatches_of(fixture.backend.take_calls()).len(),
+        1,
+        "{:?}",
+        admitted.call_id
+    );
+}
+
+#[tokio::test]
+async fn a_reaper_that_dispatches_a_call_its_admitting_node_dispatched_starts_no_second_invocation()
+{
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+    fixture.backend.take_calls();
+    let reaper = Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        &housekeeping(),
+        GroupDraw { below: &|_bound| 0 },
+    );
+
+    let dispatched = reaper
+        .dispatch(&DispatchableCall::admitted(&admitted).unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn the_watchdog_finds_nothing_to_do_for_a_call_its_admitting_node_dispatched() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+    fixture.backend.take_calls();
+    let entry = ExpiryId::try_from("entry-1").unwrap();
+    let reaper = Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        &housekeeping(),
+        GroupDraw { below: &|_bound| 0 },
+    );
+
+    let dispatched = reaper.dispatch_due(&entry, admitted.call_id).await.unwrap();
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: admitted.call_id
+            },
+            FakeCall::AckExpired {
+                kind: ExpiryKind::Dispatch,
+                ids: vec![entry],
+            },
+        ],
+        "one read and the acknowledgement of its entry, and no second dispatch"
     );
 }
