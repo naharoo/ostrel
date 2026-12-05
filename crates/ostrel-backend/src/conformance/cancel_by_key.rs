@@ -436,16 +436,13 @@ async fn parallel_cancels_make_one_cancel<F: BackendFactory>(
     .await;
     let mut made = Vec::new();
     for answer in answers {
-        match answer? {
-            CancelResult::Stopping { call_id, moved } if call_id == running.call_id() => {
-                made.push(moved.made);
-            }
-            other => {
-                return Err(ConformanceError::Backend(BackendError::Invalid {
-                    detail: format!("a racing cancel by key did not stop the call: {other:?}"),
-                }));
-            }
-        }
+        let CancelResult::Stopping { call_id, moved } = answer? else {
+            return Err(ConformanceError::Setup {
+                what: "a racing cancel by key stops the running call",
+            });
+        };
+        assert_eq!(call_id, running.call_id());
+        made.push(moved.made);
     }
     assert_eq!(
         made.iter().filter(|made| **made == Made::New).count(),

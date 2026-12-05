@@ -59,7 +59,7 @@ impl<'r> Cancelling<'r> {
 
     /// Reads `not_found`, or `stopping` or `finished` with the call, what the call's outcome is if it is
     /// finished, and what the cancel moved.
-    pub(crate) fn result(&self, reply: Value) -> Result<CancelResult> {
+    pub(crate) fn result(reply: Value) -> Result<CancelResult> {
         let mut reply = Fields::new(ScriptName::Cancel, reply)?;
         let tag = reply.text()?;
         let result = match tag.as_str() {

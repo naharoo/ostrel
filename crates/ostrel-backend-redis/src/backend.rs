@@ -329,7 +329,7 @@ impl Backend for RedisBackend {
 
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult> {
         let cancelling = Cancelling::new(&s, &c)?;
-        cancelling.result(self.run(ScriptName::Cancel, &cancelling.args()).await?)
+        Cancelling::result(self.run(ScriptName::Cancel, &cancelling.args()).await?)
     }
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
