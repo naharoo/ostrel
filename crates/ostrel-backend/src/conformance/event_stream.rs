@@ -379,6 +379,29 @@ pub async fn f186_a_retry_and_a_redelivery_publish_each_state_they_put_the_call_
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
+    a_retry_publishes_backoff_and_its_dispatch(factory).await?;
+    a_redelivery_publishes_the_queue_it_returns_to(factory).await
+}
+
+/// Asserts that the call went back to the queue of its group: `QUEUED` on the call and `Enqueued` on the queue.
+async fn assert_queued_again(
+    calls: &mut EventStream,
+    queue_events: &mut EventStream,
+    call_id: CallId,
+    what: &str,
+) -> Result<(), ConformanceError> {
+    assert_changes(calls, call_id, &[CallState::Queued], what).await?;
+    assert_eq!(
+        next_event(queue_events).await?,
+        enqueued(&create(), GROUP),
+        "{what}: the group's queue learns of the invocation"
+    );
+    Ok(())
+}
+
+async fn a_retry_publishes_backoff_and_its_dispatch<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = new_call(&create(), conformance_start());
@@ -391,17 +414,8 @@ pub async fn f186_a_retry_and_a_redelivery_publish_each_state_they_put_the_call_
         }])
         .await?;
     let running = run(&fixture, call).await?;
-    assert_changes(
-        &mut calls,
-        call_id,
-        &[CallState::Queued, CallState::Running],
-        "dispatching and claiming",
-    )
-    .await?;
-    assert_eq!(
-        next_event(&mut queue_events).await?,
-        enqueued(&create(), GROUP)
-    );
+    assert_queued_again(&mut calls, &mut queue_events, call_id, "dispatching").await?;
+    assert_changes(&mut calls, call_id, &[CallState::Running], "claiming").await?;
 
     let retry_at = later(conformance_start(), Duration::from_secs(2));
     backend
@@ -432,19 +446,13 @@ pub async fn f186_a_retry_and_a_redelivery_publish_each_state_they_put_the_call_
         matches!(dispatched, Transition::Applied(_)),
         "{dispatched:?}"
     );
-    assert_changes(
+    assert_queued_again(
         &mut calls,
+        &mut queue_events,
         call_id,
-        &[CallState::Queued],
         "the dispatch of the retry",
     )
     .await?;
-    assert_eq!(
-        next_event(&mut queue_events).await?,
-        enqueued(&create(), GROUP),
-        "the retry is announced to the group's queue"
-    );
-
     let second = claim_one(backend, &running.responder, "second", ATTEMPT_LEASE_TTL)
         .await?
         .ok_or(ConformanceError::Setup {
@@ -454,33 +462,56 @@ pub async fn f186_a_retry_and_a_redelivery_publish_each_state_they_put_the_call_
         &mut calls,
         call_id,
         &[CallState::Running],
-        "the claim of the retry",
+        "claiming the retry",
     )
     .await?;
+    backend
+        .complete(&second.attempt_ref, ok_result("done"), Next::Final)
+        .await?;
+    assert_changes(
+        &mut calls,
+        call_id,
+        &[CallState::Completed],
+        "the end of the call",
+    )
+    .await
+}
+
+async fn a_redelivery_publishes_the_queue_it_returns_to<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = new_call(&create(), conformance_start());
+    let call_id = call.call_id;
+    let mut calls = backend.subscribe(&[Channel::Call(call_id)]).await?;
+    let mut queue_events = backend
+        .subscribe(&[Channel::Queue {
+            op: create(),
+            group: QueueGroup::Group(group(GROUP)),
+        }])
+        .await?;
+    let running = run(&fixture, call).await?;
+    assert_queued_again(&mut calls, &mut queue_events, call_id, "dispatching").await?;
+    assert_changes(&mut calls, call_id, &[CallState::Running], "claiming").await?;
 
     backend
         .complete(
-            &second.attempt_ref,
+            &running.attempt(),
             super::scenarios::app_error(true),
             Next::Redeliver {
                 queue_expires_at: running.call.deadline,
             },
         )
         .await?;
-    assert_changes(
+    assert_queued_again(
         &mut calls,
+        &mut queue_events,
         call_id,
-        &[CallState::Queued],
         "a redelivery puts the call back in the queue",
     )
     .await?;
-    assert_eq!(
-        next_event(&mut queue_events).await?,
-        enqueued(&create(), GROUP),
-        "the redelivery is announced to the group's queue"
-    );
-
-    let third = claim_one(backend, &running.responder, "third", ATTEMPT_LEASE_TTL)
+    let again = claim_one(backend, &running.responder, "again", ATTEMPT_LEASE_TTL)
         .await?
         .ok_or(ConformanceError::Setup {
             what: "the responder claims the redelivery",
@@ -489,11 +520,11 @@ pub async fn f186_a_retry_and_a_redelivery_publish_each_state_they_put_the_call_
         &mut calls,
         call_id,
         &[CallState::Running],
-        "the claim of the redelivery",
+        "claiming the redelivery",
     )
     .await?;
     backend
-        .complete(&third.attempt_ref, ok_result("done"), Next::Final)
+        .complete(&again.attempt_ref, ok_result("done"), Next::Final)
         .await?;
     assert_changes(
         &mut calls,
@@ -566,9 +597,16 @@ pub async fn f188_waiting_and_the_unassigned_queue_publish_the_changes_they_make
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
+    a_responder_that_appears_takes_a_waiting_call(factory).await?;
+    the_end_of_a_wait_completes_its_call(factory).await?;
+    the_unassigned_queue_announces_its_invocation(factory).await
+}
+
+async fn a_responder_that_appears_takes_a_waiting_call<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-
     let waiting = new_call(&create(), conformance_start());
     let waiting_id = waiting.call_id;
     let mut waiting_events = backend.subscribe(&[Channel::Call(waiting_id)]).await?;
@@ -606,7 +644,14 @@ pub async fn f188_waiting_and_the_unassigned_queue_publish_the_changes_they_make
         enqueued(&create(), GROUP),
         "the group's queue learns of the call that stopped waiting"
     );
+    Ok(())
+}
 
+async fn the_end_of_a_wait_completes_its_call<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
     let expiring = new_call(&create(), conformance_start());
     let expiring_id = expiring.call_id;
     let mut expiring_events = backend.subscribe(&[Channel::Call(expiring_id)]).await?;
@@ -631,7 +676,12 @@ pub async fn f188_waiting_and_the_unassigned_queue_publish_the_changes_they_make
         "the end of a wait",
     )
     .await?;
+    Ok(())
+}
 
+async fn the_unassigned_queue_announces_its_invocation<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let assigned = new_call(&create(), conformance_start());
