@@ -77,6 +77,16 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 | A runtime version check | A stub declares the runtime range it needs, and `ostrel-sdk` has nothing that checks it. |
 | Instance labels per registration | [§18.3](spec/18-responders.md) makes labels part of a registration, and the wire carries them only in the `Hello`, so the labels of a responder's registrations are merged into one set and a label two of them declare is refused. [ADR 0087](adr/0087-one-session-for-every-contract-a-responder-serves.md). |
 
+## Scenarios of the first milestone that are not written
+
+| Item | What is missing, and why it waits |
+|---|---|
+| A drain longer than a node's lease | A node closes every Session and call stream at the start of a drain, so the drain lasts as long as the slowest open connection, and no client the harness has keeps one open: an idle connection, a Session and a call stream all end at once. Streaming calls ([M3](#m3-streaming)) are the first thing that can hold a drain open. |
+| A user token on the data plane | The data plane answers a user token as unsupported until users exist ([M4](#m4-external-edge-and-users)); the scenario of what the caller is told comes with them. |
+| The rate limit of the token endpoint | It has no config key (see the table of gaps below), so a scenario can pin that it exists, not its number. |
+| A half-open link of a caller or a Session | The SDK's reconnect on missed `Keepalive` frames and missed `HeartbeatAck`s needs a relay that stops forwarding without closing, which `Proxy::swallow` does, and shrunk intervals; neither scenario is written. |
+| A duplicate `reg_ref` on one Session | What a node answers to two registrations with one reference is not pinned. |
+
 ## Smaller items
 
 | Item | What is left |
