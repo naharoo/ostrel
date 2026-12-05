@@ -6,11 +6,12 @@ use ostrel_e2e::cluster::{ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_e2e::warehouse::Behaviour;
+use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{
-    Test, accepted, cluster_serving_contracts, cluster_with, failed, issue_call, options,
+    Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of, issue_call,
+    options,
 };
 
 const LONG_DEADLINE: Duration = Duration::from_mins(20);
@@ -73,5 +74,50 @@ async fn a_cluster_that_did_not_ask_for_a_manual_clock_refuses_to_advance_one() 
         matches!(advanced, Err(ClusterError::NoManualClock)),
         "{advanced:?}"
     );
+    Ok(())
+}
+
+const CALL_TIMEOUT: Duration = Duration::from_mins(1);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_admitted_right_after_an_advance_longer_than_its_timeout_gets_a_deadline_in_the_new_time_and_ends_ok()
+-> Test {
+    let cluster = cluster_with(manual_clock(2)).await?;
+    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+
+    cluster.advance_clock(CALL_TIMEOUT * 20)?;
+    let handle = accepted(&caller, issue_call("o-after-advance", CALL_TIMEOUT)?).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(invoice_of(completion)?, invoice_number("o-after-advance"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deadline_computed_before_an_advance_expires_right_after_it_and_one_computed_after_it_does_not()
+-> Test {
+    let cluster = cluster_with(manual_clock(2)).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let held = Behaviour::Hang.order_id("before");
+    let before = accepted(&caller, issue_call(&held, CALL_TIMEOUT)?).await?;
+    responder
+        .event("the handler starting", &format!("started {held}"), GRACE)
+        .await?;
+
+    cluster.advance_clock(CALL_TIMEOUT + Duration::from_secs(1))?;
+    let after = accepted(&caller, issue_call("o-after", CALL_TIMEOUT)?).await?;
+    let expired = bounded("the first call ending", GRACE, before.result()).await?;
+    let served = bounded("the second call ending", GRACE, after.result()).await?;
+
+    let failure = failed(expired)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    assert_eq!(invoice_of(served)?, invoice_number("o-after"));
     Ok(())
 }
