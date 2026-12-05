@@ -308,6 +308,21 @@ impl Cluster {
         self.responder_with(endpoint, group, capacity, false)
     }
 
+    /// Starts a responder process that reaches the gateway at `endpoint`, such as a relay's, and asks `node`
+    /// for its tokens.
+    pub fn responder_through(
+        &self,
+        endpoint: &str,
+        node: usize,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let token_endpoint = self.node(node).data_endpoint();
+        let mut args = self.responder_args(endpoint, group, capacity, false);
+        args.token_endpoint = Some(format!("{token_endpoint}/oauth2/token"));
+        Ok(ResponderProcess::start(&self.responder_binary, &args)?)
+    }
+
     fn responder_with(
         &self,
         endpoint: &str,
@@ -317,16 +332,27 @@ impl Cluster {
     ) -> Result<ResponderProcess, ClusterError> {
         Ok(ResponderProcess::start(
             &self.responder_binary,
-            &ResponderArgs {
-                endpoint: endpoint.to_owned(),
-                client_id: CLIENT_ID.to_owned(),
-                secret: CLIENT_SECRET.to_owned(),
-                group: group.to_owned(),
-                capacity,
-                drain_timeout_ms: 3_000,
-                shipping,
-            },
+            &self.responder_args(endpoint, group, capacity, shipping),
         )?)
+    }
+
+    fn responder_args(
+        &self,
+        endpoint: &str,
+        group: &str,
+        capacity: u32,
+        shipping: bool,
+    ) -> ResponderArgs {
+        ResponderArgs {
+            endpoint: endpoint.to_owned(),
+            client_id: CLIENT_ID.to_owned(),
+            secret: CLIENT_SECRET.to_owned(),
+            group: group.to_owned(),
+            capacity,
+            drain_timeout_ms: 3_000,
+            shipping,
+            token_endpoint: None,
+        }
     }
 
     /// Waits until a responder serves the orders contract, which a call of an op nobody serves cannot tell
