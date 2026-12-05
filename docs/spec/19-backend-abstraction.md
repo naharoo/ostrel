@@ -65,7 +65,8 @@ pub trait Backend: Send + Sync + 'static {
 
     // ── call state machine (§11–§17) ──────────────────────────────────────
     async fn admit(&self, c: NewCall) -> Result<Admission>;
-        // atomic: EXACT quotas → dedup claim → call record (ADMITTED) → CallDeadline + Dispatch expiry entries
+        // atomic: rate quotas → dedup lookup → concurrency quotas → dedup claim, call record (ADMITTED), CallDeadline + Dispatch expiry entries;
+        // nothing is written, and no quota consumed, unless every check passes (§26.2)
         // idempotent by c.call_id (a replay returns the original Admitted/Attached/Conflict; Throttled is re-evaluated)
         // Admission::Admitted{call_id, made} | Attached{call_id, record_state, made} | Conflict{call_id, made}
         //          | Throttled{quota, retry_after}
@@ -168,7 +169,7 @@ pub struct NewCall {
 pub struct DedupSpec { pub scope_hash: [u8;32], pub key_hash: [u8;32], pub request_hash: [u8;32] }
 pub enum QuotaCheck {
     Rate { name: String, key_hash: [u8;32], rate_per_second: f64, burst: u32 },
-    Concurrency { name: String, key_hash: [u8;32], max_in_flight: u32 },   // slot held until call terminal
+    Concurrency { name: String, key_hash: [u8;32], max_in_flight: u32 },   // slot held until call terminal, never released by time
 }
 pub struct AttemptRef { pub call_id: CallId, pub branch: Branch /* "" = unicast, else group name */, pub attempt: AttemptNumber /* ≥ 1 */ }
 pub enum AttemptResult {
