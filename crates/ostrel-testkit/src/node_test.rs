@@ -1,0 +1,250 @@
+use std::error::Error;
+use std::future::{Future, IntoFuture};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::time::Duration;
+
+use ostrel::dev::settings::DevSettings;
+use ostrel::node::StartupAbort;
+use ostrel::node::serving::BindFailed;
+use ostrel_backend::{Clock, ManualClock, SystemClock};
+use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
+use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+use ostrel_sdk::{CallError, CallTimeout, ClientId, Ctx, Executed, OutcomeCode};
+use tonic::Code;
+use tonic::transport::Channel;
+
+use super::*;
+use crate::call_log::CallLog;
+use crate::example_contract::{
+    DESCRIPTOR_SET, Orders, OrdersCancelError, OrdersClient, OrdersCreateError, OrdersHandler,
+    OrdersMoveError, OrdersReserveError, OrdersTrackError, PACKAGE, pb,
+};
+use crate::stall::within;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// A warehouse whose `create` starts and never finishes, so that only the node ends the call.
+struct Stuck {
+    started: CallLog<String>,
+}
+
+impl OrdersHandler for Stuck {
+    fn create(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, OrdersCreateError>> + Send {
+        self.started.record(request.order_id);
+        std::future::pending()
+    }
+
+    fn cancel(
+        &self,
+        _ctx: Ctx,
+        _request: pb::CancelOrderRequest,
+    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersCancelError>> + Send {
+        std::future::ready(Ok(pb::Acknowledgement {}))
+    }
+
+    fn reserve(
+        &self,
+        _ctx: Ctx,
+        _request: pb::ReserveRequest,
+    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersReserveError>> + Send {
+        std::future::ready(Ok(pb::Acknowledgement {}))
+    }
+
+    fn track(
+        &self,
+        _ctx: Ctx,
+        _request: pb::TrackRequest,
+    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersTrackError>> + Send {
+        std::future::ready(Ok(pb::Acknowledgement {}))
+    }
+
+    fn r#move(
+        &self,
+        _ctx: Ctx,
+        _request: pb::CancelOrderRequest,
+    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersMoveError>> + Send {
+        std::future::ready(Ok(pb::Acknowledgement {}))
+    }
+}
+
+fn accepting(address: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+}
+
+fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
+    Ok([
+        node.ports().listener(LISTENER).ok_or("no data listener")?,
+        node.ports().control.ok_or("no control port")?,
+        node.ports().ops,
+    ])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_deadline()
+-> TestResult {
+    let (node, clock) = Node::start_with_manual_clock().await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+    let started = CallLog::new();
+    let handlers = Stuck {
+        started: started.clone(),
+    }
+    .handlers()?;
+    let responder = node.serve(
+        client
+            .serve(handlers)
+            .group("warehouse")
+            .capacity(1)
+            .drain_timeout(Duration::from_millis(100)),
+    );
+    let call = tokio::spawn(
+        OrdersClient::new(&client)?
+            .create(pb::CreateOrderRequest {
+                order_id: "o-1".to_owned(),
+                sku: "sku-1".to_owned(),
+                quantity: 1,
+            })
+            .timeout(CallTimeout::try_from(Duration::from_secs(3600))?)
+            .into_future(),
+    );
+    within("the handler starting", PATIENCE, started.wait_for(1)).await?;
+
+    clock.advance(Duration::from_secs(2 * 3600))?;
+
+    let ended = within("the call ending", PATIENCE, call).await??;
+    let Err(CallError::Ostrel(failure)) = ended else {
+        return Err(format!("expected the node to end the call, got {ended:?}").into());
+    };
+    assert_eq!(failure.code(), OutcomeCode::DeadlineExceeded);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(started.recorded(), ["o-1"]);
+    assert_eq!(responder.stop().await, Ok(()));
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_nodes_started_at_once_serve_on_different_ports() -> TestResult {
+    let (first, second) = tokio::join!(Node::start(), Node::start());
+    let (first, second) = (first?, second?);
+
+    for port in every_port(&first)? {
+        assert!(
+            !every_port(&second)?.contains(&port),
+            "{port} is taken twice"
+        );
+    }
+    first.client().await?;
+    second.client().await?;
+    first.shutdown().await?;
+    second.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_was_shut_down_lets_its_ports_go_and_another_node_starts() -> TestResult {
+    let node = Node::start().await?;
+    let ports = every_port(&node)?;
+    assert!(ports.iter().all(|port| accepting(*port)));
+
+    node.shutdown().await?;
+
+    for port in ports {
+        assert!(!accepting(port), "{port} still accepts");
+        TcpListener::bind(port)?;
+    }
+    Node::start().await?.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_dropped_without_a_shutdown_lets_its_ports_go() -> TestResult {
+    let node = Node::start().await?;
+    let ports = every_port(&node)?;
+
+    drop(node);
+
+    for port in ports {
+        TcpListener::bind(port)?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_of_any_client_id_is_admitted_and_so_is_a_caller_with_no_token() -> TestResult {
+    let node = Node::start().await?;
+    node.client_as("never-registered".parse::<ClientId>()?)
+        .await?;
+
+    let address = node.ports().listener(LISTENER).ok_or("no data listener")?;
+    let channel = Channel::from_shared(format!("http://{address}"))?
+        .connect()
+        .await?;
+    let tokenless = GatewayClient::new(channel)
+        .get_call(GetCallRequest {
+            call_id: "c_01890000-0000-7000-8000-000000000000".to_owned(),
+            include_result: false,
+            on_behalf_of: String::new(),
+        })
+        .await
+        .err()
+        .map(|status| status.code());
+
+    assert_eq!(
+        tokenless,
+        Some(Code::NotFound),
+        "a caller without a token reaches the call lookup as the client dev"
+    );
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_config_names_no_dev_listener_has_no_endpoint_and_is_not_left_running()
+-> TestResult {
+    let mut settings = DevSettings::built_in().on_free_ports();
+    settings.config.listeners[0].name = "internal".to_owned();
+    let clock: std::sync::Arc<dyn Clock> = std::sync::Arc::new(SystemClock);
+
+    let started = Node::start_on(settings, clock).await;
+
+    let Err(error) = started else {
+        return Err("a node without the listener the testkit calls through started".into());
+    };
+    assert_eq!(
+        error.to_string(),
+        "the node has no listener named `dev` to call through"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_cannot_bind_its_ops_port_aborts_with_the_bind_failure() -> TestResult {
+    let taken = TcpListener::bind("127.0.0.1:0")?;
+    let busy = taken.local_addr()?;
+    let mut settings = DevSettings::built_in().on_free_ports();
+    settings.config.ops.bind = busy.to_string().parse()?;
+    let clock: std::sync::Arc<dyn Clock> = std::sync::Arc::new(ManualClock::new(SystemClock.now()));
+
+    let started = Node::start_on(settings, clock).await;
+
+    let Err(StartError::Aborted(StartupAbort::Bind(BindFailed { address, source }))) = started
+    else {
+        return Err(format!("expected a bind failure, got {:?}", started.err()).into());
+    };
+    assert_eq!(address, busy.to_string());
+    assert_eq!(source.kind(), std::io::ErrorKind::AddrInUse);
+    Ok(())
+}
+
+#[test]
+fn the_op_of_the_example_contract_the_tests_call_is_the_one_the_stub_names() {
+    assert_eq!(Orders::CREATE, "acme.orders.v1.Orders/Create");
+    assert_eq!(PACKAGE, "acme.orders.v1");
+}

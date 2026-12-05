@@ -2140,6 +2140,7 @@ dependencies = [
  "prost-build",
  "protox",
  "tokio",
+ "tonic",
 ]
 
 [[package]]
