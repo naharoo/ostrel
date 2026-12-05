@@ -19,8 +19,9 @@ const DEFAULT_SIGNING_ALGORITHM: TokenSigningAlgorithm = TokenSigningAlgorithm::
 /// The length of a payload encryption master key, which wraps DEKs with AES-256-GCM.
 const MASTER_KEY_BYTES: usize = 32;
 
-/// How much of the key's digest names it. Six bytes make a collision between the few master keys a cluster
-/// ever holds impossible in practice, and keep the name short enough to read in config and audit records.
+/// How much of the key's digest names it. Four bytes keep the name short enough to read in config and audit
+/// records. Among the handful of master keys a cluster ever holds the chance that two share a name is about
+/// n² / 2³³: one in eighty million for ten keys.
 const MASTER_KEY_NAME_DIGITS: usize = 8;
 
 /// What a payload encryption master key's name starts with.

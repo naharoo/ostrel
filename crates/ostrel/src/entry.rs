@@ -95,9 +95,8 @@ fn plugin() -> ExitCode {
 /// Reports what kept the process from running at all, before there is a logger or a runtime to report with.
 fn refused(refusal: &dyn std::fmt::Display) -> ExitCode {
     let mut err = std::io::stderr().lock();
-    if writeln!(err, "{refusal}").is_err() {
-        return ExitCode::from(Exit::Failed.code());
-    }
+    // Nothing is left to report to when the error stream itself cannot be written.
+    drop(writeln!(err, "{refusal}"));
     ExitCode::from(Exit::Failed.code())
 }
 
