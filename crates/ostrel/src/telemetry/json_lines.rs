@@ -226,3 +226,7 @@ fn now() -> String {
         .unwrap_or_default();
     instant
 }
+
+#[cfg(test)]
+#[path = "json_lines_test.rs"]
+mod json_lines_test;
