@@ -74,7 +74,7 @@ impl RedisBackend {
     ///
     /// Logs a warning when the eviction policy cannot be read, as on managed Redis that forbids `CONFIG`.
     pub async fn connect(settings: RedisSettings) -> Result<Self, ConnectError> {
-        Self::connect_with_time(settings, TimeSource::Redis).await
+        Self::connect_with_time(settings, TimeSource::for_connection()).await
     }
 
     /// Like [`RedisBackend::connect`], but every script reads `clock` instead of Redis `TIME`, so tests

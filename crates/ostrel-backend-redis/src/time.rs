@@ -1,5 +1,5 @@
 #[cfg(feature = "test-clock")]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use ostrel_backend::BackendError;
@@ -19,7 +19,37 @@ pub(crate) enum TimeSource {
     Injected(Arc<dyn Clock>),
 }
 
+/// The clock a binary installed for its process, which every connection made after reads instead of Redis `TIME`.
+#[cfg(feature = "test-clock")]
+static PROCESS_CLOCK: Mutex<Option<Arc<dyn Clock>>> = Mutex::new(None);
+
+/// Makes every `RedisBackend::connect` after this call read `clock` instead of Redis `TIME`, as a binary built
+/// for the end-to-end suite does at its start. A clock installed earlier is replaced.
+#[cfg(feature = "test-clock")]
+pub fn install_process_clock(clock: Arc<dyn Clock>) {
+    *PROCESS_CLOCK.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+}
+
+/// Makes `RedisBackend::connect` read Redis `TIME` again.
+#[cfg(feature = "test-clock")]
+pub fn remove_process_clock() {
+    *PROCESS_CLOCK.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 impl TimeSource {
+    /// The source a connection reads: the process clock when one was installed, Redis `TIME` otherwise.
+    pub(crate) fn for_connection() -> Self {
+        #[cfg(feature = "test-clock")]
+        if let Some(clock) = PROCESS_CLOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Self::Injected(clock);
+        }
+        Self::Redis
+    }
+
     pub(crate) fn prelude(&self) -> &'static str {
         match self {
             Self::Redis => include_str!("scripts/time_redis.lua"),

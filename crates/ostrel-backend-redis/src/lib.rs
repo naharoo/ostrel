@@ -40,4 +40,6 @@ pub use backend::RedisBackend;
 pub use error::{ConnectError, RedisBackendError, UnsupportedFeature};
 pub use keys::{KeyPrefix, KeyPrefixError};
 pub use settings::{RedisSettings, RedisTarget, SettingsError};
+#[cfg(feature = "test-clock")]
+pub use time::{install_process_clock, remove_process_clock};
 pub use tls::{CertificateProblem, InvalidPem, RedisTls, ServerCheck, Transport};
