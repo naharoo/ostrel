@@ -241,6 +241,8 @@ async fn refused_with(raw: &RawClient) -> Result<(Code, String), Box<dyn std::er
 /// How long past its expiry a token is still honoured.
 const CLOCK_SKEW: Duration = Duration::from_secs(30);
 const TOKEN_LIFETIME: Duration = Duration::from_secs(2);
+/// A token's expiry is a whole second, so it expires up to this long after its lifetime has passed.
+const EXPIRY_ROUNDING: Duration = Duration::from_secs(1);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_with_a_token_that_expired_beyond_the_clock_skew_or_is_no_token_is_refused_unauthenticated_and_writes_nothing()
@@ -271,9 +273,13 @@ async fn a_call_with_a_token_that_expired_beyond_the_clock_skew_or_is_no_token_i
         true
     };
     let written_before = crate::support::written(&cluster).await?;
-    until("the clock skew passed", CLOCK_SKEW + GRACE, || async {
-        (granted_at.elapsed() > TOKEN_LIFETIME + CLOCK_SKEW).then_some(())
-    })
+    until(
+        "the clock skew passed",
+        EXPIRY_ROUNDING + CLOCK_SKEW + GRACE,
+        || async {
+            (granted_at.elapsed() > TOKEN_LIFETIME + EXPIRY_ROUNDING + CLOCK_SKEW).then_some(())
+        },
+    )
     .await?;
 
     let expired = refused_with(&expiring).await?;
