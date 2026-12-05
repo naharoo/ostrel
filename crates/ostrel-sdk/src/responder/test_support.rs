@@ -474,6 +474,23 @@ pub(crate) fn tokens_that_answer(answers: Vec<Result<EndpointAnswer, TokenError>
     }
 }
 
+/// A token endpoint that issues `first` and never answers any grant after it.
+pub(crate) fn tokens_that_stop_answering_after(first: &str) -> TokenSource {
+    let first = Arc::new(Mutex::new(Some(issued(first))));
+    TokenSource {
+        read_file: no_assertion(),
+        ask: Arc::new(move |_form| {
+            let answer = first.lock().expect("the test's own answer").take();
+            Box::pin(async move {
+                match answer {
+                    Some(answer) => Ok(answer),
+                    None => std::future::pending().await,
+                }
+            })
+        }),
+    }
+}
+
 /// The answer of a token endpoint that issues `token`, which lives 900 seconds.
 pub(crate) fn issued(token: &str) -> EndpointAnswer {
     EndpointAnswer {
