@@ -387,7 +387,8 @@ async fn a_result_for_an_attempt_of_another_session_is_unknown() {
 }
 
 #[tokio::test]
-async fn a_result_for_an_attempt_that_already_completed_is_unknown() {
+async fn a_different_result_for_an_attempt_that_already_completed_is_refused_as_already_completed()
+{
     let fixture = fixture().await;
     complete(
         &fixture,
@@ -398,7 +399,14 @@ async fn a_result_for_an_attempt_that_already_completed_is_unknown() {
 
     let refused = complete(&fixture, ReportedResult::Cancelled).await;
 
-    assert_eq!(refused, Err(ResultRefused::UnknownAttempt));
+    assert_eq!(refused, Err(ResultRefused::AlreadyCompleted));
+    assert_eq!(
+        refused.unwrap_err().ack(),
+        ResultAck {
+            accepted: false,
+            retry: false
+        }
+    );
 }
 
 #[tokio::test]
