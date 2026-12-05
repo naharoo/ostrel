@@ -104,7 +104,7 @@ async fn a_call_whose_handler_outlives_the_deadline_ends_deadline_exceeded_with_
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let deadline = Duration::from_secs(4);
-    let order = Behaviour::Sleep(Duration::from_secs(12)).order_id("slow");
+    let order = Behaviour::Hang.order_id("slow");
     let accepted_at = Instant::now();
     let handle = accepted(&caller, issue_call(&order, deadline)?).await?;
     responder
@@ -135,10 +135,10 @@ async fn a_call_whose_handler_outlives_the_deadline_ends_deadline_exceeded_with_
 async fn a_cancelled_running_call_ends_cancelled_with_executed_unknown_and_its_handler_is_told_to_stop()
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let responder = cluster.responder(1, "warehouse", 2)?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    let order = Behaviour::UntilCancelled.order_id("cancel-me");
+    let order = Behaviour::AfterCancelled("answer".to_owned()).order_id("cancel-me");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
@@ -157,10 +157,14 @@ async fn a_cancelled_running_call_ends_cancelled_with_executed_unknown_and_its_h
     let heartbeat = cluster.timing().heartbeat_interval;
     responder
         .event(
-            "the handler stopping",
-            &format!("finished {order}"),
+            "the handler told to stop",
+            &format!("cancelled {order}"),
             heartbeat + GRACE,
         )
+        .await?;
+    responder.release("answer").await?;
+    responder
+        .event("the handler ending", &format!("finished {order}"), GRACE)
         .await?;
     Ok(())
 }
