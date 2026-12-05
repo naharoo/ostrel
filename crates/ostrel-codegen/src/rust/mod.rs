@@ -39,7 +39,7 @@ pub enum RustStubError {
         second: String,
     },
     #[error(
-        "`{element}` generates the Rust item `{name}`, which every stub of this plugin declares"
+        "`{element}` generates the Rust item `{name}`, which every stub of this plugin already uses"
     )]
     ReservedItem { name: String, element: String },
     #[error(
@@ -64,14 +64,78 @@ const REQUIRED_RUNTIME: &str = concat!("^", env!("CARGO_PKG_VERSION"));
 /// op may be named like.
 const HANDLERS_METHOD: &str = "handlers";
 
-/// The items every stub declares, which no contract's own name may take.
-const RESERVED_ITEMS: [&str; 5] = [
+/// The members of a client that no op's method or field may be named like: the constructor and the field
+/// that holds the runtime client.
+const CLIENT_MEMBERS: [&str; 2] = ["new", "ostrel"];
+
+/// The items of the standard library every stub imports, by the module they come from.
+const STD_IMPORTS: [(&str, &[&str]); 4] = [
+    ("std", &["fmt"]),
+    ("std::future", &["Future", "IntoFuture"]),
+    ("std::pin", &["Pin"]),
+    ("std::sync", &["Arc"]),
+];
+
+/// The identifiers every stub imports; `GROUP_NAME` joins them in a stub that names a group.
+const IDENTIFIER_IMPORTS: [&str; 2] = ["OpId", "OpIdError"];
+
+/// Reserved in every stub, so that a contract's name does not depend on whether one of its ops targets a
+/// group.
+const GROUP_NAME: &str = "GroupName";
+
+/// The items of the SDK's root every stub imports.
+const SDK_IMPORTS: [&str; 16] = [
+    "Call",
+    "CallError",
+    "CallTimeout",
+    "Client",
+    "Completion",
+    "Ctx",
+    "DeclaredError",
+    "DeclaredReply",
+    "Failure",
+    "Handled",
+    "Handler",
+    "Handlers",
+    "HandlersError",
+    "Interruption",
+    "MetadataName",
+    "UserToken",
+];
+
+/// The items every stub declares besides those it generates per service.
+const DECLARED_ITEMS: [&str; 7] = [
     "CONTENT_HASH",
     "REQUIRED_RUNTIME",
     "DESCRIPTOR_SET",
     "CallOptions",
+    "interrupted",
+    "missing_idempotency_key",
     "completed",
 ];
+
+/// The names of the prelude that a stub writes, which an item of the same name would shadow.
+const PRELUDE_ITEMS: [&str; 12] = [
+    "Option", "Result", "Vec", "Box", "String", "Send", "Sync", "Sized", "Default", "Ok", "Err",
+    "Some",
+];
+
+/// Whether a stub already has an item of this name, so a generated item cannot take it.
+fn is_reserved_item(name: &str) -> bool {
+    STD_IMPORTS
+        .iter()
+        .flat_map(|(_, imported)| imported.iter())
+        .chain(IDENTIFIER_IMPORTS.iter())
+        .chain(std::iter::once(&GROUP_NAME))
+        .chain(SDK_IMPORTS.iter())
+        .chain(DECLARED_ITEMS.iter())
+        .chain(PRELUDE_ITEMS.iter())
+        .any(|reserved| *reserved == name)
+}
+
+fn is_reserved_method(name: &str) -> bool {
+    name == HANDLERS_METHOD || CLIENT_MEMBERS.contains(&name)
+}
 
 /// The stub of `contract` and the file carrying its canonical descriptor set.
 pub fn generate(
@@ -113,9 +177,10 @@ fn check_names(contract: &Contract) -> Result<(), RustStubError> {
         }
         for op in service.ops() {
             let element = op.id().to_string();
-            if method_of(op) == HANDLERS_METHOD {
+            let method = method_of(op);
+            if is_reserved_method(&method) {
                 return Err(RustStubError::ReservedItem {
-                    name: HANDLERS_METHOD.to_owned(),
+                    name: method,
                     element,
                 });
             }
@@ -139,7 +204,7 @@ fn claim(
     name: String,
     element: String,
 ) -> Result<(), RustStubError> {
-    if RESERVED_ITEMS.contains(&name.as_str()) {
+    if is_reserved_item(&name) {
         return Err(RustStubError::ReservedItem { name, element });
     }
     if let Some((_, first)) = items.iter().find(|(taken, _)| *taken == name) {
@@ -236,27 +301,51 @@ fn header(contract: &Contract) -> Vec<String> {
 }
 
 fn imports(contract: &Contract) -> Vec<String> {
-    let identifiers = if targets_group(contract) {
-        "use ostrel_sdk::identifiers::{GroupName, OpId, OpIdError};"
-    } else {
-        "use ostrel_sdk::identifiers::{OpId, OpIdError};"
-    };
-    vec![
-        "use std::fmt;".to_owned(),
-        "use std::future::{Future, IntoFuture};".to_owned(),
-        "use std::pin::Pin;".to_owned(),
-        "use std::sync::Arc;".to_owned(),
-        String::new(),
-        identifiers.to_owned(),
-        "use ostrel_sdk::{".to_owned(),
-        "    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, Failure,"
-            .to_owned(),
-        "    Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,"
-            .to_owned(),
-        "};".to_owned(),
-        "use prost::Message as _;".to_owned(),
-    ]
+    let mut lines: Vec<String> = STD_IMPORTS
+        .iter()
+        .flat_map(|(module, names)| use_lines(module, names))
+        .collect();
+    lines.push(String::new());
+    let mut identifiers = IDENTIFIER_IMPORTS.to_vec();
+    if targets_group(contract) {
+        identifiers.insert(0, GROUP_NAME);
+    }
+    lines.extend(use_lines("ostrel_sdk::identifiers", &identifiers));
+    lines.extend(use_lines("ostrel_sdk", &SDK_IMPORTS));
+    lines.push("use prost::Message as _;".to_owned());
+    lines
 }
+
+/// `use module::{a, b};` on one line while it fits, and as many names per line as fit once it does not.
+fn use_lines(module: &str, names: &[&str]) -> Vec<String> {
+    let one_line = match names {
+        [only] => format!("use {module}::{only};"),
+        _ => format!("use {module}::{{{}}};", names.join(", ")),
+    };
+    if one_line.chars().count() <= WIDTH {
+        return vec![one_line];
+    }
+    let mut lines = vec![format!("use {module}::{{")];
+    let mut current = String::new();
+    for name in names {
+        let extended = if current.is_empty() {
+            format!("{name},")
+        } else {
+            format!("{current} {name},")
+        };
+        if !current.is_empty() && USE_INDENT + extended.chars().count() > WIDTH {
+            lines.push(format!("{}{current}", " ".repeat(USE_INDENT)));
+            current = format!("{name},");
+        } else {
+            current = extended;
+        }
+    }
+    lines.push(format!("{}{current}", " ".repeat(USE_INDENT)));
+    lines.push("};".to_owned());
+    lines
+}
+
+const USE_INDENT: usize = 4;
 
 fn targets_group(contract: &Contract) -> bool {
     contract
