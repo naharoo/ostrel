@@ -38,6 +38,8 @@ impl From<CompleteError> for BackendError {
 pub(crate) struct Completing<'a> {
     attempt: &'a AttemptRef,
     reported: ReportedResult,
+    /// What the result counts against the cache limit of a Dedup Record.
+    size: u64,
 }
 
 impl<'a> Completing<'a> {
@@ -59,16 +61,19 @@ impl<'a> Completing<'a> {
         Ok(Self {
             attempt,
             reported: ReportedResult::parse(result)?,
+            size: result.size(),
         })
     }
 
     pub(crate) fn args(&self) -> ScriptArgs {
-        self.reported.push_args(
-            ScriptArgs::new()
-                .text(self.attempt.call_id)
-                .text(&self.attempt.branch)
-                .text(self.attempt.attempt),
-        )
+        self.reported
+            .push_args(
+                ScriptArgs::new()
+                    .text(self.attempt.call_id)
+                    .text(&self.attempt.branch)
+                    .text(self.attempt.attempt),
+            )
+            .text(self.size)
     }
 }
 

@@ -283,7 +283,7 @@ fn a_result_is_sent_with_the_size_it_counts_against_the_cache_limit() {
     };
     let encoded = prost::Message::encode_to_vec(&blob);
     let declared = AttemptResult::AppError {
-        err: ostrel_backend::types::AppErrorBlob(Bytes::from(encoded.clone())),
+        err: AppErrorBlob(Bytes::from(encoded.clone())),
         retryable: false,
     };
     let failed = AttemptResult::Failed {

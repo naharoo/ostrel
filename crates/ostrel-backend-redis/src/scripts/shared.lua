@@ -36,6 +36,9 @@ local keys = {
   inv = function(inv_id) return key('inv:' .. inv_id) end,
   queue = function(op, group) return key('q:' .. op .. ':' .. group) end,
   claim = function(claim_id) return key('claim:' .. claim_id) end,
+  dedup = function(name) return key('dedup:' .. name) end,
+  dedup_expiry = function() return key('dedup:expiry') end,
+  answer = function(call_id) return key('admit:' .. call_id) end,
 }
 
 -- The notification channels of the calls and queues a script finds in the state it reads.
@@ -192,20 +195,35 @@ local function purge_call(call_id)
   redis.call('ZREM', keys.results_expiry(), call_id)
 end
 
+-- The Dedup Record `name` as a table, or nil if there is none, it has expired by `now`, or it is IN_FLIGHT and its
+-- call record is gone, as after a failover that lost it.
+local function live_dedup(name, now)
+  local f = redis.call('HMGET', keys.dedup(name), 'call_id', 'request_hash', 'state', 'cached', 'admitted_at',
+    'expires_at')
+  if not f[1] or has_expired(f[6], now) then
+    return nil
+  end
+  if f[3] == 'IN_FLIGHT' and redis.call('EXISTS', keys.call(f[1])) == 0 then
+    return nil
+  end
+  return {call_id = f[1], request_hash = f[2], state = f[3], cached = f[4], admitted_at = f[5], expires_at = f[6]}
+end
+
 -- A unicast call as the transitions of its attempts read it, or nil if it is unknown or has expired by `now`.
 local function load_call(call_id, now)
   local call = keys.call(call_id)
   local f = redis.call('HMGET', call, 'op', 'deadline', 'stop_grace', 'attempt_timeout', 'progress_interval',
     'cancel', 'deadline_applied', 'result_retention', branch_field(UNICAST, 'state'), branch_field(UNICAST, 'current_attempt'),
     branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'), branch_field(UNICAST, 'pending'),
-    branch_field(UNICAST, 'outcome'), 'expires_at')
+    branch_field(UNICAST, 'outcome'), 'expires_at', 'dedup', 'dedup_window', 'max_cached', 'admitted_at')
   if not f[1] or has_expired(f[15], now) then
     return nil
   end
   return {id = call_id, key = call, op = f[1], deadline = tonumber(f[2]), stop_grace = tonumber(f[3]),
     attempt_timeout = tonumber(f[4]), progress_interval = tonumber(f[5]), cancelled = f[6] ~= false,
     deadline_applied = f[7] ~= false, result_retention = tonumber(f[8]), state = f[9], current_attempt = tonumber(f[10]),
-    inv = f[11], group = f[12], pending = decoded(f[13]), outcome = decoded(f[14])}
+    inv = f[11], group = f[12], pending = decoded(f[13]), outcome = decoded(f[14]), dedup = f[16] or nil,
+    dedup_window = tonumber(f[17]), max_cached = tonumber(f[18]), admitted_at = tonumber(f[19])}
 end
 
 -- The claimed attempts of the call, oldest first, each `{number, record}` with its record decoded.
@@ -282,10 +300,37 @@ local function outcome_row(outcome)
   return {outcome.code, outcome.executed, tonumber(outcome.attempts or '0'), outcome.details or ''}
 end
 
+-- What the end of a call does to the Dedup Record it owns, applying the same rule as the Backend's `RecordEffect`: a
+-- result that won with an OK or a declared error completes the record, cached when its `result_size` is within the
+-- limit; any other end releases it. Returns when a completed record expires, which is no earlier than the call's
+-- completion; nil if the record is released or the call does not own it.
+local function settle_dedup(call, outcome, won, now, result_size)
+  local record = keys.dedup(call.dedup)
+  local owner = redis.call('HMGET', record, 'call_id', 'state')
+  if owner[1] ~= call.id or owner[2] ~= 'IN_FLIGHT' then
+    return nil
+  end
+  if not (won and (outcome.code == 'OK' or outcome.code == 'APP_ERROR')) then
+    redis.call('DEL', record)
+    return nil
+  end
+  local cached = '0'
+  if result_size <= call.max_cached then
+    cached = '1'
+  end
+  local expires_at = math.max(call.admitted_at + call.dedup_window, now)
+  redis.call('HSET', record, 'state', 'COMPLETED', 'cached', cached, 'expires_at', digits(expires_at))
+  redis.call('ZADD', keys.dedup_expiry(), expires_at, 'record:' .. call.dedup)
+  set_native_expiry(record, expires_at)
+  return expires_at
+end
+
 -- Ends the call with `source` as its outcome, deleting its queued invocation and every entry of the call, and keeps
 -- its result: the response `payload` of a winning OK, else nothing. The call and its result expire once kept for the
--- call's result retention; never, if that is beyond the times scripts hold exactly. Returns the outcome.
-local function complete_call(call, attempts, source, won, now, payload)
+-- call's result retention, and no sooner than the Dedup Record it owns completes with; never, if that is beyond the
+-- times scripts hold exactly. `result_size` is what the winning result counts against the record's cache limit.
+-- Returns the outcome.
+local function complete_call(call, attempts, source, won, now, payload, result_size)
   local outcome = call_outcome(call, attempts, source, won)
   local json = cjson.encode(outcome)
   if call.inv then
@@ -300,6 +345,12 @@ local function complete_call(call, attempts, source, won, now, payload)
   local result = keys.result(call.id)
   redis.call('SET', result, payload or '')
   local expires_at = lease_end(now, call.result_retention)
+  if call.dedup then
+    local kept_until = settle_dedup(call, outcome, won, now, result_size or 0)
+    if kept_until and expires_at and kept_until > expires_at then
+      expires_at = kept_until
+    end
+  end
   if expires_at then
     redis.call('HSET', call.key, 'expires_at', digits(expires_at))
     redis.call('ZADD', keys.calls_expiry(), expires_at, call.id)
@@ -319,7 +370,7 @@ end
 -- Ends a live attempt with `ended` (code, executed, details) and the call with its pending outcome unless the
 -- result won, else with `source` and the winning result's `payload`. Without retries a call has at most one live
 -- attempt, so its end ends the call.
-local function end_attempt_and_call(call, attempts, attempt, ended, source, won, now, payload)
+local function end_attempt_and_call(call, attempts, attempt, ended, source, won, now, payload, result_size)
   attempt.record.outcome = ended
   attempt.record.ended_at = digits(now)
   save_attempt(call, attempt)
@@ -332,7 +383,7 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
   if won then
     response = payload
   end
-  complete_call(call, attempts, decisive, won, now, response)
+  complete_call(call, attempts, decisive, won, now, response, result_size)
 end
 
 -- The first pending outcome wins: `source` becomes the pending outcome only if there is none. One set by an attempt

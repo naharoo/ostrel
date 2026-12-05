@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, SessionId, StoppingMark,
+    AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, DedupRef, SessionId,
+    StoppingMark,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
@@ -65,11 +66,12 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
                 .collect::<Result<_>>()?;
             let cancel = cancel_mark(reply.nested()?)?;
             let progress = progress(reply.nested()?)?;
+            let dedup = dedup_ref(reply.nested()?)?;
             let expires_at = optional_ts(reply.nested()?)?;
             reply.finish()?;
             Ok(Some(CallRecord {
                 init,
-                dedup: None,
+                dedup,
                 admitted_at,
                 deadline,
                 wait_until: None,
@@ -85,6 +87,20 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
         }
         _ => Err(reply.unknown_tag(&tag)),
     }
+}
+
+/// Reads `[scope_hash, key_hash]`, the hashes of the Dedup Record a call claimed, in hex.
+fn dedup_ref(mut fields: Fields) -> Result<Option<DedupRef>> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let scope_hash = crate::dedup::hash(&mut fields)?;
+    let key_hash = crate::dedup::hash(&mut fields)?;
+    fields.finish()?;
+    Ok(Some(DedupRef {
+        scope_hash,
+        key_hash,
+    }))
 }
 
 pub(crate) fn state(fields: &mut Fields) -> Result<CallState> {

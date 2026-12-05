@@ -1,4 +1,4 @@
-use ostrel_backend::types::DedupRecordState;
+use ostrel_backend::types::{DedupRecordState, dedup_hash};
 use ostrel_proto::identifiers::CallId;
 use redis::Value;
 
@@ -99,8 +99,8 @@ fn a_lookup_names_the_record_of_an_op_scope_and_key() {
         lookup.args(),
         ScriptArgs::new().text(record_name(
             &create(),
-            &ostrel_backend::types::dedup_hash("tenant:acme"),
-            &ostrel_backend::types::dedup_hash("order-17"),
+            &dedup_hash("tenant:acme"),
+            &dedup_hash("order-17"),
         ))
     );
 }
@@ -156,7 +156,10 @@ fn a_completed_record_is_read_with_whether_its_result_is_cached_and_its_expiry()
         .unwrap()
         .unwrap();
 
-        assert_eq!(record.state, DedupRecordState::Completed { cached: expected });
+        assert_eq!(
+            record.state,
+            DedupRecordState::Completed { cached: expected }
+        );
         assert_eq!(record.expires_at, Some(ts(9_000)));
     }
 }
