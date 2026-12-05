@@ -15,7 +15,7 @@ use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use crate::config_options::ADMIN_SUBJECT;
+use crate::config_options::{ADMIN_SUBJECT, OptionsError};
 use crate::issuer::{Issuer, IssuerError};
 use crate::node::{Launch, Node, StartError};
 use crate::node_config::{
@@ -55,7 +55,11 @@ pub enum ClusterError {
     #[error(transparent)]
     Redis(#[from] RedisUnavailable),
     #[error(transparent)]
+    Options(#[from] OptionsError),
+    #[error(transparent)]
     Issuer(#[from] IssuerError),
+    #[error("the cluster has no client `{0}` with a way for the harness to authenticate as it")]
+    UnknownClient(String),
     #[error(transparent)]
     Node(#[from] StartError),
     #[error("the working directory of the cluster cannot be made: {0}")]
@@ -83,6 +87,8 @@ pub struct ControlAnswer {
 pub struct Cluster {
     pub redis: Redis,
     pub issuer: Issuer,
+    /// The issuer of the client assertions, when the options name a federation.
+    pub federated_issuer: Option<Issuer>,
     pub nodes: Vec<Node>,
     launch: Launch,
     responder_binary: PathBuf,
@@ -92,6 +98,16 @@ pub struct Cluster {
 impl Cluster {
     /// Starts Redis, migrates it, and starts `options.nodes` nodes that all answer `/readyz` with 200.
     pub async fn start(options: ClusterOptions) -> Result<Self, ClusterError> {
+        let mut options = options;
+        let federated_issuer = match options.extra.options.federation.as_mut() {
+            Some(federation) => {
+                let issuer = Issuer::start().await?;
+                federation.bind(&issuer.issuer(), &issuer.jwks_uri());
+                Some(issuer)
+            }
+            None => None,
+        };
+        options.extra.options.validate(&options.timing)?;
         let redis = Redis::start().await?;
         let issuer = Issuer::start().await?;
         let dir = std::env::temp_dir().join(format!("ostrel-e2e-{}", uuid::Uuid::now_v7()));
@@ -111,6 +127,7 @@ impl Cluster {
         Ok(Self {
             redis,
             issuer,
+            federated_issuer,
             nodes,
             launch,
             responder_binary: options.responder_binary,
@@ -155,18 +172,59 @@ impl Cluster {
     }
 
     pub async fn client_of(&self, endpoint: &str) -> Result<Client, ClusterError> {
-        let endpoint: Endpoint = endpoint
-            .parse()
-            .map_err(|error| ClusterError::Io(std::io::Error::other(format!("{error}"))))?;
-        let client_id: ClientId = CLIENT_ID
-            .parse()
-            .map_err(|error| ClusterError::Io(std::io::Error::other(format!("{error}"))))?;
-        let secret = ClientSecret::try_from(CLIENT_SECRET.to_owned())
-            .map_err(|error| ClusterError::Io(std::io::Error::other(format!("{error}"))))?;
+        self.client_of_as(endpoint, CLIENT_ID).await
+    }
+
+    /// A client of `node`, authenticated as the registered client `client`, by the secret its options gave.
+    pub async fn client_as(&self, node: usize, client: &str) -> Result<Client, ClusterError> {
+        self.client_of_as(&self.node(node).data_endpoint(), client)
+            .await
+    }
+
+    /// A client at `endpoint`, authenticated as the registered client `client`.
+    pub async fn client_of_as(&self, endpoint: &str, client: &str) -> Result<Client, ClusterError> {
+        let secret = self
+            .launch
+            .extra
+            .options
+            .clients
+            .iter()
+            .find(|registered| registered.id == client)
+            .and_then(|registered| registered.secret.clone())
+            .ok_or_else(|| ClusterError::UnknownClient(client.to_owned()))?;
+        let secret = ClientSecret::try_from(secret).map_err(io_error)?;
+        let client_id: ClientId = client.parse().map_err(io_error)?;
+        Self::connect(endpoint, Credentials::ClientSecret { client_id, secret }).await
+    }
+
+    /// A client of `node` that authenticates as `client` with an assertion of the federated issuer.
+    pub async fn federated_client(&self, node: usize, client: &str) -> Result<Client, ClusterError> {
+        let (Some(issuer), Some(federation)) = (
+            &self.federated_issuer,
+            &self.launch.extra.options.federation,
+        ) else {
+            return Err(ClusterError::UnknownClient(client.to_owned()));
+        };
+        let assertion = issuer.token_for(client, &federation.audience, Duration::from_secs(3600))?;
+        let assertion_file = self.dir().join(format!("assertion-{client}.jwt"));
+        std::fs::write(&assertion_file, assertion)?;
+        let client_id: ClientId = client.parse().map_err(io_error)?;
+        Self::connect(
+            &self.node(node).data_endpoint(),
+            Credentials::Federation {
+                assertion_file,
+                client_id: Some(client_id),
+            },
+        )
+        .await
+    }
+
+    async fn connect(endpoint: &str, credentials: Credentials) -> Result<Client, ClusterError> {
+        let endpoint: Endpoint = endpoint.parse().map_err(io_error)?;
         Ok(Client::connect(&Config {
             token_endpoint: endpoint.serving_tokens(),
             endpoint,
-            credentials: Credentials::ClientSecret { client_id, secret },
+            credentials,
             certificate_authority: None,
         })
         .await?)
@@ -350,6 +408,10 @@ impl Drop for Cluster {
     fn drop(&mut self) {
         drop(std::fs::remove_dir_all(&self.launch.dir));
     }
+}
+
+fn io_error(error: impl std::fmt::Display) -> ClusterError {
+    ClusterError::Io(std::io::Error::other(error.to_string()))
 }
 
 /// Runs `ostrel migrate` against the cluster's Redis.

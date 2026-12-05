@@ -79,6 +79,16 @@ impl Issuer {
         subject: &str,
         lifetime: Duration,
     ) -> Result<String, IssuerError> {
+        self.token_for(subject, CONTROL_AUDIENCE, lifetime)
+    }
+
+    /// A token of `subject` for `audience`, such as the assertion a federated client presents.
+    pub fn token_for(
+        &self,
+        subject: &str,
+        audience: &str,
+        lifetime: Duration,
+    ) -> Result<String, IssuerError> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|error| IssuerError::Key(error.to_string()))?
@@ -86,7 +96,7 @@ impl Issuer {
         let header = json!({"alg": "ES256", "typ": "JWT", "kid": KEY_ID});
         let claims = json!({
             "iss": self.issuer(),
-            "aud": CONTROL_AUDIENCE,
+            "aud": audience,
             "sub": subject,
             "iat": now,
             "exp": now + lifetime.as_secs(),
