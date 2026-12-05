@@ -65,6 +65,7 @@ pub use broadcast::{
     f177_a_collect_decision_or_dispatch_sent_again_or_raced_takes_effect_once,
     f178_a_broadcast_holds_one_slot_and_one_dedup_record_until_the_call_ends,
     f179_a_broadcast_caches_the_decided_results_together_against_the_size_limit,
+    f180_a_branch_still_running_when_the_collect_is_decided_is_decided_as_unknown_with_its_attempt,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
@@ -465,6 +466,7 @@ macro_rules! run_conformance {
             f179_a_broadcast_caches_the_decided_results_together_against_the_size_limit,
             f83_a_broadcast_waits_backend_driven_and_a_reaper_dispatches_it_when_members_appear,
             f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_ends_without_responders,
+            f180_a_branch_still_running_when_the_collect_is_decided_is_decided_as_unknown_with_its_attempt,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
