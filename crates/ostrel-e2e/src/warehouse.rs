@@ -42,6 +42,8 @@ pub enum Behaviour {
     Gate(String),
     /// Panics with the named marker.
     Panic(String),
+    /// Panics with the named marker on the first attempt of a call, and answers on every other.
+    PanicOnFirstAttempt(String),
     /// Answers with the error the op declares. Only the shipping ops can reply this way; any other op
     /// answers.
     DeclaredError,
@@ -64,6 +66,7 @@ impl Behaviour {
             Self::AfterCancelled(name) => format!("after-cancelled:{name}:{tag}"),
             Self::Gate(name) => format!("gate:{name}:{tag}"),
             Self::Panic(marker) => format!("panic:{marker}:{tag}"),
+            Self::PanicOnFirstAttempt(marker) => format!("panic-first:{marker}:{tag}"),
             Self::DeclaredError => format!("declared:{tag}"),
             Self::UndeclaredError => format!("undeclared:{tag}"),
             Self::UndecodableReply => format!("undecodable:{tag}"),
@@ -82,11 +85,31 @@ impl Behaviour {
             (Some("after-cancelled"), Some(name)) => Self::AfterCancelled(name.to_owned()),
             (Some("gate"), Some(name)) => Self::Gate(name.to_owned()),
             (Some("panic"), Some(marker)) => Self::Panic(marker.to_owned()),
+            (Some("panic-first"), Some(marker)) => Self::PanicOnFirstAttempt(marker.to_owned()),
             (Some("declared"), _) => Self::DeclaredError,
             (Some("undeclared"), _) => Self::UndeclaredError,
             (Some("undecodable"), _) => Self::UndecodableReply,
             (Some("fail"), _) => Self::Fail,
             _other => Self::Answer,
+        }
+    }
+}
+
+impl Behaviour {
+    /// Whether a handler scripted this way panics on attempt number `attempt` of a call.
+    pub fn panics_on_attempt(&self, attempt: u32) -> bool {
+        match self {
+            Self::Panic(_marker) => true,
+            Self::PanicOnFirstAttempt(_marker) => attempt == 1,
+            Self::Answer
+            | Self::Sleep(_)
+            | Self::Hang
+            | Self::AfterCancelled(_)
+            | Self::Gate(_)
+            | Self::DeclaredError
+            | Self::UndeclaredError
+            | Self::UndecodableReply
+            | Self::Fail => false,
         }
     }
 }
@@ -109,7 +132,13 @@ impl Warehouse {
     )]
     async fn behave(&self, ctx: &Ctx, order_id: &str) {
         (self.report)("started", order_id);
-        match Behaviour::of(order_id) {
+        let behaviour = Behaviour::of(order_id);
+        if let Behaviour::PanicOnFirstAttempt(marker) = &behaviour
+            && behaviour.panics_on_attempt(ctx.attempt().get())
+        {
+            panic!("{marker}");
+        }
+        match behaviour {
             Behaviour::Sleep(duration) => tokio::time::sleep(duration).await,
             Behaviour::Hang => std::future::pending().await,
             Behaviour::AfterCancelled(name) => {
@@ -121,6 +150,7 @@ impl Warehouse {
             Behaviour::Gate(name) => self.gates.wait(&name).await,
             Behaviour::Panic(marker) => panic!("{marker}"),
             Behaviour::Answer
+            | Behaviour::PanicOnFirstAttempt(_)
             | Behaviour::DeclaredError
             | Behaviour::UndeclaredError
             | Behaviour::UndecodableReply
@@ -158,7 +188,8 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
         | Behaviour::Hang
         | Behaviour::AfterCancelled(_)
         | Behaviour::Gate(_)
-        | Behaviour::Panic(_) => Handled::Response(
+        | Behaviour::Panic(_)
+        | Behaviour::PanicOnFirstAttempt(_) => Handled::Response(
             shipping::Label {
                 number: label_number(parcel_id),
             }
