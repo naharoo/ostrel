@@ -3,6 +3,7 @@
 mod acceptance;
 mod admission;
 mod attach;
+mod auth;
 mod calls;
 mod cancel;
 mod cancel_reason;
