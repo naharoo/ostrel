@@ -29,10 +29,10 @@ type TestResult = Result<(), Box<dyn Error>>;
 const DRIVEN_PATIENCE: Duration = Duration::from_secs(40);
 const STEP: Duration = Duration::from_secs(1);
 
-/// Slow enough that the 30 s of the clock's time a call is given last over half a minute of real time, which
-/// the node needs to hand the call to a handler, while the clock still passes the grace of a dispatch that
-/// waits for the watchdog in a few seconds of real time.
-const SLOW_STEP: Duration = Duration::from_millis(200);
+/// A step that moves the clock at two fifths of real time: the 20 s of the clock's time a call is given
+/// last 50 s of real time for its handler to start, and the heartbeats that renew a responder's 30 s lease,
+/// every 10 s of real time, come well before the lease passes.
+const SLOW_STEP: Duration = Duration::from_millis(100);
 
 /// A warehouse whose `move` starts and never finishes, so that only the node ends the call.
 struct Stuck {
@@ -120,7 +120,7 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
             })
-            .timeout(CallTimeout::try_from(Duration::from_secs(30))?)
+            .timeout(CallTimeout::try_from(Duration::from_secs(20))?)
             .into_future(),
     );
     advancing(
@@ -132,7 +132,7 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
     )
     .await?;
 
-    clock.advance(Duration::from_secs(35))?;
+    clock.advance(Duration::from_secs(21))?;
 
     let ended = within("the call ending", PATIENCE, call).await??;
     let Err(CallError::Ostrel(failure)) = ended else {
@@ -480,7 +480,7 @@ fn a_thread_that_panicked_is_joined_with_the_panic() {
 #[test]
 fn a_thread_that_does_not_end_stalls_naming_what_it_was_joined_for() {
     let (release, held) = std::sync::mpsc::channel::<()>();
-    let thread = std::thread::spawn(move || drop(held.recv()));
+    let thread = std::thread::spawn(move || held.recv().is_err());
 
     let joined = joined_within("the thread ending", Duration::from_millis(50), thread);
 
