@@ -1882,7 +1882,7 @@ async fn the_fake_answers_the_completions_a_test_scripts() {
     backend.script_completes(vec![
         CompleteReply::NotExecuted,
         CompleteReply::Internal,
-        CompleteReply::Answer(Completion::Gone),
+        CompleteReply::Answer(Box::new(Completion::Gone)),
     ]);
 
     let not_executed = backend

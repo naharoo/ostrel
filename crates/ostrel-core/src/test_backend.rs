@@ -175,7 +175,7 @@ pub(crate) enum CompleteReply {
     /// Fails in a way no repetition fixes.
     Internal,
     /// Answers with this completion instead of recording the result.
-    Answer(Completion),
+    Answer(Box<Completion>),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -891,7 +891,7 @@ impl FakeBackend {
             Some(CompleteReply::Internal) => {
                 return scripted(|source| BackendError::Internal { source });
             }
-            Some(CompleteReply::Answer(completion)) => return Ok(completion),
+            Some(CompleteReply::Answer(completion)) => return Ok(*completion),
             None => {}
         }
         if !matches!(next, Next::Final) {
