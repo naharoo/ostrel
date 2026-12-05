@@ -9,6 +9,7 @@ use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use super::calls::NewCall;
 use super::contracts::RevisionNumber;
 use super::dedup::DedupTerms;
+use super::quota::{QuotaTerms, QuotaTermsError};
 
 /// A feature a call, dispatch or transition may ask for that an adapter does not support yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,8 @@ pub struct ValidatedCall {
     pub stop_grace: Option<Duration>,
     /// How long the call keeps its result once completed (`result_retention`); zero keeps none.
     pub result_retention: Duration,
+    /// The quotas the call is checked against, in the order its record names them.
+    pub quotas: Vec<QuotaTerms>,
     /// The group a TARGETED call is pinned to; none when its op selects no target.
     pub pinned_group: Option<GroupName>,
     /// The terms of the call's Dedup Record; none when the call claims no record.
@@ -106,6 +109,14 @@ pub enum CallRecordError {
     ZeroDedupWindow { call_id: CallId },
     #[error("call {call_id} claims a Dedup Record but its record has no idempotency key")]
     DedupWithoutKey { call_id: CallId },
+    #[error("call {call_id} names quota {quota:?}, whose terms cannot be enforced: {error}")]
+    Quota {
+        call_id: CallId,
+        quota: String,
+        error: QuotaTermsError,
+    },
+    #[error("call {call_id} names quota {quota:?} twice for one key")]
+    RepeatedQuota { call_id: CallId, quota: String },
     #[error("call {call_id} needs {feature}, which the Backend does not support yet")]
     Unsupported {
         call_id: CallId,
@@ -158,6 +169,7 @@ impl ValidatedCall {
         }
         check_supported(call, policy)?;
         let dedup = dedup_terms(call, policy)?;
+        let quotas = quota_terms(call)?;
         let attempt_timeout = timer(policy.attempt_timeout_ms)
             .map_err(|_zero| CallRecordError::ZeroAttemptTimeout { call_id })?;
         let progress_interval = timer(policy.progress_interval_ms)
@@ -177,6 +189,7 @@ impl ValidatedCall {
             stop_grace: Some(Duration::from_millis(record.stop_grace_ms))
                 .filter(|stop_grace| !stop_grace.is_zero()),
             result_retention: Duration::from_millis(policy.result_retention_ms),
+            quotas,
             pinned_group: group,
             dedup,
         })
@@ -208,9 +221,6 @@ fn check_supported(
     if policy.dispatch == i32::from(Dispatch::Broadcast) {
         return Err(unsupported(UnsupportedFeature::Broadcast));
     }
-    if !call.quotas.is_empty() {
-        return Err(unsupported(UnsupportedFeature::ExactQuotas));
-    }
     let limits_groups = policy
         .group_max_in_flight
         .as_ref()
@@ -219,6 +229,29 @@ fn check_supported(
         return Err(unsupported(UnsupportedFeature::GroupMaxInFlight));
     }
     Ok(())
+}
+
+fn quota_terms(call: &NewCall) -> Result<Vec<QuotaTerms>, CallRecordError> {
+    let call_id = call.call_id;
+    let mut terms: Vec<QuotaTerms> = Vec::with_capacity(call.quotas.len());
+    for check in &call.quotas {
+        let parsed = QuotaTerms::of(check).map_err(|error| CallRecordError::Quota {
+            call_id,
+            quota: check.name().to_owned(),
+            error,
+        })?;
+        if terms
+            .iter()
+            .any(|earlier| earlier.key_hash() == parsed.key_hash())
+        {
+            return Err(CallRecordError::RepeatedQuota {
+                call_id,
+                quota: check.name().to_owned(),
+            });
+        }
+        terms.push(parsed);
+    }
+    Ok(terms)
 }
 
 fn dedup_terms(
