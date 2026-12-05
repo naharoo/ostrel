@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep_until};
 use tonic::Code;
 
 use crate::gateway::{Gateway, RpcFailed, is_transient};
@@ -105,17 +105,21 @@ impl Serve {
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), ServeError> {
         let registration = Registration::of(self.draft, &self.handlers)?;
+        let mut shutdown = Shutdown::new(shutdown, registration.drain_timeout());
         let mut responder = Responder::new(Arc::clone(&self.gateway), registration, &self.handlers);
-        let mut shutdown = Shutdown::new(shutdown);
         let mut failures = 0_u32;
         loop {
-            if shutdown.requested_at().is_some() && !responder.has_attempts() {
+            let deadline = shutdown.deadline();
+            if deadline
+                .is_some_and(|deadline| !responder.has_attempts() || Instant::now() >= deadline)
+            {
                 return Ok(());
             }
             let Opening { hello, resuming } = responder.opening();
             let opened = tokio::select! {
                 opened = self.gateway.session(hello) => opened,
                 () = shutdown.requested() => continue,
+                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => continue,
             };
             let ended = match opened {
                 Ok(stream) => {
@@ -190,10 +194,15 @@ async fn backoff(gateway: &Gateway, failures: &mut u32, shutdown: &mut Shutdown)
     pause(gateway.backoff().after(failed), shutdown).await;
 }
 
-/// Waits, until a shutdown is requested if that comes first.
+/// Waits, until a shutdown is requested if that comes first, and never past the moment a responder that
+/// shut down stops waiting for its handlers.
 async fn pause(wait: Duration, shutdown: &mut Shutdown) {
+    let until = Instant::now() + wait;
+    let until = shutdown
+        .deadline()
+        .map_or(until, |deadline| until.min(deadline));
     tokio::select! {
-        () = sleep(wait) => {}
+        () = sleep_until(until) => {}
         () = shutdown.requested() => {}
     }
 }
