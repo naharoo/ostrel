@@ -14,6 +14,13 @@ fn the_secret_is_what_was_read_without_its_line_ending() {
 }
 
 #[test]
+fn a_carriage_return_that_is_not_part_of_a_line_ending_belongs_to_the_secret() {
+    assert_eq!(read("s3cr3t\r").as_deref(), Ok("s3cr3t\r"));
+    assert_eq!(read("s3cr3t\r\r\n").as_deref(), Ok("s3cr3t\r"));
+    assert_eq!(read("\r").as_deref(), Ok("\r"));
+}
+
+#[test]
 fn only_the_last_line_ending_is_dropped() {
     assert_eq!(read("two\nlines\n").as_deref(), Ok("two\nlines"));
     assert_eq!(read(" padded \n").as_deref(), Ok(" padded "));
