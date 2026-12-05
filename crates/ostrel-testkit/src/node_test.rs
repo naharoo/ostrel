@@ -16,6 +16,7 @@ use tonic::transport::Channel;
 
 use super::*;
 use crate::call_log::CallLog;
+use crate::drive::advancing;
 use crate::example_contract::{
     DESCRIPTOR_SET, Orders, OrdersCancelError, OrdersClient, OrdersCreateError, OrdersHandler,
     OrdersMoveError, OrdersReserveError, OrdersTrackError, PACKAGE, pb,
@@ -24,7 +25,8 @@ use crate::stall::within;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = Duration::from_secs(20);
+const STEP: Duration = Duration::from_secs(1);
 
 /// A warehouse whose `move` starts and never finishes, so that only the node ends the call.
 struct Stuck {
@@ -88,7 +90,6 @@ fn every_port(node: &Node) -> Result<[SocketAddr; 3], Box<dyn Error>> {
     ])
 }
 
-#[ignore = "blocked: a call to a pushed op never completes after a contract push through the control port"]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_deadline()
 -> TestResult {
@@ -116,9 +117,16 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
             .timeout(CallTimeout::try_from(Duration::from_secs(20))?)
             .into_future(),
     );
-    within("the handler starting", PATIENCE, started.wait_for(1)).await?;
+    advancing(
+        &clock,
+        STEP,
+        "the handler starting",
+        PATIENCE,
+        started.wait_for(1),
+    )
+    .await?;
 
-    clock.advance(Duration::from_secs(60))?;
+    clock.advance(Duration::from_secs(25))?;
 
     let ended = within("the call ending", PATIENCE, call).await??;
     let Err(CallError::Ostrel(failure)) = ended else {
@@ -250,4 +258,33 @@ async fn a_node_that_cannot_bind_its_ops_port_aborts_with_the_bind_failure() -> 
 fn the_op_of_the_example_contract_the_tests_call_is_the_one_the_stub_names() {
     assert_eq!(Orders::CREATE, "acme.orders.v1.Orders/Create");
     assert_eq!(PACKAGE, "acme.orders.v1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_nobody_serves_ends_no_responders_once_the_dispatch_grace_has_passed() -> TestResult
+{
+    let (node, clock) = Node::start_with_manual_clock().await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+
+    let ended = advancing(
+        &clock,
+        STEP,
+        "the call ending",
+        PATIENCE,
+        OrdersClient::new(&client)?
+            .r#move(pb::CancelOrderRequest {
+                order_id: "o-1".to_owned(),
+            })
+            .into_future(),
+    )
+    .await?;
+
+    let Err(CallError::Ostrel(failure)) = ended else {
+        return Err(format!("expected the node to end the call, got {ended:?}").into());
+    };
+    assert_eq!(failure.code(), OutcomeCode::NoResponders);
+    assert_eq!(failure.executed(), Executed::No);
+    node.shutdown().await?;
+    Ok(())
 }
