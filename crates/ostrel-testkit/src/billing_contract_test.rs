@@ -1,0 +1,135 @@
+use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
+use ostrel_proto::identifiers::OpId;
+use ostrel_sdk::{Client, Ctx, Handlers, HandlersError, Serve};
+
+use super::*;
+use crate::example_contract::{self, Quotes, QuotesCreateError, QuotesHandler, QuotesPriceError};
+
+struct Biller;
+
+impl InvoicesHandler for Biller {
+    fn issue(
+        &self,
+        _ctx: Ctx,
+        request: pb::IssueRequest,
+    ) -> impl Future<Output = Result<pb::Invoice, InvoicesIssueError>> + Send {
+        std::future::ready(Ok(pb::Invoice {
+            number: request.order_id,
+        }))
+    }
+}
+
+struct Pricing;
+
+impl QuotesHandler for Pricing {
+    fn create(
+        &self,
+        _ctx: Ctx,
+        _request: example_contract::pb::Quote,
+    ) -> impl Future<Output = Result<example_contract::pb::QuoteResponse, QuotesCreateError>> + Send
+    {
+        std::future::ready(Ok(example_contract::pb::QuoteResponse { total: 0 }))
+    }
+
+    fn price(
+        &self,
+        _ctx: Ctx,
+        _request: example_contract::pb::quote::Line,
+    ) -> impl Future<Output = Result<example_contract::pb::QuoteResponse, QuotesPriceError>> + Send
+    {
+        std::future::ready(Ok(example_contract::pb::QuoteResponse { total: 0 }))
+    }
+}
+
+fn handlers_of<Stub>(
+    stub: &Stub,
+    handlers: fn(&Stub) -> Result<Handlers, HandlersError>,
+) -> Handlers {
+    handlers(stub).expect("the ops of a generated stub are op ids")
+}
+
+#[test]
+fn the_op_constant_of_the_second_contract_is_an_op_id_of_its_package() {
+    assert_eq!(Invoices::ISSUE, "acme.billing.v1.Invoices/Issue");
+    assert_eq!(
+        Invoices::ISSUE
+            .parse::<OpId>()
+            .expect("an op id")
+            .package()
+            .to_string(),
+        "acme.billing.v1"
+    );
+}
+
+#[test]
+fn the_embedded_descriptor_set_of_the_second_contract_hashes_to_its_content_hash() {
+    let canonical = canonicalize(DESCRIPTOR_SET).expect("the embedded set is canonical");
+
+    assert_eq!(canonical.as_bytes(), DESCRIPTOR_SET);
+    assert_eq!(
+        canonical.content_hash(),
+        &CONTENT_HASH
+            .parse::<ContentHash>()
+            .expect("the embedded content hash is a content hash")
+    );
+}
+
+#[test]
+fn the_two_contracts_are_two_contracts() {
+    assert_ne!(CONTENT_HASH, example_contract::CONTENT_HASH);
+    assert_ne!(DESCRIPTOR_SET, example_contract::DESCRIPTOR_SET);
+}
+
+#[test]
+fn a_handler_of_the_second_contract_serves_its_op_under_its_own_contract() {
+    let handlers = handlers_of(&Biller, InvoicesHandler::handlers);
+
+    assert_eq!(
+        handlers.ops().map(ToString::to_string).collect::<Vec<_>>(),
+        ["acme.billing.v1.Invoices/Issue"]
+    );
+    assert_eq!(handlers.content_hash().as_str(), CONTENT_HASH);
+    assert_eq!(handlers.descriptor_set(), DESCRIPTOR_SET);
+}
+
+#[test]
+fn the_handlers_of_two_packages_are_not_one_handlers_value() {
+    let orders = handlers_of(&Pricing, QuotesHandler::handlers);
+    let billing = handlers_of(&Biller, InvoicesHandler::handlers);
+
+    let error = orders
+        .and(billing)
+        .expect_err("one registration belongs to one contract");
+
+    assert_eq!(
+        error,
+        HandlersError::DifferentContracts {
+            ours: example_contract::CONTENT_HASH
+                .parse()
+                .expect("a content hash"),
+            theirs: CONTENT_HASH.parse().expect("a content hash"),
+        }
+    );
+}
+
+/// The way a program serves two packages: one registration per contract, on the one session of one client.
+fn serving_both(
+    client: &Client,
+    quotes: &Pricing,
+    invoices: &Biller,
+) -> Result<Serve, HandlersError> {
+    Ok(client
+        .serve(quotes.handlers()?)
+        .group("pricing")
+        .capacity(4)
+        .and_serve(invoices.handlers()?)
+        .group("billing")
+        .capacity(2))
+}
+
+#[test]
+fn two_generated_handler_traits_of_two_packages_are_declared_on_one_serve() {
+    let declared: fn(&Client, &Pricing, &Biller) -> Result<Serve, HandlersError> = serving_both;
+
+    let _ = (declared, Quotes::CREATE);
+}
