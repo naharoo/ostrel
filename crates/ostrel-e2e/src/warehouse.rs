@@ -7,14 +7,24 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_sdk::Ctx;
+use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, Handlers, HandlersError};
 use ostrel_testkit::billing_contract::{InvoicesHandler, InvoicesIssueError, pb as billing};
 use ostrel_testkit::example_contract::{
     OrdersCancelError, OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError,
     OrdersTrackError, pb,
 };
 
+use ostrel_testkit::shipping_contract::{self, Shipments, pb as shipping};
+use prost::Message as _;
+
 use crate::gates::Gates;
+
+/// The carrier the declared error of the shipping contract names.
+pub const CARRIER: &str = "e2e-carrier";
+/// The type of an error the shipping contract does not declare, which exists in it as a message.
+const UNLISTED_ERROR: &str = "acme.shipping.v1.Label";
+/// Bytes that are not a protobuf message at all: a field number of zero.
+const UNDECODABLE: [u8; 3] = [0x00, 0x00, 0x00];
 
 /// What a handler does with the call it is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +42,13 @@ pub enum Behaviour {
     Gate(String),
     /// Panics with the named marker.
     Panic(String),
+    /// Answers with the error the op declares. Only the shipping ops can reply this way; any other op
+    /// answers.
+    DeclaredError,
+    /// Answers with an error type the op does not declare. Only the shipping ops can reply this way.
+    UndeclaredError,
+    /// Answers with bytes that are no response of the op. Only the shipping ops can reply this way.
+    UndecodableReply,
 }
 
 impl Behaviour {
@@ -44,6 +61,9 @@ impl Behaviour {
             Self::AfterCancelled(name) => format!("after-cancelled:{name}:{tag}"),
             Self::Gate(name) => format!("gate:{name}:{tag}"),
             Self::Panic(marker) => format!("panic:{marker}:{tag}"),
+            Self::DeclaredError => format!("declared:{tag}"),
+            Self::UndeclaredError => format!("undeclared:{tag}"),
+            Self::UndecodableReply => format!("undecodable:{tag}"),
         }
     }
 
@@ -58,6 +78,9 @@ impl Behaviour {
             (Some("after-cancelled"), Some(name)) => Self::AfterCancelled(name.to_owned()),
             (Some("gate"), Some(name)) => Self::Gate(name.to_owned()),
             (Some("panic"), Some(marker)) => Self::Panic(marker.to_owned()),
+            (Some("declared"), _) => Self::DeclaredError,
+            (Some("undeclared"), _) => Self::UndeclaredError,
+            (Some("undecodable"), _) => Self::UndecodableReply,
             _other => Self::Answer,
         }
     }
@@ -92,14 +115,87 @@ impl Warehouse {
             }
             Behaviour::Gate(name) => self.gates.wait(&name).await,
             Behaviour::Panic(marker) => panic!("{marker}"),
+            Behaviour::DeclaredError
+            | Behaviour::UndeclaredError
+            | Behaviour::UndecodableReply => {}
         }
         (self.report)("finished", order_id);
+    }
+}
+
+/// The number of the label the warehouse prints for a parcel.
+pub fn label_number(parcel_id: &str) -> String {
+    format!("LBL-{parcel_id}")
+}
+
+/// What a shipping op answers for the parcel it is given, as the parcel id scripts it.
+pub fn shipping_reply(parcel_id: &str) -> Handled {
+    match Behaviour::of(parcel_id) {
+        Behaviour::DeclaredError => Handled::Declared(DeclaredReply::new(
+            "acme.shipping.v1.CarrierUnavailable",
+            shipping::CarrierUnavailable {
+                carrier: CARRIER.to_owned(),
+            }
+            .encode_to_vec(),
+        )),
+        Behaviour::UndeclaredError => Handled::Declared(DeclaredReply::new(
+            UNLISTED_ERROR,
+            shipping::Label::default().encode_to_vec(),
+        )),
+        Behaviour::UndecodableReply => Handled::Response(UNDECODABLE.to_vec()),
+        Behaviour::Answer
+        | Behaviour::Sleep(_)
+        | Behaviour::Hang
+        | Behaviour::AfterCancelled(_)
+        | Behaviour::Gate(_)
+        | Behaviour::Panic(_) => Handled::Response(
+            shipping::Label {
+                number: label_number(parcel_id),
+            }
+            .encode_to_vec(),
+        ),
     }
 }
 
 /// The number of the invoice the warehouse issues for an order.
 pub fn invoice_number(order_id: &str) -> String {
     format!("INV-{order_id}")
+}
+
+impl Warehouse {
+    /// The handlers of the shipping ops, which reply as the parcel id of each call scripts. They are written
+    /// by hand, not through the generated trait, because a responder of the trait can answer only what the
+    /// op declares.
+    pub fn shipping_handlers(&self) -> Result<Handlers, HandlersError> {
+        let handlers = [Shipments::DISPATCH, Shipments::ROUTE]
+            .into_iter()
+            .map(|op| {
+                let warehouse = self.clone();
+                Handler::of(op, move |ctx, payload| {
+                    let warehouse = warehouse.clone();
+                    Box::pin(async move { warehouse.ship(ctx, payload).await })
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Handlers::new(
+            shipping_contract::DESCRIPTOR_SET,
+            shipping_contract::CONTENT_HASH,
+            handlers,
+        )
+    }
+
+    async fn ship(&self, ctx: Ctx, payload: Vec<u8>) -> Handled {
+        let parcel = match shipping::Parcel::decode(payload.as_slice()) {
+            Ok(parcel) => parcel,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!("the request is no parcel: {source}"),
+                };
+            }
+        };
+        self.behave(&ctx, &parcel.parcel_id).await;
+        shipping_reply(&parcel.parcel_id)
+    }
 }
 
 impl InvoicesHandler for Warehouse {

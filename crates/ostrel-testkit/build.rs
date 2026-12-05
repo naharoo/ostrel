@@ -11,9 +11,10 @@ use ostrel_codegen::request::Request;
 
 /// The example contracts live with the generator that writes the golden stub from the first, so the
 /// compiled stubs and the reviewed stub always come from the same contract.
-const CONTRACT_FILES: [&str; 2] = [
+const CONTRACT_FILES: [&str; 3] = [
     "acme/orders/v1/orders.proto",
     "acme/billing/v1/billing.proto",
+    "acme/shipping/v1/shipping.proto",
 ];
 const CONTRACTS: &str = "../ostrel-codegen/contracts";
 const OSTREL_PROTO: &str = "../../proto";
