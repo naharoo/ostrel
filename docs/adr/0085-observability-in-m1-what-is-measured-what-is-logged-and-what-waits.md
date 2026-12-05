@@ -1,6 +1,6 @@
 # 0085. Observability in M1: what is measured, what is logged, and what waits
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-05
 
 ## Context
@@ -59,10 +59,14 @@ What the shipped metrics count, and where they are approximate:
 - **Rejected calls are not counted.** A call the admission pipeline refuses never reaches the Backend, and the
   step that refused it does not always know the op, so `ostrel_calls_total` has no `REJECTED` series yet and
   `ostrel_admission_duration_seconds` times admitted calls only.
-- **A call is counted at most once per transition, not exactly once.** A node that dies between a transition
-  and its read counts nothing; and the port answers an exact replay of a result with the original completion,
-  so a replay is counted again (a test pins this, so a port that says a completion was a replay makes it fail on
-  purpose). Neither is a correctness fault of the call; both make the counters approximate under failure.
+- **The counters are approximate, in both directions.** A node that dies between a transition and its read
+  counts nothing (an under-count). The port answers an exact replay of a result with the original completion,
+  `Accepted`, so **a replayed result is counted again: a responder that redelivers a result after a
+  `ResultAck{retry}` inflates `ostrel_attempts_total` and the call counters (an over-count)**. This is a known
+  limitation, not desired behaviour. It is kept because telling a replay from a first completion needs a change
+  to the Backend port, which this work package does not make. The test that pins it is named
+  `known_limitation_a_replayed_result_is_counted_again_…`, so a port that says a completion was a replay makes
+  it fail on purpose. Neither effect is a fault of the call itself.
 - **`node` is a constant label of the registry**, so no recording method takes it and none can leave it out.
   `observability.metrics.group_label: false` leaves `group` out of `ostrel_attempts_total`'s series.
   `observability.metrics.exemplars` is not supported: a node that is configured with it says so in its log.
@@ -89,7 +93,7 @@ What the shipped metrics count, and where they are approximate:
   payload into its text is a bug of the call site.
 - The logger is installed before the config is read and before the node has a name, so a node tells it both
   after the fact (`telemetry::announce_node`), through the dispatcher and not through a global.
-- **Deferred:** `span_id` (see the open question below), user attributes in `log_user_attributes` (no call in
+- **Deferred:** `span_id` (see the span question below), user attributes in `log_user_attributes` (no call in
   M1 carries any: user tokens are refused as unsupported), and `log_payloads` with DEBUG payload logging, which
   is outside M1. The text format, meant for a developer, prints the call span in its own notation rather than
   flattening it.
@@ -99,10 +103,13 @@ What the shipped metrics count, and where they are approximate:
 - **Propagation holds as built:** the caller's `traceparent`, `tracestate` and `baggage` travel from the call
   header into the call record and out to the responder in `Invocation.trace`, unchanged, each leg under a
   test of its own.
-- **No span is emitted and nothing is exported.** `observability.otlp` configures an endpoint nothing reads, so a
-  node that is configured with one says in its log that this release exports no spans. OTLP export would add
-  the OpenTelemetry crates with nothing to export, because the spans of
-  [§28.1](../spec/28-observability.md) need the open question below settled first.
+- **Spans, OTLP export and `span_id` in logs are deferred out of M1, and nothing changes in the Backend port or
+  the call record for them.** [§31](../spec/31-milestones.md) scopes M1 as probes, logs, basic metrics and
+  tracing *propagation*, and puts the full metrics set in M5, so emitting spans was never M1 scope. OTLP export
+  would add the OpenTelemetry crates with nothing to export, because the spans of
+  [§28.1](../spec/28-observability.md) need the question below settled first.
+- `observability.otlp` configures an endpoint nothing reads, so a node that is configured with one, or with
+  `observability.metrics.exemplars`, says in its log that this release does nothing with it.
 
 ### Dependencies
 
@@ -110,21 +117,24 @@ One new crate: `prometheus-client` 0.26.0 (Apache-2.0 OR MIT), with its derive c
 label sets, the histogram and the text encoding, which are most of a metrics library, without a global
 recorder or an HTTP server. `tracing-subscriber`'s `json` feature is no longer used and is dropped.
 
-## Open question, not decided here
+## Open for whichever work package builds spans
 
 [§28.1](../spec/28-observability.md) has Ostrel's call and attempt spans emitted at their end by whichever node
 ends them, "with span ids pre-allocated at admission/dispatch and stored in the call record", and the attempt
-span's context sent to the responder. The record has no field for a span id, and the attempt record has none
-either, so carrying them is a change to the Backend port or to the stored call record. The options:
+span's context sent to the responder. The call record has no field for a span id and neither has the attempt
+record, so carrying them is a change to the Backend port or to the stored call record. Two options, with what
+each costs:
 
 1. **Store them.** Add `call_span_id` to `CallRecordInit` (a new locked field of `internal/v1/records.proto`) and
    a span id to `AttemptRecord` (the port type, both adapters and the conformance suite). Faithful to the spec;
-   touches `ostrel-backend`, both adapters and the proto.
-2. **Derive them.** Make each id a hash of `call_id`, and of `call_id` with the attempt for an attempt span, so any
-   node reproduces the ids without a stored field. No port or record change; the ids are deterministic rather
-   than stored, which departs from the letter of the spec and adds a hash dependency to `ostrel-core`.
+   touches `ostrel-backend`, both adapters and the proto, and records written before the change lack ids.
+2. **Derive them.** Make each id a hash of `call_id`, and of `call_id` with the attempt number for an attempt
+   span, so any node reproduces the ids without a stored field. No port or record change; the ids are
+   deterministic rather than stored, which departs from the letter of the spec and adds a hash dependency to
+   `ostrel-core`.
 
-Until one is chosen the logs carry no `span_id` and `Invocation.trace` is the caller's own context.
+Until a work package chooses, logs carry no `span_id` and `Invocation.trace` is the caller's own context.
+The question is tracked in [DEFERRED](../DEFERRED.md).
 
 ## Consequences
 
