@@ -384,7 +384,7 @@ fn every_sample_carries_the_node_it_was_measured_on() {
 
     let read = exposed(&metrics.render());
 
-    assert!(!read.samples.is_empty());
+    assert_ne!(read.samples.len(), 0, "the node measured something");
     for sample in &read.samples {
         assert_eq!(
             sample.labels.get("node").map(String::as_str),
