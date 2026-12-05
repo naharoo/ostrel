@@ -2113,6 +2113,7 @@ dependencies = [
  "futures-core",
  "http",
  "ostrel-proto",
+ "ostrel-testkit",
  "proptest",
  "prost",
  "prost-types",
