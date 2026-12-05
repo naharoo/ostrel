@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
-use ostrel_core::attachments::{Finished, Waiting};
+use ostrel_core::attachments::{CallRefused, Finished, Waiting};
 use ostrel_core::cancellation::CancelResult;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -15,7 +15,8 @@ use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::frames::{accepted, final_outcome};
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, admitted_call, authenticated_client, listener, node_id, ok_outcome,
+    CLIENT, FakeNode, access_token, admitted_call, authenticated_client, capturing_logs, listener,
+    node_id, ok_outcome,
 };
 
 /// One `Invoke`: the client frames the test sends, and what the conversation answered.
@@ -465,4 +466,65 @@ async fn an_accepted_call_takes_a_detach_from_its_own_stream() {
         .await;
 
     assert!(invoke.ended().await, "a detached stream closes");
+}
+
+const CALLERS_TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+#[tokio::test(start_paused = true)]
+async fn what_an_invoke_logs_is_in_the_context_of_its_call_and_holds_neither_its_payload_nor_its_token()
+ {
+    let (logs, _logger) = capturing_logs();
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_cancel(Err(CallRefused::NotFound { call_id }))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+        })));
+    let mut invoke = invoke(
+        &node,
+        header(CallHeader {
+            payload: Some(b"SECRET-REQUEST-PAYLOAD".to_vec()),
+            trace: Some(TraceContext {
+                traceparent: CALLERS_TRACEPARENT.to_owned(),
+                ..TraceContext::default()
+            }),
+            ..create()
+        }),
+    )
+    .await;
+    invoke.next_frame().await;
+
+    invoke
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer needed".to_owned(),
+        }))
+        .await;
+    let ended = invoke.next_frame().await;
+
+    assert_eq!(ended, final_outcome(ok_outcome(), &[]));
+    let line = logs
+        .line_with("a cancel from a call's own stream failed")
+        .expect("the failed cancel is logged");
+    for field in [
+        format!("call{{call_id={call_id}"),
+        "trace_id=0af7651916cd43dd8448eb211c80319c".to_owned(),
+        "op=acme.orders.v1.Orders/Create".to_owned(),
+        format!("client_id={CLIENT}"),
+    ] {
+        assert!(line.contains(&field), "{field} is not in {line}");
+    }
+    let everything = logs.text();
+    assert!(
+        !everything.contains("SECRET-REQUEST-PAYLOAD"),
+        "the payload of a call is never logged: {everything}"
+    );
+    assert!(
+        !everything.contains(&access_token().await),
+        "the token of a call is never logged: {everything}"
+    );
 }

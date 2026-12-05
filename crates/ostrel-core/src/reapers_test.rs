@@ -814,3 +814,100 @@ async fn every_expiry_fires_and_a_waiting_party_converges_without_any_notificati
         "a node on this Backend subscribes to nothing, so only its own reads can reach it"
     );
 }
+
+/// What a test's logger wrote.
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    fn line_with(&self, message: &str) -> Option<String> {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .find(|line| line.contains(message))
+            .map(str::to_owned)
+    }
+}
+
+/// A logger for the thread that holds the guard, which is the one thread a `current_thread` test runs on.
+fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
+}
+
+#[tokio::test]
+async fn a_due_entry_a_handler_could_not_handle_is_logged_in_the_context_of_its_call() {
+    let (logs, _logger) = logging();
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .script_resolves([TransitionReply::NotExecuted]);
+
+    node.reapers()
+        .pass(ExpiryKind::CallDeadline)
+        .await
+        .expect("the claim itself succeeded");
+
+    let line = logs
+        .line_with("a due entry was not handled")
+        .expect("the entry that failed is logged");
+    assert!(
+        line.contains(&format!("call{{call_id={}", node.call_id())),
+        "the line is in the context of the call: {line}"
+    );
+}
+
+#[tokio::test]
+async fn a_due_entry_of_an_attempt_is_logged_with_the_attempt_it_names() {
+    let (logs, _logger) = logging();
+    let node = Node::running(CallSettings::default()).await;
+    node.advance(PAST_THE_LEASE);
+    node.fixture
+        .backend
+        .script_resolves([TransitionReply::NotExecuted]);
+
+    node.reapers()
+        .pass(ExpiryKind::AttemptLease)
+        .await
+        .expect("the claim itself succeeded");
+
+    let line = logs
+        .line_with("a due entry was not handled")
+        .expect("the entry that failed is logged");
+    assert!(
+        line.contains(&format!("call{{call_id={} attempt=1", node.call_id())),
+        "the line is in the context of the call and its attempt: {line}"
+    );
+}

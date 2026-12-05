@@ -14,7 +14,9 @@ use tonic::Code;
 use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::frames::{attached, final_outcome};
-use crate::gateway::test_support::{CLIENT, FakeNode, authenticated_client, deadline, ok_outcome};
+use crate::gateway::test_support::{
+    CLIENT, FakeNode, authenticated_client, capturing_logs, deadline, ok_outcome,
+};
 
 /// One `Attach`: the client frames the test sends, and what the conversation answered.
 struct Attach {
@@ -459,4 +461,43 @@ async fn an_attachment_refuses_a_second_header_on_its_own_stream() {
         status.message(),
         "an accepted request-response call takes only a cancel or a detach frame"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_an_attach_logs_is_in_the_context_of_the_call_it_waits_on() {
+    let (logs, _logger) = capturing_logs();
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_cancel(Err(CallRefused::NotFound { call_id }))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+        })));
+    let mut attach = attach(&node, header(to_call(call_id))).await;
+    attach.next_frame().await;
+
+    attach
+        .client
+        .send(AttachClientFrame {
+            frame: Some(attach_client_frame::Frame::Cancel(CancelCall {
+                reason: "no longer needed".to_owned(),
+            })),
+        })
+        .await
+        .expect("the conversation reads");
+    attach.next_frame().await;
+
+    let line = logs
+        .line_with("a cancel from a call's own stream failed")
+        .expect("the failed cancel is logged");
+    for field in [
+        format!("call{{call_id={call_id}"),
+        format!("client_id={CLIENT}"),
+    ] {
+        assert!(line.contains(&field), "{field} is not in {line}");
+    }
 }
