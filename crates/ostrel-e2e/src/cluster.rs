@@ -29,6 +29,9 @@ use crate::responder_process::ResponderProcess;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
 use crate::wait::{GRACE, Stalled, until};
 
+/// The environment variable the CLI reads its control token from.
+const CONTROL_TOKEN_VAR: &str = "OSTREL_CONTROL_TOKEN";
+
 /// What a cluster is made of.
 #[derive(Debug, Clone)]
 pub struct ClusterOptions {
@@ -91,6 +94,14 @@ pub enum ClusterError {
 pub struct ControlAnswer {
     pub status: u16,
     pub body: Value,
+}
+
+/// What a run of the node's binary as a command printed and exited with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliRun {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 /// Nodes, Redis and the issuer of a test, and the directory the config files live in.
@@ -191,6 +202,27 @@ impl Cluster {
         self.launch.extra.options.signing_keys = signing_keys;
         self.nodes[index] = Node::start(&self.launch, self.redis.url()).await?;
         Ok(())
+    }
+
+    /// Runs the node's binary as an operator does with `arguments`, carrying `control_token` where the CLI reads
+    /// it.
+    pub async fn run_cli(
+        &self,
+        control_token: &str,
+        arguments: &[&str],
+    ) -> Result<CliRun, ClusterError> {
+        let ran = Command::new(&self.launch.binary)
+            .args(["--log-format", "text"])
+            .args(arguments)
+            .env(CONTROL_TOKEN_VAR, control_token)
+            .stdin(Stdio::null())
+            .output()
+            .await?;
+        Ok(CliRun {
+            code: ran.status.code(),
+            stdout: String::from_utf8_lossy(&ran.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
+        })
     }
 
     /// The timing every node of the cluster was started with.

@@ -12,6 +12,7 @@ mod clock;
 mod cluster_deaths;
 mod contract_cli;
 mod contract_revisions;
+mod control_port;
 mod deadlines;
 mod drain;
 mod handler_errors;
