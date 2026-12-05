@@ -971,3 +971,60 @@ impl ResponderSession {
 pub(crate) fn refused(status: &Status) -> (Code, &str) {
     (status.code(), status.message())
 }
+
+/// What a test's logger wrote.
+#[derive(Clone, Default)]
+pub(crate) struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    pub(crate) fn text(&self) -> String {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The line of the log that carries `message`.
+    pub(crate) fn line_with(&self, message: &str) -> Option<String> {
+        self.text()
+            .lines()
+            .find(|line| line.contains(message))
+            .map(str::to_owned)
+    }
+}
+
+/// A logger that writes every event of every level into the returned buffer, for the thread that holds the
+/// guard: the one thread a `current_thread` test runs all its tasks on, the ones it spawns included.
+pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
+}

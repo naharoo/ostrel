@@ -16,9 +16,9 @@ use tonic::Code;
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
-    FakeNode, ResponderSession, attempt_of, deadline, hello, invocation as claimed, open_session,
-    refused, reg_id, register, registered as registration, session_frame, session_frame_of_result,
-    session_token, spent_token,
+    FakeNode, ResponderSession, attempt_of, capturing_logs, deadline, hello, invocation as claimed,
+    open_session, refused, reg_id, register, registered as registration, session_frame,
+    session_frame_of_result, session_token, spent_token,
 };
 
 /// Long enough for the claims of a Session to come due several times over.
@@ -853,4 +853,30 @@ async fn two_registrations_of_two_contracts_on_one_session_are_served_each_by_it
 
 fn claimed_op() -> String {
     "acme.orders.v1.Orders/Create".to_owned()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_the_node_did_not_record_is_logged_in_the_context_of_its_attempt() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let attempt = attempt_of(call_id);
+    node.will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = registered_session(&node).await;
+
+    session
+        .send(session_frame_of_result(&attempt, b"the response".to_vec()))
+        .await;
+    session.next_frame().await;
+
+    let line = logs
+        .line_with("a result a responder reported was not recorded")
+        .expect("the refusal is logged");
+    for field in [format!("call{{call_id={call_id}"), "attempt=1".to_owned()] {
+        assert!(line.contains(&field), "{field} is not in {line}");
+    }
+    assert!(
+        !logs.text().contains("the response"),
+        "the response of a call is never logged"
+    );
 }
