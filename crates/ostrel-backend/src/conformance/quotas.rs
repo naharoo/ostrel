@@ -552,7 +552,9 @@ pub async fn f146_a_rate_quota_follows_gcra_exactly_at_the_burst_and_the_steady_
         throttled("tenant-rate", emission),
         "the fourth waits one emission interval: the theoretical arrival time minus the tolerance, less now"
     );
-    fixture.clock().advance(emission - MICROSECOND)?;
+    fixture
+        .clock()
+        .advance(emission.saturating_sub(MICROSECOND))?;
     let (_, refused) = admit_under(backend, key()).await?;
     assert_eq!(
         refused,
@@ -599,7 +601,9 @@ pub async fn f146_a_rate_quota_follows_gcra_exactly_at_the_burst_and_the_steady_
             admitted(&call),
             "step {step}: one call per emission interval is the steady rate"
         );
-        fixture.clock().advance(emission - MICROSECOND)?;
+        fixture
+            .clock()
+            .advance(emission.saturating_sub(MICROSECOND))?;
         let (_, refused) = admit_under(backend, steady()).await?;
         assert_eq!(
             refused,
@@ -781,7 +785,9 @@ pub async fn f149_sweep_deletes_the_rate_state_that_cannot_throttle_any_more<F: 
     let (call, answer) = admit_under(backend, key()).await?;
     assert_eq!(answer, admitted(&call));
     assert_eq!(swept(backend).await?, 0, "nothing has expired yet");
-    fixture.clock().advance(SECOND - MICROSECOND)?;
+    fixture
+        .clock()
+        .advance(SECOND.saturating_sub(MICROSECOND))?;
     assert_eq!(
         swept(backend).await?,
         0,

@@ -529,7 +529,7 @@ fn a_replayed_admission_consumes_no_quota_again() {
         }
     );
 
-    let next = quoted_call(&create(), ts(500), call.quotas.clone());
+    let next = quoted_call(&create(), ts(500), call.quotas);
     assert_eq!(
         state.admit(next.clone(), ts(0)).unwrap(),
         admitted(&next),

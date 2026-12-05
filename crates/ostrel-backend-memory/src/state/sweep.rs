@@ -27,8 +27,7 @@ impl State {
     /// Deletes up to `batch` records of `kind` that have expired by `now`; how many it deleted. Deleting is only
     /// an optimisation, as every read already treats an expired record as absent.
     ///
-    /// The in-memory Backend never holds stream channels or quota keys, as it refuses the calls that would
-    /// create them, and does not store DEKs or audit events yet, so those kinds have nothing to delete. Revision retention is a registry setting it is never given, so it refuses to sweep revisions.
+    /// The in-memory Backend never holds stream channels, as it refuses the calls that would create them, and does not store DEKs or audit events yet, so those kinds have nothing to delete. Revision retention is a registry setting it is never given, so it refuses to sweep revisions.
     pub(crate) fn sweep(
         &mut self,
         kind: SweepKind,
@@ -44,7 +43,13 @@ impl State {
                 feature: UnsupportedFeature::RevisionRetention,
             }),
             SweepKind::Dedup => Ok(self.dedup.sweep(now, batch)),
-            SweepKind::Streams | SweepKind::Quotas | SweepKind::Deks | SweepKind::Audit => Ok(0),
+            SweepKind::Quotas => {
+                let calls = &self.calls;
+                Ok(self
+                    .quotas
+                    .sweep(now, batch, |call_id| calls.holds_slot(call_id, now)))
+            }
+            SweepKind::Streams | SweepKind::Deks | SweepKind::Audit => Ok(0),
         }
     }
 

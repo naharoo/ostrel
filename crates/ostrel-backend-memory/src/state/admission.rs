@@ -35,6 +35,10 @@ impl State {
     /// key nobody holds, the Dedup Record that names it. A call that claims a key somebody holds is stored
     /// nowhere: it attaches to the call that holds it, or conflicts with it, and its answer is kept for a replay.
     /// A replay of an admission returns the same admission and changes nothing.
+    ///
+    /// The call passes its rate quotas before the Dedup Record is looked up, so an attach and a conflict consume
+    /// rate, and its concurrency quotas after, so only a new call takes a slot. A call that is throttled, or
+    /// refused by any quota, consumes none of them and is stored nowhere.
     pub(crate) fn admit(&mut self, call: NewCall, now: Ts) -> Result<Admission, AdmitError> {
         let dispatch_due = expires_at(now, call.dispatch_grace)?;
         let call_id = call.call_id;
@@ -47,16 +51,31 @@ impl State {
         if let Some(answer) = self.dedup.answer(&call, now)? {
             return Ok(answer);
         }
-        let claim = match self.claim_of(&call, now)? {
+        let snapshot = CallSnapshot::parse(&call).map_err(AdmitCallError::Snapshot)?;
+        let rates = match self.quotas.check_rates(&snapshot.quotas, now) {
+            Ok(rates) => rates,
+            Err(throttle) => return Ok(throttle.into()),
+        };
+        let claim = match self.claim_of(&call, &snapshot, now)? {
             Claim::Answered(admission) => {
+                self.quotas.consume_rates(rates);
                 self.dedup.remember(&call, &admission);
                 return Ok(admission);
             }
             claim @ (Claim::Holds(_) | Claim::None) => claim,
         };
+        let calls = &self.calls;
+        if let Err(throttle) = self
+            .quotas
+            .check_slots(&snapshot.quotas, |held| calls.holds_slot(held, now))
+        {
+            return Ok(throttle.into());
+        }
         let op = call.op.clone();
         let deadline = call.deadline;
         self.calls.admit(call, now)?;
+        self.quotas.consume_rates(rates);
+        self.quotas.take_slots(&snapshot.quotas, call_id);
         self.expiry
             .schedule(call_entry(ExpiryKind::Dispatch, call_id), dispatch_due);
         self.expiry
@@ -73,11 +92,15 @@ impl State {
 
     /// What the key `call` claims, if any, means for it: nobody holds it, or the call that holds it gives the
     /// answer.
-    fn claim_of(&self, call: &NewCall, now: Ts) -> Result<Claim, AdmitError> {
+    fn claim_of(
+        &self,
+        call: &NewCall,
+        snapshot: &CallSnapshot,
+        now: Ts,
+    ) -> Result<Claim, AdmitError> {
         let Some(spec) = call.dedup else {
             return Ok(Claim::None);
         };
-        let snapshot = CallSnapshot::parse(call).map_err(AdmitCallError::Snapshot)?;
         if let Some(terms) = snapshot.dedup {
             terms.expiry(now, now).map_err(AdmitError::DedupWindow)?;
         }

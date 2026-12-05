@@ -131,6 +131,12 @@ impl CallsState {
         }
     }
 
+    /// Whether the call still holds the concurrency slots it took: it exists and is not terminal.
+    pub(crate) fn holds_slot(&self, call_id: &CallId, now: Ts) -> bool {
+        self.live(call_id, now)
+            .is_some_and(|stored| !stored.state().is_terminal())
+    }
+
     /// What the completion of the call did to the Dedup Record it claimed, whether or not the call has expired.
     pub(crate) fn dedup_settlement(&self, call_id: &CallId) -> Option<Settlement> {
         self.calls.get(call_id)?.dedup_settlement()
