@@ -140,6 +140,7 @@ Rules:
 | **Outcome** | How an attempt, a branch, or a call ended. |
 | **Pre-claim outcome** | The outcome of an attempt no responder claimed — `NO_RESPONDERS` or `OVERLOADED` — decided at dispatch, at queue expiry or at wait expiry. It is the attempt's outcome, which the retry algorithm then decides on. |
 | **Queue expiry** | When an unclaimed invocation leaves its queue (`queue_expires_at`), after which its attempt ends with a pre-claim outcome, unless the call's deadline has passed first. |
+| **Wait expiry** | When a waiting call stops waiting for a responder (`wait_until`), after which its attempt ends `NO_RESPONDERS`, unless the call's deadline has passed first. Its `Wait` expiry entry is due at the end of the wait, or earlier at a re-check that makes a reaper look at the call again. |
 | **Executed** | Whether a handler ran: `NO`, `YES`, `UNKNOWN`. |
 | **Deadline** | Absolute time by which a call must complete: `admitted_at + timeout`. |
 | **Attach** | Joining an existing call (by `call_id`, or via the dedup record of an idempotency key). |
