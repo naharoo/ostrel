@@ -345,7 +345,11 @@ impl Responder {
             if live.draining.is_some() && self.attempts.is_empty() {
                 return Err(self.finish(&live, Ok(())));
             }
-            let progress_due = self.attempts.next_progress_due(Instant::now());
+            let progress_due = if self.registrations.all_confirmed() {
+                self.attempts.next_progress_due(Instant::now())
+            } else {
+                None
+            };
             let drain_due = live.draining.as_ref().and_then(Draining::next_due);
             tokio::select! {
                 frame = next_frame(&mut incoming) => {
