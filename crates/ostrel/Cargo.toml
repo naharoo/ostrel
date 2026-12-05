@@ -23,6 +23,7 @@ ostrel-auth = { path = "../ostrel-auth" }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-backend-memory = { path = "../ostrel-backend-memory" }
 ostrel-backend-redis = { path = "../ostrel-backend-redis" }
+ostrel-codegen = { path = "../ostrel-codegen" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-control = { path = "../ostrel-control" }
 ostrel-core = { path = "../ostrel-core" }

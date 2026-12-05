@@ -67,3 +67,7 @@ fn refused(refusal: &dyn std::fmt::Display) -> ExitCode {
 
 /// Keeps the trait bounds the streams of [`Io`] need in sight of this module.
 const fn _streams(_out: &dyn Write, _input: &dyn Read) {}
+
+#[cfg(test)]
+#[path = "entry_test.rs"]
+mod entry_test;

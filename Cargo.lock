@@ -1859,6 +1859,7 @@ dependencies = [
  "ostrel-backend",
  "ostrel-backend-memory",
  "ostrel-backend-redis",
+ "ostrel-codegen",
  "ostrel-config",
  "ostrel-control",
  "ostrel-core",
