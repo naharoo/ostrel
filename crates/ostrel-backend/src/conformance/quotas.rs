@@ -33,7 +33,7 @@ fn hashed(name: &str, key: &str) -> [u8; 32] {
         .into()
 }
 
-fn rate(name: &str, key: &str, rate_per_second: f64, burst: u32) -> QuotaCheck {
+pub(super) fn rate(name: &str, key: &str, rate_per_second: f64, burst: u32) -> QuotaCheck {
     QuotaCheck::Rate {
         name: name.to_owned(),
         key_hash: hashed(name, key),

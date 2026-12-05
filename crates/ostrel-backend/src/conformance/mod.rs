@@ -8,10 +8,12 @@
 //! [`run_conformance!`]: crate::run_conformance
 
 mod admission;
+mod admission_codes;
 mod call_listing;
 mod cancellation;
 mod claim;
 mod completion;
+mod continuations;
 mod contracts;
 mod dedup;
 mod dispatch;
@@ -34,8 +36,10 @@ mod quotas;
 mod recording_backend;
 mod resolution;
 mod results;
+mod retrying;
 mod samples;
 mod scenarios;
+mod superseding;
 mod waiting;
 
 use std::time::Duration;
@@ -198,6 +202,36 @@ pub use waiting::{
     f158_a_dispatch_or_claim_of_a_waiting_call_whose_answer_was_lost_takes_effect_once,
 };
 
+pub use admission_codes::{
+    f42_a_result_over_the_cache_limit_is_not_cached_but_the_call_keeps_it_for_its_retention,
+    f93_a_dedup_attach_takes_no_concurrency_slot_and_the_slot_of_a_terminal_call_is_pruned,
+    f98_a_replayed_admit_consumes_no_rate_and_a_throttled_admit_is_not_cached,
+};
+pub use continuations::{
+    f159_a_continuation_whose_answer_was_lost_and_is_sent_again_takes_effect_once,
+    f161_a_continuation_a_transition_does_not_take_is_invalid_or_stale,
+};
+pub use retrying::{
+    f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_second,
+    f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_one_reaper_dispatches_the_next,
+    f38_a_redelivery_returns_the_call_to_the_queue_of_its_group_as_the_next_attempt,
+    f75_a_queued_invocation_is_deleted_when_its_call_becomes_terminal,
+    f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_backoff,
+    f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call,
+    f90_a_redelivered_invocation_stays_claimable_until_the_deadline,
+    f104_redeliveries_do_not_consume_max_attempts,
+};
+pub use superseding::{
+    f35_a_late_completion_of_an_older_attempt_wins_if_it_is_first,
+    f77_a_non_current_attempts_failure_cancel_or_retryable_error_does_not_end_the_call,
+    f87_a_non_current_stopping_attempt_answers_cancel_requested_can_win_and_ends_only_itself,
+    f88_a_cancel_or_the_deadline_while_the_next_attempt_waits_leaves_the_call_running_until_the_stopping_attempt_ends,
+    f96_two_stopping_attempts_at_the_deadline_complete_the_call_when_the_last_ends,
+    f97_a_stopping_attempt_stays_live_and_non_current_while_the_next_attempt_waits_in_backoff,
+    f101_a_non_winning_end_of_the_next_attempt_waits_for_the_stopping_one_which_can_still_win,
+    f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
+};
+
 use crate::{BackendError, BoxError, ManualClockError};
 
 /// Why a conformance test failed other than by a failed assertion.
@@ -352,6 +386,27 @@ macro_rules! run_conformance {
             f156_a_waiting_call_keeps_its_dedup_record_in_flight_until_it_ends,
             f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_executed_changes_nothing,
             f158_a_dispatch_or_claim_of_a_waiting_call_whose_answer_was_lost_takes_effect_once,
+            f42_a_result_over_the_cache_limit_is_not_cached_but_the_call_keeps_it_for_its_retention,
+            f93_a_dedup_attach_takes_no_concurrency_slot_and_the_slot_of_a_terminal_call_is_pruned,
+            f98_a_replayed_admit_consumes_no_rate_and_a_throttled_admit_is_not_cached,
+            f159_a_continuation_whose_answer_was_lost_and_is_sent_again_takes_effect_once,
+            f161_a_continuation_a_transition_does_not_take_is_invalid_or_stale,
+            f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_one_reaper_dispatches_the_next,
+            f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_backoff,
+            f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call,
+            f38_a_redelivery_returns_the_call_to_the_queue_of_its_group_as_the_next_attempt,
+            f90_a_redelivered_invocation_stays_claimable_until_the_deadline,
+            f104_redeliveries_do_not_consume_max_attempts,
+            f75_a_queued_invocation_is_deleted_when_its_call_becomes_terminal,
+            f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_second,
+            f97_a_stopping_attempt_stays_live_and_non_current_while_the_next_attempt_waits_in_backoff,
+            f35_a_late_completion_of_an_older_attempt_wins_if_it_is_first,
+            f77_a_non_current_attempts_failure_cancel_or_retryable_error_does_not_end_the_call,
+            f87_a_non_current_stopping_attempt_answers_cancel_requested_can_win_and_ends_only_itself,
+            f88_a_cancel_or_the_deadline_while_the_next_attempt_waits_leaves_the_call_running_until_the_stopping_attempt_ends,
+            f96_two_stopping_attempts_at_the_deadline_complete_the_call_when_the_last_ends,
+            f101_a_non_winning_end_of_the_next_attempt_waits_for_the_stopping_one_which_can_still_win,
+            f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
