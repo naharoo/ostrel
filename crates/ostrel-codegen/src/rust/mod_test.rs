@@ -67,6 +67,14 @@ fn the_stub_says_it_is_generated_and_from_which_contract() {
 }
 
 #[test]
+fn the_stub_suggests_a_module_named_after_the_whole_package() {
+    assert_declares(
+        &orders_stub(ONE_OP),
+        "// Include it in a module of its own: `mod acme_orders_v1 { include!(\"acme.orders.v1.ostrel.rs\"); }`.",
+    );
+}
+
+#[test]
 fn every_op_of_a_service_has_a_constant() {
     let stub = orders_stub(
         r"
