@@ -454,10 +454,10 @@ fn resolve_errors_keep_their_backend_error() {
     );
     assert_eq!(
         internal(ResolveError::Unsupported {
-            feature: UnsupportedFeature::Retries
+            feature: UnsupportedFeature::Streams
         }),
         Some(MemoryBackendError::Unsupported {
-            feature: UnsupportedFeature::Retries
+            feature: UnsupportedFeature::Streams
         })
     );
     assert_eq!(

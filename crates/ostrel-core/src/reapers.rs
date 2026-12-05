@@ -158,6 +158,9 @@ impl<'a> Reapers<'a> {
             (ExpiryKind::Dispatch, ExpirySubject::Call(call_id)) => {
                 Handled::Dispatched(self.dispatcher.dispatch_due(id, *call_id).await?)
             }
+            (ExpiryKind::RetryDue, ExpirySubject::Branch { call_id, .. }) => {
+                Handled::Dispatched(self.dispatcher.retry_due(id, *call_id).await?)
+            }
             (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)) => {
                 Handled::DeadlineReached(deadline_due(self.backend, id, *call_id).await?)
             }

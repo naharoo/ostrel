@@ -9,6 +9,7 @@ use ostrel_proto::identifiers::{AttemptRef, CallId, GroupNameError, OpIdError};
 
 use super::op_of;
 use super::pre_claim::PreClaimOutcome;
+use crate::attempt_end::{allows_retries, next_after};
 
 /// What the expiry of an unclaimed invocation did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,14 +73,26 @@ pub async fn expire_unclaimed(
         })?;
     let members = backend.members(&op).await?;
     let outcome = PreClaimOutcome::unclaimed(&members, pinned.as_ref());
+    let next = if allows_retries(&record) {
+        next_after(
+            &record,
+            attempt.attempt,
+            &outcome.outcome(),
+            backend.now().await?,
+        )
+    } else {
+        Next::Final
+    };
+    let retried = matches!(next, Next::RetryAt(_));
     let expired = Resolve {
         reason: ResolveReason::QueueExpired {
             outcome: outcome.outcome(),
         },
         target: ResolveTarget::Attempt(attempt.clone()),
-        next: Next::Final,
+        next,
     };
     match backend.resolve(expired).await? {
+        Transition::Applied(_) if retried => Ok(QueueExpiry::Retried(outcome)),
         Transition::Applied(_) => Ok(QueueExpiry::Ended(outcome)),
         Transition::Stale => acknowledge(backend, entry).await,
     }

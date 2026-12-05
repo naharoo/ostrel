@@ -248,7 +248,6 @@ fn a_feature_beyond_the_core_loop_is_an_internal_error_naming_it() {
 fn every_unsupported_feature_has_its_name() {
     let names = [
         (UnsupportedFeature::Broadcast, "Broadcast dispatch"),
-        (UnsupportedFeature::Retries, "retries and redelivery"),
         (
             UnsupportedFeature::Waiting,
             "waiting for a live registration",

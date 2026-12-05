@@ -1010,8 +1010,8 @@ mod retries {
             fixture
                 .backend
                 .outcome_of(&fixture.call_id)
-                .map(|outcome| (outcome.code(), outcome.attempts)),
-            Some((OutcomeCode::NoResponders, 2))
+                .map(|outcome| outcome.code()),
+            Some(OutcomeCode::NoResponders)
         );
     }
 

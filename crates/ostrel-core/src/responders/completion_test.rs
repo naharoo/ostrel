@@ -860,7 +860,7 @@ fn two_refusals_are_equal_only_when_they_hold_the_same_thing() {
     assert_ne!(
         ResultRefused::NotYetSupported {
             call_id,
-            feature: UnsupportedFeature::Retries
+            feature: UnsupportedFeature::Streams
         },
         ResultRefused::NotYetSupported {
             call_id,

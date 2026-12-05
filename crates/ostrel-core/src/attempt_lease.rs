@@ -6,6 +6,9 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::AttemptRef;
 use ostrel_proto::ostrel::Delivery;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+
+use crate::attempt_end::{allows_retries, next_after};
 
 /// What the expiry of an attempt's lease did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,10 +47,10 @@ pub async fn lease_lost(
     attempt: &AttemptRef,
 ) -> Result<AttemptLeaseEnded, BackendError> {
     let next = continuation(backend, attempt).await?;
-    let ended = if matches!(next, Next::Redeliver { .. }) {
-        AttemptLeaseEnded::Redelivered
-    } else {
-        AttemptLeaseEnded::Ended
+    let ended = match next {
+        Next::Redeliver { .. } => AttemptLeaseEnded::Redelivered,
+        Next::RetryAt(_) => AttemptLeaseEnded::Retried,
+        Next::Final | Next::Stop { .. } | Next::StopAndRetryAt(_) => AttemptLeaseEnded::Ended,
     };
     let lost = Resolve {
         reason: ResolveReason::AttemptLost,
@@ -97,7 +100,15 @@ async fn continuation(backend: &dyn Backend, attempt: &AttemptRef) -> Result<Nex
             queue_expires_at: record.deadline,
         });
     }
-    Ok(Next::Final)
+    if stopping || !allows_retries(&record) {
+        return Ok(Next::Final);
+    }
+    let now = backend.now().await?;
+    let lost = Outcome {
+        code: OutcomeCode::ResponderLost.into(),
+        ..Outcome::default()
+    };
+    Ok(next_after(&record, attempt.attempt, &lost, now))
 }
 
 /// Whether the attempt has not ended, which is what tells a lease a heartbeat renewed from one whose attempt

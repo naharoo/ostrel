@@ -7,9 +7,12 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, OpId, OpIdError};
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_registry::latest_revisions::{LatestRevisions, OpValidity};
 use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::DescriptorPool;
+
+use crate::attempt_end::{allows_retries, next_after};
 
 use super::result::{
     CheckableResult, ReportedResult, ResultSchema, unchecked_result, validated_result,
@@ -146,16 +149,6 @@ pub async fn complete_attempt(
         .ok_or(ResultRefused::Unreadable(
             UnreadableRecord::NoPolicySnapshot { call_id },
         ))?;
-    let attempts_allowed = snapshot
-        .retry
-        .as_ref()
-        .map_or(1, |retry| retry.max_attempts);
-    if attempts_allowed > 1 {
-        return Err(ResultRefused::NotYetSupported {
-            call_id,
-            feature: UnsupportedFeature::Retries,
-        });
-    }
     let result = match reported.checkable() {
         CheckableResult::OnItsOwn(payloadless) => unchecked_result(payloadless),
         CheckableResult::AgainstContract(with_payload) => {
@@ -171,7 +164,43 @@ pub async fn complete_attempt(
             )
         }
     };
-    record_result(backend, attempt, result).await
+    let next = match retryable_outcome(&result).filter(|_| allows_retries(&record)) {
+        Some(outcome) => next_after(
+            &record,
+            attempt.attempt,
+            &outcome,
+            backend.now().await.map_err(ResultRefused::Backend)?,
+        ),
+        None => Next::Final,
+    };
+    record_result(backend, attempt, result, next).await
+}
+
+/// The outcome of an attempt whose result the policy may retry: a declared error the handler marked retryable,
+/// or a failure. A response, a declared error that is final and an acknowledged cancel are never retried.
+fn retryable_outcome(result: &AttemptResult) -> Option<Outcome> {
+    match result {
+        AttemptResult::AppError {
+            err,
+            retryable: true,
+        } => Some(Outcome {
+            code: OutcomeCode::AppError.into(),
+            app_error: err.app_error(true).ok(),
+            ..Outcome::default()
+        }),
+        AttemptResult::Failed {
+            detail,
+            detail_code,
+        } => Some(Outcome {
+            code: OutcomeCode::ResponderFailed.into(),
+            detail: detail.clone(),
+            detail_code: detail_code.clone(),
+            ..Outcome::default()
+        }),
+        AttemptResult::Ok { .. } | AttemptResult::AppError { .. } | AttemptResult::Cancelled => {
+            None
+        }
+    }
 }
 
 /// The response schema and descriptor pool of the revision the call snapshotted.
@@ -236,9 +265,10 @@ async fn record_result(
     backend: &dyn Backend,
     attempt: &AttemptRef,
     result: AttemptResult,
+    next: Next,
 ) -> Result<(), ResultRefused> {
     match backend
-        .complete(attempt, result, Next::Final)
+        .complete(attempt, result, next)
         .await
         .map_err(ResultRefused::Backend)?
     {

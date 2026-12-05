@@ -79,7 +79,7 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
             RejectReason::Unsupported,
         ),
         (
-            Rejection::NotYetSupported(UnsupportedFeature::Retries),
+            Rejection::NotYetSupported(UnsupportedFeature::Quotas),
             RejectReason::Unsupported,
         ),
         (Rejection::PayloadMissing, RejectReason::InvalidArgument),
@@ -380,8 +380,8 @@ fn every_rejection_tells_the_caller_what_it_is() {
             "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
         ),
         (
-            Rejection::NotYetSupported(UnsupportedFeature::Retries),
-            "retries are not supported yet",
+            Rejection::NotYetSupported(UnsupportedFeature::Quotas),
+            "quotas are not supported yet",
         ),
         (Rejection::PayloadMissing, "the call has no request payload"),
         (
@@ -484,7 +484,7 @@ fn a_rejection_names_itself_in_the_log() {
             exchange_pattern: ExchangePattern::StreamRequest,
             dispatch: Dispatch::Unicast,
         },
-        Rejection::NotYetSupported(UnsupportedFeature::Retries),
+        Rejection::NotYetSupported(UnsupportedFeature::Quotas),
         Rejection::PayloadMissing,
         Rejection::Payload(PayloadError::TooLarge {
             size: 11,
@@ -523,7 +523,7 @@ fn a_rejection_names_itself_in_the_log() {
         "the op's authz.call does not compile under the current configuration",
         "the op's result_retention is out of range",
         "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
-        "retries are not supported yet",
+        "quotas are not supported yet",
         "the call has no request payload",
         "payload is 11 bytes, over the limit of 10 bytes",
         "a metadata key is empty",

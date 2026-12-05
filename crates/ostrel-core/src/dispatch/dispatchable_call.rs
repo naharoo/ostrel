@@ -1,6 +1,6 @@
 //! A call as the dispatch needs it, whichever way the dispatch was reached.
 
-use ostrel_backend::types::{CallRecord, UnsupportedFeature, pinned_group};
+use ostrel_backend::types::{CallRecord, SessionId, UnsupportedFeature, pinned_group};
 use ostrel_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupNameError, OpId, OpIdError, Ts,
 };
@@ -18,6 +18,8 @@ pub struct DispatchableCall {
     selection: GroupSelection,
     attempt: AttemptNumber,
     wait_until: Ts,
+    avoid_session: Option<SessionId>,
+    retries_allowed: bool,
 }
 
 /// Why a call's attempt cannot be dispatched.
@@ -73,6 +75,8 @@ impl DispatchableCall {
             selection: call.selection.clone(),
             attempt: AttemptNumber::FIRST,
             wait_until: call.admitted_at,
+            avoid_session: None,
+            retries_allowed: call.effective_max_attempts > 1,
         })
     }
 
@@ -122,15 +126,29 @@ impl DispatchableCall {
             .iter()
             .find(|branch| branch.branch == Branch::Unicast)
             .ok_or(NotDispatchable::NoUnicastBranch { call_id })?;
-        if branch.current_attempt != AttemptNumber::FIRST {
-            return Err(unsupported(UnsupportedFeature::Retries));
-        }
+        let avoid_session = snapshot
+            .retry
+            .as_ref()
+            .filter(|retry| retry.prefer_different_responder)
+            .and_then(|_retry| {
+                branch
+                    .attempts
+                    .iter()
+                    .filter(|made| made.attempt < branch.current_attempt)
+                    .max_by_key(|made| made.attempt)
+                    .map(|made| made.session_id.clone())
+            });
         Ok(Self {
             call_id,
             op,
             selection,
             attempt: branch.current_attempt,
             wait_until: record.admitted_at,
+            avoid_session,
+            retries_allowed: snapshot
+                .retry
+                .as_ref()
+                .is_some_and(|retry| retry.max_attempts > 1),
         })
     }
 
@@ -148,6 +166,17 @@ impl DispatchableCall {
 
     pub fn attempt(&self) -> AttemptNumber {
         self.attempt
+    }
+
+    /// Whether the call's policy allows a second attempt, so that ending an attempt may mean a retry.
+    pub fn retries_allowed(&self) -> bool {
+        self.retries_allowed
+    }
+
+    /// The Session whose attempt failed, which the retry's invocation is kept from while the policy prefers
+    /// another responder.
+    pub fn avoid_session(&self) -> Option<&SessionId> {
+        self.avoid_session.as_ref()
     }
 
     /// When the call stops waiting for a live registration, which its queue expiry never falls before.

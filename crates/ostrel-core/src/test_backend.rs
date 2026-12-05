@@ -1314,7 +1314,10 @@ fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts
         (ResolveReason::Fail { .. }, ResolveTarget::Call(call_id)) => (
             *call_id,
             state.admitted.get(call_id).is_some_and(|stored| {
-                matches!(stored.state, CallState::Admitted | CallState::Queued)
+                matches!(
+                    stored.state,
+                    CallState::Admitted | CallState::Queued | CallState::Backoff
+                )
             }),
         ),
         (ResolveReason::QueueExpired { .. }, ResolveTarget::Attempt(attempt)) => (

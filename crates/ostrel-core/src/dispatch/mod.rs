@@ -20,6 +20,7 @@ pub use self::dispatchable_call::{DispatchableCall, NotDispatchable};
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
+use crate::attempt_end::next_after;
 use crate::node_clock::{NodeClock, instant_after};
 
 /// What the dispatch of a call's attempt did.
@@ -98,7 +99,7 @@ impl<'a> Dispatcher<'a> {
             },
             attempt: call.attempt(),
             queue_expires_at,
-            avoid_session: None,
+            avoid_session: call.avoid_session().cloned(),
             collect: None,
         };
         match self.backend.dispatch(&call.call_id(), spec).await? {
@@ -134,28 +135,55 @@ impl<'a> Dispatcher<'a> {
         entry: &ExpiryId,
         call_id: CallId,
     ) -> Result<Dispatched, DispatchError> {
-        let _ = (entry, call_id);
-        Ok(Dispatched::Stale)
+        let Some(record) = self.backend.call(&call_id).await? else {
+            return self.acknowledge_retry(entry).await;
+        };
+        if record.state != CallState::Backoff {
+            return self.acknowledge_retry(entry).await;
+        }
+        let call = DispatchableCall::of_record(call_id, &record)?;
+        self.dispatch(&call).await
     }
 
-    /// Ends the attempt with its pre-claim outcome. A call of the core loop has one attempt, so the outcome is
-    /// final; with more attempts the retry algorithm decides the continuation instead.
+    /// Ends the attempt with its pre-claim outcome, which the retry rule of the call's policy may turn into a
+    /// retry.
     async fn fail(
         &self,
         call: &DispatchableCall,
         outcome: PreClaimOutcome,
     ) -> Result<Dispatched, DispatchError> {
+        let next = if call.retries_allowed()
+            && let Some(record) = self.backend.call(&call.call_id()).await?
+        {
+            next_after(
+                &record,
+                call.attempt(),
+                &outcome.outcome(),
+                self.backend.now().await?,
+            )
+        } else {
+            Next::Final
+        };
+        let retried = matches!(next, Next::RetryAt(_));
         let failed = Resolve {
             reason: ResolveReason::Fail {
                 outcome: outcome.outcome(),
             },
             target: ResolveTarget::Call(call.call_id()),
-            next: Next::Final,
+            next,
         };
         match self.backend.resolve(failed).await? {
+            Transition::Applied(_) if retried => Ok(Dispatched::Retried(outcome)),
             Transition::Applied(_) => Ok(Dispatched::Failed(outcome)),
             Transition::Stale => Ok(Dispatched::Stale),
         }
+    }
+
+    async fn acknowledge_retry(&self, entry: &ExpiryId) -> Result<Dispatched, DispatchError> {
+        self.backend
+            .ack_expired(ExpiryKind::RetryDue, std::slice::from_ref(entry))
+            .await?;
+        Ok(Dispatched::Stale)
     }
 
     async fn acknowledge(&self, entry: &ExpiryId) -> Result<Dispatched, DispatchError> {

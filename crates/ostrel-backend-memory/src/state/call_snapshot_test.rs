@@ -326,9 +326,9 @@ fn an_unsupported_feature_says_which_call_needs_it() {
     let call = call();
 
     assert_eq!(
-        unsupported(&call, UnsupportedFeature::Retries).to_string(),
+        unsupported(&call, UnsupportedFeature::Streams).to_string(),
         format!(
-            "call {} needs retries and redelivery, which the Backend does not support yet",
+            "call {} needs streams, which the Backend does not support yet",
             call.call_id
         )
     );

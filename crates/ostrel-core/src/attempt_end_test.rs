@@ -29,8 +29,11 @@ fn one_second_after(now: Ts) -> Ts {
 
 #[tokio::test]
 async fn a_failure_the_policy_retries_is_retried_after_the_first_backoff() {
-    let fixture =
-        CallFixture::running_with(LONG_TIMEOUT, retrying(3, &[RetryOn::ResponderFailed])).await;
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, |policy| {
+        at_least_once(0)(policy);
+        retrying(3, &[RetryOn::ResponderFailed])(policy);
+    })
+    .await;
     let record = fixture.record().await;
     let now = fixture.clock.now();
 
@@ -185,8 +188,11 @@ async fn a_retry_that_could_not_finish_before_the_deadline_is_not_made() {
 
 #[tokio::test]
 async fn the_retries_already_scheduled_are_the_budget_and_the_backoff_grows_with_them() {
-    let fixture =
-        CallFixture::running_with(LONG_TIMEOUT, retrying(3, &[RetryOn::ResponderFailed])).await;
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, |policy| {
+        at_least_once(0)(policy);
+        retrying(3, &[RetryOn::ResponderFailed])(policy);
+    })
+    .await;
     let mut record = fixture.record().await;
     let now = fixture.clock.now();
     record.branches[0].retries = 1;
