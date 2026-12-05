@@ -210,16 +210,14 @@ impl Registrations {
         if !self.all_confirmed() {
             return Vec::new();
         }
-        let mut running = vec![0_u32; self.held.len()];
-        for attempt in in_flight {
-            if let Some(count) = self
-                .owners
-                .get(attempt)
-                .and_then(|index| running.get_mut(*index))
-            {
-                *count = count.saturating_add(1);
-            }
-        }
+        let running = (0..self.held.len()).map(|index| {
+            let running = in_flight
+                .iter()
+                .filter(|attempt| self.owners.get(*attempt) == Some(&index))
+                .count();
+            u32::try_from(running).unwrap_or(u32::MAX)
+        });
+        let running: Vec<u32> = running.collect();
         self.held
             .iter_mut()
             .zip(running)
