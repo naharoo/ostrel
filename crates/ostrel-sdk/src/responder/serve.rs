@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ostrel_proto::identifiers::{ContractPackage, GroupName};
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
 use tokio::time::{Instant, sleep_until};
 use tonic::Code;
@@ -12,7 +13,8 @@ use tonic::Code;
 use crate::gateway::{Gateway, RpcFailed, is_transient};
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::Handlers;
-use crate::responder::registration::{Draft, Registration, RegistrationError};
+use crate::responder::registration::{Draft, RegistrationError};
+use crate::responder::registrations::Registrations;
 use crate::responder::session::{Broken, Ended, Opening, Responder, Shutdown};
 use crate::token::TokenError;
 
@@ -34,59 +36,104 @@ pub enum ServeError {
         reason: RejectReason,
         violations: Vec<String>,
     },
+    #[error(
+        "the node refused the registration of `{contract}` in the group `{group}` {}: {}",
+        reason.as_str_name(),
+        violations.join(", ")
+    )]
+    OneRegistrationRefused {
+        contract: ContractPackage,
+        group: GroupName,
+        reason: RejectReason,
+        violations: Vec<String>,
+    },
     #[error("the node broke the session protocol: {0}")]
     Violated(SessionViolation),
 }
 
-/// A responder that is built and not yet running: the handlers it serves, and the settings that can only
-/// narrow what the node sends it. Nothing is checked until it runs, and nothing is sent before it is.
-pub struct Serve {
-    gateway: Arc<Gateway>,
+/// One registration the program declared: the handlers it serves, and the settings that narrow it.
+struct Declared {
     handlers: Handlers,
     draft: Draft,
+}
+
+impl Declared {
+    fn of(handlers: Handlers) -> Self {
+        Self {
+            handlers,
+            draft: Draft::default(),
+        }
+    }
+}
+
+/// A responder that is built and not yet running: the handlers it serves, and the settings that can only
+/// narrow what a node sends it. Nothing is checked until it runs, and nothing is sent before it is.
+///
+/// A responder of several contracts declares one registration per contract with [`Serve::and_serve`]; they
+/// are carried by one Session. The settings below each narrow the registration declared last.
+pub struct Serve {
+    gateway: Arc<Gateway>,
+    first: Declared,
+    later: Vec<Declared>,
 }
 
 impl Serve {
     pub(crate) fn new(gateway: Arc<Gateway>, handlers: Handlers) -> Self {
         Self {
             gateway,
-            handlers,
-            draft: Draft::default(),
+            first: Declared::of(handlers),
+            later: Vec::new(),
         }
+    }
+
+    /// Declares one more registration, of the handlers of another contract, which the settings that follow
+    /// narrow instead of the one before. It needs a group and a capacity of its own, and shares the one
+    /// Session of the others.
+    #[must_use]
+    pub fn and_serve(mut self, handlers: Handlers) -> Self {
+        self.later.push(Declared::of(handlers));
+        self
+    }
+
+    fn draft(&mut self) -> &mut Draft {
+        &mut self.later.last_mut().unwrap_or(&mut self.first).draft
     }
 
     /// The group the responder serves in.
     #[must_use]
     pub fn group(mut self, group: &str) -> Self {
-        self.draft.group = Some(group.to_owned());
+        self.draft().group = Some(group.to_owned());
         self
     }
 
     /// Serves only these ops of the handlers, instead of all of them.
     #[must_use]
     pub fn only(mut self, ops: &[&str]) -> Self {
-        self.draft.only = Some(ops.iter().map(|op| (*op).to_owned()).collect());
+        self.draft().only = Some(ops.iter().map(|op| (*op).to_owned()).collect());
         self
     }
 
     /// How many invocations the responder takes on at once.
     #[must_use]
     pub fn capacity(mut self, capacity: u32) -> Self {
-        self.draft.capacity = Some(capacity);
+        self.draft().capacity = Some(capacity);
         self
     }
 
     /// How long a responder that shuts down waits for its handlers before it stops them.
     #[must_use]
     pub fn drain_timeout(mut self, timeout: Duration) -> Self {
-        self.draft.drain_timeout = timeout;
+        self.draft().drain_timeout = timeout;
         self
     }
 
-    /// One label the responder instance declares about itself, such as its `zone`.
+    /// One label the responder instance declares about itself, such as its `zone`. A Session says its labels
+    /// once, so a label is declared once for all the registrations of the responder.
     #[must_use]
     pub fn label(mut self, name: &str, value: &str) -> Self {
-        self.draft.labels.push((name.to_owned(), value.to_owned()));
+        self.draft()
+            .labels
+            .push((name.to_owned(), value.to_owned()));
         self
     }
 
@@ -104,9 +151,13 @@ impl Serve {
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), ServeError> {
-        let registration = Registration::of(self.draft, &self.handlers)?;
-        let mut shutdown = Shutdown::new(shutdown, registration.drain_timeout());
-        let mut responder = Responder::new(Arc::clone(&self.gateway), registration, &self.handlers);
+        let declared = std::iter::once(self.first)
+            .chain(self.later)
+            .map(|declared| (declared.draft, declared.handlers))
+            .collect();
+        let registrations = Registrations::of(declared)?;
+        let mut shutdown = Shutdown::new(shutdown, registrations.longest_drain_timeout());
+        let mut responder = Responder::new(Arc::clone(&self.gateway), registrations);
         let mut failures = 0_u32;
         loop {
             let deadline = shutdown.deadline();

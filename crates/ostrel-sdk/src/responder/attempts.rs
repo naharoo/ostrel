@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use ostrel_proto::identifiers::AttemptRef;
 use tokio::sync::{Notify, watch};
-use tokio::task::{Id, JoinSet};
+use tokio::task::{AbortHandle, Id, JoinSet};
 use tokio::time::{Instant, sleep};
 
 use crate::gateway::remaining;
@@ -74,7 +74,7 @@ struct Attempt {
     stop: Stop,
     progress: Arc<ProgressSlot>,
     last_progress_sent: Option<Instant>,
-    task: Option<Id>,
+    task: Option<AbortHandle>,
     state: State,
 }
 
@@ -130,6 +130,7 @@ impl Attempts {
         Arc::clone(&self.progress_wake)
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.running.len()
     }
@@ -138,7 +139,7 @@ impl Attempts {
         self.running.is_empty()
     }
 
-    fn entry(&self, task: Option<Id>, state: State) -> Attempt {
+    fn entry(&self, task: Option<AbortHandle>, state: State) -> Attempt {
         let (stop, _stopped) = watch::channel(None);
         Attempt {
             stop: Arc::new(stop),
@@ -173,7 +174,7 @@ impl Attempts {
             Arc::clone(&entry.stop),
             left,
         ));
-        entry.task = Some(task.id());
+        entry.task = Some(task.clone());
         self.by_task.insert(task.id(), attempt.clone());
         self.running.insert(attempt, entry);
         Ok(())
@@ -323,7 +324,7 @@ impl Attempts {
         };
         stop_with(&entry.stop, Cancelled::Gone);
         if let Some(task) = entry.task {
-            self.by_task.remove(&task);
+            self.by_task.remove(&task.id());
         }
     }
 
@@ -334,22 +335,24 @@ impl Attempts {
         attempts
     }
 
-    /// The drain timeout passed: every handler still running is stopped for good and its attempt reported as
-    /// failed.
-    pub(crate) fn stop_all_for_drain(&mut self) {
+    /// The drain timeout passed for the attempts `owned` selects: every handler of theirs still running is
+    /// stopped for good and its attempt reported as failed.
+    pub(crate) fn stop_for_drain(&mut self, owned: impl Fn(&AttemptRef) -> bool) {
         while let Some(joined) = self.tasks.try_join_next_with_id() {
             self.finished(joined);
         }
-        for entry in self.running.values_mut() {
-            if matches!(entry.state, State::Running) {
+        for (attempt, entry) in &mut self.running {
+            if matches!(entry.state, State::Running) && owned(attempt) {
                 stop_with(&entry.stop, Cancelled::DrainTimeout);
                 entry.state = State::Reported {
                     reported: Reported::Failed(Failed::DrainTimeout),
                     delivery: Delivery::Due,
                 };
+                if let Some(task) = &entry.task {
+                    task.abort();
+                }
             }
         }
-        self.tasks.abort_all();
     }
 
     /// The progress to send now: at most one report per attempt, and only when the attempt's last was sent a
