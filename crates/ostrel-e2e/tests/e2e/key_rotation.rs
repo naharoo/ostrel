@@ -1,7 +1,5 @@
 //! The two rolling restarts of a signing key rotation, with calls made throughout.
 
-use std::time::Duration;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64URL;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
@@ -27,7 +25,11 @@ fn key_id_of(token: &str) -> Result<String, Box<dyn std::error::Error>> {
         .to_owned())
 }
 
-async fn verifies(cluster: &Cluster, node: usize, token: &str) -> Result<bool, Box<dyn std::error::Error>> {
+async fn verifies(
+    cluster: &Cluster,
+    node: usize,
+    token: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
     let read = RawClient::with_token(&cluster.node(node).data_endpoint(), token)?
         .get_call(GetCallRequest {
             call_id: ostrel_proto::identifiers::CallId::generate().to_string(),
@@ -63,7 +65,10 @@ async fn tokens_signed_by_the_old_key_verify_on_every_node_through_both_rolling_
     let caller = cluster.client_of(&callers.endpoint()).await?;
     cluster.until_serving(&caller).await?;
     let old_token = cluster.raw_client(0).await?.token().to_owned();
-    let promoted = [old.with_status(KeyStatus::VerifyOnly), new.with_status(KeyStatus::Active)];
+    let promoted = [
+        old.with_status(KeyStatus::VerifyOnly),
+        new.with_status(KeyStatus::Active),
+    ];
     let mut served = 0;
     let mut unverified = Vec::new();
 
@@ -76,8 +81,16 @@ async fn tokens_signed_by_the_old_key_verify_on_every_node_through_both_rolling_
             callers.point_at(alive.clone());
             responders.point_at(alive);
             cluster.restart_node_with_keys(node, keys.clone()).await?;
-            callers.point_at((0..NODES).map(|other| cluster.data_address(other)).collect());
-            responders.point_at((0..NODES).map(|other| cluster.data_address(other)).collect());
+            callers.point_at(
+                (0..NODES)
+                    .map(|other| cluster.data_address(other))
+                    .collect(),
+            );
+            responders.point_at(
+                (0..NODES)
+                    .map(|other| cluster.data_address(other))
+                    .collect(),
+            );
             cluster.until_serving(&caller).await?;
             served += 1;
             let order = format!("rotation-{served}");
@@ -92,12 +105,15 @@ async fn tokens_signed_by_the_old_key_verify_on_every_node_through_both_rolling_
     }
     let fresh = cluster.raw_client(1).await?.token().to_owned();
 
-    assert_eq!(unverified, Vec::<(usize, usize)>::new(), "a token of the old key is refused");
+    assert_eq!(
+        unverified,
+        Vec::<(usize, usize)>::new(),
+        "a token of the old key is refused"
+    );
     assert_eq!(key_id_of(&old_token)?, old.kid);
     assert_eq!(key_id_of(&fresh)?, new.kid);
     for reader in 0..NODES {
         assert!(verifies(&cluster, reader, &fresh).await?);
     }
-    let _ = Duration::ZERO;
     Ok(())
 }
