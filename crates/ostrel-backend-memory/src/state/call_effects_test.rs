@@ -14,7 +14,14 @@ const EVERY_ATTEMPT_KIND: [ExpiryKind; 4] = [
     ExpiryKind::StopGrace,
 ];
 
-/// A state with every attempt entry of `attempt_ref` and the call's `Dispatch` and `CallDeadline` entries scheduled
+/// The entries about a call itself.
+const CALL_KINDS: [ExpiryKind; 3] = [
+    ExpiryKind::Dispatch,
+    ExpiryKind::Wait,
+    ExpiryKind::CallDeadline,
+];
+
+/// A state with every attempt entry of `attempt_ref` and the call's `Dispatch`, `Wait` and `CallDeadline` entries scheduled
 /// at 100.
 fn with_entries(attempt_ref: &AttemptRef) -> State {
     let mut state = State::default();
@@ -23,7 +30,7 @@ fn with_entries(attempt_ref: &AttemptRef) -> State {
             .expiry
             .schedule(attempt_entry(kind, attempt_ref), ts(100));
     }
-    for kind in [ExpiryKind::Dispatch, ExpiryKind::CallDeadline] {
+    for kind in CALL_KINDS {
         state
             .expiry
             .schedule(call_entry(kind, attempt_ref.call_id), ts(100));
@@ -168,17 +175,14 @@ fn an_ended_attempt_loses_every_entry() {
 
     assert_eq!(due_kinds(&mut state, &EVERY_ATTEMPT_KIND), Vec::new());
     assert_eq!(
-        due_kinds(
-            &mut state,
-            &[ExpiryKind::Dispatch, ExpiryKind::CallDeadline]
-        ),
-        vec![ExpiryKind::Dispatch, ExpiryKind::CallDeadline],
+        due_kinds(&mut state, &CALL_KINDS),
+        CALL_KINDS.to_vec(),
         "ending an attempt leaves the call's own entries"
     );
 }
 
 #[test]
-fn a_completed_call_loses_its_dispatch_and_deadline_entries_and_is_published() {
+fn a_completed_call_loses_its_dispatch_wait_and_deadline_entries_and_is_published() {
     let attempt_ref = attempt(CallId::generate(), 1);
     let mut state = with_entries(&attempt_ref);
     let mut events = state
@@ -194,13 +198,7 @@ fn a_completed_call_loses_its_dispatch_and_deadline_entries_and_is_published() {
         },
     );
 
-    assert_eq!(
-        due_kinds(
-            &mut state,
-            &[ExpiryKind::Dispatch, ExpiryKind::CallDeadline]
-        ),
-        Vec::new()
-    );
+    assert_eq!(due_kinds(&mut state, &CALL_KINDS), Vec::new());
     assert_eq!(
         drain(&mut events),
         vec![Event::CallChanged {
@@ -234,13 +232,7 @@ fn a_running_call_is_published_and_keeps_its_entries() {
             state: CallState::Running,
         }]
     );
-    assert_eq!(
-        due_kinds(
-            &mut state,
-            &[ExpiryKind::Dispatch, ExpiryKind::CallDeadline]
-        ),
-        vec![ExpiryKind::Dispatch, ExpiryKind::CallDeadline]
-    );
+    assert_eq!(due_kinds(&mut state, &CALL_KINDS), CALL_KINDS.to_vec());
 }
 
 #[test]
@@ -261,11 +253,8 @@ fn a_handled_deadline_loses_its_entry_only() {
     );
 
     assert_eq!(
-        due_kinds(
-            &mut state,
-            &[ExpiryKind::Dispatch, ExpiryKind::CallDeadline]
-        ),
-        vec![ExpiryKind::Dispatch]
+        due_kinds(&mut state, &CALL_KINDS),
+        vec![ExpiryKind::Dispatch, ExpiryKind::Wait]
     );
     assert_eq!(drain(&mut events), Vec::new(), "nothing changed to publish");
 }

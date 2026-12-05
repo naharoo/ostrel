@@ -27,6 +27,7 @@ mod sweep;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod time;
+mod waiting;
 
 use calls::CallsState;
 use claim_replays::ClaimReplaysState;
