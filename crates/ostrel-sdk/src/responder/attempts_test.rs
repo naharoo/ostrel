@@ -635,3 +635,33 @@ async fn the_progress_of_an_attempt_that_ended_is_not_reported() {
     assert_eq!(attempts.due_progress(Instant::now()), Vec::new());
     assert_eq!(attempts.next_progress_due(Instant::now()), None);
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_no_handler_could_run_is_forgotten_at_once_when_the_node_says_it_is_gone() {
+    let mut attempts = Attempts::new();
+    attempts
+        .report_unrunnable(attempt(CALL, 1), Failed::NoHandler)
+        .expect("a new attempt");
+
+    attempts.gone(&attempt(CALL, 1));
+
+    assert_eq!(attempts.len(), 0);
+    assert_eq!(due(&mut attempts), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_that_finished_before_the_drain_timeout_keeps_the_result_it_answered() {
+    let mut attempts = Attempts::new();
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+    sleep(Duration::from_millis(1)).await;
+
+    attempts.stop_all_for_drain();
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(
+            attempt(CALL, 1),
+            Reported::Response(b"the request".to_vec())
+        )]
+    );
+}

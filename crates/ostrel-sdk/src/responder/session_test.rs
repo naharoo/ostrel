@@ -15,10 +15,12 @@ use crate::responder::handlers::{DeclaredReply, Handled, Handler};
 use crate::responder::serve::ServeError;
 use crate::responder::test_support::{
     CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, HEARTBEAT_INTERVAL, OTHER_CALL, REG,
-    SESSION, TRACK, attempt, cancel, cancel_requested_state, captured, echoing, gone_state,
-    handler, handlers, heartbeat_ack, invocation, invocation_frame, registered, result_ack,
-    running, serving, settled, welcome, wire_attempt,
+    SESSION, TRACK, attempt, cancel, cancel_requested_state, captured, client_of, echoing,
+    gone_state, handler, handlers, heartbeat_ack, invocation, invocation_frame, issued, registered,
+    result_ack, running, running_state, serving, settled, tokens_that_answer, welcome,
+    wire_attempt,
 };
+use crate::token::TokenError;
 
 fn gated(gate: &Arc<Semaphore>) -> Handler {
     let gate = Arc::clone(gate);
@@ -1025,4 +1027,308 @@ async fn an_invocation_the_responder_ran_through_the_session_of_an_other_sdk_cra
     session.send(invocation(CALL, 1, TRACK, b"tracked")).await;
 
     assert_eq!(payload_of(&session.result().await), b"tracked");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_closes_its_session_is_left_after_the_first_backoff_window() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    let closed = Instant::now();
+
+    drop(first);
+    node.session().await;
+
+    assert_eq!(closed.elapsed(), Duration::from_millis(100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_hung_up_on_what_the_responder_writes_is_left_when_the_responder_next_writes() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    let hung = Instant::now();
+
+    first.stop_reading();
+    node.session().await;
+
+    assert_eq!(
+        hung.elapsed(),
+        HEARTBEAT_INTERVAL + Duration::from_millis(100),
+        "the first heartbeat after it fails, then the first backoff window"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_serves_this_sdk_as_deprecated_is_logged_and_served_all_the_same() {
+    let (logs, _logging) = captured();
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+
+    session
+        .established_with(wire::Welcome {
+            sdk_status: wire::SdkStatus::Deprecated.into(),
+            ..welcome()
+        })
+        .await;
+
+    assert!(
+        logs.text()
+            .contains("the node serves this sdk release only as deprecated"),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_that_shuts_down_before_it_is_registered_has_nothing_to_deregister() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    session.register().await;
+
+    running.shut_down();
+
+    session.drain().await;
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_token_that_cannot_be_renewed_is_logged_and_the_session_goes_on() {
+    let (logs, _logging) = captured();
+    let node = FakeNode::new();
+    let down = || {
+        Err(TokenError::endpoint_unreachable(
+            "the token endpoint is down",
+        ))
+    };
+    let tokens = tokens_that_answer(vec![Ok(issued("at-1")), down(), down(), down(), down()]);
+    let _running = running(
+        client_of(&node, tokens)
+            .serve(handlers(vec![echoing(CREATE)]))
+            .group("billing")
+            .capacity(2),
+    );
+    let mut session = node.session().await;
+    session.established().await;
+    let opened = Instant::now();
+
+    while opened.elapsed() < Duration::from_secs(620) {
+        session.heartbeat().await;
+        session.send(heartbeat_ack(vec![])).await;
+    }
+
+    assert!(
+        logs.text().contains(
+            "the session could not be re-authenticated: the token endpoint cannot be reached"
+        ),
+        "{}",
+        logs.text()
+    );
+    assert_eq!(session.written().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_the_responder_never_asked_for_is_ignored() {
+    let (logs, _logging) = captured();
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    let register = session.register().await;
+
+    session.send(registered("another registration")).await;
+    settled().await;
+    assert_eq!(session.written(), Vec::new(), "no credit is granted for it");
+    session.send(registered(&register.reg_ref)).await;
+
+    assert_eq!(session.grant().await.n, 2);
+    assert!(
+        logs.text().contains(
+            "the node registered `another registration`, which this responder never asked for"
+        ),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_the_node_refused_for_good_is_logged() {
+    let (logs, _logging) = captured();
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    session.result().await;
+
+    session.send(result_ack(CALL, 1, false, false)).await;
+    session.grant().await;
+
+    assert!(
+        logs.text()
+            .contains("the node refused the result of an attempt for good"),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_answer_to_a_result_the_responder_holds_none_of_is_logged_and_ignored() {
+    let (logs, _logging) = captured();
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(result_ack(OTHER_CALL, 1, true, false)).await;
+    settled().await;
+
+    assert_eq!(session.written(), Vec::new());
+    assert!(
+        logs.text()
+            .contains("the node answered a result this responder holds none of"),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_node_renewing_the_session_s_authentication_is_logged() {
+    let (logs, _logging) = captured();
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(server::Frame::ReauthOk(wire::ReAuthOk { expires_at: None }))
+        .await;
+    settled().await;
+
+    assert!(
+        logs.text()
+            .contains("the node renewed the session's authentication"),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_invocation_of_an_attempt_already_in_flight_is_ignored_and_its_credit_granted_again()
+ {
+    let (logs, _logging) = captured();
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let _running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+
+    session.send(invocation(CALL, 1, "not an op", b"")).await;
+
+    assert_eq!(session.grant().await.n, 1);
+    gate.add_permits(2);
+    assert_eq!(payload_of(&session.result().await), b"one");
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "the attempt was answered once"
+    );
+    assert!(
+        logs.text()
+            .contains("an invocation was ignored: the attempt"),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_that_names_no_attempt_is_logged_as_dropped() {
+    let (logs, _logging) = captured();
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(server::Frame::Invocation(wire::Invocation {
+            r#ref: None,
+            ..invocation_frame(CALL, 1, CREATE, b"")
+        }))
+        .await;
+    session.grant().await;
+
+    assert!(
+        logs.text()
+            .contains("an invocation was dropped: the invocation names no attempt"),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_the_node_says_is_running_is_left_to_run() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let observing = {
+        let gate = Arc::clone(&gate);
+        handler(CREATE, move |ctx, _payload| {
+            let gate = Arc::clone(&gate);
+            async move {
+                gate.acquire().await.expect("open").forget();
+                Handled::Response(ctx.is_cancelled().to_string().into_bytes())
+            }
+        })
+    };
+    let _running = running(serving(&node, handlers(vec![observing])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+    session.heartbeat().await;
+
+    session
+        .send(heartbeat_ack(vec![running_state(CALL, 1)]))
+        .await;
+    settled().await;
+    gate.add_permits(1);
+
+    assert_eq!(payload_of(&session.result().await), b"false");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_invocation_the_responder_granted_no_credit_for_ends_the_responder() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    session
+        .send(invocation(OTHER_CALL, 1, CREATE, b"two"))
+        .await;
+
+    session
+        .send(invocation(
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e71",
+            1,
+            "not an op",
+            b"",
+        ))
+        .await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::Violated(SessionViolation::Credits(
+            crate::responder::credits::CreditsError::Unrequested
+        )))
+    );
 }
