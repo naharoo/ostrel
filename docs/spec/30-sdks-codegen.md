@@ -122,6 +122,7 @@ ostrel.serve(MyOrders { db })
 - Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
 - Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`.
 - Heartbeats are automatic; `ctx.progress` is explicit.
+- A program that serves several contracts declares one registration per contract on the same builder (`.and_serve(handlers)`); the settings that follow narrow that registration, and all of them share the one Session [SD].
 - Java handlers run on virtual threads; TS handlers are async functions; Python handlers are coroutines.
 
 ## 30.8 Codegen plugin (`protoc-gen-ostrel`)

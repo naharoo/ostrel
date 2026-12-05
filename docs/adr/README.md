@@ -109,5 +109,6 @@ File names are `NNNN-kebab-case-title.md`.
 | [0081](0081-rust-codegen-protoc-gen-ostrel.md) | Rust codegen: what `protoc-gen-ostrel` writes, and what it refuses | Accepted |
 | [0082](0082-the-binary-and-what-a-node-does-to-start-and-to-stop.md) | The binary: its subcommands, what a node does to start and to stop, and what it refuses | Accepted |
 | [0083](0083-sdk-interruptions-for-unsent-calls-and-unreadable-results.md) | SDK interruptions for a call it never sent and a result it cannot read | Accepted |
-| [0084](0084-rust-sdk-responder-runtime-and-handler-trait.md) | The Rust SDK's responder runtime and the handler trait: what a responder promises, and what it never says | Proposed |
+| [0084](0084-rust-sdk-responder-runtime-and-handler-trait.md) | The Rust SDK's responder runtime and the handler trait: what a responder promises, and what it never says | Accepted. Superseded by [0087](0087-one-session-for-every-contract-a-responder-serves.md) |
 | [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) | `ostrel dev`: a deliberate hole that no config can open | Accepted |
+| [0087](0087-one-session-for-every-contract-a-responder-serves.md) | One Session for every contract a responder serves | Accepted |

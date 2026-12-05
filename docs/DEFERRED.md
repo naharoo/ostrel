@@ -92,6 +92,8 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 | `control.ui.enabled` | It defaults to `true`, which makes `control.public_url` required, in a release that serves no UI. Every fixture has to turn it off. |
 | `ContentHash` in the SDK | `ostrel-sdk` does not re-export it, so a generated stub leaves `CallHeader.descriptor_hash` unset rather than make every user depend on `ostrel-proto` for one log field. |
 | A runtime version check | A stub declares the runtime range it needs, and `ostrel-sdk` has nothing that checks it. |
+| The registration an `Invocation` belongs to | The frame names none, so a responder routes by op: it refuses at build time to serve one op in two registrations of one Session, and cannot answer a frame it cannot read when it holds several, whose credit it used being unknown. Adding the registration to `Invocation` would lift both and is a wire change. [ADR 0087](adr/0087-one-session-for-every-contract-a-responder-serves.md). |
+| Instance labels per registration | [§18.3](spec/18-responders.md) makes labels part of a registration, and the wire carries them only in the `Hello`, so the labels of a responder's registrations are merged into one set and a label two of them declare is refused. [ADR 0087](adr/0087-one-session-for-every-contract-a-responder-serves.md). |
 
 ## Smaller items
 
@@ -99,3 +101,5 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 |---|---|
 | One task per reaper and sweeper kind | `Reapers` and `Sweepers` are neither `Send` nor `Sync`, because their function fields are not, so a node interleaves them on one task although [ADR 0077](adr/0077-core-reapers-sweepers-and-the-node-lease.md) describes one task per kind. A blocking section in any of them stops all of them. |
 | A name for `frame_stream::CallerGone` | It now also covers a responder. Renaming it touches the assertions of the caller edge. |
+| Which registration a build error is about | A responder of several registrations reports `GroupMissing`, a capacity of zero or an unknown op without saying which registration it was declared on. |
+| Several contracts through a node and an SDK together | The edge's Session conversation and the SDK's session are each tested with two registrations against a fake of the other side, and no test starts a node and an SDK together until the in-process node of M1-40 and the acceptance tests of M1-41. A disagreement between the two fakes about the protocol would go unseen until then. |

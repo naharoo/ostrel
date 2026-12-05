@@ -1,6 +1,6 @@
 # 0084. The Rust SDK's responder runtime and the handler trait: what a responder promises, and what it never says
 
-- Status: Proposed
+- Status: Accepted. Superseded by [0087](0087-one-session-for-every-contract-a-responder-serves.md): one Session carries the registrations of every contract a responder serves, where the first paragraph of this decision kept one Session per registration; the rest of this ADR stands
 - Date: 2026-12-05
 
 ## Context
