@@ -348,9 +348,7 @@ impl Attempts {
                     reported: Reported::Failed(Failed::DrainTimeout),
                     delivery: Delivery::Due,
                 };
-                if let Some(task) = &entry.task {
-                    task.abort();
-                }
+                entry.task.iter().for_each(AbortHandle::abort);
             }
         }
     }

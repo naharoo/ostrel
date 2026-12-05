@@ -506,11 +506,12 @@ impl Responder {
         reason: wire::RejectReason,
         violations: Vec<String>,
     ) -> Ended {
-        for reg_id in self.registrations.confirmed_ids() {
-            if live.link.send(frames::deregister(reg_id)).is_err() {
-                break;
-            }
-        }
+        // The refusal is what the responder ends with, whether or not the node still reads the others' giving up.
+        let _given_up = self
+            .registrations
+            .confirmed_ids()
+            .into_iter()
+            .try_for_each(|reg_id| live.link.send(frames::deregister(reg_id)));
         let error = match self.registrations.refused(reg_ref) {
             Some((contract, group)) if self.registrations.len() > 1 => {
                 ServeError::OneRegistrationRefused {
