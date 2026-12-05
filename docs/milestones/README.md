@@ -5,7 +5,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | Milestone | Plan | Status |
 |---|---|---|
 | M1 — Core loop (Rust only) | [M1.md](M1.md) | Delivered: every work package merged, acceptance criteria pass |
-| M2 — Reliability semantics | to be decomposed and approved by the maintainer | Not started |
+| M2 — Reliability semantics | [M2.md](M2.md) | Approved, in progress |
 | M3 — Streaming & polyglot SDKs | decomposed when M2 is accepted | Not started |
 | M4 — External edge & users | decomposed when M3 is accepted | Not started |
 | M5 — Control plane & security | decomposed when M4 is accepted | Not started |
@@ -14,35 +14,36 @@ A milestone starts only after the previous milestone's acceptance criteria pass.
 
 ## Work packages
 
-A milestone is split into **work packages** (WPs): units of work small enough to be done by one agent with a fresh context window, with room to spare. A WP has:
+A milestone is split into **work packages** (WPs). A WP is what the maintainer reviews: one branch and one pull request. It is either small enough to be done by one agent with a fresh context window, with room to spare, or it lists **stages** that each are ([ADR 0095](../adr/0095-a-work-package-built-in-stages-on-one-branch.md)). A WP has:
 
 - **ID and title**, e.g. `M1-07 Backend types and Clock`.
 - **Spec**: the sections it implements (read those, not the whole spec).
 - **Crates** it may change. Touching another crate means the WP was cut wrong: stop and report.
 - **Depends on**: WPs that must be merged first.
+- **Stages**, where it has them: the parts one agent builds each, in order, on the WP's branch.
 - **Tests first**: the behaviours, including the illegal and unsupported cases, that must be specified as failing tests before code is written.
 - **Done when**: concrete acceptance checks on top of the general definition of done below.
 
 ### Definition of done (every WP)
 
-- Built test-first ([`TESTING.md`](../TESTING.md)): the branch's first commit is the failing tests (`test(<crate>): …`, red output in the body), the code follows in separate commits, and the PR description summarises the red.
+- Built test-first ([`TESTING.md`](../TESTING.md)): the branch's first commit, and the first commit of each stage, is the failing tests (`test(<crate>): …`, red output in the body), the code follows in separate commits, and the PR description summarises the red.
 - Every module with logic has a sibling `_test.rs`; the PR lists per-file line coverage of the changed crates, and every uncovered line is either tested or removed as dead code.
 - `just ready` passes.
 - Glossary terms used throughout; new terms added to [`GLOSSARY.md`](../GLOSSARY.md) in the same change.
 - Every spec default the WP had to interpret, and every choice where the spec is silent, is recorded as an ADR.
 - Spec, glossary and architecture docs updated if the WP changed what they describe (they must never contradict the code).
 - One branch per WP (`wp/m1-07-backend-types`), one PR to `master`, Conventional Commits (`feat(backend): …`, `test(core): …`, `docs: …`). The maintainer reviews and merges.
-- Anything the WP deliberately leaves out, and every gap it finds that it does not close, has a row in [`DEFERRED.md`](../DEFERRED.md) in the same PR; a PR that does that work deletes its row.
+- Anything the WP deliberately leaves out, and every gap it finds that it does not close, has a row in the same PR: in the milestone plan's own table if a later WP of the same milestone takes it, otherwise in [`DEFERRED.md`](../DEFERRED.md). A PR that does that work deletes its row.
 - Its checkbox in the milestone plan is ticked in the same PR.
 
 ## How an orchestrating agent runs a milestone
 
 An agent implementing a milestone acts as an orchestrator and keeps its own context small: it does not implement WPs itself, it delegates each to a subagent and reviews the result.
 
-1. Pick the next WPs whose dependencies are merged. WPs in the same **parallel group** with disjoint crate sets may run concurrently, each in its own git worktree and branch.
-2. Give each subagent a **self-contained brief**: the WP section from the plan (copied, not referenced), the paths of the spec files to read, the relevant glossary terms, the crates it may touch, and the instruction to follow `AGENTS.md`. A subagent starts with no memory of the orchestrator's conversation; anything not in the brief does not exist for it.
+1. Pick the next WPs whose dependencies are merged. WPs in the same **parallel group** with disjoint crate sets may run concurrently, each in its own git worktree and branch. The stages of one WP run one after another in its worktree, one subagent per stage.
+2. Give each subagent a **self-contained brief**: the WP section from the plan, and the stage it is to build, (copied, not referenced), the paths of the spec files to read, the relevant glossary terms, the crates it may touch, and the instruction to follow `AGENTS.md`. A subagent starts with no memory of the orchestrator's conversation; anything not in the brief does not exist for it.
 3. Require the subagent to report: what it built, the red it observed, the `just ready` result, the ADRs it wrote, and any spec gap or contradiction it found (it must not silently resolve a gap that weakens a guarantee; it stops and reports).
 4. Review the result against the WP's "done when" and the definition of done. Send it back to the same subagent with specific findings if anything is missing.
 5. Open the PR for the maintainer. Do not start dependent WPs on unmerged work.
 
-If a WP turns out too large for one context window, split it in the plan (in a PR) rather than letting a subagent work with an overloaded context.
+If a WP or a stage turns out too large for one context window, split it in the plan (in a PR) rather than letting a subagent work with an overloaded context.

@@ -1,6 +1,6 @@
 # 0040. Delivery workflow
 
-- Status: Accepted. Implements the milestone plan L137 in [0019](0019-milestones.md)
+- Status: Accepted. Implements the milestone plan L137 in [0019](0019-milestones.md). Amended by [0095](0095-a-work-package-built-in-stages-on-one-branch.md)
 - Date: 2026-12-03
 
 ## Context
