@@ -35,6 +35,11 @@ conformance:
 e2e:
     cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn --test-threads 2
 
+# The first milestone's demo: a caller, three nodes on Redis and a responder (needs Docker)
+demo:
+    cargo build --package ostrel-e2e --bins --locked
+    cargo run --package ostrel-e2e --example m1_demo --locked
+
 # API docs, rustdoc warnings denied
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
@@ -57,4 +62,4 @@ bench:
 ready: fmt-check lint arch test doc deny
 
 # Everything CI runs
-ci: ready e2e
+ci: ready e2e demo

@@ -36,6 +36,10 @@ path = "src/bin/node.rs"
 name = "ostrel-e2e-responder"
 path = "src/bin/responder.rs"
 
+[[example]]
+name = "m1_demo"
+path = "../../examples/m1/demo.rs"
+
 [[test]]
 name = "e2e"
 path = "tests/e2e/main.rs"
