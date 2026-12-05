@@ -9,8 +9,8 @@ end
 if call.outcome then
   return {'finished', outcome_row(call.outcome), replayed(call, {}, function() return false end)}
 end
-local running = call.state == 'RUNNING'
 local attempts = claimed_attempts(call)
+local running = has_live(attempts)
 if running and call.cancelled then
   return {'stopping', replayed(call, attempts, function(attempt) return not attempt.record.ended_at end)}
 end

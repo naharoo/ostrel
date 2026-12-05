@@ -1,4 +1,4 @@
-use ostrel_backend::types::{DispatchSpec, Target, Transition};
+use ostrel_backend::types::{DispatchSpec, SessionId, Target, Transition};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, Ts};
 use redis::Value;
@@ -55,15 +55,14 @@ pub(crate) struct Dispatching {
     group: GroupName,
     attempt: AttemptNumber,
     queue_expires_at: Ts,
+    /// The Session of the previous attempt, which may not claim the invocation for a second.
+    avoid_session: Option<SessionId>,
 }
 
 impl Dispatching {
     /// Checked before the call is looked up: a target a unicast call cannot take is rejected whatever its state.
     pub(crate) fn new(call_id: CallId, spec: &DispatchSpec) -> Result<Self, DispatchError> {
         let unsupported = |feature| DispatchError::Unsupported { call_id, feature };
-        if spec.avoid_session.is_some() {
-            return Err(unsupported(UnsupportedFeature::AvoidSession));
-        }
         if spec.collect.is_some() {
             return Err(DispatchError::Collect { call_id });
         }
@@ -94,6 +93,7 @@ impl Dispatching {
             group,
             attempt: spec.attempt,
             queue_expires_at: spec.queue_expires_at,
+            avoid_session: spec.avoid_session.clone(),
         })
     }
 
@@ -104,6 +104,11 @@ impl Dispatching {
             .text(&self.group)
             .text(self.attempt)
             .text(self.queue_expires_at)
+            .text(
+                self.avoid_session
+                    .as_ref()
+                    .map_or(String::new(), ToString::to_string),
+            )
     }
 
     pub(crate) fn transition(&self, reply: Value) -> Result<Transition> {

@@ -1,6 +1,7 @@
 local kind, call_id, branch, number = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
 local source = {code = ARGV[5], details = details_of(ARGV[6])}
 local attempt_executed, reason = ARGV[7], ARGV[8]
+local upon = next_of(ARGV[9], ARGV[10])
 
 local now = backend_now()
 local call = load_call(call_id, now)
@@ -13,12 +14,21 @@ local before = observe(call, attempts)
 -- A call none of whose attempts was claimed completes; a running one keeps running with the pending outcome
 -- while its attempts stop.
 local function end_call(yields_to_cancel)
-  if call.state == 'RUNNING' then
+  if has_live(attempts) then
     offer_pending(call, attempts, source, yields_to_cancel)
-    stop_live_attempts(call, attempts, reason, now)
+    stop_live_attempts(call, attempts, reason ~= '' and reason or source.code, now)
   else
     complete_call(call, attempts, source, false, now)
   end
+  return {'applied', moved_since(call, attempts, before)}
+end
+
+-- A call that has claimed no attempt backs off for a retry; one running or queued has none to retry.
+local function retry_unclaimed()
+  if call.state ~= 'ADMITTED' and call.state ~= 'WAITING' and call.state ~= 'BACKOFF' then
+    return {'stale'}
+  end
+  back_off(call, upon.at)
   return {'applied', moved_since(call, attempts, before)}
 end
 
@@ -26,13 +36,16 @@ if kind == 'deadline' then
   if now < call.deadline or call.deadline_applied then
     return {'stale'}
   end
-  if call.state == 'RUNNING' then
+  if has_live(attempts) then
     redis.call('HSET', call.key, 'deadline_applied', '1')
     redis.call('ZREM', keys.expiry('CallDeadline'), call_id)
   end
   return end_call(false)
 end
 if kind == 'fail_call' then
+  if upon.kind == 'retry' then
+    return retry_unclaimed()
+  end
   return end_call(false)
 end
 -- A queued attempt whose queue expiry has come ends the call, unless the deadline has come too: then the deadline
@@ -45,8 +58,12 @@ if kind == 'queue_expired' then
   if not queue_expires_at or now < queue_expires_at or now >= call.deadline then
     return {'stale'}
   end
-  complete_call(call, attempts, source, false, now)
-  return {'applied', moved_since(call, attempts, before)}
+  if upon.kind == 'retry' then
+    dequeue(call)
+    back_off(call, upon.at)
+    return {'applied', moved_since(call, attempts, before)}
+  end
+  return end_call(false)
 end
 
 -- A waiting call whose wait has ended completes, unless the deadline has come too: then the deadline handling
@@ -55,8 +72,10 @@ if kind == 'wait_expired' then
   if call.state ~= 'WAITING' or not call.wait_until or now < call.wait_until or now >= call.deadline then
     return {'stale'}
   end
-  complete_call(call, attempts, source, false, now)
-  return {'applied', moved_since(call, attempts, before)}
+  if upon.kind == 'retry' then
+    return retry_unclaimed()
+  end
+  return end_call(false)
 end
 
 local attempt = live_attempt(attempts, branch, number)
@@ -76,7 +95,7 @@ end
 
 local function end_attempt(ended_by)
   local ended = {code = ended_by.code, executed = attempt_executed, details = ended_by.details}
-  end_attempt_and_call(call, attempts, attempt, ended, ended_by, false, now)
+  end_attempt_and_call(call, attempts, attempt, ended, ended_by, false, now, nil, nil, upon)
   return {'applied', moved_since(call, attempts, before)}
 end
 
@@ -87,10 +106,10 @@ if kind == 'attempt_lost' then
   return end_attempt(source)
 end
 if kind == 'stop_grace_ended' then
-  if not record.stopping or not call.pending or not has_run_out(record.stopping.since, call.stop_grace) then
+  if not record.stopping or not has_run_out(record.stopping.since, call.stop_grace) then
     return {'stale'}
   end
-  return end_attempt(call.pending)
+  return end_attempt(call.pending or stop_grace_outcome(record.stopping.reason))
 end
 if kind == 'fail_attempt' then
   return end_attempt(source)
@@ -102,6 +121,11 @@ if kind == 'attempt_timed_out' or kind == 'progress_missed' then
   end
   if record.stopping or not has_run_out(from, timer) then
     return {'stale'}
+  end
+  if upon.kind == 'stop_retry' then
+    stop_one(call, attempt, reason, now)
+    back_off(call, upon.at)
+    return {'applied', moved_since(call, attempts, before)}
   end
   return end_call(true)
 end

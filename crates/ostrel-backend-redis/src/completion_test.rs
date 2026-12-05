@@ -6,7 +6,8 @@ use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
-use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::continuation::ContinuationError;
+use crate::error::RedisBackendError;
 use crate::test_support::ts;
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
@@ -59,6 +60,8 @@ fn a_final_result_is_sent_with_its_attempt_and_what_it_makes_of_it() {
             .unwrap()
             .push_args(ScriptArgs::new().text(CALL).text("").text(2))
             .text(8)
+            .text("final")
+            .text("")
     );
 }
 
@@ -79,24 +82,40 @@ fn a_result_cannot_keep_its_attempt_live() {
 }
 
 #[test]
-fn a_continuation_that_retries_is_unsupported() {
+fn a_continuation_that_ends_the_attempt_is_sent_with_its_time() {
     let attempt = attempt();
+    let args_of = |next: &Next| Completing::new(&attempt, &ok(), next).unwrap().args();
+    let with = |kind: &str, at: &str| {
+        ReportedResult::parse(&ok())
+            .unwrap()
+            .push_args(ScriptArgs::new().text(CALL).text("").text(2))
+            .text(8)
+            .text(kind)
+            .text(at)
+    };
 
-    for next in [
-        Next::RetryAt(ts(5)),
-        Next::Redeliver {
-            queue_expires_at: ts(5),
-        },
-        Next::StopAndRetryAt(ts(5)),
-    ] {
-        assert_eq!(
-            Completing::new(&attempt, &ok(), &next).unwrap_err(),
-            CompleteError::Unsupported {
-                feature: UnsupportedFeature::Retries
-            },
-            "{next:?}"
-        );
-    }
+    assert_eq!(args_of(&Next::RetryAt(ts(5))), with("retry", "5"));
+    assert_eq!(
+        args_of(&Next::Redeliver {
+            queue_expires_at: ts(6)
+        }),
+        with("redeliver", "6")
+    );
+}
+
+#[test]
+fn a_continuation_that_keeps_the_attempt_live_or_names_a_time_beyond_the_range_is_refused() {
+    let attempt = attempt();
+    let beyond = ts(crate::ttl::MAX_EXACT_INTEGER + 1);
+
+    assert_eq!(
+        Completing::new(&attempt, &ok(), &Next::StopAndRetryAt(ts(5))).unwrap_err(),
+        CompleteError::KeepsAttemptLive
+    );
+    assert_eq!(
+        Completing::new(&attempt, &ok(), &Next::RetryAt(beyond)).unwrap_err(),
+        CompleteError::Continuation(ContinuationError::BeyondTimeRange { at: beyond })
+    );
 }
 
 #[test]
@@ -114,25 +133,16 @@ fn a_malformed_declared_error_is_refused() {
 }
 
 #[test]
-fn a_refused_result_is_invalid_and_an_unsupported_continuation_internal() {
+fn a_refused_result_is_invalid() {
     assert_eq!(
         invalid_detail(BackendError::from(CompleteError::KeepsAttemptLive)),
-        "a result ends its attempt, so its continuation cannot be Next::Stop"
+        "a result ends its attempt, so its continuation cannot keep it live (Next::Stop, Next::StopAndRetryAt)"
     );
     assert_eq!(
         invalid_detail(BackendError::from(CompleteError::AppError(
             AppErrorBlobError::NoType
         ))),
         "an app error blob names no error type"
-    );
-    let unsupported = BackendError::from(CompleteError::Unsupported {
-        feature: UnsupportedFeature::Retries,
-    });
-    assert_eq!(
-        internal(&unsupported),
-        &RedisBackendError::Unsupported {
-            feature: UnsupportedFeature::Retries
-        }
     );
 }
 
@@ -162,6 +172,7 @@ fn every_completion_has_its_reply() {
     let accepted = completing()
         .completion(Value::Array(vec![
             text("accepted"),
+            text("1"),
             moved_row("new", "RUNNING", "COMPLETED"),
         ]))
         .unwrap();
@@ -213,6 +224,7 @@ fn a_replayed_completion_says_it_is_one() {
     let replayed = completing()
         .completion(Value::Array(vec![
             text("accepted"),
+            text("1"),
             moved_row("replay", "COMPLETED", "COMPLETED"),
         ]))
         .unwrap();
@@ -231,7 +243,9 @@ fn a_replayed_completion_says_it_is_one() {
 
 #[test]
 fn an_accepted_completion_without_its_move_is_unexpected() {
-    let error = completing().completion(tagged("accepted")).unwrap_err();
+    let error = completing()
+        .completion(Value::Array(vec![text("accepted"), text("1")]))
+        .unwrap_err();
 
     assert_eq!(
         internal(&error),
@@ -306,6 +320,8 @@ fn a_result_is_sent_with_the_size_it_counts_against_the_cache_limit() {
                 .unwrap()
                 .push_args(ScriptArgs::new().text(CALL).text("").text(2))
                 .text(size)
+                .text("final")
+                .text("")
         );
     }
 }

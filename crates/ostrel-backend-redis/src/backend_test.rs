@@ -1057,6 +1057,7 @@ async fn dispatch_enqueues_the_invocation_in_its_group_queue_with_its_queue_entr
         text_hash(&redis, &format!("test:inv:{inv_id}")).await,
         BTreeMap::from([
             ("attempt".to_owned(), "1".to_owned()),
+            ("avoid".to_owned(), String::new()),
             ("branch".to_owned(), String::new()),
             ("call_id".to_owned(), call.call_id.to_string()),
             ("enqueued_at".to_owned(), enqueued_at.to_string()),
@@ -2195,5 +2196,88 @@ async fn an_in_flight_record_whose_call_record_is_missing_is_treated_absent() {
             .unwrap()
             .map(|record| record.call_id),
         Some(successor.call_id)
+    );
+}
+
+fn retryable_failure() -> AttemptResult {
+    AttemptResult::Failed {
+        detail: "boom".to_owned(),
+        detail_code: "BOOM".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_retry_stores_the_next_attempt_the_counters_and_a_retry_due_entry_of_the_branch() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let attempt = run_call(&redis, &backend, &call).await;
+    let retry_at = Ts::try_from(redis_time_micros(&redis).await + 2_000_000).unwrap();
+
+    backend
+        .complete(&attempt, retryable_failure(), Next::RetryAt(retry_at))
+        .await
+        .unwrap();
+
+    let call_key = format!("test:call:{}", call.call_id);
+    let field = |name: &'static str| hash_field(&redis, &call_key, name);
+    assert_eq!(field("state").await.as_deref(), Some("BACKOFF"));
+    assert_eq!(field("br::current_attempt").await.as_deref(), Some("2"));
+    assert_eq!(field("br::retries").await.as_deref(), Some("1"));
+    assert_eq!(field("br::redeliveries").await.as_deref(), Some("0"));
+    assert_eq!(field("br::begun").await.as_deref(), Some("1"));
+    assert_eq!(
+        scored(&redis, "test:exp:RetryDue").await,
+        [(format!("{}|", call.call_id), retry_at.unix_micros())],
+        "the entry names the call's branch, empty for a unicast call, and is due at the retry"
+    );
+    assert_eq!(scored(&redis, "test:exp:AttemptLease").await, []);
+}
+
+#[tokio::test]
+async fn a_redelivery_queues_the_next_attempt_and_the_dispatch_that_follows_a_retry_removes_the_entry()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let attempt = run_call(&redis, &backend, &call).await;
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+
+    backend
+        .complete(
+            &attempt,
+            retryable_failure(),
+            Next::Redeliver { queue_expires_at },
+        )
+        .await
+        .unwrap();
+
+    let call_key = format!("test:call:{}", call.call_id);
+    assert_eq!(
+        hash_field(&redis, &call_key, "state").await.as_deref(),
+        Some("QUEUED")
+    );
+    assert_eq!(
+        hash_field(&redis, &call_key, "br::redeliveries")
+            .await
+            .as_deref(),
+        Some("1")
+    );
+    let queued = scored(&redis, QUEUE).await;
+    let [(inv_id, _)] = queued.as_slice() else {
+        panic!("expected one queued invocation, got {queued:?}");
+    };
+    assert_eq!(
+        hash_field(&redis, &format!("test:inv:{inv_id}"), "attempt")
+            .await
+            .as_deref(),
+        Some("2")
+    );
+    assert_eq!(
+        scored(&redis, "test:exp:Queue").await,
+        [(
+            format!("{}||2", call.call_id),
+            queue_expires_at.unix_micros()
+        )]
     );
 }
