@@ -40,6 +40,17 @@ impl Default for AuthzDefaults {
     }
 }
 
+impl AuthzDefaults {
+    /// Defaults that allow every call, serve and cancel, for the one place that runs without authorization.
+    pub fn allow_all() -> Self {
+        Self {
+            default_call: CelExpression::new("true"),
+            default_serve: CelExpression::new("true"),
+            default_cancel: CelExpression::new("true"),
+        }
+    }
+}
+
 /// `auth.cel`: limits on every CEL expression.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
