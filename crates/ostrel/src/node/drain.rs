@@ -1,12 +1,14 @@
 //! What a node does when it is asked to stop, in the order the cluster needs it done.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
 use ostrel_core::node_lease::NodeLease;
 use ostrel_edge_grpc::gateway::drain::Drain;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use super::readiness::{Readiness, ReadinessCheck};
 
@@ -42,7 +44,7 @@ impl Switch {
     }
 
     /// Asks every task of the group to stop. They finish what they are doing; [`Switch::joined`] waits.
-    fn flip(&self) {
+    pub(super) fn flip(&self) {
         let _was = self.stop.send_replace(true);
     }
 
@@ -90,6 +92,59 @@ impl Default for Switch {
     }
 }
 
+/// The loops of a node that serves and the switch that stops them. They are polled by whoever holds them, on
+/// the task they run on, so a node's reapers, sweepers and lease heartbeat go on for as long as the holder
+/// waits, and the holder is the node's run until shutdown and its drain after.
+pub struct Housekeeping<'a, L> {
+    switch: Switch,
+    loops: Pin<&'a mut L>,
+    ended: bool,
+}
+
+impl<'a, L: Future<Output = ()>> Housekeeping<'a, L> {
+    pub fn new(switch: Switch, loops: Pin<&'a mut L>) -> Self {
+        Self {
+            switch,
+            loops,
+            ended: false,
+        }
+    }
+
+    /// Completes `work` while the loops run, and answers what it answered. Loops that end before the switch is
+    /// flipped end the node's housekeeping on their own, which is said once; `work` is awaited to its end all
+    /// the same.
+    pub async fn alongside<T>(&mut self, work: impl Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        loop {
+            if self.ended {
+                return work.await;
+            }
+            tokio::select! {
+                answer = &mut work => return answer,
+                () = self.loops.as_mut() => {
+                    self.ended = true;
+                    if !*self.switch.stop.borrow() {
+                        tracing::error!("this node's housekeeping stopped on its own");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Flips the switch and waits for the loops to end, until `deadline`; answers whether they did.
+    async fn stopped_by(&mut self, deadline: Instant) -> bool {
+        self.switch.flip();
+        if self.ended {
+            return true;
+        }
+        let ended = tokio::time::timeout_at(deadline, self.loops.as_mut())
+            .await
+            .is_ok();
+        self.ended = ended;
+        ended
+    }
+}
+
 /// One step of a drain, in the order a drain takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DrainStep {
@@ -100,7 +155,12 @@ pub enum DrainStep {
     WaitedForConnections {
         timed_out: bool,
     },
+    /// The reapers, sweepers and polling loops ended, after the connections had closed or the drain timeout
+    /// had run out.
     StoppedHousekeeping,
+    /// The housekeeping loops were still running when the drain timeout ran out, so they are dropped where
+    /// they stood.
+    AbandonedHousekeeping,
     /// Gave the node's lease up, so the cluster does not wait it out.
     LeftTheCluster {
         given_up: bool,
@@ -108,26 +168,29 @@ pub enum DrainStep {
 }
 
 /// The node that is draining: what it must stop, in the places it is held.
-pub struct DrainOf<'a> {
+pub struct DrainOf<'a, 'b, L> {
     pub readiness: &'a Readiness,
     /// The switch the call streams of the gRPC edge watch, which moves every one of them elsewhere.
     pub streams: &'a Drain,
     /// The tasks that serve the data Listeners: flipping their switch stops them accepting, and they end
     /// once the connections they still hold are closed.
     pub listeners: Switch,
-    /// The reapers, sweepers and polling loops.
-    pub housekeeping: Switch,
+    /// The reapers, sweepers, lease heartbeat and polling loops, which run until the connections are gone.
+    pub housekeeping: &'a mut Housekeeping<'b, L>,
     pub lease: &'a NodeLease<'a>,
-    /// `node.drain_timeout`: how long the open connections are given to close.
+    /// `node.drain_timeout`: how long the drain takes from its start to the lease given up, whatever it
+    /// waits for on the way.
     pub timeout: Duration,
 }
 
 /// Drains the node and answers the steps it took.
 ///
 /// Marking the node not ready comes first, so that the cluster stops sending it calls while it still serves
-/// what it has. Housekeeping outlives the connections on purpose: a call still in flight needs its reapers.
-/// The lease is given up last, so that nothing the node still did looks like the work of one that left.
-pub async fn drain(node: DrainOf<'_>) -> Vec<DrainStep> {
+/// what it has. Housekeeping runs until the connections are gone, because a call still in flight needs its
+/// reapers and the lease must not lapse while the node serves; then it is stopped, and only then is the lease
+/// given up, so that nothing the node still did looks like the work of one that left. The connections and
+/// the housekeeping share one `node.drain_timeout`.
+pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<DrainStep> {
     let DrainOf {
         readiness,
         streams,
@@ -136,22 +199,24 @@ pub async fn drain(node: DrainOf<'_>) -> Vec<DrainStep> {
         lease,
         timeout,
     } = node;
+    let deadline = Instant::now() + timeout;
     readiness.withdraw(ReadinessCheck::NotDraining);
     let mut steps = vec![DrainStep::MarkedNotReady];
     listeners.flip();
     steps.push(DrainStep::StoppedAcceptingConnections);
     streams.start();
     steps.push(DrainStep::MovedCallStreams);
-    let timed_out = listeners.joined(timeout).await;
+    let timed_out = housekeeping.alongside(listeners.joined(timeout)).await;
     if timed_out {
         tracing::warn!("the drain timeout ran out with connections still open");
     }
     steps.push(DrainStep::WaitedForConnections { timed_out });
-    housekeeping.flip();
-    if housekeeping.joined(timeout).await {
+    if housekeeping.stopped_by(deadline).await {
+        steps.push(DrainStep::StoppedHousekeeping);
+    } else {
         tracing::warn!("the housekeeping of a draining node did not stop in time");
+        steps.push(DrainStep::AbandonedHousekeeping);
     }
-    steps.push(DrainStep::StoppedHousekeeping);
     let given_up = match lease.leave().await {
         Ok(()) => true,
         Err(error) => {
