@@ -567,6 +567,7 @@ impl CallFixture {
         backend
             .register(Registration {
                 reg_id,
+                client_id: "orders-app".to_owned(),
                 session_id: session.clone(),
                 node_id,
                 group: group(),

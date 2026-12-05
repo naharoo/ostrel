@@ -10,7 +10,7 @@ use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallSelector, CallState, CancelRequest, CancelResult, Capabilities, Channel,
     ClaimId, ClaimRequest, Completion, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject,
-    GroupInfo, Invocation, LeaseState, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal,
+    GroupInfo, Invocation, LeaseState, Made, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal,
     Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq,
     SessionId, StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
 };
@@ -309,10 +309,17 @@ async fn the_fake_admits_a_call_once_and_replays_the_admission() {
     assert_eq!(
         first,
         Admission::Admitted {
-            call_id: call.call_id
+            call_id: call.call_id,
+            made: Made::New
         }
     );
-    assert_eq!(replay, first);
+    assert_eq!(
+        replay,
+        Admission::Admitted {
+            call_id: call.call_id,
+            made: Made::Replay
+        }
+    );
     assert_eq!(backend.admitted().len(), 1);
 }
 
@@ -540,7 +547,7 @@ async fn the_fake_queues_an_admitted_call_and_drops_its_dispatch_watchdog() {
         .await
         .unwrap();
 
-    assert_eq!(applied, Transition::Applied);
+    assert!(matches!(applied, Transition::Applied(_)));
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Queued));
     assert_eq!(
         backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id)),
@@ -646,7 +653,7 @@ async fn the_fake_completes_a_call_whose_attempt_failed_before_any_claim() {
         .await
         .unwrap();
 
-    assert_eq!(applied, Transition::Applied);
+    assert!(matches!(applied, Transition::Applied(_)));
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
     assert_eq!(backend.outcome_of(&call.call_id), Some(no_responders()));
     assert_eq!(
@@ -685,7 +692,7 @@ async fn the_fake_expires_a_queued_invocation_only_before_the_deadline() {
     clock.advance(Duration::from_secs(3_600)).unwrap();
     let after = backend.resolve(expiry(call.call_id)).await.unwrap();
 
-    assert_eq!(before, Transition::Applied);
+    assert!(matches!(before, Transition::Applied(_)));
     assert_eq!(after, Transition::Stale);
 }
 
@@ -1065,7 +1072,7 @@ async fn the_fake_ends_an_attempt_whose_lease_ran_out_responder_lost() {
 
     let transition = backend.resolve(attempt_lost(&attempt)).await.unwrap();
 
-    assert_eq!(transition, Transition::Applied);
+    assert!(matches!(transition, Transition::Applied(_)));
     assert_eq!(
         backend.outcome_of(&call.call_id),
         Some(Outcome {
@@ -1115,7 +1122,7 @@ async fn the_fake_completes_a_stopping_attempt_whose_lease_ran_out_with_the_pend
 
     let transition = backend.resolve(attempt_lost(&attempt)).await.unwrap();
 
-    assert_eq!(transition, Transition::Applied);
+    assert!(matches!(transition, Transition::Applied(_)));
     assert_eq!(
         backend
             .outcome_of(&call.call_id)
@@ -1288,6 +1295,7 @@ fn registration(
 ) -> Registration {
     Registration {
         reg_id,
+        client_id: "orders-app".to_owned(),
         session_id: session.clone(),
         node_id: NodeId::generate(),
         group: group.parse().unwrap(),
@@ -1741,7 +1749,10 @@ async fn the_fake_completes_an_attempt_with_the_outcome_its_result_makes_of_it()
         .await
         .unwrap();
 
-    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert!(matches!(
+        completion,
+        Completion::Accepted { is_final: true, .. }
+    ));
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
     assert_eq!(
         backend.attempt_of(&call.call_id).and_then(|a| a.outcome),
@@ -1778,7 +1789,10 @@ async fn the_fake_replays_an_exact_result_and_refuses_a_second_one() {
         .await
         .unwrap();
 
-    assert_eq!(replay, Completion::Accepted { is_final: true });
+    assert!(matches!(
+        replay,
+        Completion::Accepted { is_final: true, .. }
+    ));
     assert_eq!(second, Completion::AlreadyCompleted);
 }
 

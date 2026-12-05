@@ -26,14 +26,15 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
-    AuditEvent, AuditFilter, BranchRecord, CallFilter, CallRecord, CallSelector, CallState,
-    CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities, Channel,
-    ClaimId, ClaimRequest, Completion, ContractChange, ContractChanges, DedupRecord, DispatchSpec,
-    Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation,
-    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
-    Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta,
-    RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, expires_at,
+    AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
+    CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
+    Channel, ClaimId, ClaimRequest, Completion, ContractChange, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo,
+    Invocation, LeaseState, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget,
+    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark,
+    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek,
+    expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
@@ -167,7 +168,7 @@ pub(crate) enum TransitionReply {
 }
 
 /// How the fake answers one `complete`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CompleteReply {
     /// Fails as never sent, which a node may repeat.
     NotExecuted,
@@ -565,6 +566,7 @@ impl FakeBackend {
             return if stored.call == call {
                 Ok(Admission::Admitted {
                     call_id: call.call_id,
+                    made: Made::Replay,
                 })
             } else {
                 Err(BackendError::Conflict {
@@ -604,7 +606,10 @@ impl FakeBackend {
             call_id,
             deadline,
         );
-        Ok(Admission::Admitted { call_id })
+        Ok(Admission::Admitted {
+            call_id,
+            made: Made::New,
+        })
     }
 
     /// `node_heartbeat` as the port specifies it: the node's record with a lease of `ttl`, and the `NodeLease`
@@ -914,15 +919,13 @@ impl FakeBackend {
         };
         if let Some((accepted, completion)) = &attempt.accepted {
             return Ok(if *accepted == result {
-                *completion
+                replayed(completion)
             } else {
                 Completion::AlreadyCompleted
             });
         }
         let reported = outcome_of_result(&result, attempt.record.stopping.is_some());
-        let completion = Completion::Accepted { is_final: true };
         let response = response_of(&result);
-        attempt.accepted = Some((result, completion));
         attempt.record.outcome = Some(reported.outcome.clone());
         attempt.record.ended_at = Some(now);
         let decided = stored.decided_outcome(&reported.outcome);
@@ -931,6 +934,17 @@ impl FakeBackend {
             Some(_) | None => decided,
         };
         stored.complete(decisive, &response, now);
+        let completion = Completion::Accepted {
+            is_final: true,
+            moved: moved(
+                CallState::Running,
+                CallState::Completed,
+                stored.outcome.clone(),
+            ),
+        };
+        if let Some(attempt) = stored.attempt.as_mut() {
+            attempt.accepted = Some((result, completion.clone()));
+        }
         let call_id = attempt_ref.call_id;
         forget_completed(&mut state, call_id, attempt_ref.clone());
         Ok(completion)
@@ -1003,7 +1017,11 @@ impl FakeBackend {
             attempt,
             spec.queue_expires_at,
         );
-        Ok(Transition::Applied)
+        Ok(Transition::Applied(moved(
+            CallState::Admitted,
+            CallState::Queued,
+            None,
+        )))
     }
 
     /// `resolve` of the outcomes the core decides for a call no responder claimed: a pre-claim failure of the
@@ -1064,9 +1082,11 @@ impl FakeBackend {
             }
         }
         let attempt = attempt_ref(call_id, stored.current_attempt);
+        let left = stored.state;
         stored.complete(outcome.clone(), &Bytes::new(), now);
+        let ended = moved(left, CallState::Completed, stored.outcome.clone());
         forget_completed(&mut state, call_id, attempt);
-        Ok(Transition::Applied)
+        Ok(Transition::Applied(ended))
     }
 
     /// The call as the port returns it: the record a test set, else the admitted call's, which has exactly one
@@ -1124,9 +1144,11 @@ fn resolve_deadline(state: &mut FakeState, call_id: CallId, now: Ts) -> Transiti
     if stored.state != CallState::Running {
         let attempt = attempt_ref(call_id, stored.current_attempt);
         let outcome = stored.decided(OutcomeCode::DeadlineExceeded);
+        let left = stored.state;
         stored.complete(outcome, &Bytes::new(), now);
+        let ended = moved(left, CallState::Completed, stored.outcome.clone());
         forget_completed(state, call_id, attempt);
-        return Transition::Applied;
+        return Transition::Applied(ended);
     }
     if stored.deadline_applied {
         return Transition::Stale;
@@ -1138,7 +1160,7 @@ fn resolve_deadline(state: &mut FakeState, call_id: CallId, now: Ts) -> Transiti
         .remove(&(ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)));
     stop_live_attempt(state, call_id, DEADLINE, now);
     publish_call_changed(state, call_id, CallState::Running);
-    Transition::Applied
+    Transition::Applied(moved(CallState::Running, CallState::Running, None))
 }
 
 /// Whether a stopping attempt has been stopping longer than the grace its call allows it.
@@ -1158,27 +1180,27 @@ fn resolve_stop_grace(state: &mut FakeState, attempt: &AttemptRef, now: Ts) -> T
     if attempt.branch != Branch::Unicast {
         return Transition::Stale;
     }
-    let gave_up = state
-        .admitted
-        .get_mut(&call_id)
-        .and_then(|stored| {
-            let stop_grace = stop_grace_of(stored)?;
-            let pending = stored.pending_outcome.clone()?;
-            let of_attempt = as_attempt_outcome(&pending);
-            stored
-                .live_attempt()
-                .filter(|live| live.record.attempt == attempt.attempt)
-                .filter(|live| gone_by(live, stop_grace, now))
-                .map(|live| live.end(of_attempt, now))?;
-            stored.complete(pending, &Bytes::new(), now);
-            Some(())
-        })
-        .is_some();
-    if !gave_up {
+    let gave_up = state.admitted.get_mut(&call_id).and_then(|stored| {
+        let stop_grace = stop_grace_of(stored)?;
+        let pending = stored.pending_outcome.clone()?;
+        let of_attempt = as_attempt_outcome(&pending);
+        stored
+            .live_attempt()
+            .filter(|live| live.record.attempt == attempt.attempt)
+            .filter(|live| gone_by(live, stop_grace, now))
+            .map(|live| live.end(of_attempt, now))?;
+        stored.complete(pending, &Bytes::new(), now);
+        Some(moved(
+            CallState::Running,
+            CallState::Completed,
+            stored.outcome.clone(),
+        ))
+    });
+    let Some(ended) = gave_up else {
         return Transition::Stale;
-    }
+    };
     forget_completed(state, call_id, attempt.clone());
-    Transition::Applied
+    Transition::Applied(ended)
 }
 
 /// `resolve(AttemptLost)`: a live attempt whose lease has run out ends without a result, and its call
@@ -1190,29 +1212,29 @@ fn resolve_attempt_lost(state: &mut FakeState, attempt: &AttemptRef, now: Ts) ->
     if attempt.branch != Branch::Unicast {
         return Transition::Stale;
     }
-    let ended = state
-        .admitted
-        .get_mut(&call_id)
-        .and_then(|stored| {
-            let decisive = stored
-                .pending_outcome
-                .clone()
-                .unwrap_or_else(|| stored.decided(OutcomeCode::ResponderLost));
-            let of_attempt = as_attempt_outcome(&decisive);
-            stored
-                .live_attempt()
-                .filter(|live| live.record.attempt == attempt.attempt)
-                .filter(|live| now >= live.record.lease_expires_at)
-                .map(|live| live.end(of_attempt, now))?;
-            stored.complete(decisive, &Bytes::new(), now);
-            Some(())
-        })
-        .is_some();
-    if !ended {
+    let ended = state.admitted.get_mut(&call_id).and_then(|stored| {
+        let decisive = stored
+            .pending_outcome
+            .clone()
+            .unwrap_or_else(|| stored.decided(OutcomeCode::ResponderLost));
+        let of_attempt = as_attempt_outcome(&decisive);
+        stored
+            .live_attempt()
+            .filter(|live| live.record.attempt == attempt.attempt)
+            .filter(|live| now >= live.record.lease_expires_at)
+            .map(|live| live.end(of_attempt, now))?;
+        stored.complete(decisive, &Bytes::new(), now);
+        Some(moved(
+            CallState::Running,
+            CallState::Completed,
+            stored.outcome.clone(),
+        ))
+    });
+    let Some(ended) = ended else {
         return Transition::Stale;
-    }
+    };
     forget_completed(state, call_id, attempt.clone());
-    Transition::Applied
+    Transition::Applied(ended)
 }
 
 /// `cancel` of a unicast call selected by its call id.
@@ -1227,24 +1249,40 @@ fn cancel_call(
         return CancelResult::NotFound;
     };
     if let Some(outcome) = stored.outcome.clone() {
-        return CancelResult::Finished { call_id, outcome };
+        let moved = replay(CallState::Completed, Some(outcome.clone()));
+        return CancelResult::Finished {
+            call_id,
+            outcome,
+            moved,
+        };
     }
     if stored.state != CallState::Running {
         stored.cancel = Some(mark(reason, by, now));
         let attempt = attempt_ref(call_id, stored.current_attempt);
         let outcome = stored.decided(OutcomeCode::Cancelled);
+        let left = stored.state;
         stored.complete(outcome.clone(), &Bytes::new(), now);
         forget_completed(state, call_id, attempt);
-        return CancelResult::Finished { call_id, outcome };
+        return CancelResult::Finished {
+            call_id,
+            outcome: outcome.clone(),
+            moved: moved(left, CallState::Completed, Some(outcome)),
+        };
     }
     if stored.cancel.is_some() {
-        return CancelResult::Stopping { call_id };
+        return CancelResult::Stopping {
+            call_id,
+            moved: replay(CallState::Running, None),
+        };
     }
     stored.cancel = Some(mark(reason, by, now));
     stored.offer_pending(OutcomeCode::Cancelled);
     stop_live_attempt(state, call_id, reason.as_str(), now);
     publish_call_changed(state, call_id, CallState::Running);
-    CancelResult::Stopping { call_id }
+    CancelResult::Stopping {
+        call_id,
+        moved: moved(CallState::Running, CallState::Running, None),
+    }
 }
 
 fn mark(reason: &CancelReason, by: String, now: Ts) -> CancelMark {
@@ -2064,5 +2102,40 @@ impl Backend for FakeBackend {
 
     async fn audit(&self, _f: AuditFilter, _page: Page) -> Result<Paged<AuditEvent>> {
         self.refused("audit")
+    }
+}
+
+/// What the fake reports a transition made: the call's states and outcome, and no attempts, which the core does
+/// not read.
+fn moved(left: CallState, entered: CallState, outcome: Option<Outcome>) -> Moved {
+    Moved {
+        made: Made::New,
+        call: CallMove {
+            left,
+            entered,
+            outcome,
+        },
+        attempts: Vec::new(),
+    }
+}
+
+/// What the fake reports for a transition it found made already.
+fn replay(state: CallState, outcome: Option<Outcome>) -> Moved {
+    Moved {
+        made: Made::Replay,
+        ..moved(state, state, outcome)
+    }
+}
+
+fn replayed(completion: &Completion) -> Completion {
+    match completion {
+        Completion::Accepted { is_final, moved } => Completion::Accepted {
+            is_final: *is_final,
+            moved: Moved {
+                made: Made::Replay,
+                ..moved.clone()
+            },
+        },
+        Completion::AlreadyCompleted | Completion::Gone => completion.clone(),
     }
 }

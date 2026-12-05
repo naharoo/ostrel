@@ -6,7 +6,9 @@ use ostrel_backend::Backend;
 use ostrel_backend::types::{CallSelector, CancelRequest};
 use ostrel_proto::identifiers::CallId;
 
-pub use ostrel_backend::types::{CancelReason, CancelReasonError, CancelResult};
+pub use ostrel_backend::types::{
+    CallMove, CancelReason, CancelReasonError, CancelResult, Made, Moved,
+};
 
 use crate::admission::caller::Caller;
 use crate::attachments::CallRefused;

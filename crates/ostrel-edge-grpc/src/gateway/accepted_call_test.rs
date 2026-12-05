@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_core::attachments::{Attachment, CallRefused, Finished, Waiting};
-use ostrel_core::cancellation::{CancelReason, CancelResult};
+use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Credits, Detach, Executed, HalfClose, InvokeClientFrame,
@@ -14,7 +14,9 @@ use tonic::Code;
 use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel};
 use crate::gateway::invoke::asked_of_invoke;
-use crate::gateway::test_support::{CLIENT, FakeNode, calling_client, deadline, ok_outcome};
+use crate::gateway::test_support::{
+    CLIENT, FakeNode, calling_client, cancel_finished, deadline, ok_outcome,
+};
 
 /// One accepted call: the client frames the test sends, and the server frames it reads.
 struct Call {
@@ -154,10 +156,7 @@ async fn a_caller_that_cancels_its_call_waits_for_the_outcome_of_the_cancel() {
     node.will_poll(Ok(Waiting::Poll {
         after: Duration::from_secs(1),
     }))
-    .will_cancel(Ok(CancelResult::Finished {
-        call_id,
-        outcome: cancelled.clone(),
-    }))
+    .will_cancel(Ok(cancel_finished(call_id, cancelled.clone())))
     .will_poll(Ok(Waiting::Answered(Finished {
         outcome: cancelled.clone(),
         response: "".into(),

@@ -15,7 +15,7 @@ use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::frames::{attached, final_outcome};
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, authenticated_client, capturing_logs, deadline, ok_outcome,
+    CLIENT, FakeNode, authenticated_client, cancel_stopping, capturing_logs, deadline, ok_outcome,
 };
 
 /// One `Attach`: the client frames the test sends, and what the conversation answered.
@@ -388,9 +388,7 @@ async fn an_attachment_takes_a_cancel_from_its_own_stream() {
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
-        .will_cancel(Ok(ostrel_core::cancellation::CancelResult::Stopping {
-            call_id,
-        }))
+        .will_cancel(Ok(cancel_stopping(call_id)))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "".into(),

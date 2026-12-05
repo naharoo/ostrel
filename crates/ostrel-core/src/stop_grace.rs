@@ -33,7 +33,7 @@ pub async fn give_up_stopping(
         target: ResolveTarget::Attempt(attempt.clone()),
         next: Next::Final,
     };
-    if backend.resolve(ran_out).await? == Transition::Applied {
+    if matches!(backend.resolve(ran_out).await?, Transition::Applied(_)) {
         return Ok(StopGraceEnded::GaveUp);
     }
     backend

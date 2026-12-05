@@ -104,12 +104,8 @@ async fn cancelling_before_any_claim_completes_the_call_without_executing() {
         .await
         .expect("the cancel ends the call");
 
-    assert_eq!(
-        result,
-        CancelResult::Finished {
-            call_id: fixture.call_id,
-            outcome: cancelled(fixture.call_id, Executed::No, 0),
-        },
+    assert!(
+        matches!(result, CancelResult::Finished { call_id: b_call_id, outcome: b_outcome, .. } if b_call_id == fixture.call_id && b_outcome == cancelled(fixture.call_id, Executed::No, 0)),
         "nothing ran and nothing will, so the call is guaranteed not to have executed"
     );
     assert_eq!(
@@ -136,12 +132,8 @@ async fn cancelling_a_queued_call_takes_its_invocation_out_of_the_queue() {
         .await
         .expect("the cancel ends the call");
 
-    assert_eq!(
-        result,
-        CancelResult::Finished {
-            call_id: fixture.call_id,
-            outcome: cancelled(fixture.call_id, Executed::No, 1),
-        }
+    assert!(
+        matches!(result, CancelResult::Finished { call_id: b_call_id, outcome: b_outcome, .. } if b_call_id == fixture.call_id && b_outcome == cancelled(fixture.call_id, Executed::No, 1))
     );
     assert_eq!(
         fixture.attempt_entry(ostrel_backend::types::ExpiryKind::Queue),
@@ -158,11 +150,8 @@ async fn cancelling_a_running_attempt_stops_it_and_leaves_the_call_running() {
         .await
         .expect("the cancel stops the attempt");
 
-    assert_eq!(
-        result,
-        CancelResult::Stopping {
-            call_id: fixture.call_id
-        }
+    assert!(
+        matches!(result, CancelResult::Stopping { call_id: b_call_id, .. } if b_call_id == fixture.call_id)
     );
     assert_eq!(
         fixture.backend.state_of(&fixture.call_id),
@@ -287,11 +276,8 @@ async fn cancelling_a_running_call_again_changes_nothing() {
         .await
         .expect("the call is already stopping");
 
-    assert_eq!(
-        again,
-        CancelResult::Stopping {
-            call_id: fixture.call_id
-        }
+    assert!(
+        matches!(again, CancelResult::Stopping { call_id: b_call_id, .. } if b_call_id == fixture.call_id)
     );
     assert_eq!(
         attempt_of(&fixture).stopping,

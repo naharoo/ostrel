@@ -63,7 +63,7 @@ pub async fn admit_with_retries(
     while failed_tries < budget.tries.get() {
         let remaining = window.saturating_sub(started.elapsed());
         match tokio::time::timeout(remaining, backend.admit(call.clone())).await {
-            Ok(Ok(Admission::Admitted { call_id })) if call_id == call.call_id => return Ok(()),
+            Ok(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => return Ok(()),
             Ok(Ok(admission)) => return Err(AdmitFailure::Contradicted(admission)),
             Ok(Err(error)) => {
                 if !error.proves_not_executed() {
