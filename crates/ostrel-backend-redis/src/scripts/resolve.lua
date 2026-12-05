@@ -8,6 +8,7 @@ if not call or call.outcome then
   return {'stale'}
 end
 local attempts = claimed_attempts(call)
+local before = observe(call, attempts)
 
 -- A call none of whose attempts was claimed completes; a running one keeps running with the pending outcome
 -- while its attempts stop.
@@ -18,7 +19,7 @@ local function end_call(yields_to_cancel)
   else
     complete_call(call, attempts, source, false, now)
   end
-  return {'applied'}
+  return {'applied', moved_since(call, attempts, before)}
 end
 
 if kind == 'deadline' then
@@ -45,7 +46,7 @@ if kind == 'queue_expired' then
     return {'stale'}
   end
   complete_call(call, attempts, source, false, now)
-  return {'applied'}
+  return {'applied', moved_since(call, attempts, before)}
 end
 
 local attempt = live_attempt(attempts, branch, number)
@@ -66,7 +67,7 @@ end
 local function end_attempt(ended_by)
   local ended = {code = ended_by.code, executed = attempt_executed, details = ended_by.details}
   end_attempt_and_call(call, attempts, attempt, ended, ended_by, false, now)
-  return {'applied'}
+  return {'applied', moved_since(call, attempts, before)}
 end
 
 if kind == 'attempt_lost' then

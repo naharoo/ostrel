@@ -20,4 +20,4 @@ redis.call('HSET', call, 'state', 'QUEUED', branch_field(branch, 'state'), 'QUEU
   branch_field(branch, 'group'), group)
 publish(channels.queue(op, group), {event = 'Enqueued', op = op, group = group})
 publish_call_changed(call_id, 'QUEUED')
-return {'applied'}
+return {'applied', {'new', 'ADMITTED', 'QUEUED', {}, {}}}

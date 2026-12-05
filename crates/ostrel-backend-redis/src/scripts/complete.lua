@@ -16,7 +16,7 @@ if not attempt then
   return {'gone'}
 end
 if attempt.record.accepted == identity then
-  return {'accepted'}
+  return {'accepted', replayed(call, attempts, function(other) return other == attempt end)}
 end
 if call.outcome then
   return {'already_completed'}
@@ -28,6 +28,7 @@ local ended = when_running
 if attempt.record.stopping then
   ended = when_stopping
 end
+local before = observe(call, attempts)
 attempt.record.accepted = identity
 end_attempt_and_call(call, attempts, attempt, ended, ended, wins, now, payload)
-return {'accepted'}
+return {'accepted', moved_since(call, attempts, before)}

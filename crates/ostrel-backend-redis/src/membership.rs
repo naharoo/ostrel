@@ -22,6 +22,10 @@ pub(crate) enum MembershipError {
     RepeatedOp { reg_id: RegId, op: OpId },
     #[error("registration {reg_id} is live with another group or other ops")]
     Redefined { reg_id: RegId },
+    #[error("registration {reg_id} has no owning client")]
+    NoOwner { reg_id: RegId },
+    #[error("registration {reg_id} belongs to another client")]
+    OtherOwner { reg_id: RegId },
     #[error("the registrations listing did not hand out cursor {cursor}")]
     ForeignCursor { cursor: Cursor },
 }
@@ -29,10 +33,13 @@ pub(crate) enum MembershipError {
 impl From<MembershipError> for BackendError {
     fn from(error: MembershipError) -> Self {
         match error {
-            MembershipError::Redefined { .. } => Self::Conflict {
-                detail: error.to_string(),
-            },
-            MembershipError::NoOps { .. }
+            MembershipError::Redefined { .. } | MembershipError::OtherOwner { .. } => {
+                Self::Conflict {
+                    detail: error.to_string(),
+                }
+            }
+            MembershipError::NoOwner { .. }
+            | MembershipError::NoOps { .. }
             | MembershipError::RepeatedOp { .. }
             | MembershipError::ForeignCursor { .. } => Self::Invalid {
                 detail: error.to_string(),
@@ -51,6 +58,9 @@ pub(crate) struct Registering<'r> {
 impl<'r> Registering<'r> {
     pub(crate) fn new(registration: &'r Registration) -> Result<Self> {
         let reg_id = registration.reg_id;
+        if registration.client_id.is_empty() {
+            return Err(MembershipError::NoOwner { reg_id }.into());
+        }
         if registration.ops.is_empty() {
             return Err(MembershipError::NoOps { reg_id }.into());
         }
@@ -73,6 +83,7 @@ impl<'r> Registering<'r> {
         let r = self.registration;
         let args = ScriptArgs::new()
             .text(r.reg_id)
+            .text(&r.client_id)
             .text(&r.session_id)
             .text(r.node_id)
             .text(&r.group)
@@ -92,6 +103,10 @@ impl<'r> Registering<'r> {
         match tag.as_str() {
             "registered" => reply.finish(),
             "redefined" => Err(MembershipError::Redefined {
+                reg_id: self.registration.reg_id,
+            }
+            .into()),
+            "other_owner" => Err(MembershipError::OtherOwner {
                 reg_id: self.registration.reg_id,
             }
             .into()),
@@ -234,10 +249,11 @@ fn cursor_after(reg_id: RegId) -> Cursor {
     Cursor::try_from(reg_id.to_string()).expect("a reg id is never empty")
 }
 
-/// Reads `reg_id, session, node, group, [ops], capacity, advertised_credits, [label, value, …], lease_ttl,
-/// expires_at`.
+/// Reads `reg_id, client, session, node, group, [ops], capacity, advertised_credits, [label, value, …],
+/// lease_ttl, expires_at`. A registration a node wrote before owners were recorded has an empty client.
 fn registration_info(mut row: Fields) -> Result<RegistrationInfo> {
     let reg_id = row.parse()?;
+    let client_id = row.text()?;
     let session_id = SessionId::try_from(row.text()?)
         .map_err(|_empty| row.unexpected("a session id", &Value::BulkString(Vec::new())))?;
     let node_id = row.parse()?;
@@ -260,6 +276,7 @@ fn registration_info(mut row: Fields) -> Result<RegistrationInfo> {
     Ok(RegistrationInfo {
         registration: Registration {
             reg_id,
+            client_id,
             session_id,
             node_id,
             group,

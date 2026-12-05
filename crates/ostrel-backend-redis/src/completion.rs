@@ -4,6 +4,7 @@ use ostrel_proto::identifiers::AttemptRef;
 use redis::Value;
 
 use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::moved::moved;
 use crate::outcomes::ReportedResult;
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
@@ -71,18 +72,24 @@ impl<'a> Completing<'a> {
     }
 }
 
-/// Reads the `complete` script's reply. Without retries every accepted result is final.
-pub(crate) fn completion(reply: Value) -> Result<Completion> {
-    let mut reply = Fields::new(ScriptName::Complete, reply)?;
-    let tag = reply.text()?;
-    let completion = match tag.as_str() {
-        "accepted" => Completion::Accepted { is_final: true },
-        "already_completed" => Completion::AlreadyCompleted,
-        "gone" => Completion::Gone,
-        _ => return Err(reply.unknown_tag(&tag)),
-    };
-    reply.finish()?;
-    Ok(completion)
+impl Completing<'_> {
+    /// Reads the `complete` script's reply: `accepted` with what it moved, `already_completed` or `gone`. Without
+    /// retries every accepted result is final.
+    pub(crate) fn completion(&self, reply: Value) -> Result<Completion> {
+        let mut reply = Fields::new(ScriptName::Complete, reply)?;
+        let tag = reply.text()?;
+        let completion = match tag.as_str() {
+            "accepted" => Completion::Accepted {
+                is_final: true,
+                moved: moved(&mut reply, self.attempt.call_id)?,
+            },
+            "already_completed" => Completion::AlreadyCompleted,
+            "gone" => Completion::Gone,
+            _ => return Err(reply.unknown_tag(&tag)),
+        };
+        reply.finish()?;
+        Ok(completion)
+    }
 }
 
 #[cfg(test)]

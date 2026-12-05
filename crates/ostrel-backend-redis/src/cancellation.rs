@@ -7,6 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 use redis::Value;
 
 use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::moved::moved;
 use crate::outcomes::call_outcome;
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
@@ -71,20 +72,27 @@ impl<'r> Cancelling<'r> {
             .text(OutcomeCode::Cancelled.as_str_name())
     }
 
-    /// Reads `not_found`, `stopping`, or `finished` with the call's outcome.
+    /// Reads `not_found`, `stopping` with what it moved, or `finished` with the call's outcome and what it moved.
     pub(crate) fn result(&self, reply: Value) -> Result<CancelResult> {
         let call_id = self.call_id;
         let mut reply = Fields::new(ScriptName::Cancel, reply)?;
         let tag = reply.text()?;
         let result = match tag.as_str() {
             "not_found" => CancelResult::NotFound,
-            "stopping" => CancelResult::Stopping { call_id },
+            "stopping" => CancelResult::Stopping {
+                call_id,
+                moved: moved(&mut reply, call_id)?,
+            },
             "finished" => {
                 let outcome = reply.nested()?;
                 let outcome = call_outcome(outcome, &call_id.to_string())?.ok_or_else(|| {
                     reply.unexpected("the outcome of a finished call", &Value::Array(Vec::new()))
                 })?;
-                CancelResult::Finished { call_id, outcome }
+                CancelResult::Finished {
+                    call_id,
+                    outcome,
+                    moved: moved(&mut reply, call_id)?,
+                }
             }
             _ => return Err(reply.unknown_tag(&tag)),
         };

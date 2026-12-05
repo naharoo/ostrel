@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{Admission, CallRecordError, NewCall, ValidatedCall};
+use ostrel_backend::types::{Admission, CallRecordError, Made, NewCall, ValidatedCall};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{CallId, Ts};
 use redis::Value;
@@ -108,7 +108,10 @@ impl<'c> Admitting<'c> {
         match tag.as_str() {
             "admitted" => {
                 reply.finish()?;
-                Ok(Admission::Admitted { call_id })
+                Ok(Admission::Admitted {
+                    call_id,
+                    made: Made::New,
+                })
             }
             "exists" => {
                 let record = reply.call_record_init()?;
@@ -119,7 +122,10 @@ impl<'c> Admitting<'c> {
                     && deadline == self.call.deadline
                     && dispatch_grace == self.call.dispatch_grace;
                 if replayed {
-                    Ok(Admission::Admitted { call_id })
+                    Ok(Admission::Admitted {
+                        call_id,
+                        made: Made::Replay,
+                    })
                 } else {
                     Err(AdmissionError::Reused { call_id }.into())
                 }
