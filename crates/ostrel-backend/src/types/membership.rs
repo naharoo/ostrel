@@ -9,6 +9,8 @@ use super::opaque_id::SessionId;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registration {
     pub reg_id: RegId,
+    /// The client that owns the registration; only it may re-bind it. Never empty.
+    pub client_id: String,
     pub session_id: SessionId,
     pub node_id: NodeId,
     pub group: GroupName,

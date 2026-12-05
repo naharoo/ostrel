@@ -254,6 +254,7 @@ impl Samples {
     fn registration(&self) -> Registration {
         Registration {
             reg_id: self.reg_id,
+            client_id: "client-a".to_owned(),
             session_id: self.session_id.clone(),
             node_id: self.node_id,
             group: self.group.clone(),

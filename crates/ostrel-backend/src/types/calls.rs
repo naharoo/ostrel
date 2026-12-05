@@ -13,6 +13,7 @@ use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 
 use super::contracts::RevisionNumber;
+use super::moved::{Made, Moved};
 use super::opaque_id::{ClaimId, SessionId};
 
 /// Everything `admit` needs to create a call atomically.
@@ -56,20 +57,26 @@ pub enum QuotaCheck {
 }
 
 /// The result of `admit`. A replay with the same `call_id` returns the original `Admitted`, `Attached` or
-/// `Conflict`; `Throttled` changed nothing and is evaluated afresh.
+/// `Conflict` with `made` set to [`Made::Replay`]; `Throttled` changed nothing and is evaluated afresh.
+///
+/// Every variant is a way an admission ends, so a node counts each admit it makes once by its variant and, for
+/// the ones with `made`, only while `made` is [`Made::New`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admission {
     Admitted {
         call_id: CallId,
+        made: Made,
     },
     /// A Dedup Record with an equal request hash exists: the caller becomes an attachment of its call.
     Attached {
         call_id: CallId,
         record_state: DedupRecordState,
+        made: Made,
     },
     /// A Dedup Record with a different request hash exists.
     Conflict {
         call_id: CallId,
+        made: Made,
     },
     Throttled {
         quota: String,
@@ -94,10 +101,11 @@ pub struct DedupRecord {
 }
 
 /// The result of a precondition-checked transition (`wait`, `dispatch`, `resolve`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Transition {
-    Applied,
-    /// The call, branch or attempt has moved on; nothing changed.
+    Applied(Moved),
+    /// The call, branch or attempt has moved on; nothing changed. A transition sent again after its answer was
+    /// lost finds its precondition gone and is stale too: only the answer to the first send says what it made.
     Stale,
 }
 
@@ -247,10 +255,11 @@ impl Next {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Completion {
-    /// The result was recorded; `is_final` when it made the call or branch final.
-    Accepted { is_final: bool },
+    /// The result was recorded; `is_final` when it made the call or branch final. An exact replay returns the
+    /// original completion with `moved.made` set to [`Made::Replay`].
+    Accepted { is_final: bool, moved: Moved },
     /// Another result is already final.
     AlreadyCompleted,
     /// The attempt or its call no longer exists.
@@ -340,11 +349,14 @@ pub enum CancelResult {
     /// The cancel flag is set and the live attempts are stopping; the call completes when they end.
     Stopping {
         call_id: CallId,
+        moved: Moved,
     },
     /// The call is finished, by this cancel or before it: terminal, or a Broadcast with a decided outcome.
+    /// `moved.made` says which.
     Finished {
         call_id: CallId,
         outcome: Outcome,
+        moved: Moved,
     },
     NotFound,
 }
