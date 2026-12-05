@@ -1,0 +1,1049 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_proto::ostrel::gateway::v1::result::Result as Answer;
+use ostrel_proto::ostrel::gateway::v1::session_client_frame as client;
+use ostrel_proto::ostrel::gateway::v1::session_server_frame as server;
+use tokio::sync::Semaphore;
+use tokio::time::{Instant, advance};
+
+use crate::client::{SDK_NAME, SDK_VERSION};
+use crate::responder::ctx::Cancelled;
+use crate::responder::frames::SessionViolation;
+use crate::responder::handlers::{DeclaredReply, Handled, Handler};
+use crate::responder::serve::ServeError;
+use crate::responder::test_support::{
+    CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, HEARTBEAT_INTERVAL, OTHER_CALL, REG,
+    SESSION, TRACK, attempt, cancel, cancel_requested_state, captured, echoing, gone_state,
+    handler, handlers, heartbeat_ack, invocation, invocation_frame, registered, result_ack,
+    running, serving, settled, welcome, wire_attempt,
+};
+
+fn gated(gate: &Arc<Semaphore>) -> Handler {
+    let gate = Arc::clone(gate);
+    handler(CREATE, move |_ctx, payload| {
+        let gate = Arc::clone(&gate);
+        async move {
+            gate.acquire().await.expect("the gate stays open").forget();
+            Handled::Response(payload)
+        }
+    })
+}
+
+fn answering_why_it_was_stopped() -> Handler {
+    handler(CREATE, |ctx, _payload| async move {
+        Handled::Response(ctx.cancelled().await.to_string().into_bytes())
+    })
+}
+
+fn payload_of(result: &wire::Result) -> &[u8] {
+    match &result.result {
+        Some(Answer::Payload(payload)) => payload,
+        other => panic!("the test wanted a response, got {other:?}"),
+    }
+}
+
+fn failure_of(result: &wire::Result) -> &wire::Failure {
+    match &result.result {
+        Some(Answer::Failure(failure)) => failure,
+        other => panic!("the test wanted a failure, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_its_instance_labels() {
+    let node = FakeNode::new();
+    let _running =
+        running(serving(&node, handlers(vec![echoing(CREATE)])).label("zone", "eu-west-1a"));
+
+    let hello = node.session().await.hello().await;
+
+    assert_eq!(
+        hello,
+        wire::Hello {
+            sdk: SDK_NAME.to_owned(),
+            sdk_version: SDK_VERSION.to_owned(),
+            protocol: "ostrel.gateway.v1".to_owned(),
+            capabilities: vec!["progress".to_owned(), "resume".to_owned()],
+            instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
+            resume: None,
+        }
+    );
+    assert_eq!(node.tokens(), ["at-1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_but_the_hello_is_written_before_the_node_welcomes_the_session() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.hello().await;
+
+    settled().await;
+
+    assert_eq!(session.written(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_welcomed_session_registers_the_ops_the_responder_serves() {
+    let node = FakeNode::new();
+    let _running =
+        running(serving(&node, handlers(vec![echoing(CREATE), echoing(TRACK)])).only(&[TRACK]));
+    let mut session = node.session().await;
+    session.hello().await;
+
+    session.send(server::Frame::Welcome(welcome())).await;
+    let register = session.register().await;
+
+    assert_eq!(
+        register,
+        wire::Register {
+            reg_ref: "registration".to_owned(),
+            reg_id: String::new(),
+            group: "billing".to_owned(),
+            ops: vec![TRACK.to_owned()],
+            capacity: 2,
+            descriptor_set: DESCRIPTOR_SET.to_vec(),
+            descriptor_hash: CONTENT_HASH.to_owned(),
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registered_session_grants_credits_up_to_its_capacity() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])).capacity(5));
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    let register = session.register().await;
+
+    session.send(registered(&register.reg_ref)).await;
+
+    assert_eq!(
+        session.grant().await,
+        wire::GrantInvocations {
+            reg_id: REG.to_owned(),
+            n: 5
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn credits_are_replenished_one_for_one_as_attempts_are_acknowledged_and_never_past_capacity()
+{
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let _running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    session
+        .send(invocation(OTHER_CALL, 1, CREATE, b"two"))
+        .await;
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "both credits are in use, so nothing more is granted"
+    );
+
+    gate.add_permits(1);
+    let first = session.result().await;
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "an attempt whose result nobody accepted still holds its credit"
+    );
+    session.send(result_ack(CALL, 1, true, false)).await;
+    assert_eq!(session.grant().await.n, 1);
+    assert_eq!(payload_of(&first), b"one");
+
+    gate.add_permits(1);
+    let second = session.result().await;
+    session.send(result_ack(OTHER_CALL, 1, true, false)).await;
+    assert_eq!(session.grant().await.n, 1);
+    assert_eq!(payload_of(&second), b"two");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_the_responder_granted_no_credit_for_ends_the_responder() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    session
+        .send(invocation(OTHER_CALL, 1, CREATE, b"two"))
+        .await;
+
+    session
+        .send(invocation(
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e71",
+            1,
+            CREATE,
+            b"three",
+        ))
+        .await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::Violated(SessionViolation::Credits(
+            crate::responder::credits::CreditsError::Unrequested
+        )))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_responder_heartbeats_every_interval_the_node_named_and_lists_the_attempts_in_flight() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let _running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    let started = Instant::now();
+
+    let heartbeat = session.heartbeat().await;
+
+    assert_eq!(started.elapsed(), HEARTBEAT_INTERVAL);
+    assert_eq!(
+        heartbeat,
+        wire::Heartbeat {
+            in_flight: vec![wire::AttemptHeartbeat {
+                r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+                progress: None
+            }],
+            regs: Vec::new(),
+        }
+    );
+    session.send(heartbeat_ack(vec![])).await;
+    let second = session.heartbeat().await;
+    assert_eq!(started.elapsed(), HEARTBEAT_INTERVAL * 2);
+    assert_eq!(second.in_flight.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_responder_heartbeats_with_nothing_in_flight() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    let heartbeat = session.heartbeat().await;
+
+    assert_eq!(heartbeat, wire::Heartbeat::default());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_response_is_sent_as_the_payload_of_the_attempt_and_acknowledged_by_the_node() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(invocation(CALL, 1, CREATE, b"the request"))
+        .await;
+    let result = session.result().await;
+
+    assert_eq!(
+        result,
+        wire::Result {
+            r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+            result: Some(Answer::Payload(b"the request".to_vec())),
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_handler_of_an_invocation_is_told_everything_the_node_sent() {
+    let node = FakeNode::new();
+    let told = handler(CREATE, |ctx, payload| async move {
+        let told = format!(
+            "{} {} {} {:?} {} {}",
+            ctx.call_id(),
+            ctx.attempt(),
+            ctx.client().id(),
+            ctx.idempotency_key(),
+            ctx.tenant(),
+            payload.len()
+        );
+        Handled::Response(told.into_bytes())
+    });
+    let _running = running(serving(&node, handlers(vec![told])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(server::Frame::Invocation(wire::Invocation {
+            idempotency_key: "order-7".to_owned(),
+            tenant: "acme".to_owned(),
+            ..invocation_frame(CALL, 3, CREATE, b"abc")
+        }))
+        .await;
+    let result = session.result().await;
+
+    assert_eq!(
+        String::from_utf8_lossy(payload_of(&result)),
+        format!("{CALL} 3 billing-worker Some(\"order-7\") acme 3")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_declared_error_is_sent_as_an_application_error_that_is_not_retryable() {
+    let node = FakeNode::new();
+    let declaring = handler(CREATE, |_ctx, _payload| async move {
+        Handled::Declared(DeclaredReply::new(
+            "acme.orders.v1.InsufficientStock",
+            b"stock".to_vec(),
+        ))
+    });
+    let _running = running(serving(&node, handlers(vec![declaring])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+    let result = session.result().await;
+
+    assert_eq!(
+        result.result,
+        Some(Answer::AppError(wire::AppError {
+            r#type: "acme.orders.v1.InsufficientStock".to_owned(),
+            payload: b"stock".to_vec(),
+            retryable: false,
+            message: String::new(),
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_the_op_does_not_declare_is_sent_as_a_failure_with_a_detail_that_says_nothing_of_it()
+ {
+    let node = FakeNode::new();
+    let failing = handler(CREATE, |_ctx, _payload| async move {
+        Handled::Undeclared {
+            description: "the request does not decode".to_owned(),
+        }
+    });
+    let _running = running(serving(&node, handlers(vec![failing])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+    let result = session.result().await;
+
+    assert_eq!(
+        failure_of(&result),
+        &wire::Failure {
+            detail: "the handler failed with an error the op does not declare".to_owned(),
+            detail_code: "UNDECLARED_ERROR".to_owned(),
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panic_is_sent_as_a_failure_and_nothing_of_what_it_said_crosses_the_wire() {
+    let (logs, _logging) = captured();
+    let secret = "password=hunter2 at db-7.internal:5432";
+    let node = FakeNode::new();
+    let panicking = handler(CREATE, move |_ctx, _payload| async move {
+        panic!("{secret}");
+    });
+    let _running = running(serving(&node, handlers(vec![panicking])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+    let result = session.result().await;
+    session.send(result_ack(CALL, 1, true, false)).await;
+    session.grant().await;
+
+    assert_eq!(
+        failure_of(&result),
+        &wire::Failure {
+            detail: "the handler panicked".to_owned(),
+            detail_code: String::new(),
+        }
+    );
+    let wire_bytes = session.everything_written();
+    assert!(
+        !wire_bytes
+            .windows(secret.len())
+            .any(|window| window == secret.as_bytes()),
+        "a frame the responder wrote carries what the panic said"
+    );
+    assert!(
+        logs.text().contains(secret),
+        "the panic is logged locally: {}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_of_an_op_the_responder_does_not_serve_is_answered_with_a_failure() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(invocation(CALL, 1, "acme.orders.v1.Orders/Cancel", b""))
+        .await;
+    let result = session.result().await;
+
+    assert_eq!(
+        failure_of(&result),
+        &wire::Failure {
+            detail: "the responder serves no handler for the op".to_owned(),
+            detail_code: String::new(),
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_op_the_responder_has_a_handler_for_but_did_not_register_is_not_served() {
+    let node = FakeNode::new();
+    let _running =
+        running(serving(&node, handlers(vec![echoing(CREATE), echoing(TRACK)])).only(&[CREATE]));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(invocation(CALL, 1, TRACK, b"")).await;
+
+    assert_eq!(
+        failure_of(&session.result().await).detail,
+        "the responder serves no handler for the op"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_the_responder_cannot_read_is_answered_with_a_failure_when_it_names_its_attempt()
+ {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(invocation(CALL, 1, "not an op", b"")).await;
+    let result = session.result().await;
+
+    assert_eq!(
+        failure_of(&result),
+        &wire::Failure {
+            detail: "the responder cannot read the invocation".to_owned(),
+            detail_code: String::new(),
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_that_names_no_attempt_is_dropped_and_its_credit_granted_again() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(server::Frame::Invocation(wire::Invocation {
+            r#ref: None,
+            ..invocation_frame(CALL, 1, CREATE, b"")
+        }))
+        .await;
+
+    assert_eq!(session.grant().await.n, 1);
+    assert_eq!(session.written(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_delivered_twice_runs_once_and_its_credit_is_granted_again() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let _running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+
+    assert_eq!(session.grant().await.n, 1);
+    gate.add_permits(2);
+    session.result().await;
+    settled().await;
+    assert_eq!(session.written(), Vec::new(), "the attempt ran once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_requested_in_a_heartbeat_ack_reaches_the_handler_with_its_reason() {
+    let node = FakeNode::new();
+    let _running = running(serving(
+        &node,
+        handlers(vec![answering_why_it_was_stopped()]),
+    ));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+    session.heartbeat().await;
+
+    session
+        .send(heartbeat_ack(vec![cancel_requested_state(
+            CALL,
+            1,
+            "the customer gave up",
+        )]))
+        .await;
+    let result = session.result().await;
+
+    assert_eq!(
+        payload_of(&result),
+        b"the call was cancelled: the customer gave up"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_invocation_frame_reaches_the_handler_with_its_reason() {
+    let node = FakeNode::new();
+    let _running = running(serving(
+        &node,
+        handlers(vec![answering_why_it_was_stopped()]),
+    ));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+
+    session.send(cancel(CALL, 1, "the customer gave up")).await;
+    let result = session.result().await;
+
+    assert_eq!(
+        payload_of(&result),
+        b"the call was cancelled: the customer gave up"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_deadline_of_the_attempt_reaches_the_handler_when_it_passes() {
+    let node = FakeNode::new();
+    let _running = running(serving(
+        &node,
+        handlers(vec![answering_why_it_was_stopped()]),
+    ));
+    let mut session = node.session().await;
+    session.established().await;
+    let invoked = Instant::now();
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+
+    let result = loop {
+        match session.frame().await.expect("the session stays open") {
+            client::Frame::Heartbeat(_) => session.send(heartbeat_ack(vec![])).await,
+            client::Frame::Result(result) => break result,
+            other => panic!("the test wanted a result, got {other:?}"),
+        }
+    };
+
+    assert_eq!(invoked.elapsed(), Duration::from_secs(30));
+    assert_eq!(payload_of(&result), b"the attempt's deadline passed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_the_node_says_is_gone_reaches_the_handler_and_its_result_is_never_sent() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let observed = Arc::new(std::sync::Mutex::new(None));
+    let seen = Arc::clone(&observed);
+    let handler = {
+        let gate = Arc::clone(&gate);
+        handler(CREATE, move |ctx, payload| {
+            let (gate, seen) = (Arc::clone(&gate), Arc::clone(&seen));
+            async move {
+                *seen.lock().expect("the test's own cell") = Some(ctx.cancelled().await);
+                gate.acquire().await.expect("open").forget();
+                Handled::Response(payload)
+            }
+        })
+    };
+    let _running = running(serving(&node, handlers(vec![handler])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    session.heartbeat().await;
+
+    session.send(heartbeat_ack(vec![gone_state(CALL, 1)])).await;
+    assert_eq!(
+        session.grant().await.n,
+        1,
+        "the credit of a gone attempt is free"
+    );
+    gate.add_permits(1);
+    settled().await;
+
+    assert_eq!(
+        observed.lock().expect("the test's own cell").clone(),
+        Some(Cancelled::Gone)
+    );
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "no result of a gone attempt is sent"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_the_node_asks_for_again_is_sent_again_at_the_next_heartbeat_until_it_is_accepted()
+{
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    let first = session.result().await;
+
+    session.send(result_ack(CALL, 1, false, true)).await;
+    settled().await;
+    assert_eq!(session.written(), Vec::new(), "not at once");
+    let beat = session.heartbeat().await;
+    let again = session.result().await;
+    session.send(result_ack(CALL, 1, false, true)).await;
+    session.send(heartbeat_ack(vec![])).await;
+    session.heartbeat().await;
+    let third = session.result().await;
+    session.send(result_ack(CALL, 1, true, false)).await;
+
+    assert_eq!(
+        beat.in_flight.len(),
+        1,
+        "the attempt is still listed in flight"
+    );
+    assert_eq!(again, first);
+    assert_eq!(third, first);
+    assert_eq!(session.grant().await.n, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_is_not_sent_again_once_the_node_says_its_attempt_is_gone() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    session.result().await;
+    session.send(result_ack(CALL, 1, false, true)).await;
+    session.heartbeat().await;
+    session.result().await;
+
+    session.send(heartbeat_ack(vec![gone_state(CALL, 1)])).await;
+    let beat = session.heartbeat().await;
+
+    assert_eq!(beat, wire::Heartbeat::default());
+    settled().await;
+    assert_eq!(session.written(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_the_node_refuses_for_good_ends_the_attempt_and_frees_its_credit() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    session.result().await;
+
+    session.send(result_ack(CALL, 1, false, false)).await;
+
+    assert_eq!(session.grant().await.n, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_progress_of_an_attempt_is_sent_at_once_as_a_heartbeat_of_that_attempt_alone() {
+    let node = FakeNode::new();
+    let progressing = handler(CREATE, |ctx, _payload| async move {
+        ctx.progress(Some(40), "exporting").expect("within bounds");
+        std::future::pending().await
+    });
+    let _running = running(serving(&node, handlers(vec![progressing])));
+    let mut session = node.session().await;
+    session.established().await;
+    let invoked = Instant::now();
+
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+    let heartbeat = session.heartbeat().await;
+
+    assert_eq!(invoked.elapsed(), Duration::ZERO);
+    assert_eq!(
+        heartbeat,
+        wire::Heartbeat {
+            in_flight: vec![wire::AttemptHeartbeat {
+                r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+                progress: Some(wire::Progress {
+                    percent: Some(40),
+                    message: "exporting".to_owned(),
+                    at: None,
+                }),
+            }],
+            regs: Vec::new(),
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_is_sent_at_most_once_a_second_per_attempt_and_the_latest_is_the_one_sent() {
+    let node = FakeNode::new();
+    let progressing = handler(CREATE, |ctx, _payload| async move {
+        ctx.progress(Some(10), "one").expect("within bounds");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ctx.progress(Some(20), "two").expect("within bounds");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ctx.progress(Some(30), "three").expect("within bounds");
+        std::future::pending().await
+    });
+    let _running = running(serving(&node, handlers(vec![progressing])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+    let started = Instant::now();
+
+    let first = session.heartbeat().await;
+    let second = session.heartbeat().await;
+
+    let percent = |heartbeat: &wire::Heartbeat| {
+        heartbeat.in_flight[0]
+            .progress
+            .as_ref()
+            .and_then(|progress| progress.percent)
+    };
+    assert_eq!(percent(&first), Some(10));
+    assert_eq!(percent(&second), Some(30));
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "two reports were coalesced into one"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_is_not_sent_to_a_node_that_does_not_list_the_progress_capability() {
+    let node = FakeNode::new();
+    let progressing = handler(CREATE, |ctx, _payload| async move {
+        ctx.progress(Some(40), "exporting").expect("within bounds");
+        std::future::pending().await
+    });
+    let _running = running(serving(&node, handlers(vec![progressing])));
+    let mut session = node.session().await;
+    session
+        .established_with(wire::Welcome {
+            capabilities: vec!["resume".to_owned()],
+            ..welcome()
+        })
+        .await;
+
+    session.send(invocation(CALL, 1, CREATE, b"")).await;
+    advance(Duration::from_secs(5)).await;
+    settled().await;
+
+    assert_eq!(session.written(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_that_shuts_down_with_nothing_in_flight_drains_deregisters_and_closes() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    let asked = Instant::now();
+
+    running.shut_down();
+
+    session.drain().await;
+    assert_eq!(
+        session.deregister().await,
+        wire::Deregister {
+            reg_id: REG.to_owned()
+        }
+    );
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(asked.elapsed(), Duration::ZERO);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_that_shuts_down_waits_for_the_handlers_in_flight_and_their_acknowledgements() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
+
+    running.shut_down();
+    session.drain().await;
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "the responder waits for its handler"
+    );
+    gate.add_permits(1);
+    let result = session.result().await;
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "and for the node to accept its result"
+    );
+    session.send(result_ack(CALL, 1, true, false)).await;
+
+    session.deregister().await;
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(payload_of(&result), b"one");
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_that_is_draining_grants_no_credit_for_the_attempts_it_finishes() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    running.shut_down();
+    session.drain().await;
+
+    gate.add_permits(1);
+    session.result().await;
+    session.send(result_ack(CALL, 1, true, false)).await;
+
+    assert!(matches!(
+        session.frame().await,
+        Some(client::Frame::Deregister(_))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_handlers_still_running_when_the_drain_timeout_passes_are_reported_failed_and_the_session_closes()
+ {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(
+        serving(&node, handlers(vec![gated(&gate)])).drain_timeout(Duration::from_secs(60)),
+    );
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
+    let asked = Instant::now();
+
+    running.shut_down();
+    session.drain().await;
+    let result = loop {
+        match session.frame().await.expect("the session stays open") {
+            client::Frame::Heartbeat(_) => session.send(heartbeat_ack(vec![])).await,
+            client::Frame::Result(result) => break result,
+            other => panic!("the test wanted a result, got {other:?}"),
+        }
+    };
+
+    assert_eq!(asked.elapsed(), Duration::from_secs(60));
+    assert_eq!(result.r#ref, Some(wire_attempt(&attempt(CALL, 1))));
+    assert_eq!(
+        failure_of(&result),
+        &wire::Failure {
+            detail: "the responder stopped before the handler finished".to_owned(),
+            detail_code: "DRAIN_TIMEOUT".to_owned(),
+        }
+    );
+    loop {
+        match session.frame().await.expect("the session stays open") {
+            client::Frame::Heartbeat(_) | client::Frame::Result(_) => {}
+            client::Frame::Deregister(deregister) => {
+                assert_eq!(deregister.reg_id, REG);
+                break;
+            }
+            other => panic!("the test wanted a deregister, got {other:?}"),
+        }
+    }
+    assert!(session.closed_by_the_sdk().await);
+    assert_eq!(running.ended().await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_session_is_re_authenticated_once_the_client_s_token_was_renewed() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    let opened = Instant::now();
+
+    let reauth = loop {
+        match session.frame().await.expect("the session stays open") {
+            client::Frame::Heartbeat(_) => session.send(heartbeat_ack(vec![])).await,
+            client::Frame::Reauth(reauth) => break reauth,
+            other => panic!("the test wanted a re-auth, got {other:?}"),
+        }
+    };
+
+    assert_eq!(reauth.access_token, "at-2");
+    let waited = opened.elapsed();
+    assert!(
+        waited >= Duration::from_secs(600) && waited < Duration::from_secs(620),
+        "a token of 900 seconds is renewed at two thirds of them, got {waited:?}"
+    );
+    session
+        .send(server::Frame::ReauthOk(wire::ReAuthOk { expires_at: None }))
+        .await;
+    session.heartbeat().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_session_is_not_re_authenticated_while_the_token_it_holds_is_fresh() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    for _ in 0..5 {
+        session.heartbeat().await;
+        session.send(heartbeat_ack(vec![])).await;
+    }
+
+    assert_eq!(session.written(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registered_session_that_the_node_never_answers_is_a_session_the_responder_leaves() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    let silent_since = Instant::now();
+
+    let second = node.session().await;
+
+    assert_eq!(
+        silent_since.elapsed(),
+        Duration::from_secs(30) + Duration::from_millis(100)
+    );
+    drop(second);
+    drop(first);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_of_a_stream_ends_a_responder_of_unary_ops() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(server::Frame::Item(wire::SessionItem::default()))
+        .await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::Violated(SessionViolation::UnexpectedFrame {
+            frame: "an item"
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_node_s_first_frame_must_be_a_welcome() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.hello().await;
+
+    session.send(registered("registration")).await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::Violated(
+            SessionViolation::FirstFrameNotWelcome {
+                frame: "a Registered"
+            }
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_node_welcomes_a_session_once() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(server::Frame::Welcome(welcome())).await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::Violated(SessionViolation::WelcomeTwice))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_the_node_refuses_ends_the_responder_with_the_reason_and_the_violations() {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    let register = session.register().await;
+
+    session
+        .send(server::Frame::RegisterFailed(wire::RegisterFailed {
+            reg_ref: register.reg_ref,
+            reason: wire::RejectReason::IncompatibleContract.into(),
+            violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
+        }))
+        .await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::RegistrationRefused {
+            reason: wire::RejectReason::IncompatibleContract,
+            violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_node_s_session_id_is_kept_so_a_later_session_can_resume_it() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    first
+        .fail(tonic::Status::unavailable("the node died"))
+        .await;
+
+    let mut second = node.session().await;
+    let hello = second.hello().await;
+
+    assert_eq!(
+        hello.resume.map(|resume| resume.previous_session_id),
+        Some(SESSION.to_owned())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_the_responder_ran_through_the_session_of_an_other_sdk_crate_is_the_same_handler()
+ {
+    // Guards the one place a handler is looked up: by the op the invocation names.
+    let node = FakeNode::new();
+    let _running = running(serving(
+        &node,
+        handlers(vec![echoing(CREATE), echoing(TRACK)]),
+    ));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(invocation(CALL, 1, TRACK, b"tracked")).await;
+
+    assert_eq!(payload_of(&session.result().await), b"tracked");
+}

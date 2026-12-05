@@ -6,7 +6,8 @@ use std::sync::Mutex;
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
     CallState, CallStatus, CancelResponse, Executed, InvokeServerFrame, Outcome, OutcomeCode,
-    SessionClientFrame, SessionServerFrame, cancel_request, invoke_server_frame,
+    SessionClientFrame, SessionServerFrame, Welcome, cancel_request, invoke_server_frame,
+    session_client_frame, session_server_frame,
 };
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -38,6 +39,8 @@ struct Received {
     call_id: String,
     reason: String,
     include_result: bool,
+    hello_sdk: String,
+    hello_protocol: String,
 }
 
 /// What a node's cancel answers with.
@@ -195,9 +198,26 @@ impl Gateway for FakeNode {
 
     async fn session(
         &self,
-        _request: Request<Streaming<SessionClientFrame>>,
+        request: Request<Streaming<SessionClientFrame>>,
     ) -> Result<Response<Self::SessionStream>, Status> {
-        Err(Status::unimplemented("these tests serve no responder"))
+        let mut received = metadata(&request, "Session");
+        let mut frames = request.into_inner();
+        if let Some(first) = frames.message().await?
+            && let Some(session_client_frame::Frame::Hello(hello)) = first.frame
+        {
+            received.hello_sdk = hello.sdk;
+            received.hello_protocol = hello.protocol;
+        }
+        self.remember(received);
+        Ok(Response::new(Box::pin(AnsweringSession(
+            [SessionServerFrame {
+                frame: Some(session_server_frame::Frame::Welcome(Welcome {
+                    session_id: "session-1".to_owned(),
+                    ..Welcome::default()
+                })),
+            }]
+            .into(),
+        ))))
     }
 }
 
@@ -215,6 +235,16 @@ fn answering(frames: Vec<invoke_server_frame::Frame>) -> Answering {
             .map(|frame| InvokeServerFrame { frame: Some(frame) })
             .collect(),
     )
+}
+
+struct AnsweringSession(VecDeque<SessionServerFrame>);
+
+impl Stream for AnsweringSession {
+    type Item = Result<SessionServerFrame, Status>;
+
+    fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Ready(self.get_mut().0.pop_front().map(Ok))
+    }
 }
 
 struct Answering(VecDeque<InvokeServerFrame>);
@@ -350,6 +380,50 @@ async fn an_invoke_carries_its_header_the_caller_s_token_and_the_sdk_it_comes_fr
         Ok(Read::Completed(Completion::Response(
             b"the response".to_vec()
         )))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_carries_the_responder_s_hello_the_token_and_the_capabilities_of_a_responder() {
+    let (node, _detaches) = FakeNode::new();
+    let (received, address) = served(node).await;
+    let rpcs = connected(address).await;
+
+    let mut session = (rpcs.session)((), token())
+        .await
+        .expect("the node accepts the session");
+    session
+        .outgoing
+        .send(crate::responder::frames::hello(
+            &crate::responder::labels::InstanceLabels::declared(Vec::new())
+                .expect("no labels are within the bounds"),
+            None,
+        ))
+        .await
+        .expect("the session is open");
+    let welcome = std::future::poll_fn(|context| session.incoming.as_mut().poll_next(context))
+        .await
+        .expect("the node answers")
+        .expect("with a frame");
+
+    assert_eq!(
+        welcome.frame,
+        Some(session_server_frame::Frame::Welcome(Welcome {
+            session_id: "session-1".to_owned(),
+            ..Welcome::default()
+        }))
+    );
+    assert_eq!(
+        one(&received),
+        Received {
+            method: "Session".to_owned(),
+            authorization: "Bearer at-1".to_owned(),
+            sdk: format!("{SDK_NAME}/{SDK_VERSION}"),
+            capabilities: "progress,resume".to_owned(),
+            hello_sdk: SDK_NAME.to_owned(),
+            hello_protocol: "ostrel.gateway.v1".to_owned(),
+            ..Received::default()
+        }
     );
 }
 
