@@ -148,9 +148,10 @@ async fn metrics_answers_the_exposition_of_the_nodes_metrics() {
     assert_eq!(answered.status, StatusCode::OK);
     assert_eq!(answered.body, metrics.render());
     assert!(
-        answered
-            .body
-            .contains("ostrel_deprecated_calls_total{op=\"acme.orders.v1.Orders/Legacy\""),
+        answered.body.lines().any(|line| {
+            line.starts_with("ostrel_deprecated_calls_total{")
+                && line.contains("op=\"acme.orders.v1.Orders/Legacy\"")
+        }),
         "{}",
         answered.body
     );

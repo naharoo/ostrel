@@ -51,6 +51,7 @@ use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
 use self::drain::{DrainOf, Stopper, Switch, drain};
 use self::listeners::{ListenerUnsupported, servable};
+use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
 use self::serving::{BindFailed, bound, serving};
 use self::start::Start;
@@ -59,6 +60,7 @@ use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
 use crate::dev::auth::DevAuthUnavailable;
 use crate::dev::settings::{DevRefused, DevSettings};
+use crate::telemetry;
 use crate::version;
 
 /// Why a node did not start. The steps of the startup sequence are taken in order, and the first one that
@@ -179,13 +181,28 @@ async fn run(
     readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
 
     let opened = backend::open(&config.backend, secrets).await?;
-    let backend: &'static dyn Backend = Box::leak(opened.backend);
-    check_layout(backend.layout_version().await?)?;
+    let unmeasured: &'static dyn Backend = Box::leak(opened.backend);
+    check_layout(unmeasured.layout_version().await?)?;
 
     let clock: &'static NodeClock = Box::leak(Box::new(
-        NodeClock::sync(Arc::new(SystemClock), backend).await?,
+        NodeClock::sync(Arc::new(SystemClock), unmeasured).await?,
     ));
     let node_id = NodeId::generate();
+    telemetry::announce_node(node_id, &config.observability.logs);
+    telemetry::warn_about_unsupported(&config.observability);
+    let metrics = Arc::new(Metrics::new(
+        node_id,
+        config.observability.metrics.group_label,
+        &BuildInfo {
+            version: version::BINARY_VERSION,
+            protocol: version::gateway_protocol(),
+        },
+    ));
+    let backend: &'static dyn Backend = Box::leak(Box::new(MeteredBackend::new(
+        unmeasured,
+        clock,
+        Arc::clone(&metrics),
+    )));
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
         backend,
         NodeInfo {
@@ -246,15 +263,8 @@ async fn run(
         ops_port::router(
             Arc::clone(&readiness),
             ops_port::Scrape {
-                metrics: Arc::new(Metrics::new(
-                    node_id,
-                    true,
-                    &BuildInfo {
-                        version: version::BINARY_VERSION,
-                        protocol: "ostrel.gateway.v1",
-                    },
-                )),
-                invalid_ops: Arc::new(|| 0),
+                metrics: Arc::clone(&metrics),
+                invalid_ops: Arc::new(|| latest.invalid_op_count()),
             },
         ),
         stop,
@@ -287,8 +297,8 @@ async fn run(
     }
 
     if let (Some(client), Some(caller_auth)) = (client.as_ref(), caller_auth) {
-        let admission: &'static AdmissionPipeline<'static> =
-            Box::leak(Box::new(AdmissionPipeline::new(
+        let admission: &'static AdmissionPipeline<'static> = Box::leak(Box::new(
+            AdmissionPipeline::new(
                 backend,
                 latest,
                 clock,
@@ -298,7 +308,9 @@ async fn run(
                 &config.housekeeping,
                 &config.quotas,
                 node_id,
-            )));
+            )
+            .measured_by(Arc::clone(&metrics)),
+        ));
         let attachments: &'static Attachments<'static> = Box::leak(Box::new(Attachments::new(
             backend,
             clock,
