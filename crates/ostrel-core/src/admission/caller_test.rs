@@ -10,7 +10,7 @@ use super::*;
 use crate::admission::CallerAuth;
 use crate::test_support::{
     LOCAL_START_MICROS, access_token, authz_defaults, cel_compiler, client_auth, listener,
-    system_time, tenant_expression,
+    open_client_auth, system_time, tenant_expression,
 };
 
 fn now() -> SystemTime {
@@ -20,6 +20,14 @@ fn now() -> SystemTime {
 fn auth() -> CallerAuth {
     CallerAuth {
         client_auth: client_auth(),
+        tenant: tenant_expression(),
+        authz_defaults: authz_defaults(),
+    }
+}
+
+fn open_auth() -> CallerAuth {
+    CallerAuth {
+        client_auth: open_client_auth(),
         tenant: tenant_expression(),
         authz_defaults: authz_defaults(),
     }
@@ -238,5 +246,60 @@ fn a_tenant_expression_that_fails_rejects_the_call() {
             now()
         ),
         Err(Rejection::TenantUnresolved(reason))
+    );
+}
+
+#[test]
+fn an_open_auth_admits_a_call_without_a_client_token_as_the_client_dev() {
+    assert_eq!(
+        identify_caller(&listener("internal"), None, None, &open_auth(), now()),
+        Ok(Caller {
+            client: ClientIdentity {
+                id: "dev".to_owned(),
+                labels: BTreeMap::new(),
+            },
+            user: Attributes::default(),
+            tenant: String::new(),
+        })
+    );
+}
+
+#[test]
+fn an_open_auth_identifies_the_client_of_a_token_it_signed_without_a_registry() {
+    let auth = open_auth();
+    let issued = access_token("orders-app", now());
+
+    assert_eq!(
+        identify_caller(&listener("internal"), Some(&issued), None, &auth, now())
+            .map(|caller| caller.client.id),
+        Ok("orders-app".to_owned())
+    );
+}
+
+#[test]
+fn an_open_auth_still_rejects_a_client_token_that_does_not_verify() {
+    let auth = open_auth();
+    let reason = auth
+        .client_auth
+        .validate_access_token("not-a-token", now())
+        .unwrap_err();
+
+    assert_eq!(
+        identify_caller(
+            &listener("internal"),
+            Some("not-a-token"),
+            None,
+            &auth,
+            now()
+        ),
+        Err(Rejection::ClientTokenInvalid(reason))
+    );
+}
+
+#[test]
+fn an_open_auth_does_not_excuse_a_listener_without_client_auth_from_the_user_token() {
+    assert_eq!(
+        identify_caller(&listener("anonymous"), None, None, &open_auth(), now()),
+        Err(Rejection::UserTokenRequired)
     );
 }
