@@ -213,3 +213,45 @@ fn defaults_errors_name_the_config_key() {
         ]
     );
 }
+
+fn allow_all() -> AuthzDefaultRules {
+    AuthzDefaultRules::compile(&compiler(), &AuthzDefaults::allow_all()).unwrap()
+}
+
+#[test]
+fn allow_all_defaults_allow_every_call() {
+    assert_eq!(
+        allow_all().call().authorize(
+            &privileged_client(),
+            &Attributes::default(),
+            "acme",
+            &empty(order()),
+            &op(),
+            NOW
+        ),
+        AuthzDecision::Allow
+    );
+}
+
+#[test]
+fn allow_all_defaults_allow_every_responder_to_serve() {
+    assert_eq!(
+        allow_all()
+            .serve()
+            .authorize(&privileged_client(), &op(), &group("orders"), NOW),
+        AuthzDecision::Allow
+    );
+}
+
+#[test]
+fn allow_all_defaults_allow_a_cancel_by_a_caller_who_did_not_create_the_call() {
+    assert_eq!(
+        allow_all().cancel().authorize(
+            &call("billing", "user:alice"),
+            &caller("stranger", "user:mallory"),
+            &op(),
+            NOW
+        ),
+        AuthzDecision::Allow
+    );
+}
