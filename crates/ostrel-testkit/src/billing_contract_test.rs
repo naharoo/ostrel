@@ -3,7 +3,7 @@ use ostrel_proto::identifiers::OpId;
 use ostrel_sdk::{Client, Ctx, HandlersError, Serve};
 
 use super::*;
-use crate::example_contract::{self, Quotes, QuotesCreateError, QuotesHandler, QuotesPriceError};
+use crate::example_contract::{self, QuotesCreateError, QuotesHandler, QuotesPriceError};
 
 struct Biller;
 
@@ -130,5 +130,5 @@ fn serving_both(
 fn two_generated_handler_traits_of_two_packages_are_declared_on_one_serve() {
     let declared: fn(&Client, Pricing, Biller) -> Result<Serve, HandlersError> = serving_both;
 
-    let _ = (declared, Quotes::CREATE);
+    let _ = declared;
 }
