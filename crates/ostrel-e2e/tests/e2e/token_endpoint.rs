@@ -56,37 +56,34 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
     Ok(())
 }
 
+/// More renewals than a responder writes in the time its tokens live.
+const RENEWALS_SWALLOWED: usize = 20;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_that_ends_a_renewed_session_unauthenticated_a_second_time_ends_the_responder_with_the_refusal_it_gave()
 -> Test {
     let cluster = cluster_with(short_lived_tokens(2)?).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
-    let tokens = Proxy::start(vec![cluster.data_address(1)]).await?;
-    let mut responder =
-        cluster.responder_via(&relay.endpoint(), &tokens.endpoint(), "warehouse", 2)?;
+    let mut responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
 
-    tokens.point_at(Vec::new());
-    tokens.cut_connections();
-    until("the first Session expiring", TOKEN_LIFETIME * 2, || async {
-        None::<()>.or_else(|| {
-            (relay.count(Rpc::Session, Direction::ToNode, "Hello").ok()? >= 1).then_some(())
-        })
-    })
-    .await?;
-    tokens.point_at(vec![cluster.data_address(1)]);
-    cluster.until_serving(&caller).await?;
-    tokens.point_at(Vec::new());
-    tokens.cut_connections();
-    let exit = responder.exited_within(TOKEN_LIFETIME * 3 + GRACE).await?;
+    for _renewal in 0..RENEWALS_SWALLOWED {
+        relay.swallow_next(Rpc::Session, Direction::ToNode, "Reauth")?;
+    }
+    let exit = responder
+        .exited_within(TOKEN_LIFETIME * 4 + GRACE)
+        .await?;
 
     assert_eq!(exit.code(), Some(1));
     assert_eq!(
+        relay.count(Rpc::Session, Direction::ToNode, "Hello")?,
+        2,
+        "the first Session ended, and the one opened with a renewed token ended too"
+    );
+    assert_eq!(
         responder.events.lines().last().map(String::as_str),
-        Some(
-            "the gateway refused the responder: UNAUTHENTICATED: the session is no longer authenticated"
-        )
+        Some("the node refused the session Unauthenticated: the session is no longer authenticated")
     );
     Ok(())
 }

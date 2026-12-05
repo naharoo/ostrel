@@ -50,6 +50,12 @@ async fn a_responder_of_a_newer_additive_revision_and_one_of_an_older_compatible
         (reg_ref.as_str(), reason),
         ("breaking", WireReason::IncompatibleContract)
     );
-    assert_eq!(violations, Vec::<String>::new());
+    assert_eq!(
+        violations,
+        vec![
+            "as an older revision: RPC_TYPES_CHANGED at acme.billing.v1.Invoices/Issue: the request and response types changed from (acme.billing.v1.Invoice, acme.billing.v1.Invoice) to (acme.billing.v1.IssueRequest, acme.billing.v1.Invoice)".to_owned(),
+            "as a newer revision: RPC_TYPES_CHANGED at acme.billing.v1.Invoices/Issue: the request and response types changed from (acme.billing.v1.IssueRequest, acme.billing.v1.Invoice) to (acme.billing.v1.Invoice, acme.billing.v1.Invoice)".to_owned(),
+        ]
+    );
     Ok(())
 }
