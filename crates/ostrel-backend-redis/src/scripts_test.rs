@@ -88,6 +88,7 @@ fn every_script_has_a_distinct_name() {
             "sweep_dedup",
             "sweep_quotas",
             "dedup_record",
+            "wait",
         ]
     );
 }

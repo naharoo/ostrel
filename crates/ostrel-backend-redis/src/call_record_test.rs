@@ -107,8 +107,10 @@ fn call_reply_expiring(
     let Value::Array(mut fields) = call_reply(record, state, outcome, branch) else {
         unreachable!("a call reply is an array");
     };
+    let wait_until = fields.pop().unwrap();
     fields.pop();
     fields.push(expires_at);
+    fields.push(wait_until);
     Value::Array(fields)
 }
 
@@ -131,6 +133,7 @@ fn call_reply_with(
         Value::Array(vec![branch]),
         cancel,
         progress,
+        no_outcome(),
         no_outcome(),
         no_outcome(),
     ])
@@ -741,4 +744,45 @@ fn a_dedup_reference_that_is_not_two_hashes_is_unexpected() {
 
         assert!(stored_call(Value::Array(fields)).is_err());
     }
+}
+
+#[test]
+fn reads_a_waiting_call_with_the_end_of_its_wait() {
+    let record = sample_call().record;
+    let Value::Array(mut fields) = call_reply(
+        &record,
+        "WAITING",
+        no_outcome(),
+        branch_row("WAITING", no_outcome(), Vec::new()),
+    ) else {
+        unreachable!("a call reply is an array");
+    };
+    fields.pop();
+    fields.push(Value::Array(vec![Value::Int(21_000)]));
+
+    let stored = stored_call(Value::Array(fields)).unwrap().unwrap();
+
+    assert_eq!(
+        (stored.state, stored.wait_until, stored.branches[0].state),
+        (CallState::Waiting, Some(ts(21_000)), CallState::Waiting)
+    );
+}
+
+#[test]
+fn an_unreadable_end_of_the_wait_is_unexpected() {
+    let record = sample_call().record;
+    let Value::Array(mut fields) = call_reply(
+        &record,
+        "WAITING",
+        no_outcome(),
+        branch_row("WAITING", no_outcome(), Vec::new()),
+    ) else {
+        unreachable!("a call reply is an array");
+    };
+    fields.pop();
+    fields.push(Value::Array(vec![text("soon")]));
+
+    let error = stored_call(Value::Array(fields)).unwrap_err();
+
+    assert!(matches!(error, BackendError::Internal { .. }));
 }
