@@ -10,6 +10,10 @@ publish.workspace = true
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-sdk = { path = "../ostrel-sdk" }
 prost = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [build-dependencies]
 ostrel-codegen = { path = "../ostrel-codegen" }
