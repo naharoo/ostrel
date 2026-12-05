@@ -11,6 +11,9 @@ use crate::trace_context::TraceId;
 /// line, so no other span can put a field there by accident.
 pub const SPAN_NAME: &str = "call";
 
+/// The field a log line drops where the config leaves the tenant out.
+pub const TENANT: &str = "tenant";
+
 /// Every field of the call context, which is all a call may add to a log line. A payload, a token and a
 /// user attribute are not among them, so none can be logged through a call span.
 pub const FIELDS: [&str; 8] = [
@@ -20,7 +23,7 @@ pub const FIELDS: [&str; 8] = [
     "group",
     "attempt",
     "client_id",
-    "tenant",
+    TENANT,
     "outcome",
 ];
 
@@ -106,7 +109,7 @@ impl CallLogContext {
             span.record("group", display(group));
         }
         if let Some(attempt) = self.attempt {
-            span.record("attempt", display(attempt));
+            span.record("attempt", u64::from(attempt.get()));
         }
         if let Some(client_id) = &self.client_id {
             span.record("client_id", client_id.as_str());

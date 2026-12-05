@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel_config::{MetricsConfig, OtlpConfig, OtlpProtocol};
 use ostrel_core::call_log::{CallLogContext, record_outcome};
@@ -32,7 +32,7 @@ impl io::Write for Captured {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0
             .lock()
-            .expect("the capture is not poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .extend_from_slice(bytes);
         Ok(bytes.len())
     }
@@ -119,7 +119,7 @@ fn the_fields_of_an_event_are_flattened_into_its_line_with_their_types() {
             retries = 3_u32,
             fatal = false,
             "refused"
-        )
+        );
     });
 
     let line = lines.first().expect("a line");
@@ -180,10 +180,12 @@ fn naming_a_node_is_refused_by_a_logger_that_is_not_the_json_one() {
 #[test]
 fn a_line_in_call_context_carries_every_field_of_the_call() {
     let call_id = CallId::generate();
-    let span = call_span(call_id);
-    record_outcome(&span, OutcomeCode::Ok);
 
-    let lines = logged(|| span.in_scope(|| tracing::info!("handled")));
+    let lines = logged(|| {
+        let span = call_span(call_id);
+        record_outcome(&span, OutcomeCode::Ok);
+        span.in_scope(|| tracing::info!("handled"));
+    });
 
     let line = lines.first().expect("a line");
     assert_eq!(
@@ -215,9 +217,8 @@ fn a_line_in_call_context_carries_every_field_of_the_call() {
 
 #[test]
 fn an_outcome_recorded_after_a_line_was_logged_is_on_the_lines_after_it() {
-    let span = call_span(CallId::generate());
-
     let lines = logged(|| {
+        let span = call_span(CallId::generate());
         span.in_scope(|| tracing::info!("running"));
         record_outcome(&span, OutcomeCode::DeadlineExceeded);
         span.in_scope(|| tracing::info!("ended"));
@@ -232,10 +233,8 @@ fn an_outcome_recorded_after_a_line_was_logged_is_on_the_lines_after_it() {
 
 #[test]
 fn a_line_outside_call_context_carries_no_field_of_a_call() {
-    let span = call_span(CallId::generate());
-
     let lines = logged(|| {
-        span.in_scope(|| tracing::info!("inside"));
+        call_span(CallId::generate()).in_scope(|| tracing::info!("inside"));
         tracing::info!("outside");
     });
 
@@ -262,8 +261,6 @@ fn the_innermost_call_span_decides_a_field_both_spans_set() {
 
 #[test]
 fn the_tenant_is_left_out_of_a_line_where_the_config_leaves_it_out() {
-    let span = call_span(CallId::generate());
-
     let lines = logged(|| {
         assert!(announce_node(
             NodeId::generate(),
@@ -271,7 +268,7 @@ fn the_tenant_is_left_out_of_a_line_where_the_config_leaves_it_out() {
                 include_tenant: false
             }
         ));
-        span.in_scope(|| tracing::info!("handled"));
+        call_span(CallId::generate()).in_scope(|| tracing::info!("handled"));
     });
 
     let line = lines.first().expect("a line");
