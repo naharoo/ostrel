@@ -54,6 +54,9 @@ pub trait Backend: Send + Sync + 'static {
 
     // ── membership (§18) ──────────────────────────────────────────────────
     async fn register(&self, r: Registration) -> Result<RegId>;       // idempotent by r.reg_id; re-binds session/node
+        // Registration{reg_id, client_id, session_id, node_id, group, ops, capacity, labels, lease_ttl}:
+        // client_id is the client that owns the registration and is never empty (→ Invalid); only that client may
+        // re-bind a live reg_id, another client naming it → Conflict, and nothing changes
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;
         // RegRenewal{reg_id, advertised_credits}; LeaseState::Ok{expires_at} | Gone
     async fn deregister(&self, reg_id: &RegId) -> Result<()>;
@@ -64,8 +67,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn admit(&self, c: NewCall) -> Result<Admission>;
         // atomic: EXACT quotas → dedup claim → call record (ADMITTED) → CallDeadline + Dispatch expiry entries
         // idempotent by c.call_id (a replay returns the original Admitted/Attached/Conflict; Throttled is re-evaluated)
-        // Admission::Admitted{call_id} | Attached{call_id, record_state} | Conflict{call_id}
+        // Admission::Admitted{call_id, made} | Attached{call_id, record_state, made} | Conflict{call_id, made}
         //          | Throttled{quota, retry_after}
+        // `made` is Made::New for the admission this request made and Made::Replay for a call id sent again
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition>;
         // ADMITTED → WAITING, or WAITING → WAITING (re-schedule, stale-checked);
         // Wait expiry at recheck_at.unwrap_or(until); removes Dispatch entry
@@ -78,6 +82,7 @@ pub trait Backend: Send + Sync + 'static {
         // RetryAt/StopAndRetryAt); otherwise sets current_attempt = attempt.
         // enqueues invocation(s), Queue expiry entries; removes Dispatch/Wait/RetryDue
         // entries; notifies queue channels
+        // Transition::Applied(Moved) | Stale — a dispatch sent again finds the call queued already: Stale
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>>;
         // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl}
         // pops eligible queued invocations of the registration's (op, group) queues and the ops' unassigned
@@ -91,7 +96,8 @@ pub trait Backend: Send + Sync + 'static {
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
         // responder-produced result; rules of §13.5 (first-wins, attempt currency, stopping).
         // `next` = core-computed continuation if this result is a non-final current-attempt outcome:
-        // Next::Final | RetryAt(Ts). Completion::Accepted{is_final: bool} | AlreadyCompleted | Gone
+        // Next::Final | RetryAt(Ts). Completion::Accepted{is_final: bool, moved: Moved} | AlreadyCompleted | Gone
+        // an exact replay returns the original completion with moved.made = Replay
         // Every attempt-ending effect removes the attempt from the group in-flight set and its expiry entries.
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
         // node/reaper-produced outcomes, each with core-computed Next:
@@ -104,7 +110,8 @@ pub trait Backend: Send + Sync + 'static {
         // if the call's stored stop_grace is set. Ends of non-current attempts never trigger a retry decision or
         // redelivery; after ANY attempt end, if the branch has a pending outcome and no live attempt remains,
         // the pending outcome becomes final (§11.10 step 5).
-        // preconditions checked against the attempt/branch identity; stale → Transition::Stale
+        // preconditions checked against the attempt/branch identity; stale → Transition::Stale; applied →
+        // Transition::Applied(Moved)
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
         // renews attempt leases, records progress, re-homes session/node; returns RUNNING|CANCEL_REQUESTED{reason}|GONE
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
@@ -112,6 +119,8 @@ pub trait Backend: Send + Sync + 'static {
         // executed per §12.5); live attempts → cancel flag, every running attempt marked stopping with
         // pending outcome CANCELLED (+StopGrace if the call's stop_grace is set), queued invocations deleted,
         // CancelAttempt notifications; terminal or decided (broadcast) → no-op returning the outcome
+        // CancelResult::Stopping{call_id, moved} | Finished{call_id, outcome, moved} | NotFound; a cancel that finds
+        // the call finished, or its attempts stopping already, reports moved.made = Replay
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>>;
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>>;
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
@@ -202,6 +211,23 @@ pub enum Event {
     StreamActivity{stream: StreamRef},
 }
 ```
+
+### What a transition made
+
+The answer of `admit`, `dispatch`, `complete`, `resolve` and `cancel` says what the transition made, in the same atomic step, so an observer counts outcomes without reading the call back:
+
+```rust
+pub enum Made { New, Replay }
+pub struct Moved { pub made: Made, pub call: CallMove, pub attempts: Vec<AttemptMove> }
+pub struct CallMove { pub left: CallState, pub entered: CallState, pub outcome: Option<Outcome> }
+pub struct AttemptMove { pub attempt: AttemptRef, pub left: AttemptPhase, pub entered: AttemptPhase, pub outcome: Option<Outcome> }
+pub enum AttemptPhase { Running, Stopping, Ended }
+```
+
+- `Made::New`: this request made the change. `CallMove` names the state the call left and the state it entered (equal while a running call has an attempt start stopping), with the call's final `outcome` once it is `COMPLETED`; an `AttemptMove` is listed for each attempt that ended or began stopping, with its own `outcome` once it ended. An attempt that was queued and never claimed moves no attempt.
+- `Made::Replay`: an earlier send of the same request had made the change, so nothing moved now: every state a replay names is the state the call and its attempts are in, and the attempts it lists are the ones the request concerned (an exact `complete` replay lists its attempt, a repeated `cancel` of a running call lists the stopping attempts, a repeated `cancel` of a finished call lists none). A replay is what a transition whose answer was lost reports when it is sent again.
+- Only the identity of a request that the Backend can recognise is a replay: an `admit` by `call_id` and a `complete` by attempt and result, a `cancel` that finds its flag set or its call finished. A `dispatch` or `resolve` sent again finds its precondition gone and is `Stale`, as before; only the answer to its first send says what it made.
+- A node counts each call and attempt outcome once, when it reads `Made::New` with an `outcome`. `wait`, `claim_invocations`, `progress` and `register` report no move: none of them ends an attempt or a call.
 
 Transitions that change call state publish `CallChanged` on `Call(call_id)`; dispatch publishes `Enqueued` on `Queue{op, group}`; register/deregister/expiry publish `MembershipChanged`; cancel of a running attempt publishes `CancelAttempt` on `Node(attempt.node_id)`. Publishing happens inside the atomic transition where the backend supports it, otherwise immediately after.
 
