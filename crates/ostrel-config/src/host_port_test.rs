@@ -92,6 +92,19 @@ fn rejects_non_numeric_port() {
 }
 
 #[test]
+fn rejects_a_port_with_leading_zeros() {
+    for input in ["localhost:0080", "localhost:00", "localhost:007700"] {
+        assert_eq!(
+            input.parse::<HostPort>(),
+            Err(HostPortError::InvalidPort {
+                input: input.to_owned()
+            }),
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn rejects_signed_port() {
     assert_eq!(
         "localhost:+80".parse::<HostPort>(),
