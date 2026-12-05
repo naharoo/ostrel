@@ -338,7 +338,9 @@ fn open_client_auth() -> Arc<ClientAuth> {
     .expect("the signing keys load");
     let settings =
         AccessTokenSettings::from_config(&config, "test-cluster").expect("the settings hold");
-    Arc::new(ClientAuth::open_to_anyone(AccessTokens::new(settings, keys)))
+    Arc::new(ClientAuth::open_to_anyone(AccessTokens::new(
+        settings, keys,
+    )))
 }
 
 #[tokio::test]
