@@ -30,10 +30,9 @@ fn secret_from(input: &mut dyn Read) -> Result<String, SecretReadError> {
         .read_to_end(&mut read)
         .map_err(|_unreadable| SecretReadError::Unreadable)?;
     let mut secret = String::from_utf8(read).map_err(|_binary| SecretReadError::NotText)?;
-    if secret.ends_with('\n') {
-        secret.truncate(secret.len() - 1);
-    }
-    if secret.ends_with('\r') {
+    if secret.ends_with("\r\n") {
+        secret.truncate(secret.len() - 2);
+    } else if secret.ends_with('\n') {
         secret.truncate(secret.len() - 1);
     }
     if secret.is_empty() {

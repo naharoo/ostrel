@@ -95,7 +95,6 @@ impl PartialEq for ConfigProblem {
 pub struct ConfigProblems(Vec<ConfigProblem>);
 
 impl ConfigProblems {
-    /// Never empty.
     pub fn problems(&self) -> &[ConfigProblem] {
         &self.0
     }
