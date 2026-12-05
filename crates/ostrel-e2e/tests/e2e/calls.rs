@@ -1,0 +1,264 @@
+//! What a caller sees of a call: how it ends before, while and after a responder has it, and how it is joined.
+
+use std::time::{Duration, Instant};
+
+use ostrel_e2e::cluster::ClusterOptions;
+use ostrel_e2e::node_config::Timing;
+use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::warehouse::{Behaviour, invoice_number};
+use ostrel_sdk::{
+    Attachment, CallState, CancelReason, Completion, Executed, OutcomeCode, StatusRead,
+};
+use prost::Message as _;
+
+use crate::support::{
+    Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of, issue_call,
+    move_call, options,
+};
+
+const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_nobody_serves_ends_no_responders_with_executed_no() -> Test {
+    let cluster = cluster_serving_contracts(1).await?;
+    let caller = cluster.client(0).await?;
+
+    let completion = caller.call(issue_call("o-1", CALL_TIMEOUT)?).await;
+
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::NoResponders, Executed::No, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_to_an_op_no_contract_declares_is_rejected_not_found_with_executed_no() -> Test {
+    let cluster = cluster_serving_contracts(2).await?;
+    let caller = cluster.client(1).await?;
+
+    let completion = caller
+        .call(ostrel_sdk::Call::of(
+            "acme.billing.v1.Invoices/Void".parse()?,
+            Vec::new(),
+        ))
+        .await;
+
+    let failure = failed(completion)?;
+    assert_eq!(
+        (
+            failure.code(),
+            failure.executed(),
+            failure.reject_reason(),
+            failure.detail_code()
+        ),
+        (
+            OutcomeCode::Rejected,
+            Executed::No,
+            ostrel_sdk::RejectReason::NotFound,
+            ""
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_deadline_passes_while_it_is_queued_ends_deadline_exceeded_with_executed_no()
+-> Test {
+    let cluster = cluster_with(ClusterOptions {
+        timing: Timing {
+            claim_grace: Duration::from_secs(10),
+            ..Timing::default()
+        },
+        ..options(3)
+    })
+    .await?;
+    let responder = cluster.responder(1, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let occupying = Behaviour::Hang.order_id("occupying");
+    let _occupied = accepted(&caller, issue_call(&occupying, CALL_TIMEOUT)?).await?;
+    responder
+        .event("the credit taken", &format!("started {occupying}"), GRACE)
+        .await?;
+
+    let completion = caller
+        .call(issue_call("queued", Duration::from_secs(1))?)
+        .await;
+
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::No, "")
+    );
+    assert_eq!(responder.count("started queued"), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_handler_outlives_the_deadline_ends_deadline_exceeded_with_executed_unknown_at_the_deadline()
+-> Test {
+    let cluster = cluster_serving_contracts(3).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let deadline = Duration::from_secs(4);
+    let order = Behaviour::Sleep(Duration::from_secs(12)).order_id("slow");
+    let accepted_at = Instant::now();
+    let handle = accepted(&caller, issue_call(&order, deadline)?).await?;
+    responder
+        .event(
+            "the handler starting",
+            &format!("started {order}"),
+            deadline,
+        )
+        .await?;
+
+    let completion = bounded("the call ending", deadline + GRACE, handle.result()).await?;
+
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    assert!(
+        accepted_at.elapsed() <= deadline + GRACE,
+        "{:?}",
+        accepted_at.elapsed()
+    );
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_running_call_ends_cancelled_with_executed_unknown_and_its_handler_is_told_to_stop()
+-> Test {
+    let cluster = cluster_serving_contracts(3).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::UntilCancelled.order_id("cancel-me");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    handle
+        .cancel(CancelReason::try_from("no longer needed".to_owned())?)
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::Cancelled, Executed::Unknown, "")
+    );
+    let heartbeat = cluster.timing().heartbeat_interval;
+    responder
+        .event(
+            "the handler stopping",
+            &format!("finished {order}"),
+            heartbeat + GRACE,
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_ended_ok_is_read_back_whole_by_get_call_and_a_cancel_changes_nothing() -> Test
+{
+    let cluster = cluster_serving_contracts(3).await?;
+    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let handle = accepted(&caller, issue_call("done", CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    assert_eq!(invoice_of(handle.result().await)?, invoice_number("done"));
+
+    let cancelled = caller
+        .cancel(call_id, CancelReason::try_from("too late".to_owned())?)
+        .await?;
+    let read = cluster
+        .client(2)
+        .await?
+        .call_status(call_id, StatusRead::WithResult)
+        .await?;
+
+    assert_eq!(cancelled.state(), CallState::Completed);
+    assert_eq!(read.state(), CallState::Completed);
+    let Some(Completion::Response(payload)) = read.completion() else {
+        return Err(format!("the stored result is {:?}", read.completion()).into());
+    };
+    assert_eq!(
+        ostrel_testkit::billing_contract::pb::Invoice::decode(payload.as_slice())?.number,
+        invoice_number("done")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_detached_finds_the_result_by_attaching_through_another_node() -> Test {
+    let cluster = cluster_serving_contracts(3).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("detached");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    handle.detach().await;
+    let elsewhere = cluster.client(2).await?;
+    let Attachment::Running(joined) = elsewhere
+        .attach(call_id, None)
+        .await
+        .map_err(|failure| format!("{failure:?}"))?
+    else {
+        return Err("the call that was still running had ended".into());
+    };
+    responder.release("held").await?;
+    let completion = bounded("the result", GRACE, joined.result()).await?;
+
+    assert_eq!(invoice_of(completion)?, invoice_number(&order));
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_responder_session_serves_two_contracts_and_each_call_reaches_the_handler_of_its_own_contract()
+-> Test {
+    let cluster = cluster_serving_contracts(3).await?;
+    let responder = cluster.responder(1, "warehouse", 4)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+
+    let (orders, billing) = tokio::join!(
+        caller.call(move_call(
+            &Behaviour::Sleep(Duration::from_millis(500)),
+            "both",
+            CALL_TIMEOUT
+        )?),
+        caller.call(issue_call(
+            &Behaviour::Sleep(Duration::from_millis(500)).order_id("both"),
+            CALL_TIMEOUT
+        )?),
+    );
+
+    assert!(matches!(orders, Completion::Response(_)), "{orders:?}");
+    assert_eq!(
+        invoice_of(billing)?,
+        invoice_number(&Behaviour::Sleep(Duration::from_millis(500)).order_id("both"))
+    );
+    assert_eq!(
+        responder.count(&format!(
+            "started {}",
+            Behaviour::Sleep(Duration::from_millis(500)).order_id("both")
+        )),
+        2,
+        "one start for the op of each contract"
+    );
+    Ok(())
+}
