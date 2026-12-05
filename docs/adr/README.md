@@ -113,3 +113,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0085](0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) | Observability in M1: what is measured, what is logged, and what waits | Accepted |
 | [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) | `ostrel dev`: a deliberate hole that no config can open | Accepted |
 | [0087](0087-one-session-for-every-contract-a-responder-serves.md) | One Session for every contract a responder serves | Accepted |
+| [0089](0089-testkit-an-embedded-node-a-test-starts-and-drops.md) | Testkit: an embedded node a test starts and drops, on its own clock and ports | Accepted |
