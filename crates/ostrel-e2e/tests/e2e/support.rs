@@ -30,6 +30,14 @@ const RESPONDER_BINARY: &str = env!("CARGO_BIN_EXE_ostrel-e2e-responder");
 /// The package of the billing contract, which the testkit does not name.
 pub(crate) const BILLING_PACKAGE: &str = "acme.billing.v1";
 
+pub(crate) fn node_binary() -> std::path::PathBuf {
+    NODE_BINARY.into()
+}
+
+pub(crate) fn responder_binary() -> std::path::PathBuf {
+    RESPONDER_BINARY.into()
+}
+
 pub(crate) fn options(nodes: usize) -> ClusterOptions {
     ClusterOptions::new(NODE_BINARY, RESPONDER_BINARY, nodes)
 }
