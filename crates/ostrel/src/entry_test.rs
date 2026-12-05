@@ -16,9 +16,7 @@ fn a_plugin_installed_anywhere_is_still_the_plugin() {
     assert!(invoked_as_plugin(Some(&argv0(&format!(
         "/usr/local/bin/{PLUGIN_NAME}"
     )))));
-    assert!(invoked_as_plugin(Some(&argv0(&format!(
-        "./{PLUGIN_NAME}"
-    )))));
+    assert!(invoked_as_plugin(Some(&argv0(&format!("./{PLUGIN_NAME}")))));
 }
 
 #[test]
