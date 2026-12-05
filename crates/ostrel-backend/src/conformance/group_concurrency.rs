@@ -430,6 +430,7 @@ pub async fn f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of
     f71_after_a_missed_progress_report(factory).await?;
     f71_after_a_lost_lease(factory).await?;
     f71_after_a_win_over_a_stopping_attempt(factory).await?;
+    super::broadcast::f71_after_the_ends_of_a_branch(factory).await?;
     Ok(())
 }
 

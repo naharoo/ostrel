@@ -9,6 +9,7 @@
 
 mod admission;
 mod admission_codes;
+mod broadcast;
 mod call_listing;
 mod cancellation;
 mod claim;
@@ -50,6 +51,18 @@ pub use admission::{
     f72_admit_replayed_by_call_id_returns_the_same_admission,
     f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
     f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
+};
+pub use broadcast::{
+    f41_a_broadcast_collects_by_all_first_ok_and_quorum_with_their_early_exits,
+    f95_at_the_deadline_a_broadcast_is_incomplete_with_its_branches_never_a_bare_deadline_exceeded,
+    f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_in_its_own_group,
+    f173_a_branch_retries_redelivers_and_stops_alone,
+    f174_the_decided_outcome_stands_while_the_rest_of_the_branches_end,
+    f175_a_cancel_decides_a_broadcast_cancelled_with_its_branches,
+    f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
+    f177_a_collect_decision_or_dispatch_sent_again_or_raced_takes_effect_once,
+    f178_a_broadcast_holds_one_slot_and_one_dedup_record_until_the_call_ends,
+    f179_a_broadcast_caches_the_decided_results_together_against_the_size_limit,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
@@ -438,6 +451,16 @@ macro_rules! run_conformance {
             f169_an_attempt_whose_lease_has_passed_does_not_count_and_a_renewed_lease_does,
             f170_a_time_beyond_the_backend_time_range_is_invalid_and_writes_nothing,
             f171_the_next_attempt_ending_without_winning_while_an_older_one_stops_keeps_every_place_truthful,
+            f41_a_broadcast_collects_by_all_first_ok_and_quorum_with_their_early_exits,
+            f95_at_the_deadline_a_broadcast_is_incomplete_with_its_branches_never_a_bare_deadline_exceeded,
+            f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_in_its_own_group,
+            f173_a_branch_retries_redelivers_and_stops_alone,
+            f174_the_decided_outcome_stands_while_the_rest_of_the_branches_end,
+            f175_a_cancel_decides_a_broadcast_cancelled_with_its_branches,
+            f176_dispatch_rejects_the_targets_a_broadcast_cannot_take,
+            f177_a_collect_decision_or_dispatch_sent_again_or_raced_takes_effect_once,
+            f178_a_broadcast_holds_one_slot_and_one_dedup_record_until_the_call_ends,
+            f179_a_broadcast_caches_the_decided_results_together_against_the_size_limit,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

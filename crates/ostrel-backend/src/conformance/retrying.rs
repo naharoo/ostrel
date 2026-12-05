@@ -1036,6 +1036,7 @@ pub async fn f75_a_queued_invocation_is_deleted_when_its_call_becomes_terminal<
     for (what, ends_the_call) in [("a cancel", true), ("the deadline", false)] {
         f75_after_a_redelivery(factory, what, ends_the_call).await?;
     }
+    super::broadcast::f75_for_a_branch(factory).await?;
     Ok(())
 }
 
