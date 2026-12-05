@@ -4,5 +4,6 @@ mod acceptance;
 mod calls;
 mod chaos;
 mod drain;
+mod options;
 mod shipping;
 mod support;

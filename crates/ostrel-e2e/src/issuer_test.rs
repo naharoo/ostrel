@@ -78,3 +78,22 @@ fn a_public_key_that_is_not_an_uncompressed_point_is_refused() {
         "{refused:?}"
     );
 }
+
+#[tokio::test]
+async fn a_token_for_an_audience_names_the_audience_and_the_lifetime_it_was_given() {
+    let issuer = Issuer::start().await.expect("the issuer starts");
+    let token = issuer
+        .token_for("e2e-federated", "e2e-audience", Duration::from_secs(90))
+        .expect("the issuer signs");
+
+    let claims = token.split('.').nth(1).expect("a token has claims");
+    let claims: Value = serde_json::from_slice(&BASE64URL.decode(claims).expect("base64url"))
+        .expect("the claims are JSON");
+
+    assert_eq!(claims["aud"], "e2e-audience");
+    assert_eq!(claims["sub"], "e2e-federated");
+    assert_eq!(
+        claims["exp"].as_u64().expect("exp") - claims["iat"].as_u64().expect("iat"),
+        90
+    );
+}
