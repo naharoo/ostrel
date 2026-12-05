@@ -254,8 +254,8 @@ fn awaiting_a_call_reads_the_result_or_stands_in_for_it_with_an_interruption() {
     );
     assert_declares(
         &stub,
-        "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, DeclaredError, Failure, \
-         Interruption,\n    MetadataName, UserToken,\n};",
+        "use ostrel_sdk::{\n    Call, CallError, CallTimeout, Client, Completion, Ctx, DeclaredError, DeclaredReply, \
+         Failure,\n    Handled, Handler, Handlers, HandlersError, Interruption, MetadataName, UserToken,\n};",
     );
 }
 
@@ -784,7 +784,7 @@ fn an_invocation_is_decoded_handled_and_encoded_by_the_dispatch_of_its_op() {
          ),\n                };\n            }\n        };\n        \
          match handler.create(ctx, request).await {\n            \
          Ok(response) => Handled::Response(response.encode_to_vec()),\n            \
-         Err(error) => Handled::Declared(orders_create_reply(error)),\n        }\n    })\n}",
+         Err(error) => Handled::Declared(orders_create_reply(&error)),\n        }\n    })\n}",
     );
 }
 
@@ -794,7 +794,7 @@ fn an_error_an_op_declares_is_sent_as_its_type_and_its_encoding() {
 
     assert_declares(
         &stub,
-        "fn orders_create_reply(error: OrdersCreateError) -> DeclaredReply {\n    match error {\n        \
+        "fn orders_create_reply(error: &OrdersCreateError) -> DeclaredReply {\n    match error {\n        \
          OrdersCreateError::InsufficientStock(error) => {\n            \
          DeclaredReply::new(\"acme.orders.v1.InsufficientStock\", error.encode_to_vec())\n        }\n    }\n}",
     );
@@ -806,7 +806,7 @@ fn an_op_that_declares_no_error_has_a_reply_nothing_can_reach() {
 
     assert_declares(
         &stub,
-        "fn orders_cancel_reply(error: OrdersCancelError) -> DeclaredReply {\n    match error {}\n}",
+        "fn orders_cancel_reply(error: &OrdersCancelError) -> DeclaredReply {\n    match *error {}\n}",
     );
 }
 
@@ -822,7 +822,10 @@ service Orders {
     );
 
     assert_declares(&stub, "    fn create(\n        &self,");
-    assert_does_not_declare(&stub, "    #[deprecated(note = \"the contract deprecates `acme.orders.v1.Orders/Create`\")]\n    fn create(");
+    assert_does_not_declare(
+        &stub,
+        "    #[deprecated(note = \"the contract deprecates `acme.orders.v1.Orders/Create`\")]\n    fn create(",
+    );
 }
 
 #[test]
@@ -842,7 +845,8 @@ service Quotes {
     assert_declares(&stub, "pub trait OrdersHandler: Send + Sync + 'static {");
     assert_declares(&stub, "pub trait QuotesHandler: Send + Sync + 'static {");
     assert_eq!(
-        stub.matches("            DESCRIPTOR_SET,\n            CONTENT_HASH,\n").count(),
+        stub.matches("            DESCRIPTOR_SET,\n            CONTENT_HASH,\n")
+            .count(),
         2
     );
     assert_declares(&stub, "fn orders_create_dispatch<H: OrdersHandler>(");

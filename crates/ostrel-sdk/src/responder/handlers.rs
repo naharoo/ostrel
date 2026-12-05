@@ -208,11 +208,12 @@ impl Handlers {
         self.by_op.get(op)
     }
 
-    pub(crate) fn descriptor_set(&self) -> &'static [u8] {
+    /// The canonical descriptor set of the contract the handlers serve.
+    pub fn descriptor_set(&self) -> &'static [u8] {
         self.descriptor_set
     }
 
-    pub(crate) fn content_hash(&self) -> &ContentHash {
+    pub fn content_hash(&self) -> &ContentHash {
         &self.content_hash
     }
 }
