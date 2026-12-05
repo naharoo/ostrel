@@ -148,7 +148,8 @@ async fn an_embedded_node_that_cannot_bind_a_port_aborts_and_reports_no_ports() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_embedded_node_on_a_bind_that_is_not_loopback_refuses_to_start_and_binds_nothing() -> Ok {
+async fn an_embedded_node_on_a_bind_that_is_not_loopback_refuses_to_start_and_binds_nothing() -> Ok
+{
     let mut settings = DevSettings::built_in().on_free_ports();
     settings.config.ops.bind = "0.0.0.0:0".parse()?;
     let (embedding, bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));

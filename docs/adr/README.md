@@ -114,7 +114,8 @@ File names are `NNNN-kebab-case-title.md`.
 | [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) | `ostrel dev`: a deliberate hole that no config can open | Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) |
 | [0087](0087-one-session-for-every-contract-a-responder-serves.md) | One Session for every contract a responder serves | Accepted |
 | 0088 | Never assigned: the number was skipped, and numbers are never reused | n/a |
-| [0089](0089-testkit-an-embedded-node-a-test-starts-and-drops.md) | Testkit: an embedded node a test starts and drops, on its own clock and ports | Accepted |
+| [0089](0089-testkit-an-embedded-node-a-test-starts-and-drops.md) | Testkit: an embedded node a test starts and drops, on its own clock and ports | Accepted. Amended by [0091](0091-an-embedded-dev-node-refuses-a-public-bind-itself.md) |
 | [0090](0090-a-draining-node-keeps-its-housekeeping-until-its-connections-are-gone.md) | A draining node keeps its housekeeping until its connections are gone | Accepted |
+| [0091](0091-an-embedded-dev-node-refuses-a-public-bind-itself.md) | An embedded dev node refuses a public bind itself | Accepted |
 | [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) | Contract answers, `config check --no-secrets` and the reach of the dev containment scan | Accepted |
 | [0093](0093-responder-runtime-a-token-fetch-that-never-answers-and-an-unauthenticated-that-repeats.md) | The responder runtime: a token fetch that never answers, and an `UNAUTHENTICATED` that repeats | Accepted. Amends [0084](0084-rust-sdk-responder-runtime-and-handler-trait.md) |
