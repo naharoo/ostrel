@@ -278,3 +278,17 @@ fn a_refused_progress_leaves_what_was_held_untouched() {
         })
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_context_whose_attempt_the_runtime_forgot_is_told_the_attempt_is_gone() {
+    let built = built(details());
+    let ctx = built.ctx.clone();
+    drop(built);
+
+    tokio::select! {
+        why = ctx.cancelled() => assert_eq!(why, Cancelled::Gone),
+        () = tokio::time::sleep(Duration::from_secs(3600)) => {
+            panic!("the context of a forgotten attempt waits for a stop nothing will send")
+        }
+    }
+}
