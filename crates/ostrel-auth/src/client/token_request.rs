@@ -79,22 +79,7 @@ pub enum OAuthError {
 impl TokenRequest {
     /// Checks the grant type and scope, then finds the one way the request authenticates its Client.
     pub fn client_authentication(&self) -> Result<ClientAuthentication<'_>, TokenRequestError> {
-        let grant_type = self
-            .grant_type
-            .as_deref()
-            .ok_or(TokenRequestError::MissingGrantType)?;
-        if grant_type != CLIENT_CREDENTIALS_GRANT {
-            return Err(TokenRequestError::UnsupportedGrantType {
-                grant_type: grant_type.to_owned(),
-            });
-        }
-        if self
-            .scope
-            .as_deref()
-            .is_some_and(|scope| !scope.trim().is_empty())
-        {
-            return Err(TokenRequestError::ScopeNotSupported);
-        }
+        self.check_grant_and_scope()?;
         let assertion_sent =
             self.client_assertion.is_some() || self.client_assertion_type.is_some();
         let methods = [
@@ -118,6 +103,44 @@ impl TokenRequest {
             return Ok(ClientAuthentication::ClientSecret { client_id, secret });
         }
         self.assertion_authentication()
+    }
+
+    /// The `client_id` the request names, for an auth that checks no credential: the grant type and scope
+    /// rules hold, and a request that names no Client, or two different ones, is refused.
+    pub fn open_client_id(&self) -> Result<&str, TokenRequestError> {
+        self.check_grant_and_scope()?;
+        let client_id = match &self.basic_credentials {
+            Some(basic) => match self.client_id.as_deref() {
+                Some(posted) if posted != basic.client_id => {
+                    return Err(TokenRequestError::ClientIdMismatch);
+                }
+                _ => Some(basic.client_id.as_str()),
+            },
+            None => self.client_id.as_deref(),
+        };
+        client_id
+            .filter(|client_id| !client_id.is_empty())
+            .ok_or(TokenRequestError::MissingClientId)
+    }
+
+    fn check_grant_and_scope(&self) -> Result<(), TokenRequestError> {
+        let grant_type = self
+            .grant_type
+            .as_deref()
+            .ok_or(TokenRequestError::MissingGrantType)?;
+        if grant_type != CLIENT_CREDENTIALS_GRANT {
+            return Err(TokenRequestError::UnsupportedGrantType {
+                grant_type: grant_type.to_owned(),
+            });
+        }
+        if self
+            .scope
+            .as_deref()
+            .is_some_and(|scope| !scope.trim().is_empty())
+        {
+            return Err(TokenRequestError::ScopeNotSupported);
+        }
+        Ok(())
     }
 
     fn basic_authentication<'a>(

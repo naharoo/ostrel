@@ -5,13 +5,13 @@ use serde_json::json;
 
 use super::*;
 use crate::cel::{CelCompiler, CelLimits};
-use crate::jwt::{JwsError, KeySelectionError};
 use crate::client::{
     AccessTokenSettings, AccessTokens, BasicCredentials, ClientAssertion, ClientLookupError,
     ClientRegistry, ClientSecret, Federation, FederationError, IssueError, JwksRefreshPolicy,
     OAuthError, RateLimit, RateLimited, SigningKeySet, TokenEndpointLimits, TokenRequest,
     TokenRequestError,
 };
+use crate::jwt::{JwsError, KeySelectionError};
 use crate::test_support::{
     FakeFetcher, K8S_ISSUER, TestKey, at, federated_client, k8s_federation_entry, registry,
     secret_client,
@@ -565,8 +565,5 @@ fn an_open_auth_admits_a_caller_without_a_token_as_the_client_dev() {
 
 #[test]
 fn a_registered_auth_admits_no_caller_without_a_token() {
-    assert_eq!(
-        client_auth_with(clients()).tokenless_client(at(NOW)),
-        None
-    );
+    assert_eq!(client_auth_with(clients()).tokenless_client(at(NOW)), None);
 }

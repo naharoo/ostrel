@@ -11,13 +11,29 @@ use super::registry::{ClientLookupError, ClientRegistry, RegisteredClient};
 use super::token_endpoint_limits::TokenEndpointLimits;
 use super::token_request::{ClientAuthentication, OAuthError, TokenRequest, TokenRequestError};
 
+/// The id of the Client a caller without a token is admitted as by an open auth.
+const TOKENLESS_CLIENT_ID: &str = "dev";
+/// How long a caller without a token stays authenticated: its Session has no token to renew, so it must outlast
+/// any process.
+const TOKENLESS_LIFETIME: Duration = Duration::from_hours(100 * 365 * 24);
+
 /// Client auth as the token endpoint, the JWKS route and the data plane use it: one registry, one signing key set
 /// and the federation entries, all fixed until the next restart.
 #[derive(Debug)]
 pub struct ClientAuth {
-    registry: ClientRegistry,
+    clients: Clients,
     tokens: AccessTokens,
-    federation: Federation,
+}
+
+/// Who may obtain and present a token.
+#[derive(Debug)]
+enum Clients {
+    Registered {
+        registry: ClientRegistry,
+        federation: Federation,
+    },
+    /// Every `client_id` may obtain a token with no credential, and a caller with no token at all is admitted.
+    Anyone,
 }
 
 /// Why the token endpoint refuses a request.
@@ -38,9 +54,22 @@ pub enum TokenEndpointError {
 impl ClientAuth {
     pub fn new(registry: ClientRegistry, tokens: AccessTokens, federation: Federation) -> Self {
         Self {
-            registry,
+            clients: Clients::Registered {
+                registry,
+                federation,
+            },
             tokens,
-            federation,
+        }
+    }
+
+    /// An auth that admits every Client: any `client_id` obtains a token with no credential, and a caller with no
+    /// token at all is admitted as the Client `dev`. Tokens are still signed, so a forged one is refused.
+    ///
+    /// Nothing but a node that is meant to have no client auth may be given this.
+    pub fn open_to_anyone(tokens: AccessTokens) -> Self {
+        Self {
+            clients: Clients::Anyone,
+            tokens,
         }
     }
 
@@ -53,33 +82,47 @@ impl ClientAuth {
         limits: &TokenEndpointLimits,
         now: SystemTime,
     ) -> Result<IssuedAccessToken, TokenEndpointError> {
+        let (registry, federation) = match &self.clients {
+            Clients::Registered {
+                registry,
+                federation,
+            } => (registry, federation),
+            Clients::Anyone => {
+                let client_id = request.open_client_id()?;
+                limits.admit_client(client_id, now)?;
+                return Ok(self
+                    .tokens
+                    .issue(&RegisteredClient::anyone(client_id), now)?);
+            }
+        };
         let authentication = request.client_authentication()?;
         let claimed = authentication.claimed_client_id();
         if let Some(client_id) = claimed {
             limits.admit_client(client_id, now)?;
         }
-        let client = self.authenticate(authentication, now).await?;
+        let client = Self::authenticate(registry, federation, authentication, now).await?;
         if claimed.is_none() {
             limits.admit_client(client.id(), now)?;
         }
         Ok(self.tokens.issue(client, now)?)
     }
 
-    async fn authenticate(
-        &self,
+    async fn authenticate<'r>(
+        registry: &'r ClientRegistry,
+        federation: &Federation,
         authentication: ClientAuthentication<'_>,
         now: SystemTime,
-    ) -> Result<&RegisteredClient, TokenEndpointError> {
+    ) -> Result<&'r RegisteredClient, TokenEndpointError> {
         Ok(match authentication {
             ClientAuthentication::ClientSecret { client_id, secret } => {
-                self.registry.authenticate_with_secret(client_id, secret)?
+                registry.authenticate_with_secret(client_id, secret)?
             }
             ClientAuthentication::Assertion {
                 assertion,
                 client_id,
             } => {
-                self.federation
-                    .authenticate(assertion, client_id, &self.registry, now)
+                federation
+                    .authenticate(assertion, client_id, registry, now)
                     .await?
             }
         })
@@ -95,7 +138,21 @@ impl ClientAuth {
         token: &str,
         now: SystemTime,
     ) -> Result<AuthenticatedClient, AccessTokenError> {
-        self.tokens.validate(token, &self.registry, now)
+        match &self.clients {
+            Clients::Registered { registry, .. } => self.tokens.validate(token, registry, now),
+            Clients::Anyone => self.tokens.validate_unregistered(token, now),
+        }
+    }
+
+    /// The Client a caller that presents no token is admitted as, if this auth admits one.
+    pub fn tokenless_client(&self, now: SystemTime) -> Option<AuthenticatedClient> {
+        match &self.clients {
+            Clients::Registered { .. } => None,
+            Clients::Anyone => Some(AuthenticatedClient {
+                identity: RegisteredClient::anyone(TOKENLESS_CLIENT_ID).identity(),
+                expires_at: now.checked_add(TOKENLESS_LIFETIME)?,
+            }),
+        }
     }
 }
 
