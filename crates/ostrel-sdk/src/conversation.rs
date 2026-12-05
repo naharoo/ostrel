@@ -21,6 +21,8 @@ use crate::outcome::{Completion, ProtocolViolation, ServerFrameKind, StreamBroke
 pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 /// How many keepalives in a row may be missed before the stream counts as broken.
 pub const MISSED_KEEPALIVES: u32 = 3;
+/// How long a detaching caller waits for the gateway to close the stream after the detach.
+const DETACH_GRACE: Duration = Duration::from_secs(5);
 
 /// The server frames of one call stream. `Invoke` and `Attach` answer with the same frames, so a caller
 /// reads both the same way.
@@ -108,9 +110,22 @@ impl Conversation {
     }
 
     /// Tells the gateway this caller stops waiting and closes the stream, which leaves the call running.
-    pub(crate) async fn detach(self) {
+    /// Returns once the gateway closed the stream or the grace passed: dropping the stream earlier resets it
+    /// before the detach frame is written.
+    pub(crate) async fn detach(mut self) {
         if self.detach.send(()).await.is_err() {
             tracing::debug!("a call stream was already closed when its caller detached");
+            return;
+        }
+        let frames = &mut self.frames;
+        let closed = async {
+            while poll_fn(|context| frames.as_mut().poll_next(context))
+                .await
+                .is_some()
+            {}
+        };
+        if timeout(DETACH_GRACE, closed).await.is_err() {
+            tracing::debug!("the gateway did not close a call stream after its caller detached");
         }
     }
 }
