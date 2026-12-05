@@ -14,16 +14,48 @@ pub enum RedisUnavailable {
     Docker(#[from] testcontainers::TestcontainersError),
 }
 
+/// The server a cluster's nodes share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Server {
+    /// The oldest Redis the Backend supports.
+    #[default]
+    Redis,
+    Valkey,
+}
+
+impl Server {
+    fn image(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Redis => ("redis", "7.0-alpine"),
+            Self::Valkey => ("valkey/valkey", "7.2-alpine"),
+        }
+    }
+
+    fn cli(self) -> &'static str {
+        match self {
+            Self::Redis => "redis-cli",
+            Self::Valkey => "valkey-cli",
+        }
+    }
+}
+
 /// A running Redis the nodes of one cluster share.
 pub struct Redis {
     url: String,
+    server: Server,
     container: ContainerAsync<GenericImage>,
 }
 
 impl Redis {
     /// The oldest Redis the Backend supports, started in Docker.
     pub async fn start() -> Result<Self, RedisUnavailable> {
-        let container = GenericImage::new("redis", "7.0-alpine")
+        Self::start_of(Server::Redis).await
+    }
+
+    /// `server`, started in Docker.
+    pub async fn start_of(server: Server) -> Result<Self, RedisUnavailable> {
+        let (image, tag) = server.image();
+        let container = GenericImage::new(image, tag)
             .with_exposed_port(PORT.tcp())
             .with_wait_for(WaitFor::message_on_stdout(READY))
             .start()
@@ -32,6 +64,7 @@ impl Redis {
         let port = container.get_host_port_ipv4(PORT).await?;
         Ok(Self {
             url: format!("redis://{host}:{port}"),
+            server,
             container,
         })
     }
@@ -40,12 +73,16 @@ impl Redis {
         &self.url
     }
 
+    pub fn server(&self) -> Server {
+        self.server
+    }
+
     /// The keys that hold a call record or its result, which only an admitted call writes.
     pub async fn call_record_keys(&self) -> Result<Vec<String>, RedisUnavailable> {
         let mut scanned = self
             .container
             .exec(ExecCommand::new([
-                "redis-cli",
+                self.server.cli(),
                 "--scan",
                 "--pattern",
                 "*call:*",
