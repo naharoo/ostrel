@@ -32,6 +32,7 @@ A milestone is split into **work packages** (WPs): units of work small enough to
 - Every spec default the WP had to interpret, and every choice where the spec is silent, is recorded as an ADR.
 - Spec, glossary and architecture docs updated if the WP changed what they describe (they must never contradict the code).
 - One branch per WP (`wp/m1-07-backend-types`), one PR to `master`, Conventional Commits (`feat(backend): …`, `test(core): …`, `docs: …`). The maintainer reviews and merges.
+- Anything the WP deliberately leaves out, and every gap it finds that it does not close, has a row in [`DEFERRED.md`](../DEFERRED.md) in the same PR; a PR that does that work deletes its row.
 - Its checkbox in the milestone plan is ticked in the same PR.
 
 ## How an orchestrating agent runs a milestone
