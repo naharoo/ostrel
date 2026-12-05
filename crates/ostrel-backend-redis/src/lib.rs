@@ -10,6 +10,7 @@ mod claim;
 mod completion;
 mod connection;
 mod contracts;
+mod dedup;
 mod dispatch;
 mod error;
 mod eviction;

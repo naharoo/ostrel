@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 
 use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
-use ostrel_backend::types::{AppErrorBlob, Capabilities};
+use ostrel_backend::types::{Admission, AppErrorBlob, Capabilities, Made, NewCall};
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{GroupName, NodeId};
 use redis::AsyncCommands;
@@ -2100,4 +2100,64 @@ mod test_clock {
 
         assert_eq!(stored_keys(&redis).await, ["test:exp:NodeLease"]);
     }
+}
+
+fn idempotent_sample() -> NewCall {
+    let mut call = sample_call();
+    "order-17".clone_into(&mut call.record.idempotency_key);
+    call.record.policy.as_mut().unwrap().idempotency =
+        Some(ostrel_proto::ostrel::internal::v1::policy_snapshot::Idempotency {
+            source: Some(
+                ostrel_proto::ostrel::internal::v1::policy_snapshot::idempotency::Source::KeyHeader(
+                    true,
+                ),
+            ),
+            window_ms: 3_600_000,
+            scope: String::new(),
+            max_cached_result_bytes: 256,
+        });
+    call.dedup = Some(ostrel_backend::types::DedupSpec::of(
+        "tenant:acme",
+        "order-17",
+        [7; 32],
+    ));
+    call
+}
+
+#[tokio::test]
+async fn an_in_flight_record_whose_call_record_is_missing_is_treated_absent() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let lost = idempotent_sample();
+    backend.admit(lost.clone()).await.unwrap();
+    let _deleted: i64 = redis
+        .admin()
+        .await
+        .del(format!("{PREFIX}call:{}", lost.call_id))
+        .await
+        .unwrap();
+    let successor = idempotent_sample();
+
+    let record = backend
+        .dedup_record(&successor.op, "tenant:acme", "order-17")
+        .await
+        .unwrap();
+    let admission = backend.admit(successor.clone()).await.unwrap();
+
+    assert_eq!(record, None);
+    assert_eq!(
+        admission,
+        Admission::Admitted {
+            call_id: successor.call_id,
+            made: Made::New
+        }
+    );
+    assert_eq!(
+        backend
+            .dedup_record(&successor.op, "tenant:acme", "order-17")
+            .await
+            .unwrap()
+            .map(|record| record.call_id),
+        Some(successor.call_id)
+    );
 }

@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use ostrel_backend::types::{CallRecordError, DedupSpec, Made, QuotaCheck};
+use ostrel_backend::types::{CallRecordError, DedupRecordState, DedupSpec, Made, QuotaCheck};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
+use ostrel_proto::ostrel::internal::v1::policy_snapshot::{self, GroupLimits};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use prost::Message as _;
 
@@ -64,6 +64,8 @@ fn stored(call: &NewCall) -> Value {
         Value::BulkString(call.record.encode_to_vec()),
         Value::Int(call.deadline.unix_micros()),
         Value::Int(i64::try_from(call.dispatch_grace.as_micros()).unwrap()),
+        text(""),
+        text(""),
     ])
 }
 
@@ -89,6 +91,10 @@ fn admit_sends_the_call_its_encoded_record_its_deadline_and_its_grace_in_microse
             .text("")
             .text("")
             .text(0)
+            .text("")
+            .text("")
+            .text("")
+            .text("")
             .text("")
             .text("")
             .text("")
@@ -119,6 +125,10 @@ fn admit_sends_the_attempt_timers_in_microseconds() {
             .text("")
             .text("")
             .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
@@ -141,6 +151,10 @@ fn admit_sends_the_stop_grace_in_microseconds() {
             .text("")
             .text(5_000_000)
             .text(0)
+            .text("")
+            .text("")
+            .text("")
+            .text("")
             .text("")
             .text("")
             .text("")
@@ -256,6 +270,10 @@ fn an_attempt_timer_of_any_length_is_accepted_as_it_merely_never_comes_due() {
             .text("")
             .text("")
             .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
@@ -281,19 +299,15 @@ fn a_stop_grace_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text("")
             .text("")
             .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
 #[test]
 fn a_call_needing_a_feature_beyond_the_core_loop_is_refused_naming_it() {
-    let deduplicated = NewCall {
-        dedup: Some(DedupSpec {
-            scope_hash: [1; 32],
-            key_hash: [2; 32],
-            request_hash: [3; 32],
-        }),
-        ..sample_call()
-    };
     let with_quotas = NewCall {
         quotas: vec![QuotaCheck::Concurrency {
             name: "per-client".to_owned(),
@@ -317,7 +331,6 @@ fn a_call_needing_a_feature_beyond_the_core_loop_is_refused_naming_it() {
     let broadcast = with_policy(|policy| policy.dispatch = Dispatch::Broadcast.into());
 
     for (call, feature) in [
-        (deduplicated, UnsupportedFeature::Dedup),
         (with_quotas, UnsupportedFeature::ExactQuotas),
         (default_limit, UnsupportedFeature::GroupMaxInFlight),
         (per_group_limit, UnsupportedFeature::GroupMaxInFlight),
@@ -343,6 +356,10 @@ fn group_limits_without_a_limit_are_no_limit() {
             .text("")
             .text("")
             .text(0)
+            .text("")
+            .text("")
+            .text("")
+            .text("")
             .text("")
             .text("")
             .text(""))
@@ -393,6 +410,10 @@ fn a_deadline_beyond_the_backend_time_range_is_rejected() {
             .text("")
             .text("")
             .text(0)
+            .text("")
+            .text("")
+            .text("")
+            .text("")
             .text("")
             .text("")
             .text(""))
@@ -698,4 +719,274 @@ fn admit_sends_the_tenant_scope_and_client_the_calls_listing_filters_on() {
             .text("scope-a")
             .text("client-a")
     );
+}
+
+const SCOPE: &str = "tenant:acme";
+const KEY: &str = "order-17";
+
+fn idempotent_call(request: u8) -> NewCall {
+    let mut call = with_policy(|policy| {
+        policy.idempotency = Some(policy_snapshot::Idempotency {
+            source: Some(policy_snapshot::idempotency::Source::KeyHeader(true)),
+            window_ms: 3_600_000,
+            scope: String::new(),
+            max_cached_result_bytes: 256,
+        });
+    });
+    KEY.clone_into(&mut call.record.idempotency_key);
+    call.dedup = Some(DedupSpec::of(SCOPE, KEY, [request; 32]));
+    call
+}
+
+fn hash_text(text: &str) -> String {
+    crate::dedup::hex(&ostrel_backend::types::dedup_hash(text))
+}
+
+#[test]
+fn admit_sends_the_key_the_request_hash_the_window_and_the_cache_limit_of_a_dedup_claim() {
+    let call = idempotent_call(7);
+
+    let args = Admitting::new(&call).unwrap().args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text(call.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&call.record.encode_to_vec())
+            .text(61_000_000)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text("")
+            .text(0)
+            .text("")
+            .text("")
+            .text("")
+            .text(format!(
+                "{}:{}:{}",
+                crate::test_support::CREATE,
+                hash_text(SCOPE),
+                hash_text(KEY)
+            ))
+            .text("07".repeat(32))
+            .text(3_600_000_000_u64)
+            .text(256)
+    );
+}
+
+#[test]
+fn a_dedup_claim_its_record_does_not_back_is_rejected() {
+    let mut without_policy = idempotent_call(7);
+    without_policy.record.policy.as_mut().unwrap().idempotency = None;
+    let mut zero_window = idempotent_call(7);
+    zero_window
+        .record
+        .policy
+        .as_mut()
+        .unwrap()
+        .idempotency
+        .as_mut()
+        .unwrap()
+        .window_ms = 0;
+    let mut without_key = idempotent_call(7);
+    without_key.record.idempotency_key.clear();
+
+    assert_eq!(
+        rejection(&without_policy),
+        AdmissionError::Record(CallRecordError::DedupWithoutPolicy {
+            call_id: without_policy.call_id
+        })
+    );
+    assert_eq!(
+        rejection(&zero_window),
+        AdmissionError::Record(CallRecordError::ZeroDedupWindow {
+            call_id: zero_window.call_id
+        })
+    );
+    assert_eq!(
+        rejection(&without_key),
+        AdmissionError::Record(CallRecordError::DedupWithoutKey {
+            call_id: without_key.call_id
+        })
+    );
+}
+
+/// The reply of `admit` for a call id admitted already, with the identity of the claim it was admitted with.
+fn stored_claiming(call: &NewCall) -> Value {
+    let spec = call.dedup.unwrap();
+    Value::Array(vec![
+        text("exists"),
+        Value::BulkString(call.record.encode_to_vec()),
+        Value::Int(call.deadline.unix_micros()),
+        Value::Int(i64::try_from(call.dispatch_grace.as_micros()).unwrap()),
+        text(&format!(
+            "{}:{}:{}",
+            crate::test_support::CREATE,
+            hash_text(SCOPE),
+            hash_text(KEY)
+        )),
+        text(&crate::dedup::hex(&spec.request_hash)),
+    ])
+}
+
+#[test]
+fn a_call_that_claims_a_key_and_is_sent_again_is_a_replay_only_with_the_same_claim() {
+    let call = idempotent_call(7);
+
+    assert_eq!(
+        outcome(&call, stored_claiming(&call)).unwrap(),
+        Admission::Admitted {
+            call_id: call.call_id,
+            made: Made::Replay
+        }
+    );
+    let other_request = NewCall {
+        dedup: idempotent_call(8).dedup,
+        ..call.clone()
+    };
+    let error = outcome(&other_request, stored_claiming(&call)).unwrap_err();
+    assert_eq!(
+        detail(error),
+        format!("call {} is already admitted as another call", call.call_id)
+    );
+    let no_claim = NewCall {
+        dedup: None,
+        ..call.clone()
+    };
+    assert!(outcome(&no_claim, stored_claiming(&call)).is_err());
+}
+
+fn record_state(name: &str, cached: &str) -> Vec<Value> {
+    vec![text(name), text(cached)]
+}
+
+#[test]
+fn an_attach_is_read_with_the_call_it_attached_to_and_the_state_of_its_record() {
+    let call = idempotent_call(7);
+    let original = CallId::generate();
+
+    for (state, cached, expected) in [
+        ("IN_FLIGHT", "", DedupRecordState::InFlight),
+        ("COMPLETED", "1", DedupRecordState::Completed { cached: true }),
+        ("COMPLETED", "0", DedupRecordState::Completed { cached: false }),
+    ] {
+        let mut reply = vec![text("attached"), text(&original.to_string())];
+        reply.extend(record_state(state, cached));
+
+        assert_eq!(
+            outcome(&call, Value::Array(reply)).unwrap(),
+            Admission::Attached {
+                call_id: original,
+                record_state: expected,
+                made: Made::New
+            },
+            "{state} {cached}"
+        );
+    }
+}
+
+#[test]
+fn a_conflict_is_read_with_the_call_it_conflicts_with() {
+    let call = idempotent_call(7);
+    let original = CallId::generate();
+
+    assert_eq!(
+        outcome(
+            &call,
+            Value::Array(vec![text("conflict"), text(&original.to_string())])
+        )
+        .unwrap(),
+        Admission::Conflict {
+            call_id: original,
+            made: Made::New
+        }
+    );
+}
+
+fn answered(call: &NewCall, kind: &str, original: CallId, state: &str, cached: &str) -> Value {
+    let Value::Array(mut stored) = stored_claiming(call) else {
+        unreachable!("a reply is an array");
+    };
+    let identity = stored.split_off(1);
+    let mut reply = vec![
+        text("answered"),
+        text(kind),
+        text(&original.to_string()),
+        text(state),
+        text(cached),
+    ];
+    reply.extend(identity.into_iter().take(3));
+    reply.push(text(&crate::dedup::hex(&call.dedup.unwrap().request_hash)));
+    Value::Array(reply)
+}
+
+#[test]
+fn an_answer_stored_for_a_call_id_is_a_replay_when_the_same_call_is_sent_again() {
+    let call = idempotent_call(7);
+    let original = CallId::generate();
+
+    assert_eq!(
+        outcome(&call, answered(&call, "attached", original, "IN_FLIGHT", "")).unwrap(),
+        Admission::Attached {
+            call_id: original,
+            record_state: DedupRecordState::InFlight,
+            made: Made::Replay
+        }
+    );
+    assert_eq!(
+        outcome(&call, answered(&call, "conflict", original, "", "")).unwrap(),
+        Admission::Conflict {
+            call_id: original,
+            made: Made::Replay
+        }
+    );
+}
+
+#[test]
+fn an_answer_stored_for_another_request_under_the_call_id_is_a_reused_call_id() {
+    let call = idempotent_call(7);
+    let other_request = NewCall {
+        dedup: idempotent_call(8).dedup,
+        ..call.clone()
+    };
+    let reply = answered(&call, "attached", CallId::generate(), "IN_FLIGHT", "");
+
+    let error = outcome(&other_request, reply).unwrap_err();
+
+    assert_eq!(
+        detail(error),
+        format!("call {} is already admitted as another call", call.call_id)
+    );
+}
+
+#[test]
+fn a_reply_with_an_unknown_record_state_or_answer_kind_is_unexpected() {
+    let call = idempotent_call(7);
+    let unknown_state = Value::Array(vec![
+        text("attached"),
+        text(&CallId::generate().to_string()),
+        text("PENDING"),
+        text(""),
+    ]);
+    let unknown_kind = answered(&call, "merged", CallId::generate(), "IN_FLIGHT", "");
+
+    assert!(outcome(&call, unknown_state).is_err());
+    assert!(outcome(&call, unknown_kind).is_err());
+}
+
+#[test]
+fn a_dedup_window_that_ends_beyond_the_time_range_is_invalid() {
+    let call = idempotent_call(7);
+
+    let error = outcome(
+        &call,
+        Value::Array(vec![
+            text("dedup_window_beyond_time_range"),
+            Value::Int(MAX_EXACT_INTEGER),
+        ]),
+    )
+    .unwrap_err();
+
+    assert!(detail(error).contains("dedup window"));
 }

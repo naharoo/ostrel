@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use ostrel_backend::types::{AttemptRecord, BranchRecord, CancelMark, SessionId, StoppingMark};
+use ostrel_backend::types::{
+    AttemptRecord, BranchRecord, CancelMark, DedupRef, SessionId, StoppingMark,
+};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
@@ -129,6 +131,7 @@ fn call_reply_with(
         Value::Array(vec![branch]),
         cancel,
         progress,
+        no_outcome(),
         no_outcome(),
     ])
 }
@@ -686,4 +689,56 @@ fn an_unreadable_expiry_is_unexpected() {
     .unwrap_err();
 
     assert_unexpected(&error, "a backend time", "int(-1)");
+}
+
+#[test]
+fn reads_the_hashes_a_call_names_its_dedup_record_by() {
+    let record = sample_call().record;
+    let Value::Array(mut fields) = call_reply(
+        &record,
+        "ADMITTED",
+        no_outcome(),
+        branch_row("ADMITTED", no_outcome(), Vec::new()),
+    ) else {
+        unreachable!("a call reply is an array");
+    };
+    let expires = fields.pop().unwrap();
+    fields.pop();
+    fields.push(texts(&[&"ab".repeat(32), &"cd".repeat(32)]));
+    fields.push(expires);
+
+    let call = stored_call(Value::Array(fields)).unwrap().unwrap();
+
+    assert_eq!(
+        call.dedup,
+        Some(DedupRef {
+            scope_hash: [0xab; 32],
+            key_hash: [0xcd; 32],
+        })
+    );
+}
+
+#[test]
+fn a_dedup_reference_that_is_not_two_hashes_is_unexpected() {
+    let record = sample_call().record;
+    for bad in [
+        texts(&["ab", "cd"]),
+        texts(&[&"zz".repeat(32), &"cd".repeat(32)]),
+        texts(&[&"ab".repeat(32)]),
+    ] {
+        let Value::Array(mut fields) = call_reply(
+            &record,
+            "ADMITTED",
+            no_outcome(),
+            branch_row("ADMITTED", no_outcome(), Vec::new()),
+        ) else {
+            unreachable!("a call reply is an array");
+        };
+        let expires = fields.pop().unwrap();
+        fields.pop();
+        fields.push(bad);
+        fields.push(expires);
+
+        assert!(stored_call(Value::Array(fields)).is_err());
+    }
 }

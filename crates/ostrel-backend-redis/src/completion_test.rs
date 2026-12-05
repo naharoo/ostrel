@@ -58,6 +58,7 @@ fn a_final_result_is_sent_with_its_attempt_and_what_it_makes_of_it() {
         ReportedResult::parse(&ok())
             .unwrap()
             .push_args(ScriptArgs::new().text(CALL).text("").text(2))
+            .text(8)
     );
 }
 
@@ -270,4 +271,41 @@ fn a_completion_reply_with_more_fields_is_unexpected() {
             found: "bulk-string('\"extra\"')".to_owned(),
         }
     );
+}
+
+#[test]
+fn a_result_is_sent_with_the_size_it_counts_against_the_cache_limit() {
+    let attempt = attempt();
+    let blob = ostrel_proto::ostrel::gateway::v1::AppError {
+        r#type: "acme.orders.v1.OutOfStock".to_owned(),
+        retryable: false,
+        ..ostrel_proto::ostrel::gateway::v1::AppError::default()
+    };
+    let encoded = prost::Message::encode_to_vec(&blob);
+    let declared = AttemptResult::AppError {
+        err: ostrel_backend::types::AppErrorBlob(Bytes::from(encoded.clone())),
+        retryable: false,
+    };
+    let failed = AttemptResult::Failed {
+        detail: "crashed".to_owned(),
+        detail_code: String::new(),
+    };
+
+    for (result, size) in [
+        (declared, encoded.len()),
+        (failed, 0),
+        (AttemptResult::Cancelled, 0),
+    ] {
+        let args = Completing::new(&attempt, &result, &Next::Final)
+            .unwrap()
+            .args();
+
+        assert_eq!(
+            args,
+            ReportedResult::parse(&result)
+                .unwrap()
+                .push_args(ScriptArgs::new().text(CALL).text("").text(2))
+                .text(size)
+        );
+    }
 }
