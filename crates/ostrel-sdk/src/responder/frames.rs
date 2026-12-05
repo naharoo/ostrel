@@ -251,6 +251,8 @@ pub enum SessionViolation {
     UnexpectedFrame { frame: &'static str },
     #[error(transparent)]
     Credits(#[from] CreditsError),
+    #[error("the node sent an invocation of an op none of the responder's registrations serves")]
+    Unroutable,
 }
 
 /// What a violation calls a server frame by.

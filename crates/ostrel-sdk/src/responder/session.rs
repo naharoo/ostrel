@@ -1,14 +1,13 @@
 //! One Session of a responder, from its `Hello` to the moment it ends, and what the responder keeps from one
 //! Session to the next: its registration, its credits and the attempts it is running.
 
-use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{OpId, RegId};
+use ostrel_proto::identifiers::RegId;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
@@ -17,13 +16,11 @@ use tonic::Code;
 
 use crate::gateway::{Gateway, SessionFrames, SessionStream};
 use crate::responder::attempts::{Ack, Acknowledged, Attempts};
-use crate::responder::credits::Credits;
 use crate::responder::ctx::Cancelled;
 use crate::responder::frames::{
     self, AttemptStatus, Invoked, Served, SessionViolation, UnreadableInvocation, Welcomed,
 };
-use crate::responder::handlers::{Handler, Handlers};
-use crate::responder::registration::{REG_REF, Registration};
+use crate::responder::registrations::{ChargeError, Registrations};
 use crate::responder::reported::Failed;
 use crate::responder::serve::ServeError;
 use crate::token::AccessToken;
@@ -52,7 +49,13 @@ impl Shutdown {
         }
     }
 
-    /// When the responder stops waiting for its handlers, once a shutdown was requested.
+    /// When the shutdown was requested, which each registration's drain timeout counts from.
+    pub(crate) fn requested_at(&self) -> Option<Instant> {
+        self.requested_at
+    }
+
+    /// When the responder stops waiting for its handlers, once a shutdown was requested: the drain timeout of
+    /// the registration that waits longest.
     pub(crate) fn deadline(&self) -> Option<Instant> {
         self.requested_at.map(|at| at + self.drain_timeout)
     }
@@ -101,6 +104,13 @@ fn violated(violation: SessionViolation) -> Ended {
     Ended::Failed(ServeError::Violated(violation))
 }
 
+fn charged(error: ChargeError) -> Ended {
+    violated(match error {
+        ChargeError::Unrequested(error) => SessionViolation::Credits(error),
+        ChargeError::Unroutable => SessionViolation::Unroutable,
+    })
+}
+
 /// What a Session is opened with: the `Hello`, and whether it asks the node to resume the last Session.
 pub(crate) struct Opening {
     pub(crate) hello: wire::SessionClientFrame,
@@ -136,10 +146,30 @@ async fn next_frame(incoming: &mut SessionFrames) -> Result<wire::SessionServerF
 struct Live {
     link: Link,
     welcomed: Welcomed,
-    registered: bool,
-    /// When the drain times out, once the responder drains.
-    draining: Option<Instant>,
+    draining: Option<Draining>,
     last_heard: Instant,
+}
+
+/// Where a drain stands: each registration waits for its own handlers until its own deadline.
+struct Draining {
+    pending: Vec<(usize, Instant)>,
+    expired: Vec<usize>,
+}
+
+impl Draining {
+    fn next_due(&self) -> Option<Instant> {
+        self.pending.iter().map(|(_, due)| *due).min()
+    }
+
+    /// Moves every registration whose deadline has come to the expired ones.
+    fn expire(&mut self, now: Instant) {
+        let (due, later): (Vec<_>, Vec<_>) = self
+            .pending
+            .drain(..)
+            .partition(|(_, deadline)| *deadline <= now);
+        self.pending = later;
+        self.expired.extend(due.into_iter().map(|(index, _)| index));
+    }
 }
 
 impl Live {
@@ -156,37 +186,18 @@ struct PreviousSession {
 /// The responder: what outlives any one Session.
 pub(crate) struct Responder {
     gateway: Arc<Gateway>,
-    registration: Registration,
-    handlers: BTreeMap<OpId, Handler>,
+    registrations: Registrations,
     attempts: Attempts,
-    credits: Credits,
-    reg_id: Option<RegId>,
     previous: Option<PreviousSession>,
     registered_in_last_session: bool,
 }
 
 impl Responder {
-    pub(crate) fn new(
-        gateway: Arc<Gateway>,
-        registration: Registration,
-        handlers: &Handlers,
-    ) -> Self {
-        let served = registration
-            .ops()
-            .iter()
-            .filter_map(|op| {
-                handlers
-                    .handler(op)
-                    .map(|handler| (op.clone(), handler.clone()))
-            })
-            .collect();
+    pub(crate) fn new(gateway: Arc<Gateway>, registrations: Registrations) -> Self {
         Self {
             gateway,
-            credits: Credits::new(registration.capacity()),
-            registration,
-            handlers: served,
+            registrations,
             attempts: Attempts::new(),
-            reg_id: None,
             previous: None,
             registered_in_last_session: false,
         }
@@ -196,8 +207,8 @@ impl Responder {
         !self.attempts.is_empty()
     }
 
-    /// Whether the last Session got as far as being registered, which is what a failure to open the next
-    /// one is counted from.
+    /// Whether the last Session got as far as holding every registration, which is what a failure to open
+    /// the next one is counted from.
     pub(crate) fn was_registered(&self) -> bool {
         self.registered_in_last_session
     }
@@ -207,7 +218,7 @@ impl Responder {
         let resume = self.resume();
         Opening {
             resuming: resume.is_some(),
-            hello: frames::hello(self.registration.labels(), resume),
+            hello: frames::hello(self.registrations.labels(), resume),
         }
     }
 
@@ -230,10 +241,13 @@ impl Responder {
             .previous
             .as_ref()
             .filter(|previous| previous.resumable)?;
-        let reg_id = self.reg_id?;
+        let registrations = self.registrations.resumed();
+        if registrations.is_empty() {
+            return None;
+        }
         Some(wire::Resume {
             previous_session_id: previous.id.clone(),
-            registrations: vec![self.registration.to_wire(Some(reg_id))],
+            registrations,
             in_flight: self
                 .attempts
                 .in_flight()
@@ -260,7 +274,6 @@ impl Responder {
         let live = Live {
             link,
             welcomed,
-            registered: false,
             draining: None,
             last_heard: Instant::now(),
         };
@@ -268,7 +281,7 @@ impl Responder {
     }
 
     /// What a welcomed Session starts with: the node's view of the attempts, no credits, and a registration
-    /// unless the node re-binds the one the responder has.
+    /// for each one the node does not re-bind.
     fn begin(&mut self, welcomed: &Welcomed, resuming: bool, link: &Link) -> Result<(), Ended> {
         if welcomed.sdk_status() == wire::SdkStatus::Deprecated {
             tracing::warn!("the node serves this sdk release only as deprecated");
@@ -277,13 +290,17 @@ impl Responder {
             id: welcomed.session_id().to_owned(),
             resumable: welcomed.lists(RESUME),
         });
-        self.credits.new_session();
+        self.registrations.new_session();
         for attempt in welcomed.gone() {
             self.attempts.gone(attempt);
         }
-        if !(resuming && welcomed.lists(RESUME)) {
-            self.reg_id = None;
-            link.send(frames::register(self.registration.to_wire(None)))?;
+        let registers = if resuming && welcomed.lists(RESUME) {
+            self.registrations.unbound_registers()
+        } else {
+            self.registrations.fresh_registers()
+        };
+        for register in registers {
+            link.send(frames::register(register))?;
         }
         Ok(())
     }
@@ -301,17 +318,20 @@ impl Responder {
         let mut authenticated_with = self.gateway.current_token().await.ok();
         loop {
             if live.draining.is_none()
-                && let Some(deadline) = shutdown.deadline()
+                && let Some(asked) = shutdown.requested_at()
             {
                 live.link.send(frames::drain())?;
-                live.draining = Some(deadline);
+                live.draining = Some(Draining {
+                    pending: self.registrations.drain_deadlines(asked),
+                    expired: Vec::new(),
+                });
             }
             self.flush(&live)?;
             if live.draining.is_some() && self.attempts.is_empty() {
                 return Err(self.finish(&live, Ok(())));
             }
             let progress_due = self.attempts.next_progress_due(Instant::now());
-            let drain_deadline = live.draining;
+            let drain_due = live.draining.as_ref().and_then(Draining::next_due);
             tokio::select! {
                 frame = next_frame(&mut incoming) => {
                     live.last_heard = Instant::now();
@@ -323,26 +343,45 @@ impl Responder {
                 () = sleep_until(progress_due.unwrap_or_else(Instant::now)), if progress_due.is_some() => {}
                 () = wake.notified() => {}
                 () = shutdown.requested(), if live.draining.is_none() => {}
-                () = sleep_until(drain_deadline.unwrap_or_else(Instant::now)), if drain_deadline.is_some() => {
-                    self.attempts.stop_all_for_drain();
-                    let flushed = self.flush(&live);
-                    return Err(self.finish(&live, flushed));
+                () = sleep_until(drain_due.unwrap_or_else(Instant::now)), if drain_due.is_some() => {
+                    if let Some(ended) = self.drain_expired(&mut live) {
+                        return Err(ended);
+                    }
                 }
             }
         }
     }
 
-    /// Writes what is due: results, then the credits the capacity leaves free, then progress.
+    /// The registrations whose drain timeout came have their handlers stopped. The Session ends once no
+    /// attempt is left that a registration still waiting for its handlers owns.
+    fn drain_expired(&mut self, live: &mut Live) -> Option<Ended> {
+        let draining = live.draining.as_mut()?;
+        draining.expire(Instant::now());
+        let everyone_expired = draining.pending.is_empty();
+        let expired = draining.expired.clone();
+        self.attempts.stop_for_drain(|attempt| {
+            everyone_expired || self.registrations.owned_by(&expired, attempt)
+        });
+        let flushed = self.flush(live);
+        let waiting = self
+            .attempts
+            .in_flight()
+            .iter()
+            .any(|attempt| !self.registrations.owned_by(&expired, attempt));
+        (everyone_expired || !waiting).then(|| self.finish(live, flushed))
+    }
+
+    /// Writes what is due: results, then the credits each registration's capacity leaves free, then progress.
+    /// Nothing is written until the node holds every registration.
     fn flush(&mut self, live: &Live) -> Result<(), Ended> {
-        let Some(reg_id) = self.reg_id.filter(|_| live.registered) else {
+        if !self.registrations.all_confirmed() {
             return Ok(());
-        };
+        }
         for (attempt, reported) in self.attempts.due_results() {
             live.link.send(frames::result(&attempt, &reported))?;
         }
         if live.draining.is_none() {
-            let in_flight = u32::try_from(self.attempts.len()).unwrap_or(u32::MAX);
-            if let Some(credits) = self.credits.next_grant(in_flight) {
+            for (reg_id, credits) in self.registrations.grants(&self.attempts.in_flight()) {
                 live.link.send(frames::grant(reg_id, credits))?;
             }
         }
@@ -355,11 +394,13 @@ impl Responder {
         Ok(())
     }
 
-    /// The end of a drain: the registration is given up and the Session closed, unless writing failed.
+    /// The end of a drain: every registration is given up and the Session closed, unless writing failed.
     fn finish(&self, live: &Live, written: Result<(), Ended>) -> Ended {
-        let deregistered = written.and_then(|()| match self.reg_id {
-            Some(reg_id) => live.link.send(frames::deregister(reg_id)),
-            None => Ok(()),
+        let deregistered = written.and_then(|()| {
+            self.registrations
+                .reg_ids()
+                .into_iter()
+                .try_for_each(|reg_id| live.link.send(frames::deregister(reg_id)))
         });
         deregistered.err().unwrap_or(Ended::Drained)
     }
@@ -392,12 +433,16 @@ impl Responder {
         match served {
             Served::Welcome(_) => Err(violated(SessionViolation::WelcomeTwice)),
             Served::Registered { reg_ref, reg_id } => {
-                if reg_ref == REG_REF {
-                    tracing::info!(group = %self.registration.group(), %reg_id, "the responder is registered");
-                    self.reg_id = Some(reg_id);
-                    live.registered = true;
-                    self.registered_in_last_session = true;
-                    self.attempts.resend_all();
+                if let Some(index) = self.registrations.confirm(&reg_ref, reg_id) {
+                    tracing::info!(
+                        group = ?self.registrations.group(index),
+                        %reg_id,
+                        "the responder is registered"
+                    );
+                    if self.registrations.all_confirmed() {
+                        self.registered_in_last_session = true;
+                        self.attempts.resend_all();
+                    }
                 } else {
                     tracing::debug!(
                         "the node registered `{reg_ref}`, which this responder never asked for"
@@ -406,11 +451,10 @@ impl Responder {
                 Ok(())
             }
             Served::RegisterFailed {
-                reason, violations, ..
-            } => Err(Ended::Failed(ServeError::RegistrationRefused {
+                reg_ref,
                 reason,
                 violations,
-            })),
+            } => Err(self.refused(live, &reg_ref, reason, violations)),
             Served::Invocation(invoked) => self.invoked(*invoked),
             Served::UnreadableInvocation(unreadable) => self.unreadable(unreadable),
             Served::HeartbeatAck {
@@ -453,15 +497,43 @@ impl Responder {
         }
     }
 
+    /// A registration the node refused ends the responder, and the ones it accepted are given up, so that a
+    /// responder never serves fewer ops than its program asked for.
+    fn refused(
+        &self,
+        live: &Live,
+        reg_ref: &str,
+        reason: wire::RejectReason,
+        violations: Vec<String>,
+    ) -> Ended {
+        for reg_id in self.registrations.confirmed_ids() {
+            if live.link.send(frames::deregister(reg_id)).is_err() {
+                break;
+            }
+        }
+        let error = match self.registrations.refused(reg_ref) {
+            Some((contract, group)) if self.registrations.len() > 1 => {
+                ServeError::OneRegistrationRefused {
+                    contract,
+                    group,
+                    reason,
+                    violations,
+                }
+            }
+            Some(_) | None => ServeError::RegistrationRefused { reason, violations },
+        };
+        Ended::Failed(error)
+    }
+
     fn invoked(&mut self, invoked: Invoked) -> Result<(), Ended> {
-        self.credits
-            .invoked()
-            .map_err(|error| violated(SessionViolation::Credits(error)))?;
+        let index = self
+            .registrations
+            .charge(Some(&invoked.op), Some(&invoked.details.attempt))
+            .map_err(charged)?;
         let attempt = invoked.details.attempt.clone();
-        let started = match self.handlers.get(&invoked.op) {
-            Some(handler) => self
-                .attempts
-                .start(invoked, handler.clone(), self.gateway.now()),
+        let handler = self.registrations.handler(index, &invoked.op).cloned();
+        let started = match handler {
+            Some(handler) => self.attempts.start(invoked, handler, self.gateway.now()),
             None => self.attempts.report_unrunnable(attempt, Failed::NoHandler),
         };
         if let Err(error) = started {
@@ -471,9 +543,9 @@ impl Responder {
     }
 
     fn unreadable(&mut self, unreadable: UnreadableInvocation) -> Result<(), Ended> {
-        self.credits
-            .invoked()
-            .map_err(|error| violated(SessionViolation::Credits(error)))?;
+        self.registrations
+            .charge(None, unreadable.attempt.as_ref())
+            .map_err(charged)?;
         if let Some(attempt) = unreadable.attempt {
             if let Err(error) = self
                 .attempts
@@ -494,7 +566,7 @@ impl Responder {
     ) -> Result<(), Ended> {
         if registrations
             .iter()
-            .any(|(reg_id, live)| !live && Some(*reg_id) == self.reg_id)
+            .any(|(reg_id, live)| !live && self.registrations.holds(reg_id))
         {
             return Err(Ended::Broken(Broken::RegistrationLost));
         }

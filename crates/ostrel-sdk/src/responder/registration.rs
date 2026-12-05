@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_proto::canonical_descriptor_set::ContentHash;
-use ostrel_proto::identifiers::{GroupName, GroupNameError, OpId, OpIdError, RegId};
+use ostrel_proto::identifiers::{
+    ContractPackage, GroupName, GroupNameError, OpId, OpIdError, RegId,
+};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 
 use crate::responder::credits::{Capacity, CapacityError};
@@ -63,12 +65,20 @@ pub enum RegistrationError {
     OpListedTwice { op: OpId },
     #[error(transparent)]
     Labels(#[from] InstanceLabelsError),
+    #[error("the contract `{contract}` is registered twice in the group `{group}`")]
+    RegistrationRepeated {
+        contract: ContractPackage,
+        group: GroupName,
+    },
+    #[error("the op `{op}` is served by two registrations, and an invocation does not say which")]
+    OpServedTwice { op: OpId },
 }
 
 /// The registration of a responder: the ops it serves in its group, how many invocations it takes on at once,
 /// and what it says about itself.
 #[derive(Debug, Clone)]
 pub(crate) struct Registration {
+    contract: ContractPackage,
     group: GroupName,
     ops: Vec<OpId>,
     capacity: Capacity,
@@ -91,7 +101,12 @@ impl Registration {
             None => handlers.ops().cloned().collect(),
             Some(only) => narrowed(only, handlers)?,
         };
+        let contract = ops
+            .first()
+            .map(|op| op.package().clone())
+            .ok_or(RegistrationError::OpsEmpty)?;
         Ok(Self {
+            contract,
             group,
             ops,
             capacity,
@@ -100,6 +115,10 @@ impl Registration {
             descriptor_set: handlers.descriptor_set(),
             content_hash: handlers.content_hash().clone(),
         })
+    }
+
+    pub(crate) fn contract(&self) -> &ContractPackage {
+        &self.contract
     }
 
     pub(crate) fn group(&self) -> &GroupName {

@@ -1001,9 +1001,7 @@ async fn the_node_s_session_id_is_kept_so_a_later_session_can_resume_it() {
     let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
     let mut first = node.session().await;
     first.established().await;
-    first
-        .fail(tonic::Status::unavailable("the node died"))
-        .await;
+    first.fail(Status::unavailable("the node died")).await;
 
     let mut second = node.session().await;
     let hello = second.hello().await;
@@ -1365,7 +1363,7 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                 sdk_version: SDK_VERSION.to_owned(),
                 protocol: "ostrel.gateway.v1".to_owned(),
                 capabilities: vec!["progress".to_owned(), "resume".to_owned()],
-                instance_labels: Default::default(),
+                instance_labels: std::collections::HashMap::new(),
                 resume: None,
             }),
             client::Frame::Register(wire::Register {
@@ -1739,7 +1737,7 @@ async fn each_registration_drains_for_as_long_as_its_own_drain_timeout() {
     let after_billing = asked.elapsed();
 
     assert_eq!(
-        (orders.r#ref, after_orders),
+        (orders.r#ref.clone(), after_orders),
         (
             Some(wire_attempt(&attempt(CALL, 1))),
             Duration::from_secs(10)
@@ -1747,7 +1745,7 @@ async fn each_registration_drains_for_as_long_as_its_own_drain_timeout() {
     );
     assert_eq!(failure_of(&orders).detail_code, "DRAIN_TIMEOUT");
     assert_eq!(
-        (billing.r#ref, after_billing),
+        (billing.r#ref.clone(), after_billing),
         (
             Some(wire_attempt(&attempt(OTHER_CALL, 1))),
             Duration::from_secs(60)

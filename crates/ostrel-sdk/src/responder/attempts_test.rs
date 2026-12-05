@@ -490,7 +490,7 @@ async fn the_attempts_still_running_when_the_drain_timeout_passes_are_stopped_an
     attempts.finish_next().await;
     due(&mut attempts);
 
-    attempts.stop_all_for_drain();
+    attempts.stop_for_drain(|_| true);
 
     assert_eq!(
         due(&mut attempts),
@@ -515,7 +515,7 @@ async fn what_the_handlers_aborted_by_a_drain_leave_behind_is_not_a_result() {
     let mut attempts = Attempts::new();
     let release = Arc::new(Notify::new());
     started(&mut attempts, CALL, 1, waiting_for(&release));
-    attempts.stop_all_for_drain();
+    attempts.stop_for_drain(|_| true);
     due(&mut attempts);
 
     release.notify_one();
@@ -655,7 +655,7 @@ async fn a_handler_that_finished_before_the_drain_timeout_keeps_the_result_it_an
     started(&mut attempts, CALL, 1, echoing(CREATE));
     sleep(Duration::from_millis(1)).await;
 
-    attempts.stop_all_for_drain();
+    attempts.stop_for_drain(|_| true);
 
     assert_eq!(
         due(&mut attempts),
