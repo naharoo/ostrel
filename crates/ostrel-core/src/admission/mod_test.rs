@@ -1761,3 +1761,51 @@ async fn a_result_that_was_not_cached_of_a_call_that_has_no_outcome_is_a_backend
         AdmissionError::BackendContradicted { call_id: first }
     );
 }
+
+#[tokio::test]
+async fn a_call_of_an_at_least_once_header_op_that_sends_no_key_is_rejected_as_invalid() {
+    let fixture = keyed_fixture("Durable", stamped()).await;
+    fixture.backend.take_calls();
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Rejected.into(),
+            executed: Executed::No.into(),
+            reject_reason: RejectReason::InvalidArgument.into(),
+            detail: "an AT_LEAST_ONCE op needs the idempotency key in the header of the call"
+                .to_owned(),
+            ..Outcome::default()
+        }
+    );
+    assert!(
+        fixture.backend.admitted().is_empty(),
+        "no call is written for a rejected one"
+    );
+}
+
+#[tokio::test]
+async fn a_call_of_an_at_least_once_header_op_that_sends_a_key_is_admitted_with_it() {
+    let mut fixture = keyed_fixture("Durable", stamped()).await;
+    header_key(&mut fixture, "durable-1");
+    fixture
+        .backend
+        .set_members(&op(&keyed_op("Durable")), vec![group("eu", 2, 4)]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(stored_call(&fixture).record.idempotency_key, "durable-1");
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+}

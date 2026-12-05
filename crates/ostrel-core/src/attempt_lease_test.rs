@@ -3,15 +3,16 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptResult, CallState, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget,
+    AttemptResult, CallState, ExpiryId, ExpiryKind, ExpirySubject, Next, Resolve, ResolveReason,
+    ResolveTarget,
 };
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
-use crate::test_support::{CallFixture, CallSettings};
+use crate::test_support::{CallFixture, CallSettings, at_least_once};
 
 /// A call whose timeout outlives the lease of the attempt the fixture's responder claimed, so only the lease
 /// runs out.
@@ -259,4 +260,201 @@ async fn a_lease_the_backend_would_not_acknowledge_is_reported() {
         matches!(failed, Err(BackendError::NotExecuted { .. })),
         "{failed:?}"
     );
+}
+
+/// What the Backend was asked to resolve, in order.
+fn resolved(fixture: &CallFixture) -> Vec<Resolve> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Resolve(resolve) => Some(resolve),
+            _other => None,
+        })
+        .collect()
+}
+
+fn lease_of(fixture: &CallFixture, number: u32) -> ExpiryId {
+    fixture
+        .backend
+        .expiry_entry(
+            ExpiryKind::AttemptLease,
+            &ExpirySubject::Attempt(fixture.attempt_number(number)),
+        )
+        .map(|(entry, _due)| entry)
+        .expect("a claimed attempt has a lease")
+}
+
+fn redeliver(attempt: &AttemptRef, queue_expires_at: Ts) -> Resolve {
+    Resolve {
+        reason: ResolveReason::AttemptLost,
+        target: ResolveTarget::Attempt(attempt.clone()),
+        next: Next::Redeliver { queue_expires_at },
+    }
+}
+
+#[tokio::test]
+async fn an_at_least_once_attempt_whose_lease_ends_is_redelivered_at_once_to_its_group() {
+    let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(2)).await;
+    fixture
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let entry = lease_of(&fixture, 1);
+
+    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the lost lease is handled");
+
+    assert_eq!(ended, AttemptLeaseEnded::Redelivered);
+    assert_eq!(
+        resolved(&fixture),
+        vec![redeliver(&fixture.attempt, fixture.deadline)],
+        "the redelivery waits in the group for as long as the deadline allows"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Queued)
+    );
+    assert_eq!(fixture.backend.outcome_of(&fixture.call_id), None);
+    let record = fixture.record().await;
+    assert_eq!(
+        (
+            record.branches[0].current_attempt,
+            record.branches[0].redeliveries,
+            record.branches[0].retries,
+        ),
+        (fixture.attempt_number(2).attempt, 1, 0),
+        "a redelivery is the next attempt and costs no retry"
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_is_redelivered_until_max_redeliveries_and_then_ends_responder_lost() {
+    let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(2)).await;
+    let mut ended = Vec::new();
+    for number in 1..=3 {
+        fixture
+            .clock
+            .advance(PAST_THE_LEASE)
+            .expect("the test clock stays in range");
+        let entry = lease_of(&fixture, number);
+        ended.push(
+            lease_lost(&fixture.backend, &entry, &fixture.attempt_number(number))
+                .await
+                .expect("the lost lease is handled"),
+        );
+        if number < 3 {
+            fixture.claim(&format!("claim-{}", number + 1)).await;
+        }
+    }
+
+    assert_eq!(
+        ended,
+        [
+            AttemptLeaseEnded::Redelivered,
+            AttemptLeaseEnded::Redelivered,
+            AttemptLeaseEnded::Ended
+        ]
+    );
+    assert_eq!(
+        resolved(&fixture).last(),
+        Some(&Resolve {
+            reason: ResolveReason::AttemptLost,
+            target: ResolveTarget::Attempt(fixture.attempt_number(3)),
+            next: Next::Final,
+        }),
+        "with the redeliveries used up, the attempt falls to the retry rule, which retries nothing here"
+    );
+    assert_eq!(
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(Outcome {
+            attempts: 3,
+            ..responder_lost(fixture.call_id)
+        }),
+        "the redeliveries count in the attempts the outcome reports"
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_of_a_policy_that_allows_no_redelivery_ends_responder_lost() {
+    let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(0)).await;
+    fixture
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let entry = lease_of(&fixture, 1);
+
+    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the lost lease is handled");
+
+    assert_eq!(ended, AttemptLeaseEnded::Ended);
+    assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
+}
+
+#[tokio::test]
+async fn an_at_most_once_attempt_is_never_redelivered() {
+    let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+        policy.max_redeliveries = 3;
+    })
+    .await;
+    fixture
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let entry = lease_of(&fixture, 1);
+
+    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the lost lease is handled");
+
+    assert_eq!(ended, AttemptLeaseEnded::Ended);
+    assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
+}
+
+#[tokio::test]
+async fn an_attempt_that_was_stopping_is_not_redelivered() {
+    let fixture = CallFixture::running_with(CallSettings::default(), at_least_once(2)).await;
+    fixture
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    reach_deadline(&fixture.backend, fixture.call_id)
+        .await
+        .expect("the deadline stops the attempt");
+    let entry = lease_of(&fixture, 1);
+    fixture.backend.take_calls();
+
+    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the lost lease is handled");
+
+    assert_eq!(ended, AttemptLeaseEnded::Ended);
+    assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
+    assert_eq!(
+        fixture
+            .backend
+            .outcome_of(&fixture.call_id)
+            .map(|outcome| outcome.code()),
+        Some(OutcomeCode::DeadlineExceeded)
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_is_not_redelivered_once_the_deadline_is_reached() {
+    let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(2)).await;
+    fixture
+        .clock
+        .advance(Duration::from_secs(121))
+        .expect("the test clock stays in range");
+    let entry = lease_of(&fixture, 1);
+
+    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the lost lease is handled");
+
+    assert_eq!(ended, AttemptLeaseEnded::Ended);
+    assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
 }

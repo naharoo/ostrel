@@ -212,6 +212,8 @@ struct StoredCall {
     queued_in: Option<(GroupName, Ts)>,
     /// The attempt a responder claimed; a call of the core loop has at most one.
     attempt: Option<StoredAttempt>,
+    /// How many times the call's attempt was redelivered to its group.
+    redeliveries: u32,
 }
 
 impl StoredAttempt {
@@ -613,6 +615,7 @@ impl FakeBackend {
                 result: None,
                 queued_in: None,
                 attempt: None,
+                redeliveries: 0,
             },
         );
         schedule_call_entry(
@@ -1058,6 +1061,19 @@ impl FakeBackend {
             Some(TransitionReply::Stale) => return Ok(Transition::Stale),
             None => {}
         }
+        if let (
+            Next::Redeliver { queue_expires_at },
+            ResolveReason::AttemptLost,
+            ResolveTarget::Attempt(attempt),
+        ) = (&resolve.next, &resolve.reason, &resolve.target)
+        {
+            return Ok(redeliver_lost_attempt(
+                &mut state,
+                attempt,
+                *queue_expires_at,
+                now,
+            ));
+        }
         if !matches!(resolve.next, Next::Final) {
             drop(state);
             return self.refused("resolve with a continuation other than Next::Final");
@@ -1132,7 +1148,7 @@ impl FakeBackend {
                 state: stored.state,
                 current_attempt: stored.current_attempt,
                 retries: 0,
-                redeliveries: 0,
+                redeliveries: stored.redeliveries,
                 pending_outcome: stored.pending_outcome.clone(),
                 outcome: stored.outcome.clone(),
                 attempts: stored
@@ -1256,6 +1272,55 @@ fn resolve_attempt_lost(state: &mut FakeState, attempt: &AttemptRef, now: Ts) ->
     };
     forget_completed(state, call_id, attempt.clone());
     Transition::Applied(ended)
+}
+
+/// `resolve(AttemptLost)` with `Redeliver`: the running attempt whose lease has run out ends
+/// `RESPONDER_LOST`, and its call is queued again, at once, in the group the attempt was claimed from, as the
+/// next attempt. An attempt that is stopping is never redelivered.
+fn redeliver_lost_attempt(
+    state: &mut FakeState,
+    attempt: &AttemptRef,
+    queue_expires_at: Ts,
+    now: Ts,
+) -> Transition {
+    let call_id = attempt.call_id;
+    if attempt.branch != Branch::Unicast {
+        return Transition::Stale;
+    }
+    let Some(stored) = state.admitted.get_mut(&call_id) else {
+        return Transition::Stale;
+    };
+    let of_attempt = as_attempt_outcome(&stored.decided(OutcomeCode::ResponderLost));
+    let Some(group) = stored
+        .live_attempt()
+        .filter(|live| live.record.attempt == attempt.attempt)
+        .filter(|live| live.record.stopping.is_none())
+        .filter(|live| now >= live.record.lease_expires_at)
+        .map(|live| {
+            live.end(of_attempt, now);
+            live.record.group.clone()
+        })
+    else {
+        return Transition::Stale;
+    };
+    let next = AttemptNumber::try_from(stored.current_attempt.get() + 1)
+        .expect("the number after an attempt is not zero");
+    stored.redeliveries += 1;
+    stored.current_attempt = next;
+    stored.state = CallState::Queued;
+    stored.attempt = None;
+    stored.queued_in = Some((group, queue_expires_at));
+    state.expiry.remove(&(
+        ExpiryKind::AttemptLease,
+        ExpirySubject::Attempt(attempt.clone()),
+    ));
+    schedule_attempt_entry(
+        &mut state.expiry,
+        ExpiryKind::Queue,
+        attempt_ref(call_id, next),
+        queue_expires_at,
+    );
+    Transition::Applied(moved(CallState::Running, CallState::Queued, None))
 }
 
 /// `cancel` of a unicast call selected by its call id.

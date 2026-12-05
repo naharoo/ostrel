@@ -1,4 +1,5 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ostrel_proto::ostrel::Delivery;
 use ostrel_registry::op_policy::IdempotencyKeySource;
 use proptest::prelude::*;
 use prost_reflect::{DynamicMessage, Value};
@@ -330,4 +331,41 @@ proptest! {
             digest
         );
     }
+}
+
+#[test]
+fn an_at_least_once_op_that_reads_its_key_from_the_header_requires_one() {
+    let key = IdempotencyKey::parse("durable-1").unwrap();
+
+    assert_eq!(
+        require_key(Delivery::AtLeastOnce, &IdempotencyKeySource::Header, None),
+        Err(KeyError::HeaderMissing)
+    );
+    assert_eq!(
+        require_key(
+            Delivery::AtLeastOnce,
+            &IdempotencyKeySource::Header,
+            Some(key.clone())
+        ),
+        Ok(Some(key.clone()))
+    );
+    assert_eq!(
+        require_key(Delivery::AtMostOnce, &IdempotencyKeySource::Header, None),
+        Ok(None),
+        "an at-most-once call without a key claims none"
+    );
+}
+
+#[test]
+fn the_key_of_a_field_is_never_missing_for_delivery_to_find() {
+    let key = IdempotencyKey::parse("res-1").unwrap();
+
+    assert_eq!(
+        require_key(
+            Delivery::AtLeastOnce,
+            &field("reservation_id"),
+            Some(key.clone())
+        ),
+        Ok(Some(key))
+    );
 }

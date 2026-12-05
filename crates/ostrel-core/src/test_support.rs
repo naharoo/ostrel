@@ -26,11 +26,11 @@ use ostrel_proto::canonical_descriptor_set::canonicalize;
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
 };
-use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::group_selection;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
+use ostrel_proto::ostrel::{Delivery, Dispatch};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
@@ -171,6 +171,9 @@ service Keyed {
   rpc Tiny(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "tiny" } }; }
   rpc Fixed(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "fixed" } }; }
   rpc Plain(Stamped) returns (Order);
+  rpc Durable(Stamped) returns (Order) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE, idempotency: { key_header: true } };
+  }
 }
 "#;
 
@@ -572,15 +575,30 @@ impl CallFixture {
 
     /// A call whose attempt a responder claimed and still holds.
     pub(crate) async fn running(settings: CallSettings) -> Self {
-        let fixture = Self::new(settings).await;
+        Self::running_with(settings, |_policy| {}).await
+    }
+
+    /// A running call whose policy snapshot `tweak` changed before the call was admitted.
+    pub(crate) async fn running_with(
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        let fixture = Self::new_with(settings, tweak).await;
         fixture.enqueue().await;
-        let invocations = fixture
+        fixture.claim("claim-1").await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// The responder of the fixture claims the one invocation that waits for it, with a lease of 30 s.
+    pub(crate) async fn claim(&self, claim_id: &str) {
+        let invocations = self
             .backend
             .claim_invocations(ClaimRequest {
-                claim_id: ClaimId::try_from("claim-1").expect("the test claim id is not empty"),
-                reg_id: fixture.reg_id,
-                session_id: fixture.session.clone(),
-                node_id: fixture.node_id,
+                claim_id: ClaimId::try_from(claim_id).expect("the test claim id is not empty"),
+                reg_id: self.reg_id,
+                session_id: self.session.clone(),
+                node_id: self.node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
             })
@@ -591,8 +609,15 @@ impl CallFixture {
             1,
             "the responder claims the queued invocation"
         );
-        fixture.backend.take_calls();
-        fixture
+    }
+
+    /// The attempt `number` of the call.
+    pub(crate) fn attempt_number(&self, number: u32) -> AttemptRef {
+        AttemptRef {
+            call_id: self.call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::try_from(number).expect("a test attempt number is not zero"),
+        }
     }
 
     /// The entry of `kind` about the call, while the expiry index holds one.
@@ -617,6 +642,10 @@ impl CallFixture {
     }
 
     async fn new(settings: CallSettings) -> Self {
+        Self::new_with(settings, |_policy| {}).await
+    }
+
+    async fn new_with(settings: CallSettings, tweak: impl FnOnce(&mut PolicySnapshot)) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
         backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
@@ -634,11 +663,14 @@ impl CallFixture {
                 ops: vec![op(CREATE)],
                 capacity: 1,
                 labels: BTreeMap::new(),
-                lease_ttl: Duration::from_secs(30),
+                lease_ttl: Duration::from_secs(600),
             })
             .await
             .expect("the test registration is accepted");
-        let call = new_call(settings, clock.now());
+        let mut call = new_call(settings, clock.now());
+        if let Some(policy) = call.record.policy.as_mut() {
+            tweak(policy);
+        }
         let call_id = call.call_id;
         let deadline = call.deadline;
         backend
@@ -679,6 +711,14 @@ impl CallFixture {
             )
             .await
             .expect("the test call is queued");
+    }
+}
+
+/// The policy of an `AT_LEAST_ONCE` op that allows `max_redeliveries` redeliveries.
+pub(crate) fn at_least_once(max_redeliveries: u32) -> impl FnOnce(&mut PolicySnapshot) {
+    move |policy| {
+        policy.delivery = Delivery::AtLeastOnce.into();
+        policy.max_redeliveries = max_redeliveries;
     }
 }
 
