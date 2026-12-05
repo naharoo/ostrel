@@ -457,6 +457,9 @@ fn invoked(invocation: wire::Invocation) -> Served {
             None => return unreadable(Some(attempt), InvocationFault::DeadlineNotATime),
         }
     }
+    let Some(client) = invocation.client else {
+        return unreadable(Some(attempt), InvocationFault::NoClient);
+    };
     let non_empty = |text: String| Some(text).filter(|text| !text.is_empty());
     Served::Invocation(Box::new(Invoked {
         op,
@@ -466,10 +469,7 @@ fn invoked(invocation: wire::Invocation) -> Served {
             deadline,
             idempotency_key: non_empty(invocation.idempotency_key),
             metadata: invocation.metadata.into_iter().collect::<BTreeMap<_, _>>(),
-            client: invocation.client.map_or_else(
-                || Identity::new(String::new(), BTreeMap::new(), None),
-                identity_of,
-            ),
+            client: identity_of(client),
             user: invocation
                 .user
                 .filter(|user| !user.id.is_empty())
