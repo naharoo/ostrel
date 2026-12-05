@@ -22,6 +22,7 @@ use prost::Message as _;
 use prost_types::FileDescriptorSet;
 use serde_json::{Value, json};
 
+use crate::cli::ContractArgs;
 use crate::config_check::{self, ConfigProblems, Secrets};
 
 /// Which of the two contract endpoints a run addresses.
@@ -52,6 +53,12 @@ pub enum ContractInputError {
     Uncompilable(String),
     #[error("a contract is read from `.proto` sources or from descriptor sets, never from both")]
     MixedInput,
+    #[error("a contract is read from one descriptor set, not from several")]
+    SeveralDescriptorSets,
+    #[error("`{}` is a descriptor set without any file", path.display())]
+    EmptyDescriptorSet { path: PathBuf },
+    #[error("no contract file was given")]
+    NoFiles,
 }
 
 /// Why a contract subcommand did not answer what the contract is worth.
@@ -73,6 +80,17 @@ pub enum ContractRefused {
     NoToken { var: &'static str },
     #[error("registry.ownership: {0}")]
     Ownership(#[from] OwnershipRuleError),
+    #[error(
+        "a contract is checked against a cluster with --control, or against the config alone with --offline"
+    )]
+    NoControl,
+}
+
+/// What a contract run answers: the line a machine reads, and the warnings a person should see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractAnswer {
+    pub line: String,
+    pub warnings: Vec<String>,
 }
 
 /// Every problem a cluster found with a contract, one per line.
@@ -107,16 +125,21 @@ pub fn descriptor_set(
         if is_proto_source(path) {
             sources.push(path.clone());
         } else {
-            FileDescriptorSet::decode(read.as_slice()).map_err(|_undecodable| {
+            let decoded = FileDescriptorSet::decode(read.as_slice()).map_err(|_undecodable| {
                 ContractInputError::NotADescriptorSet { path: path.clone() }
             })?;
+            if decoded.file.is_empty() {
+                return Err(ContractInputError::EmptyDescriptorSet { path: path.clone() });
+            }
             sets.push(read);
         }
     }
     match (sets.len(), sources.is_empty()) {
         (0, false) => compiled(&sources, proto_paths),
         (1, true) => Ok(Bytes::from(sets.swap_remove(0))),
-        (_, _) => Err(ContractInputError::MixedInput),
+        (0, true) => Err(ContractInputError::NoFiles),
+        (_, true) => Err(ContractInputError::SeveralDescriptorSets),
+        (_, false) => Err(ContractInputError::MixedInput),
     }
 }
 
@@ -127,9 +150,14 @@ fn is_proto_source(path: &Path) -> bool {
 
 /// Compiles `.proto` sources with their imports resolved against `proto_paths`.
 fn compiled(sources: &[PathBuf], proto_paths: &[PathBuf]) -> Result<Bytes, ContractInputError> {
-    let compiled = protox::compile(sources, proto_paths)
-        .map_err(|error| ContractInputError::Uncompilable(error.to_string()))?;
-    Ok(Bytes::from(compiled.encode_to_vec()))
+    let uncompilable = |error: protox::Error| ContractInputError::Uncompilable(error.to_string());
+    let mut compiler = protox::Compiler::new(proto_paths).map_err(uncompilable)?;
+    compiler
+        .include_source_info(true)
+        .include_imports(true)
+        .open_files(sources)
+        .map_err(uncompilable)?;
+    Ok(Bytes::from(compiler.encode_file_descriptor_set()))
 }
 
 /// The body the Admin API reads a contract upload from.
@@ -142,33 +170,55 @@ fn upload(package: &str, descriptor_set: &Bytes, mode: PushMode) -> Value {
 }
 
 /// What a cluster made of the contract, or every problem it found with it.
-fn accepted(status: u16, answered: &Value) -> Result<String, ContractRefused> {
-    let accepted = answered.get("ok").and_then(Value::as_bool);
-    if accepted != Some(true) && status >= 400 {
-        let problems: Vec<String> = answered
-            .get("errors")
-            .and_then(Value::as_array)
-            .map_or_else(Vec::new, |errors| errors.iter().map(problem).collect());
-        if problems.is_empty() {
-            return Err(ContractRefused::Unexpected {
-                status,
-                body: answered.to_string(),
-            });
-        }
-        return Err(ContractRefused::Reported(Problems(problems)));
-    }
+///
+/// Only an `ok` answer with a success status and a content hash is an acceptance; anything else that
+/// reports no problem is not understood, whatever it claims.
+fn accepted(status: u16, answered: &Value) -> Result<ContractAnswer, ContractRefused> {
+    let ok = answered.get("ok").and_then(Value::as_bool);
     let hash = answered
         .get("content_hash")
         .and_then(Value::as_str)
-        .unwrap_or_default();
-    let summary = answered
-        .get("diff_summary")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    match answered.get("revision").and_then(Value::as_u64) {
-        Some(revision) => Ok(format!("revision {revision} ({hash}): {summary}")),
-        None => Ok(format!("{hash}: {summary}")),
+        .filter(|hash| !hash.is_empty());
+    if let (Some(true), true, Some(hash)) = (ok, (200..300).contains(&status), hash) {
+        let summary = answered
+            .get("diff_summary")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let line = match answered.get("revision").and_then(Value::as_u64) {
+            Some(revision) => format!("revision {revision} ({hash}): {summary}"),
+            None => format!("{hash}: {summary}"),
+        };
+        return Ok(ContractAnswer {
+            line,
+            warnings: warnings_of(answered),
+        });
     }
+    let problems: Vec<String> = match ok {
+        Some(true) => Vec::new(),
+        Some(false) | None => answered
+            .get("errors")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |errors| errors.iter().map(problem).collect()),
+    };
+    if problems.is_empty() {
+        return Err(ContractRefused::Unexpected {
+            status,
+            body: answered.to_string(),
+        });
+    }
+    Err(ContractRefused::Reported(Problems(problems)))
+}
+
+fn warnings_of(answered: &Value) -> Vec<String> {
+    answered
+        .get("warnings")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |warnings| {
+            warnings
+                .iter()
+                .map(|warning| format!("warning: {}", problem(warning)))
+                .collect()
+        })
 }
 
 fn problem(reported: &Value) -> String {
@@ -202,7 +252,7 @@ pub async fn offline(
     package: &str,
     descriptor_set: &Bytes,
     secrets: &SecretSource<'_>,
-) -> Result<String, ContractRefused> {
+) -> Result<ContractAnswer, ContractRefused> {
     let checked = config_check::checked(config, Secrets::Skip, secrets)?;
     let rules = Arc::new(ContractRules::new(
         checked.policy,
@@ -225,11 +275,28 @@ pub async fn offline(
             },
         )
         .await?;
-    Ok(format!(
-        "{}: {}",
-        report.content_hash.as_str(),
-        report.change_summary()
-    ))
+    Ok(ContractAnswer {
+        line: format!(
+            "{}: {}",
+            report.content_hash.as_str(),
+            report.change_summary()
+        ),
+        warnings: report
+            .warning_problems()
+            .iter()
+            .map(|warning| {
+                format!(
+                    "warning: {}: {}: {}",
+                    warning.path, warning.code, warning.message
+                )
+            })
+            .collect(),
+    })
+}
+
+/// The cluster a run reaches.
+pub fn control_url(args: &ContractArgs) -> Result<&str, ContractRefused> {
+    args.control.as_deref().ok_or(ContractRefused::NoControl)
 }
 
 /// Calls the Admin API of the cluster at `url`.
@@ -240,7 +307,7 @@ pub async fn through_control(
     descriptor_set: &Bytes,
     mode: PushMode,
     token: &str,
-) -> Result<String, ContractRefused> {
+) -> Result<ContractAnswer, ContractRefused> {
     let endpoint_url = format!("{}{}", url.trim_end_matches('/'), endpoint.path());
     let answered = reqwest::Client::new()
         .post(&endpoint_url)
