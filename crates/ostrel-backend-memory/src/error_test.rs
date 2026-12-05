@@ -76,10 +76,7 @@ fn an_unsupported_feature_is_an_internal_backend_error_that_is_not_retried() {
 #[test]
 fn unsupported_names_the_feature() {
     let named = [
-        (UnsupportedFeature::Dedup, "deduplication"),
-        (UnsupportedFeature::ExactQuotas, "EXACT-mode quotas"),
         (UnsupportedFeature::Broadcast, "Broadcast dispatch"),
-        (UnsupportedFeature::AvoidSession, "avoid_session"),
         (UnsupportedFeature::Retries, "retries and redelivery"),
         (
             UnsupportedFeature::Waiting,

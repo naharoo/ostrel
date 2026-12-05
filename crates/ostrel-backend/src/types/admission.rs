@@ -15,10 +15,7 @@ use super::quota::{QuotaTerms, QuotaTermsError};
 /// A feature a call, dispatch or transition may ask for that an adapter does not support yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsupportedFeature {
-    Dedup,
-    ExactQuotas,
     Broadcast,
-    AvoidSession,
     Retries,
     Waiting,
     Streams,
@@ -28,10 +25,7 @@ pub enum UnsupportedFeature {
 impl std::fmt::Display for UnsupportedFeature {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Dedup => "deduplication",
-            Self::ExactQuotas => "EXACT-mode quotas",
             Self::Broadcast => "Broadcast dispatch",
-            Self::AvoidSession => "avoid_session",
             Self::Retries => "retries and redelivery",
             Self::Waiting => "waiting for a live registration",
             Self::Streams => "streams",

@@ -232,7 +232,7 @@ fn connect_failures_say_what_went_wrong() {
 #[test]
 fn a_feature_beyond_the_core_loop_is_an_internal_error_naming_it() {
     let error = BackendError::from(RedisBackendError::Unsupported {
-        feature: UnsupportedFeature::Dedup,
+        feature: UnsupportedFeature::Streams,
     });
 
     let BackendError::Internal { source } = &error else {
@@ -240,17 +240,14 @@ fn a_feature_beyond_the_core_loop_is_an_internal_error_naming_it() {
     };
     assert_eq!(
         source.to_string(),
-        "the Redis backend does not support deduplication yet"
+        "the Redis backend does not support streams yet"
     );
 }
 
 #[test]
 fn every_unsupported_feature_has_its_name() {
     let names = [
-        (UnsupportedFeature::Dedup, "deduplication"),
-        (UnsupportedFeature::ExactQuotas, "EXACT-mode quotas"),
         (UnsupportedFeature::Broadcast, "Broadcast dispatch"),
-        (UnsupportedFeature::AvoidSession, "avoid_session"),
         (UnsupportedFeature::Retries, "retries and redelivery"),
         (
             UnsupportedFeature::Waiting,

@@ -326,9 +326,9 @@ fn an_unsupported_feature_says_which_call_needs_it() {
     let call = call();
 
     assert_eq!(
-        unsupported(&call, UnsupportedFeature::Dedup).to_string(),
+        unsupported(&call, UnsupportedFeature::Retries).to_string(),
         format!(
-            "call {} needs deduplication, which the Backend does not support yet",
+            "call {} needs retries and redelivery, which the Backend does not support yet",
             call.call_id
         )
     );
@@ -354,7 +354,7 @@ fn an_unsupported_feature_is_an_internal_error_naming_it() {
 
     let backend_error = BackendError::from(AdmitCallError::Snapshot(unsupported(
         &call,
-        UnsupportedFeature::ExactQuotas,
+        UnsupportedFeature::Broadcast,
     )));
 
     let BackendError::Internal { source } = &backend_error else {
@@ -363,7 +363,7 @@ fn an_unsupported_feature_is_an_internal_error_naming_it() {
     assert_eq!(
         source.downcast_ref::<MemoryBackendError>(),
         Some(&MemoryBackendError::Unsupported {
-            feature: UnsupportedFeature::ExactQuotas
+            feature: UnsupportedFeature::Broadcast
         })
     );
 }
