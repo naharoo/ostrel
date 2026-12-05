@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::future::{Future, IntoFuture};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -353,16 +354,33 @@ async fn stopping_a_responder_that_could_not_register_answers_why_it_ended() -> 
     Ok(())
 }
 
+async fn node_labels_of_scrape(node: &Node) -> Result<BTreeSet<String>, Box<dyn Error>> {
+    let scraped = reqwest::get(format!("http://{}/metrics", node.ports().ops)).await?;
+    assert_eq!(scraped.status().as_u16(), 200);
+    let text = scraped.text().await?;
+    assert!(text.contains("ostrel_build_info"), "{text}");
+    Ok(text
+        .split("node=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('"'))
+        .map(|(id, _)| id.to_owned())
+        .collect())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_nodes_in_one_process_each_serve_their_own_metrics() -> TestResult {
     let (first, second) = tokio::join!(Node::start(), Node::start());
     let (first, second) = (first?, second?);
 
-    for node in [&first, &second] {
-        let scraped = reqwest::get(format!("http://{}/metrics", node.ports().ops)).await?;
-        assert_eq!(scraped.status().as_u16(), 200);
-        assert!(scraped.text().await?.contains("ostrel_build_info"));
-    }
+    let first_ids = node_labels_of_scrape(&first).await?;
+    let second_ids = node_labels_of_scrape(&second).await?;
+
+    assert_eq!(
+        (first_ids.len(), second_ids.len()),
+        (1, 1),
+        "each scrape carries exactly one node: {first_ids:?} and {second_ids:?}"
+    );
+    assert_ne!(first_ids, second_ids);
     first.shutdown().await?;
     second.shutdown().await?;
     Ok(())
