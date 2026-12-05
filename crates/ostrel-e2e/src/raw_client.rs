@@ -165,7 +165,7 @@ impl RawClient {
 }
 
 /// The frames a scenario writes, as the request stream of the rpc.
-struct Frames<T>(mpsc::Receiver<T>);
+pub(crate) struct Frames<T>(pub(crate) mpsc::Receiver<T>);
 
 impl<T> Stream for Frames<T> {
     type Item = T;

@@ -1,14 +1,16 @@
 //! A relay that counts the frames of a stream and swallows exactly the one a scenario names.
 
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
-use ostrel_e2e::raw_client::{RawClient, call_header};
+use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
 use ostrel_e2e::wait::GRACE;
+use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     GetCallRequest, InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode,
     invoke_client_frame, invoke_server_frame,
 };
 use ostrel_testkit::billing_contract::{Invoices, pb as billing};
 use prost::Message as _;
+use tonic::Code;
 
 use crate::support::{Test, cluster_serving_contracts};
 
@@ -52,7 +54,7 @@ async fn the_relay_counts_the_frames_of_a_call_and_swallows_the_one_a_scenario_n
     let sdk = cluster.client(0).await?;
     cluster.until_serving(&sdk).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
-    let through = RawClient::connect(&relay.endpoint(), "e2e-client", "e2e-secret").await?;
+    let through = RawClient::with_token(&relay.endpoint(), cluster.raw_client(0).await?.token())?;
     relay.swallow_next(Rpc::Invoke, Direction::ToClient, "Accepted")?;
 
     let mut first = through.invoke();
@@ -76,17 +78,19 @@ async fn the_relay_counts_the_frames_of_a_call_and_swallows_the_one_a_scenario_n
 async fn the_relay_passes_a_unary_rpc_and_counts_its_request_and_its_response() -> Test {
     let cluster = cluster_serving_contracts(1).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
-    let through = RawClient::connect(&relay.endpoint(), "e2e-client", "e2e-secret").await?;
+    let through = RawClient::with_token(&relay.endpoint(), cluster.raw_client(0).await?.token())?;
 
     let read = through
         .get_call(GetCallRequest {
-            call_id: "no-such-call".to_owned(),
+            call_id: CallId::generate().to_string(),
             ..GetCallRequest::default()
         })
         .await;
 
-    let refusal = read.err().map(|error| error.to_string()).unwrap_or_default();
-    assert!(refusal.contains("NotFound"), "{refusal}");
+    let Err(RawError::Status(status)) = read else {
+        return Err(format!("the read answered {read:?}").into());
+    };
+    assert_eq!(status.code(), Code::NotFound);
     assert_eq!(relay.count(Rpc::GetCall, Direction::ToNode, "Request")?, 1);
     assert_eq!(relay.count(Rpc::GetCall, Direction::ToClient, "Response")?, 0);
     Ok(())
@@ -102,7 +106,10 @@ async fn a_stream_through_the_relay_ends_with_the_status_the_node_refused_it_wit
     call.send(header("relay-3")).await?;
     let refused = call.next(GRACE).await;
 
-    let refusal = refused.err().map(|error| error.to_string()).unwrap_or_default();
-    assert!(refusal.contains("Unauthenticated"), "{refusal}");
+    let Err(RawError::Status(status)) = refused else {
+        return Err(format!("the stream answered {refused:?}").into());
+    };
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(status.message(), "the client access token is not valid");
     Ok(())
 }
