@@ -210,3 +210,11 @@ Rules:
 | **Item** | One message on a stream channel, numbered by a contiguous `seq` starting at 1 per direction. |
 | **Half-close** | One side ending its sending direction of a stream (an `END` marker on its channel). |
 | **Drain** | Graceful shutdown of a node (or a responder SDK): stop accepting work, move clients elsewhere, then exit. |
+
+## Observability
+
+| Term | Definition |
+|---|---|
+| **Call context** | The fields a node's log line carries while the node works on a call (`trace_id`, `call_id`, `op`, `group`, `attempt`, `client_id`, `tenant`, `outcome`), set by the `call` span; `CallLogContext` in code. |
+| **Metered Backend** | The Backend of a node wrapped so that every method call is timed and counted and the end of an attempt or of a call is measured once the transition that made it applied; `MeteredBackend` in code. |
+| **Scrape** | A read of `/metrics` on the ops port. A gauge that is sampled rather than measured along the way, such as the invalid ops of the registry, is read at it. |
