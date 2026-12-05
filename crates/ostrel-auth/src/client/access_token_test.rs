@@ -177,7 +177,7 @@ fn issue_reports_the_lifetime_of_the_token() {
 }
 
 #[test]
-fn issue_counts_whole_seconds_from_the_start_of_the_current_second() {
+fn issue_stamps_the_start_of_the_current_second_and_counts_the_lifetime_from_the_next_whole_one() {
     let issued = issue_at(
         &tokens(),
         &billing_registry(),
@@ -185,8 +185,8 @@ fn issue_counts_whole_seconds_from_the_start_of_the_current_second() {
     );
     let written = decode_part(issued.token.expose(), 1);
     assert_eq!(written["iat"], json!(NOW));
-    assert_eq!(written["exp"], json!(NOW + 900));
-    assert_eq!(issued.expires_at, at(NOW + 900));
+    assert_eq!(written["exp"], json!(NOW + 901));
+    assert_eq!(issued.expires_at, at(NOW + 901));
 }
 
 #[test]
