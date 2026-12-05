@@ -344,6 +344,43 @@ service Orders {
 }
 
 #[test]
+fn a_key_field_whose_rust_name_is_a_keyword_is_read_as_one() {
+    assert_declares(
+        &orders_stub(
+            r#"
+message CreateOrderRequest { string type = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "type" } };
+  }
+}
+"#,
+        ),
+        "            if self.request.r#type.is_empty() {",
+    );
+}
+
+#[test]
+fn a_key_field_path_through_a_keyword_named_message_field_is_read_as_one() {
+    assert_declares(
+        &orders_stub(
+            r#"
+message Line { string type = 1; }
+message CreateOrderRequest { Line move = 1; }
+message M {}
+service Orders {
+  rpc Create(CreateOrderRequest) returns (M) {
+    option (ostrel.op) = { idempotency: { key_field: "move.type" } };
+  }
+}
+"#,
+        ),
+        "            if self.request.r#move.as_ref().is_none_or(|r#move| r#move.r#type.is_empty()) {",
+    );
+}
+
+#[test]
 fn an_integer_key_field_is_empty_when_it_is_zero() {
     assert_declares(
         &orders_stub(
