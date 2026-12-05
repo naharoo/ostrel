@@ -492,7 +492,7 @@ fn a_listed_registration_without_a_session_is_unexpected() {
     let Value::Array(mut row) = listed_row(REG_A, &[]) else {
         unreachable!()
     };
-    row[1] = text("");
+    row[2] = text("");
 
     let error = listing
         .page(Value::Array(vec![Value::Array(row)]))

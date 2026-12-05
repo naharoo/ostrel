@@ -1,3 +1,79 @@
+//! What a script reports it made: whether it made its change or found it made, the states the call and its
+//! attempts left and entered, and the outcomes they ended with. Scripts reply with it in the same step as the
+//! transition, so it never costs a second read.
+
+use ostrel_backend::Result;
+use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, Made, Moved};
+use ostrel_proto::identifiers::{AttemptRef, CallId};
+
+use crate::call_record::{state, text_value};
+use crate::outcomes::{call_outcome, read_outcome};
+use crate::reply::Fields;
+
+/// Reads the next field of `reply` as `made, left, entered, [call outcome], [[branch, attempt, left, entered,
+/// [outcome]]…]`, an empty array being an outcome the call or attempt does not have yet.
+pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
+    let mut row = reply.nested()?;
+    let made = made(&mut row)?;
+    let left = state(&mut row)?;
+    let entered = state(&mut row)?;
+    let outcome = call_outcome(row.nested()?, &call_id.to_string())?;
+    let attempts = row
+        .nested()?
+        .rows()?
+        .into_iter()
+        .map(|attempt| attempt_move(attempt, call_id))
+        .collect::<Result<Vec<_>>>()?;
+    row.finish()?;
+    Ok(Moved {
+        made,
+        call: CallMove {
+            left,
+            entered,
+            outcome,
+        },
+        attempts,
+    })
+}
+
+fn made(row: &mut Fields) -> Result<Made> {
+    let tag = row.text()?;
+    match tag.as_str() {
+        "new" => Ok(Made::New),
+        "replay" => Ok(Made::Replay),
+        _ => Err(row.unknown_tag(&tag)),
+    }
+}
+
+fn attempt_move(mut row: Fields, call_id: CallId) -> Result<AttemptMove> {
+    let branch = row.parse()?;
+    let attempt = row.attempt_number()?;
+    let left = phase(&mut row)?;
+    let entered = phase(&mut row)?;
+    let outcome = read_outcome(row.nested()?)?;
+    row.finish()?;
+    Ok(AttemptMove {
+        attempt: AttemptRef {
+            call_id,
+            branch,
+            attempt,
+        },
+        left,
+        entered,
+        outcome,
+    })
+}
+
+fn phase(row: &mut Fields) -> Result<AttemptPhase> {
+    let name = row.text()?;
+    match name.as_str() {
+        "RUNNING" => Ok(AttemptPhase::Running),
+        "STOPPING" => Ok(AttemptPhase::Stopping),
+        "ENDED" => Ok(AttemptPhase::Ended),
+        _ => Err(row.unexpected("an attempt phase", &text_value(&name))),
+    }
+}
+
 #[cfg(test)]
 #[path = "moved_test.rs"]
 mod moved_test;

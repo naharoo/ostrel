@@ -632,6 +632,7 @@ async fn register_stores_the_registration_its_members_entries_and_its_listing_en
         BTreeMap::from([
             ("advertised_credits".to_owned(), "4".to_owned()),
             ("capacity".to_owned(), "4".to_owned()),
+            ("client".to_owned(), "client-a".to_owned()),
             ("expires_at".to_owned(), expires_at.to_string()),
             ("group".to_owned(), "blue".to_owned()),
             ("labels".to_owned(), r#"{"zone":"a"}"#.to_owned()),
@@ -655,6 +656,50 @@ async fn register_stores_the_registration_its_members_entries_and_its_listing_en
     assert_eq!(
         expire_time_millis(&redis, &reg_key).await,
         (expires_at + 999) / 1_000
+    );
+}
+
+#[tokio::test]
+async fn a_registration_written_without_an_owner_goes_to_the_first_client_that_re_binds_it() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("blue");
+    let reg_key = format!("test:reg:{}", r.reg_id);
+    backend.register(r.clone()).await.unwrap();
+    redis
+        .admin()
+        .await
+        .hdel::<_, _, ()>(&reg_key, "client")
+        .await
+        .unwrap();
+    let listed = backend
+        .registrations(
+            RegFilter::default(),
+            Page {
+                after: None,
+                limit: NonZeroU32::new(10).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed.items[0].registration.client_id, "");
+
+    let adopted = Registration {
+        client_id: "client-b".to_owned(),
+        ..r.clone()
+    };
+    backend.register(adopted.clone()).await.unwrap();
+
+    assert_eq!(text_hash(&redis, &reg_key).await["client"], "client-b");
+    let taken = backend
+        .register(Registration {
+            client_id: "client-c".to_owned(),
+            ..r
+        })
+        .await;
+    assert!(
+        matches!(taken, Err(BackendError::Conflict { .. })),
+        "{taken:?}"
     );
 }
 

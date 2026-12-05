@@ -5,6 +5,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use redis::Value;
 
 use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::moved::moved;
 use crate::outcomes::{DecidedOutcome, DecidedOutcomeError};
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
@@ -128,6 +129,31 @@ impl Resolving {
             .text(self.stop_reason().unwrap_or(""))
     }
 
+    fn call_id(&self) -> CallId {
+        match &self.0 {
+            Resolution::Deadline(call_id) | Resolution::FailCall(call_id, _) => *call_id,
+            Resolution::AttemptLost(attempt)
+            | Resolution::StopGraceEnded(attempt)
+            | Resolution::FailAttempt(attempt, _)
+            | Resolution::AttemptTimedOut(attempt, _)
+            | Resolution::ProgressMissed(attempt, _)
+            | Resolution::QueueExpired(attempt, _) => attempt.call_id,
+        }
+    }
+
+    /// Reads the `resolve` script's reply: `applied` with what it moved, or `stale`.
+    pub(crate) fn transition(&self, reply: Value) -> Result<Transition> {
+        let mut reply = Fields::new(ScriptName::Resolve, reply)?;
+        let tag = reply.text()?;
+        let transition = match tag.as_str() {
+            "applied" => Transition::Applied(moved(&mut reply, self.call_id())?),
+            "stale" => Transition::Stale,
+            _ => return Err(reply.unknown_tag(&tag)),
+        };
+        reply.finish()?;
+        Ok(transition)
+    }
+
     /// The code and details of the outcome the resolution brings; a stop grace's is the pending outcome.
     fn outcome(&self) -> (Option<OutcomeCode>, &[u8]) {
         match &self.0 {
@@ -168,19 +194,6 @@ impl Resolving {
             | Resolution::QueueExpired(..) => None,
         }
     }
-}
-
-/// Reads the `resolve` script's reply: `applied` or `stale`.
-pub(crate) fn transition(reply: Value) -> Result<Transition> {
-    let mut reply = Fields::new(ScriptName::Resolve, reply)?;
-    let tag = reply.text()?;
-    let transition = match tag.as_str() {
-        "applied" => Transition::Applied,
-        "stale" => Transition::Stale,
-        _ => return Err(reply.unknown_tag(&tag)),
-    };
-    reply.finish()?;
-    Ok(transition)
 }
 
 /// The reasons the Redis Backend applies.

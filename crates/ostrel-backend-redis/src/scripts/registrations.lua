@@ -14,7 +14,7 @@ end
 -- The listing row of a live registration matching the filter, else nil.
 local function listed(reg_id)
   local stored = redis.call('HMGET', keys.reg(reg_id), 'session', 'node', 'group', 'ops', 'capacity',
-    'advertised_credits', 'labels', 'lease_ttl', 'expires_at')
+    'advertised_credits', 'labels', 'lease_ttl', 'expires_at', 'client')
   if not stored[1] or tonumber(stored[9]) <= now then
     return nil
   end
@@ -30,8 +30,8 @@ local function listed(reg_id)
     table.insert(labels, name)
     table.insert(labels, value)
   end
-  return {reg_id, stored[1], stored[2], stored[3], ops, tonumber(stored[5]), tonumber(stored[6]), labels,
-    tonumber(stored[8]), tonumber(stored[9])}
+  return {reg_id, stored[10] or '', stored[1], stored[2], stored[3], ops, tonumber(stored[5]), tonumber(stored[6]),
+    labels, tonumber(stored[8]), tonumber(stored[9])}
 end
 
 local start = '-'

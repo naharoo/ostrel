@@ -4,6 +4,7 @@ use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, Ts};
 use redis::Value;
 
 use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::moved::moved;
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
 use crate::ttl::is_within_time_range;
@@ -105,15 +106,11 @@ impl Dispatching {
             .text(self.queue_expires_at)
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "a dispatch's reply is read only through the dispatch that sent it, never as another script's"
-    )]
     pub(crate) fn transition(&self, reply: Value) -> Result<Transition> {
         let mut reply = Fields::new(ScriptName::Dispatch, reply)?;
         let tag = reply.text()?;
         let transition = match tag.as_str() {
-            "applied" => Transition::Applied,
+            "applied" => Transition::Applied(moved(&mut reply, self.call_id)?),
             "stale" => Transition::Stale,
             _ => return Err(reply.unknown_tag(&tag)),
         };

@@ -311,6 +311,8 @@ local function complete_call(call, attempts, source, won, now, payload)
   redis.call('ZREM', keys.calls_active(), call.id)
   redis.call('ZADD', keys.calls_done(), now, call.id)
   publish_call_changed(call.id, 'COMPLETED')
+  call.state = 'COMPLETED'
+  call.outcome = outcome
   return outcome
 end
 
@@ -369,4 +371,64 @@ local function stop_live_attempts(call, attempts, reason, now)
     end
   end
   publish_call_changed(call.id, 'RUNNING')
+end
+
+-- Where a claimed attempt is in its life: RUNNING, STOPPING or ENDED.
+local function attempt_phase(attempt)
+  if attempt.record.ended_at then
+    return 'ENDED'
+  end
+  if attempt.record.stopping then
+    return 'STOPPING'
+  end
+  return 'RUNNING'
+end
+
+-- The state of a call and the phase of each of its attempts, taken before a transition so that `moved_since` can
+-- tell what it moved.
+local function observe(call, attempts)
+  local phases = {}
+  for _, attempt in ipairs(attempts) do
+    phases[attempt.number] = attempt_phase(attempt)
+  end
+  return {state = call.state, phases = phases}
+end
+
+local function attempt_move_row(attempt, left, entered)
+  local outcome = {}
+  if entered == 'ENDED' then
+    outcome = outcome_row(attempt.record.outcome)
+  end
+  return {UNICAST, attempt.number, left, entered, outcome}
+end
+
+-- `made`, the call's state before and after, its outcome and the attempts that moved, as the adapter reads them.
+-- The call is read from `call`, which `complete_call` keeps true: a completed call may be gone from Redis already.
+local function move_row(made, left, call, attempts_moved)
+  return {made, left, call.state, outcome_row(call.outcome), attempts_moved}
+end
+
+-- What a transition made of the call since `before`: its state and outcome and each attempt whose phase changed.
+local function moved_since(call, attempts, before)
+  local moves = {}
+  for _, attempt in ipairs(attempts) do
+    local left, entered = before.phases[attempt.number], attempt_phase(attempt)
+    if left and left ~= entered then
+      table.insert(moves, attempt_move_row(attempt, left, entered))
+    end
+  end
+  return move_row('new', before.state, call, moves)
+end
+
+-- What a request reports that found its transition made already: the call and the attempts `involved` selects
+-- stand where they are.
+local function replayed(call, attempts, involved)
+  local moves = {}
+  for _, attempt in ipairs(attempts) do
+    if involved(attempt) then
+      local phase = attempt_phase(attempt)
+      table.insert(moves, attempt_move_row(attempt, phase, phase))
+    end
+  end
+  return move_row('replay', call.state, call, moves)
 end

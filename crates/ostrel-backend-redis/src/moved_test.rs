@@ -1,6 +1,8 @@
+use ostrel_backend::BackendError;
 use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use redis::Value;
 
 use super::*;
 use crate::error::RedisBackendError;

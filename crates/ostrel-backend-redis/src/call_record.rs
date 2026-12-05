@@ -87,7 +87,7 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
     }
 }
 
-fn state(fields: &mut Fields) -> Result<CallState> {
+pub(crate) fn state(fields: &mut Fields) -> Result<CallState> {
     let name = fields.text()?;
     call_state(&name).ok_or_else(|| fields.unexpected("a call state", &text_value(&name)))
 }
@@ -209,7 +209,7 @@ fn optional_ts(mut fields: Fields) -> Result<Option<Ts>> {
     Ok(Some(at))
 }
 
-fn text_value(text: &str) -> Value {
+pub(crate) fn text_value(text: &str) -> Value {
     Value::BulkString(text.as_bytes().to_vec())
 }
 
