@@ -616,7 +616,8 @@ async fn a_pass_that_found_nothing_due_counts_nothing() {
 }
 
 #[tokio::test]
-async fn a_replayed_result_is_measured_again_because_the_port_does_not_say_it_was_a_replay() {
+async fn known_limitation_a_replayed_result_is_counted_again_because_the_port_does_not_say_it_was_a_replay()
+ {
     let world = world().await;
     let attempt = running(&world).await;
     world
