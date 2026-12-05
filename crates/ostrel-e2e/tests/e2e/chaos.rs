@@ -9,6 +9,7 @@ use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use crate::support::{Test, accepted, cluster_serving_contracts, invoice_of, issue_call};
 
 const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_nodes_of_both_the_caller_and_the_responder_die_and_a_third_node_carries_the_one_result()
@@ -34,5 +35,23 @@ async fn the_nodes_of_both_the_caller_and_the_responder_die_and_a_third_node_car
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
     assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_that_resumed_on_another_node_is_given_the_calls_made_after_it_resumed() -> Test {
+    let mut cluster = cluster_serving_contracts(3).await?;
+    let in_front_of_responder = Proxy::start(vec![cluster.data_address(1)]).await?;
+    let responder = cluster.responder_at(&in_front_of_responder.endpoint(), "warehouse", 4)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+
+    cluster.nodes[1].kill().await?;
+    in_front_of_responder.point_at(vec![cluster.data_address(2)]);
+    cluster.until_serving(&caller).await?;
+
+    let completion = caller.call(issue_call("after-resume", CALL_TIMEOUT)?).await;
+    assert_eq!(invoice_of(completion)?, invoice_number("after-resume"));
+    assert_eq!(responder.count("started after-resume"), 1);
     Ok(())
 }
