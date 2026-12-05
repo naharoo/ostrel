@@ -31,6 +31,7 @@ Rules:
 | **Registry** | Ostrel's built-in store and validator of contracts. |
 | **Data plane** | Everything involved in calls: listeners, call processing, backend. |
 | **Control plane** | Admin API, built-in UI, CLI (`ostrel ctl`) and MCP endpoint; served on the control port. |
+| **Dev node** | The node `ostrel dev` runs: no authentication, the in-memory Backend, loopback addresses only, and a banner that says so. Reachable only through that subcommand, never through config. |
 
 ## Configuration
 
