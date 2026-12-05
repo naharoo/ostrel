@@ -9,6 +9,7 @@ use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use super::calls::NewCall;
 use super::contracts::RevisionNumber;
 use super::dedup::DedupTerms;
+use super::group_limits::{GroupLimits, GroupLimitsError};
 use super::quota::{QuotaTerms, QuotaTermsError};
 
 /// A feature a call, dispatch or transition may ask for that an adapter does not support yet.
@@ -62,6 +63,8 @@ pub struct ValidatedCall {
     pub pinned_group: Option<GroupName>,
     /// The terms of the call's Dedup Record; none when the call claims no record.
     pub dedup: Option<DedupTerms>,
+    /// How many of the call's op may run in one group at once.
+    pub group_limits: GroupLimits,
 }
 
 /// The group a call's record says it is pinned to, parsed once; `None` when the record names none.
@@ -117,6 +120,13 @@ pub enum CallRecordError {
     },
     #[error("call {call_id} names quota {quota:?} twice for one key")]
     RepeatedQuota { call_id: CallId, quota: String },
+    #[error(
+        "the policy snapshot of call {call_id} has group limits that cannot be enforced: {error}"
+    )]
+    GroupLimits {
+        call_id: CallId,
+        error: GroupLimitsError,
+    },
     #[error("call {call_id} needs {feature}, which the Backend does not support yet")]
     Unsupported {
         call_id: CallId,
@@ -169,6 +179,8 @@ impl ValidatedCall {
         }
         check_supported(call, policy)?;
         let dedup = dedup_terms(call, policy)?;
+        let group_limits = GroupLimits::parse(policy.group_max_in_flight.as_ref())
+            .map_err(|error| CallRecordError::GroupLimits { call_id, error })?;
         let quotas = quota_terms(call)?;
         let attempt_timeout = timer(policy.attempt_timeout_ms)
             .map_err(|_zero| CallRecordError::ZeroAttemptTimeout { call_id })?;
@@ -192,6 +204,7 @@ impl ValidatedCall {
             quotas,
             pinned_group: group,
             dedup,
+            group_limits,
         })
     }
 }
@@ -220,13 +233,6 @@ fn check_supported(
     let unsupported = |feature| CallRecordError::Unsupported { call_id, feature };
     if policy.dispatch == i32::from(Dispatch::Broadcast) {
         return Err(unsupported(UnsupportedFeature::Broadcast));
-    }
-    let limits_groups = policy
-        .group_max_in_flight
-        .as_ref()
-        .is_some_and(|limits| limits.default_limit.is_some() || !limits.per_group.is_empty());
-    if limits_groups {
-        return Err(unsupported(UnsupportedFeature::GroupMaxInFlight));
     }
     Ok(())
 }

@@ -7,7 +7,8 @@ use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, CallFilter, CallRecord, CallRecordError, CallState, CallSummary, Cursor,
-    DispatchSpec, Invocation, Moved, NewCall, Page, Paged, StoredResult, Target,
+    DispatchSpec, Invocation, Moved, NewCall, Page, Paged, QueueGroup, StoredResult, Target,
+    check_time_range,
 };
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -19,7 +20,7 @@ use super::outcomes::of_code;
 use super::queues::QueuedInvocation;
 use super::stored_call::{Observed, StoredCall};
 use super::sweep::{batch_size, count};
-use crate::error::{MemoryBackendError, UnsupportedFeature};
+use crate::error::MemoryBackendError;
 
 /// Call records with their branches and attempts. Every call is unicast: Broadcast is refused at admission.
 #[derive(Debug, Default)]
@@ -65,24 +66,19 @@ pub(crate) enum QueueCallError {
     BroadcastBranch { call_id: CallId, branch: Branch },
     #[error("call {call_id} is unicast: it takes no Collect Policy")]
     Collect { call_id: CallId },
-    #[error("call {call_id} needs {feature}, which the memory backend does not support yet")]
-    Unsupported {
+    #[error(
+        "the queue expiry {queue_expires_at} of call {call_id} is beyond the backend time range"
+    )]
+    QueueExpiryBeyondRange {
         call_id: CallId,
-        feature: UnsupportedFeature,
+        queue_expires_at: Ts,
     },
 }
 
 impl From<QueueCallError> for BackendError {
     fn from(error: QueueCallError) -> Self {
-        match error {
-            QueueCallError::Unsupported { feature, .. } => {
-                MemoryBackendError::Unsupported { feature }.into()
-            }
-            QueueCallError::BroadcastTarget { .. }
-            | QueueCallError::BroadcastBranch { .. }
-            | QueueCallError::Collect { .. } => Self::Invalid {
-                detail: error.to_string(),
-            },
+        Self::Invalid {
+            detail: error.to_string(),
         }
     }
 }
@@ -136,6 +132,22 @@ impl CallsState {
     pub(crate) fn holds_slot(&self, call_id: &CallId, now: Ts) -> bool {
         self.live(call_id, now)
             .is_some_and(|stored| !stored.state().is_terminal())
+    }
+
+    /// Whether an attempt still holds its place in its group: its call exists, and the attempt has not ended and
+    /// its lease has not passed.
+    pub(crate) fn holds_group_place(&self, attempt_ref: &AttemptRef, now: Ts) -> bool {
+        self.live(&attempt_ref.call_id, now)
+            .is_some_and(|stored| stored.holds_group_place(attempt_ref, now))
+    }
+
+    /// How many attempts of the call's op its policy lets `group` run at once, if it limits it.
+    pub(crate) fn group_limit(&self, call_id: &CallId, group: &GroupName) -> Option<NonZeroU32> {
+        self.calls
+            .get(call_id)?
+            .snapshot()
+            .group_limits
+            .limit_of(group)
     }
 
     /// What the completion of the call did to the Dedup Record it claimed, whether or not the call has expired.
@@ -338,23 +350,28 @@ fn cursor_after(call_id: CallId) -> Cursor {
     Cursor::try_from(call_id.to_string()).expect("a call id is never empty")
 }
 
-/// The group a dispatch queues a unicast call for, or why the dispatch cannot apply to one.
-fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<GroupName, QueueCallError> {
-    let unsupported = |feature| QueueCallError::Unsupported { call_id, feature };
+/// The queue a dispatch puts a unicast call in, or why the dispatch cannot apply to one.
+fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<QueueGroup, QueueCallError> {
     if spec.collect.is_some() {
         return Err(QueueCallError::Collect { call_id });
     }
+    check_time_range(spec.queue_expires_at).map_err(|beyond| {
+        QueueCallError::QueueExpiryBeyondRange {
+            call_id,
+            queue_expires_at: beyond.at,
+        }
+    })?;
     match &spec.target {
         Target::Group {
             branch: Branch::Unicast,
             group,
-        } => Ok(group.clone()),
+        } => Ok(QueueGroup::Group(group.clone())),
         Target::Group { branch, .. } => Err(QueueCallError::BroadcastBranch {
             call_id,
             branch: branch.clone(),
         }),
         Target::Broadcast { .. } => Err(QueueCallError::BroadcastTarget { call_id }),
-        Target::Unassigned { .. } => Err(unsupported(UnsupportedFeature::UnassignedQueue)),
+        Target::Unassigned { .. } => Ok(QueueGroup::Unassigned),
     }
 }
 

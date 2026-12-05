@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use bytes::Bytes;
+use ostrel_backend::types::MAX_BACKEND_TIME_MICROS;
 use ostrel_backend::types::{
     BranchRecord, CallFilter, CancelMark, CollectRule, Cursor, Page, StateFilter,
 };
@@ -194,7 +195,7 @@ fn queueing_an_admitted_call_makes_it_and_its_branch_queued_at_the_dispatched_at
         queued,
         Some(QueuedInvocation {
             op: create(),
-            group: group("default"),
+            group: QueueGroup::Group(group("default")),
             attempt_ref: attempt(call.call_id, 2),
         })
     );
@@ -282,53 +283,61 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
 }
 
 #[test]
-fn the_unassigned_queue_is_unsupported() {
+fn a_dispatch_to_the_unassigned_queue_queues_the_call_there() {
+    let mut calls = CallsState::default();
+    let call = admitted(&mut calls, ts(500));
+    let spec = DispatchSpec {
+        target: Target::Unassigned {
+            allowed_groups: None,
+        },
+        ..dispatch_to("default", ts(300))
+    };
+
+    assert_eq!(
+        calls.queue(&call.call_id, &spec),
+        Ok(Some(QueuedInvocation {
+            op: create(),
+            group: QueueGroup::Unassigned,
+            attempt_ref: attempt(call.call_id, 1),
+        }))
+    );
+    assert_eq!(
+        state_of(&calls, &call.call_id),
+        Some((CallState::Queued, vec![CallState::Queued]))
+    );
+}
+
+#[test]
+fn a_queue_expiry_beyond_the_time_range_is_invalid_and_leaves_the_call_admitted() {
     let mut calls = CallsState::default();
     let call = admitted(&mut calls, ts(500));
     let call_id = call.call_id;
-    let to_default = dispatch_to("default", ts(300));
-    let unsupported = [(
-        DispatchSpec {
-            target: Target::Unassigned {
-                allowed_groups: None,
-            },
-            ..to_default.clone()
-        },
-        UnsupportedFeature::UnassignedQueue,
-    )];
+    let beyond = ts(MAX_BACKEND_TIME_MICROS + 1);
+    let spec = dispatch_to("default", beyond);
 
-    for (spec, feature) in unsupported {
-        let error = calls.queue(&call_id, &spec).unwrap_err();
+    let error = calls.queue(&call_id, &spec).unwrap_err();
 
-        assert_eq!(error, QueueCallError::Unsupported { call_id, feature });
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "call {call_id} needs {feature}, which the memory backend does not support yet"
-            )
-        );
-        let BackendError::Internal { source } = BackendError::from(error) else {
-            panic!("an unsupported feature is an internal error");
-        };
-        assert_eq!(
-            source.downcast_ref::<MemoryBackendError>(),
-            Some(&MemoryBackendError::Unsupported { feature })
-        );
-    }
+    assert_eq!(
+        error,
+        QueueCallError::QueueExpiryBeyondRange {
+            call_id,
+            queue_expires_at: beyond
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("the queue expiry {beyond} of call {call_id} is beyond the backend time range")
+    );
+    assert!(matches!(
+        BackendError::from(error),
+        BackendError::Invalid { .. }
+    ));
     let unknown = CallId::generate();
     assert_eq!(
-        calls.queue(
-            &unknown,
-            &DispatchSpec {
-                target: Target::Unassigned {
-                    allowed_groups: None,
-                },
-                ..to_default
-            }
-        ),
-        Err(QueueCallError::Unsupported {
+        calls.queue(&unknown, &spec),
+        Err(QueueCallError::QueueExpiryBeyondRange {
             call_id: unknown,
-            feature: UnsupportedFeature::UnassignedQueue
+            queue_expires_at: beyond
         }),
         "the dispatch is checked before the call is looked up"
     );
@@ -481,7 +490,7 @@ fn the_deadline_completes_a_queued_call_after_its_unclaimed_attempt_and_hands_ba
         effects.dequeued,
         Some(QueuedInvocation {
             op: create(),
-            group: group("default"),
+            group: QueueGroup::Group(group("default")),
             attempt_ref: attempt(call.call_id, 1),
         })
     );

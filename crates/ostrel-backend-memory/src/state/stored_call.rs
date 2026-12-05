@@ -2,7 +2,7 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
     CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef, Made,
-    Moved, NewCall, Next, RecordEffect, SessionId, StoppingMark, StoredResult,
+    Moved, NewCall, Next, QueueGroup, RecordEffect, SessionId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -76,7 +76,7 @@ pub(crate) enum Waited {
 /// The queue of the group a queued invocation waits in, and when its queue expiry comes.
 #[derive(Debug, Clone)]
 struct QueuePlace {
-    group: GroupName,
+    group: QueueGroup,
     expires_at: Ts,
 }
 
@@ -404,7 +404,7 @@ impl StoredCall {
     pub(crate) fn queue(
         &mut self,
         attempt: AttemptNumber,
-        group: GroupName,
+        group: QueueGroup,
         expires_at: Ts,
     ) -> QueuedInvocation {
         self.waiting = None;
@@ -431,6 +431,14 @@ impl StoredCall {
             CallState::Backoff => self.branch.current_attempt == attempt,
             CallState::Queued | CallState::Running | CallState::Completed => false,
         }
+    }
+
+    /// Whether the attempt is live and its lease has not passed by `now`, so that it counts against its group's
+    /// limit.
+    pub(crate) fn holds_group_place(&self, attempt_ref: &AttemptRef, now: Ts) -> bool {
+        self.attempt_index(attempt_ref)
+            .and_then(|index| self.attempts.get(index))
+            .is_some_and(|attempt| attempt.is_live() && attempt.record.lease_expires_at > now)
     }
 
     /// Whether a claimed attempt of the call has not ended, current or not.
@@ -552,7 +560,7 @@ impl StoredCall {
     ) {
         let attempt = following(self.branch.current_attempt);
         self.branch.redeliveries += 1;
-        let invocation = self.queue(attempt, group, queue_expires_at);
+        let invocation = self.queue(attempt, QueueGroup::Group(group), queue_expires_at);
         effects.enqueue = Some(Enqueue {
             invocation,
             expires_at: queue_expires_at,

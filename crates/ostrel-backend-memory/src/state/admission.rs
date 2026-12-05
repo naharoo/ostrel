@@ -1,6 +1,6 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Admission, DedupSpec, ExpiryKind, Made, NewCall};
-use ostrel_proto::identifiers::Ts;
+use ostrel_backend::types::{Admission, DedupSpec, ExpiryKind, Made, NewCall, check_time_range};
+use ostrel_proto::identifiers::{CallId, Ts};
 
 use super::State;
 use super::call_snapshot::CallSnapshot;
@@ -13,6 +13,8 @@ use super::time::{TtlError, expires_at};
 pub(crate) enum AdmitError {
     #[error(transparent)]
     Call(#[from] AdmitCallError),
+    #[error("the deadline {deadline} of call {call_id} is beyond the backend time range")]
+    DeadlineBeyondRange { call_id: CallId, deadline: Ts },
     #[error("the dispatch grace is unusable: {0}")]
     DispatchGrace(#[from] TtlError),
     #[error("the dedup window is unusable: {0}")]
@@ -23,7 +25,9 @@ impl From<AdmitError> for BackendError {
     fn from(error: AdmitError) -> Self {
         match error {
             AdmitError::Call(call) => call.into(),
-            AdmitError::DispatchGrace(_) | AdmitError::DedupWindow(_) => Self::Invalid {
+            AdmitError::DeadlineBeyondRange { .. }
+            | AdmitError::DispatchGrace(_)
+            | AdmitError::DedupWindow(_) => Self::Invalid {
                 detail: error.to_string(),
             },
         }
@@ -40,8 +44,12 @@ impl State {
     /// rate, and its concurrency quotas after, so only a new call takes a slot. A call that is throttled, or
     /// refused by any quota, consumes none of them and is stored nowhere.
     pub(crate) fn admit(&mut self, call: NewCall, now: Ts) -> Result<Admission, AdmitError> {
-        let dispatch_due = expires_at(now, call.dispatch_grace)?;
         let call_id = call.call_id;
+        check_time_range(call.deadline).map_err(|beyond| AdmitError::DeadlineBeyondRange {
+            call_id,
+            deadline: beyond.at,
+        })?;
+        let dispatch_due = expires_at(now, call.dispatch_grace)?;
         if self.calls.is_replay(&call, now)? {
             return Ok(Admission::Admitted {
                 call_id,

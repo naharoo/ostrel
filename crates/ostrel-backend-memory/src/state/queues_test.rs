@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use ostrel_proto::identifiers::CallId;
 
 use super::*;
@@ -14,7 +16,7 @@ fn ship() -> OpId {
 fn invocation(op: &OpId, group_name: &str) -> QueuedInvocation {
     QueuedInvocation {
         op: op.clone(),
-        group: group(group_name),
+        group: QueueGroup::Group(group(group_name)),
         attempt_ref: attempt(CallId::generate(), 1),
     }
 }
@@ -28,7 +30,7 @@ fn enqueued(queues: &mut QueuesState, of: &[(&OpId, &str)]) -> Vec<QueuedInvocat
     of.iter()
         .map(|(op, group_name)| {
             let added = invocation(op, group_name);
-            queues.enqueue(added.clone(), ts(100), None, ts(0));
+            queues.enqueue(added.clone(), ts(100), None, None, ts(0));
             added
         })
         .collect()
@@ -165,8 +167,8 @@ fn an_invocation_is_not_taken_once_its_queue_expiry_has_come_and_stays_queued() 
     let create = create();
     let expiring = invocation(&create, "default");
     let lasting = invocation(&create, "default");
-    queues.enqueue(expiring.clone(), ts(10), None, ts(0));
-    queues.enqueue(lasting.clone(), ts(20), None, ts(0));
+    queues.enqueue(expiring.clone(), ts(10), None, None, ts(0));
+    queues.enqueue(lasting.clone(), ts(20), None, None, ts(0));
 
     let at_expiry = queues.take(
         std::slice::from_ref(&create),
@@ -218,7 +220,13 @@ fn an_invocation_that_avoids_a_session_is_kept_from_it_for_one_second_and_never_
     let other = SessionId::try_from("s2").unwrap();
     let mut queues = QueuesState::default();
     let avoiding = invocation(&create(), "default");
-    queues.enqueue(avoiding.clone(), ts(5_000_000), Some(session()), ts(0));
+    queues.enqueue(
+        avoiding.clone(),
+        ts(5_000_000),
+        Some(session()),
+        None,
+        ts(0),
+    );
     let ops = [create()];
     let default = group("default");
 
@@ -233,10 +241,163 @@ fn an_invocation_that_avoids_a_session_is_kept_from_it_for_one_second_and_never_
         "another Session takes it at once"
     );
 
-    queues.enqueue(avoiding.clone(), ts(5_000_000), Some(session()), ts(0));
+    queues.enqueue(
+        avoiding.clone(),
+        ts(5_000_000),
+        Some(session()),
+        None,
+        ts(0),
+    );
     assert_eq!(
         queues.take(&ops, &default, &session(), max(1), ts(1_000_000)),
         vec![avoiding],
         "the avoided Session is allowed it once it is a second old"
     );
+}
+
+fn unassigned(op: &OpId) -> QueuedInvocation {
+    QueuedInvocation {
+        op: op.clone(),
+        group: QueueGroup::Unassigned,
+        attempt_ref: attempt(CallId::generate(), 1),
+    }
+}
+
+fn round(
+    queues: &mut QueuesState,
+    ops: &[OpId],
+    group_name: &str,
+    room: usize,
+    admits: impl Fn(&OpId, &AttemptRef) -> bool,
+) -> Vec<QueuedInvocation> {
+    let session = session();
+    let group = group(group_name);
+    let taker = Taker {
+        ops,
+        group: &group,
+        session: &session,
+        now: ts(0),
+    };
+    queues.take_round(&taker, room, admits)
+}
+
+#[test]
+fn an_unassigned_invocation_is_taken_by_whichever_group_asks_first_and_only_once() {
+    let mut queues = QueuesState::default();
+    let create = create();
+    let waiting = unassigned(&create);
+    queues.enqueue(waiting.clone(), ts(100), None, None, ts(0));
+
+    let first = round(
+        &mut queues,
+        std::slice::from_ref(&create),
+        "blue",
+        5,
+        |_, _| true,
+    );
+    let second = round(
+        &mut queues,
+        std::slice::from_ref(&create),
+        "green",
+        5,
+        |_, _| true,
+    );
+
+    assert_eq!(first, vec![waiting]);
+    assert_eq!(second, Vec::new());
+}
+
+#[test]
+fn a_group_queue_and_the_unassigned_queue_are_taken_oldest_first() {
+    let mut queues = QueuesState::default();
+    let create = create();
+    let older = unassigned(&create);
+    let newer = invocation(&create, "blue");
+    queues.enqueue(older.clone(), ts(100), None, None, ts(0));
+    queues.enqueue(newer.clone(), ts(100), None, None, ts(0));
+
+    let taken = queues.take(
+        std::slice::from_ref(&create),
+        &group("blue"),
+        &session(),
+        max(5),
+        ts(0),
+    );
+
+    assert_eq!(taken, vec![older, newer]);
+}
+
+#[test]
+fn an_unassigned_invocation_with_allowed_groups_is_taken_by_those_groups_only() {
+    let mut queues = QueuesState::default();
+    let create = create();
+    let preferred = unassigned(&create);
+    queues.enqueue(
+        preferred.clone(),
+        ts(100),
+        None,
+        Some(vec![group("blue"), group("green")]),
+        ts(0),
+    );
+
+    let red = round(
+        &mut queues,
+        std::slice::from_ref(&create),
+        "red",
+        5,
+        |_, _| true,
+    );
+    let green = round(
+        &mut queues,
+        std::slice::from_ref(&create),
+        "green",
+        5,
+        |_, _| true,
+    );
+
+    assert_eq!((red, green), (Vec::new(), vec![preferred]));
+}
+
+#[test]
+fn an_invocation_the_gate_refuses_stays_queued_and_the_next_one_it_accepts_is_taken() {
+    let mut queues = QueuesState::default();
+    let create = create();
+    let refused = invocation(&create, "blue");
+    let accepted = invocation(&create, "blue");
+    queues.enqueue(refused.clone(), ts(100), None, None, ts(0));
+    queues.enqueue(accepted.clone(), ts(100), None, None, ts(0));
+
+    let gated = round(
+        &mut queues,
+        std::slice::from_ref(&create),
+        "blue",
+        5,
+        |_, attempt| *attempt != refused.attempt_ref,
+    );
+    let ungated = round(
+        &mut queues,
+        std::slice::from_ref(&create),
+        "blue",
+        5,
+        |_, _| true,
+    );
+
+    assert_eq!(gated, vec![accepted]);
+    assert_eq!(
+        ungated,
+        vec![refused],
+        "what the gate refused is still queued"
+    );
+}
+
+#[test]
+fn a_round_takes_no_more_than_the_room_it_is_given() {
+    let mut queues = QueuesState::default();
+    let create = create();
+    let ship = ship();
+    let added = enqueued(&mut queues, &[(&create, "blue"), (&ship, "blue")]);
+
+    let taken = round(&mut queues, &[create, ship], "blue", 1, |_, _| true);
+
+    assert_eq!(taken, vec![added[0].clone()]);
 }

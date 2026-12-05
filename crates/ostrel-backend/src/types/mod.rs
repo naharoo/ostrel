@@ -6,6 +6,7 @@ mod capabilities;
 mod contracts;
 mod dedup;
 mod expiry;
+mod group_limits;
 mod listing;
 mod membership;
 mod moved;
@@ -21,11 +22,11 @@ pub use admission::{
 };
 pub use calls::{
     Admission, AppErrorBlob, AppErrorBlobError, AttemptProgress, AttemptRecord, AttemptResult,
-    AttemptState, BranchRecord, CallFilter, CallRecord, CallSelector, CallState, CallSummary,
-    CancelMark, CancelRequest, CancelResult, ClaimRequest, CollectRule, Completion, DecidedOutcome,
-    DedupRecord, DedupRecordState, DedupRef, DedupSpec, DispatchSpec, Invocation,
+    AttemptState, BeyondTimeRange, BranchRecord, CallFilter, CallRecord, CallSelector, CallState,
+    CallSummary, CancelMark, CancelRequest, CancelResult, ClaimRequest, CollectRule, Completion,
+    DecidedOutcome, DedupRecord, DedupRecordState, DedupRef, DedupSpec, DispatchSpec, Invocation,
     MAX_BACKEND_TIME_MICROS, NewCall, Next, NextError, QuotaCheck, Resolve, ResolveReason,
-    ResolveTarget, StateFilter, StoppingMark, Target, Transition,
+    ResolveTarget, StateFilter, StoppingMark, Target, Transition, check_time_range,
 };
 pub use capabilities::Capabilities;
 pub use contracts::{
@@ -34,6 +35,7 @@ pub use contracts::{
 };
 pub use dedup::{DedupTerms, RecordEffect, dedup_hash};
 pub use expiry::{Expired, ExpiredError, ExpiryKind, ExpirySubject, ExpirySubjectKind, SweepKind};
+pub use group_limits::{GroupLimits, GroupLimitsError};
 pub use listing::{AuditFilter, Page, Paged};
 pub use membership::{
     GroupInfo, LeaseState, RegFilter, RegRenewal, Registration, RegistrationInfo,

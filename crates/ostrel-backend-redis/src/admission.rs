@@ -7,7 +7,7 @@ use redis::Value;
 
 use crate::call_record::text_value;
 use crate::dedup::{DedupClaim, DedupWindow, hash, record_state};
-use crate::error::RedisBackendError;
+use crate::error::{RedisBackendError, UnsupportedFeature};
 use crate::quotas::{push_args, throttled};
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
@@ -69,6 +69,12 @@ impl<'c> Admitting<'c> {
     pub(crate) fn new(call: &'c NewCall) -> Result<Self, AdmissionError> {
         let call_id = call.call_id;
         let validated = ValidatedCall::parse(call)?;
+        if !validated.group_limits.is_unlimited() {
+            return Err(AdmissionError::Record(CallRecordError::Unsupported {
+                call_id,
+                feature: UnsupportedFeature::GroupMaxInFlight,
+            }));
+        }
         if !is_within_time_range(call.deadline) {
             return Err(AdmissionError::DeadlineBeyondRange {
                 call_id,

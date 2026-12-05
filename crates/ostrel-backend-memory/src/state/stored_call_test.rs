@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptMove, AttemptPhase, CallMove, CallSummary, CancelResult, Made, Moved, StoppingMark,
-    StoredResult,
+    AttemptMove, AttemptPhase, CallMove, CallSummary, CancelResult, Made, Moved, QueueGroup,
+    StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Progress};
@@ -27,7 +27,11 @@ fn admitted(change: impl FnOnce(&mut NewCall)) -> StoredCall {
 
 fn queued() -> StoredCall {
     let mut stored = admitted(|_| {});
-    stored.queue(AttemptNumber::FIRST, group("default"), ts(QUEUE_EXPIRES_AT));
+    stored.queue(
+        AttemptNumber::FIRST,
+        QueueGroup::Group(group("default")),
+        ts(QUEUE_EXPIRES_AT),
+    );
     stored
 }
 
@@ -50,7 +54,11 @@ fn claimed(node_id: NodeId) -> AttemptRecord {
 
 fn running_with(change: impl FnOnce(&mut NewCall)) -> (StoredCall, NodeId) {
     let mut stored = admitted(change);
-    stored.queue(AttemptNumber::FIRST, group("default"), ts(QUEUE_EXPIRES_AT));
+    stored.queue(
+        AttemptNumber::FIRST,
+        QueueGroup::Group(group("default")),
+        ts(QUEUE_EXPIRES_AT),
+    );
     let node_id = NodeId::generate();
     stored.start(claimed(node_id));
     (stored, node_id)
@@ -798,7 +806,7 @@ fn a_failure_completes_a_queued_call_and_hands_back_its_invocation() {
         Some(CallEffects {
             dequeued: Some(QueuedInvocation {
                 op: create(),
-                group: group("default"),
+                group: QueueGroup::Group(group("default")),
                 attempt_ref: first(&stored),
             }),
             changed: Some(CallState::Completed),
@@ -890,7 +898,7 @@ fn cancelling_a_queued_call_hands_back_its_invocation() {
         effects.dequeued,
         Some(QueuedInvocation {
             op: create(),
-            group: group("default"),
+            group: QueueGroup::Group(group("default")),
             attempt_ref: first(&stored),
         })
     );
@@ -1383,7 +1391,7 @@ fn a_queue_expiry_completes_the_queued_call_with_the_outcome_and_deletes_its_inv
         Some(CallEffects {
             dequeued: Some(QueuedInvocation {
                 op: create(),
-                group: group("default"),
+                group: QueueGroup::Group(group("default")),
                 attempt_ref,
             }),
             changed: Some(CallState::Completed),
@@ -1900,7 +1908,11 @@ fn retried_and_running() -> (StoredCall, NodeId, NodeId) {
         .stop_attempt(&first(&stored), &stop, ts(60_000))
         .unwrap();
     let second_node = NodeId::generate();
-    stored.queue(number(2), group("default"), ts(QUEUE_EXPIRES_AT));
+    stored.queue(
+        number(2),
+        QueueGroup::Group(group("default")),
+        ts(QUEUE_EXPIRES_AT),
+    );
     stored.start(AttemptRecord {
         attempt: number(2),
         claimed_at: ts(61_000),
@@ -1980,7 +1992,7 @@ fn a_redelivery_queues_the_next_attempt_in_the_group_of_the_lost_attempt() {
             enqueue: Some(Enqueue {
                 invocation: QueuedInvocation {
                     op: create(),
-                    group: group("default"),
+                    group: QueueGroup::Group(group("default")),
                     attempt_ref: attempt(call_id(&stored), 2),
                 },
                 expires_at: ts(900),
@@ -2158,7 +2170,7 @@ fn a_queue_expiry_or_a_wait_expiry_with_a_retry_backs_off() {
         effects.dequeued,
         Some(QueuedInvocation {
             op: create(),
-            group: group("default"),
+            group: QueueGroup::Group(group("default")),
             attempt_ref: first(&stored),
         })
     );
@@ -2178,7 +2190,11 @@ fn a_queue_expiry_or_a_wait_expiry_with_a_retry_backs_off() {
 fn the_attempts_a_call_made_are_the_last_attempt_dispatched() {
     let mut stored = admitted(|_| {});
     assert_eq!(attempts_of(&mut stored), 0);
-    stored.queue(number(3), group("default"), ts(QUEUE_EXPIRES_AT));
+    stored.queue(
+        number(3),
+        QueueGroup::Group(group("default")),
+        ts(QUEUE_EXPIRES_AT),
+    );
     assert_eq!(attempts_of(&mut stored), 3);
 }
 

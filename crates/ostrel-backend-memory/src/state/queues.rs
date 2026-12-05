@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::num::NonZeroU32;
-
 use std::time::Duration;
 
-use ostrel_backend::types::SessionId;
+use ostrel_backend::types::{QueueGroup, SessionId};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
 
 use super::time::due_after;
@@ -11,19 +9,37 @@ use super::time::due_after;
 /// How long an invocation that avoids a Session is kept from it.
 const AVOIDING: Duration = Duration::from_secs(1);
 
-/// The queued invocations of every `(op, group)`. An invocation leaves its queue when it is claimed or when
-/// the transition that makes it stale deletes it, so every queued invocation is of its call's current attempt.
+/// The queued invocations of every op, in one queue for each of its groups and one unassigned queue any group
+/// may claim from. An invocation leaves its queue when it is claimed or when the transition that makes it stale
+/// deletes it, so every queued invocation is of its call's current attempt.
 #[derive(Debug, Default)]
 pub(crate) struct QueuesState {
-    queues: BTreeMap<(OpId, GroupName), VecDeque<Queued>>,
+    queues: BTreeMap<(OpId, Place), VecDeque<Queued>>,
     enqueued: u64,
 }
 
-/// An invocation waiting to be claimed: the attempt of a call it delivers, in an op's group queue.
+/// A queue's group, ordered so that queues can be keyed by it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Group(GroupName),
+    Unassigned,
+}
+
+impl From<&QueueGroup> for Place {
+    fn from(group: &QueueGroup) -> Self {
+        match group {
+            QueueGroup::Group(group) => Self::Group(group.clone()),
+            QueueGroup::Unassigned => Self::Unassigned,
+        }
+    }
+}
+
+/// An invocation waiting to be claimed: the attempt of a call it delivers, in an op's group queue or in its
+/// unassigned queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QueuedInvocation {
     pub(crate) op: OpId,
-    pub(crate) group: GroupName,
+    pub(crate) group: QueueGroup,
     pub(crate) attempt_ref: AttemptRef,
 }
 
@@ -32,6 +48,8 @@ struct Queued {
     attempt_ref: AttemptRef,
     /// The Session that may not claim the invocation while it is younger than [`AVOIDING`].
     avoid: Option<SessionId>,
+    /// The groups whose registrations may claim an unassigned invocation; any group when there is none.
+    allowed_groups: Option<Vec<GroupName>>,
     enqueued_at: Ts,
     /// Enqueue order across all queues, so heads of different queues compare by age.
     order: u64,
@@ -39,8 +57,14 @@ struct Queued {
 }
 
 impl Queued {
-    fn is_claimable_by(&self, session: &SessionId, now: Ts) -> bool {
-        self.expires_at > now && !self.is_avoided_by(session, now)
+    fn is_claimable_by(&self, session: &SessionId, group: &GroupName, now: Ts) -> bool {
+        self.expires_at > now && !self.is_avoided_by(session, now) && self.allows(group)
+    }
+
+    fn allows(&self, group: &GroupName) -> bool {
+        self.allowed_groups
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(group))
     }
 
     fn is_avoided_by(&self, session: &SessionId, now: Ts) -> bool {
@@ -55,15 +79,17 @@ impl QueuesState {
         invocation: QueuedInvocation,
         expires_at: Ts,
         avoid: Option<SessionId>,
+        allowed_groups: Option<Vec<GroupName>>,
         enqueued_at: Ts,
     ) {
         self.enqueued += 1;
         self.queues
-            .entry((invocation.op, invocation.group))
+            .entry((invocation.op, Place::from(&invocation.group)))
             .or_default()
             .push_back(Queued {
                 attempt_ref: invocation.attempt_ref,
                 avoid,
+                allowed_groups,
                 enqueued_at,
                 order: self.enqueued,
                 expires_at,
@@ -71,7 +97,7 @@ impl QueuesState {
     }
 
     pub(crate) fn remove(&mut self, invocation: &QueuedInvocation) {
-        let key = (invocation.op.clone(), invocation.group.clone());
+        let key = (invocation.op.clone(), Place::from(&invocation.group));
         if let Some(queue) = self.queues.get_mut(&key) {
             queue.retain(|queued| queued.attempt_ref != invocation.attempt_ref);
             if queue.is_empty() {
@@ -80,75 +106,87 @@ impl QueuesState {
         }
     }
 
-    /// Takes up to `max` invocations `session` may claim from the queues of `ops` in `group`, in rounds: each
-    /// round takes the oldest claimable invocation of every op, oldest first, so a busy op cannot starve another.
-    /// An invocation whose queue expiry has come stays queued for its `Queue` reaper, and one that avoids the
-    /// Session stays for the others.
-    pub(crate) fn take(
+    /// Takes one round for `session`'s registration in `group` of `ops`: the oldest invocation of each op that
+    /// the registration may claim and `admits` accepts, oldest first, up to `room` of them, so a busy op cannot
+    /// starve another. An op's candidates are its queue of the group and its unassigned queue. An invocation
+    /// whose queue expiry has come stays queued for its `Queue` reaper, one that avoids the Session stays for the
+    /// others, and so does one `admits` refuses.
+    pub(crate) fn take_round(
         &mut self,
-        ops: &[OpId],
-        group: &GroupName,
-        session: &SessionId,
-        max: NonZeroU32,
-        now: Ts,
+        taker: &Taker<'_>,
+        room: usize,
+        admits: impl Fn(&OpId, &AttemptRef) -> bool,
     ) -> Vec<QueuedInvocation> {
-        let limit = usize::try_from(max.get()).unwrap_or(usize::MAX);
-        let mut taken = Vec::new();
-        while taken.len() < limit {
-            let mut heads = self.claimable_heads(ops, group, session, now);
-            if heads.is_empty() {
-                break;
-            }
-            heads.sort_by_key(|head| head.order);
-            for head in heads.into_iter().take(limit - taken.len()) {
-                taken.extend(self.take_at(head, group));
-            }
-        }
-        taken
+        let mut heads = self.claimable_heads(taker, &admits);
+        heads.sort_by_key(|head| head.order);
+        heads
+            .into_iter()
+            .take(room)
+            .filter_map(|head| self.take_at(head))
+            .collect()
     }
 
     fn claimable_heads(
         &self,
-        ops: &[OpId],
-        group: &GroupName,
-        session: &SessionId,
-        now: Ts,
+        taker: &Taker<'_>,
+        admits: &impl Fn(&OpId, &AttemptRef) -> bool,
     ) -> Vec<Head> {
-        ops.iter()
+        let places = [Place::Group(taker.group.clone()), Place::Unassigned];
+        taker
+            .ops
+            .iter()
             .filter_map(|op| {
-                let queue = self.queues.get(&(op.clone(), group.clone()))?;
-                let index = queue
+                places
                     .iter()
-                    .position(|queued| queued.is_claimable_by(session, now))?;
-                let order = queue.get(index)?.order;
-                Some(Head {
-                    op: op.clone(),
-                    index,
-                    order,
-                })
+                    .filter_map(|place| {
+                        let queue = self.queues.get(&(op.clone(), place.clone()))?;
+                        let (index, queued) = queue.iter().enumerate().find(|(_, queued)| {
+                            queued.is_claimable_by(taker.session, taker.group, taker.now)
+                                && admits(op, &queued.attempt_ref)
+                        })?;
+                        Some(Head {
+                            op: op.clone(),
+                            place: place.clone(),
+                            index,
+                            order: queued.order,
+                        })
+                    })
+                    .min_by_key(|head| head.order)
             })
             .collect()
     }
 
-    fn take_at(&mut self, head: Head, group: &GroupName) -> Option<QueuedInvocation> {
-        let key = (head.op, group.clone());
+    fn take_at(&mut self, head: Head) -> Option<QueuedInvocation> {
+        let key = (head.op, head.place);
         let queue = self.queues.get_mut(&key)?;
         let queued = queue.remove(head.index)?;
         if queue.is_empty() {
             self.queues.remove(&key);
         }
-        let (op, group) = key;
+        let (op, place) = key;
         Some(QueuedInvocation {
             op,
-            group,
+            group: match place {
+                Place::Group(group) => QueueGroup::Group(group),
+                Place::Unassigned => QueueGroup::Unassigned,
+            },
             attempt_ref: queued.attempt_ref,
         })
     }
 }
 
-/// The oldest claimable invocation of one op's queue, by its position in that queue.
+/// Who takes from the queues: the registration's ops and group, the Session it claims for and the time.
+pub(crate) struct Taker<'a> {
+    pub(crate) ops: &'a [OpId],
+    pub(crate) group: &'a GroupName,
+    pub(crate) session: &'a SessionId,
+    pub(crate) now: Ts,
+}
+
+/// The oldest claimable invocation of one op, by its queue and its position in that queue.
 struct Head {
     op: OpId,
+    place: Place,
     index: usize,
     order: u64,
 }

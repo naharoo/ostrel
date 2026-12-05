@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{CallState, ExpiryKind, Transition};
+use ostrel_backend::types::{CallState, ExpiryKind, Transition, check_time_range};
 use ostrel_proto::identifiers::{CallId, Ts};
 
 use super::State;
@@ -9,6 +9,8 @@ use super::stored_call::Waited;
 /// Why the Backend refuses a wait whatever the state of its call.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum WaitError {
+    #[error("the end {until} of the wait of call {call_id} is beyond the backend time range")]
+    UntilBeyondRange { call_id: CallId, until: Ts },
     #[error("the re-check {recheck_at} of call {call_id} is after the end of its wait {until}")]
     RecheckAfterEnd {
         call_id: CallId,
@@ -42,6 +44,10 @@ impl State {
         recheck_at: Option<Ts>,
         now: Ts,
     ) -> Result<Transition, WaitError> {
+        check_time_range(until).map_err(|beyond| WaitError::UntilBeyondRange {
+            call_id: *call_id,
+            until: beyond.at,
+        })?;
         let due = recheck_at.unwrap_or(until);
         if due > until {
             return Err(WaitError::RecheckAfterEnd {

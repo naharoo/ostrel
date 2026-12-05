@@ -258,6 +258,22 @@ pub enum Next {
 /// exactly.
 pub const MAX_BACKEND_TIME_MICROS: i64 = 1 << 53;
 
+/// A time past [`MAX_BACKEND_TIME_MICROS`], which an adapter that holds times as doubles cannot keep exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the time {at} is beyond the backend time range")]
+pub struct BeyondTimeRange {
+    pub at: Ts,
+}
+
+/// Checks `at` against the range of [`MAX_BACKEND_TIME_MICROS`]: the one rule a deadline, a queue expiry, the end
+/// of a wait and the time of a continuation share.
+pub fn check_time_range(at: Ts) -> Result<(), BeyondTimeRange> {
+    if at.unix_micros() > MAX_BACKEND_TIME_MICROS {
+        return Err(BeyondTimeRange { at });
+    }
+    Ok(())
+}
+
 /// Why a continuation cannot be applied whatever its call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NextError {
@@ -277,11 +293,9 @@ impl Next {
 
     /// Checks the time of the continuation against the range of [`MAX_BACKEND_TIME_MICROS`].
     pub fn check_range(&self) -> Result<(), NextError> {
-        match self.time() {
-            Some(at) if at.unix_micros() > MAX_BACKEND_TIME_MICROS => {
-                Err(NextError::BeyondTimeRange { at })
-            }
-            Some(_) | None => Ok(()),
+        match self.time().map(check_time_range) {
+            Some(Err(BeyondTimeRange { at })) => Err(NextError::BeyondTimeRange { at }),
+            Some(Ok(())) | None => Ok(()),
         }
     }
 

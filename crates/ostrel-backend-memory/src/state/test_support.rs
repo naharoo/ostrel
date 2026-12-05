@@ -21,6 +21,7 @@ use prost::Message as _;
 
 use super::State;
 use super::outcomes::ReportedResult;
+use super::queues::{QueuedInvocation, QueuesState, Taker};
 
 pub(crate) const DISPATCH_GRACE: Duration = Duration::from_micros(50);
 pub(crate) const LEASE_TTL: Duration = Duration::from_micros(100);
@@ -268,5 +269,35 @@ pub(crate) fn quoted_call(op: &OpId, deadline: Ts, quotas: Vec<QuotaCheck>) -> N
     NewCall {
         quotas,
         ..new_call(op, deadline)
+    }
+}
+
+impl QueuesState {
+    /// What a claim of up to `max` invocations by `session`'s registration in `group` takes: rounds of one
+    /// invocation per op, until `max` or until nothing more is claimable, with no group limit.
+    pub(crate) fn take(
+        &mut self,
+        ops: &[OpId],
+        group: &GroupName,
+        session: &SessionId,
+        max: NonZeroU32,
+        now: Ts,
+    ) -> Vec<QueuedInvocation> {
+        let taker = Taker {
+            ops,
+            group,
+            session,
+            now,
+        };
+        let room = usize::try_from(max.get()).unwrap_or(usize::MAX);
+        let mut claimed = Vec::new();
+        while claimed.len() < room {
+            let round = self.take_round(&taker, room - claimed.len(), |_, _| true);
+            if round.is_empty() {
+                break;
+            }
+            claimed.extend(round);
+        }
+        claimed
     }
 }

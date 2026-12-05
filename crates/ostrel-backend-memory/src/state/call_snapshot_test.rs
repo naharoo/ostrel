@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
@@ -14,7 +15,7 @@ use crate::MemoryBackendError;
 use crate::error::UnsupportedFeature;
 use crate::state::calls::AdmitCallError;
 use crate::state::test_support::{
-    DEDUP_WINDOW_MS, MAX_CACHED_RESULT_BYTES, RESULT_RETENTION_MS, create, idempotent_call,
+    DEDUP_WINDOW_MS, MAX_CACHED_RESULT_BYTES, RESULT_RETENTION_MS, create, group, idempotent_call,
     new_call, ts,
 };
 
@@ -60,6 +61,7 @@ fn a_unicast_at_most_once_call_parses_into_what_the_backend_delivers() {
             quotas: Vec::new(),
             pinned_group: None,
             dedup: None,
+            group_limits: ostrel_backend::types::GroupLimits::default(),
         }
     );
 }
@@ -268,28 +270,44 @@ fn a_call_with_quotas_is_parsed_with_their_terms() {
 }
 
 #[test]
-fn a_call_with_group_in_flight_limits_is_unsupported() {
-    let with_default = with_policy(|policy| {
+fn a_call_with_group_in_flight_limits_carries_them() {
+    let call = with_policy(|policy| {
         policy.group_max_in_flight = Some(GroupLimits {
             default_limit: Some(2),
-            per_group: HashMap::new(),
-        });
-    });
-    let with_override = with_policy(|policy| {
-        policy.group_max_in_flight = Some(GroupLimits {
-            default_limit: None,
-            per_group: HashMap::from([("default".to_owned(), 2)]),
+            per_group: HashMap::from([("blue".to_owned(), 1)]),
         });
     });
 
+    let limits = CallSnapshot::parse(&call).unwrap().group_limits;
+
     assert_eq!(
-        rejection(&with_default),
-        unsupported(&with_default, UnsupportedFeature::GroupMaxInFlight)
+        (
+            limits.limit_of(&group("blue")).map(NonZeroU32::get),
+            limits.limit_of(&group("green")).map(NonZeroU32::get)
+        ),
+        (Some(1), Some(2))
     );
-    assert_eq!(
-        rejection(&with_override),
-        unsupported(&with_override, UnsupportedFeature::GroupMaxInFlight)
+}
+
+#[test]
+fn a_group_limit_of_zero_is_invalid() {
+    let call = with_policy(|policy| {
+        policy.group_max_in_flight = Some(GroupLimits {
+            default_limit: None,
+            per_group: HashMap::from([("blue".to_owned(), 0)]),
+        });
+    });
+
+    let error = rejection(&call);
+
+    assert!(
+        matches!(&error, CallSnapshotError::GroupLimits { .. }),
+        "{error:?}"
     );
+    assert!(matches!(
+        BackendError::from(AdmitCallError::Snapshot(error)),
+        BackendError::Invalid { .. }
+    ));
 }
 
 #[test]
