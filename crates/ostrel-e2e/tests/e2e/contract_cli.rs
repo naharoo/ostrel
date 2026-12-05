@@ -56,9 +56,18 @@ async fn the_binary_pushes_a_compatible_revision_and_exits_zero_and_exits_one_wi
         (Some(0), ""),
         "{accepted:?}"
     );
-    assert_eq!(accepted.stdout, "");
+    assert_eq!(
+        accepted.stdout,
+        format!(
+            "revision 2 ({}): compatible with revision 1\n",
+            additive.content_hash
+        )
+    );
     assert_eq!(refused.code, Some(1), "{refused:?}");
     assert_eq!(refused.stdout, "");
-    assert_eq!(refused.stderr, "");
+    assert_eq!(
+        refused.stderr,
+        "acme.billing.v1.Invoices/Issue: RPC_TYPES_CHANGED: the request and response types changed from (acme.billing.v1.IssueRequest, acme.billing.v1.Invoice) to (acme.billing.v1.Invoice, acme.billing.v1.Invoice)\n"
+    );
     Ok(())
 }
