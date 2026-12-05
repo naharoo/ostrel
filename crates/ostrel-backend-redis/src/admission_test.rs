@@ -667,6 +667,10 @@ fn admit_sends_the_result_retention_in_microseconds() {
             .text("")
             .text("")
             .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
@@ -688,6 +692,10 @@ fn a_result_retention_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text("")
             .text("")
             .text(u128::from(u64::MAX) * 1_000)
+            .text("")
+            .text("")
+            .text("")
+            .text("")
             .text("")
             .text("")
             .text("")
@@ -718,6 +726,10 @@ fn admit_sends_the_tenant_scope_and_client_the_calls_listing_filters_on() {
             .text("tenant-a")
             .text("scope-a")
             .text("client-a")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
     );
 }
 
@@ -868,8 +880,16 @@ fn an_attach_is_read_with_the_call_it_attached_to_and_the_state_of_its_record() 
 
     for (state, cached, expected) in [
         ("IN_FLIGHT", "", DedupRecordState::InFlight),
-        ("COMPLETED", "1", DedupRecordState::Completed { cached: true }),
-        ("COMPLETED", "0", DedupRecordState::Completed { cached: false }),
+        (
+            "COMPLETED",
+            "1",
+            DedupRecordState::Completed { cached: true },
+        ),
+        (
+            "COMPLETED",
+            "0",
+            DedupRecordState::Completed { cached: false },
+        ),
     ] {
         let mut reply = vec![text("attached"), text(&original.to_string())];
         reply.extend(record_state(state, cached));
@@ -927,7 +947,11 @@ fn an_answer_stored_for_a_call_id_is_a_replay_when_the_same_call_is_sent_again()
     let original = CallId::generate();
 
     assert_eq!(
-        outcome(&call, answered(&call, "attached", original, "IN_FLIGHT", "")).unwrap(),
+        outcome(
+            &call,
+            answered(&call, "attached", original, "IN_FLIGHT", "")
+        )
+        .unwrap(),
         Admission::Attached {
             call_id: original,
             record_state: DedupRecordState::InFlight,

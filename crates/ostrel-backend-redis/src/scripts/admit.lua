@@ -1,11 +1,42 @@
 local call_id, op, init, deadline = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local dispatch_grace, attempt_timeout, progress_interval, stop_grace = ARGV[5], ARGV[6], ARGV[7], ARGV[8]
 local result_retention, tenant, scope, client_id = ARGV[9], ARGV[10], ARGV[11], ARGV[12]
+local dedup, request_hash, dedup_window, max_cached = ARGV[13], ARGV[14], ARGV[15], ARGV[16]
 local call = keys.call(call_id)
 local now = backend_now()
-local admitted = redis.call('HMGET', call, 'init', 'deadline', 'dispatch_grace', 'expires_at')
+local admitted = redis.call('HMGET', call, 'init', 'deadline', 'dispatch_grace', 'expires_at', 'dedup', 'request_hash')
 if admitted[1] and not has_expired(admitted[4], now) then
-  return {'exists', admitted[1], tonumber(admitted[2]), tonumber(admitted[3])}
+  return {'exists', admitted[1], tonumber(admitted[2]), tonumber(admitted[3]), admitted[5] or '', admitted[6] or ''}
+end
+
+local answer_key = keys.answer(call_id)
+local answer = redis.call('HMGET', answer_key, 'kind', 'call_id', 'state', 'cached', 'init', 'deadline',
+  'dispatch_grace', 'request_hash', 'expires_at')
+if answer[1] and not has_expired(answer[9], now) then
+  return {'answered', answer[1], answer[2], answer[3], answer[4], answer[5], tonumber(answer[6]), tonumber(answer[7]),
+    answer[8]}
+end
+
+if dedup ~= '' then
+  if not lease_end(now, tonumber(dedup_window)) then
+    return {'dedup_window_beyond_time_range', now}
+  end
+  local held = live_dedup(dedup, now)
+  if held then
+    local kind = 'conflict'
+    if held.request_hash == request_hash then
+      kind = 'attached'
+    end
+    redis.call('HSET', answer_key, 'kind', kind, 'call_id', held.call_id, 'state', held.state, 'cached', held.cached,
+      'init', init, 'deadline', deadline, 'dispatch_grace', dispatch_grace, 'request_hash', request_hash,
+      'expires_at', deadline)
+    redis.call('ZADD', keys.dedup_expiry(), deadline, 'answer:' .. call_id)
+    set_native_expiry(answer_key, tonumber(deadline))
+    if kind == 'attached' then
+      return {'attached', held.call_id, held.state, held.cached}
+    end
+    return {'conflict', held.call_id}
+  end
 end
 
 local dispatch_due = lease_end(now, tonumber(dispatch_grace))
@@ -27,6 +58,15 @@ if progress_interval ~= '' then
 end
 if stop_grace ~= '' then
   redis.call('HSET', call, 'stop_grace', stop_grace)
+end
+if dedup ~= '' then
+  local record = keys.dedup(dedup)
+  redis.call('DEL', record)
+  redis.call('ZREM', keys.dedup_expiry(), 'record:' .. dedup)
+  redis.call('HSET', record, 'call_id', call_id, 'request_hash', request_hash, 'state', 'IN_FLIGHT', 'cached', '',
+    'admitted_at', digits(now))
+  redis.call('HSET', call, 'dedup', dedup, 'request_hash', request_hash, 'dedup_window', dedup_window,
+    'max_cached', max_cached)
 end
 redis.call('ZADD', keys.expiry('Dispatch'), dispatch_due, call_id)
 redis.call('ZADD', keys.expiry('CallDeadline'), deadline, call_id)

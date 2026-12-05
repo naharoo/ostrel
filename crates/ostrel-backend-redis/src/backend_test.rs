@@ -346,6 +346,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "call",
         "calls",
         "result",
+        "dedup_record",
         "claim_expired",
         "ack_expired",
         "sweep",
@@ -368,7 +369,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 10);
+    assert_eq!(called.len() - implemented.len(), 9);
 }
 
 const ORDERS: &str = "acme.orders.v1";
@@ -2105,8 +2106,8 @@ mod test_clock {
 fn idempotent_sample() -> NewCall {
     let mut call = sample_call();
     "order-17".clone_into(&mut call.record.idempotency_key);
-    call.record.policy.as_mut().unwrap().idempotency =
-        Some(ostrel_proto::ostrel::internal::v1::policy_snapshot::Idempotency {
+    call.record.policy.as_mut().unwrap().idempotency = Some(
+        ostrel_proto::ostrel::internal::v1::policy_snapshot::Idempotency {
             source: Some(
                 ostrel_proto::ostrel::internal::v1::policy_snapshot::idempotency::Source::KeyHeader(
                     true,
@@ -2115,7 +2116,8 @@ fn idempotent_sample() -> NewCall {
             window_ms: 3_600_000,
             scope: String::new(),
             max_cached_result_bytes: 256,
-        });
+        },
+    );
     call.dedup = Some(ostrel_backend::types::DedupSpec::of(
         "tenant:acme",
         "order-17",

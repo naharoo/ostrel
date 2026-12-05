@@ -32,6 +32,7 @@ use crate::contracts::{
     contract_changes, delete_contract_args, put_outcome, put_revision_args, revision_history,
     stored_revision,
 };
+use crate::dedup::DedupLookup;
 use crate::dispatch::Dispatching;
 use crate::error::{ConnectError, RedisBackendError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
@@ -354,13 +355,9 @@ impl Backend for RedisBackend {
         )
     }
 
-    async fn dedup_record(
-        &self,
-        _op: &OpId,
-        _scope: &str,
-        _key: &str,
-    ) -> Result<Option<DedupRecord>> {
-        not_implemented("dedup_record")
+    async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
+        let lookup = DedupLookup::new(op, scope, key);
+        DedupLookup::record(self.run(ScriptName::DedupRecord, &lookup.args()).await?)
     }
 
     async fn grant(&self, _s: &StreamRef, _granted_seq: u64, _granted_bytes: u64) -> Result<()> {

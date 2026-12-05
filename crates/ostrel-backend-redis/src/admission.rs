@@ -5,6 +5,8 @@ use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{CallId, Ts};
 use redis::Value;
 
+use crate::call_record::text_value;
+use crate::dedup::{DedupClaim, DedupWindow, hash, record_state};
 use crate::error::RedisBackendError;
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
@@ -20,6 +22,8 @@ pub(crate) enum AdmissionError {
     DispatchGrace(TtlError),
     #[error("call {call_id} is already admitted as another call")]
     Reused { call_id: CallId },
+    #[error(transparent)]
+    DedupWindow(#[from] DedupWindow),
 }
 
 impl From<AdmissionError> for BackendError {
@@ -32,6 +36,7 @@ impl From<AdmissionError> for BackendError {
             AdmissionError::Reused { .. } => Self::Conflict {
                 detail: error.to_string(),
             },
+            AdmissionError::DedupWindow(window) => window.into(),
             AdmissionError::DeadlineBeyondRange { .. } | AdmissionError::DispatchGrace(_) => {
                 Self::Invalid {
                     detail: error.to_string(),
@@ -53,6 +58,8 @@ pub(crate) struct Admitting<'c> {
     stop_grace: Option<Duration>,
     /// How long the call keeps its result once completed (`result_retention`).
     result_retention: Duration,
+    /// The Dedup Record the call claims, if any.
+    dedup: Option<DedupClaim>,
 }
 
 impl<'c> Admitting<'c> {
@@ -67,6 +74,10 @@ impl<'c> Admitting<'c> {
         }
         let dispatch_grace =
             crate::ttl::ttl(call.dispatch_grace).map_err(AdmissionError::DispatchGrace)?;
+        let dedup = call
+            .dedup
+            .zip(validated.dedup)
+            .map(|(spec, terms)| DedupClaim::of(&call.op, &spec, terms));
         Ok(Self {
             call,
             dispatch_grace,
@@ -74,6 +85,7 @@ impl<'c> Admitting<'c> {
             progress_interval: validated.progress_interval,
             stop_grace: validated.stop_grace,
             result_retention: validated.result_retention,
+            dedup,
         })
     }
 
@@ -84,7 +96,7 @@ impl<'c> Admitting<'c> {
     pub(crate) fn args(&self) -> ScriptArgs {
         let micros =
             |timer: Option<Duration>| timer.map_or_default(|timer| timer.as_micros().to_string());
-        ScriptArgs::new()
+        let args = ScriptArgs::new()
             .text(self.call.call_id)
             .text(&self.call.op)
             .bytes(&prost::Message::encode_to_vec(&self.call.record))
@@ -96,11 +108,15 @@ impl<'c> Admitting<'c> {
             .text(self.result_retention.as_micros())
             .text(&self.call.record.tenant)
             .text(&self.call.record.scope)
-            .text(&self.call.record.client_id)
+            .text(&self.call.record.client_id);
+        match &self.dedup {
+            Some(claim) => claim.push_args(args),
+            None => DedupClaim::none_args(args),
+        }
     }
 
-    /// A call id admitted already is a replay when it was admitted with the same record, deadline and dispatch
-    /// grace, and a conflict otherwise.
+    /// A call id admitted already, or answered already, is a replay when it was sent with the same record,
+    /// deadline, dispatch grace and claim, and a conflict otherwise.
     pub(crate) fn outcome(&self, reply: Value) -> Result<Admission> {
         let call_id = self.call.call_id;
         let mut reply = Fields::new(ScriptName::Admit, reply)?;
@@ -114,14 +130,14 @@ impl<'c> Admitting<'c> {
                 })
             }
             "exists" => {
-                let record = reply.call_record_init()?;
-                let deadline = reply.ts()?;
-                let dispatch_grace = Duration::from_micros(reply.number()?);
+                let sent = self.sent(&mut reply)?;
+                let claim = reply.text()?;
+                let request_hash = reply.text()?;
                 reply.finish()?;
-                let replayed = record == self.call.record
-                    && deadline == self.call.deadline
-                    && dispatch_grace == self.call.dispatch_grace;
-                if replayed {
+                let claimed = self.dedup.as_ref().map_or(("", String::new()), |claim| {
+                    (claim.record(), claim.request_hash_text())
+                });
+                if sent && claim == claimed.0 && request_hash == claimed.1 {
                     Ok(Admission::Admitted {
                         call_id,
                         made: Made::Replay,
@@ -130,9 +146,79 @@ impl<'c> Admitting<'c> {
                     Err(AdmissionError::Reused { call_id }.into())
                 }
             }
+            "attached" => {
+                let original = reply.parse()?;
+                let record_state = record_state(&mut reply)?;
+                reply.finish()?;
+                Ok(Admission::Attached {
+                    call_id: original,
+                    record_state,
+                    made: Made::New,
+                })
+            }
+            "conflict" => {
+                let original = reply.parse()?;
+                reply.finish()?;
+                Ok(Admission::Conflict {
+                    call_id: original,
+                    made: Made::New,
+                })
+            }
+            "answered" => self.answered(reply),
+            "dedup_window_beyond_time_range" => {
+                let from = reply.ts()?;
+                Err(DedupWindow { call_id, from }.into())
+            }
             "beyond_time_range" => Err(crate::ttl::beyond_range(self.dispatch_grace, &mut reply)),
             _ => Err(reply.unknown_tag(&tag)),
         }
+    }
+
+    /// Reads the answer an attach or a conflict got when it was sent before, which is a replay if this is the
+    /// same request.
+    fn answered(&self, mut reply: Fields) -> Result<Admission> {
+        let call_id = self.call.call_id;
+        let kind = reply.text()?;
+        let original = reply.parse()?;
+        let admission = match kind.as_str() {
+            "attached" => Admission::Attached {
+                call_id: original,
+                record_state: record_state(&mut reply)?,
+                made: Made::Replay,
+            },
+            "conflict" => {
+                let _state = reply.text()?;
+                let _cached = reply.text()?;
+                Admission::Conflict {
+                    call_id: original,
+                    made: Made::Replay,
+                }
+            }
+            _ => return Err(reply.unexpected("attached or conflict", &text_value(&kind))),
+        };
+        let sent = self.sent(&mut reply)?;
+        let request_hash = hash(&mut reply)?;
+        reply.finish()?;
+        let same_request = self
+            .call
+            .dedup
+            .is_some_and(|spec| spec.request_hash == request_hash);
+        if sent && same_request {
+            Ok(admission)
+        } else {
+            Err(AdmissionError::Reused { call_id }.into())
+        }
+    }
+
+    /// Reads the record, deadline and dispatch grace a call id was sent with before, and whether they are this
+    /// call's.
+    fn sent(&self, reply: &mut Fields) -> Result<bool> {
+        let record = reply.call_record_init()?;
+        let deadline = reply.ts()?;
+        let dispatch_grace = Duration::from_micros(reply.number()?);
+        Ok(record == self.call.record
+            && deadline == self.call.deadline
+            && dispatch_grace == self.call.dispatch_grace)
     }
 }
 
