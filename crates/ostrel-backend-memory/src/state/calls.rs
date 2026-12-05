@@ -247,9 +247,9 @@ impl CallsState {
         count(dropped)
     }
 
-    /// Moves an `ADMITTED` call to `QUEUED` at the dispatched attempt and returns the invocation to enqueue; any
-    /// other call is stale. Calls reach `WAITING` and `BACKOFF` only by waiting and retrying, which this Backend
-    /// does not support, so only `ADMITTED` calls are dispatchable.
+    /// Moves an `ADMITTED` or `WAITING` call to `QUEUED` at the dispatched attempt and returns the invocation to
+    /// enqueue; any other call is stale. Calls reach `BACKOFF` only by retrying, which this Backend does not
+    /// support.
     pub(crate) fn queue(
         &mut self,
         call_id: &CallId,
@@ -259,7 +259,7 @@ impl CallsState {
         Ok(self
             .calls
             .get_mut(call_id)
-            .filter(|stored| stored.state() == CallState::Admitted)
+            .filter(|stored| matches!(stored.state(), CallState::Admitted | CallState::Waiting))
             .map(|stored| stored.queue(spec.attempt, group, spec.queue_expires_at)))
     }
 

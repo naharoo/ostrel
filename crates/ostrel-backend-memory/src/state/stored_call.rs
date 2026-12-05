@@ -39,12 +39,32 @@ pub(crate) struct StoredCall {
     deadline_applied: bool,
     /// Where the call's invocation waits while it is queued.
     queued_in: Option<QueuePlace>,
+    /// How long the call waits for a responder while it is `WAITING`, and when its entry is due.
+    waiting: Option<WaitPlace>,
     /// What the call keeps for attachments once completed, until its results are swept.
     result: Option<StoredResult>,
     /// When the call completed, once it has.
     completed_at: Option<Ts>,
     /// The bytes of the winning result that count against the cache limit of the call's Dedup Record.
     result_size: u64,
+}
+
+/// When a waiting call stops waiting, and when its `Wait` entry is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WaitPlace {
+    until: Ts,
+    due: Ts,
+}
+
+/// What `wait` made of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Waited {
+    /// An `ADMITTED` call started to wait.
+    Entered,
+    /// A call that waited was given another due time.
+    Rescheduled,
+    /// The same wait was made already.
+    Replayed,
 }
 
 /// The queue of the group a queued invocation waits in, and when its queue expiry comes.
@@ -218,6 +238,7 @@ impl StoredCall {
             pending_yields_to_cancel: false,
             deadline_applied: false,
             queued_in: None,
+            waiting: None,
             result: None,
             completed_at: None,
             result_size: 0,
@@ -371,6 +392,7 @@ impl StoredCall {
         group: GroupName,
         expires_at: Ts,
     ) -> QueuedInvocation {
+        self.waiting = None;
         self.branch.current_attempt = attempt;
         self.branch.state = CallState::Queued;
         self.queued_in = Some(QueuePlace {
@@ -382,6 +404,43 @@ impl StoredCall {
             group,
             attempt_ref: self.current_attempt(),
         }
+    }
+
+    /// Waits for a responder until `until`, with the `Wait` entry due at `due`. The caller has checked that the
+    /// call is `ADMITTED` or `WAITING`.
+    pub(crate) fn wait(&mut self, until: Ts, due: Ts) -> Waited {
+        let place = WaitPlace { until, due };
+        let step = if self.branch.state == CallState::Admitted {
+            Waited::Entered
+        } else if self.waiting == Some(place) {
+            Waited::Replayed
+        } else {
+            Waited::Rescheduled
+        };
+        if step != Waited::Replayed {
+            self.waiting = Some(place);
+            self.record.wait_until = Some(until);
+            self.branch.state = CallState::Waiting;
+        }
+        step
+    }
+
+    /// What a request reports that found its transition made already, for a call that has no attempt.
+    pub(crate) fn replayed_move(&self) -> Moved {
+        self.replayed(|_| false)
+    }
+
+    /// Completes the waiting call `NO_RESPONDERS` once its wait has ended, unless the deadline has come, which
+    /// then decides; `None` if the call does not wait or either time says otherwise.
+    pub(crate) fn expire_wait(&mut self, now: Ts) -> Option<CallEffects> {
+        let place = self
+            .waiting
+            .filter(|_| self.branch.state == CallState::Waiting)?;
+        (place.until <= now && now < self.admitted.deadline).then_some(())?;
+        Some(
+            self.complete_unclaimed(&of_code(OutcomeCode::NoResponders), now)
+                .1,
+        )
     }
 
     /// Runs the claimed attempt.
