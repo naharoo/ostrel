@@ -4,7 +4,7 @@ local attempt_executed, reason = ARGV[7], ARGV[8]
 local upon = next_of(ARGV[9], ARGV[10])
 
 local now = backend_now()
-local call = load_call(call_id, now)
+local call = load_call(call_id, now, branch)
 if not call or call.outcome then
   return {'stale'}
 end
@@ -51,7 +51,7 @@ end
 -- A queued attempt whose queue expiry has come ends the call, unless the deadline has come too: then the deadline
 -- handling decides.
 if kind == 'queue_expired' then
-  if call.state ~= 'QUEUED' or branch ~= UNICAST or number ~= call.current_attempt or not call.inv then
+  if call.state ~= 'QUEUED' or number ~= call.current_attempt or not call.inv then
     return {'stale'}
   end
   local queue_expires_at = tonumber(redis.call('HGET', keys.inv(call.inv), 'expires_at'))

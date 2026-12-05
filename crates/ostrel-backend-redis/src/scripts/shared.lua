@@ -315,15 +315,20 @@ local function attempts_begun(state, current_attempt, stored)
   return current_attempt
 end
 
--- A unicast call as the transitions of its attempts read it, or nil if it is unknown or has expired by `now`.
-local function load_call(call_id, now)
+-- One branch of a call as the transitions of its attempts read it, or nil if the call is unknown or has expired by
+-- `now`, or has no such branch: the call's own fields, and the branch's state, attempts, queued invocation and
+-- outcome as `state`, `current_attempt`, `inv`, `group`, `pending` and `outcome`. A unicast call is its one branch,
+-- the empty one. A Broadcast that is dispatched has its branches named, and its own `state` follows from theirs.
+local function load_call(call_id, now, branch)
+  branch = branch or UNICAST
   local call = keys.call(call_id)
   local f = redis.call('HMGET', call, 'op', 'deadline', 'stop_grace', 'attempt_timeout', 'progress_interval',
-    'cancel', 'deadline_applied', 'result_retention', branch_field(UNICAST, 'state'), branch_field(UNICAST, 'current_attempt'),
-    branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'), branch_field(UNICAST, 'pending'),
-    branch_field(UNICAST, 'outcome'), 'expires_at', 'dedup', 'dedup_window', 'max_cached', 'admitted_at', 'wait_until',
-    branch_field(UNICAST, 'retries'), branch_field(UNICAST, 'redeliveries'), branch_field(UNICAST, 'begun'))
-  if not f[1] or has_expired(f[15], now) then
+    'cancel', 'deadline_applied', 'result_retention', branch_field(branch, 'state'), branch_field(branch, 'current_attempt'),
+    branch_field(branch, 'inv'), branch_field(branch, 'group'), branch_field(branch, 'pending'),
+    branch_field(branch, 'outcome'), 'expires_at', 'dedup', 'dedup_window', 'max_cached', 'admitted_at', 'wait_until',
+    branch_field(branch, 'retries'), branch_field(branch, 'redeliveries'), branch_field(branch, 'begun'),
+    'dispatch', 'branches', 'collect', 'decided', 'state')
+  if not f[1] or has_expired(f[15], now) or not f[9] then
     return nil
   end
   return {id = call_id, key = call, op = f[1], deadline = tonumber(f[2]), stop_grace = tonumber(f[3]),
@@ -332,14 +337,16 @@ local function load_call(call_id, now)
     inv = f[11], group = f[12], pending = decoded(f[13]), outcome = decoded(f[14]), dedup = f[16] or nil,
     dedup_window = tonumber(f[17]), max_cached = tonumber(f[18]), admitted_at = tonumber(f[19]),
     wait_until = tonumber(f[20]), retries = tonumber(f[21]) or 0, redeliveries = tonumber(f[22]) or 0,
-    begun = attempts_begun(f[9], tonumber(f[10]), tonumber(f[23]))}
+    begun = attempts_begun(f[9], tonumber(f[10]), tonumber(f[23])), branch = branch, broadcast = f[24] == 'BROADCAST',
+    dispatched = f[25] ~= false, names = decoded(f[25]) or {}, rule = decoded(f[26]), decided = decoded(f[27]),
+    call_state = f[28]}
 end
 
 -- The claimed attempts of the call, oldest first, each `{number, record}` with its record decoded.
 local function claimed_attempts(call)
   local attempts = {}
   for number = 1, call.current_attempt do
-    local json = redis.call('HGET', call.key, attempt_field(UNICAST, number))
+    local json = redis.call('HGET', call.key, attempt_field(call.branch, number))
     if json then
       table.insert(attempts, {number = number, record = cjson.decode(json)})
     end
@@ -348,9 +355,6 @@ local function claimed_attempts(call)
 end
 
 local function claimed_attempt(attempts, branch, number)
-  if branch ~= UNICAST then
-    return nil
-  end
   for _, attempt in ipairs(attempts) do
     if attempt.number == number then
       return attempt
@@ -369,7 +373,7 @@ local function live_attempt(attempts, branch, number)
 end
 
 local function save_attempt(call, attempt)
-  redis.call('HSET', call.key, attempt_field(UNICAST, attempt.number), cjson.encode(attempt.record))
+  redis.call('HSET', call.key, attempt_field(call.branch, attempt.number), cjson.encode(attempt.record))
 end
 
 -- Puts the attempt in the set of its op's attempts running in its group, scored by the end of its lease, and keeps
@@ -382,7 +386,7 @@ local function enter_group(op, group, id, lease_expires_at)
 end
 
 local function leave_group(call, attempt)
-  redis.call('ZREM', keys.ginflight(call.op, attempt.record.group), attempt_id(call.id, UNICAST, attempt.number))
+  redis.call('ZREM', keys.ginflight(call.op, attempt.record.group), attempt_id(call.id, call.branch, attempt.number))
 end
 
 -- Whether a member `call_id|branch|attempt` of a group set is a live attempt of a call that has not ended.
@@ -445,8 +449,24 @@ local function has_live(attempts)
 end
 
 -- The expiry id of the call's branch: `call_id|branch`.
-local function branch_id(call_id)
-  return call_id .. SUBJECT_SEPARATOR .. UNICAST
+local function branch_id(call)
+  return call.id .. SUBJECT_SEPARATOR .. call.branch
+end
+
+-- Moves the branch to `state`; a call that is not a dispatched Broadcast is its one branch and moves with it.
+local function set_branch_state(call, state)
+  redis.call('HSET', call.key, branch_field(call.branch, 'state'), state)
+  if not call.dispatched then
+    redis.call('HSET', call.key, 'state', state)
+  end
+  call.state = state
+end
+
+-- Announces the call's state if the call is its one branch; a Broadcast announces its own where its branches settle.
+local function announce_state(call, state)
+  if not call.dispatched then
+    publish_call_changed(call.id, state)
+  end
 end
 
 -- The outcome of an attempt that ended at its stop grace with no pending outcome to follow, which is so when it had
@@ -505,8 +525,8 @@ local function dequeue(call)
   if call.inv then
     redis.call('ZREM', keys.queue(call.op, call.group), call.inv)
     redis.call('DEL', keys.inv(call.inv))
-    redis.call('ZREM', keys.expiry('Queue'), attempt_id(call.id, UNICAST, call.current_attempt))
-    redis.call('HDEL', call.key, branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'))
+    redis.call('ZREM', keys.expiry('Queue'), attempt_id(call.id, call.branch, call.current_attempt))
+    redis.call('HDEL', call.key, branch_field(call.branch, 'inv'), branch_field(call.branch, 'group'))
     call.inv = nil
     call.group = nil
   end
@@ -514,7 +534,7 @@ end
 
 -- Removes the entry that makes the call's next attempt due: the call no longer backs off.
 local function cancel_retry(call)
-  redis.call('ZREM', keys.expiry('RetryDue'), branch_id(call.id))
+  redis.call('ZREM', keys.expiry('RetryDue'), branch_id(call))
 end
 
 -- Ends every attempt still live, once another attempt won, and tells each one's node to cancel it.
@@ -524,35 +544,49 @@ local function supersede_live_attempts(call, attempts, now)
       attempt.record.outcome = {code = 'CANCELLED', executed = 'UNKNOWN'}
       attempt.record.ended_at = digits(now)
       save_attempt(call, attempt)
-      remove_entries(ATTEMPT_ENTRIES, attempt_id(call.id, UNICAST, attempt.number))
+      remove_entries(ATTEMPT_ENTRIES, attempt_id(call.id, call.branch, attempt.number))
       leave_group(call, attempt)
-      publish(channels.node(attempt.record.node), {event = 'CancelAttempt', call_id = call.id, branch = UNICAST,
+      publish(channels.node(attempt.record.node), {event = 'CancelAttempt', call_id = call.id, branch = call.branch,
         attempt = digits(attempt.number), reason = 'SUPERSEDED'})
     end
   end
 end
 
--- Ends the call with `source` as its outcome, deleting its queued invocation and every entry of the call, and keeps
--- its result: the response `payload` of a winning OK, else nothing. The call and its result expire once kept for the
--- call's result retention, and no sooner than the Dedup Record it owns completes with; never, if that is beyond the
--- times scripts hold exactly. `result_size` is what the winning result counts against the record's cache limit.
--- Returns the outcome.
-local function complete_call(call, attempts, source, won, now, payload, result_size)
+-- Ends the branch with `source` as its outcome, deleting its queued invocation and its retry entry. A winning
+-- result ends the attempts still live. A Broadcast's branch keeps the response of its winning result and what it
+-- counts against the cache limit. Returns the outcome.
+local function complete_branch(call, attempts, source, won, now, payload, result_size)
   if won then
     supersede_live_attempts(call, attempts, now)
   end
   local outcome = call_outcome(call, attempts, source, won)
-  local json = cjson.encode(outcome)
   dequeue(call)
   cancel_retry(call)
-  redis.call('HSET', call.key, 'state', 'COMPLETED', 'outcome', json,
-    branch_field(UNICAST, 'state'), 'COMPLETED', branch_field(UNICAST, 'outcome'), json)
-  redis.call('HDEL', call.key, branch_field(UNICAST, 'pending'))
+  redis.call('HSET', call.key, branch_field(call.branch, 'state'), 'COMPLETED', branch_field(call.branch, 'outcome'),
+    cjson.encode(outcome))
+  if call.dispatched then
+    redis.call('HSET', call.key, branch_field(call.branch, 'payload'), payload or '', branch_field(call.branch, 'size'),
+      digits(result_size or 0))
+  end
+  redis.call('HDEL', call.key, branch_field(call.branch, 'pending'))
+  call.state = 'COMPLETED'
+  call.outcome = outcome
+  return outcome
+end
+
+-- Ends the call with `outcome`, keeping its result: the response `payload` of a winning OK, else nothing. The call
+-- and its result expire once kept for the call's result retention, and no sooner than the Dedup Record it owns
+-- completes with; never, if that is beyond the times scripts hold exactly. `result_size` is what the result counts
+-- against the record's cache limit; `completes_record` whether the outcome completes the record rather than
+-- releases it. Deletes every entry of the call.
+local function finish_call(call, outcome, completes_record, now, payload, result_size)
+  local json = cjson.encode(outcome)
+  redis.call('HSET', call.key, 'state', 'COMPLETED', 'outcome', json)
   local result = keys.result(call.id)
   redis.call('SET', result, payload or '')
   local expires_at = lease_end(now, call.result_retention)
   if call.dedup then
-    local kept_until = settle_dedup(call, outcome, won, now, result_size or 0)
+    local kept_until = settle_dedup(call, outcome, completes_record, now, result_size or 0)
     if kept_until and expires_at and kept_until > expires_at then
       expires_at = kept_until
     end
@@ -568,9 +602,22 @@ local function complete_call(call, attempts, source, won, now, payload, result_s
   redis.call('ZREM', keys.calls_active(), call.id)
   redis.call('ZADD', keys.calls_done(), now, call.id)
   publish_call_changed(call.id, 'COMPLETED')
-  call.state = 'COMPLETED'
-  call.outcome = outcome
+end
+
+-- Ends the call, which is its one branch, with `source` as its outcome: see `complete_branch` and `finish_call`.
+-- Returns the outcome.
+local function complete_call(call, attempts, source, won, now, payload, result_size)
+  local outcome = complete_branch(call, attempts, source, won, now, payload, result_size)
+  finish_call(call, outcome, won, now, payload, result_size)
   return outcome
+end
+
+-- Ends the branch of the call: a unicast call, which is its one branch, ends with it.
+local function ends_branch(call, attempts, source, won, now, payload, result_size)
+  if call.dispatched then
+    return complete_branch(call, attempts, source, won, now, payload, result_size)
+  end
+  return complete_call(call, attempts, source, won, now, payload, result_size)
 end
 
 -- The first pending outcome wins: `source` becomes the pending outcome only if there is none. One set by an attempt
@@ -584,13 +631,13 @@ local function offer_pending(call, attempts, source, yields_to_cancel)
     pending.yields_to_cancel = '1'
   end
   call.pending = pending
-  redis.call('HSET', call.key, branch_field(UNICAST, 'pending'), cjson.encode(pending))
+  redis.call('HSET', call.key, branch_field(call.branch, 'pending'), cjson.encode(pending))
 end
 
 -- Marks the live attempt stopping for `reason`, or gives it the later reason if it is stopping already, and tells its
 -- node to cancel it.
 local function stop_one(call, attempt, reason, now)
-  local id = attempt_id(call.id, UNICAST, attempt.number)
+  local id = attempt_id(call.id, call.branch, attempt.number)
   if attempt.record.stopping then
     attempt.record.stopping.reason = reason
   else
@@ -602,7 +649,7 @@ local function stop_one(call, attempt, reason, now)
     end
   end
   save_attempt(call, attempt)
-  publish(channels.node(attempt.record.node), {event = 'CancelAttempt', call_id = call.id, branch = UNICAST,
+  publish(channels.node(attempt.record.node), {event = 'CancelAttempt', call_id = call.id, branch = call.branch,
     attempt = digits(attempt.number), reason = reason})
 end
 
@@ -611,28 +658,27 @@ end
 local function stop_live_attempts(call, attempts, reason, now)
   dequeue(call)
   cancel_retry(call)
-  redis.call('HSET', call.key, 'state', 'RUNNING', branch_field(UNICAST, 'state'), 'RUNNING')
-  call.state = 'RUNNING'
+  set_branch_state(call, 'RUNNING')
   for _, attempt in ipairs(attempts) do
     if not attempt.record.ended_at then
       stop_one(call, attempt, reason, now)
     end
   end
-  publish_call_changed(call.id, 'RUNNING')
+  announce_state(call, 'RUNNING')
 end
 
 -- Sends the call to BACKOFF with its next attempt due at `at`: the attempt that ended, or never started, is followed
 -- by the next number.
 local function back_off(call, at)
   local following, retries = call.current_attempt + 1, call.retries + 1
-  redis.call('HSET', call.key, 'state', 'BACKOFF', branch_field(UNICAST, 'state'), 'BACKOFF',
-    branch_field(UNICAST, 'begun'), digits(call.begun),
-    branch_field(UNICAST, 'current_attempt'), digits(following), branch_field(UNICAST, 'retries'), digits(retries))
+  set_branch_state(call, 'BACKOFF')
+  redis.call('HSET', call.key, branch_field(call.branch, 'begun'), digits(call.begun),
+    branch_field(call.branch, 'current_attempt'), digits(following), branch_field(call.branch, 'retries'), digits(retries))
   redis.call('ZREM', keys.expiry('Dispatch'), call.id)
   redis.call('ZREM', keys.expiry('Wait'), call.id)
-  redis.call('ZADD', keys.expiry('RetryDue'), digits(at), branch_id(call.id))
-  call.state, call.current_attempt, call.retries = 'BACKOFF', following, retries
-  publish_call_changed(call.id, 'BACKOFF')
+  redis.call('ZADD', keys.expiry('RetryDue'), digits(at), branch_id(call))
+  call.current_attempt, call.retries = following, retries
+  announce_state(call, 'BACKOFF')
 end
 
 -- Queues the invocation of `attempt` in the group's queue until `queue_expires_at`, as the call's current attempt;
@@ -641,25 +687,26 @@ end
 local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups)
   -- Fixed-width ids sort as they were issued, so invocations enqueued at the same time are taken in order.
   local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
-  redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', UNICAST, 'attempt', digits(attempt),
+  redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', call.branch, 'attempt', digits(attempt),
     'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid_session', avoid or '')
   if allowed_groups and allowed_groups ~= '' then
     redis.call('HSET', keys.inv(inv_id), 'allowed_groups', allowed_groups)
   end
   redis.call('ZADD', keys.queue(call.op, group), now, inv_id)
-  redis.call('ZADD', keys.expiry('Queue'), queue_expires_at, attempt_id(call.id, UNICAST, attempt))
-  redis.call('HSET', call.key, 'state', 'QUEUED', branch_field(UNICAST, 'state'), 'QUEUED',
-    branch_field(UNICAST, 'current_attempt'), digits(attempt), branch_field(UNICAST, 'inv'), inv_id,
-    branch_field(UNICAST, 'group'), group, branch_field(UNICAST, 'begun'), digits(attempt))
+  redis.call('ZADD', keys.expiry('Queue'), queue_expires_at, attempt_id(call.id, call.branch, attempt))
+  set_branch_state(call, 'QUEUED')
+  redis.call('HSET', call.key, branch_field(call.branch, 'current_attempt'), digits(attempt),
+    branch_field(call.branch, 'inv'), inv_id, branch_field(call.branch, 'group'), group,
+    branch_field(call.branch, 'begun'), digits(attempt))
   publish(channels.queue(call.op, group), {event = 'Enqueued', op = call.op, group = group})
-  publish_call_changed(call.id, 'QUEUED')
-  call.state, call.current_attempt, call.begun, call.inv, call.group = 'QUEUED', attempt, attempt, inv_id, group
+  announce_state(call, 'QUEUED')
+  call.current_attempt, call.begun, call.inv, call.group = attempt, attempt, inv_id, group
 end
 
 -- Queues the next attempt at once in `group` until `queue_expires_at`.
 local function redeliver(call, group, queue_expires_at, now)
   local redeliveries = call.redeliveries + 1
-  redis.call('HSET', call.key, branch_field(UNICAST, 'redeliveries'), digits(redeliveries))
+  redis.call('HSET', call.key, branch_field(call.branch, 'redeliveries'), digits(redeliveries))
   call.redeliveries = redeliveries
   enqueue_invocation(call, group, call.current_attempt + 1, queue_expires_at, now)
 end
@@ -677,7 +724,7 @@ local function end_call_by(call, attempts, source, now)
     offer_pending(call, attempts, source, false)
     stop_live_attempts(call, attempts, source.code, now)
   else
-    complete_call(call, attempts, source, false, now)
+    ends_branch(call, attempts, source, false, now)
   end
 end
 
@@ -689,15 +736,15 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
   attempt.record.outcome = ended
   attempt.record.ended_at = digits(now)
   save_attempt(call, attempt)
-  remove_entries(ATTEMPT_ENTRIES, attempt_id(call.id, UNICAST, attempt.number))
+  remove_entries(ATTEMPT_ENTRIES, attempt_id(call.id, call.branch, attempt.number))
   leave_group(call, attempt)
   if won then
-    complete_call(call, attempts, source, true, now, payload, result_size)
+    ends_branch(call, attempts, source, true, now, payload, result_size)
     return
   end
   if call.pending then
     if not has_live(attempts) then
-      complete_call(call, attempts, call.pending, false, now)
+      ends_branch(call, attempts, call.pending, false, now)
     end
     return
   end
@@ -734,12 +781,12 @@ local function observe(call, attempts)
   return {state = call.state, phases = phases}
 end
 
-local function attempt_move_row(attempt, left, entered)
+local function attempt_move_row(call, attempt, left, entered)
   local outcome = {}
   if entered == 'ENDED' then
     outcome = outcome_row(attempt.record.outcome)
   end
-  return {UNICAST, attempt.number, left, entered, outcome}
+  return {call.branch, attempt.number, left, entered, outcome}
 end
 
 -- `made`, the call's state before and after, its outcome and the attempts that moved, as the adapter reads them.
@@ -754,7 +801,7 @@ local function moved_since(call, attempts, before)
   for _, attempt in ipairs(attempts) do
     local left, entered = before.phases[attempt.number], attempt_phase(attempt)
     if left and left ~= entered then
-      table.insert(moves, attempt_move_row(attempt, left, entered))
+      table.insert(moves, attempt_move_row(call, attempt, left, entered))
     end
   end
   return move_row('new', before.state, call, moves)
@@ -767,7 +814,7 @@ local function replayed(call, attempts, involved)
   for _, attempt in ipairs(attempts) do
     if involved(attempt) then
       local phase = attempt_phase(attempt)
-      table.insert(moves, attempt_move_row(attempt, phase, phase))
+      table.insert(moves, attempt_move_row(call, attempt, phase, phase))
     end
   end
   return move_row('replay', call.state, call, moves)
