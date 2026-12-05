@@ -26,7 +26,7 @@ local function end_call(yields_to_cancel)
     offer_pending(call, attempts, source, yields_to_cancel)
     stop_live_attempts(call, attempts, reason ~= '' and reason or source.code, now)
   else
-    complete_call(call, attempts, source, false, now)
+    ends_branch(call, attempts, source, false, now)
   end
   return {'applied', moved()}
 end
