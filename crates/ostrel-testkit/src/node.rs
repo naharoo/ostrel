@@ -281,12 +281,10 @@ fn joined_within<T: Send + 'static>(
 ) -> Result<std::thread::Result<T>, Stalled> {
     let (ended, joined) = std::sync::mpsc::channel();
     std::thread::spawn(move || drop(ended.send(thread.join())));
-    joined
-        .recv_timeout(after)
-        .map_err(|_unanswered| Stalled {
-            what: what.to_owned(),
-            after,
-        })
+    joined.recv_timeout(after).map_err(|_unanswered| Stalled {
+        what: what.to_owned(),
+        after,
+    })
 }
 
 #[expect(
