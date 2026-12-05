@@ -34,7 +34,7 @@ Backend record keyed by `(op_id, sha256(scope), sha256(key))`:
 | `request_hash` | `sha256` over the **deterministic protobuf encoding** of the validated request (fields ordered by number, map entries ordered by key, unknown fields appended in received order). JSON requests are transcoded to protobuf first, so equivalent gRPC and HTTP requests hash identically. |
 | `state` | `IN_FLIGHT` or `COMPLETED` |
 | `cached` | whether the final result/error is retained |
-| `admitted_at`, `expires_at` | `IN_FLIGHT` records do not expire by time; instead they are treated as **absent** when the referenced call record no longer exists (lost, e.g. in a Redis failover) — checked inside `admit` and by the sweeper. On completion `expires_at = max(admitted_at + window, completed_at)` |
+| `admitted_at`, `expires_at` | `IN_FLIGHT` records do not expire by time (a record is absent exactly at its `expires_at`); instead they are treated as **absent** when the referenced call record no longer exists (lost, e.g. in a Redis failover) — checked inside `admit` and by the sweeper. On completion `expires_at = max(admitted_at + window, completed_at)` |
 
 ## 14.5 Admission behaviour (inside `admit`)
 
@@ -45,6 +45,8 @@ Backend record keyed by `(op_id, sha256(scope), sha256(key))`:
 | `IN_FLIGHT` or `COMPLETED` | different | `Conflict` → `IDEMPOTENCY_CONFLICT` (with the existing `call_id`) |
 | `COMPLETED`, `cached` | equal | `Attached{call_id}` → the stored final outcome/result is returned immediately |
 | `COMPLETED`, not cached | equal | `Attached{call_id}` → `RESULT_EXPIRED` (detail_code = original final code) |
+
+The caller that attaches or conflicts is not stored as a call; the Backend keeps its answer until that caller's deadline, so that the same call id sent again (after a lost answer) gets the same answer, with `made` saying it is a replay, and one racing parallel admit gets exactly one new call. A call id sent again with another request is refused as a conflict of the call id.
 
 Rate quotas are consumed by every admission including attaches; the concurrency quota is checked and a slot taken only when a new call is created — i.e. `admit` evaluates rate quotas, then the dedup lookup, then (only for a new call) concurrency quotas, then creates the dedup record — so a resubmission or duplicate of a running call is never `THROTTLED` by concurrency [SD; consistent with L107: quotas are still checked before the dedup **claim**]. Attached callers' traces get a span link to the original call's trace ([§28.1](28-observability.md)).
 
@@ -59,11 +61,13 @@ Rate quotas are consumed by every admission including attaches; the concurrency 
 | `REJECTED`, `THROTTLED` | no record was created |
 | `IDEMPOTENCY_CONFLICT`, `RESULT_EXPIRED` | existing record unchanged |
 
-While a call is retrying (`BACKOFF`), its record stays `IN_FLIGHT`; release happens only on the final outcome.
+While a call is retrying (`BACKOFF`), its record stays `IN_FLIGHT`; release happens only on the final outcome. A call whose final outcome is decided while its attempt is still stopping is not final until the attempt ends, so a duplicate of a stopping call attaches and starts no second execution.
+
+The size a result counts against `max_cached_result_bytes` is the length of an `OK`'s response and of a declared error's encoded error; a result over the limit is not cached, and the record of such a call still completes.
 
 ## 14.7 Retention
 
-The stored result of an idempotent call is kept until `max(completed_at + result_retention, dedup expires_at)`; for non-idempotent calls until `completed_at + result_retention`. Payloads are encrypted if `encrypt_payloads` ([§27](27-payload-encryption.md)).
+The stored result of an idempotent call is kept until `max(completed_at + result_retention, dedup expires_at)`; for non-idempotent calls, and for an idempotent call whose record was released, until `completed_at + result_retention`. Payloads are encrypted if `encrypt_payloads` ([§27](27-payload-encryption.md)).
 
 ## 14.8 Window validation
 
