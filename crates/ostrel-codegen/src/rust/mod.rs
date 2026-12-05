@@ -287,14 +287,7 @@ fn header(contract: &Contract) -> Vec<String> {
         ),
         format!(
             "// Include it in a module of its own: `mod {} {{ include!({:?}); }}`.",
-            names::snake(
-                contract
-                    .package()
-                    .as_str()
-                    .split('.')
-                    .next()
-                    .unwrap_or_default()
-            ),
+            contract.package().as_str().replace('.', "_"),
             stub_file(contract)
         ),
     ]
