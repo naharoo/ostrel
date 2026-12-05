@@ -54,6 +54,8 @@ pub use admission::{
 };
 pub use broadcast::{
     f41_a_broadcast_collects_by_all_first_ok_and_quorum_with_their_early_exits,
+    f83_a_broadcast_waits_backend_driven_and_a_reaper_dispatches_it_when_members_appear,
+    f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_ends_without_responders,
     f95_at_the_deadline_a_broadcast_is_incomplete_with_its_branches_never_a_bare_deadline_exceeded,
     f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_in_its_own_group,
     f173_a_branch_retries_redelivers_and_stops_alone,
@@ -461,6 +463,8 @@ macro_rules! run_conformance {
             f177_a_collect_decision_or_dispatch_sent_again_or_raced_takes_effect_once,
             f178_a_broadcast_holds_one_slot_and_one_dedup_record_until_the_call_ends,
             f179_a_broadcast_caches_the_decided_results_together_against_the_size_limit,
+            f83_a_broadcast_waits_backend_driven_and_a_reaper_dispatches_it_when_members_appear,
+            f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_ends_without_responders,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
