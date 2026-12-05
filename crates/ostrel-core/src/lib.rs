@@ -5,11 +5,13 @@ pub mod attachments;
 pub mod attempt_lease;
 pub mod call_authz;
 pub mod call_deadline;
+pub mod call_log;
 pub mod cancellation;
 pub mod dispatch;
 pub mod jitter;
 pub mod node_clock;
 pub mod node_lease;
+pub mod observation;
 pub mod policy_snapshot;
 pub mod reapers;
 pub mod responders;
@@ -18,6 +20,7 @@ pub mod stop_grace;
 pub mod subscriptions;
 pub mod supported_semantics;
 pub mod sweepers;
+pub mod trace_context;
 
 #[cfg(test)]
 mod test_backend;

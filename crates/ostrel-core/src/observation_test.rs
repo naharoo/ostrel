@@ -1,0 +1,301 @@
+use std::collections::BTreeMap;
+
+use ostrel_backend::types::{AttemptRecord, BranchRecord, CallRecord, CallState, SessionId};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, RegId};
+use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+
+use super::*;
+
+const ADMITTED_MICROS: i64 = 1_800_000_000_000_000;
+const OP: &str = "acme.orders.v1.Orders/Create";
+
+fn ts(micros: i64) -> Ts {
+    Ts::try_from(micros).expect("the test instant is valid")
+}
+
+fn outcome(code: OutcomeCode) -> Outcome {
+    Outcome {
+        code: code.into(),
+        ..Outcome::default()
+    }
+}
+
+fn group() -> GroupName {
+    GroupName::try_from("payments").expect("a group name")
+}
+
+fn attempt_record(ended: Option<OutcomeCode>) -> AttemptRecord {
+    AttemptRecord {
+        attempt: AttemptNumber::FIRST,
+        group: group(),
+        reg_id: RegId::generate(),
+        session_id: SessionId::try_from("session-1").expect("a session id"),
+        node_id: NodeId::generate(),
+        labels: BTreeMap::new(),
+        claimed_at: ts(ADMITTED_MICROS),
+        lease_expires_at: ts(ADMITTED_MICROS + 10_000_000),
+        stopping: None,
+        outcome: ended.map(outcome),
+        ended_at: ended.map(|_| ts(ADMITTED_MICROS + 100_000)),
+    }
+}
+
+fn record(
+    call_id: CallId,
+    state: CallState,
+    final_outcome: Option<Outcome>,
+    attempts: Vec<AttemptRecord>,
+) -> CallRecord {
+    CallRecord {
+        init: CallRecordInit {
+            call_id: call_id.to_string(),
+            op_id: OP.to_owned(),
+            exchange_pattern: ExchangePattern::RequestResponse.into(),
+            ..CallRecordInit::default()
+        },
+        dedup: None,
+        admitted_at: ts(ADMITTED_MICROS),
+        deadline: ts(ADMITTED_MICROS + 30_000_000),
+        wait_until: None,
+        state,
+        cancel: None,
+        collect: None,
+        branches: vec![BranchRecord {
+            branch: Branch::Unicast,
+            state,
+            current_attempt: AttemptNumber::FIRST,
+            retries: 0,
+            redeliveries: 0,
+            pending_outcome: None,
+            outcome: final_outcome.clone(),
+            attempts,
+        }],
+        decided_outcome: None,
+        progress: None,
+        outcome: final_outcome,
+        expires_at: None,
+    }
+}
+
+fn op() -> OpId {
+    OP.parse().expect("an op id")
+}
+
+fn attempt_ref(call_id: CallId) -> AttemptRef {
+    AttemptRef {
+        call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    }
+}
+
+#[test]
+fn a_completed_call_is_finished_with_its_outcome_pattern_and_duration() {
+    let call_id = CallId::generate();
+    let record = record(
+        call_id,
+        CallState::Completed,
+        Some(outcome(OutcomeCode::Ok)),
+        Vec::new(),
+    );
+
+    let finished = call_finished(&record, ts(ADMITTED_MICROS + 250_000));
+
+    assert_eq!(
+        finished,
+        Ok(Some(CallFinished {
+            op: op(),
+            exchange_pattern: ExchangePattern::RequestResponse,
+            outcome: OutcomeCode::Ok,
+            duration: Duration::from_millis(250),
+        }))
+    );
+}
+
+#[test]
+fn a_call_that_has_not_completed_is_not_finished() {
+    for state in [
+        CallState::Admitted,
+        CallState::Waiting,
+        CallState::Queued,
+        CallState::Running,
+        CallState::Backoff,
+    ] {
+        let record = record(CallId::generate(), state, None, Vec::new());
+
+        assert_eq!(
+            call_finished(&record, ts(ADMITTED_MICROS + 1)),
+            Ok(None),
+            "a call that is {state:?}"
+        );
+    }
+}
+
+#[test]
+fn a_call_finished_before_its_admission_by_the_nodes_estimate_has_no_duration() {
+    let record = record(
+        CallId::generate(),
+        CallState::Completed,
+        Some(outcome(OutcomeCode::Cancelled)),
+        Vec::new(),
+    );
+
+    let finished = call_finished(&record, ts(ADMITTED_MICROS - 5_000)).expect("a readable record");
+
+    assert_eq!(
+        finished.map(|finished| finished.duration),
+        Some(Duration::ZERO)
+    );
+}
+
+#[test]
+fn a_completed_call_without_an_outcome_is_refused() {
+    let call_id = CallId::generate();
+    let record = record(call_id, CallState::Completed, None, Vec::new());
+
+    assert_eq!(
+        call_finished(&record, ts(ADMITTED_MICROS)),
+        Err(Unobservable::CompletedWithoutOutcome {
+            call_id: call_id.to_string()
+        })
+    );
+}
+
+#[test]
+fn a_completed_call_whose_outcome_has_no_code_is_refused() {
+    let call_id = CallId::generate();
+    let record = record(
+        call_id,
+        CallState::Completed,
+        Some(outcome(OutcomeCode::Unspecified)),
+        Vec::new(),
+    );
+
+    assert_eq!(
+        call_finished(&record, ts(ADMITTED_MICROS)),
+        Err(Unobservable::UnreadableOutcome {
+            call_id: call_id.to_string(),
+            code: 0
+        })
+    );
+}
+
+#[test]
+fn a_completed_call_whose_outcome_code_is_unknown_is_refused() {
+    let call_id = CallId::generate();
+    let mut unknown = outcome(OutcomeCode::Ok);
+    unknown.code = 99;
+    let record = record(call_id, CallState::Completed, Some(unknown), Vec::new());
+
+    assert_eq!(
+        call_finished(&record, ts(ADMITTED_MICROS)),
+        Err(Unobservable::UnreadableOutcome {
+            call_id: call_id.to_string(),
+            code: 99
+        })
+    );
+}
+
+#[test]
+fn a_record_whose_op_is_not_an_op_id_is_refused() {
+    let call_id = CallId::generate();
+    let mut record = record(
+        call_id,
+        CallState::Completed,
+        Some(outcome(OutcomeCode::Ok)),
+        Vec::new(),
+    );
+    record.init.op_id = "not an op".to_owned();
+
+    assert_eq!(
+        call_finished(&record, ts(ADMITTED_MICROS)),
+        Err(Unobservable::OpNotAnOpId {
+            call_id: call_id.to_string(),
+            named: "not an op".to_owned(),
+            error: "not an op".parse::<OpId>().expect_err("not an op id"),
+        })
+    );
+}
+
+#[test]
+fn a_record_whose_exchange_pattern_is_unspecified_is_refused() {
+    let call_id = CallId::generate();
+    let mut record = record(
+        call_id,
+        CallState::Completed,
+        Some(outcome(OutcomeCode::Ok)),
+        Vec::new(),
+    );
+    record.init.exchange_pattern = ExchangePattern::Unspecified.into();
+
+    assert_eq!(
+        call_finished(&record, ts(ADMITTED_MICROS)),
+        Err(Unobservable::UnreadableExchangePattern {
+            call_id: call_id.to_string(),
+            code: 0
+        })
+    );
+}
+
+#[test]
+fn an_attempt_that_ended_is_reported_with_its_group_and_outcome() {
+    let call_id = CallId::generate();
+    let record = record(
+        call_id,
+        CallState::Completed,
+        Some(outcome(OutcomeCode::ResponderLost)),
+        vec![attempt_record(Some(OutcomeCode::ResponderLost))],
+    );
+
+    assert_eq!(
+        attempt_ended(&record, &attempt_ref(call_id)),
+        Ok(Some(AttemptEnded {
+            op: op(),
+            group: group(),
+            outcome: OutcomeCode::ResponderLost,
+        }))
+    );
+}
+
+#[test]
+fn an_attempt_that_is_still_live_has_not_ended() {
+    let call_id = CallId::generate();
+    let record = record(
+        call_id,
+        CallState::Running,
+        None,
+        vec![attempt_record(None)],
+    );
+
+    assert_eq!(attempt_ended(&record, &attempt_ref(call_id)), Ok(None));
+}
+
+#[test]
+fn an_attempt_the_record_does_not_hold_has_not_ended() {
+    let call_id = CallId::generate();
+    let record = record(call_id, CallState::Queued, None, Vec::new());
+
+    assert_eq!(attempt_ended(&record, &attempt_ref(call_id)), Ok(None));
+}
+
+#[test]
+fn an_attempt_that_ended_without_an_outcome_is_refused() {
+    let call_id = CallId::generate();
+    let mut attempt = attempt_record(Some(OutcomeCode::Ok));
+    attempt.outcome = None;
+    let record = record(
+        call_id,
+        CallState::Completed,
+        Some(outcome(OutcomeCode::Ok)),
+        vec![attempt],
+    );
+
+    assert_eq!(
+        attempt_ended(&record, &attempt_ref(call_id)),
+        Err(Unobservable::AttemptEndedWithoutOutcome {
+            call_id: call_id.to_string(),
+            attempt: 1
+        })
+    );
+}
