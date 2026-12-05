@@ -13,6 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_registry::latest_revisions::LatestRevisions;
 
 use super::*;
+use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FakeBackend, FakeCall};
 use crate::test_support::{
@@ -772,5 +773,124 @@ async fn a_target_group_the_op_computes_that_is_not_a_group_name_is_rejected() {
     assert_eq!(
         outcome.reject_reason,
         i32::from(RejectReason::InvalidArgument)
+    );
+}
+
+fn metrics_of(fixture: &Fixture) -> Arc<Metrics> {
+    Arc::new(Metrics::new(
+        fixture.request.node_id,
+        true,
+        &BuildInfo {
+            version: "test",
+            protocol: "test",
+        },
+    ))
+}
+
+/// The value of the first series of `name` that is labelled with `op`.
+fn series_of_op(exposition: &str, name: &str, op: &str) -> Option<f64> {
+    exposition
+        .lines()
+        .find(|line| {
+            line.starts_with(&format!("{name}{{")) && line.contains(&format!("op=\"{op}\""))
+        })
+        .map(|line| {
+            line.rsplit_once(' ')
+                .expect("a series ends in its value")
+                .1
+                .parse()
+                .expect("the value is a number")
+        })
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_admission_is_timed_from_its_start_to_the_admitted_call() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::NotExecuted]);
+    let metrics = metrics_of(&fixture);
+
+    let admitted = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let waited_before_the_retry = admit_retry::backoff(&admitted.call_id, 1);
+    let exposition = metrics.render();
+    assert_eq!(
+        series_of_op(
+            &exposition,
+            "ostrel_admission_duration_seconds_count",
+            CREATE
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        series_of_op(&exposition, "ostrel_admission_duration_seconds_sum", CREATE),
+        Some(waited_before_the_retry.as_secs_f64()),
+        "the only time the admission took is the wait before its retry"
+    );
+}
+
+#[tokio::test]
+async fn a_call_to_a_deprecated_op_is_counted() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Legacy".to_owned();
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        series_of_op(
+            &metrics.render(),
+            "ostrel_deprecated_calls_total",
+            "acme.orders.v1.Orders/Legacy"
+        ),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn a_call_to_a_current_op_is_not_counted_as_deprecated() {
+    let fixture = fixture().await;
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        series_of_op(&metrics.render(), "ostrel_deprecated_calls_total", CREATE),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_call_the_pipeline_refuses_is_not_timed() {
+    let mut fixture = fixture().await;
+    fixture.request.client_token = None;
+    let metrics = metrics_of(&fixture);
+
+    let refused = pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await;
+
+    assert!(refused.is_err(), "a call without a client token is refused");
+    assert_eq!(
+        series_of_op(
+            &metrics.render(),
+            "ostrel_admission_duration_seconds_count",
+            CREATE
+        ),
+        None
     );
 }

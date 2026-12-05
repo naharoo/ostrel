@@ -11,6 +11,7 @@ pub mod rejection;
 pub mod request_payload;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_auth::cel::CelCompiler;
@@ -41,6 +42,7 @@ use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolv
 use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_payload::validate_request;
 use crate::dispatch::GroupSelection;
+use crate::metrics::Metrics;
 use crate::node_clock::{NodeClock, instant_after, system_time};
 use crate::policy_snapshot::policy_snapshot;
 use crate::supported_semantics::check_supported_semantics;
@@ -95,6 +97,7 @@ pub struct AdmissionPipeline<'a> {
     housekeeping: HousekeepingConfig,
     cluster_quotas: Vec<QuotaConfig>,
     node_id: NodeId,
+    metrics: Option<Arc<Metrics>>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -123,7 +126,15 @@ impl<'a> AdmissionPipeline<'a> {
             housekeeping: housekeeping.clone(),
             cluster_quotas: cluster_quotas.to_vec(),
             node_id,
+            metrics: None,
         }
+    }
+
+    /// The pipeline records what it admits in `metrics`: how long each admission took, and which calls
+    /// went to a deprecated op.
+    #[must_use]
+    pub fn measured_by(self, _metrics: Arc<Metrics>) -> Self {
+        unimplemented!()
     }
 
     /// Admits the call, or ends it with the outcome of the step that refused it.
