@@ -452,3 +452,71 @@ fn issue_refuses_an_expiry_beyond_the_representable_time() {
         IssueError::ExpiryOutOfRange
     );
 }
+
+fn issue_to_anyone(client_id: &str, now: SystemTime) -> IssuedAccessToken {
+    tokens()
+        .issue(&RegisteredClient::anyone(client_id), now)
+        .unwrap()
+}
+
+#[test]
+fn validate_unregistered_names_the_client_of_a_token_no_registry_knows() {
+    let issued = issue_to_anyone("never-registered", at(NOW));
+    assert_eq!(
+        tokens().validate_unregistered(issued.token.expose(), at(NOW + 60)),
+        Ok(AuthenticatedClient {
+            identity: ClientIdentity {
+                id: "never-registered".to_owned(),
+                labels: BTreeMap::new(),
+            },
+            expires_at: at(NOW + 900),
+        })
+    );
+}
+
+#[test]
+fn validate_unregistered_ignores_the_labels_a_token_carries() {
+    let issued = issue();
+    assert_eq!(
+        tokens()
+            .validate_unregistered(issued.token.expose(), at(NOW))
+            .map(|client| client.identity.labels),
+        Ok(BTreeMap::new())
+    );
+}
+
+#[test]
+fn validate_unregistered_rejects_an_expired_token() {
+    let issued = issue_to_anyone("never-registered", at(NOW));
+    assert_eq!(
+        tokens().validate_unregistered(issued.token.expose(), at(NOW + 930)),
+        Err(AccessTokenError::Claims(ClaimError::Expired))
+    );
+}
+
+#[test]
+fn validate_unregistered_rejects_a_token_signed_by_another_key() {
+    let issued = issue_to_anyone("never-registered", at(NOW));
+    let other = AccessTokens::new(
+        settings(),
+        keys(&json!([{"kid": "sk-2", "status": "active", "jwk": TestKey::ed25519_private_jwk(2)}])),
+    );
+    assert_eq!(
+        other.validate_unregistered(issued.token.expose(), at(NOW)),
+        Err(AccessTokenError::Jws(JwsError::KeySelection(
+            KeySelectionError::UnknownKey {
+                kid: Some("sk-1".to_owned())
+            }
+        )))
+    );
+}
+
+#[test]
+fn validate_unregistered_rejects_garbage() {
+    assert_eq!(
+        tokens().validate_unregistered("not-a-token", at(NOW)),
+        Err(AccessTokenError::Jws(JwsError::Malformed(
+            JwsMalformation::PartCount { found: 1 }
+        )))
+    );
+}

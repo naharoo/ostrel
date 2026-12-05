@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::cel::{CelCompiler, CelLimits};
+use crate::jwt::{JwsError, KeySelectionError};
 use crate::client::{
     AccessTokenSettings, AccessTokens, BasicCredentials, ClientAssertion, ClientLookupError,
     ClientRegistry, ClientSecret, Federation, FederationError, IssueError, JwksRefreshPolicy,
@@ -382,6 +383,190 @@ fn other_refusals_have_no_retry_after() {
     );
     assert_eq!(
         TokenEndpointError::Request(TokenRequestError::MissingGrantType).retry_after(),
+        None
+    );
+}
+
+const SECONDS_IN_A_YEAR: u64 = 365 * 24 * 60 * 60;
+
+fn open_auth() -> ClientAuth {
+    ClientAuth::open_to_anyone(AccessTokens::new(
+        AccessTokenSettings::new(
+            "https://ostrel.internal.acme.com".to_owned(),
+            "ostrel-prod".to_owned(),
+            Duration::from_mins(15),
+        )
+        .unwrap(),
+        signing_keys(),
+    ))
+}
+
+fn id_only_request(client_id: Option<&str>) -> TokenRequest {
+    TokenRequest {
+        grant_type: Some("client_credentials".to_owned()),
+        client_id: client_id.map(str::to_owned),
+        ..TokenRequest::default()
+    }
+}
+
+#[tokio::test]
+async fn an_open_auth_issues_a_token_to_any_client_id_without_credentials() {
+    let auth = open_auth();
+    let issued = auth
+        .issue_token(
+            &id_only_request(Some("never-registered")),
+            &TokenEndpointLimits::default(),
+            at(NOW),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        auth.validate_access_token(issued.token.expose(), at(NOW + 60)),
+        Ok(AuthenticatedClient {
+            identity: crate::cel::ClientIdentity {
+                id: "never-registered".to_owned(),
+                labels: std::collections::BTreeMap::new(),
+            },
+            expires_at: at(NOW + 900),
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_open_auth_ignores_the_secret_a_request_carries() {
+    let auth = open_auth();
+    let issued = auth
+        .issue_token(
+            &secret_request("legacy-batch", "a secret nobody registered"),
+            &TokenEndpointLimits::default(),
+            at(NOW),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        auth.validate_access_token(issued.token.expose(), at(NOW))
+            .unwrap()
+            .identity
+            .id,
+        "legacy-batch"
+    );
+}
+
+#[tokio::test]
+async fn an_open_auth_refuses_a_request_that_names_no_client() {
+    for request in [id_only_request(None), id_only_request(Some(""))] {
+        let error = open_auth()
+            .issue_token(&request, &TokenEndpointLimits::default(), at(NOW))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            TokenEndpointError::Request(TokenRequestError::MissingClientId)
+        );
+        assert_eq!(error.oauth_error(), OAuthError::InvalidRequest);
+    }
+}
+
+#[tokio::test]
+async fn an_open_auth_keeps_the_grant_and_scope_rules_of_the_token_endpoint() {
+    let wrong_grant = TokenRequest {
+        grant_type: Some("password".to_owned()),
+        ..id_only_request(Some("any"))
+    };
+    let with_scope = TokenRequest {
+        scope: Some("admin".to_owned()),
+        ..id_only_request(Some("any"))
+    };
+    assert_eq!(
+        open_auth()
+            .issue_token(&wrong_grant, &TokenEndpointLimits::default(), at(NOW))
+            .await
+            .unwrap_err(),
+        TokenEndpointError::Request(TokenRequestError::UnsupportedGrantType {
+            grant_type: "password".to_owned()
+        })
+    );
+    assert_eq!(
+        open_auth()
+            .issue_token(&with_scope, &TokenEndpointLimits::default(), at(NOW))
+            .await
+            .unwrap_err(),
+        TokenEndpointError::Request(TokenRequestError::ScopeNotSupported)
+    );
+}
+
+#[tokio::test]
+async fn an_open_auth_still_limits_the_rate_of_one_client_id() {
+    let auth = open_auth();
+    let limits = one_per_second();
+    auth.issue_token(&id_only_request(Some("busy")), &limits, at(NOW))
+        .await
+        .unwrap();
+    assert_eq!(
+        auth.issue_token(&id_only_request(Some("busy")), &limits, at(NOW))
+            .await
+            .unwrap_err(),
+        TokenEndpointError::RateLimited(ONE_SECOND)
+    );
+}
+
+#[tokio::test]
+async fn an_open_auth_still_refuses_a_token_it_did_not_sign() {
+    let foreign = ClientAuth::open_to_anyone(AccessTokens::new(
+        AccessTokenSettings::new(
+            "https://ostrel.internal.acme.com".to_owned(),
+            "ostrel-prod".to_owned(),
+            Duration::from_mins(15),
+        )
+        .unwrap(),
+        SigningKeySet::from_json(
+            json!({"keys": [{"kid": "sk-9", "status": "active", "jwk": TestKey::ed25519_private_jwk(9)}]})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap(),
+    ));
+    let issued = foreign
+        .issue_token(
+            &id_only_request(Some("intruder")),
+            &TokenEndpointLimits::default(),
+            at(NOW),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        open_auth().validate_access_token(issued.token.expose(), at(NOW)),
+        Err(AccessTokenError::Jws(JwsError::KeySelection(
+            KeySelectionError::UnknownKey {
+                kid: Some("sk-9".to_owned())
+            }
+        )))
+    );
+}
+
+#[test]
+fn an_open_auth_publishes_the_keys_it_signs_with() {
+    assert_eq!(open_auth().jwks(), signing_keys().jwks());
+}
+
+#[test]
+fn an_open_auth_admits_a_caller_without_a_token_as_the_client_dev() {
+    assert_eq!(
+        open_auth().tokenless_client(at(NOW)),
+        Some(AuthenticatedClient {
+            identity: crate::cel::ClientIdentity {
+                id: "dev".to_owned(),
+                labels: std::collections::BTreeMap::new(),
+            },
+            expires_at: at(NOW + 100 * SECONDS_IN_A_YEAR),
+        })
+    );
+}
+
+#[test]
+fn a_registered_auth_admits_no_caller_without_a_token() {
+    assert_eq!(
+        client_auth_with(clients()).tokenless_client(at(NOW)),
         None
     );
 }

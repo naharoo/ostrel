@@ -464,3 +464,18 @@ fn enabled_client_rejects_unknown_and_disabled_clients() {
         }
     );
 }
+
+#[test]
+fn a_client_for_anyone_is_enabled_with_no_labels_and_no_way_to_authenticate() {
+    let anyone = RegisteredClient::anyone("never-registered");
+    assert_eq!(anyone.id(), "never-registered");
+    assert!(anyone.is_enabled());
+    assert_eq!(anyone.labels(), &BTreeMap::new());
+    assert_eq!(
+        anyone.identity(),
+        ClientIdentity {
+            id: "never-registered".to_owned(),
+            labels: BTreeMap::new(),
+        }
+    );
+}
