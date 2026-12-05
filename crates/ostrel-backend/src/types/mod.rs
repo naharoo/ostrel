@@ -12,6 +12,7 @@ mod moved;
 mod nodes;
 mod notifications;
 mod opaque_id;
+mod quota;
 mod streams;
 
 pub use admission::{

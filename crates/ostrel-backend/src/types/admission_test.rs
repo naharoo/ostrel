@@ -8,7 +8,12 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use super::*;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
-use crate::types::{DedupSpec, NewCall, QuotaCheck, RevisionNumber};
+use std::num::NonZeroU32;
+
+use crate::types::{
+    DedupSpec, NewCall, QuotaCheck, QuotaTerms, QuotaTermsError, RateTerms, RevisionNumber,
+    quota_key_hash,
+};
 
 fn op() -> OpId {
     "acme.orders.v1.Orders/Create".parse().unwrap()
@@ -58,6 +63,7 @@ fn a_valid_call_is_parsed_into_the_values_the_backend_uses() {
             progress_interval: Some(Duration::from_millis(10)),
             stop_grace: None,
             result_retention: Duration::from_mins(15),
+            quotas: Vec::new(),
             pinned_group: None,
             dedup: None,
         }
@@ -203,21 +209,120 @@ fn a_zero_progress_interval_is_rejected_naming_the_timer() {
 }
 
 #[test]
-fn a_call_with_an_unsupported_feature_is_rejected_naming_it() {
+fn a_call_with_a_group_limit_is_rejected_naming_the_feature_it_needs() {
     let mut call = call();
-    call.quotas = vec![QuotaCheck::Concurrency {
-        name: "tenant-limit".to_owned(),
-        key_hash: [1; 32],
-        max_in_flight: 4,
-    }];
+    call.record.policy.as_mut().unwrap().group_max_in_flight = Some(policy_snapshot::GroupLimits {
+        default_limit: Some(2),
+        per_group: std::collections::HashMap::new(),
+    });
 
     assert_eq!(
         ValidatedCall::try_from(&call),
         Err(CallRecordError::Unsupported {
             call_id: call.call_id,
-            feature: UnsupportedFeature::ExactQuotas,
+            feature: UnsupportedFeature::GroupMaxInFlight,
         })
     );
+}
+
+fn rate(name: &str, rate_per_second: f64, burst: u32) -> QuotaCheck {
+    QuotaCheck::Rate {
+        name: name.to_owned(),
+        key_hash: quota_key_hash(name, "acme"),
+        rate_per_second,
+        burst,
+    }
+}
+
+fn slots(name: &str, max_in_flight: u32) -> QuotaCheck {
+    QuotaCheck::Concurrency {
+        name: name.to_owned(),
+        key_hash: quota_key_hash(name, "acme"),
+        max_in_flight,
+    }
+}
+
+#[test]
+fn a_call_with_quotas_is_parsed_with_the_terms_of_each_in_order() {
+    let mut call = call();
+    call.quotas = vec![rate("tenant-rate", 10.0, 3), slots("tenant-calls", 4)];
+
+    let quotas = ValidatedCall::try_from(&call).unwrap().quotas;
+
+    assert_eq!(
+        quotas,
+        vec![
+            QuotaTerms::Rate {
+                name: "tenant-rate".to_owned(),
+                key_hash: quota_key_hash("tenant-rate", "acme"),
+                terms: RateTerms::new(10.0, 3).unwrap(),
+            },
+            QuotaTerms::Concurrency {
+                name: "tenant-calls".to_owned(),
+                key_hash: quota_key_hash("tenant-calls", "acme"),
+                max_in_flight: NonZeroU32::new(4).unwrap(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_call_with_no_quota_has_no_terms() {
+    assert_eq!(ValidatedCall::try_from(&call()).unwrap().quotas, vec![]);
+}
+
+#[test]
+fn a_quota_the_backend_cannot_enforce_is_rejected_naming_the_call_and_the_quota() {
+    for (quota, error) in [
+        (
+            rate("tenant-rate", 0.0, 1),
+            QuotaTermsError::RateNotPositive,
+        ),
+        (rate("tenant-rate", 1.0, 0), QuotaTermsError::ZeroBurst),
+        (slots("tenant-calls", 0), QuotaTermsError::ZeroSlots),
+    ] {
+        let mut call = call();
+        call.quotas = vec![slots("fine", 1), quota];
+
+        assert_eq!(
+            ValidatedCall::try_from(&call),
+            Err(CallRecordError::Quota {
+                call_id: call.call_id,
+                quota: call.quotas[1].name().to_owned(),
+                error,
+            })
+        );
+    }
+}
+
+#[test]
+fn a_quota_named_twice_with_one_key_is_rejected() {
+    let mut call = call();
+    call.quotas = vec![rate("tenant-rate", 1.0, 1), rate("tenant-rate", 5.0, 9)];
+
+    assert_eq!(
+        ValidatedCall::try_from(&call),
+        Err(CallRecordError::RepeatedQuota {
+            call_id: call.call_id,
+            quota: "tenant-rate".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn two_quotas_of_one_name_with_different_keys_are_two_quotas() {
+    let mut call = call();
+    call.quotas = vec![
+        rate("tenant-rate", 1.0, 1),
+        QuotaCheck::Rate {
+            name: "tenant-rate".to_owned(),
+            key_hash: quota_key_hash("tenant-rate", "globex"),
+            rate_per_second: 1.0,
+            burst: 1,
+        },
+    ];
+
+    assert_eq!(ValidatedCall::try_from(&call).unwrap().quotas.len(), 2);
 }
 
 fn idempotent_call() -> NewCall {
