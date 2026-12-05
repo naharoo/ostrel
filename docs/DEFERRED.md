@@ -1,0 +1,101 @@
+# Deferred work
+
+What was left out of a milestone on purpose, and what a later milestone or a later change has to pick up. It lives here, outside `docs/milestones/`, because that directory is deleted when the roadmap is done and these items outlive it.
+
+**A change that defers something adds a row in the same change**, the way a change that adds a term updates the glossary. A row says what is missing, why it waits, who should take it, and what waiting costs. The change that does the work deletes the row.
+
+A row sits under a milestone only where [§31](spec/31-milestones.md) puts the feature in that milestone. Anything else sits under **Not in any milestone**, or under the heading for what kind of work it is, and needs an owner before the milestone it belongs to is decomposed.
+
+## Settle before the first release
+
+Cheap now and breaking afterwards, because each changes a public type that users implement or depend on.
+
+| Item | What is missing, and why it waits | Cost of waiting |
+|---|---|---|
+| A declared error's `retryable` flag and message | [§30.7](spec/30-sdks-codegen.md) says `.retryable()` marks an error retryable, and the wire `AppError` carries `retryable` and `message`. The generated error union is a plain enum of the op's declared messages, so a declared error is sent non-retryable with no message. M1 has no retries, so nothing observable is lost. To be taken with retries in M2. [ADR 0084](adr/0084-rust-sdk-responder-runtime-and-handler-trait.md). | Adding either changes the handler trait's return type and breaks every implementor. |
+| An integer key field of `0` | [§14.2](spec/14-idempotency-dedup.md) says a non-`optional` integer key field accepts any value, including `0`. The generated stub refuses `0` as empty, so it refuses a call the gateway would admit. The test `an_integer_key_field_is_empty_when_it_is_zero` in `ostrel-codegen` pins the stub's behaviour. To be settled with the dedup rules in M2. | A caller whose key is legitimately `0` is refused locally. |
+| Span ids | The call record holds only the caller's trace context and the attempt record has no span id, so the node cannot emit the spans of [§28.1](spec/28-observability.md) with ids allocated in advance. Either store a span id on the call and on each attempt, which changes the Backend port, both adapters and the conformance suite, or derive both from `call_id` and the attempt number, which departs from the spec's wording. §31 lists spans in no milestone. | Records written before the decision lack ids. |
+
+## M2: reliability semantics
+
+| Item | What is missing, and why it waits | Cost of waiting |
+|---|---|---|
+| Progress requirements | An op that sets `progress_interval` is refused by name, because no node of M1 reaps the `Progress` expiry, the interval never reaches the responder, and the node lists no `progress` capability, so `ctx.progress` is validated and coalesced but never sent. [§18.7](spec/18-responders.md), [ADR 0079](adr/0079-grpc-edge-for-responders.md). | None while the refusal stands. |
+| The rest of `Invocation` | The Backend port's `Invocation` carries 11 of the proto's 22 fields ([ADR 0079](adr/0079-grpc-edge-for-responders.md)). A responder gets no `attempt_deadline` or `progress_interval`, and no `declared_errors`, which §30.7's handler context would want. | A handler cannot see its attempt's deadline from the node. |
+| Owning client of a registration | A resume naming another instance's `reg_id` is not refused, because a registration records no owner. Named in §31's M2 scope. [ADR 0075](adr/0075-core-responder-sessions-and-completion.md). | Another client's registration can be re-bound. |
+| `AdmittedCall.attached` | Hard-coded `false` until dedup can attach a duplicate to an original. | None until dedup exists. |
+| A key on `Call` | `Call` has no `idempotency_key` setter, so the key path of [§30.6](spec/30-sdks-codegen.md) for `AT_LEAST_ONCE` cannot be generated. | Blocks the generated side of dedup. |
+| What a transition made | The Backend port does not say what a transition did, so metrics read the call back after each one. A replayed result is counted again, a node that dies between the transition and the read counts nothing, rejected calls get no `REJECTED` series, and admission duration covers admitted calls only. | Counters over-count once redelivery makes replays common. |
+| Cancel reaching a responder promptly | The fast-path `CancelInvocation` and a node's own `CancelAttempt` subscription need a Backend event stream that no port delivers to a listener, and the node never sends the frame. A responder learns of a cancel from the next `HeartbeatAck`. | Cancel latency is bounded by the heartbeat interval. |
+| Returning a cancellation from a handler | `ctx.cancelled_error()` is not one of an op's declared errors, so a handler cannot return it and `Result{cancelled}` is never sent. | A cancelled handler reports its own error type instead. |
+| A drain that answers | `Drain` has no answer frame, so an invocation claimed while the node reads it can reach a responder that has already closed. It ends through its lease as `RESPONDER_LOST`. | A redeploy can cost one lease TTL for the attempts caught in it. |
+
+## M3: streaming
+
+| Item | What is missing, and why it waits |
+|---|---|
+| Streaming calls on a draining node | Step 4 of the drain in [§6.5](spec/06-deployment-runtime.md) ends them with `STREAM_INTERRUPTED` after `node.stream_drain_grace`, which nothing reads until streams exist. |
+
+## M4: external edge and users
+
+| Item | What is missing, and why it waits |
+|---|---|
+| The public HTTP+SSE listener | `ostrel-edge-http` is an empty crate, so port 7710 serves nothing and the SSE half of the drain of [§6.5](spec/06-deployment-runtime.md) has nothing to act on. A listener of kind `http` is refused at startup rather than half served. |
+| Listener TLS | Refused at startup rather than half served. |
+| User tokens | The data plane rejects every user token, so `ostrel dev` cannot accept unverified user claims as [§5.2](spec/05-binary-subcommands.md) describes. [ADR 0086](adr/0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md). |
+| User attributes in logs and spans | No call carries any attribute until user auth exists. |
+| Tenant on an invocation | Tenancy is M4. |
+
+## M5: control plane and security
+
+| Item | What is missing, and why it waits |
+|---|---|
+| `ostrel ctl` | [§29.4](spec/29-control-plane.md), whole. It is a usage error today. |
+| The UI | Nothing to enable without a login in `ostrel dev`. |
+| Auditing a malformed `Authorization` header on the control port | Only a token that verified and was rejected is audited. The audit log is M5. |
+| The rest of the metrics of [§28.3](spec/28-observability.md) | The sampled gauges (`calls_in_flight`, `queue_depth`, `registrations`, `responder_free_credits`) and the edge counters (`connections`, `sessions`, `auth_failures`). The metrics for features that arrive later (`redeliveries`, `retries`, `stream_items`, `dedup`, `throttled`, `kms`) come with those features. |
+
+## Not in any milestone
+
+| Item | What is missing |
+|---|---|
+| OTLP export and exemplars | A node configured with either logs a warning that this release does nothing with it. |
+| `log_payloads` | DEBUG payload logging of [§28.2](spec/28-observability.md). |
+| Warming the JWKS caches at startup | Step 7 of [§6.4](spec/06-deployment-runtime.md) is met by a lazy fetch with background retry, but no node warms its caches. `ostrel-auth` has no prefetch. |
+| `deploy/examples/` manifests | The spec marks the location `[SD]`. Nothing yet needs them. |
+
+## Rules that sit in the wrong crate
+
+Each is behaviour that works today, in a crate that should not own it. Moving one changes no behaviour, so each is a small work package or a rider on a milestone that already touches the target crate.
+
+| Rule | Where it is | Where it belongs |
+|---|---|---|
+| A client-auth listener needs an `auth.client` section | A startup abort in `ostrel` | `ostrel-config`'s validation, so `config check` catches it in CI instead of at rollout |
+| Which layout version a node may start on, and the message "run ostrel migrate" | `ostrel-backend-redis`, applied to every Backend by the binary | `ostrel-backend`, the port |
+| Turning an access token into a session token | Re-sequenced in `ostrel`, beside the same two mappings that identify a caller | `ostrel-core`, in the responders |
+| The `payload` key document of `keygen`: its shape, key length, encoding and naming | `ostrel` | `ostrel-crypto`, which is empty |
+| Reading the `(ostrel.op)` option, and deprecated-on-the-rpc-or-its-service | Written twice: private to `ostrel-registry`, and again in `ostrel-codegen` | `ostrel-proto` |
+| An infallible constructor for an op id or content hash a generator validated | None exists, so a generated client's `new` returns a `Result` where [§30.5](spec/30-sdks-codegen.md) shows none | `ostrel-proto` |
+| The detail codes `INVALID_RESPONSE` and `UNDECLARED_ERROR` | Spelled in `ostrel-core` and in `ostrel-sdk`, because a client crate cannot depend on a domain crate | `ostrel-proto` |
+| Which transition results count as the end of an attempt or a call, and the list of field names redacted from logs | `ostrel` | `ostrel-core` |
+
+## Gaps in the spec, the config or the SDK
+
+| Item | What is unsettled |
+|---|---|
+| `Heartbeat.regs.free_credits` | Defined in [§23.2](spec/23-edge-grpc.md) and given no meaning in [§18](spec/18-responders.md). The node does not apply it. |
+| A `Moved` before `Accepted` | [§17.4](spec/17-cancellation-detach-attach.md) and [§6.5](spec/06-deployment-runtime.md) disagree. The SDK treats it as a break before acceptance and never resubmits. |
+| The keepalive interval | It is node configuration a caller cannot read, so the SDK uses the default as a constant. `Accepted` could carry it. |
+| `expires_in` | RFC 6749 makes it optional and [§30.3](spec/30-sdks-codegen.md) needs it to refresh at two thirds of a lifetime, so the SDK reports a response without one as malformed. |
+| Largest message | 32 MiB is a crate constant because `listeners[]` has no field for it. |
+| Token endpoint rate limits | They have no config key, so an operator cannot tune them. |
+| `control.ui.enabled` | It defaults to `true`, which makes `control.public_url` required, in a release that serves no UI. Every fixture has to turn it off. |
+| `ContentHash` in the SDK | `ostrel-sdk` does not re-export it, so a generated stub leaves `CallHeader.descriptor_hash` unset rather than make every user depend on `ostrel-proto` for one log field. |
+| A runtime version check | A stub declares the runtime range it needs, and `ostrel-sdk` has nothing that checks it. |
+
+## Smaller items
+
+| Item | What is left |
+|---|---|
+| One task per reaper and sweeper kind | `Reapers` and `Sweepers` are neither `Send` nor `Sync`, because their function fields are not, so a node interleaves them on one task although [ADR 0077](adr/0077-core-reapers-sweepers-and-the-node-lease.md) describes one task per kind. A blocking section in any of them stops all of them. |
+| A name for `frame_stream::CallerGone` | It now also covers a responder. Renaming it touches the assertions of the caller edge. |
