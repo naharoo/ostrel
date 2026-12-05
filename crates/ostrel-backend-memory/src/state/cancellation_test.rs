@@ -6,7 +6,8 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::state::test_support::{
-    BEFORE_EXPIRY, attempt, create, dispatch_to, drain, due, group, new_call, run, session, ts,
+    BEFORE_EXPIRY, DEDUP_KEY, DEDUP_SCOPE, attempt, create, dispatch_to, drain, due, group,
+    idempotent_call, new_call, op, run, session, ts,
 };
 
 fn request(reason: &str) -> CancelRequest {
@@ -14,23 +15,6 @@ fn request(reason: &str) -> CancelRequest {
         reason: reason.to_owned(),
         by: "client-a".to_owned(),
     }
-}
-
-#[test]
-fn cancelling_by_idempotency_key_needs_deduplication() {
-    let mut state = State::default();
-    let by_key = CallSelector::IdempotencyKey {
-        op: create(),
-        scope: "client-a".to_owned(),
-        key: "order-42".to_owned(),
-    };
-
-    assert_eq!(
-        state.cancel(&by_key, request("stop"), ts(0)),
-        Err(CancelError::Unsupported {
-            feature: UnsupportedFeature::Dedup,
-        })
-    );
 }
 
 #[test]
@@ -47,9 +31,7 @@ fn a_reason_longer_than_256_characters_is_rejected_before_anything_changes() {
 
     assert_eq!(
         rejected,
-        Err(CancelError::Reason(CancelReasonError::TooLong {
-            characters: 257
-        }))
+        Err(CancelReasonError::TooLong { characters: 257 })
     );
     assert_eq!(
         state
@@ -80,28 +62,6 @@ fn a_reason_of_256_characters_is_accepted() {
             ..Outcome::default()
         })
     );
-}
-
-#[test]
-fn cancel_errors_say_what_is_wrong_and_keep_their_backend_error() {
-    assert_eq!(
-        CancelError::Reason(CancelReasonError::TooLong { characters: 257 }).to_string(),
-        "a cancel reason has 257 characters, more than 256"
-    );
-    assert!(matches!(
-        BackendError::from(CancelError::Reason(CancelReasonError::TooLong { characters: 257 })),
-        BackendError::Invalid { detail } if detail == "a cancel reason has 257 characters, more than 256"
-    ));
-    assert!(matches!(
-        BackendError::from(CancelError::Unsupported {
-            feature: UnsupportedFeature::Dedup
-        }),
-        BackendError::Internal { source }
-            if source.downcast_ref::<MemoryBackendError>()
-                == Some(&MemoryBackendError::Unsupported {
-                    feature: UnsupportedFeature::Dedup
-                })
-    ));
 }
 
 #[test]
@@ -202,5 +162,87 @@ fn cancelling_a_running_call_tells_the_node_of_its_attempt() {
             reason: "stop".to_owned(),
             by: "client-a".to_owned(),
         })
+    );
+}
+
+fn by_key(scope: &str, key: &str) -> CallSelector {
+    CallSelector::IdempotencyKey {
+        op: create(),
+        scope: scope.to_owned(),
+        key: key.to_owned(),
+    }
+}
+
+#[test]
+fn cancelling_by_idempotency_key_cancels_the_call_its_record_names() {
+    let mut state = State::default();
+    let call = idempotent_call(&create(), ts(5_000), 1);
+    let responder = run(&mut state, &call);
+    let mut node = state
+        .notifications
+        .subscribe(&[Channel::Node(responder.node_id)])
+        .unwrap();
+
+    let cancelled = state
+        .cancel(&by_key(DEDUP_SCOPE, DEDUP_KEY), request("stop"), ts(20))
+        .unwrap();
+
+    assert!(matches!(cancelled, CancelResult::Stopping { call_id, .. } if call_id == call.call_id));
+    assert_eq!(
+        drain(&mut node),
+        vec![Event::CancelAttempt {
+            attempt: attempt(call.call_id, 1),
+            reason: "stop".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_key_of_another_scope_op_or_key_names_no_call_and_changes_nothing() {
+    let mut state = State::default();
+    let call = idempotent_call(&create(), ts(5_000), 1);
+    let responder = run(&mut state, &call);
+    let mut node = state
+        .notifications
+        .subscribe(&[Channel::Node(responder.node_id)])
+        .unwrap();
+    let selectors = [
+        by_key("tenant:other", DEDUP_KEY),
+        by_key(DEDUP_SCOPE, "order-18"),
+        CallSelector::IdempotencyKey {
+            op: op("acme.orders.v1.Orders/Ship"),
+            scope: DEDUP_SCOPE.to_owned(),
+            key: DEDUP_KEY.to_owned(),
+        },
+    ];
+
+    for selector in selectors {
+        assert_eq!(
+            state.cancel(&selector, request("stop"), ts(20)),
+            Ok(CancelResult::NotFound)
+        );
+    }
+
+    assert_eq!(drain(&mut node), Vec::new());
+    assert_eq!(
+        state
+            .calls
+            .record(&call.call_id, BEFORE_EXPIRY)
+            .and_then(|record| record.cancel),
+        None
+    );
+}
+
+#[test]
+fn a_reason_longer_than_256_characters_is_rejected_before_the_key_is_looked_up() {
+    let mut state = State::default();
+
+    assert_eq!(
+        state.cancel(
+            &by_key("tenant:other", "order-18"),
+            request(&"é".repeat(257)),
+            ts(1)
+        ),
+        Err(CancelReasonError::TooLong { characters: 257 })
     );
 }
