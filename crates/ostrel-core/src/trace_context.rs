@@ -22,16 +22,62 @@ pub enum TraceParentError {
     Flags,
 }
 
+/// The version a `traceparent` has exactly four fields in; later versions may append fields.
+const VERSION_ZERO: &str = "00";
+
+/// The version no `traceparent` may carry.
+const VERSION_FF: &str = "ff";
+
 impl TraceId {
     /// The trace id of a `traceparent` header value, as the W3C trace context validates it.
-    pub fn from_traceparent(_traceparent: &str) -> Result<Self, TraceParentError> {
-        unimplemented!()
+    pub fn from_traceparent(traceparent: &str) -> Result<Self, TraceParentError> {
+        let fields: Vec<&str> = traceparent.split('-').collect();
+        let [version, trace_id, parent_id, flags, appended @ ..] = fields.as_slice() else {
+            return Err(TraceParentError::Shape);
+        };
+        if !lowercase_hex(version, 2) || *version == VERSION_FF {
+            return Err(TraceParentError::Version);
+        }
+        if *version == VERSION_ZERO && !appended.is_empty() {
+            return Err(TraceParentError::Shape);
+        }
+        let trace_id = non_zero_id::<16>(trace_id).ok_or(TraceParentError::TraceId)?;
+        non_zero_id::<8>(parent_id).ok_or(TraceParentError::ParentId)?;
+        if !lowercase_hex(flags, 2) {
+            return Err(TraceParentError::Flags);
+        }
+        Ok(Self(trace_id))
     }
 }
 
 impl fmt::Display for TraceId {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+fn lowercase_hex(text: &str, digits: usize) -> bool {
+    text.len() == digits && text.bytes().all(|digit| nibble(digit).is_some())
+}
+
+/// The `N` bytes `text` spells in `2 * N` lowercase hex digits, unless they are all zero.
+fn non_zero_id<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if !lowercase_hex(text, 2 * N) {
+        return None;
+    }
+    let mut bytes = [0_u8; N];
+    let (pairs, _) = text.as_bytes().as_chunks::<2>();
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = (nibble(*high)? << 4) | nibble(*low)?;
+    }
+    (bytes != [0_u8; N]).then_some(bytes)
+}
+
+fn nibble(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
     }
 }
 
