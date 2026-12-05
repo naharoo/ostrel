@@ -61,7 +61,12 @@ pub fn identify_caller(
                 .map_err(Rejection::ClientTokenInvalid)?
                 .identity
         }
-        None if listener.require_client_auth => return Err(Rejection::ClientTokenMissing),
+        None if listener.require_client_auth => {
+            auth.client_auth
+                .tokenless_client(now)
+                .ok_or(Rejection::ClientTokenMissing)?
+                .identity
+        }
         None => ClientIdentity::default(),
     };
     if user_token.is_some() {
