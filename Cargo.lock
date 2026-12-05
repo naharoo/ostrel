@@ -1876,6 +1876,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "tonic",
  "tower",
  "tracing",
  "tracing-subscriber",

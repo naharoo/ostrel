@@ -46,6 +46,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+tonic = { workspace = true, features = ["channel", "codegen"] }
 tower = { workspace = true, features = ["util"] }
 
 [lints]

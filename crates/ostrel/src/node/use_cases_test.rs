@@ -117,6 +117,10 @@ struct Node {
 }
 
 async fn node() -> Node {
+    node_with(client_auth()).await
+}
+
+async fn node_with(client: Arc<ClientAuth>) -> Node {
     let config = config();
     let backend: &'static dyn ostrel_backend::Backend =
         Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
@@ -138,7 +142,6 @@ async fn node() -> Node {
         AuthzDefaultRules::compile(compiler, &AuthzDefaults::default())
             .expect("the default rules compile"),
     ));
-    let client = client_auth();
     let caller_auth = CallerAuth::new(
         Arc::clone(&client),
         TenantExpression::compile(compiler, &TenancyConfig::default())
@@ -322,4 +325,43 @@ async fn a_session_that_holds_no_registration_renews_nothing() {
         renewed.expect("a session with no registration renews nothing"),
         Vec::new()
     );
+}
+
+fn open_client_auth() -> Arc<ClientAuth> {
+    let config = client_auth_config();
+    let keys = SigningKeySet::from_json(
+        format!(
+            r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
+        )
+        .as_bytes(),
+    )
+    .expect("the signing keys load");
+    let settings =
+        AccessTokenSettings::from_config(&config, "test-cluster").expect("the settings hold");
+    Arc::new(ClientAuth::open_to_anyone(AccessTokens::new(settings, keys)))
+}
+
+#[tokio::test]
+async fn a_session_that_carries_no_access_token_is_the_client_dev_under_an_open_auth() {
+    let node = node_with(open_client_auth()).await;
+
+    let authenticated = (node.responders.authenticate)(None).await;
+
+    assert_eq!(
+        authenticated.map(|token| token.client().id.clone()),
+        Ok("dev".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_carries_a_token_no_client_issued_is_not_authenticated_under_an_open_auth() {
+    let auth = open_client_auth();
+    let reason = auth
+        .validate_access_token("not-a-token", SystemTime::now())
+        .expect_err("a token nobody signed does not validate");
+    let node = node_with(auth).await;
+
+    let authenticated = (node.responders.authenticate)(Some("not-a-token".to_owned())).await;
+
+    assert_eq!(authenticated, Err(Rejection::ClientTokenInvalid(reason)));
 }
