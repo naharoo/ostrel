@@ -911,3 +911,14 @@ async fn a_due_entry_of_an_attempt_is_logged_with_the_attempt_it_names() {
         "the line is in the context of the call and its attempt: {line}"
     );
 }
+
+#[test]
+fn the_work_on_a_lost_node_runs_in_no_call_span_and_the_work_on_a_call_in_its_own() {
+    let (_logs, _logger) = logging();
+
+    let of_a_node = call_span(&ExpirySubject::Node(NodeId::generate()));
+    let of_a_call = call_span(&ExpirySubject::Call(CallId::generate()));
+
+    assert!(of_a_node.is_none(), "a node is no call's");
+    assert!(!of_a_call.is_none(), "a call has its own");
+}
