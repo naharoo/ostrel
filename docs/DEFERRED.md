@@ -85,6 +85,7 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 | A user token on the data plane | The data plane answers a user token as unsupported until users exist ([M4](#m4-external-edge-and-users)); the scenario of what the caller is told comes with them. |
 | The rate limit of the token endpoint | It has no config key (see the table of gaps below), so a scenario can pin that it exists, not its number. |
 | A half-open link of a caller or a Session | The SDK's reconnect on missed `Keepalive` frames and missed `HeartbeatAck`s needs a relay that stops forwarding without closing, which `Proxy::swallow` does, and shrunk intervals; neither scenario is written. |
+| A frame sent before the `Welcome` | A node refuses only a frame it has already read when it opens the Session; a frame that arrives a moment later reaches the open Session and is answered by its own rule (a second `Hello` is refused as such). No client can order its second frame before the node's read, so no scenario can pin the refusal for certain. `a_frame_a_responder_sent_before_its_welcome_is_refused` in `ostrel-edge-grpc` pins it, with the frame already queued. |
 | A duplicate `reg_ref` on one Session | What a node answers to two registrations with one reference is not pinned. |
 
 ## Smaller items

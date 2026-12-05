@@ -162,10 +162,6 @@ async fn a_session_that_breaks_the_protocol_ends_with_the_status_it_names() -> T
         )))
         .await?;
     let register_first = status_of(&mut register_first).await?;
-    let mut early = raw.session();
-    early.send(hello()).await?;
-    early.send(hello()).await?;
-    let before_welcome = status_of(&mut early).await?;
     let mut hello_twice = open(&raw).await?;
     hello_twice.send(hello()).await?;
     let hello_twice = status_of(&mut hello_twice).await?;
@@ -175,13 +171,6 @@ async fn a_session_that_breaks_the_protocol_ends_with_the_status_it_names() -> T
         (
             Code::InvalidArgument,
             "the first frame of a session must be its hello".to_owned()
-        )
-    );
-    assert_eq!(
-        before_welcome,
-        (
-            Code::InvalidArgument,
-            "a session sends no frame before its welcome".to_owned()
         )
     );
     assert_eq!(
