@@ -131,3 +131,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0103](0103-what-the-cluster-and-operations-scenarios-pin-where-the-spec-is-silent-and-the-places-a-node-does-not-follow-it.md) | What the cluster and operations scenarios pin where the spec is silent, and the places a node does not follow it | Accepted |
 | [0104](0104-how-the-backend-applies-retries-redelivery-and-stopping-attempts.md) | How the Backend applies retries, redelivery and stopping attempts | Accepted |
 | [0107](0107-group-concurrency-is-a-set-of-running-attempts-counted-at-the-claim.md) | Group concurrency is a set of running attempts, counted at the claim | Accepted |
+| [0108](0108-a-broadcast-is-a-call-of-branches-each-a-unicast-call-and-the-backend-counts-its-collect-policy.md) | A Broadcast is a call of branches, each a unicast call, and the Backend counts its Collect Policy | Accepted |

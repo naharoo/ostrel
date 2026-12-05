@@ -26,6 +26,8 @@ Cancellation of remaining branches is cooperative ([§17](17-cancellation-detach
 
 At the call deadline, non-terminal branches get `DEADLINE_EXCEEDED` and cancel requests ([§11.9](11-call-lifecycle.md) applies per branch).
 
+**What the Backend stores** ([ADR 0108](../adr/0108-a-broadcast-is-a-call-of-branches-each-a-unicast-call-and-the-backend-counts-its-collect-policy.md)). The decided outcome fixes the call's code, `executed` (YES if any branch YES, else UNKNOWN if any UNKNOWN, else NO), `attempts` (the sum of the branches') and the results of the branches as they stand: each branch in the order of the dispatch with its outcome if it is terminal and else the outcome it takes when its attempts end, with the response of a winning `OK`. A branch cancelled by the collect ends `CANCELLED` with detail code `COLLECT_SATISFIED`. A Broadcast whose deadline comes before its dispatch ends `INCOMPLETE`, executed NO, with no branch: a Broadcast caller never gets a bare `DEADLINE_EXCEEDED`. The `max_cached_result_bytes` limit is compared with what the results of the decided snapshot count together.
+
 ## 15.5 Delivery to callers
 
 - gRPC: the caller receives one `BranchResult{group, outcome, payload}` frame per branch as it becomes terminal (while the call is not done), then a `Final` frame with the call-level outcome and **all** branch outcomes. SDKs expose a stream of branch results and `collect()` ([§30.5](30-sdks-codegen.md)).
