@@ -23,3 +23,7 @@ pub async fn terminated() {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "signals_test.rs"]
+mod signals_test;
