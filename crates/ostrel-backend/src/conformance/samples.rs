@@ -21,6 +21,9 @@ use crate::types::{
 /// The lease every sample registration asks for.
 pub(crate) const LEASE_TTL: Duration = Duration::from_secs(30);
 
+/// The client that owns every sample registration.
+pub(crate) const OWNING_CLIENT: &str = "client-a";
+
 /// The capacity every sample registration declares.
 pub(crate) const CAPACITY: u32 = 4;
 
@@ -108,6 +111,7 @@ pub(crate) fn registration(
 ) -> Registration {
     Registration {
         reg_id: RegId::generate(),
+        client_id: OWNING_CLIENT.to_owned(),
         session_id: session_id.clone(),
         node_id,
         group: group.clone(),

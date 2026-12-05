@@ -12,8 +12,8 @@ use super::scenarios::{CLAIM_TTL, GROUP, call_outcome, decided, ok_result, recor
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     Admission, CallSelector, CallState, CancelRequest, CancelResult, Completion, Expired, ExpiryId,
-    ExpiryKind, ExpirySubject, NewCall, Next, Registration, Resolve, ResolveReason, ResolveTarget,
-    StoredResult, SweepKind, Transition,
+    ExpiryKind, ExpirySubject, Made, NewCall, Next, Registration, Resolve, ResolveReason,
+    ResolveTarget, StoredResult, SweepKind, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -95,7 +95,8 @@ pub async fn f66_methods_retried_after_the_backend_was_unavailable_take_effect_o
     assert_eq!(
         backend.admit(call.clone()).await?,
         Admission::Admitted {
-            call_id: call.call_id
+            call_id: call.call_id,
+            made: Made::New,
         },
         "admit retried once the Backend recovers admits the call"
     );
@@ -132,11 +133,13 @@ pub async fn f66_methods_retried_after_the_backend_was_unavailable_take_effect_o
         is_injected_unavailability(&unavailable_resolve),
         "a resolution fails while the Backend is unavailable: {unavailable_resolve:?}"
     );
-    assert_eq!(
-        backend
-            .resolve(queue_expired(unicast_attempt(call.call_id, 1)))
-            .await?,
-        Transition::Applied,
+    assert!(
+        matches!(
+            backend
+                .resolve(queue_expired(unicast_attempt(call.call_id, 1)))
+                .await?,
+            Transition::Applied(_)
+        ),
         "the retried resolution applies"
     );
     fixture.faults().make_unavailable(1);
@@ -234,11 +237,13 @@ pub async fn f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_l
         )],
         "another reaper claims the lease expiry once the dead reaper's claim ends"
     );
-    assert_eq!(
-        backend
-            .resolve(lost(unicast_attempt(call.call_id, 1)))
-            .await?,
-        Transition::Applied,
+    assert!(
+        matches!(
+            backend
+                .resolve(lost(unicast_attempt(call.call_id, 1)))
+                .await?,
+            Transition::Applied(_)
+        ),
         "the reaper ends the attempt as lost"
     );
 
@@ -278,9 +283,10 @@ async fn assert_a_duplicated_call_lifecycle_takes_effect_once<B: Backend>(
     assert_eq!(
         backend.admit(completed.clone()).await?,
         Admission::Admitted {
-            call_id: completed.call_id
+            call_id: completed.call_id,
+            made: Made::Replay,
         },
-        "a duplicated admit admits the call"
+        "a duplicated admit reports that its second execution replayed the first"
     );
     faults.duplicate(1);
     assert_eq!(
@@ -306,15 +312,17 @@ async fn assert_a_duplicated_call_lifecycle_takes_effect_once<B: Backend>(
         "a duplicated claim returns the one invocation the dispatch queued"
     );
     faults.duplicate(1);
-    assert_eq!(
-        backend
-            .complete(
-                &unicast_attempt(completed.call_id, 1),
-                ok_result("done"),
-                Next::Final
-            )
-            .await?,
-        Completion::Accepted { is_final: true },
+    assert!(
+        matches!(
+            backend
+                .complete(
+                    &unicast_attempt(completed.call_id, 1),
+                    ok_result("done"),
+                    Next::Final
+                )
+                .await?,
+            Completion::Accepted { is_final: true, .. }
+        ),
         "a duplicated result is accepted once"
     );
     assert_eq!(
@@ -384,12 +392,8 @@ pub async fn f68_duplicated_method_invocations_have_no_double_effect<F: BackendF
     let cancel = backend
         .cancel(CallSelector::CallId(cancelled.call_id), cancel_request())
         .await?;
-    assert_eq!(
-        cancel,
-        CancelResult::Finished {
-            call_id: cancelled.call_id,
-            outcome: call_outcome(cancelled.call_id, OutcomeCode::Cancelled, Executed::No, 0),
-        },
+    assert!(
+        matches!(cancel, CancelResult::Finished { call_id, outcome, .. } if call_id == cancelled.call_id && outcome == call_outcome(cancelled.call_id, OutcomeCode::Cancelled, Executed::No, 0)),
         "a duplicated cancel returns the outcome of the first"
     );
 

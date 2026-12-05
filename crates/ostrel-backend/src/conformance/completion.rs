@@ -81,13 +81,14 @@ async fn race_results<F: BackendFactory>(
     );
     let (by_first, by_second) = (by_first?, by_second?);
 
-    let accepted = Completion::Accepted { is_final: true };
+    let won =
+        |completion: &Completion| matches!(completion, Completion::Accepted { is_final: true, .. });
     assert!(
-        (by_first == accepted && by_second == Completion::AlreadyCompleted)
-            || (by_first == Completion::AlreadyCompleted && by_second == accepted),
+        (won(&by_first) && by_second == Completion::AlreadyCompleted)
+            || (by_first == Completion::AlreadyCompleted && won(&by_second)),
         "exactly one of two racing results wins and the other is already completed: {by_first:?}, {by_second:?}"
     );
-    let (call_won, attempt_won) = if (by_first == accepted) == first_is_ok {
+    let (call_won, attempt_won) = if won(&by_first) == first_is_ok {
         (
             call_outcome(running.call_id(), OutcomeCode::Ok, Executed::Yes, 1),
             attempt_outcome(OutcomeCode::Ok, Executed::Yes),
@@ -359,9 +360,8 @@ pub async fn f81_complete_replayed_exactly_returns_the_original_completion<F: Ba
         let completed = record_of(backend, &running.call_id()).await?;
         fixture.clock().advance(Duration::from_secs(1))?;
 
-        assert_eq!(
-            accepted,
-            Completion::Accepted { is_final: true },
+        assert!(
+            matches!(accepted, Completion::Accepted { is_final: true, .. }),
             "{result:?} completes the call"
         );
         assert_eq!(
@@ -389,11 +389,13 @@ pub async fn f81_complete_replayed_exactly_returns_the_original_completion<F: Ba
     let backend = fixture.backend();
     let running = run(&fixture, new_call(&create, conformance_start())).await?;
     fixture.faults().duplicate(1);
-    assert_eq!(
-        backend
-            .complete(&running.attempt(), ok_result("done"), Next::Final)
-            .await?,
-        Completion::Accepted { is_final: true },
+    assert!(
+        matches!(
+            backend
+                .complete(&running.attempt(), ok_result("done"), Next::Final)
+                .await?,
+            Completion::Accepted { is_final: true, .. }
+        ),
         "a completion executed twice, as after a lost reply, is accepted"
     );
     Ok(())
@@ -463,9 +465,8 @@ pub async fn f119_a_non_winning_result_of_the_current_attempt_ends_the_call_as_n
             .complete(&running.attempt(), result, Next::Final)
             .await?;
 
-        assert_eq!(
-            completion,
-            Completion::Accepted { is_final: true },
+        assert!(
+            matches!(completion, Completion::Accepted { is_final: true, .. }),
             "{what} with a final continuation is accepted as final"
         );
         assert_eq!(
@@ -636,11 +637,13 @@ async fn refuses_malformed_declared_errors<F: BackendFactory>(
         unchanged,
         "refused results change nothing"
     );
-    assert_eq!(
-        backend
-            .complete(&running.attempt(), app_error(false), Next::Final)
-            .await?,
-        Completion::Accepted { is_final: true },
+    assert!(
+        matches!(
+            backend
+                .complete(&running.attempt(), app_error(false), Next::Final)
+                .await?,
+            Completion::Accepted { is_final: true, .. }
+        ),
         "the attempt still takes a well-formed result"
     );
     Ok(())
