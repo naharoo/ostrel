@@ -1822,3 +1822,153 @@ async fn an_invocation_of_an_op_no_registration_serves_ends_a_responder_of_sever
         "the node sent an invocation of an op none of the responder's registrations serves"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_the_node_never_registered_resumes_nothing_and_registers_afresh() {
+    let node = FakeNode::new();
+    let _running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut first = node.session().await;
+    first.hello().await;
+    first.send(server::Frame::Welcome(welcome())).await;
+    first.register().await;
+    first.register().await;
+    first.fail(Status::unavailable("the node died")).await;
+
+    let mut second = node.session().await;
+    let hello = second.hello().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+
+    assert_eq!(hello.resume, None);
+    assert_eq!(second.register().await, orders_register(""));
+    assert_eq!(second.register().await, billing_register(""));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_whose_second_registration_the_node_never_answered_registers_it_afresh_on_resume()
+ {
+    let node = FakeNode::new();
+    let _running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut first = node.session().await;
+    first.hello().await;
+    first.send(server::Frame::Welcome(welcome())).await;
+    first.register().await;
+    first.register().await;
+    first.send(registered_as("registration", REG)).await;
+    settled().await;
+    first.fail(Status::unavailable("the node died")).await;
+
+    let mut second = node.session().await;
+    let hello = second.hello().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+
+    assert_eq!(
+        hello.resume.map(|resume| resume.registrations),
+        Some(vec![orders_register(REG)])
+    );
+    assert_eq!(second.register().await, billing_register(""));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_of_a_registration_nobody_asked_for_is_the_plain_refusal_even_when_there_are_several()
+ {
+    let node = FakeNode::new();
+    let running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    session.register().await;
+    session.register().await;
+
+    session
+        .send(server::Frame::RegisterFailed(wire::RegisterFailed {
+            reg_ref: "registration-9".to_owned(),
+            reason: wire::RejectReason::NotFound.into(),
+            violations: vec!["acme.nothing.v1 is unknown".to_owned()],
+        }))
+        .await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::RegistrationRefused {
+            reason: wire::RejectReason::NotFound,
+            violations: vec!["acme.nothing.v1 is unknown".to_owned()],
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_no_longer_holds_the_second_registration_is_left_and_both_are_resumed_elsewhere()
+ {
+    let node = FakeNode::new();
+    let _running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut first = node.session().await;
+    established_with_two_contracts(&mut first).await;
+
+    first.heartbeat().await;
+    first
+        .send(server::Frame::HeartbeatAck(wire::HeartbeatAck {
+            registrations: vec![
+                wire::RegState {
+                    reg_id: REG.to_owned(),
+                    live: true,
+                    lease_expires_at: None,
+                },
+                wire::RegState {
+                    reg_id: REG_BILLING.to_owned(),
+                    live: false,
+                    lease_expires_at: None,
+                },
+            ],
+            attempts: Vec::new(),
+        }))
+        .await;
+
+    let mut second = node.session().await;
+    let hello = second.hello().await;
+    assert_eq!(
+        hello.resume.map(|resume| resume.registrations),
+        Some(vec![orders_register(REG), billing_register(REG_BILLING)])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_that_arrives_before_the_node_holds_every_registration_is_a_credit_nobody_granted()
+ {
+    let node = FakeNode::new();
+    let running = running(serving_two_contracts(
+        &node,
+        echoing(CREATE),
+        echoing(ISSUE),
+    ));
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    session.register().await;
+    session.register().await;
+    session.send(registered_as("registration", REG)).await;
+
+    session.send(invocation(CALL, 1, CREATE, b"early")).await;
+
+    assert_eq!(
+        running.ended().await,
+        Err(ServeError::Violated(SessionViolation::Credits(
+            crate::responder::credits::CreditsError::Unrequested
+        )))
+    );
+}
