@@ -16,6 +16,8 @@ use crate::types::{
     Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
     StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
+#[cfg(doc)]
+use crate::types::{Made, Moved};
 
 /// The port to the Backend, which holds all state shared by the nodes of a cluster.
 ///
@@ -23,6 +25,10 @@ use crate::types::{
 /// the Backend owns state and applies a decision only while its preconditions still hold. Methods a node may
 /// retry after a timeout are idempotent. Every comparison against an expiry, deadline, lease or quota window
 /// uses Backend time, and every read treats a record whose `expires_at` has passed as absent.
+///
+/// A transition's answer says what it made: whether this request made the change or found it made already by an
+/// earlier send of the same request ([`Made`]), and the states the call and its attempts left and entered
+/// ([`Moved`]), so an observer counts outcomes without reading the call back.
 ///
 /// A failed call returns a [`BackendError`]; results the spec defines, such as `SeqMismatch` or `Stale`, are
 /// values, not errors.
@@ -56,7 +62,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn node_leave(&self, node_id: &NodeId) -> Result<()>;
     async fn nodes(&self) -> Result<Vec<NodeInfo>>;
 
-    /// Idempotent by `r.reg_id`; registering again re-binds the registration to its new Session and node.
+    /// Idempotent by `r.reg_id`; registering again re-binds the registration to its new Session and node. A live
+    /// registration belongs to `r.client_id`: another client naming its `reg_id` is a [`BackendError::Conflict`],
+    /// and an empty `client_id` is [`BackendError::Invalid`].
     async fn register(&self, r: Registration) -> Result<RegId>;
     /// One lease state per renewal, in order.
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;

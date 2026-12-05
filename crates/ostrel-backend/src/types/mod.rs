@@ -7,6 +7,7 @@ mod contracts;
 mod expiry;
 mod listing;
 mod membership;
+mod moved;
 mod nodes;
 mod notifications;
 mod opaque_id;
@@ -34,6 +35,7 @@ pub use listing::{AuditFilter, Page, Paged};
 pub use membership::{
     GroupInfo, LeaseState, RegFilter, RegRenewal, Registration, RegistrationInfo,
 };
+pub use moved::{AttemptMove, AttemptPhase, CallMove, Made, Moved};
 pub use nodes::NodeInfo;
 pub use notifications::{Channel, Event, EventStream, INBOX_CAPACITY, QueueGroup};
 pub use opaque_id::{ClaimId, Cursor, ExpiryId, OpaqueIdError, SessionId};
