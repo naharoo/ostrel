@@ -305,7 +305,16 @@ impl Responder {
     /// Drains the responder as `Serve::run_until` does, and answers how it ended.
     pub async fn stop(mut self) -> Result<(), StopError> {
         drop(self.stop.take());
-        let ended = within("the responder stopping", PATIENCE, &mut self.task).await?;
+        self.finished("the responder stopping").await
+    }
+
+    /// Waits for a responder that ends on its own, as one the node refuses does.
+    pub async fn ended(mut self) -> Result<(), StopError> {
+        self.finished("the responder ending").await
+    }
+
+    async fn finished(&mut self, what: &str) -> Result<(), StopError> {
+        let ended = within(what, PATIENCE, &mut self.task).await?;
         ended.map_err(|_panicked| StopError::Panicked)??;
         Ok(())
     }
