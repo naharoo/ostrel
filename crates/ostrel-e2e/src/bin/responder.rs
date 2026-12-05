@@ -49,20 +49,26 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(releasing(gates));
     let mut terminated = signal(SignalKind::terminate())?;
     let drain_timeout = Duration::from_millis(args.drain_timeout_ms);
-    client
+    let serving = client
         .serve(OrdersHandler::handlers(warehouse.clone())?)
         .only(&[Orders::CANCEL, Orders::MOVE])
         .group(&args.group)
         .capacity(args.capacity)
         .drain_timeout(drain_timeout)
-        .and_serve(warehouse.shipping_handlers()?)
+        .and_serve(InvoicesHandler::handlers(warehouse.clone())?)
         .group(&args.group)
         .capacity(args.capacity)
-        .drain_timeout(drain_timeout)
-        .and_serve(InvoicesHandler::handlers(warehouse)?)
-        .group(&args.group)
-        .capacity(args.capacity)
-        .drain_timeout(drain_timeout)
+        .drain_timeout(drain_timeout);
+    let serving = if args.shipping {
+        serving
+            .and_serve(warehouse.shipping_handlers()?)
+            .group(&args.group)
+            .capacity(args.capacity)
+            .drain_timeout(drain_timeout)
+    } else {
+        serving
+    };
+    serving
         .run_until(async move {
             terminated.recv().await;
         })
