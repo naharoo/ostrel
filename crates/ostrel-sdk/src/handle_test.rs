@@ -507,3 +507,24 @@ async fn detaching_from_a_stream_the_gateway_already_closed_affects_nothing() {
 
     assert_eq!(fake.cancels().len(), 0);
 }
+
+#[test]
+fn what_is_left_of_a_deadline_is_rounded_down_to_whole_microseconds() {
+    assert_eq!(
+        whole_microseconds(Duration::new(27, 631_443_709)),
+        Some(Duration::new(27, 631_443_000))
+    );
+}
+
+#[test]
+fn a_whole_number_of_microseconds_is_left_as_it_is() {
+    assert_eq!(
+        whole_microseconds(Duration::from_micros(1_500)),
+        Some(Duration::from_micros(1_500))
+    );
+}
+
+#[test]
+fn less_than_a_microsecond_left_is_nothing_left() {
+    assert_eq!(whole_microseconds(Duration::from_nanos(999)), None);
+}

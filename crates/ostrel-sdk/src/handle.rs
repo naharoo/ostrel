@@ -162,8 +162,20 @@ async fn re_attach(
     }
 }
 
+/// What is left of the call's deadline, in whole microseconds: the unit of every time on the wire, so a node
+/// refuses a finer attach timeout as `INVALID_ARGUMENT`.
 fn left_of(gateway: &Gateway, call: &AcceptedCall) -> Result<Duration, Retry> {
-    remaining(call.deadline(), &gateway.now()).ok_or(Retry::Never(Interruption::DeadlinePassed))
+    remaining(call.deadline(), &gateway.now())
+        .and_then(whole_microseconds)
+        .ok_or(Retry::Never(Interruption::DeadlinePassed))
+}
+
+/// `left` without its sub-microsecond digits, or nothing if less than a microsecond is left.
+fn whole_microseconds(left: Duration) -> Option<Duration> {
+    u64::try_from(left.as_micros())
+        .ok()
+        .filter(|micros| *micros > 0)
+        .map(Duration::from_micros)
 }
 
 /// Whether a re-attach that did not open a stream is worth another one.
