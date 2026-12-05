@@ -1,0 +1,238 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing_subscriber::layer::{Context, SubscriberExt as _};
+use tracing_subscriber::{Layer, Registry};
+
+use super::*;
+
+const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+/// What a layer saw of one span: the name and fields it was declared with, and the values recorded on it.
+#[derive(Debug, Default, Clone)]
+struct SpanSeen {
+    id: u64,
+    name: &'static str,
+    declared: Vec<&'static str>,
+    values: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<SpanSeen>>>);
+
+struct Values<'a>(&'a mut BTreeMap<String, String>);
+
+impl Visit for Values<'_> {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for Captured {
+    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, _context: Context<'_, S>) {
+        let mut seen = SpanSeen {
+            id: id.into_u64(),
+            name: attributes.metadata().name(),
+            declared: attributes
+                .metadata()
+                .fields()
+                .iter()
+                .map(|field| field.name())
+                .collect(),
+            values: BTreeMap::new(),
+        };
+        attributes.record(&mut Values(&mut seen.values));
+        self.0
+            .lock()
+            .expect("the capture is not poisoned")
+            .push(seen);
+    }
+
+    fn on_record(&self, id: &Id, values: &Record<'_>, _context: Context<'_, S>) {
+        let mut spans = self.0.lock().expect("the capture is not poisoned");
+        if let Some(seen) = spans.iter_mut().find(|seen| seen.id == id.into_u64()) {
+            values.record(&mut Values(&mut seen.values));
+        }
+    }
+}
+
+/// The span `build` makes, with whatever `build` records on it, as a layer saw it.
+fn seen_span(build: impl FnOnce() -> Span) -> SpanSeen {
+    let captured = Captured::default();
+    let subscriber = Registry::default().with(captured.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let span = build();
+        drop(span);
+    });
+    let spans = captured.0.lock().expect("the capture is not poisoned");
+    spans.first().cloned().expect("the call span was created")
+}
+
+fn call_id() -> CallId {
+    CallId::generate()
+}
+
+fn op() -> OpId {
+    "acme.orders.v1.Orders/Create".parse().expect("an op id")
+}
+
+fn group() -> GroupName {
+    GroupName::try_from("payments").expect("a group name")
+}
+
+fn trace(traceparent: &str) -> TraceContext {
+    TraceContext {
+        traceparent: traceparent.to_owned(),
+        ..TraceContext::default()
+    }
+}
+
+#[test]
+fn a_call_span_has_the_name_the_log_formatter_reads() {
+    let seen = seen_span(|| CallLogContext::of(call_id()).span());
+
+    assert_eq!(seen.name, SPAN_NAME);
+    assert_eq!(SPAN_NAME, "call");
+}
+
+#[test]
+fn a_call_span_declares_exactly_the_fields_a_log_line_may_carry() {
+    let seen = seen_span(|| CallLogContext::of(call_id()).span());
+
+    let mut declared = seen.declared;
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        [
+            "attempt",
+            "call_id",
+            "client_id",
+            "group",
+            "op",
+            "outcome",
+            "tenant",
+            "trace_id",
+        ]
+    );
+    let mut fields = FIELDS;
+    fields.sort_unstable();
+    assert_eq!(fields.as_slice(), declared.as_slice());
+}
+
+#[test]
+fn a_context_of_only_a_call_id_records_only_the_call_id() {
+    let id = call_id();
+
+    let seen = seen_span(|| CallLogContext::of(id).span());
+
+    assert_eq!(
+        seen.values,
+        BTreeMap::from([("call_id".to_owned(), id.to_string())])
+    );
+}
+
+#[test]
+fn a_full_context_records_every_field_it_knows() {
+    let id = call_id();
+    let attempt = AttemptNumber::try_from(2).expect("an attempt number");
+
+    let seen = seen_span(|| {
+        CallLogContext::of(id)
+            .op(&op())
+            .caller("orders-app", "acme")
+            .trace(&trace(TRACEPARENT))
+            .group(&group())
+            .attempt(attempt)
+            .span()
+    });
+
+    assert_eq!(
+        seen.values,
+        BTreeMap::from([
+            ("attempt".to_owned(), "2".to_owned()),
+            ("call_id".to_owned(), id.to_string()),
+            ("client_id".to_owned(), "orders-app".to_owned()),
+            ("group".to_owned(), "payments".to_owned()),
+            ("op".to_owned(), "acme.orders.v1.Orders/Create".to_owned()),
+            ("tenant".to_owned(), "acme".to_owned()),
+            (
+                "trace_id".to_owned(),
+                "0af7651916cd43dd8448eb211c80319c".to_owned()
+            ),
+        ])
+    );
+}
+
+#[test]
+fn a_call_of_no_tenant_records_the_empty_tenant_rather_than_none() {
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .caller("orders-app", "")
+            .span()
+    });
+
+    assert_eq!(seen.values.get("tenant").map(String::as_str), Some(""));
+}
+
+#[test]
+fn a_traceparent_that_is_not_valid_leaves_the_trace_id_out() {
+    for traceparent in ["", "00-abc-def-01", "garbage"] {
+        let seen = seen_span(|| {
+            CallLogContext::of(call_id())
+                .trace(&trace(traceparent))
+                .span()
+        });
+
+        assert_eq!(
+            seen.values.get("trace_id"),
+            None,
+            "traceparent {traceparent:?}"
+        );
+    }
+}
+
+#[test]
+fn an_outcome_is_recorded_under_the_name_the_spec_gives_it() {
+    for (outcome, name) in [
+        (OutcomeCode::Ok, "OK"),
+        (OutcomeCode::DeadlineExceeded, "DEADLINE_EXCEEDED"),
+        (OutcomeCode::ResponderLost, "RESPONDER_LOST"),
+    ] {
+        let seen = seen_span(|| {
+            let span = CallLogContext::of(call_id()).span();
+            record_outcome(&span, outcome);
+            span
+        });
+
+        assert_eq!(
+            seen.values.get("outcome").map(String::as_str),
+            Some(name),
+            "outcome {outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn no_value_is_ever_recorded_under_a_name_outside_the_standard_fields() {
+    let seen = seen_span(|| {
+        let span = CallLogContext::of(call_id())
+            .op(&op())
+            .caller("orders-app", "acme")
+            .trace(&trace(TRACEPARENT))
+            .group(&group())
+            .attempt(AttemptNumber::FIRST)
+            .span();
+        record_outcome(&span, OutcomeCode::Ok);
+        span
+    });
+
+    for name in seen.values.keys() {
+        assert!(FIELDS.contains(&name.as_str()), "{name} is not a field");
+    }
+}
