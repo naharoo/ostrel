@@ -300,6 +300,8 @@ pub struct ConfigOptions {
     /// Principals besides the cluster's own admin. With none, every valid control token is an admin's.
     pub control_principals: Vec<ControlPrincipal>,
     pub limits: Limits,
+    /// Whether the nodes and the Backend read a clock the scenario moves, not Redis time.
+    pub manual_clock: bool,
 }
 
 impl Default for ConfigOptions {
@@ -312,6 +314,7 @@ impl Default for ConfigOptions {
             federation: None,
             control_principals: Vec::new(),
             limits: Limits::default(),
+            manual_clock: false,
         }
     }
 }

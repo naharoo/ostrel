@@ -22,6 +22,7 @@ use crate::node_config::{
     CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
 };
 use crate::ports::Ports;
+use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
 use crate::raw_client::{RawClient, RawError};
 use crate::redis::{Redis, RedisUnavailable};
 use crate::responder_args::ResponderArgs;
@@ -58,6 +59,10 @@ pub enum ClusterError {
     #[error(transparent)]
     Options(#[from] OptionsError),
     #[error(transparent)]
+    Clock(#[from] ClockFileError),
+    #[error("the cluster was not started with a manual clock")]
+    NoManualClock,
+    #[error(transparent)]
     Issuer(#[from] IssuerError),
     #[error("the cluster has no client `{0}` with a way for the harness to authenticate as it")]
     UnknownClient(String),
@@ -92,6 +97,7 @@ pub struct Cluster {
     pub issuer: Issuer,
     /// The issuer of the client assertions, when the options name a federation.
     pub federated_issuer: Option<Issuer>,
+    clock: Option<ClockFile>,
     pub nodes: Vec<Node>,
     launch: Launch,
     responder_binary: PathBuf,
@@ -125,17 +131,34 @@ impl Cluster {
             timing: options.timing,
             extra: options.extra,
         };
+        let clock = if launch.extra.options.manual_clock {
+            Some(ClockFile::create(launch.dir.join(CLOCK_FILE_NAME))?)
+        } else {
+            None
+        };
         migrate(&launch).await?;
         let nodes = started_together(&launch, redis.url(), options.nodes).await?;
         Ok(Self {
             redis,
             issuer,
             federated_issuer,
+            clock,
             nodes,
             launch,
             responder_binary: options.responder_binary,
             http: reqwest::Client::new(),
         })
+    }
+
+    /// Moves the time of every node, and of the Backend they take their time from, forward by `by`. The
+    /// Backend's own expiries (a deadline, a lease, a wait) see it at once; a timestamp a node computes from
+    /// its own clock sees it when the node next reads Backend time, at most one refresh interval later.
+    pub fn advance_clock(&self, by: Duration) -> Result<(), ClusterError> {
+        Ok(self
+            .clock
+            .as_ref()
+            .ok_or(ClusterError::NoManualClock)?
+            .advance(by)?)
     }
 
     /// Starts one more node, and answers its index.
@@ -464,15 +487,17 @@ async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
     };
     let path = launch.dir.join("migrate.yaml");
     std::fs::write(&path, config.render()).map_err(ClusterError::Directory)?;
-    let ran = Command::new(&launch.binary)
+    let mut migrating = Command::new(&launch.binary);
+    migrating
         .arg("--config")
         .arg(&path)
         .arg("migrate")
         .env(REDIS_URL_VAR, &launch.redis_url)
-        .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json())
-        .stdin(Stdio::null())
-        .output()
-        .await?;
+        .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json());
+    if launch.extra.options.manual_clock {
+        migrating.env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME));
+    }
+    let ran = migrating.stdin(Stdio::null()).output().await?;
     if ran.status.success() {
         Ok(())
     } else {

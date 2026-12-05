@@ -12,6 +12,7 @@ use crate::node_config::{
     Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
 };
 use crate::ports::Ports;
+use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR};
 use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
 
 /// How many times a node that exits while it starts is started again on other ports, before the start fails.
@@ -112,7 +113,8 @@ impl Node {
         };
         let config_path = launch.dir.join(format!("node-{}.yaml", ports.data));
         std::fs::write(&config_path, config.render()).map_err(StartError::Config)?;
-        let mut child = Command::new(&launch.binary)
+        let mut command = Command::new(&launch.binary);
+        command
             .arg("--config")
             .arg(&config_path)
             .arg("serve")
@@ -121,9 +123,11 @@ impl Node {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(StartError::Spawn)?;
+            .kill_on_drop(true);
+        if launch.extra.options.manual_clock {
+            command.env(CLOCK_FILE_VAR, launch.dir.join(CLOCK_FILE_NAME));
+        }
+        let mut child = command.spawn().map_err(StartError::Spawn)?;
         let logs = Logs::default();
         if let Some(stdout) = child.stdout.take() {
             logs.collect_from(stdout);

@@ -43,9 +43,11 @@ async fn a_call_with_a_long_deadline_ends_deadline_exceeded_once_the_clock_is_ad
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    let early = bounded("the call not ending", Duration::from_secs(3), handle.result()).await;
+    let ending = handle.result();
+    tokio::pin!(ending);
+    let early = bounded("the call not ending", Duration::from_secs(3), &mut ending).await;
     cluster.advance_clock(LONG_DEADLINE + Duration::from_secs(1))?;
-    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    let completion = bounded("the call ending", GRACE, ending).await?;
 
     assert!(early.is_err(), "the call ended before the clock moved: {early:?}");
     let failure = failed(completion)?;
