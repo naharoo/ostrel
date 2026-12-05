@@ -134,6 +134,20 @@ async fn answered(url: &str) -> Result<(u16, String), Box<dyn Error>> {
     Err(format!("{url} never answered").into())
 }
 
+/// Reads `/readyz` of the node until it answers 200, or gives up with the last answer. A port the node has
+/// bound answers before the node is ready, and then it answers 503 with what it still waits for.
+async fn ready(url: &str) -> Result<(u16, String), Box<dyn Error>> {
+    let mut last = answered(url).await?;
+    for _try in 0..100u32 {
+        if last.0 == 200 {
+            return Ok(last);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        last = answered(url).await?;
+    }
+    Err(format!("{url} never became ready, and last answered {last:?}").into())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() -> Ok {
     let ports = Ports::free()?;
@@ -147,7 +161,7 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
         let _asked = stopped.await;
     });
     let probing = async {
-        let ready = answered(&format!("{ops}/readyz")).await?;
+        let ready = ready(&format!("{ops}/readyz")).await?;
         let alive = answered(&format!("{ops}/livez")).await?;
         let metrics = answered(&format!("{ops}/metrics")).await?;
         let control = posted(&format!(

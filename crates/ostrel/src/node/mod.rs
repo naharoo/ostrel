@@ -214,6 +214,7 @@ async fn run(
         },
     )));
     lease.renew().await?;
+    housekeeping::probe_once(backend, &readiness).await?;
 
     let policy = checked.policy.clone();
     let rules: &'static Arc<ContractRules> = Box::leak(Box::new(Arc::new(ContractRules::new(

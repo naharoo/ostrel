@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use ostrel_backend::Backend;
+use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::NodeId;
 
 use super::readiness::Readiness;
@@ -28,8 +28,15 @@ async fn repeat(interval: Duration, mut again: impl FnMut(), stop: impl Future<O
 /// mercy of when its last probe happened to land.
 pub const BACKEND_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Asks the Backend for its time every interval and records that it answered. This is the one readiness
-/// condition that comes and goes while a node runs, so nothing else drives it.
+/// Asks the Backend for its time once and records that it answered, or answers why it did not.
+pub async fn probe_once(backend: &dyn Backend, readiness: &Readiness) -> Result<(), BackendError> {
+    let _at = backend.now().await?;
+    readiness.backend_answered(Instant::now());
+    Ok(())
+}
+
+/// Probes the Backend every interval. This is the one readiness condition that comes and goes while a node
+/// runs, so nothing else drives it after the node started.
 pub async fn probe_backend(
     backend: &dyn Backend,
     readiness: &Readiness,
@@ -37,9 +44,8 @@ pub async fn probe_backend(
 ) {
     let mut stop = std::pin::pin!(stop);
     loop {
-        match backend.now().await {
-            Ok(_at) => readiness.backend_answered(Instant::now()),
-            Err(error) => tracing::warn!(%error, "the backend did not answer this node's probe"),
+        if let Err(error) = probe_once(backend, readiness).await {
+            tracing::warn!(%error, "the backend did not answer this node's probe");
         }
         tokio::select! {
             () = &mut stop => return,
