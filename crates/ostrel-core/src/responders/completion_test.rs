@@ -402,6 +402,19 @@ async fn a_result_for_an_attempt_that_already_completed_is_unknown() {
 }
 
 #[tokio::test]
+async fn a_result_that_replays_the_one_the_attempt_completed_with_is_accepted_again() {
+    let fixture = fixture().await;
+    let response = ReportedResult::Response(encoded(ORDER, "id", "o-1"));
+    complete(&fixture, response.clone())
+        .await
+        .expect("the first result is accepted");
+
+    let replayed = complete(&fixture, response).await;
+
+    assert_eq!(replayed, Ok(()));
+}
+
+#[tokio::test]
 async fn a_result_the_backend_already_completed_elsewhere_is_not_retried() {
     let fixture = fixture().await;
     fixture

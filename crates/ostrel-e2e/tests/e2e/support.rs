@@ -5,10 +5,16 @@ use std::time::Duration;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::metrics;
+use ostrel_e2e::node_config::Timing;
+use ostrel_e2e::raw_client::{RawStream, call_header};
+use ostrel_e2e::responder_process::ResponderProcess;
+use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallStatus, Executed as WireExecuted, GetCallRequest, Outcome, OutcomeCode as WireCode,
+    AttachClientFrame, AttachHeader, CallStatus, CancelCall, Executed as WireExecuted, Final,
+    GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome, OutcomeCode as WireCode,
+    attach_client_frame, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_sdk::{Attachment, Call, CallHandle, CallTimeout, Client, Completion, Failure};
 use ostrel_testkit::billing_contract::{self, Invoices};
@@ -195,5 +201,112 @@ pub(crate) fn failed(completion: Completion) -> Result<Failure, Box<dyn Error>> 
         other @ (Completion::Response(_) | Completion::Declared(_)) => {
             Err(format!("the call was expected to fail, and ended {other:?}").into())
         }
+    }
+}
+
+/// A heartbeat that does not come within a scenario: the free credits a responder advertises are the ones it
+/// had when it registered, so a call dispatched while its only credit is spent is queued, not refused.
+const HEARTBEAT: Duration = Duration::from_mins(2);
+const LEASE: Duration = Duration::from_mins(6);
+/// How long a claimed call may wait for a responder with a free credit before a node ends it.
+const QUEUE_HOLD: Duration = Duration::from_secs(10);
+/// The deadline of the calls a scenario makes where the deadline plays no part.
+pub(crate) const LONG_CALL: Duration = Duration::from_secs(60);
+
+/// A cluster whose only responder has one credit and spends it on a call that never ends, so that every call
+/// after it waits in the queue, unclaimed.
+pub(crate) struct Busy {
+    pub cluster: Cluster,
+    pub responder: ResponderProcess,
+    pub caller: Client,
+    pub occupying: CallHandle,
+}
+
+pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
+    let cluster = cluster_with(ClusterOptions {
+        timing: Timing {
+            claim_grace: QUEUE_HOLD,
+            heartbeat_interval: HEARTBEAT,
+            lease_ttl: LEASE,
+            ..Timing::default()
+        },
+        ..options(3)
+    })
+    .await?;
+    let responder = cluster.responder(1, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Hang.order_id("occupying");
+    let occupying = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    responder
+        .event("the credit taken", &format!("started {order}"), GRACE)
+        .await?;
+    Ok(Busy {
+        cluster,
+        responder,
+        caller,
+        occupying,
+    })
+}
+
+/// The first frame of an `Invoke` for an `Invoices/Issue` of `order_id`.
+pub(crate) fn issue_header_frame(order_id: &str) -> InvokeClientFrame {
+    InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Header(call_header(
+            Invoices::ISSUE,
+            billing_contract::pb::IssueRequest {
+                order_id: order_id.to_owned(),
+            }
+            .encode_to_vec(),
+        ))),
+    }
+}
+
+/// A `Cancel` frame of the caller's own stream.
+pub(crate) fn cancel_frame(reason: &str) -> InvokeClientFrame {
+    InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: reason.to_owned(),
+        })),
+    }
+}
+
+/// The call id of the `Accepted` frame the node writes next, skipping the keepalives before it.
+pub(crate) async fn accepted_call_id<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<CallId, Box<dyn Error>> {
+    loop {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Accepted(accepted)) => {
+                return Ok(accepted.call_id.parse()?);
+            }
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => return Err(format!("the stream answered {other:?} before Accepted").into()),
+        }
+    }
+}
+
+/// The `Final` frame the node writes next, skipping every frame before it.
+pub(crate) async fn final_of<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<Final, Box<dyn Error>> {
+    loop {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
+            Some(
+                invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
+            ) => {}
+            other => return Err(format!("the stream answered {other:?} before Final").into()),
+        }
+    }
+}
+
+/// The first frame of an `Attach` to `call_id`, which asks for the call's own timeout.
+pub(crate) fn attach_header_frame(call_id: CallId) -> AttachClientFrame {
+    AttachClientFrame {
+        frame: Some(attach_client_frame::Frame::Header(AttachHeader {
+            call_id: call_id.to_string(),
+            ..AttachHeader::default()
+        })),
     }
 }

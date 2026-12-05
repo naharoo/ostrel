@@ -1,0 +1,137 @@
+//! A responder's Session written by hand: what a scenario needs to open one, register on it and answer for it.
+
+use ostrel_e2e::cluster::Cluster;
+use ostrel_e2e::raw_client::{RawClient, RawStream, hello};
+use ostrel_e2e::wait::GRACE;
+use ostrel_proto::ostrel::gateway::v1::{
+    AttemptRef, GrantInvocations, Register, RegisterFailed, Registered, RejectReason as WireReason,
+    Result as WireResult, SessionClientFrame, SessionServerFrame, Welcome, result as wire_result,
+    session_client_frame, session_server_frame,
+};
+use ostrel_sdk::{CallHandle, Client};
+use ostrel_testkit::billing_contract::{self, Invoices, pb as billing};
+use prost::Message as _;
+
+use crate::support::{LONG_CALL, accepted, issue_call};
+
+pub(crate) type Session = RawStream<SessionClientFrame, SessionServerFrame>;
+
+pub(crate) fn frame(frame: session_client_frame::Frame) -> SessionClientFrame {
+    SessionClientFrame { frame: Some(frame) }
+}
+
+pub(crate) async fn next_frame(
+    session: &mut Session,
+) -> Result<session_server_frame::Frame, Box<dyn std::error::Error>> {
+    loop {
+        match session.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(session_server_frame::Frame::HeartbeatAck(_)) => {}
+            Some(other) => return Ok(other),
+            None => return Err("the session ended".into()),
+        }
+    }
+}
+
+pub(crate) async fn open(raw: &RawClient) -> Result<Session, Box<dyn std::error::Error>> {
+    Ok(open_with_welcome(raw).await?.0)
+}
+
+pub(crate) async fn open_with_welcome(
+    raw: &RawClient,
+) -> Result<(Session, Welcome), Box<dyn std::error::Error>> {
+    let mut session = raw.session();
+    session.send(hello()).await?;
+    match next_frame(&mut session).await? {
+        session_server_frame::Frame::Welcome(welcome) => Ok((session, welcome)),
+        other => Err(format!("the session was answered {other:?}, not welcomed").into()),
+    }
+}
+
+pub(crate) fn billing_registration(reg_ref: &str, group: &str) -> Register {
+    Register {
+        reg_ref: reg_ref.to_owned(),
+        group: group.to_owned(),
+        ops: vec![Invoices::ISSUE.to_owned()],
+        capacity: 1,
+        descriptor_set: billing_contract::DESCRIPTOR_SET.to_vec(),
+        descriptor_hash: billing_contract::CONTENT_HASH.to_owned(),
+        ..Register::default()
+    }
+}
+
+pub(crate) enum Answer {
+    Registered(Registered),
+    Refused(RegisterFailed),
+}
+
+pub(crate) async fn register(
+    session: &mut Session,
+    registration: Register,
+) -> Result<Answer, Box<dyn std::error::Error>> {
+    session
+        .send(frame(session_client_frame::Frame::Register(registration)))
+        .await?;
+    match next_frame(session).await? {
+        session_server_frame::Frame::Registered(registered) => Ok(Answer::Registered(registered)),
+        session_server_frame::Frame::RegisterFailed(refused) => Ok(Answer::Refused(refused)),
+        other => Err(format!("a registration was answered {other:?}").into()),
+    }
+}
+
+pub(crate) fn refusal(
+    answer: Answer,
+) -> Result<(String, WireReason, Vec<String>), Box<dyn std::error::Error>> {
+    match answer {
+        Answer::Refused(refused) => Ok((
+            refused.reg_ref.clone(),
+            refused.reason(),
+            refused.violations,
+        )),
+        Answer::Registered(registered) => Err(format!(
+            "a registration that had to be refused was accepted: {registered:?}"
+        )
+        .into()),
+    }
+}
+
+pub(crate) fn result_frame(attempt: &AttemptRef, number: &str) -> SessionClientFrame {
+    frame(session_client_frame::Frame::Result(WireResult {
+        r#ref: Some(attempt.clone()),
+        result: Some(wire_result::Result::Payload(
+            billing::Invoice {
+                number: number.to_owned(),
+            }
+            .encode_to_vec(),
+        )),
+    }))
+}
+
+pub(crate) async fn claimed_by_raw_responder(
+    cluster: &Cluster,
+    caller: &Client,
+    order: &str,
+) -> Result<(Session, CallHandle, AttemptRef), Box<dyn std::error::Error>> {
+    let mut session = open(&cluster.raw_client(1).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, billing_registration("raw", "raw")).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    session
+        .send(frame(session_client_frame::Frame::Grant(
+            GrantInvocations {
+                reg_id: registered.reg_id,
+                n: 1,
+            },
+        )))
+        .await?;
+    let handle = accepted(caller, issue_call(order, LONG_CALL)?).await?;
+    let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut session).await?
+    else {
+        return Err("the session was given no invocation".into());
+    };
+    let attempt = invocation
+        .r#ref
+        .ok_or("the invocation has no attempt reference")?;
+    Ok((session, handle, attempt))
+}
