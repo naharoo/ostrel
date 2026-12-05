@@ -18,6 +18,7 @@ mod reattach;
 mod registration;
 mod relay;
 mod responder_drain;
+mod responders;
 mod result_replay;
 mod session;
 mod shipping;
