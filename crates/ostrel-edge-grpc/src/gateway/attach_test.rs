@@ -496,7 +496,7 @@ async fn what_an_attach_logs_is_in_the_context_of_the_call_it_waits_on() {
         .expect("the failed cancel is logged");
     for field in [
         format!("call{{call_id={call_id}"),
-        format!("client_id={CLIENT}"),
+        format!("client_id=\"{CLIENT}\""),
     ] {
         assert!(line.contains(&field), "{field} is not in {line}");
     }

@@ -6,9 +6,11 @@ use std::time::Duration;
 use ostrel_backend::types::{Expired, ExpiryKind, ExpirySubject};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::HousekeepingConfig;
+use tracing::{Instrument as _, Span};
 
 use crate::attempt_lease::{AttemptLeaseEnded, lease_lost};
 use crate::call_deadline::{DeadlineReached, deadline_due};
+use crate::call_log::CallLogContext;
 use crate::dispatch::{
     DispatchError, Dispatched, Dispatcher, QueueExpiry, QueueExpiryError, expire_unclaimed,
 };
@@ -124,10 +126,16 @@ impl<'a> Reapers<'a> {
             .await?;
         let mut failed = 0;
         for entry in &due {
-            if let Err(error) = self.handle(entry).await {
-                failed += 1;
-                tracing::warn!(%error, ?entry, "a due entry was not handled; it comes due again");
+            let not_handled = async {
+                if let Err(error) = self.handle(entry).await {
+                    tracing::warn!(%error, ?entry, "a due entry was not handled; it comes due again");
+                    return true;
+                }
+                false
             }
+            .instrument(call_span(entry.subject()))
+            .await;
+            failed += usize::from(not_handled);
         }
         Ok(ReaperPass {
             kind,
@@ -163,6 +171,19 @@ impl<'a> Reapers<'a> {
             }
             (kind, _) => return Err(ReaperError::OutsideTheCoreLoop { kind }),
         })
+    }
+}
+
+/// The span of the call a due entry is about, which the lines logged while the entry is handled are in.
+fn call_span(subject: &ExpirySubject) -> Span {
+    match subject {
+        ExpirySubject::Node(_) => Span::none(),
+        ExpirySubject::Call(call_id) | ExpirySubject::Branch { call_id, .. } => {
+            CallLogContext::of(*call_id).span()
+        }
+        ExpirySubject::Attempt(attempt) => CallLogContext::of(attempt.call_id)
+            .attempt(attempt.attempt)
+            .span(),
     }
 }
 

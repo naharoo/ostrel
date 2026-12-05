@@ -514,7 +514,7 @@ async fn what_an_invoke_logs_is_in_the_context_of_its_call_and_holds_neither_its
         format!("call{{call_id={call_id}"),
         "trace_id=0af7651916cd43dd8448eb211c80319c".to_owned(),
         "op=acme.orders.v1.Orders/Create".to_owned(),
-        format!("client_id={CLIENT}"),
+        format!("client_id=\"{CLIENT}\""),
     ] {
         assert!(line.contains(&field), "{field} is not in {line}");
     }
