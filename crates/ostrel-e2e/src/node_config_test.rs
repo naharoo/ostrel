@@ -70,6 +70,7 @@ fn extra_sections_are_appended_to_the_file() {
     let extra = Extra {
         auth_lines: vec!["# an auth line".to_owned()],
         sections: vec!["registry:\n  ownership: []".to_owned()],
+        ..Extra::default()
     };
 
     let rendered = NodeConfig { extra, ..config() }.render();
@@ -85,3 +86,63 @@ fn the_signing_keys_are_one_active_key() {
     assert_eq!(keys["keys"][0]["status"], "active");
     assert_eq!(keys["keys"].as_array().map(Vec::len), Some(1));
 }
+
+#[test]
+fn the_default_config_is_the_text_every_cluster_started_with() {
+    assert_eq!(config().render(), DEFAULT_RENDERING);
+}
+
+const DEFAULT_RENDERING: &str = "\
+cluster:
+  name: e2e-test
+node:
+  drain_timeout: 8000ms
+  stream_drain_grace: 1000ms
+backend:
+  kind: redis
+  redis:
+    url_env: OSTREL_E2E_REDIS_URL
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:17001
+control:
+  bind: 127.0.0.1:17002
+  ui:
+    enabled: false
+ops:
+  bind: 127.0.0.1:17003
+responders:
+  lease_ttl: 4000ms
+  heartbeat_interval: 1000ms
+housekeeping:
+  reaper_interval: 1000ms
+  poll_interval: 250ms
+  contracts_poll_interval: 1000ms
+  dispatch_grace: 2000ms
+  claim_grace: 2000ms
+  sweep_interval: 1000ms
+  invoke_keepalive_interval: 2000ms
+auth:
+  client:
+    issuer: https://ostrel.e2e.invalid
+    signing_keys_env: OSTREL_E2E_SIGNING_KEYS
+    clients:
+      - id: e2e-client
+        methods:
+          client_secret:
+            hash: '$argon2id$v=19$m=19456,t=2,p=1$nXNwLb2jwrqTjKJlVYpJ5w$+8RxEdQP+ksp0TJQe+ZHyBnUtmb7etr8l+b4LNSbisY'
+  control:
+    issuers:
+      - name: e2e
+        issuer: http://127.0.0.1:17004
+        jwks_uri: http://127.0.0.1:17004/jwks
+        audiences: [ostrel-control]
+        attributes:
+          subject: claims.sub
+    roles:
+      admin: 'true'
+  authz:
+    default_call: 'true'
+    default_serve: 'true'
+";

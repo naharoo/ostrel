@@ -1,0 +1,538 @@
+use std::time::Duration;
+
+use ostrel_auth::client::{ClientSecret, ClientSecretHash};
+use ostrel_config::{ByteSize, CelExpression, ClusterConfig, ConfigDuration};
+
+use super::*;
+use crate::node_config::{CLIENT_ID, CLIENT_SECRET, CLIENT_SECRET_HASH, Extra, NodeConfig, Timing};
+use crate::ports::Ports;
+
+fn rendered(options: ConfigOptions, timing: Timing) -> ClusterConfig {
+    let config = NodeConfig {
+        cluster_name: "e2e-test".to_owned(),
+        ports: Ports {
+            data: 17_001,
+            control: 17_002,
+            ops: 17_003,
+        },
+        timing,
+        control_issuer: "http://127.0.0.1:17004".to_owned(),
+        control_jwks_uri: "http://127.0.0.1:17004/jwks".to_owned(),
+        extra: Extra {
+            options,
+            ..Extra::default()
+        },
+    };
+    let loaded = ClusterConfig::from_yaml(&config.render()).expect("the rendered config parses");
+    loaded.validate().expect("the rendered config holds");
+    loaded
+}
+
+fn other_client() -> ClientSpec {
+    ClientSpec::with_secret("e2e-other", "other-secret").expect("a secret hashes")
+}
+
+#[test]
+fn the_default_options_are_valid_for_the_default_timing() {
+    assert_eq!(ConfigOptions::default().validate(&Timing::default()), Ok(()));
+}
+
+#[test]
+fn the_default_options_register_the_one_client_every_cluster_has() {
+    let options = ConfigOptions::default();
+
+    assert_eq!(options.clients.len(), 1);
+    assert_eq!(options.clients[0].id, CLIENT_ID);
+    assert_eq!(options.clients[0].secret.as_deref(), Some(CLIENT_SECRET));
+    assert_eq!(
+        options.clients[0].secret_hash.as_deref(),
+        Some(CLIENT_SECRET_HASH)
+    );
+}
+
+#[test]
+fn a_second_client_is_registered_with_the_hash_of_its_own_secret() {
+    let options = ConfigOptions {
+        clients: vec![ConfigOptions::default().clients.remove(0), other_client()],
+        ..ConfigOptions::default()
+    };
+
+    let loaded = rendered(options, Timing::default());
+
+    let clients = loaded.auth.client.expect("client auth").clients;
+    assert_eq!(
+        clients.iter().map(|client| client.id.as_str()).collect::<Vec<_>>(),
+        [CLIENT_ID, "e2e-other"]
+    );
+    let hash = clients[1]
+        .methods
+        .client_secret
+        .as_ref()
+        .expect("a secret method")
+        .hash
+        .clone();
+    let ostrel_config::ClientSecretHash::Inline(phc) = hash else {
+        panic!("the hash is inline");
+    };
+    let parsed = ClientSecretHash::parse(&phc).expect("a PHC string");
+    assert!(parsed.verify(&ClientSecret::new("other-secret".to_owned())));
+    assert!(!parsed.verify(&ClientSecret::new(CLIENT_SECRET.to_owned())));
+}
+
+#[test]
+fn a_client_secret_that_is_empty_is_refused() {
+    assert_eq!(
+        ClientSpec::with_secret("e2e-other", "").err(),
+        Some(OptionsError::EmptyClientSecret {
+            client: "e2e-other".to_owned()
+        })
+    );
+}
+
+#[test]
+fn two_clients_of_one_id_are_refused() {
+    let options = ConfigOptions {
+        clients: vec![other_client(), other_client()],
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::DuplicateClient {
+            client: "e2e-other".to_owned()
+        })
+    );
+}
+
+#[test]
+fn no_client_at_all_is_refused() {
+    let options = ConfigOptions {
+        clients: Vec::new(),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::NoClients)
+    );
+}
+
+#[test]
+fn a_client_with_no_way_to_authenticate_is_refused() {
+    let options = ConfigOptions {
+        clients: vec![ClientSpec {
+            id: "e2e-nobody".to_owned(),
+            secret: None,
+            secret_hash: None,
+            federated: false,
+        }],
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ClientWithoutMethod {
+            client: "e2e-nobody".to_owned()
+        })
+    );
+}
+
+#[test]
+fn the_authz_rules_a_scenario_sets_are_the_rules_of_the_config() {
+    let options = ConfigOptions {
+        authz: Authz {
+            call: Authz::clients_only(&[CLIENT_ID]),
+            serve: Authz::clients_only(&["e2e-other"]),
+            cancel: Some("true".to_owned()),
+        },
+        ..ConfigOptions::default()
+    };
+
+    let authz = rendered(options, Timing::default()).auth.authz;
+
+    assert_eq!(authz.default_call.as_str(), "client.id in ['e2e-client']");
+    assert_eq!(authz.default_serve.as_str(), "client.id in ['e2e-other']");
+    assert_eq!(authz.default_cancel.as_str(), "true");
+}
+
+#[test]
+fn an_authz_rule_that_quotes_a_client_id_keeps_it_one_string() {
+    assert_eq!(Authz::clients_only(&["it's"]), "client.id in ['it\\'s']");
+}
+
+#[test]
+fn an_authz_rule_that_is_empty_is_refused() {
+    let options = ConfigOptions {
+        authz: Authz {
+            call: String::new(),
+            ..Authz::default()
+        },
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::EmptyAuthzRule { rule: "call" })
+    );
+}
+
+#[test]
+fn short_lived_tokens_are_the_token_ttl_of_the_config() {
+    let options = ConfigOptions {
+        token_ttl: Some(Duration::from_secs(5)),
+        ..ConfigOptions::default()
+    };
+
+    let loaded = rendered(options, Timing::default());
+
+    assert_eq!(
+        loaded.auth.client.expect("client auth").token_ttl,
+        ConfigDuration::from_secs(5)
+    );
+}
+
+#[test]
+fn a_token_ttl_of_zero_is_refused() {
+    let options = ConfigOptions {
+        token_ttl: Some(Duration::ZERO),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroTokenTtl)
+    );
+}
+
+#[test]
+fn the_default_signing_keys_are_the_one_active_key_every_cluster_has() {
+    let keys: serde_json::Value = serde_json::from_str(&ConfigOptions::default().signing_keys_json())
+        .expect("the signing keys are JSON");
+
+    assert_eq!(keys["keys"].as_array().map(Vec::len), Some(1));
+    assert_eq!(keys["keys"][0]["kid"], "sk-1");
+    assert_eq!(keys["keys"][0]["status"], "active");
+    assert!(keys["keys"][0]["jwk"]["d"].is_string());
+}
+
+#[test]
+fn a_second_signing_key_is_listed_beside_the_first_and_a_verify_only_key_holds_no_private_part() {
+    let options = ConfigOptions {
+        signing_keys: vec![
+            SigningKey::first(KeyStatus::Active),
+            SigningKey::generated(KeyStatus::VerifyOnly).expect("a key generates"),
+        ],
+        ..ConfigOptions::default()
+    };
+
+    let keys: serde_json::Value =
+        serde_json::from_str(&options.signing_keys_json()).expect("the signing keys are JSON");
+
+    assert_eq!(keys["keys"].as_array().map(Vec::len), Some(2));
+    assert_eq!(keys["keys"][0]["status"], "active");
+    assert_eq!(keys["keys"][1]["status"], "verify_only");
+    assert!(keys["keys"][1]["jwk"]["d"].is_null());
+    assert_eq!(options.validate(&Timing::default()), Ok(()));
+}
+
+#[test]
+fn rotating_the_keys_promotes_the_second_and_demotes_the_first() {
+    let first = SigningKey::first(KeyStatus::Active);
+    let second = SigningKey::generated(KeyStatus::VerifyOnly).expect("a key generates");
+
+    let rotated = vec![first.with_status(KeyStatus::VerifyOnly), second.with_status(KeyStatus::Active)];
+
+    let options = ConfigOptions {
+        signing_keys: rotated,
+        ..ConfigOptions::default()
+    };
+    let keys: serde_json::Value =
+        serde_json::from_str(&options.signing_keys_json()).expect("the signing keys are JSON");
+    assert_eq!(keys["keys"][0]["status"], "verify_only");
+    assert!(keys["keys"][0]["jwk"]["d"].is_null());
+    assert_eq!(keys["keys"][1]["status"], "active");
+    assert!(keys["keys"][1]["jwk"]["d"].is_string());
+}
+
+#[test]
+fn signing_keys_with_no_active_key_are_refused() {
+    let options = ConfigOptions {
+        signing_keys: vec![SigningKey::first(KeyStatus::VerifyOnly)],
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::NoActiveSigningKey)
+    );
+}
+
+#[test]
+fn signing_keys_with_two_active_keys_are_refused() {
+    let options = ConfigOptions {
+        signing_keys: vec![
+            SigningKey::first(KeyStatus::Active),
+            SigningKey::generated(KeyStatus::Active).expect("a key generates"),
+        ],
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::SeveralActiveSigningKeys)
+    );
+}
+
+#[test]
+fn two_signing_keys_of_one_key_id_are_refused() {
+    let options = ConfigOptions {
+        signing_keys: vec![
+            SigningKey::first(KeyStatus::Active),
+            SigningKey::first(KeyStatus::VerifyOnly),
+        ],
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::DuplicateSigningKey {
+            kid: "sk-1".to_owned()
+        })
+    );
+}
+
+fn federated() -> ConfigOptions {
+    let mut federation = Federation::of("e2e-federation", "e2e-federation-audience");
+    federation.bind("http://127.0.0.1:17005", "http://127.0.0.1:17005/jwks");
+    ConfigOptions {
+        clients: vec![
+            ConfigOptions::default().clients.remove(0),
+            ClientSpec::federated("e2e-federated"),
+        ],
+        federation: Some(federation),
+        ..ConfigOptions::default()
+    }
+}
+
+#[test]
+fn a_federated_issuer_is_trusted_and_maps_the_subject_of_its_assertion_to_a_client() {
+    let loaded = rendered(federated(), Timing::default());
+
+    let client = loaded.auth.client.expect("client auth");
+    assert_eq!(client.federation.len(), 1);
+    let entry = &client.federation[0];
+    assert_eq!(entry.name, "e2e-federation");
+    assert_eq!(entry.issuer, "http://127.0.0.1:17005");
+    assert_eq!(entry.jwks_uri.as_deref(), Some("http://127.0.0.1:17005/jwks"));
+    assert_eq!(entry.audience, "e2e-federation-audience");
+    assert_eq!(entry.client_id.as_str(), "claims.sub");
+    assert_eq!(client.clients[1].methods.federation, ["e2e-federation"]);
+    assert!(client.clients[1].methods.client_secret.is_none());
+}
+
+#[test]
+fn a_federation_no_client_lists_is_refused() {
+    let mut options = federated();
+    options.clients.pop();
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::FederationWithoutClient {
+            federation: "e2e-federation".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_federated_client_with_no_federation_is_refused() {
+    let mut options = federated();
+    options.federation = None;
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::FederatedClientWithoutFederation {
+            client: "e2e-federated".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_federation_that_names_no_issuer_yet_is_refused() {
+    let mut options = federated();
+    options.federation = Some(Federation::of("e2e-federation", "aud"));
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::FederationNotBound {
+            federation: "e2e-federation".to_owned()
+        })
+    );
+}
+
+#[test]
+fn control_principals_hold_the_roles_a_scenario_gives_them() {
+    let options = ConfigOptions {
+        control_principals: vec![
+            ControlPrincipal::new("e2e-operator", ControlRole::Operator),
+            ControlPrincipal::new("e2e-viewer", ControlRole::Viewer),
+        ],
+        ..ConfigOptions::default()
+    };
+
+    let roles = rendered(options, Timing::default())
+        .auth
+        .control
+        .expect("control auth")
+        .roles;
+
+    assert_eq!(
+        roles.admin.as_ref().map(CelExpression::as_str),
+        Some("control.subject in ['e2e-admin']")
+    );
+    assert_eq!(
+        roles.operator.as_ref().map(CelExpression::as_str),
+        Some("control.subject in ['e2e-operator']")
+    );
+    assert_eq!(
+        roles.viewer.as_ref().map(CelExpression::as_str),
+        Some("control.subject in ['e2e-viewer']")
+    );
+}
+
+#[test]
+fn a_second_admin_joins_the_first_in_the_admin_role() {
+    let options = ConfigOptions {
+        control_principals: vec![ControlPrincipal::new("e2e-admin-two", ControlRole::Admin)],
+        ..ConfigOptions::default()
+    };
+
+    let roles = rendered(options, Timing::default())
+        .auth
+        .control
+        .expect("control auth")
+        .roles;
+
+    assert_eq!(
+        roles.admin.as_ref().map(CelExpression::as_str),
+        Some("control.subject in ['e2e-admin', 'e2e-admin-two']")
+    );
+    assert!(roles.operator.is_none());
+}
+
+#[test]
+fn a_principal_listed_twice_is_refused() {
+    let options = ConfigOptions {
+        control_principals: vec![
+            ControlPrincipal::new("e2e-operator", ControlRole::Operator),
+            ControlPrincipal::new("e2e-operator", ControlRole::Viewer),
+        ],
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::DuplicateControlPrincipal {
+            subject: "e2e-operator".to_owned()
+        })
+    );
+}
+
+#[test]
+fn the_cluster_admin_cannot_be_given_a_lesser_role() {
+    let options = ConfigOptions {
+        control_principals: vec![ControlPrincipal::new(ADMIN_SUBJECT, ControlRole::Viewer)],
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::AdminDemoted)
+    );
+}
+
+#[test]
+fn payload_limits_are_the_op_policy_defaults_of_the_config() {
+    let options = ConfigOptions {
+        limits: Limits {
+            max_request_bytes: Some(1024),
+            max_response_bytes: Some(2048),
+        },
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.max_request_bytes, Some(ByteSize::from_bytes(1024)));
+    assert_eq!(policy.max_response_bytes, Some(ByteSize::from_bytes(2048)));
+}
+
+#[test]
+fn a_payload_limit_of_zero_is_refused() {
+    let options = ConfigOptions {
+        limits: Limits {
+            max_request_bytes: Some(0),
+            max_response_bytes: None,
+        },
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroLimit {
+            limit: "max_request_bytes"
+        })
+    );
+}
+
+#[test]
+fn the_drain_and_housekeeping_timing_a_scenario_sets_is_the_config() {
+    let timing = Timing {
+        drain_timeout: Duration::from_secs(3),
+        stream_drain_grace: Duration::from_millis(500),
+        stop_grace: Some(Duration::from_secs(2)),
+        wait_recheck_interval: Some(Duration::from_millis(300)),
+        ..Timing::default()
+    };
+
+    let loaded = rendered(ConfigOptions::default(), timing);
+
+    assert_eq!(loaded.node.drain_timeout, ConfigDuration::from_secs(3));
+    assert_eq!(loaded.node.stream_drain_grace, ConfigDuration::from_millis(500));
+    assert_eq!(loaded.housekeeping.stop_grace, Some(ConfigDuration::from_secs(2)));
+    assert_eq!(
+        loaded.housekeeping.wait_recheck_interval,
+        ConfigDuration::from_millis(300)
+    );
+}
+
+#[test]
+fn a_heartbeat_longer_than_a_third_of_the_lease_is_refused() {
+    let timing = Timing {
+        heartbeat_interval: Duration::from_secs(2),
+        lease_ttl: Duration::from_secs(4),
+        ..Timing::default()
+    };
+
+    assert_eq!(
+        ConfigOptions::default().validate(&timing),
+        Err(OptionsError::HeartbeatTooLong {
+            heartbeat_interval: Duration::from_secs(2),
+            lease_ttl: Duration::from_secs(4),
+        })
+    );
+}
+
+#[test]
+fn an_interval_of_zero_is_refused() {
+    let timing = Timing {
+        reaper_interval: Duration::ZERO,
+        ..Timing::default()
+    };
+
+    assert_eq!(
+        ConfigOptions::default().validate(&timing),
+        Err(OptionsError::ZeroInterval {
+            name: "reaper_interval"
+        })
+    );
+}

@@ -5,6 +5,7 @@
 //! scenario kills it.
 
 pub mod cluster;
+pub mod config_options;
 pub mod gates;
 pub mod issuer;
 pub mod metrics;
