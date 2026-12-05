@@ -366,3 +366,96 @@ fn an_assertion_without_a_client_id_parameter_claims_no_client() {
         None
     );
 }
+
+fn open_client(request: &TokenRequest) -> Result<&str, TokenRequestError> {
+    request.open_client_id()
+}
+
+#[test]
+fn an_open_request_names_its_client_by_the_client_id_parameter() {
+    let request = TokenRequest {
+        client_id: Some("billing".to_owned()),
+        ..client_credentials()
+    };
+    assert_eq!(open_client(&request), Ok("billing"));
+}
+
+#[test]
+fn an_open_request_names_its_client_by_its_basic_credentials() {
+    assert_eq!(
+        open_client(&with_basic("billing", "any secret")),
+        Ok("billing")
+    );
+}
+
+#[test]
+fn an_open_request_names_its_client_by_the_id_it_sends_with_an_assertion() {
+    assert_eq!(
+        open_client(&with_assertion(Some("billing"))),
+        Ok("billing")
+    );
+}
+
+#[test]
+fn an_open_request_with_a_client_id_that_differs_from_its_basic_credentials_is_refused() {
+    let request = TokenRequest {
+        client_id: Some("other".to_owned()),
+        ..with_basic("billing", "s3cr3t")
+    };
+    assert_eq!(
+        open_client(&request),
+        Err(TokenRequestError::ClientIdMismatch)
+    );
+}
+
+#[test]
+fn an_open_request_with_no_client_id_is_refused() {
+    assert_eq!(
+        open_client(&client_credentials()),
+        Err(TokenRequestError::MissingClientId)
+    );
+}
+
+#[test]
+fn an_open_request_with_an_empty_client_id_is_refused() {
+    let request = TokenRequest {
+        client_id: Some(String::new()),
+        ..client_credentials()
+    };
+    assert_eq!(
+        open_client(&request),
+        Err(TokenRequestError::MissingClientId)
+    );
+}
+
+#[test]
+fn an_open_request_keeps_the_grant_type_rules() {
+    assert_eq!(
+        open_client(&TokenRequest::default()),
+        Err(TokenRequestError::MissingGrantType)
+    );
+    let request = TokenRequest {
+        grant_type: Some("password".to_owned()),
+        client_id: Some("billing".to_owned()),
+        ..TokenRequest::default()
+    };
+    assert_eq!(
+        open_client(&request),
+        Err(TokenRequestError::UnsupportedGrantType {
+            grant_type: "password".to_owned()
+        })
+    );
+}
+
+#[test]
+fn an_open_request_keeps_the_scope_rule() {
+    let request = TokenRequest {
+        client_id: Some("billing".to_owned()),
+        scope: Some("admin".to_owned()),
+        ..client_credentials()
+    };
+    assert_eq!(
+        open_client(&request),
+        Err(TokenRequestError::ScopeNotSupported)
+    );
+}

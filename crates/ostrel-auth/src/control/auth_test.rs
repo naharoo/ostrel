@@ -174,3 +174,20 @@ fn control_auth_error_messages_say_why_the_request_is_refused() {
         ]
     );
 }
+
+#[tokio::test]
+async fn an_open_control_auth_makes_an_admin_of_any_bearer_token() {
+    let open = ControlAuth::open_to_anyone();
+
+    for bearer in ["garbage", "a.b.c", "anything at all"] {
+        assert_eq!(
+            open.authenticate(&BearerToken::new(bearer.to_owned()), at(NOW))
+                .await,
+            Ok(ControlPrincipal {
+                subject: "dev".to_owned(),
+                control: Attributes::default(),
+                role: ControlRole::Admin,
+            })
+        );
+    }
+}
