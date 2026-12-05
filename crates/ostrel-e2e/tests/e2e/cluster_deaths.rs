@@ -7,7 +7,9 @@ use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
-use ostrel_proto::ostrel::gateway::v1::{CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode};
+use ostrel_proto::ostrel::gateway::v1::{
+    CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
+};
 use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{
@@ -37,7 +39,10 @@ async fn a_call_whose_admitting_node_dies_before_it_is_dispatched_is_dispatched_
     )
     .await?;
 
-    assert_eq!(started_before_the_death, 0, "the call was dispatched before its node died");
+    assert_eq!(
+        started_before_the_death, 0,
+        "the call was dispatched before its node died"
+    );
     assert_eq!(invoice_of(completion)?, invoice_number("o-undispatched"));
     assert_eq!(responder.count("started o-undispatched"), 1);
     Ok(())
@@ -109,9 +114,20 @@ async fn three_nodes_reaping_one_lost_responder_make_one_transition_between_them
         handle.result(),
     )
     .await?;
-    let passes_when_ended = per_node(&cluster, "ostrel_backend_requests_seconds_count", &[("method", "claim_expired")]).await?;
+    let passes_when_ended = per_node(
+        &cluster,
+        "ostrel_backend_requests_seconds_count",
+        &[("method", "claim_expired")],
+    )
+    .await?;
     until("every node reaping twice more", GRACE, || async {
-        let passes = per_node(&cluster, "ostrel_backend_requests_seconds_count", &[("method", "claim_expired")]).await.ok()?;
+        let passes = per_node(
+            &cluster,
+            "ostrel_backend_requests_seconds_count",
+            &[("method", "claim_expired")],
+        )
+        .await
+        .ok()?;
         passes
             .iter()
             .zip(&passes_when_ended)
@@ -127,19 +143,37 @@ async fn three_nodes_reaping_one_lost_responder_make_one_transition_between_them
     );
     let status = recorded(&cluster, 2, call_id).await?;
     let ended = outcome_of(&status)?;
-    assert_eq!(triple(ended), (WireCode::ResponderLost, WireExecuted::Unknown, ""));
+    assert_eq!(
+        triple(ended),
+        (WireCode::ResponderLost, WireExecuted::Unknown, "")
+    );
     assert_eq!(ended.attempts, 1);
     assert_eq!(
-        summed(&cluster, "ostrel_reaper_claims_total", &[("kind", "attempt_lease")]).await?,
+        summed(
+            &cluster,
+            "ostrel_reaper_claims_total",
+            &[("kind", "attempt_lease")]
+        )
+        .await?,
         1.0,
         "one node claimed the lease that ran out"
     );
     assert_eq!(
-        summed(&cluster, "ostrel_attempts_total", &[("outcome", "RESPONDER_LOST")]).await?,
+        summed(
+            &cluster,
+            "ostrel_attempts_total",
+            &[("outcome", "RESPONDER_LOST")]
+        )
+        .await?,
         1.0
     );
     assert_eq!(
-        summed(&cluster, "ostrel_calls_total", &[("outcome", "RESPONDER_LOST")]).await?,
+        summed(
+            &cluster,
+            "ostrel_calls_total",
+            &[("outcome", "RESPONDER_LOST")]
+        )
+        .await?,
         1.0
     );
     Ok(())
