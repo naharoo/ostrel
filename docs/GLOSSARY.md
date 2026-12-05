@@ -51,6 +51,7 @@ Rules:
 | **Caller** | Role: a client invoking operations. |
 | **Responder** | Role: a client serving operations. A process may be both caller and responder. |
 | **Handler** | Responder code that executes one operation. |
+| **Drain timeout** | How long a draining Responder waits for its Handlers, set in the SDK when it starts serving; a Handler still running then is stopped and its attempt ends `RESPONDER_FAILED/DRAIN_TIMEOUT`. |
 | **Principal** | An authenticated identity (a client, an end user, or a control-plane user). |
 | **Session** | A responder process's long-lived `Session` stream to one node. |
 | **Responder instance** | One Session; identified by `session_id`; carries instance labels. |
@@ -98,8 +99,10 @@ Rules:
 | Term | Definition |
 |---|---|
 | **Codegen plugin** | `protoc-gen-ostrel`, the `protoc` and `buf` plugin that writes a contract's Stubs from a `CodeGeneratorRequest`; one invocation writes the Stubs of one contract. |
-| **Stub** | The code the codegen plugin writes for one contract: a client per Service, the Error Union of every op, the op constants a Responder names its subset with, and the embedded Canonical descriptor set with its Content hash. Written per language; never edited by hand. |
-| **Error Union** | The generated type holding every Declared error of one op, plus the result the Stub cannot read (an Undeclared error, or a payload that does not decode as the type it names). |
+| **Stub** | The code the codegen plugin writes for one contract: a client and a Handler trait per Service, the Error Union of every op, the op constants a Responder names its subset with, and the embedded Canonical descriptor set with its Content hash. Written per language; never edited by hand. |
+| **Error Union** | The generated type holding exactly the Declared errors of one op: a caller decodes it, and a Handler returns it. Whatever else ends a call is an Interruption. |
+| **Handler trait** | The trait a Stub writes per Service, which a Responder implements: one method per op, taking the Ctx and the decoded request and answering with the op's response or its Error Union; its provided method turns the implementor into the handlers a Responder serves. |
+| **Ctx** | What a Handler is told about the invocation it serves (the call, attempt, deadline, identities, metadata) and tells back while it runs (progress, and whether it was stopped, and why); only the SDK's runtime builds one. |
 | **Messages path** | Where the standard message generator of a language put a contract's message types, which a Stub names its request, response and Declared error types through (`rust_messages_path` for Rust). |
 | **Runtime requirement** | The range of SDK versions a Stub declares it was generated for, within the one version line the binary and every SDK share. |
 
