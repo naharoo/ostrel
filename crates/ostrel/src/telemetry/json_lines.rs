@@ -159,22 +159,20 @@ where
         if attributes.metadata().name() != SPAN_NAME {
             return;
         }
-        let Some(span) = context.span(id) else {
-            return;
-        };
-        let mut fields = Map::new();
-        attributes.record(&mut Fields {
-            into: &mut fields,
-            origin: Origin::CallSpan,
-        });
-        span.extensions_mut().insert(CallFields(fields));
+        if let Some(span) = context.span(id) {
+            let mut fields = Map::new();
+            attributes.record(&mut Fields {
+                into: &mut fields,
+                origin: Origin::CallSpan,
+            });
+            span.extensions_mut().insert(CallFields(fields));
+        }
     }
 
     fn on_record(&self, id: &Id, values: &Record<'_>, context: Context<'_, S>) {
-        let Some(span) = context.span(id) else {
-            return;
-        };
-        if let Some(CallFields(fields)) = span.extensions_mut().get_mut::<CallFields>() {
+        if let Some(span) = context.span(id)
+            && let Some(CallFields(fields)) = span.extensions_mut().get_mut::<CallFields>()
+        {
             values.record(&mut Fields {
                 into: fields,
                 origin: Origin::CallSpan,
