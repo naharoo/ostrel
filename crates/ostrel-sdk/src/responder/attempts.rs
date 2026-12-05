@@ -203,11 +203,8 @@ impl Attempts {
     /// forgot is not reported: its handler finished into nothing.
     pub(crate) async fn finish_next(&mut self) -> Option<AttemptRef> {
         loop {
-            if self.tasks.is_empty() {
-                return std::future::pending().await;
-            }
             let Some(joined) = self.tasks.join_next_with_id().await else {
-                continue;
+                return std::future::pending().await;
             };
             if let Some(attempt) = self.finished(joined) {
                 return Some(attempt);
@@ -234,15 +231,17 @@ impl Attempts {
                 }
                 Reported::of(handled)
             }
-            Err(error) if error.is_panic() => {
-                tracing::error!(
-                    call_id = %attempt.call_id,
-                    "a handler panicked: {}",
-                    panic_message(error.into_panic().as_ref())
-                );
-                Reported::Failed(Failed::Panicked)
-            }
-            Err(_aborted) => return None,
+            Err(error) => match error.try_into_panic() {
+                Ok(payload) => {
+                    tracing::error!(
+                        call_id = %attempt.call_id,
+                        "a handler panicked: {}",
+                        panic_message(payload.as_ref())
+                    );
+                    Reported::Failed(Failed::Panicked)
+                }
+                Err(_aborted) => return None,
+            },
         };
         let entry = self.running.get_mut(&attempt)?;
         entry.state = State::Reported {
@@ -348,9 +347,6 @@ impl Attempts {
                     reported: Reported::Failed(Failed::DrainTimeout),
                     delivery: Delivery::Due,
                 };
-                if let Some(task) = entry.task.take() {
-                    self.by_task.remove(&task);
-                }
             }
         }
         self.tasks.abort_all();
