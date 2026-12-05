@@ -141,3 +141,33 @@ fn flags_of_the_wrong_length_are_refused() {
         Err(TraceParentError::Flags)
     );
 }
+
+#[test]
+fn a_parent_id_that_is_not_lowercase_hex_is_refused() {
+    for parent_id in ["g".repeat(16), PARENT_ID.to_ascii_uppercase()] {
+        assert_eq!(
+            parsed(&format!("00-{TRACE_ID}-{parent_id}-01")),
+            Err(TraceParentError::ParentId),
+            "parent id {parent_id:?}"
+        );
+    }
+}
+
+#[test]
+fn flags_that_are_not_lowercase_hex_are_refused() {
+    for flags in ["0g", "0A"] {
+        assert_eq!(
+            parsed(&format!("00-{TRACE_ID}-{PARENT_ID}-{flags}")),
+            Err(TraceParentError::Flags),
+            "flags {flags:?}"
+        );
+    }
+}
+
+#[test]
+fn a_later_version_with_exactly_four_fields_is_accepted() {
+    assert_eq!(
+        parsed(&format!("01-{TRACE_ID}-{PARENT_ID}-01")),
+        Ok(TRACE_ID.to_owned())
+    );
+}
