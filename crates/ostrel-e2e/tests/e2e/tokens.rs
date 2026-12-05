@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions};
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
-use ostrel_e2e::node_config::Extra;
+use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::RawError;
 use ostrel_e2e::wait::{GRACE, until};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -16,7 +16,11 @@ use tonic::Code;
 use crate::session::{Session, frame, next_frame, open_with_welcome};
 use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call, options};
 
-const TOKEN_LIFETIME: Duration = Duration::from_secs(6);
+/// A token's whole seconds of expiry take up to a second of its life, and the SDK renews at a heartbeat once
+/// two thirds of it have passed. The renewal is left a third of the lifetime less that second and one
+/// heartbeat to arrive in, however slow the machine that runs the scenario.
+pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(12);
+const HEARTBEAT: Duration = Duration::from_millis(250);
 const OTHER_CLIENT: &str = "e2e-other";
 
 pub(crate) fn short_lived_tokens(
@@ -33,6 +37,10 @@ pub(crate) fn short_lived_tokens(
                 ..ConfigOptions::default()
             },
             ..Extra::default()
+        },
+        timing: Timing {
+            heartbeat_interval: HEARTBEAT,
+            ..Timing::default()
         },
         ..options(nodes)
     })
@@ -80,9 +88,11 @@ async fn a_session_renewed_before_its_token_expires_outlives_it_and_one_that_was
     let (mut forgotten, _welcome) = open_with_welcome(&cluster.raw_client(1).await?).await?;
     let expires_at = expiry_of(&welcome)?;
     let opened = SystemTime::now();
-    until("a token issued later than the first", GRACE, || async {
-        (SystemTime::now() > opened + Duration::from_secs(2)).then_some(())
-    })
+    until(
+        "a token issued half a lifetime after the first",
+        TOKEN_LIFETIME,
+        || async { (SystemTime::now() > opened + TOKEN_LIFETIME / 2).then_some(()) },
+    )
     .await?;
     let fresh = cluster.raw_client(0).await?;
 
