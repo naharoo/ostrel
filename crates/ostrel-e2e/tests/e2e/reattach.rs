@@ -98,7 +98,7 @@ async fn a_call_whose_connection_broke_before_accepted_is_never_submitted_again_
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
     until("the call admitted once", GRACE, || async {
-        (written(&cluster).await.ok()?.admitted == admitted_before + 1.0).then_some(())
+        ((written(&cluster).await.ok()?.admitted - admitted_before - 1.0).abs() < 0.5).then_some(())
     })
     .await?;
     assert_eq!(relay.count(Rpc::Invoke, Direction::ToNode, "Header")?, 1);

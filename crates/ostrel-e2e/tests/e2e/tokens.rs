@@ -85,12 +85,11 @@ async fn a_session_renewed_before_its_token_expires_outlives_it_and_one_that_was
     let fresh = cluster.raw_client(0).await?;
 
     renewed.send(reauth(fresh.token())).await?;
-    let renewed_until = match next_frame(&mut renewed).await? {
-        session_server_frame::Frame::ReauthOk(ok) => {
-            SystemTime::try_from(ok.expires_at.ok_or("the answer names no expiry")?)?
-        }
-        other => return Err(format!("the renewal was answered {other:?}").into()),
+    let renewal = next_frame(&mut renewed).await?;
+    let session_server_frame::Frame::ReauthOk(ok) = renewal else {
+        return Err(format!("the renewal was answered {renewal:?}").into());
     };
+    let renewed_until = SystemTime::try_from(ok.expires_at.ok_or("the answer names no expiry")?)?;
     until(
         "the first token expired",
         TOKEN_LIFETIME + GRACE,
@@ -174,13 +173,13 @@ async fn a_responder_renews_its_token_through_the_session_and_keeps_serving_past
             GRACE,
         )
         .await?;
-    let called = caller
+    let served = caller
         .call(issue_call("after-two-renewals", LONG_CALL)?)
         .await;
 
     assert!(answered >= 2);
     assert_eq!(
-        invoice_of(called)?,
+        invoice_of(served)?,
         ostrel_e2e::warehouse::invoice_number("after-two-renewals")
     );
     assert_eq!(

@@ -181,13 +181,13 @@ async fn a_result_that_comes_after_the_reaper_ended_the_lease_is_refused_gone_an
     let session_server_frame::Frame::HeartbeatAck(heartbeat_ack) = heartbeat_ack else {
         return Err(format!("the heartbeat was answered {heartbeat_ack:?}").into());
     };
-    let states: Vec<_> = heartbeat_ack
+    let attempt_states: Vec<_> = heartbeat_ack
         .attempts
         .iter()
         .map(|state| (state.r#ref.clone(), state.state()))
         .collect();
     assert_eq!(
-        states,
+        attempt_states,
         [(Some(attempt), attempt_state::State::Gone)],
         "the node holds the attempt no more"
     );
@@ -197,6 +197,6 @@ async fn a_result_that_comes_after_the_reaper_ended_the_lease_is_refused_gone_an
         triple(outcome_of(&status)?),
         (WireCode::ResponderLost, WireExecuted::Unknown, "")
     );
-    assert!(status.payload.is_empty());
+    assert_eq!(status.payload, [] as [u8; 0]);
     Ok(())
 }
