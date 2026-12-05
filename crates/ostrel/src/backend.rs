@@ -2,11 +2,9 @@
 
 use std::sync::Arc;
 
-use ostrel_backend::{Backend, BackendError, Clock, SystemClock};
+use ostrel_backend::{Backend, BackendError, Clock, LAYOUT_VERSION, SystemClock};
 use ostrel_backend_memory::MemoryBackend;
-use ostrel_backend_redis::{
-    ConnectError, LAYOUT_VERSION, RedisBackend, RedisSettings, SettingsError,
-};
+use ostrel_backend_redis::{ConnectError, RedisBackend, RedisSettings, SettingsError};
 use ostrel_config::{BackendConfig, BackendKind, RedisConfig, SecretSource};
 
 /// Why a node cannot work with the Backend its config names.

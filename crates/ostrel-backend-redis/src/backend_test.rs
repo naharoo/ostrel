@@ -2,14 +2,13 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use bytes::Bytes;
-use ostrel_backend::BackendError;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{AppErrorBlob, Capabilities};
+use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{GroupName, NodeId};
 use redis::AsyncCommands;
 
 use super::*;
-use crate::layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};
 use crate::scripts::ScriptName;
 use crate::test_support::{CapturedLog, TestRedis, sample_call};
 

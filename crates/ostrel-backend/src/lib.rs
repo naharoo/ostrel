@@ -5,8 +5,10 @@ mod clock;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 mod error;
+mod layout;
 pub mod types;
 
 pub use backend::Backend;
 pub use clock::{Clock, ManualClock, ManualClockError, SystemClock};
 pub use error::{BackendError, BoxError, Result};
+pub use layout::{LAYOUT_VERSION, LayoutCheckError, check_layout};
