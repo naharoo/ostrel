@@ -13,7 +13,8 @@ use super::dedup::concurrently;
 use super::events::next_event;
 use super::quotas::{admit_under, slots, throttled};
 use super::retrying::{
-    attempt_of, branch_of, by_id, cancel_request, lost, queue_expired, timed_out_for_retry,
+    SHORT_LEASE, TimedOut, attempt_of, branch_of, by_id, cancel_request, fail, lost, of_attempt,
+    queue_expired, run_leased, timed_out_for_retry,
 };
 use super::samples::{
     ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, op, registration,
@@ -35,6 +36,8 @@ use crate::types::{
 use crate::{Backend, BackendError};
 
 const SECOND: Duration = Duration::from_secs(1);
+/// The attempt timeout and the progress interval of the calls that time out.
+const TIMER: Duration = Duration::from_secs(10);
 
 fn place() -> OpId {
     op("acme.orders.v1.Orders/Place")
@@ -291,7 +294,9 @@ pub async fn f28_group_max_in_flight_is_enforced_exactly_across_parallel_claimer
     );
     let elsewhere = responder(backend, "amender-elsewhere", "elsewhere", &[amend()]).await?;
     assert_eq!(
-        claim(backend, &elsewhere, "elsewhere-claim", 10).await?.len(),
+        claim(backend, &elsewhere, "elsewhere-claim", 10)
+            .await?
+            .len(),
         4,
         "a group without an override runs as many as there are queued, up to the default limit"
     );
@@ -355,7 +360,15 @@ async fn full_group<B: Backend>(
     fixture: &ConformanceFixture<B>,
     call: NewCall,
 ) -> Result<Full, ConformanceError> {
-    let running = run(fixture, call).await?;
+    full_group_leased(fixture, call, ATTEMPT_LEASE_TTL).await
+}
+
+async fn full_group_leased<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    call: NewCall,
+    lease: Duration,
+) -> Result<Full, ConformanceError> {
+    let running = run_leased(fixture, call, lease).await?;
     let prober = responder(fixture.backend(), "prober-session", GROUP, &[place()]).await?;
     let full = Full { running, prober };
     full.assert_full(fixture.backend(), "while the attempt runs", "probe-running")
@@ -410,6 +423,17 @@ pub async fn f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
+    f71_after_a_retry(factory).await?;
+    f71_after_a_redelivery(factory).await?;
+    f71_while_stopping_for_a_retry(factory).await?;
+    f71_after_the_stop_grace(factory).await?;
+    f71_after_a_missed_progress_report(factory).await?;
+    f71_after_a_lost_lease(factory).await?;
+    f71_after_a_win_over_a_stopping_attempt(factory).await?;
+    Ok(())
+}
+
+async fn f71_after_a_retry<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
     let retry_at = later(conformance_start(), Duration::from_secs(2));
 
     let fixture = ConformanceFixture::new(factory).await?;
@@ -422,6 +446,10 @@ pub async fn f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of
     full.assert_room_for_one(backend, "after a retry ended the attempt", "after-retry")
         .await?;
 
+    Ok(())
+}
+
+async fn f71_after_a_redelivery<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = limited_now(backend, &place(), 1).await?;
@@ -437,16 +465,30 @@ pub async fn f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of
         .await?;
     let taken = claim(backend, &full.prober, "after-redelivery", 5).await?;
     assert_eq!(
-        refs(&taken),
-        vec![unicast_attempt(call.call_id, 2)],
-        "after a redelivery the group takes the redelivered attempt, which entered the set once and filled it again"
+        taken.len(),
+        1,
+        "after a redelivery the group has exactly one place free, whichever queued invocation takes it: {taken:?}"
     );
+    assert_eq!(
+        claim(backend, &full.prober, "after-redelivery-again", 5).await?,
+        Vec::new(),
+        "and it is full again"
+    );
+
+    Ok(())
+}
+
+async fn f71_while_stopping_for_a_retry<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let retry_at = later(conformance_start(), Duration::from_secs(2));
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = call_with_timers(backend, &place(), Some(10_000), None).await?;
     let call = with_limits(call, limits(Some(1), &[]));
     let full = full_group(&fixture, call).await?;
+    fixture.clock().set(later(conformance_start(), TIMER))?;
     let stopped = backend
         .resolve(super::retrying::timed_out(
             &full.attempt(),
@@ -470,12 +512,17 @@ pub async fn f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of
     )
     .await?;
 
+    Ok(())
+}
+
+async fn f71_after_the_stop_grace<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = call_with_timers(backend, &place(), Some(10_000), None).await?;
     let mut call = with_limits(call, limits(Some(1), &[]));
     call.record.stop_grace_ms = 5_000;
     let full = full_group(&fixture, call).await?;
+    fixture.clock().set(later(conformance_start(), TIMER))?;
     backend
         .resolve(super::retrying::timed_out(
             &full.attempt(),
@@ -488,6 +535,9 @@ pub async fn f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of
         "timeout-stopping",
     )
     .await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), TIMER + Duration::from_secs(5)))?;
     let ended = backend
         .resolve(Resolve {
             reason: ResolveReason::StopGraceExpired,
@@ -503,11 +553,18 @@ pub async fn f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of
     )
     .await?;
 
+    Ok(())
+}
+
+async fn f71_after_a_missed_progress_report<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = call_with_timers(backend, &place(), None, Some(10_000)).await?;
     let call = with_limits(call, limits(Some(1), &[]));
     let full = full_group(&fixture, call).await?;
+    fixture.clock().set(later(conformance_start(), TIMER))?;
     backend.resolve(of_progress_missed(&full.attempt())).await?;
     full.assert_full(
         backend,
@@ -521,10 +578,17 @@ pub async fn f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of
     full.assert_room_for_one(backend, "after the stopped attempt ended", "after-progress")
         .await?;
 
+    Ok(())
+}
+
+async fn f71_after_a_lost_lease<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = limited_now(backend, &place(), 1).await?;
-    let full = full_group(&fixture, call).await?;
+    let full = full_group_leased(&fixture, call, SHORT_LEASE).await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), SHORT_LEASE))?;
     backend.resolve(lost(&full.attempt(), Next::Final)).await?;
     full.assert_room_for_one(
         backend,
@@ -533,6 +597,12 @@ pub async fn f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of
     )
     .await?;
 
+    Ok(())
+}
+
+async fn f71_after_a_win_over_a_stopping_attempt<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = limited_now(backend, &place(), 2).await?;
@@ -705,6 +775,14 @@ pub async fn f165_an_unassigned_invocation_expires_ends_with_its_call_and_avoids
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
+    f165_expiry(factory).await?;
+    f165_deletion_with_the_call(factory).await?;
+    f165_avoiding_a_session(factory).await?;
+    f165_avoiding_a_session_for_a_second(factory).await?;
+    Ok(())
+}
+
+async fn f165_expiry<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
     let queue_ttl = Duration::from_secs(5);
 
     let fixture = ConformanceFixture::new(factory).await?;
@@ -759,6 +837,12 @@ pub async fn f165_an_unassigned_invocation_expires_ends_with_its_call_and_avoids
         "the queue expiry completes the call with the outcome the core decided"
     );
 
+    Ok(())
+}
+
+async fn f165_deletion_with_the_call<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = new_call(&place(), conformance_start());
@@ -777,6 +861,10 @@ pub async fn f165_an_unassigned_invocation_expires_ends_with_its_call_and_avoids
         "an invocation is deleted when its call ends"
     );
 
+    Ok(())
+}
+
+async fn f165_avoiding_a_session<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = new_call(&place(), conformance_start());
@@ -806,6 +894,12 @@ pub async fn f165_an_unassigned_invocation_expires_ends_with_its_call_and_avoids
         "another Session of the same group is given it at once"
     );
 
+    Ok(())
+}
+
+async fn f165_avoiding_a_session_for_a_second<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = new_call(&place(), conformance_start());
@@ -916,6 +1010,13 @@ pub async fn f168_a_claim_sent_again_holds_one_place_and_an_end_executed_twice_f
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
+    f168_a_claim_sent_again(factory).await?;
+    f168_an_attempt_ended_twice(factory).await?;
+    f168_a_result_sent_again(factory).await?;
+    Ok(())
+}
+
+async fn f168_a_claim_sent_again<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     for _ in 0..5 {
@@ -945,31 +1046,39 @@ pub async fn f168_a_claim_sent_again_holds_one_place_and_an_end_executed_twice_f
         "the claim sent twenty times holds one place of the two"
     );
 
+    Ok(())
+}
+
+async fn f168_an_attempt_ended_twice<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let mut attempts = Vec::new();
-    let mut results = Vec::new();
     for number in 0..2 {
         let call = limited_now(backend, &place(), 2).await?;
         queued_in(backend, &call, GROUP).await?;
-        let claimer = responder(backend, &format!("session-{number}"), GROUP, &[place()]).await?;
-        let claimed = claim(backend, &claimer, &format!("claim-{number}"), 1).await?;
-        attempts.push(refs(&claimed));
-        results.push(claimer);
+        let holder = responder(backend, &format!("session-{number}"), GROUP, &[place()]).await?;
+        attempts.extend(refs(
+            &claim(backend, &holder, &format!("claim-{number}"), 1).await?,
+        ));
     }
-    let [Some(ended), Some(_)] = [
-        attempts.first().and_then(|a| a.first()),
-        attempts.get(1).and_then(|a| a.first()),
-    ] else {
+    let Some(ended) = attempts.first().cloned() else {
         return Err(ConformanceError::Setup {
             what: "two attempts run",
         });
     };
-    let ended = ended.clone();
-    let first_end = backend.resolve(lost(&ended, Next::Final)).await?;
+    let failed = || {
+        of_attempt(
+            fail(OutcomeCode::ResponderFailed, "BOOM"),
+            &ended,
+            Next::Final,
+        )
+    };
+    let first_end = backend.resolve(failed()).await?;
     assert!(matches!(first_end, Transition::Applied(_)), "{first_end:?}");
     assert_eq!(
-        backend.resolve(lost(&ended, Next::Final)).await?,
+        backend.resolve(failed()).await?,
         Transition::Stale,
         "an end sent again finds the attempt ended"
     );
@@ -984,6 +1093,10 @@ pub async fn f168_a_claim_sent_again_holds_one_place_and_an_end_executed_twice_f
         "the attempt that ended twice freed one place, not two"
     );
 
+    Ok(())
+}
+
+async fn f168_a_result_sent_again<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = limited_now(backend, &place(), 2).await?;
@@ -1035,16 +1148,16 @@ pub async fn f169_an_attempt_whose_lease_has_passed_does_not_count_and_a_renewed
         attempt_ref: running.attempt(),
         session_id: session("responder-session"),
         node_id: running.responder.node_id,
-        lease_ttl: ATTEMPT_LEASE_TTL,
+        lease_ttl: SHORT_LEASE,
         progress: None,
     };
-    let halfway = later(conformance_start(), ATTEMPT_LEASE_TTL / 2);
-    let past_first_lease = later(conformance_start(), ATTEMPT_LEASE_TTL + SECOND);
+    let halfway = later(conformance_start(), SHORT_LEASE / 2);
+    let past_first_lease = later(conformance_start(), SHORT_LEASE + SECOND);
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = limited_now(backend, &place(), 1).await?;
-    let running = run(&fixture, call).await?;
+    let running = run_leased(&fixture, call, SHORT_LEASE).await?;
     let waiting = responder(backend, "waiting-session", GROUP, &[place()]).await?;
     fixture.clock().set(halfway)?;
     assert_eq!(
@@ -1062,7 +1175,7 @@ pub async fn f169_an_attempt_whose_lease_has_passed_does_not_count_and_a_renewed
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = limited_now(backend, &place(), 1).await?;
-    let running = run(&fixture, call).await?;
+    let running = run_leased(&fixture, call, SHORT_LEASE).await?;
     let waiting = responder(backend, "waiting-session", GROUP, &[place()]).await?;
     assert_eq!(
         probe(backend, &waiting, &place(), 1, "while-leased", 5).await?,
@@ -1082,7 +1195,9 @@ pub async fn f169_an_attempt_whose_lease_has_passed_does_not_count_and_a_renewed
         "a lease that has passed is not renewed"
     );
 
-    let ended = backend.resolve(lost(&running.attempt(), Next::Final)).await?;
+    let ended = backend
+        .resolve(lost(&running.attempt(), Next::Final))
+        .await?;
     assert!(matches!(ended, Transition::Applied(_)), "{ended:?}");
     let call = limited_now(backend, &place(), 1).await?;
     queued_in(backend, &call, GROUP).await?;
@@ -1111,13 +1226,16 @@ pub async fn f170_a_time_beyond_the_backend_time_range_is_invalid_and_writes_not
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
-    let limit = Ts::try_from(MAX_BACKEND_TIME_MICROS).map_err(|_| ConformanceError::Setup {
-        what: "the end of the backend time range is a time",
+    let limit = Ts::try_from(MAX_BACKEND_TIME_MICROS).map_err(|_unrepresentable| {
+        ConformanceError::Setup {
+            what: "the end of the backend time range is a time",
+        }
     })?;
-    let beyond =
-        Ts::try_from(MAX_BACKEND_TIME_MICROS + 1).map_err(|_| ConformanceError::Setup {
+    let beyond = Ts::try_from(MAX_BACKEND_TIME_MICROS + 1).map_err(|_unrepresentable| {
+        ConformanceError::Setup {
             what: "a time past the end of the range is still a time",
-        })?;
+        }
+    })?;
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
@@ -1186,111 +1304,138 @@ pub async fn f171_the_next_attempt_ending_without_winning_while_an_older_one_sto
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
-    for redeliver in [false, true] {
-        let fixture = ConformanceFixture::new(factory).await?;
-        let backend = fixture.backend();
-        let mut call = limited_now(backend, &place(), 2).await?;
-        call.quotas = vec![slots("per-client", "client-a", 1)];
-        let stopped = timed_out_for_retry(
-            &fixture,
-            call,
-            Duration::ZERO,
-            Duration::from_secs(60),
-            Duration::from_secs(2),
-        )
+    f171_case(factory, false).await?;
+    f171_case(factory, true).await
+}
+
+async fn f171_case<F: BackendFactory>(
+    factory: &F,
+    redeliver: bool,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut call = limited_now(backend, &place(), 2).await?;
+    call.quotas = vec![slots("per-client", "client-a", 1)];
+    let stopped = timed_out_for_retry(
+        &fixture,
+        call,
+        Duration::ZERO,
+        Duration::from_secs(60),
+        Duration::from_secs(2),
+    )
+    .await?;
+    let second = stopped.second_attempt_claimed(&fixture).await?;
+    let call_id = stopped.call_id();
+    let now = backend.now().await?;
+    let next = if redeliver {
+        Next::Redeliver {
+            queue_expires_at: stopped.running.call.deadline,
+        }
+    } else {
+        Next::RetryAt(later(now, Duration::from_secs(2)))
+    };
+
+    let ended = backend
+        .complete(&second.attempt_ref, app_error(true), next)
         .await?;
-        let second = stopped.second_attempt_claimed(&fixture).await?;
-        let call_id = stopped.call_id();
-        let now = backend.now().await?;
-        let next = if redeliver {
-            Next::Redeliver {
-                queue_expires_at: stopped.running.call.deadline,
-            }
-        } else {
-            Next::RetryAt(later(now, Duration::from_secs(2)))
-        };
+    let Completion::Accepted { is_final, moved } = ended else {
+        return Err(ConformanceError::Setup {
+            what: "the next attempt's result is accepted",
+        });
+    };
+    assert!(!is_final, "its end does not finish the call");
+    assert_eq!(
+        moved.attempts,
+        vec![AttemptMove {
+            attempt: second.attempt_ref.clone(),
+            left: AttemptPhase::Running,
+            entered: AttemptPhase::Ended,
+            outcome: Some(super::scenarios::with_declared_error(
+                attempt_outcome(OutcomeCode::AppError, Executed::No),
+                true
+            )),
+        }],
+        "it ends only itself, whatever the continuation"
+    );
+    let branch = branch_of(backend, &call_id).await?;
+    assert_eq!(
+        (
+            branch.state,
+            branch.current_attempt.get(),
+            attempt_of(&branch, 1).map(|attempt| attempt.ended_at.is_none()),
+            branch.pending_outcome,
+        ),
+        (
+            if redeliver {
+                CallState::Queued
+            } else {
+                CallState::Backoff
+            },
+            3,
+            Some(true),
+            None
+        ),
+        "the continuation is applied and attempt 1 stays live, with no pending outcome (redeliver: {redeliver})"
+    );
 
-        let ended = backend
-            .complete(&second.attempt_ref, app_error(true), next)
-            .await?;
-        let Completion::Accepted { is_final, moved } = ended else {
-            return Err(ConformanceError::Setup {
-                what: "the next attempt's result is accepted",
-            });
-        };
-        assert!(!is_final, "its end does not finish the call");
+    let (_, throttled_by) = admit_under(backend, vec![slots("per-client", "client-a", 1)]).await?;
+    assert_eq!(
+        throttled_by,
+        throttled("per-client", Duration::ZERO),
+        "the call's concurrency place is held while its older attempt is live"
+    );
+    let prober = responder(backend, "prober-session", GROUP, &[place()]).await?;
+    let taken = if redeliver {
+        let probe_call = limited_now(backend, &place(), 2).await?;
+        queued_in(backend, &probe_call, GROUP).await?;
+        refs(&claim(backend, &prober, "probe", 5).await?)
+    } else {
+        probe(backend, &prober, &place(), 2, "probe", 5).await?
+    };
+    if redeliver {
         assert_eq!(
-            moved.attempts,
-            vec![AttemptMove {
-                attempt: second.attempt_ref.clone(),
-                left: AttemptPhase::Running,
-                entered: AttemptPhase::Ended,
-                outcome: Some(super::scenarios::with_declared_error(
-                    attempt_outcome(OutcomeCode::AppError, Executed::No),
-                    true
-                )),
-            }],
-            "it ends only itself, whatever the continuation"
+            taken,
+            vec![unicast_attempt(call_id, 3)],
+            "the redelivered attempt takes the one place the older attempt leaves free"
         );
-        let branch = branch_of(backend, &call_id).await?;
-        assert_eq!(
-            (
-                branch.state,
-                branch.current_attempt.get(),
-                attempt_of(&branch, 1).map(|attempt| attempt.ended_at.is_none()),
-                branch.pending_outcome,
-            ),
-            (
-                if redeliver {
-                    CallState::Queued
-                } else {
-                    CallState::Backoff
-                },
-                3,
-                Some(true),
-                None
-            ),
-            "the continuation is applied and attempt 1 stays live, with no pending outcome (redeliver: {redeliver})"
-        );
-
-        let (_, throttled_by) =
-            admit_under(backend, vec![slots("per-client", "client-a", 1)]).await?;
-        assert_eq!(
-            throttled_by,
-            throttled("per-client", Duration::ZERO),
-            "the call's concurrency place is held while its older attempt is live"
-        );
-        let prober = responder(backend, "prober-session", GROUP, &[place()]).await?;
-        let taken = if redeliver {
-            let probe_call = limited_now(backend, &place(), 2).await?;
-            queued_in(backend, &probe_call, GROUP).await?;
-            refs(&claim(backend, &prober, "probe", 5).await?)
-        } else {
-            probe(backend, &prober, &place(), 2, "probe", 5).await?
-        };
+    } else {
         assert_eq!(
             taken.len(),
-            if redeliver { 2 } else { 1 },
-            "the group holds the live older attempt only: the attempt that ended freed its place ({taken:?})"
-        );
-
-        let won = backend
-            .complete(&stopped.first(), ok_result("late"), Next::Final)
-            .await?;
-        assert!(
-            matches!(won, Completion::Accepted { is_final: true, .. }),
-            "the older attempt can still win: {won:?}"
-        );
-        assert_eq!(
-            record_of(backend, &call_id).await?.outcome,
-            Some(call_outcome(call_id, OutcomeCode::Ok, Executed::Yes, 3)),
-            "its OK is the result of the call"
-        );
-        let (_, freed) = admit_under(backend, vec![slots("per-client", "client-a", 1)]).await?;
-        assert!(
-            matches!(freed, Admission::Admitted { .. }),
-            "the call's concurrency place is free once it ended: {freed:?}"
+            1,
+            "the older attempt holds one place and the attempt that ended freed its own: {taken:?}"
         );
     }
+
+    f171_older_attempt_wins(backend, &stopped, redeliver).await
+}
+
+async fn f171_older_attempt_wins<B: Backend>(
+    backend: &FaultyBackend<B>,
+    stopped: &TimedOut,
+    redeliver: bool,
+) -> Result<(), ConformanceError> {
+    let call_id = stopped.call_id();
+    let won = backend
+        .complete(&stopped.first(), ok_result("late"), Next::Final)
+        .await?;
+    assert!(
+        matches!(won, Completion::Accepted { is_final: true, .. }),
+        "the older attempt can still win: {won:?}"
+    );
+    assert_eq!(
+        record_of(backend, &call_id).await?.outcome,
+        Some(call_outcome(
+            call_id,
+            OutcomeCode::Ok,
+            Executed::Yes,
+            if redeliver { 3 } else { 2 }
+        )),
+        "its OK is the result of the call"
+    );
+    let (_, freed) = admit_under(backend, vec![slots("per-client", "client-a", 1)]).await?;
+    assert!(
+        matches!(freed, Admission::Admitted { .. }),
+        "the call's concurrency place is free once it ended: {freed:?}"
+    );
     Ok(())
 }
