@@ -213,7 +213,8 @@ async fn contract_of(
     })
 }
 
-/// Whether the record's current attempt is the one being completed and the Session still holds it.
+/// Whether the record has the attempt being completed and this Session claimed it. An attempt that already
+/// ended is still the Session's: the Backend decides whether a result for it replays the one it accepted.
 fn holds_attempt(record: &CallRecord, session: &SessionId, attempt: &AttemptRef) -> bool {
     if attempt.branch != Branch::Unicast {
         return false;
@@ -228,9 +229,7 @@ fn holds_attempt(record: &CallRecord, session: &SessionId, attempt: &AttemptRef)
                 .iter()
                 .find(|claimed| claimed.attempt == attempt.attempt)
         })
-        .is_some_and(|claimed: &AttemptRecord| {
-            claimed.ended_at.is_none() && claimed.session_id == *session
-        })
+        .is_some_and(|claimed: &AttemptRecord| claimed.session_id == *session)
 }
 
 async fn record_result(
