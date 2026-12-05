@@ -5,6 +5,7 @@ mod calls;
 mod chaos;
 mod clock;
 mod drain;
+mod handler_errors;
 mod options;
 mod raw;
 mod relay;
