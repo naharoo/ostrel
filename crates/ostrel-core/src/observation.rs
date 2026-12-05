@@ -76,11 +76,37 @@ pub enum Unmeasured {
 /// attempt that transition ended, if it ended one, and the node's estimate of Backend time. A call that is
 /// no longer there was swept, and has nothing left to measure.
 pub fn measure_end(
-    _record: Result<Option<CallRecord>, BackendError>,
-    _finished_at: Result<Ts, BackendTimeOutOfRange>,
-    _attempt: Option<&AttemptRef>,
+    record: Result<Option<CallRecord>, BackendError>,
+    finished_at: Result<Ts, BackendTimeOutOfRange>,
+    attempt: Option<&AttemptRef>,
 ) -> Measured {
-    unimplemented!()
+    let record = match record {
+        Ok(Some(record)) => record,
+        Ok(None) => return Measured::default(),
+        Err(error) => {
+            return Measured {
+                unmeasured: vec![Unmeasured::Read(error)],
+                ..Measured::default()
+            };
+        }
+    };
+    let mut measured = Measured::default();
+    if let Some(attempt) = attempt {
+        match attempt_ended(&record, attempt) {
+            Ok(ended) => measured.attempt = ended,
+            Err(error) => measured.unmeasured.push(Unmeasured::Record(error)),
+        }
+    }
+    if record.state.is_terminal() {
+        match finished_at {
+            Ok(finished_at) => match call_finished(&record, finished_at) {
+                Ok(finished) => measured.call = finished,
+                Err(error) => measured.unmeasured.push(Unmeasured::Record(error)),
+            },
+            Err(error) => measured.unmeasured.push(Unmeasured::Time(error)),
+        }
+    }
+    measured
 }
 
 /// The end of the call, if its record is final. `finished_at` is the node's estimate of Backend time.

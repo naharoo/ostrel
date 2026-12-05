@@ -14,7 +14,7 @@ use ostrel_backend::types::{
     Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId,
     StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
-use ostrel_backend::{Backend, BackendError, Result};
+use ostrel_backend::{Backend, Result};
 use ostrel_core::metrics::Metrics;
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::observation::measure_end;
@@ -43,28 +43,123 @@ impl MeteredBackend {
             metrics,
         }
     }
+
+    /// Runs `call`, which is a call of the Backend method `method`, and records how long it took and why it
+    /// failed, if it did.
+    async fn measured<T>(
+        &self,
+        method: &'static str,
+        call: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let started = Instant::now();
+        let answered = call.await;
+        self.metrics
+            .backend_request(method, started.elapsed(), answered.as_ref().err());
+        answered
+    }
+
+    /// Measures the end that a transition which applied made of an attempt, of a call or of both, by reading
+    /// the call as the transition left it.
+    async fn measure_end_of(&self, call_id: &CallId, attempt: Option<&AttemptRef>) {
+        let record = self.call(call_id).await;
+        let measured = measure_end(record, self.clock.backend_now(), attempt);
+        if let Some(ended) = &measured.attempt {
+            self.metrics.attempt_ended(ended);
+        }
+        if let Some(finished) = &measured.call {
+            self.metrics.call_finished(finished);
+        }
+        for why in &measured.unmeasured {
+            tracing::warn!(%why, %call_id, "the end of a call was not measured");
+        }
+    }
+
+    async fn complete_measured(
+        &self,
+        attempt: &AttemptRef,
+        result: AttemptResult,
+        next: Next,
+    ) -> Result<Completion> {
+        let completion = self
+            .measured("complete", self.inner.complete(attempt, result, next))
+            .await?;
+        if matches!(completion, Completion::Accepted { .. }) {
+            self.measure_end_of(&attempt.call_id, Some(attempt)).await;
+        }
+        Ok(completion)
+    }
+
+    async fn resolve_measured(&self, resolve: Resolve) -> Result<Transition> {
+        let target = resolve.target.clone();
+        let transition = self
+            .measured("resolve", self.inner.resolve(resolve))
+            .await?;
+        if transition == Transition::Applied {
+            match &target {
+                ResolveTarget::Attempt(attempt) => {
+                    self.measure_end_of(&attempt.call_id, Some(attempt)).await;
+                }
+                ResolveTarget::Branch { call_id, .. } | ResolveTarget::Call(call_id) => {
+                    self.measure_end_of(call_id, None).await;
+                }
+            }
+        }
+        Ok(transition)
+    }
+
+    async fn cancel_measured(
+        &self,
+        selector: CallSelector,
+        request: CancelRequest,
+    ) -> Result<CancelResult> {
+        let cancelled = self
+            .measured("cancel", self.inner.cancel(selector, request))
+            .await?;
+        if let CancelResult::Finished { call_id, .. } = &cancelled {
+            self.measure_end_of(call_id, None).await;
+        }
+        Ok(cancelled)
+    }
+
+    async fn claim_expired_measured(
+        &self,
+        kind: ExpiryKind,
+        batch: u32,
+        claim_ttl: Duration,
+    ) -> Result<Vec<Expired>> {
+        let claimed = self
+            .measured(
+                "claim_expired",
+                self.inner.claim_expired(kind, batch, claim_ttl),
+            )
+            .await?;
+        self.metrics.reaper_claimed(kind, claimed.len());
+        Ok(claimed)
+    }
 }
 
 #[async_trait::async_trait]
 impl Backend for MeteredBackend {
     fn capabilities(&self) -> &Capabilities {
-        unimplemented!()
+        self.inner.capabilities()
     }
 
     async fn now(&self) -> Result<Ts> {
-        unimplemented!()
+        self.measured("now", self.inner.now()).await
     }
 
     async fn layout_version(&self) -> Result<Option<u32>> {
-        unimplemented!()
+        self.measured("layout_version", self.inner.layout_version())
+            .await
     }
 
     async fn migrate(&self, to: u32) -> Result<()> {
-        unimplemented!()
+        self.measured("migrate", self.inner.migrate(to)).await
     }
 
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
-        unimplemented!()
+        self.measured("put_revision", self.inner.put_revision(w, expect_seq))
+            .await
     }
 
     async fn delete_contract(
@@ -72,11 +167,16 @@ impl Backend for MeteredBackend {
         package: &ContractPackage,
         expect_seq: Seq,
     ) -> Result<PutRevision> {
-        unimplemented!()
+        self.measured(
+            "delete_contract",
+            self.inner.delete_contract(package, expect_seq),
+        )
+        .await
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
-        unimplemented!()
+        self.measured("contracts", self.inner.contracts(since))
+            .await
     }
 
     async fn revision(
@@ -84,107 +184,121 @@ impl Backend for MeteredBackend {
         package: &ContractPackage,
         rev: RevisionNumber,
     ) -> Result<Option<Revision>> {
-        unimplemented!()
+        self.measured("revision", self.inner.revision(package, rev))
+            .await
     }
 
     async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
-        unimplemented!()
+        self.measured("revisions", self.inner.revisions(package))
+            .await
     }
 
     async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
-        unimplemented!()
+        self.measured("node_heartbeat", self.inner.node_heartbeat(node, ttl))
+            .await
     }
 
     async fn node_leave(&self, node_id: &NodeId) -> Result<()> {
-        unimplemented!()
+        self.measured("node_leave", self.inner.node_leave(node_id))
+            .await
     }
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
-        unimplemented!()
+        self.measured("nodes", self.inner.nodes()).await
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
-        unimplemented!()
+        self.measured("register", self.inner.register(r)).await
     }
 
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
-        unimplemented!()
+        self.measured("renew", self.inner.renew(session, regs))
+            .await
     }
 
     async fn deregister(&self, reg_id: &RegId) -> Result<()> {
-        unimplemented!()
+        self.measured("deregister", self.inner.deregister(reg_id))
+            .await
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        unimplemented!()
+        self.measured("members", self.inner.members(op)).await
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
-        unimplemented!()
+        self.measured("registrations", self.inner.registrations(f, page))
+            .await
     }
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
-        unimplemented!()
+        self.measured("admit", self.inner.admit(c)).await
     }
 
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        unimplemented!()
+        self.measured("wait", self.inner.wait(call, until, recheck_at))
+            .await
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
-        unimplemented!()
+        self.measured("dispatch", self.inner.dispatch(call, d))
+            .await
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
-        unimplemented!()
+        self.measured("claim_invocations", self.inner.claim_invocations(c))
+            .await
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
-        unimplemented!()
+        self.complete_measured(a, r, next).await
     }
 
     async fn resolve(&self, r: Resolve) -> Result<Transition> {
-        unimplemented!()
+        self.resolve_measured(r).await
     }
 
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
-        unimplemented!()
+        self.measured("progress", self.inner.progress(p)).await
     }
 
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult> {
-        unimplemented!()
+        self.cancel_measured(s, c).await
     }
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
-        unimplemented!()
+        self.measured("call", self.inner.call(id)).await
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
-        unimplemented!()
+        self.measured("calls", self.inner.calls(f, page)).await
     }
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
-        unimplemented!()
+        self.measured("result", self.inner.result(id)).await
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
-        unimplemented!()
+        self.measured("dedup_record", self.inner.dedup_record(op, scope, key))
+            .await
     }
 
     async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()> {
-        unimplemented!()
+        self.measured("grant", self.inner.grant(s, granted_seq, granted_bytes))
+            .await
     }
 
     async fn stream_state(&self, s: &StreamRef) -> Result<StreamState> {
-        unimplemented!()
+        self.measured("stream_state", self.inner.stream_state(s))
+            .await
     }
 
     async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult> {
-        unimplemented!()
+        self.measured("append", self.inner.append(s, item)).await
     }
 
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>> {
-        unimplemented!()
+        self.measured("read", self.inner.read(s, from_seq, max))
+            .await
     }
 
     async fn claim_expired(
@@ -193,43 +307,48 @@ impl Backend for MeteredBackend {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        unimplemented!()
+        self.claim_expired_measured(kind, batch, claim_ttl).await
     }
 
     async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
-        unimplemented!()
+        self.measured("ack_expired", self.inner.ack_expired(kind, ids))
+            .await
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
-        unimplemented!()
+        self.measured("sweep", self.inner.sweep(kind, batch)).await
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
-        unimplemented!()
+        self.measured("subscribe", self.inner.subscribe(channels))
+            .await
     }
 
     async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {
-        unimplemented!()
+        self.measured("unsubscribe", self.inner.unsubscribe(channels))
+            .await
     }
 
     async fn notify(&self, channel: Channel, event: Event) -> Result<()> {
-        unimplemented!()
+        self.measured("notify", self.inner.notify(channel, event))
+            .await
     }
 
     async fn put_dek(&self, dek: WrappedDek) -> Result<()> {
-        unimplemented!()
+        self.measured("put_dek", self.inner.put_dek(dek)).await
     }
 
     async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>> {
-        unimplemented!()
+        self.measured("dek", self.inner.dek(id)).await
     }
 
     async fn append_audit(&self, e: AuditEvent) -> Result<()> {
-        unimplemented!()
+        self.measured("append_audit", self.inner.append_audit(e))
+            .await
     }
 
     async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>> {
-        unimplemented!()
+        self.measured("audit", self.inner.audit(f, page)).await
     }
 }
 
