@@ -1,6 +1,6 @@
 # 0086. `ostrel dev`: a deliberate hole that no config can open
 
-- Status: Accepted
+- Status: Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md)
 - Date: 2026-12-05
 
 ## Context

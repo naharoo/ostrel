@@ -107,12 +107,13 @@ File names are `NNNN-kebab-case-title.md`.
 | [0079](0079-grpc-edge-for-responders.md) | The gRPC edge for responders: the Session, its identity and what a claim can carry | Accepted |
 | [0080](0080-rust-sdk-caller-runtime.md) | The Rust SDK's caller runtime: what it never resubmits, and the waits it makes | Accepted |
 | [0081](0081-rust-codegen-protoc-gen-ostrel.md) | Rust codegen: what `protoc-gen-ostrel` writes, and what it refuses | Accepted |
-| [0082](0082-the-binary-and-what-a-node-does-to-start-and-to-stop.md) | The binary: its subcommands, what a node does to start and to stop, and what it refuses | Accepted |
+| [0082](0082-the-binary-and-what-a-node-does-to-start-and-to-stop.md) | The binary: its subcommands, what a node does to start and to stop, and what it refuses | Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) |
 | [0083](0083-sdk-interruptions-for-unsent-calls-and-unreadable-results.md) | SDK interruptions for a call it never sent and a result it cannot read | Accepted |
 | [0084](0084-rust-sdk-responder-runtime-and-handler-trait.md) | The Rust SDK's responder runtime and the handler trait: what a responder promises, and what it never says | Accepted. Amended by [0087](0087-one-session-for-every-contract-a-responder-serves.md) and [0093](0093-responder-runtime-a-token-fetch-that-never-answers-and-an-unauthenticated-that-repeats.md) |
 | [0085](0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) | Observability in M1: what is measured, what is logged, and what waits | Accepted |
-| [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) | `ostrel dev`: a deliberate hole that no config can open | Accepted |
+| [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) | `ostrel dev`: a deliberate hole that no config can open | Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) |
 | [0087](0087-one-session-for-every-contract-a-responder-serves.md) | One Session for every contract a responder serves | Accepted |
 | 0088 | Never assigned: the number was skipped, and numbers are never reused | n/a |
 | [0089](0089-testkit-an-embedded-node-a-test-starts-and-drops.md) | Testkit: an embedded node a test starts and drops, on its own clock and ports | Accepted |
+| [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) | Contract answers, `config check --no-secrets` and the reach of the dev containment scan | Accepted |
 | [0093](0093-responder-runtime-a-token-fetch-that-never-answers-and-an-unauthenticated-that-repeats.md) | The responder runtime: a token fetch that never answers, and an `UNAUTHENTICATED` that repeats | Accepted. Amends [0084](0084-rust-sdk-responder-runtime-and-handler-trait.md) |
