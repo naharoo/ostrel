@@ -34,13 +34,6 @@ fn rejection(call: &NewCall) -> AdmissionError {
     }
 }
 
-fn unsupported(call: &NewCall, feature: UnsupportedFeature) -> AdmissionError {
-    AdmissionError::Record(CallRecordError::Unsupported {
-        call_id: call.call_id,
-        feature,
-    })
-}
-
 fn detail(error: BackendError) -> String {
     match error {
         BackendError::Invalid { detail } | BackendError::Conflict { detail } => detail,
@@ -99,6 +92,7 @@ fn admit_sends_the_call_its_encoded_record_its_deadline_and_its_grace_in_microse
             .text("")
             .text("")
             .text("")
+            .text("")
             .text(0)
     );
 }
@@ -132,6 +126,7 @@ fn admit_sends_the_attempt_timers_in_microseconds() {
             .text("")
             .text("")
             .text("")
+            .text("")
             .text(0)
     );
 }
@@ -155,6 +150,7 @@ fn admit_sends_the_stop_grace_in_microseconds() {
             .text("")
             .text(5_000_000)
             .text(0)
+            .text("")
             .text("")
             .text("")
             .text("")
@@ -281,6 +277,7 @@ fn an_attempt_timer_of_any_length_is_accepted_as_it_merely_never_comes_due() {
             .text("")
             .text("")
             .text("")
+            .text("")
             .text(0)
     );
 }
@@ -312,17 +309,39 @@ fn a_stop_grace_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text("")
             .text("")
             .text("")
+            .text("")
             .text(0)
     );
 }
 
 #[test]
-fn a_call_needing_a_feature_beyond_the_core_loop_is_refused_naming_it() {
-    let broadcast = with_policy(|policy| policy.dispatch = Dispatch::Broadcast.into());
+fn a_broadcast_call_is_sent_with_its_dispatch() {
+    let call = with_policy(|policy| policy.dispatch = Dispatch::Broadcast.into());
+
+    let args = Admitting::new(&call).unwrap().args();
 
     assert_eq!(
-        rejection(&broadcast),
-        unsupported(&broadcast, UnsupportedFeature::Broadcast)
+        args,
+        ScriptArgs::new()
+            .text(call.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&call.record.encode_to_vec())
+            .text(61_000_000)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text("")
+            .text(0)
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("BROADCAST")
+            .text(0)
     );
 }
 
@@ -357,6 +376,7 @@ fn the_group_limits_of_a_call_are_sent_for_the_claims_that_look_them_up() {
             .text("")
             .text("")
             .text(r#"{"d":4,"g":{"default":1}}"#)
+            .text("")
             .text(0)
     );
 }
@@ -391,6 +411,7 @@ fn group_limits_without_a_limit_are_no_limit() {
             .text("")
             .text("")
             .text(0)
+            .text("")
             .text("")
             .text("")
             .text("")
@@ -447,6 +468,7 @@ fn a_deadline_beyond_the_backend_time_range_is_rejected() {
             .text("")
             .text("")
             .text(0)
+            .text("")
             .text("")
             .text("")
             .text("")
@@ -711,6 +733,7 @@ fn admit_sends_the_result_retention_in_microseconds() {
             .text("")
             .text("")
             .text("")
+            .text("")
             .text(0)
     );
 }
@@ -733,6 +756,7 @@ fn a_result_retention_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text("")
             .text("")
             .text(u128::from(u64::MAX) * 1_000)
+            .text("")
             .text("")
             .text("")
             .text("")
@@ -769,6 +793,7 @@ fn admit_sends_the_tenant_scope_and_client_the_calls_listing_filters_on() {
             .text("tenant-a")
             .text("scope-a")
             .text("client-a")
+            .text("")
             .text("")
             .text("")
             .text("")
@@ -829,6 +854,7 @@ fn admit_sends_the_key_the_request_hash_the_window_and_the_cache_limit_of_a_dedu
             .text("07".repeat(32))
             .text(3_600_000_000_u64)
             .text(256)
+            .text("")
             .text("")
             .text(0)
     );
@@ -1099,6 +1125,7 @@ fn admit_sends_each_quota_of_the_call_after_the_dedup_claim() {
             .text("")
             .text("")
             .text(0)
+            .text("")
             .text("")
             .text("")
             .text("")

@@ -6,6 +6,33 @@ local call = load_call(call_id, now)
 if not call then
   return {'not_found'}
 end
+if call.dispatched then
+  if call.decided then
+    return {'finished', outcome_row(call.decided.outcome), broadcast_standing(call, {})}
+  end
+  redis.call('HSET', call.key, 'cancel', cjson.encode({requested_at = digits(now), reason = reason, by = by}))
+  local moves = {}
+  for _, view in ipairs(branch_views(call, now)) do
+    if view.state ~= 'COMPLETED' then
+      local attempts = claimed_attempts(view)
+      local before = observe(view, attempts)
+      if has_live(attempts) then
+        offer_pending(view, attempts, cancelled, false)
+        stop_live_attempts(view, attempts, reason, now)
+      else
+        complete_branch(view, attempts, cancelled, false, now)
+      end
+      append_moves(moves, moved_since(view, attempts, before))
+    end
+  end
+  local views = branch_views(call, now)
+  local decided = decide(call, views, 'CANCELLED')
+  local moved = conclude_broadcast(call, views, decided, now, call.call_state, moves)
+  if call.outcome then
+    return {'finished', outcome_row(call.outcome), moved}
+  end
+  return {'stopping', moved}
+end
 if call.outcome then
   return {'finished', outcome_row(call.outcome), replayed(call, {}, function() return false end)}
 end

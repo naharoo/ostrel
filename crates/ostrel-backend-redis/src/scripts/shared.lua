@@ -505,7 +505,7 @@ local function settle_dedup(call, outcome, won, now, result_size)
   if owner[1] ~= call.id or owner[2] ~= 'IN_FLIGHT' then
     return nil
   end
-  if not (won and (outcome.code == 'OK' or outcome.code == 'APP_ERROR')) then
+  if not (won and (outcome.code == 'OK' or outcome.code == 'APP_ERROR' or outcome.code == 'INCOMPLETE')) then
     redis.call('DEL', record)
     return nil
   end
@@ -818,4 +818,179 @@ local function replayed(call, attempts, involved)
     end
   end
   return move_row('replay', call.state, call, moves)
+end
+
+-- The outcome details of a branch the Collect Policy cancels: an encoded Outcome holding the detail code
+-- COLLECT_SATISFIED.
+local COLLECT_SATISFIED = 'COLLECT_SATISFIED'
+local COLLECT_DETAILS = '\50\17COLLECT_SATISFIED'
+
+local function append_moves(moves, row)
+  for _, move in ipairs(row[5]) do
+    table.insert(moves, move)
+  end
+end
+
+-- Every branch of a dispatched Broadcast, as loaded now, in the order the dispatch named them.
+local function branch_views(call, now)
+  local views = {}
+  for _, name in ipairs(call.names) do
+    table.insert(views, load_call(call.id, now, name))
+  end
+  return views
+end
+
+-- The state of a dispatched Broadcast from the states of its branches.
+local function derive_state(views)
+  local all_terminal, running, queued = true, false, false
+  for _, view in ipairs(views) do
+    if view.state ~= 'COMPLETED' then
+      all_terminal = false
+    end
+    if view.state == 'RUNNING' then
+      running = true
+    elseif view.state == 'QUEUED' then
+      queued = true
+    end
+  end
+  if all_terminal then
+    return 'COMPLETED'
+  end
+  if running then
+    return 'RUNNING'
+  end
+  if queued then
+    return 'QUEUED'
+  end
+  return 'BACKOFF'
+end
+
+-- The decision the Collect Policy reaches from how many branches ended OK and how many ended at all: OK, INCOMPLETE,
+-- or nil while the branches can still go either way.
+local function decision(rule, views)
+  local ok, terminal, total = 0, 0, #views
+  for _, view in ipairs(views) do
+    if view.state == 'COMPLETED' then
+      terminal = terminal + 1
+      if view.outcome and view.outcome.code == 'OK' then
+        ok = ok + 1
+      end
+    end
+  end
+  if rule.kind == 'ALL' then
+    if terminal == total then
+      if ok == total then
+        return 'OK'
+      end
+      return 'INCOMPLETE'
+    end
+  elseif rule.kind == 'FIRST_OK' then
+    if ok >= 1 then
+      return 'OK'
+    end
+    if terminal == total then
+      return 'INCOMPLETE'
+    end
+  else
+    if ok >= rule.n then
+      return 'OK'
+    end
+    if ok + (total - terminal) < rule.n then
+      return 'INCOMPLETE'
+    end
+  end
+  return nil
+end
+
+-- Cancels a branch because the Collect Policy is decided: one with no live attempt ends at once, CANCELLED and not
+-- executed; one with live attempts stops them with that outcome pending.
+local function stop_for_collect(view, now, moves)
+  if view.state == 'COMPLETED' then
+    return
+  end
+  local attempts = claimed_attempts(view)
+  local before = observe(view, attempts)
+  local source = {code = 'CANCELLED', details = COLLECT_DETAILS}
+  if has_live(attempts) then
+    offer_pending(view, attempts, source, false)
+    stop_live_attempts(view, attempts, COLLECT_SATISFIED, now)
+  else
+    complete_branch(view, attempts, source, false, now)
+  end
+  append_moves(moves, moved_since(view, attempts, before))
+end
+
+-- Fixes the call's outcome with the branch results as they stand: a branch that is terminal by its outcome, one that
+-- is stopping by the outcome it takes when its attempts end, with the response of each winning result and what the
+-- results count together against the cache limit.
+local function decide(call, views, code)
+  local attempts, size, executed = 0, 0, 'NO'
+  for _, view in ipairs(views) do
+    local outcome = view.outcome or view.pending or {code = 'UNSPECIFIED', executed = 'UNKNOWN', attempts = '0'}
+    local stored = redis.call('HMGET', call.key, branch_field(view.branch, 'payload'), branch_field(view.branch, 'size'))
+    redis.call('HSET', call.key, 'dec:' .. view.branch, cjson.encode(outcome), 'decp:' .. view.branch, stored[1] or '')
+    attempts = attempts + tonumber(outcome.attempts or '0')
+    size = size + tonumber(stored[2] or '0')
+    if outcome.executed == 'YES' then
+      executed = 'YES'
+    elseif outcome.executed == 'UNKNOWN' and executed == 'NO' then
+      executed = 'UNKNOWN'
+    end
+  end
+  local decided = {outcome = {code = code, executed = executed, attempts = digits(attempts)}, size = digits(size)}
+  redis.call('HSET', call.key, 'decided', cjson.encode(decided))
+  call.decided = decided
+  return decided
+end
+
+-- What a Broadcast is after a transition: the branches that moved, the call's decision if the Collect Policy has
+-- reached it, and the call's completion once every branch is terminal. Returns the move the transition made.
+local function conclude_broadcast(call, views, decided, now, before_state, moves)
+  local state = derive_state(views)
+  local outcome = nil
+  if state == 'COMPLETED' then
+    decided = decided or decide(call, views, 'INCOMPLETE')
+    outcome = decided.outcome
+    local completes = outcome.code == 'OK' or outcome.code == 'INCOMPLETE'
+    finish_call(call, outcome, completes, now, '', tonumber(decided.size))
+  elseif state ~= before_state then
+    redis.call('HSET', call.key, 'state', state)
+    publish_call_changed(call.id, state)
+  end
+  call.state, call.outcome = state, outcome
+  return move_row('new', before_state, call, moves)
+end
+
+-- Settles a dispatched Broadcast after a transition of one of its branches: applies the counting rule of its Collect
+-- Policy to the branches' ends so far, cancelling the branches left once it decides.
+local function settle_broadcast(call, now, moves)
+  local views = branch_views(call, now)
+  local decided = call.decided
+  if not decided then
+    local code = decision(call.rule, views)
+    if code then
+      for _, view in ipairs(views) do
+        stop_for_collect(view, now, moves)
+      end
+      views = branch_views(call, now)
+      decided = decide(call, views, code)
+    end
+  end
+  return conclude_broadcast(call, views, decided, now, call.call_state, moves)
+end
+
+-- What a transition of the branch `call` made of its Broadcast, since `before`.
+local function broadcast_moved(call, attempts, before, now)
+  local moves = {}
+  append_moves(moves, moved_since(call, attempts, before))
+  return settle_broadcast(call, now, moves)
+end
+
+-- What a request reports that found its transition made already, for a Broadcast: the call stands where it is.
+local function broadcast_standing(call, moves)
+  local outcome = nil
+  if call.call_state == 'COMPLETED' and call.decided then
+    outcome = call.decided.outcome
+  end
+  return move_row('replay', call.call_state, {state = call.call_state, outcome = outcome}, moves)
 end

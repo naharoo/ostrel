@@ -1,6 +1,6 @@
 use ostrel_backend::types::{Next, NextError, Resolve, ResolveReason, ResolveTarget, Transition};
 use ostrel_backend::{BackendError, Result};
-use ostrel_proto::identifiers::{AttemptRef, CallId};
+use ostrel_proto::identifiers::{AttemptRef, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use redis::Value;
 
@@ -22,6 +22,10 @@ const PROGRESS_TIMEOUT: &str = "PROGRESS_TIMEOUT";
 pub(crate) enum ResolveError {
     #[error("resolving needs {feature}, which the Redis backend does not support yet")]
     Unsupported { feature: UnsupportedFeature },
+    #[error(
+        "the Backend decides a Collect Policy itself, in the step that ends the branch that decides it"
+    )]
+    CollectIsTheBackends,
     #[error("{reason} resolutions apply to {expected}")]
     WrongTarget {
         reason: &'static str,
@@ -46,7 +50,8 @@ impl From<ResolveError> for BackendError {
             ResolveError::Unsupported { feature } => {
                 RedisBackendError::Unsupported { feature }.into()
             }
-            ResolveError::WrongTarget { .. }
+            ResolveError::CollectIsTheBackends
+            | ResolveError::WrongTarget { .. }
             | ResolveError::WrongContinuation { .. }
             | ResolveError::NotAQueueExpiryOutcome { .. }
             | ResolveError::Outcome(_)
@@ -62,6 +67,7 @@ impl From<ResolveError> for BackendError {
 enum Resolution {
     Deadline(CallId),
     FailCall(CallId, DecidedOutcome, Continuation),
+    FailBranch(CallId, Branch, DecidedOutcome, Continuation),
     AttemptLost(AttemptRef, Continuation),
     StopGraceEnded(AttemptRef),
     FailAttempt(AttemptRef, DecidedOutcome, Continuation),
@@ -112,11 +118,7 @@ impl Resolving {
     pub(crate) fn new(resolve: &Resolve) -> Result<Self, ResolveError> {
         let reason = Reason::of(&resolve.reason)?;
         let target = match &resolve.target {
-            ResolveTarget::Branch { .. } => {
-                return Err(ResolveError::Unsupported {
-                    feature: UnsupportedFeature::Broadcast,
-                });
-            }
+            ResolveTarget::Branch { call_id, branch } => Target::Branch(*call_id, branch.clone()),
             ResolveTarget::Attempt(attempt_ref) => Target::Attempt(attempt_ref.clone()),
             ResolveTarget::Call(call_id) => Target::Call(*call_id),
         };
@@ -128,7 +130,9 @@ impl Resolving {
     pub(crate) fn args(&self) -> ScriptArgs {
         let (kind, call_id, attempt) = match &self.0 {
             Resolution::Deadline(call_id) => ("deadline", *call_id, None),
-            Resolution::FailCall(call_id, ..) => ("fail_call", *call_id, None),
+            Resolution::FailCall(call_id, ..) | Resolution::FailBranch(call_id, ..) => {
+                ("fail_call", *call_id, None)
+            }
             Resolution::AttemptLost(attempt, _) => ("attempt_lost", attempt.call_id, Some(attempt)),
             Resolution::StopGraceEnded(attempt) => {
                 ("stop_grace_ended", attempt.call_id, Some(attempt))
@@ -148,9 +152,10 @@ impl Resolving {
             Resolution::WaitExpired(call_id, _) => ("wait_expired", *call_id, None),
         };
         let args = ScriptArgs::new().text(kind).text(call_id);
-        let args = match attempt {
-            Some(attempt) => args.text(&attempt.branch).text(attempt.attempt),
-            None => args.text("").text(""),
+        let args = match (attempt, &self.0) {
+            (Some(attempt), _) => args.text(&attempt.branch).text(attempt.attempt),
+            (None, Resolution::FailBranch(_, branch, ..)) => args.text(branch).text(""),
+            (None, _) => args.text("").text(""),
         };
         let (code, details) = self.outcome();
         let args = args
@@ -169,6 +174,7 @@ impl Resolving {
         match &self.0 {
             Resolution::Deadline(_) | Resolution::StopGraceEnded(_) => Continuation::Final,
             Resolution::FailCall(_, _, continuation)
+            | Resolution::FailBranch(_, _, _, continuation)
             | Resolution::AttemptLost(_, continuation)
             | Resolution::FailAttempt(_, _, continuation)
             | Resolution::QueueExpired(_, _, continuation)
@@ -183,6 +189,7 @@ impl Resolving {
         match &self.0 {
             Resolution::Deadline(call_id)
             | Resolution::FailCall(call_id, ..)
+            | Resolution::FailBranch(call_id, ..)
             | Resolution::WaitExpired(call_id, _) => *call_id,
             Resolution::AttemptLost(attempt, _)
             | Resolution::StopGraceEnded(attempt)
@@ -214,6 +221,7 @@ impl Resolving {
             Resolution::AttemptLost(..) => (Some(OutcomeCode::ResponderLost), &[]),
             Resolution::StopGraceEnded(_) => (None, &[]),
             Resolution::FailCall(_, outcome, _)
+            | Resolution::FailBranch(_, _, outcome, _)
             | Resolution::FailAttempt(_, outcome, _)
             | Resolution::QueueExpired(_, outcome, _) => (Some(outcome.code()), outcome.details()),
             Resolution::AttemptTimedOut(_, followed) | Resolution::ProgressMissed(_, followed) => {
@@ -232,6 +240,7 @@ impl Resolving {
             | Resolution::FailAttempt(..) => Some(Executed::Unknown),
             Resolution::Deadline(_)
             | Resolution::FailCall(..)
+            | Resolution::FailBranch(..)
             | Resolution::WaitExpired(..)
             | Resolution::AttemptTimedOut(..)
             | Resolution::ProgressMissed(..)
@@ -242,7 +251,9 @@ impl Resolving {
     fn stop_reason(&self) -> Option<&'static str> {
         match &self.0 {
             Resolution::Deadline(_) => Some(DEADLINE),
-            Resolution::FailCall(_, outcome, _) => Some(outcome.code().as_str_name()),
+            Resolution::FailCall(_, outcome, _) | Resolution::FailBranch(_, _, outcome, _) => {
+                Some(outcome.code().as_str_name())
+            }
             Resolution::AttemptTimedOut(..) => Some(ATTEMPT_TIMEOUT),
             Resolution::ProgressMissed(..) => Some(PROGRESS_TIMEOUT),
             Resolution::AttemptLost(..)
@@ -268,6 +279,7 @@ enum Reason {
 
 enum Target {
     Attempt(AttemptRef),
+    Branch(CallId, Branch),
     Call(CallId),
 }
 
@@ -283,7 +295,7 @@ impl Reason {
             ResolveReason::Fail { outcome } => Ok(Self::Fail(outcome.clone())),
             ResolveReason::QueueExpired { outcome } => Ok(Self::QueueExpired(outcome.clone())),
             ResolveReason::WaitExpired => Ok(Self::WaitExpired),
-            ResolveReason::CollectSatisfied => unsupported(UnsupportedFeature::Broadcast),
+            ResolveReason::CollectSatisfied => Err(ResolveError::CollectIsTheBackends),
             ResolveReason::StreamInterrupted | ResolveReason::StreamIdle => {
                 unsupported(UnsupportedFeature::Streams)
             }
@@ -341,6 +353,15 @@ impl Reason {
                     continuation,
                 ))
             }
+            (Self::Fail(outcome), Target::Branch(call_id, branch)) => {
+                let continuation = continuation(takes_final_or_retry, FINAL_OR_RETRY)?;
+                Ok(Resolution::FailBranch(
+                    call_id,
+                    branch,
+                    DecidedOutcome::parse(&outcome)?,
+                    continuation,
+                ))
+            }
             (Self::Fail(outcome), Target::Attempt(attempt)) => {
                 let continuation = continuation(ends_attempt, ENDING)?;
                 Ok(Resolution::FailAttempt(
@@ -375,14 +396,16 @@ impl Reason {
                 call_id,
                 continuation(takes_final_or_retry, FINAL_OR_RETRY)?,
             )),
-            (Self::Deadline | Self::WaitExpired, Target::Attempt(_)) => Err(wrong_target(A_CALL)),
+            (Self::Deadline | Self::WaitExpired, Target::Attempt(_) | Target::Branch(..)) => {
+                Err(wrong_target(A_CALL))
+            }
             (
                 Self::AttemptLost
                 | Self::StopGraceExpired
                 | Self::AttemptTimedOut
                 | Self::ProgressMissed
                 | Self::QueueExpired(_),
-                Target::Call(_),
+                Target::Call(_) | Target::Branch(..),
             ) => Err(wrong_target(AN_ATTEMPT)),
         }
     }

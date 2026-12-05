@@ -336,12 +336,83 @@ fn a_queue_expiry_applies_to_an_attempt_and_takes_next_final() {
 }
 
 #[test]
+fn the_backend_decides_a_collect_itself() {
+    let resolve = of_call(ResolveReason::CollectSatisfied, Next::Final);
+
+    assert_eq!(
+        Resolving::new(&resolve),
+        Err(ResolveError::CollectIsTheBackends)
+    );
+    assert!(matches!(
+        BackendError::from(ResolveError::CollectIsTheBackends),
+        BackendError::Invalid { .. }
+    ));
+}
+
+#[test]
+fn a_deadline_applies_to_a_call_and_not_to_one_of_its_branches() {
+    let resolve = Resolve {
+        reason: ResolveReason::Deadline,
+        target: ResolveTarget::Branch {
+            call_id: call_id(),
+            branch: Branch::Group("blue".parse().unwrap()),
+        },
+        next: Next::Final,
+    };
+
+    assert_eq!(
+        Resolving::new(&resolve),
+        Err(ResolveError::WrongTarget {
+            reason: "Deadline",
+            expected: "a call"
+        })
+    );
+}
+
+#[test]
+fn the_failure_of_a_branch_is_sent_with_its_branch_and_its_continuation() {
+    let resolve = Resolve {
+        reason: ResolveReason::Fail {
+            outcome: Outcome {
+                code: OutcomeCode::Overloaded.into(),
+                ..Outcome::default()
+            },
+        },
+        target: ResolveTarget::Branch {
+            call_id: call_id(),
+            branch: Branch::Group("blue".parse().unwrap()),
+        },
+        next: Next::RetryAt(ts(5)),
+    };
+
+    let args = Resolving::new(&resolve).unwrap().args();
+
+    let sent = &Resolving::new(&of_call(
+        ResolveReason::Fail {
+            outcome: Outcome {
+                code: OutcomeCode::Overloaded.into(),
+                ..Outcome::default()
+            },
+        },
+        Next::RetryAt(ts(5)),
+    ))
+    .unwrap()
+    .args();
+    assert_ne!(&args, sent, "the branch is named");
+    assert!(
+        Resolving::new(&Resolve {
+            next: Next::Redeliver {
+                queue_expires_at: ts(9)
+            },
+            ..resolve
+        })
+        .is_err()
+    );
+}
+
+#[test]
 fn resolutions_beyond_the_core_loop_are_unsupported() {
     let beyond = [
-        (
-            of_call(ResolveReason::CollectSatisfied, Next::Final),
-            UnsupportedFeature::Broadcast,
-        ),
         (
             of_call(ResolveReason::StreamInterrupted, Next::Final),
             UnsupportedFeature::Streams,
@@ -349,17 +420,6 @@ fn resolutions_beyond_the_core_loop_are_unsupported() {
         (
             of_call(ResolveReason::StreamIdle, Next::Final),
             UnsupportedFeature::Streams,
-        ),
-        (
-            Resolve {
-                reason: ResolveReason::Deadline,
-                target: ResolveTarget::Branch {
-                    call_id: call_id(),
-                    branch: Branch::Group("blue".parse().unwrap()),
-                },
-                next: Next::Final,
-            },
-            UnsupportedFeature::Broadcast,
         ),
     ];
 

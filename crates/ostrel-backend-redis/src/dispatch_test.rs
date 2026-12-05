@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use ostrel_backend::types::{CallMove, CallState, CollectRule, Made, Moved, SessionId};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 
@@ -57,6 +59,8 @@ fn dispatch_sends_the_call_its_branch_group_attempt_and_queue_expiry() {
             .text(9_000)
             .text("")
             .text("")
+            .text("one")
+            .text("")
     );
 }
 
@@ -77,44 +81,135 @@ fn the_session_to_avoid_is_sent_with_the_dispatch() {
             .text(9_000)
             .text("s0")
             .text("")
+            .text("one")
+            .text("")
     );
 }
 
 #[test]
-fn a_target_a_unicast_call_cannot_take_is_rejected() {
-    let broadcast = DispatchSpec {
+fn a_broadcast_is_sent_with_its_collect_policy_and_its_groups_in_order() {
+    let broadcast = |collect| DispatchSpec {
         target: Target::Broadcast {
-            groups: vec!["default".parse().unwrap()],
+            groups: vec!["blue".parse().unwrap(), "green".parse().unwrap()],
         },
+        collect: Some(collect),
         ..to_default()
     };
-    assert_eq!(
-        rejection(&broadcast),
-        DispatchError::BroadcastTarget { call_id: call_id() }
-    );
+    let sent = |collect| {
+        Dispatching::new(call_id(), &broadcast(collect))
+            .unwrap()
+            .args()
+    };
+    let expected = |collect: &str| {
+        ScriptArgs::new()
+            .text(CALL)
+            .text("")
+            .text("*")
+            .text(2)
+            .text(9_000)
+            .text("")
+            .text("")
+            .text("broadcast")
+            .text(collect)
+            .text(2)
+            .text("blue")
+            .text("green")
+    };
 
-    let branch = Branch::Group("default".parse().unwrap());
-    let broadcast_branch = DispatchSpec {
+    assert_eq!(sent(CollectRule::All), expected(r#"{"kind":"ALL"}"#));
+    assert_eq!(
+        sent(CollectRule::FirstOk),
+        expected(r#"{"kind":"FIRST_OK"}"#)
+    );
+    assert_eq!(
+        sent(CollectRule::Quorum(NonZeroU32::new(2).unwrap())),
+        expected(r#"{"kind":"QUORUM","n":2}"#)
+    );
+}
+
+#[test]
+fn the_retry_of_a_branch_names_the_branch_and_its_group() {
+    let branch = Branch::Group("blue".parse().unwrap());
+    let retry = DispatchSpec {
         target: Target::Group {
             branch: branch.clone(),
-            group: "default".parse().unwrap(),
+            group: "blue".parse().unwrap(),
         },
         ..to_default()
     };
-    assert_eq!(
-        rejection(&broadcast_branch),
-        DispatchError::BroadcastBranch {
-            call_id: call_id(),
-            branch,
-        }
-    );
 
-    let collect = DispatchSpec {
-        collect: Some(CollectRule::FirstOk),
+    assert_eq!(
+        Dispatching::new(call_id(), &retry).map(|dispatching| dispatching.args()),
+        Ok(ScriptArgs::new()
+            .text(CALL)
+            .text(branch)
+            .text("blue")
+            .text(2)
+            .text(9_000)
+            .text("")
+            .text("")
+            .text("branch")
+            .text(""))
+    );
+}
+
+#[test]
+fn a_dispatch_no_call_can_take_is_rejected_before_the_call_is_looked_up() {
+    let group = |name: &str| -> GroupName { name.parse().unwrap() };
+    let broadcast = |groups: Vec<GroupName>, collect| DispatchSpec {
+        target: Target::Broadcast { groups },
+        collect,
         ..to_default()
     };
+
     assert_eq!(
-        rejection(&collect),
+        rejection(&broadcast(vec![group("blue")], None)),
+        DispatchError::NoCollect { call_id: call_id() }
+    );
+    assert_eq!(
+        rejection(&broadcast(Vec::new(), Some(CollectRule::All))),
+        DispatchError::NoGroups { call_id: call_id() }
+    );
+    assert_eq!(
+        rejection(&broadcast(
+            vec![group("blue"), group("green"), group("blue")],
+            Some(CollectRule::All)
+        )),
+        DispatchError::RepeatedGroup {
+            call_id: call_id(),
+            group: group("blue"),
+        }
+    );
+    assert_eq!(
+        rejection(&broadcast(
+            vec![group("blue"), group("green")],
+            Some(CollectRule::Quorum(NonZeroU32::new(3).unwrap()))
+        )),
+        DispatchError::QuorumAboveBranches {
+            call_id: call_id(),
+            quorum: 3,
+            branches: 2,
+        }
+    );
+    assert_eq!(
+        rejection(&DispatchSpec {
+            target: Target::Group {
+                branch: Branch::Group(group("blue")),
+                group: group("green"),
+            },
+            ..to_default()
+        }),
+        DispatchError::BranchOfOtherGroup {
+            call_id: call_id(),
+            branch: Branch::Group(group("blue")),
+            group: group("green"),
+        }
+    );
+    assert_eq!(
+        rejection(&DispatchSpec {
+            collect: Some(CollectRule::FirstOk),
+            ..to_default()
+        }),
         DispatchError::Collect { call_id: call_id() }
     );
 }
@@ -137,6 +232,8 @@ fn a_dispatch_to_the_unassigned_queue_names_the_star_group_and_no_groups_that_ma
             .text(2)
             .text(9_000)
             .text("")
+            .text("")
+            .text("one")
             .text(""))
     );
 }
@@ -160,6 +257,8 @@ fn the_groups_that_may_claim_from_the_unassigned_queue_are_sent_as_a_list_even_w
             .text(9_000)
             .text("")
             .text(groups)
+            .text("one")
+            .text("")
     };
 
     assert_eq!(
@@ -187,6 +286,8 @@ fn a_queue_expiry_beyond_the_backend_time_range_is_rejected() {
             .text(2)
             .text(at_limit.queue_expires_at)
             .text("")
+            .text("")
+            .text("one")
             .text(""))
     );
 
@@ -207,19 +308,41 @@ fn a_queue_expiry_beyond_the_backend_time_range_is_rejected() {
 fn a_rejected_dispatch_is_an_invalid_request_saying_why() {
     let cases = [
         (
-            DispatchError::BroadcastTarget { call_id: call_id() },
-            format!("call {CALL} is unicast: it has no Broadcast target"),
+            DispatchError::Collect { call_id: call_id() },
+            format!(
+                "a Collect Policy goes with a Broadcast target only: call {CALL} is dispatched to one group"
+            ),
         ),
         (
-            DispatchError::BroadcastBranch {
+            DispatchError::NoCollect { call_id: call_id() },
+            format!("a Broadcast of call {CALL} needs a Collect Policy"),
+        ),
+        (
+            DispatchError::NoGroups { call_id: call_id() },
+            format!("a Broadcast of call {CALL} has no group"),
+        ),
+        (
+            DispatchError::RepeatedGroup {
+                call_id: call_id(),
+                group: "blue".parse().unwrap(),
+            },
+            format!("a Broadcast of call {CALL} names group blue twice"),
+        ),
+        (
+            DispatchError::QuorumAboveBranches {
+                call_id: call_id(),
+                quorum: 3,
+                branches: 2,
+            },
+            format!("a quorum of 3 cannot be reached by the 2 branches of call {CALL}"),
+        ),
+        (
+            DispatchError::BranchOfOtherGroup {
                 call_id: call_id(),
                 branch: Branch::Group("blue".parse().unwrap()),
+                group: "green".parse().unwrap(),
             },
-            format!("call {CALL} is unicast: it has no branch blue"),
-        ),
-        (
-            DispatchError::Collect { call_id: call_id() },
-            format!("call {CALL} is unicast: it takes no Collect Policy"),
+            format!("branch blue of call {CALL} is retried in group green, not its own"),
         ),
         (
             DispatchError::QueueExpiryBeyondRange {
@@ -273,6 +396,23 @@ fn a_dispatch_is_applied_or_stale() {
             .transition(Value::Array(vec![text("stale")]))
             .unwrap(),
         Transition::Stale
+    );
+}
+
+#[test]
+fn a_dispatch_the_script_finds_invalid_for_its_call_says_why() {
+    let dispatching = Dispatching::new(call_id(), &to_default()).unwrap();
+
+    let error = dispatching
+        .transition(Value::Array(vec![
+            text("invalid"),
+            text("call c is a Broadcast"),
+        ]))
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, BackendError::Invalid { detail } if detail == "call c is a Broadcast"),
+        "{error:?}"
     );
 }
 

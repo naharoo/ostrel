@@ -1018,22 +1018,30 @@ async fn admit_stores_the_attempt_timers_of_the_policy_in_microseconds() {
 }
 
 #[tokio::test]
-async fn admitting_a_call_beyond_the_core_loop_stores_nothing() {
+async fn admitting_a_broadcast_call_stores_its_dispatch() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
     let mut call = sample_call();
     call.record.policy.as_mut().unwrap().dispatch =
         ostrel_proto::ostrel::Dispatch::Broadcast.into();
+    let unicast = sample_call();
 
-    let error = backend.admit(call.clone()).await.unwrap_err();
+    backend.admit(call.clone()).await.unwrap();
+    backend.admit(unicast.clone()).await.unwrap();
 
     assert_eq!(
-        internal_source(&error),
-        &RedisBackendError::Unsupported {
-            feature: crate::error::UnsupportedFeature::Broadcast
-        }
+        hash_field(&redis, &format!("test:call:{}", call.call_id), "dispatch").await,
+        Some("BROADCAST".to_owned())
     );
-    assert_eq!(stored_keys(&redis).await, Vec::<String>::new());
+    assert_eq!(
+        hash_field(
+            &redis,
+            &format!("test:call:{}", unicast.call_id),
+            "dispatch"
+        )
+        .await,
+        None
+    );
 }
 
 #[tokio::test]
@@ -2578,5 +2586,63 @@ async fn a_renewal_moves_the_score_of_the_member_to_the_new_end_of_the_lease() {
     assert!(
         renewed[0].1 > lease_expires_at,
         "a renewal moves the score of the member to the new end of the lease: {renewed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_unicast_call_is_stored_with_no_field_of_a_broadcast_and_is_read_whole() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    let call = sample_call();
+    let call_key = format!("test:call:{}", call.call_id);
+    backend.admit(call.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    let claimed = backend
+        .claim_invocations(claim_of(&r, "claim-1", 1))
+        .await
+        .unwrap();
+    let [invocation] = claimed.as_slice() else {
+        panic!("expected one invocation, got {claimed:?}");
+    };
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    backend
+        .complete(
+            &invocation.attempt_ref,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    let fields = hash_fields(&redis, &call_key).await;
+
+    for new in [
+        "dispatch",
+        "branches",
+        "collect",
+        "decided",
+        "br::payload",
+        "br::size",
+    ] {
+        assert!(
+            !fields.iter().any(|field| field == new),
+            "a unicast call stores no {new}: {fields:?}"
+        );
+    }
+    assert_eq!(
+        (
+            record.collect,
+            record.decided_outcome,
+            record.branches.len()
+        ),
+        (None, None, 1)
     );
 }

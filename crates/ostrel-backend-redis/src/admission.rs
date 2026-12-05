@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{
-    Admission, CallRecordError, Made, NewCall, QuotaTerms, UnsupportedFeature, ValidatedCall,
-};
+use ostrel_backend::types::{Admission, CallRecordError, Made, NewCall, QuotaTerms, ValidatedCall};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
@@ -68,19 +66,14 @@ pub(crate) struct Admitting<'c> {
     quotas: Vec<QuotaTerms>,
     /// The group limits the call keeps for the claims that look them up, as `admit` is told of them.
     group_limits: String,
+    /// Whether the call goes to one group or to every group.
+    dispatch: Dispatch,
 }
 
 impl<'c> Admitting<'c> {
     pub(crate) fn new(call: &'c NewCall) -> Result<Self, AdmissionError> {
         let call_id = call.call_id;
         let validated = ValidatedCall::parse(call)?;
-        if validated.dispatch == Dispatch::Broadcast {
-            return Err(CallRecordError::Unsupported {
-                call_id,
-                feature: UnsupportedFeature::Broadcast,
-            }
-            .into());
-        }
         if !is_within_time_range(call.deadline) {
             return Err(AdmissionError::DeadlineBeyondRange {
                 call_id,
@@ -103,6 +96,7 @@ impl<'c> Admitting<'c> {
             dedup,
             quotas: validated.quotas,
             group_limits: crate::group_limits::encode(&validated.group_limits),
+            dispatch: validated.dispatch,
         })
     }
 
@@ -130,7 +124,12 @@ impl<'c> Admitting<'c> {
             Some(claim) => claim.push_args(args),
             None => DedupClaim::none_args(args),
         };
-        push_args(&self.quotas, args.text(&self.group_limits))
+        let dispatch = if self.dispatch == Dispatch::Broadcast {
+            "BROADCAST"
+        } else {
+            ""
+        };
+        push_args(&self.quotas, args.text(&self.group_limits).text(dispatch))
     }
 
     /// A call id admitted already, or answered already, is a replay when it was sent with the same record,

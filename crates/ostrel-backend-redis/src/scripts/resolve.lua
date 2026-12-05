@@ -11,6 +11,14 @@ end
 local attempts = claimed_attempts(call)
 local before = observe(call, attempts)
 
+-- What the resolution made of the call: of a Broadcast's branch, what it made of the Broadcast.
+local function moved()
+  if call.dispatched then
+    return broadcast_moved(call, attempts, before, now)
+  end
+  return moved_since(call, attempts, before)
+end
+
 -- A call none of whose attempts was claimed completes; a running one keeps running with the pending outcome
 -- while its attempts stop.
 local function end_call(yields_to_cancel)
@@ -20,7 +28,7 @@ local function end_call(yields_to_cancel)
   else
     complete_call(call, attempts, source, false, now)
   end
-  return {'applied', moved_since(call, attempts, before)}
+  return {'applied', moved()}
 end
 
 -- A call that has claimed no attempt backs off for a retry; one running or queued has none to retry.
@@ -29,12 +37,40 @@ local function retry_unclaimed()
     return {'stale'}
   end
   back_off(call, upon.at)
-  return {'applied', moved_since(call, attempts, before)}
+  return {'applied', moved()}
 end
 
 if kind == 'deadline' then
   if now < call.deadline or call.deadline_applied then
     return {'stale'}
+  end
+  if call.dispatched then
+    if call.call_state == 'COMPLETED' then
+      return {'stale'}
+    end
+    redis.call('HSET', call.key, 'deadline_applied', '1')
+    redis.call('ZREM', keys.expiry('CallDeadline'), call_id)
+    local moves = {}
+    for _, view in ipairs(branch_views(call, now)) do
+      if view.state ~= 'COMPLETED' then
+        local view_attempts = claimed_attempts(view)
+        local view_before = observe(view, view_attempts)
+        local ended = {code = 'DEADLINE_EXCEEDED'}
+        if has_live(view_attempts) then
+          offer_pending(view, view_attempts, ended, false)
+          stop_live_attempts(view, view_attempts, reason, now)
+        else
+          complete_branch(view, view_attempts, ended, false, now)
+        end
+        append_moves(moves, moved_since(view, view_attempts, view_before))
+      end
+    end
+    local views = branch_views(call, now)
+    local decided = call.decided or decide(call, views, 'INCOMPLETE')
+    return {'applied', conclude_broadcast(call, views, decided, now, call.call_state, moves)}
+  end
+  if call.broadcast then
+    source.code = 'INCOMPLETE'
   end
   if has_live(attempts) then
     redis.call('HSET', call.key, 'deadline_applied', '1')
@@ -43,6 +79,9 @@ if kind == 'deadline' then
   return end_call(false)
 end
 if kind == 'fail_call' then
+  if call.dispatched and branch == UNICAST then
+    return {'stale'}
+  end
   if upon.kind == 'retry' then
     return retry_unclaimed()
   end
@@ -61,7 +100,7 @@ if kind == 'queue_expired' then
   if upon.kind == 'retry' then
     dequeue(call)
     back_off(call, upon.at)
-    return {'applied', moved_since(call, attempts, before)}
+    return {'applied', moved()}
   end
   return end_call(false)
 end
@@ -96,7 +135,7 @@ end
 local function end_attempt(ended_by)
   local ended = {code = ended_by.code, executed = attempt_executed, details = ended_by.details}
   end_attempt_and_call(call, attempts, attempt, ended, ended_by, false, now, nil, nil, upon)
-  return {'applied', moved_since(call, attempts, before)}
+  return {'applied', moved()}
 end
 
 if kind == 'attempt_lost' then
@@ -125,7 +164,7 @@ if kind == 'attempt_timed_out' or kind == 'progress_missed' then
   if upon.kind == 'stop_retry' then
     stop_one(call, attempt, reason, now)
     back_off(call, upon.at)
-    return {'applied', moved_since(call, attempts, before)}
+    return {'applied', moved()}
   end
   return end_call(true)
 end

@@ -40,6 +40,7 @@ fn a_result_is_the_calls_outcome_with_its_response_payload() {
         text("result"),
         Value::Array(vec![text("OK"), text("YES"), Value::Int(1), bytes(b"")]),
         bytes(b"order 42"),
+        Value::Array(Vec::new()),
     ]);
 
     assert_eq!(
@@ -73,6 +74,7 @@ fn a_result_without_a_response_keeps_the_details_of_its_outcome() {
             bytes(&encoded_details(&details)),
         ]),
         bytes(b""),
+        Value::Array(Vec::new()),
     ]);
 
     assert_eq!(
@@ -124,4 +126,43 @@ fn a_result_reply_the_adapter_does_not_know_is_unexpected() {
             }
         );
     }
+}
+
+#[test]
+fn the_result_of_a_broadcast_lists_the_decided_result_of_each_branch() {
+    let reply = Value::Array(vec![
+        text("result"),
+        Value::Array(vec![text("OK"), text("YES"), Value::Int(2), bytes(b"")]),
+        bytes(b""),
+        Value::Array(vec![
+            Value::Array(vec![
+                text("eu"),
+                Value::Array(vec![text("OK"), text("YES"), Value::Int(1), bytes(b"")]),
+                bytes(b"hello"),
+            ]),
+            Value::Array(vec![
+                text("us"),
+                Value::Array(vec![text("OK"), text("YES"), Value::Int(1), bytes(b"")]),
+                bytes(b""),
+            ]),
+        ]),
+    ]);
+
+    let stored = stored_result(&call_id(), reply).unwrap().unwrap();
+
+    assert_eq!(
+        stored
+            .branches
+            .iter()
+            .map(|result| (result.group.as_str(), result.payload.as_slice()))
+            .collect::<Vec<_>>(),
+        vec![("eu", b"hello".as_slice()), ("us", b"".as_slice())]
+    );
+    assert_eq!(
+        stored.branches[0]
+            .outcome
+            .as_ref()
+            .map(|outcome| outcome.call_id.as_str()),
+        Some(CALL)
+    );
 }
