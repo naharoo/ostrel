@@ -5,4 +5,5 @@ pub mod call_log;
 pub mod drive;
 pub mod example_contract;
 pub mod node;
+pub mod shipping_contract;
 pub mod stall;

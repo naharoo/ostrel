@@ -1,3 +1,7 @@
+use ostrel_sdk::{DeclaredReply, Handled};
+use ostrel_testkit::shipping_contract::pb as shipping;
+use prost::Message as _;
+
 use super::*;
 
 #[test]
@@ -9,6 +13,9 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
         Behaviour::AfterCancelled("after".to_owned()),
         Behaviour::Gate("first".to_owned()),
         Behaviour::Panic("secret-marker".to_owned()),
+        Behaviour::DeclaredError,
+        Behaviour::UndeclaredError,
+        Behaviour::UndecodableReply,
     ] {
         assert_eq!(Behaviour::of(&behaviour.order_id("o-1")), behaviour);
     }
@@ -30,4 +37,60 @@ fn the_tag_of_an_order_id_is_kept_whole() {
         Behaviour::Gate("g".to_owned()).order_id("a:b"),
         "gate:g:a:b"
     );
+}
+
+#[test]
+fn a_parcel_that_scripts_nothing_is_answered_with_its_label() {
+    assert_eq!(
+        shipping_reply("p-1"),
+        Handled::Response(
+            shipping::Label {
+                number: label_number("p-1")
+            }
+            .encode_to_vec()
+        )
+    );
+}
+
+#[test]
+fn a_parcel_that_scripts_the_declared_error_is_answered_with_it() {
+    let parcel = Behaviour::DeclaredError.order_id("p-1");
+
+    assert_eq!(
+        shipping_reply(&parcel),
+        Handled::Declared(DeclaredReply::new(
+            "acme.shipping.v1.CarrierUnavailable",
+            shipping::CarrierUnavailable {
+                carrier: CARRIER.to_owned()
+            }
+            .encode_to_vec()
+        ))
+    );
+}
+
+#[test]
+fn a_parcel_that_scripts_an_undeclared_error_is_answered_with_a_type_the_op_does_not_declare() {
+    let parcel = Behaviour::UndeclaredError.order_id("p-1");
+
+    let Handled::Declared(reply) = shipping_reply(&parcel) else {
+        panic!("the reply was not an error");
+    };
+
+    assert_eq!(reply.type_name(), "acme.shipping.v1.Label");
+}
+
+#[test]
+fn a_parcel_that_scripts_an_undecodable_reply_is_answered_with_bytes_that_are_no_label() {
+    let parcel = Behaviour::UndecodableReply.order_id("p-1");
+
+    let Handled::Response(bytes) = shipping_reply(&parcel) else {
+        panic!("the reply was not a response");
+    };
+
+    assert!(shipping::Label::decode(bytes.as_slice()).is_err());
+}
+
+#[test]
+fn the_label_of_a_parcel_names_it() {
+    assert_eq!(label_number("p-1"), "LBL-p-1");
 }

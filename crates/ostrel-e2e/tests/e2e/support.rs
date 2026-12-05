@@ -39,6 +39,20 @@ pub(crate) async fn cluster_with(options: ClusterOptions) -> Result<Cluster, Box
     Ok(cluster)
 }
 
+/// A cluster of `nodes` nodes with the shipping contract pushed too, on every node.
+pub(crate) async fn cluster_serving_shipping(nodes: usize) -> Result<Cluster, Box<dyn Error>> {
+    let cluster = cluster_serving_contracts(nodes).await?;
+    let pushed = cluster
+        .push_everywhere(
+            0,
+            ostrel_testkit::shipping_contract::PACKAGE,
+            ostrel_testkit::shipping_contract::DESCRIPTOR_SET,
+        )
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    Ok(cluster)
+}
+
 /// An `Orders/Move` call that behaves as `behaviour` says.
 pub(crate) fn move_call(
     behaviour: &Behaviour,
