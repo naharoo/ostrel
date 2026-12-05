@@ -614,3 +614,28 @@ async fn a_pass_that_found_nothing_due_counts_nothing() {
     assert_eq!(claimed.len(), 0);
     assert_eq!(world.total("ostrel_reaper_claims_total", &[]), None);
 }
+
+#[tokio::test]
+async fn a_replayed_result_is_measured_again_because_the_port_does_not_say_it_was_a_replay() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the first result is answered");
+
+    let replay = world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the replay is answered");
+
+    assert_eq!(
+        replay,
+        Completion::Accepted { is_final: true },
+        "an exact replay is answered with the original completion"
+    );
+    assert_eq!(world.total("ostrel_calls_total", &[]), Some(2.0));
+    assert_eq!(world.total("ostrel_attempts_total", &[]), Some(2.0));
+}
