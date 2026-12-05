@@ -705,10 +705,12 @@ fn reads_the_hashes_a_call_names_its_dedup_record_by() {
     ) else {
         unreachable!("a call reply is an array");
     };
+    let wait_until = fields.pop().unwrap();
     let expires = fields.pop().unwrap();
     fields.pop();
     fields.push(texts(&[&"ab".repeat(32), &"cd".repeat(32)]));
     fields.push(expires);
+    fields.push(wait_until);
 
     let call = stored_call(Value::Array(fields)).unwrap().unwrap();
 
@@ -737,10 +739,12 @@ fn a_dedup_reference_that_is_not_two_hashes_is_unexpected() {
         ) else {
             unreachable!("a call reply is an array");
         };
+        let wait_until = fields.pop().unwrap();
         let expires = fields.pop().unwrap();
         fields.pop();
         fields.push(bad);
         fields.push(expires);
+        fields.push(wait_until);
 
         assert!(stored_call(Value::Array(fields)).is_err());
     }

@@ -43,7 +43,7 @@ pub(crate) fn call_state(name: &str) -> Option<CallState> {
 }
 
 /// Reads the `call` script's reply: `absent`, or `call, record, admitted_at, deadline, state, [outcome],
-/// [branch…], [cancel], [progress], [expires_at]`, where an empty array is an absent value.
+/// [branch…], [cancel], [progress], [expires_at], [wait_until]`, where an empty array is an absent value.
 pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendError> {
     let mut reply = Fields::new(ScriptName::Call, reply)?;
     let tag = reply.text()?;
@@ -68,13 +68,14 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
             let progress = progress(reply.nested()?)?;
             let dedup = dedup_ref(reply.nested()?)?;
             let expires_at = optional_ts(reply.nested()?)?;
+            let wait_until = optional_ts(reply.nested()?)?;
             reply.finish()?;
             Ok(Some(CallRecord {
                 init,
                 dedup,
                 admitted_at,
                 deadline,
-                wait_until: None,
+                wait_until,
                 state,
                 cancel,
                 collect: None,

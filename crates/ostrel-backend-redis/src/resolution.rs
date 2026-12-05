@@ -64,6 +64,7 @@ enum Resolution {
     AttemptTimedOut(AttemptRef, DecidedOutcome),
     ProgressMissed(AttemptRef, DecidedOutcome),
     QueueExpired(AttemptRef, DecidedOutcome),
+    WaitExpired(CallId),
 }
 
 /// A resolution checked against the reasons, targets and continuations the Backend takes.
@@ -113,6 +114,7 @@ impl Resolving {
             Resolution::QueueExpired(attempt, _) => {
                 ("queue_expired", attempt.call_id, Some(attempt))
             }
+            Resolution::WaitExpired(call_id) => ("wait_expired", *call_id, None),
         };
         let args = ScriptArgs::new().text(kind).text(call_id);
         let args = match attempt {
@@ -131,7 +133,9 @@ impl Resolving {
 
     fn call_id(&self) -> CallId {
         match &self.0 {
-            Resolution::Deadline(call_id) | Resolution::FailCall(call_id, _) => *call_id,
+            Resolution::Deadline(call_id)
+            | Resolution::FailCall(call_id, _)
+            | Resolution::WaitExpired(call_id) => *call_id,
             Resolution::AttemptLost(attempt)
             | Resolution::StopGraceEnded(attempt)
             | Resolution::FailAttempt(attempt, _)
@@ -158,6 +162,7 @@ impl Resolving {
     fn outcome(&self) -> (Option<OutcomeCode>, &[u8]) {
         match &self.0 {
             Resolution::Deadline(_) => (Some(OutcomeCode::DeadlineExceeded), &[]),
+            Resolution::WaitExpired(_) => (Some(OutcomeCode::NoResponders), &[]),
             Resolution::AttemptLost(_) => (Some(OutcomeCode::ResponderLost), &[]),
             Resolution::StopGraceEnded(_) => (None, &[]),
             Resolution::FailCall(_, outcome)
@@ -176,6 +181,7 @@ impl Resolving {
             | Resolution::FailAttempt(..) => Some(Executed::Unknown),
             Resolution::Deadline(_)
             | Resolution::FailCall(..)
+            | Resolution::WaitExpired(_)
             | Resolution::AttemptTimedOut(..)
             | Resolution::ProgressMissed(..)
             | Resolution::QueueExpired(..) => None,
@@ -191,7 +197,8 @@ impl Resolving {
             Resolution::AttemptLost(_)
             | Resolution::StopGraceEnded(_)
             | Resolution::FailAttempt(..)
-            | Resolution::QueueExpired(..) => None,
+            | Resolution::QueueExpired(..)
+            | Resolution::WaitExpired(_) => None,
         }
     }
 }
@@ -205,6 +212,7 @@ enum Reason {
     StopGraceExpired,
     Fail(Outcome),
     QueueExpired(Outcome),
+    WaitExpired,
 }
 
 enum Target {
@@ -234,7 +242,7 @@ impl Reason {
             ResolveReason::StopGraceExpired => Ok(Self::StopGraceExpired),
             ResolveReason::Fail { outcome } => Ok(Self::Fail(outcome.clone())),
             ResolveReason::QueueExpired { outcome } => Ok(Self::QueueExpired(outcome.clone())),
-            ResolveReason::WaitExpired => unsupported(UnsupportedFeature::Waiting),
+            ResolveReason::WaitExpired => Ok(Self::WaitExpired),
             ResolveReason::CollectSatisfied => unsupported(UnsupportedFeature::Broadcast),
             ResolveReason::StreamInterrupted | ResolveReason::StreamIdle => {
                 unsupported(UnsupportedFeature::Streams)
@@ -251,6 +259,7 @@ impl Reason {
             Self::StopGraceExpired => "StopGraceExpired",
             Self::Fail(_) => "Fail",
             Self::QueueExpired(_) => "QueueExpired",
+            Self::WaitExpired => "WaitExpired",
         }
     }
 
@@ -305,7 +314,11 @@ impl Reason {
                     queue_expiry_outcome(&outcome)?,
                 ))
             }
-            (Self::Deadline, Target::Attempt(_)) => Err(wrong_target(A_CALL)),
+            (Self::WaitExpired, Target::Call(call_id)) => {
+                final_only()?;
+                Ok(Resolution::WaitExpired(call_id))
+            }
+            (Self::Deadline | Self::WaitExpired, Target::Attempt(_)) => Err(wrong_target(A_CALL)),
             (
                 Self::AttemptLost
                 | Self::StopGraceExpired
