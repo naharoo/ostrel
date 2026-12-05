@@ -125,6 +125,38 @@ service Orders {
 }
 "#;
 
+/// The `acme.orders.v1` ops that claim an idempotency key, one for every way a call can name it. `Shared`
+/// scopes its keys to the whole cluster, `Anonymous` computes no scope at all and `Tight` keeps its record for
+/// a window of a minute and its cached result to 8 bytes.
+pub(crate) const KEYED_CONTRACT: &str = r#"
+message Reservation { string reservation_id = 1; string sku = 2; }
+message Stamped { string sku = 1; }
+message Sequenced { uint64 sequence = 1; }
+message Ticketed { optional uint32 ticket = 1; string sku = 2; }
+message Filed { bytes digest = 1; }
+message Deep { message Inner { string ref = 1; } Inner inner = 1; }
+message Tagged { string tag = 1; map<string, string> labels = 2; repeated uint32 numbers = 3; }
+message Order { string id = 1; }
+service Keyed {
+  rpc Reserve(Reservation) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "reservation_id" } }; }
+  rpc Stamp(Stamped) returns (Order) { option (ostrel.op) = { idempotency: { key_header: true } }; }
+  rpc Sequence(Sequenced) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "sequence" } }; }
+  rpc Ticket(Ticketed) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "ticket" } }; }
+  rpc File(Filed) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "digest" } }; }
+  rpc Nested(Deep) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "inner.ref" } }; }
+  rpc Shared(Stamped) returns (Order) {
+    option (ostrel.op) = { idempotency: { key_header: true, scope: "'shared'" } };
+  }
+  rpc Anonymous(Stamped) returns (Order) {
+    option (ostrel.op) = { idempotency: { key_header: true, scope: "''" } };
+  }
+  rpc Tight(Stamped) returns (Order) {
+    option (ostrel.op) = { idempotency: { key_header: true, window: "1m", max_cached_result_bytes: 8 } };
+  }
+  rpc Plain(Stamped) returns (Order);
+}
+"#;
+
 /// The `acme.orders.v1` contract a responder registers for. Every op's options read, which the responder
 /// compatibility check needs of both contracts it compares. `Slow` exceeds the timeout cap and is therefore
 /// INVALID, `Watch` is a server-stream, `Patient` waits for a responder and `Reporting` asks its handlers
@@ -240,6 +272,17 @@ pub(crate) fn orders_revision(body: &str, number: u32) -> Revision {
         },
         descriptor_set: Bytes::from(canonical.into_bytes()),
     }
+}
+
+/// An empty message of the `acme.orders.v1` type `name`, of the keyed contract.
+pub(crate) fn keyed_message(name: &str) -> prost_reflect::DynamicMessage {
+    let revision = orders_revision(KEYED_CONTRACT, 1);
+    let pool = prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref())
+        .expect("test descriptor set decodes");
+    let message = pool
+        .get_message_by_name(&format!("acme.orders.v1.{name}"))
+        .expect("the keyed contract declares the message");
+    prost_reflect::DynamicMessage::new(message)
 }
 
 /// The request payload of a `CreateOrder` with `quantity` items of the SKU `A-1`, encoded.

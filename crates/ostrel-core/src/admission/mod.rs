@@ -5,9 +5,11 @@ pub mod admit_retry;
 pub mod caller;
 pub mod caller_options;
 pub mod custom_metadata;
+pub mod idempotency_key;
 pub mod op_expressions;
 pub mod op_resolution;
 pub mod rejection;
+pub mod request_hash;
 pub mod request_payload;
 
 use std::collections::BTreeMap;

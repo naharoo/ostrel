@@ -2391,3 +2391,118 @@ async fn the_fake_reports_no_call_for_a_cancel_of_one_it_never_admitted() {
 
     assert_eq!(result, CancelResult::NotFound);
 }
+
+fn keyed_call(scope: &str, key: &str) -> NewCall {
+    NewCall {
+        dedup: Some(DedupSpec::of(scope, key, [7; 32])),
+        ..admitted_call()
+    }
+}
+
+fn create_op() -> OpId {
+    "acme.orders.v1.Orders/Create".parse().unwrap()
+}
+
+#[tokio::test]
+async fn the_fake_admits_a_call_that_claims_a_key_and_keeps_the_claim_it_was_made_with() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = keyed_call("tenant:acme", "order-1");
+
+    let admission = backend.admit(call.clone()).await.unwrap();
+
+    assert_eq!(
+        admission,
+        Admission::Admitted {
+            call_id: call.call_id,
+            made: Made::New,
+        }
+    );
+    assert_eq!(backend.admitted(), vec![(call, backend_now())]);
+}
+
+#[tokio::test]
+async fn the_fake_cancels_the_call_a_claimed_key_names() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = keyed_call("tenant:acme", "order-1");
+    backend.admit(call.clone()).await.unwrap();
+
+    let cancelled = backend
+        .cancel(
+            CallSelector::IdempotencyKey {
+                op: create_op(),
+                scope: "tenant:acme".to_owned(),
+                key: "order-1".to_owned(),
+            },
+            cancel_request(),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(
+            &cancelled,
+            CancelResult::Finished { call_id, outcome, .. }
+                if call_id == &call.call_id && outcome.code() == OutcomeCode::Cancelled
+        ),
+        "{cancelled:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_answers_not_found_to_a_cancel_by_a_key_of_another_scope_or_op_or_nobody() {
+    let backend = FakeBackend::new(backend_clock());
+    backend
+        .admit(keyed_call("tenant:acme", "order-1"))
+        .await
+        .unwrap();
+    let selectors = [
+        ("another scope", create_op(), "tenant:other", "order-1"),
+        ("another key", create_op(), "tenant:acme", "order-2"),
+        (
+            "another op",
+            "acme.orders.v1.Orders/Cancel".parse().unwrap(),
+            "tenant:acme",
+            "order-1",
+        ),
+    ];
+
+    for (what, op, scope, key) in selectors {
+        let answer = backend
+            .cancel(
+                CallSelector::IdempotencyKey {
+                    op,
+                    scope: scope.to_owned(),
+                    key: key.to_owned(),
+                },
+                cancel_request(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(answer, CancelResult::NotFound, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn the_fake_reads_the_record_a_claimed_key_names_and_none_for_any_other() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = keyed_call("tenant:acme", "order-1");
+    backend.admit(call.clone()).await.unwrap();
+
+    let held = backend
+        .dedup_record(&create_op(), "tenant:acme", "order-1")
+        .await
+        .unwrap();
+    let other_scope = backend
+        .dedup_record(&create_op(), "tenant:other", "order-1")
+        .await
+        .unwrap();
+    let other_key = backend
+        .dedup_record(&create_op(), "tenant:acme", "order-2")
+        .await
+        .unwrap();
+
+    assert_eq!(held.map(|record| record.call_id), Some(call.call_id));
+    assert_eq!(other_scope, None);
+    assert_eq!(other_key, None);
+}

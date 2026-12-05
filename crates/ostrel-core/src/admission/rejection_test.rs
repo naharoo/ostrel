@@ -11,6 +11,7 @@ use ostrel_registry::schema_validation::PayloadError;
 
 use super::*;
 use crate::admission::custom_metadata::MetadataViolation;
+use crate::admission::idempotency_key::KeyError;
 use crate::policy_snapshot::UnrepresentableDuration;
 use crate::supported_semantics::UnsupportedFeature;
 
@@ -544,4 +545,71 @@ fn a_rejection_names_itself_in_the_log() {
     .collect::<Vec<_>>();
 
     assert_eq!(displays, expected);
+}
+
+#[test]
+fn a_key_that_is_wrong_and_a_call_nobody_can_scope_are_rejected_invalid_argument() {
+    assert_eq!(
+        AdmissionError::from(Rejection::IdempotencyKey(KeyError::TooLong { bytes: 300 })).outcome(),
+        rejected(
+            RejectReason::InvalidArgument,
+            "the idempotency key is 300 bytes, over the limit of 256 bytes"
+        )
+    );
+    assert_eq!(
+        AdmissionError::from(Rejection::IdempotencyKey(KeyError::FieldMissing {
+            path: "order_id".to_owned()
+        }))
+        .outcome(),
+        rejected(
+            RejectReason::InvalidArgument,
+            "the idempotency key field order_id is missing or empty"
+        )
+    );
+    assert_eq!(
+        AdmissionError::from(Rejection::IdempotencyScopeAnonymous).outcome(),
+        rejected(
+            RejectReason::InvalidArgument,
+            "the call claims an idempotency key and its caller has no identity to scope it by"
+        )
+    );
+}
+
+#[test]
+fn a_key_held_for_another_request_is_an_idempotency_conflict_that_names_the_call_that_holds_it() {
+    let original = CallId::generate();
+
+    assert_eq!(
+        AdmissionError::IdempotencyConflict { call_id: original }.outcome(),
+        Outcome {
+            code: OutcomeCode::IdempotencyConflict.into(),
+            executed: Executed::No.into(),
+            detail: "the idempotency key is held by another request".to_owned(),
+            call_id: original.to_string(),
+            ..Outcome::default()
+        }
+    );
+}
+
+#[test]
+fn a_result_that_was_not_kept_is_result_expired_with_the_code_the_call_ended_with() {
+    let original = CallId::generate();
+
+    assert_eq!(
+        AdmissionError::ResultExpired {
+            call_id: original,
+            code: OutcomeCode::Ok,
+            executed: Executed::Yes,
+            attempts: 2,
+        }
+        .outcome(),
+        Outcome {
+            code: OutcomeCode::ResultExpired.into(),
+            executed: Executed::Yes.into(),
+            detail_code: "OK".to_owned(),
+            attempts: 2,
+            call_id: original.to_string(),
+            ..Outcome::default()
+        }
+    );
 }

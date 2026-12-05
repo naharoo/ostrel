@@ -2,11 +2,11 @@ use std::time::Duration;
 
 use ostrel_backend::types::{
     AttemptProgress, AttemptRecord, AttemptState, CallSelector, CallState, CancelReason,
-    CancelRequest, Channel, Event,
+    CancelRequest, Channel, DedupSpec, Event, NewCall,
 };
 use ostrel_backend::{BackendError, Clock as _};
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
 
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
@@ -18,9 +18,10 @@ use crate::attachments::CallRefused;
 use crate::call_authz::CallAuthz;
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeCall};
+use crate::admission::idempotency_key::KeyError;
 use crate::test_support::{
-    CALLING_CLIENT, CallFixture, CallSettings, authz_defaults, caller, calling_client,
-    cel_compiler, config,
+    CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings, authz_defaults, caller,
+    calling_client, cel_compiler, config, new_call, op,
 };
 
 const WENT_AWAY: &str = "the caller went away";
@@ -464,5 +465,297 @@ async fn the_cancel_the_record_keeps_names_the_party_that_asked() {
     assert_eq!(
         mark.by, CALLING_CLIENT,
         "the principal on the record is the one the node authenticated, not one the edge supplied"
+    );
+}
+
+const KEY: &str = "order-1";
+
+/// A call of `Create` the Backend holds under `KEY` in the calling Client's scope, not yet claimed by any
+/// responder.
+async fn keyed(fixture: &CallFixture) -> NewCall {
+    let call = NewCall {
+        dedup: Some(DedupSpec::of(CALLING_SCOPE, KEY, [1; 32])),
+        ..new_call(CallSettings::default(), fixture.clock.now())
+    };
+    fixture
+        .backend
+        .admit(call.clone())
+        .await
+        .expect("the keyed call is admitted");
+    fixture.backend.take_calls();
+    call
+}
+
+async fn cancel_by_key_as(
+    fixture: &CallFixture,
+    party: &Caller,
+    key: &str,
+) -> Result<CancelResult, KeyCancelRefused> {
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    cancellations(fixture, &cel, &defaults)
+        .cancel_by_key(party, &op(CREATE), key, &reason())
+        .await
+}
+
+fn key_selector(scope: &str, key: &str) -> CallSelector {
+    CallSelector::IdempotencyKey {
+        op: op(CREATE),
+        scope: scope.to_owned(),
+        key: key.to_owned(),
+    }
+}
+
+fn cancel_by_key_request() -> CancelRequest {
+    CancelRequest {
+        reason: WENT_AWAY.to_owned(),
+        by: CALLING_CLIENT.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn cancelling_by_key_cancels_the_call_the_callers_own_scope_and_the_key_name() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+
+    let result = cancel_by_key_as(&fixture, &calling_client(), KEY)
+        .await
+        .expect("the cancel reaches the call");
+
+    assert!(
+        matches!(&result, CancelResult::Finished { call_id, outcome, .. }
+            if call_id == &call.call_id
+                && outcome.code() == OutcomeCode::Cancelled
+                && outcome.executed() == Executed::No),
+        "{result:?}"
+    );
+    assert_eq!(
+        fixture.backend.take_calls().last(),
+        Some(&FakeCall::Cancel {
+            selector: key_selector(CALLING_SCOPE, KEY),
+            request: cancel_by_key_request(),
+        }),
+        "the scope is the one the node computed for the party, never one the party named"
+    );
+}
+
+#[tokio::test]
+async fn cancelling_by_key_reads_the_record_and_the_call_before_it_cancels() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+
+    cancel_by_key_as(&fixture, &calling_client(), KEY)
+        .await
+        .expect("the cancel reaches the call");
+
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::DedupRecord {
+                op: op(CREATE),
+                scope: CALLING_SCOPE.to_owned(),
+                key: KEY.to_owned(),
+            },
+            FakeCall::Call {
+                call_id: call.call_id
+            },
+            FakeCall::Cancel {
+                selector: key_selector(CALLING_SCOPE, KEY),
+                request: cancel_by_key_request(),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_party_of_another_scope_cannot_name_a_call_by_its_key() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+
+    let others = [
+        ("another tenant", caller("orders-app", "other")),
+        ("a Client of no tenant", caller("billing-app", "")),
+    ];
+    for (what, party) in others {
+        let answer = cancel_by_key_as(&fixture, &party, KEY)
+            .await
+            .expect("a party of another scope cancels nothing");
+
+        assert_eq!(answer, CancelResult::NotFound, "{what}");
+    }
+    assert_eq!(
+        fixture.backend.state_of(&call.call_id),
+        Some(CallState::Admitted),
+        "the call of the other scope is untouched"
+    );
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Cancel { .. })),
+        "the Backend is never asked to cancel what the party's scope does not hold"
+    );
+}
+
+#[tokio::test]
+async fn the_scope_of_a_cancel_by_key_is_the_one_computed_for_the_party() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed(&fixture).await;
+
+    cancel_by_key_as(&fixture, &caller("orders-app", "other"), KEY)
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::DedupRecord {
+            op: op(CREATE),
+            scope: "tenant:other".to_owned(),
+            key: KEY.to_owned(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_key_nobody_holds_is_not_found() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed(&fixture).await;
+
+    let answer = cancel_by_key_as(&fixture, &calling_client(), "order-2")
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(answer, CancelResult::NotFound);
+}
+
+#[tokio::test]
+async fn an_anonymous_party_cannot_cancel_by_key_and_the_backend_is_not_asked() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed(&fixture).await;
+
+    let refused = cancel_by_key_as(&fixture, &caller("", ""), KEY).await;
+
+    assert_eq!(refused, Err(KeyCancelRefused::AnonymousParty));
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_key_that_no_call_can_hold_is_refused_before_the_backend_is_asked() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let long = "k".repeat(257);
+    let cases = [
+        ("an empty key", "", KeyError::Empty),
+        ("a key over the limit", long.as_str(), KeyError::TooLong { bytes: 257 }),
+        ("a key with a control character", "a\nb", KeyError::NotPrintable),
+    ];
+
+    for (what, key, error) in cases {
+        let refused = cancel_by_key_as(&fixture, &calling_client(), key).await;
+
+        assert_eq!(refused, Err(KeyCancelRefused::InvalidKey(error)), "{what}");
+    }
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_of_an_op_nobody_knows_is_refused() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+
+    let refused = cancellations(&fixture, &cel, &defaults)
+        .cancel_by_key(
+            &calling_client(),
+            &op("acme.orders.v1.Orders/Missing"),
+            KEY,
+            &reason(),
+        )
+        .await;
+
+    assert_eq!(refused, Err(KeyCancelRefused::UnknownOp));
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_cluster_that_denies_every_cancel_denies_the_cancel_by_key_too() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+    let cel = cel_compiler();
+    let defaults = AuthzDefaultRules::compile(
+        &cel,
+        &AuthzDefaults {
+            default_cancel: CelExpression::new("false"),
+            ..config().auth.authz
+        },
+    )
+    .expect("the test cancel default compiles");
+
+    let answer = cancellations(&fixture, &cel, &defaults)
+        .cancel_by_key(&calling_client(), &op(CREATE), KEY, &reason())
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(answer, CancelResult::NotFound);
+    assert_eq!(
+        fixture.backend.state_of(&call.call_id),
+        Some(CallState::Admitted)
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_the_backend_did_not_take_is_reported() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed(&fixture).await;
+    fixture.backend.fail(FailingMethod::Cancel, 1);
+
+    let refused = cancel_by_key_as(&fixture, &calling_client(), KEY).await;
+
+    assert!(
+        matches!(refused, Err(KeyCancelRefused::Backend(_))),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn every_refusal_of_a_cancel_by_key_has_the_outcome_the_spec_gives_it() {
+    let rejected = |reason: RejectReason, detail: &str| Outcome {
+        code: OutcomeCode::Rejected.into(),
+        executed: Executed::No.into(),
+        reject_reason: reason.into(),
+        detail: detail.to_owned(),
+        ..Outcome::default()
+    };
+
+    assert_eq!(
+        KeyCancelRefused::AnonymousParty.outcome(),
+        rejected(RejectReason::PermissionDenied, "permission denied")
+    );
+    assert_eq!(
+        KeyCancelRefused::InvalidKey(KeyError::Empty).outcome(),
+        rejected(RejectReason::InvalidArgument, "the idempotency key is empty")
+    );
+    assert_eq!(
+        KeyCancelRefused::UnknownOp.outcome(),
+        rejected(RejectReason::NotFound, "unknown op")
+    );
+    assert_eq!(
+        KeyCancelRefused::ScopeUnresolved.outcome(),
+        rejected(
+            RejectReason::InvalidArgument,
+            "the party's dedup scope could not be resolved"
+        )
+    );
+    assert_eq!(
+        KeyCancelRefused::Backend(BackendError::Internal {
+            source: "gone".into()
+        })
+        .outcome(),
+        Outcome {
+            code: OutcomeCode::Internal.into(),
+            executed: Executed::Unknown.into(),
+            detail: "internal error".to_owned(),
+            ..Outcome::default()
+        }
     );
 }

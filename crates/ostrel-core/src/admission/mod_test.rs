@@ -5,7 +5,8 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
-    CallState, DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Target,
+    Admission, CallState, DedupRecordState, DedupSpec, DispatchSpec, ExpiryId, ExpiryKind,
+    ExpirySubject, GroupInfo, Made, Target,
 };
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
@@ -21,9 +22,10 @@ use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
-    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults,
-    backend_clock, cel_compiler, client_auth, config, create_order_payload, listener, local_clock,
-    op, orders_revision, synced_revisions, system_time, tenant_expression,
+    BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
+    authz_defaults, backend_clock, cel_compiler, client_auth, config, create_order_payload,
+    keyed_message, listener, local_clock, op, orders_revision, synced_revisions, system_time,
+    tenant_expression,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -1153,4 +1155,550 @@ async fn the_watchdog_finds_nothing_to_do_for_a_call_its_admitting_node_dispatch
         ],
         "one read and the acknowledgement of its entry, and no second dispatch"
     );
+}
+
+const KEYED: &str = "acme.orders.v1.Keyed";
+
+fn keyed_op(name: &str) -> String {
+    format!("{KEYED}/{name}")
+}
+
+/// A fixture whose Backend holds the keyed contract, with a request for `name` that carries `payload`.
+async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
+    let backend = FakeBackend::new(backend_clock());
+    backend.store_revision(orders_revision(KEYED_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let local = local_clock();
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .unwrap();
+    let request = AdmissionRequest {
+        op: keyed_op(name),
+        listener: listener("internal"),
+        client_token: Some(access_token("orders-app", system_time(start()))),
+        user_token: None,
+        payload: Some(payload),
+        type_name: None,
+        metadata: BTreeMap::new(),
+        options: CallOptions::default(),
+        node_id: NodeId::generate(),
+        trace: TraceContext::default(),
+    };
+    Fixture {
+        backend,
+        latest,
+        clock,
+        cel: cel_compiler(),
+        request,
+    }
+}
+
+fn reservation_message(id: &str) -> prost_reflect::DynamicMessage {
+    let mut request = keyed_message("Reservation");
+    request.set_field_by_name(
+        "reservation_id",
+        prost_reflect::Value::String(id.to_owned()),
+    );
+    request.set_field_by_name("sku", prost_reflect::Value::String("A-1".to_owned()));
+    request
+}
+
+fn reservation(id: &str) -> Vec<u8> {
+    prost::Message::encode_to_vec(&reservation_message(id))
+}
+
+fn stamped() -> Vec<u8> {
+    let mut request = keyed_message("Stamped");
+    request.set_field_by_name("sku", prost_reflect::Value::String("A-1".to_owned()));
+    prost::Message::encode_to_vec(&request)
+}
+
+fn header_key(fixture: &mut Fixture, key: &str) {
+    fixture.request.options.idempotency_key = Some(key.to_owned());
+}
+
+/// The one call the Backend admitted.
+fn stored_call(fixture: &Fixture) -> ostrel_backend::types::NewCall {
+    let mut stored = fixture.backend.admitted();
+    assert_eq!(stored.len(), 1, "one call was written");
+    stored.remove(0).0
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_that_reads_its_key_from_a_field_claims_the_key_in_the_callers_scope() {
+    let fixture = keyed_fixture("Reserve", reservation("res-1")).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let call = stored_call(&fixture);
+    assert_eq!(
+        call.dedup,
+        Some(DedupSpec::of(
+            "tenant:acme",
+            "res-1",
+            crate::admission::request_hash::request_hash(&reservation_message("res-1"))
+        ))
+    );
+    assert_eq!(call.record.idempotency_key, "res-1");
+    assert_eq!(call.record.scope, "tenant:acme");
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_that_reads_its_key_from_the_header_claims_the_key_the_caller_sent() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let call = stored_call(&fixture);
+    assert_eq!(
+        call.dedup.map(|spec| spec.key_hash),
+        Some(ostrel_backend::types::dedup_hash("stamp-1"))
+    );
+    assert_eq!(call.record.idempotency_key, "stamp-1");
+}
+
+#[tokio::test]
+async fn a_call_of_a_header_op_that_sends_no_key_claims_nothing_and_runs_as_any_call_does() {
+    let fixture = keyed_fixture("Stamp", stamped()).await;
+    fixture
+        .backend
+        .set_members(&op(&keyed_op("Stamp")), vec![group("eu", 2, 4)]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(stored_call(&fixture).dedup, None);
+    assert!(!admitted.attached);
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_key_the_caller_sends_to_an_op_that_reads_a_field_is_ignored_and_the_field_is_the_key() {
+    let mut fixture = keyed_fixture("Reserve", reservation("res-1")).await;
+    header_key(&mut fixture, "something else");
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let call = stored_call(&fixture);
+    assert_eq!(call.record.idempotency_key, "res-1");
+    assert_eq!(
+        call.dedup.map(|spec| spec.key_hash),
+        Some(ostrel_backend::types::dedup_hash("res-1"))
+    );
+}
+
+#[tokio::test]
+async fn an_op_whose_scope_is_the_cluster_claims_its_keys_in_that_scope_for_every_client() {
+    let mut fixture = keyed_fixture("Shared", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let call = stored_call(&fixture);
+    assert_eq!(call.record.scope, "shared");
+    assert_eq!(
+        call.dedup.map(|spec| spec.scope_hash),
+        Some(ostrel_backend::types::dedup_hash("shared"))
+    );
+}
+
+#[tokio::test]
+async fn every_illegal_shape_of_a_key_is_rejected_and_writes_nothing() {
+    let too_long = "k".repeat(257);
+    let cases: Vec<(&str, &str, Vec<u8>, Option<&str>, &str)> = vec![
+        (
+            "a key field that is empty",
+            "Reserve",
+            reservation(""),
+            None,
+            "the idempotency key field reservation_id is missing or empty",
+        ),
+        (
+            "a key field that is too long",
+            "Reserve",
+            reservation(&too_long),
+            None,
+            "the idempotency key is 257 bytes, over the limit of 256 bytes",
+        ),
+        (
+            "a key field with a control character",
+            "Reserve",
+            reservation("a\nb"),
+            None,
+            "the idempotency key holds a character that does not print",
+        ),
+        (
+            "a header key that is too long",
+            "Stamp",
+            stamped(),
+            Some(too_long.as_str()),
+            "the idempotency key is 257 bytes, over the limit of 256 bytes",
+        ),
+        (
+            "a header key with a control character",
+            "Stamp",
+            stamped(),
+            Some("a\u{7f}b"),
+            "the idempotency key holds a character that does not print",
+        ),
+    ];
+
+    for (what, name, payload, header, detail) in cases {
+        let mut fixture = keyed_fixture(name, payload).await;
+        fixture.request.options.idempotency_key = header.map(str::to_owned);
+
+        let outcome = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .map_err(|error| error.outcome())
+            .unwrap_err();
+
+        assert_eq!(
+            outcome,
+            rejected(OutcomeCode::Rejected, RejectReason::InvalidArgument, detail),
+            "{what}"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_claims_a_key_and_has_no_scope_is_rejected_and_one_that_claims_none_is_not() {
+    let mut claiming = keyed_fixture("Anonymous", stamped()).await;
+    header_key(&mut claiming, "stamp-1");
+    let free = keyed_fixture("Anonymous", stamped()).await;
+
+    let rejected_outcome = pipeline(&claiming)
+        .admit(claiming.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+    let admitted = pipeline(&free).admit(free.request.clone()).await;
+
+    assert_eq!(
+        rejected_outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the call claims an idempotency key and its caller has no identity to scope it by"
+        )
+    );
+    assert_eq!(claiming.backend.admitted(), Vec::new());
+    assert!(admitted.is_ok(), "{admitted:?}");
+    assert_eq!(stored_call(&free).dedup, None);
+}
+
+#[tokio::test]
+async fn a_key_sent_to_an_op_that_takes_none_is_still_rejected_by_name() {
+    let mut fixture = keyed_fixture("Plain", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the op does not take an idempotency key"
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_snapshot_of_a_keyed_call_carries_the_window_the_scope_and_the_cached_result_limit() {
+    let mut tight = keyed_fixture("Tight", stamped()).await;
+    header_key(&mut tight, "stamp-1");
+    let default = keyed_fixture("Reserve", reservation("res-1")).await;
+
+    pipeline(&tight).admit(tight.request.clone()).await.unwrap();
+    pipeline(&default)
+        .admit(default.request.clone())
+        .await
+        .unwrap();
+
+    let idempotency = |fixture: &Fixture| {
+        stored_call(fixture)
+            .record
+            .policy
+            .and_then(|policy| policy.idempotency)
+            .map(|idempotency| (idempotency.window_ms, idempotency.max_cached_result_bytes))
+    };
+    assert_eq!(idempotency(&tight), Some((60_000, 8)));
+    assert_eq!(idempotency(&default), Some((3_600_000, 262_144)));
+}
+
+/// A call the Backend admitted earlier, which `Attached` and `Conflict` name.
+fn original() -> CallId {
+    CallId::generate()
+}
+
+fn script_admission(fixture: &Fixture, admission: Admission) {
+    fixture
+        .backend
+        .script_admits([crate::test_backend::AdmitReply::Answer(admission)]);
+}
+
+fn nothing_else_was_done(fixture: &Fixture) {
+    let calls = fixture.backend.take_calls();
+    assert!(
+        calls
+            .iter()
+            .all(|call| matches!(call, FakeCall::Admit(_) | FakeCall::Call { .. })),
+        "an attach, a cached answer and a conflict dispatch nothing: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Members { .. } | FakeCall::Dispatch { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_call_in_flight_attaches_to_it_with_its_own_deadline_and_dispatches_nothing()
+ {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+
+    let attached = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert!(attached.attached);
+    assert_eq!(attached.call_id, first);
+    assert_eq!(
+        attached.deadline,
+        Ts::try_from(attached.admitted_at.unix_micros() + 30_000_000).unwrap(),
+        "the attachment waits as long as a call of the op would"
+    );
+    nothing_else_was_done(&fixture);
+    assert_eq!(fixture.backend.admitted(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_completed_call_whose_result_was_cached_attaches_to_it() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: true },
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+
+    let attached = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert!(attached.attached);
+    assert_eq!(attached.call_id, first);
+    nothing_else_was_done(&fixture);
+}
+
+#[tokio::test]
+async fn an_attach_the_backend_answers_again_after_a_lost_reply_is_the_same_attachment() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::InFlight,
+            made: Made::Replay,
+        },
+    );
+    fixture.backend.take_calls();
+
+    let attached = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert!(attached.attached);
+    assert_eq!(attached.call_id, first);
+    nothing_else_was_done(&fixture);
+}
+
+#[tokio::test]
+async fn a_call_the_backend_admitted_anew_is_not_an_attachment() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert!(!admitted.attached);
+}
+
+#[tokio::test]
+async fn another_request_under_the_same_key_is_an_idempotency_conflict_naming_the_first_call() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Conflict {
+            call_id: first,
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, AdmissionError::IdempotencyConflict { call_id: first });
+    nothing_else_was_done(&fixture);
+}
+
+/// The record of the call `first`, finished with `outcome`, as the Backend keeps it.
+async fn finished_call(fixture: &Fixture, first: CallId, outcome: Outcome) {
+    let stored = pipeline(fixture)
+        .admit(AdmissionRequest {
+            options: CallOptions::default(),
+            ..fixture.request.clone()
+        })
+        .await
+        .unwrap();
+    let mut record = fixture
+        .backend
+        .call(&stored.call_id)
+        .await
+        .unwrap()
+        .expect("the call has a record");
+    record.state = CallState::Completed;
+    record.outcome = Some(outcome);
+    fixture.backend.set_record(first, record);
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_completed_call_whose_result_was_not_cached_is_result_expired() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    finished_call(
+        &fixture,
+        first,
+        Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            call_id: first.to_string(),
+            ..Outcome::default()
+        },
+    )
+    .await;
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: false },
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::ResultExpired {
+            call_id: first,
+            code: OutcomeCode::Ok,
+            executed: Executed::Yes,
+            attempts: 1,
+        }
+    );
+    nothing_else_was_done(&fixture);
+}
+
+#[tokio::test]
+async fn a_result_that_was_not_cached_of_a_call_with_no_record_is_a_backend_contradiction() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: false },
+            made: Made::New,
+        },
+    );
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, AdmissionError::BackendContradicted { call_id: first });
+}
+
+#[tokio::test]
+async fn a_result_that_was_not_cached_of_a_call_the_backend_cannot_read_is_ambiguous_and_names_it() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: false },
+            made: Made::New,
+        },
+    );
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, AdmissionError::BackendAmbiguous { call_id: first });
 }

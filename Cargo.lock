@@ -2014,6 +2014,7 @@ name = "ostrel-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "bytes",
  "ostrel-auth",
  "ostrel-backend",
@@ -2021,6 +2022,7 @@ dependencies = [
  "ostrel-proto",
  "ostrel-registry",
  "prometheus-client",
+ "proptest",
  "prost",
  "prost-reflect",
  "prost-types",

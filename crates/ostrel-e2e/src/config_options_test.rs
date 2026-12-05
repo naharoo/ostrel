@@ -593,3 +593,42 @@ fn an_interval_of_zero_is_refused() {
 fn a_cluster_reads_redis_time_unless_the_options_ask_for_a_manual_clock() {
     assert!(!ConfigOptions::default().manual_clock);
 }
+
+#[test]
+fn the_size_a_result_may_have_to_be_cached_is_the_op_policy_default_of_the_config() {
+    let options = ConfigOptions {
+        max_cached_result_bytes: Some(1),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(
+        policy.idempotency.max_cached_result_bytes,
+        Some(ByteSize::from_bytes(1))
+    );
+}
+
+#[test]
+fn no_cached_result_size_leaves_the_policy_default_of_the_config() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.idempotency.max_cached_result_bytes, None);
+}
+
+#[test]
+fn a_cached_result_size_of_zero_is_refused() {
+    let options = ConfigOptions {
+        max_cached_result_bytes: Some(0),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroLimit {
+            limit: "max_cached_result_bytes"
+        })
+    );
+}

@@ -288,3 +288,31 @@ fn sweeps(backend: &FakeBackend) -> usize {
         .filter(|call| matches!(call, FakeCall::Sweep { .. }))
         .count()
 }
+
+#[tokio::test]
+async fn a_pass_sweeps_the_dedup_records_and_answers_after_the_calls_and_their_leases() {
+    let fixture = swept().await;
+
+    sweepers(&fixture.backend, shortest()).pass().await;
+
+    let swept_kinds = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Sweep { kind, batch } => Some((kind, batch)),
+            _other => None,
+        })
+        .collect::<Vec<_>>();
+    let batch = housekeeping().sweep_batch;
+    assert_eq!(
+        swept_kinds,
+        [
+            (SweepKind::Calls, batch),
+            (SweepKind::Results, batch),
+            (SweepKind::Registrations, batch),
+            (SweepKind::Nodes, batch),
+            (SweepKind::Dedup, batch),
+        ]
+    );
+}

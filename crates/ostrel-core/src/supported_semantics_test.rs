@@ -185,3 +185,20 @@ fn each_unsupported_feature_is_named_for_the_caller() {
         .map(str::to_owned)
     );
 }
+
+#[test]
+fn an_op_with_an_idempotency_key_from_a_field_or_from_the_header_is_supported() {
+    let with = |source: IdempotencyKeySource| {
+        let mut policy = builtin_policy();
+        policy.idempotency.key_source = op_layer(Some(source));
+        check(&policy, ExchangePattern::RequestResponse)
+    };
+
+    assert_eq!(
+        [
+            with(IdempotencyKeySource::Header),
+            with(IdempotencyKeySource::Field("order_id".to_owned())),
+        ],
+        [Ok(()), Ok(())]
+    );
+}

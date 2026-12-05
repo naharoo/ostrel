@@ -14,6 +14,7 @@ mod contract_cli;
 mod contract_revisions;
 mod control_port;
 mod deadlines;
+mod dedup;
 mod dev_node;
 mod dispatch;
 mod drain;
