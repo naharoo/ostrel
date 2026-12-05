@@ -125,6 +125,47 @@ async fn contract_check_offline_answers_what_the_config_makes_of_the_contract() 
     Ok(())
 }
 
+fn warned_proto() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/contracts/acme/warned/v1/warned.proto")
+        .display()
+        .to_string()
+}
+
+#[tokio::test]
+async fn contract_check_offline_writes_its_warnings_to_the_error_stream_and_keeps_the_output_to_the_answer()
+-> Ok {
+    let config = config_file("warns")?;
+
+    let ran = ostrel(
+        &[
+            "--config",
+            &config.display().to_string(),
+            "contract",
+            "check",
+            "--offline",
+            "--package",
+            "acme.warned.v1",
+            "--proto-path",
+            &contracts(),
+            "--proto-path",
+            &protos(),
+            &warned_proto(),
+        ],
+        &nothing_set,
+    )
+    .await?;
+
+    assert_eq!(ran.exit, Exit::Ok, "{}", ran.err);
+    assert_eq!(
+        ran.err,
+        "warning: acme.warned.v1.Orders/Create#ostrel.op.max_redeliveries: REDELIVERIES_ALO_ONLY: `max_redeliveries` is ignored with `AT_MOST_ONCE` delivery\n"
+    );
+    assert!(ran.out.starts_with("sha256:"), "{}", ran.out);
+    assert!(!ran.out.contains("warning"), "{}", ran.out);
+    Ok(())
+}
+
 #[tokio::test]
 async fn contract_check_offline_refuses_a_contract_the_files_do_not_hold() -> Ok {
     let config = config_file("refuses")?;
