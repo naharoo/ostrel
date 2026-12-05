@@ -198,3 +198,32 @@ fn the_non_terminal_state_filter_matches_every_state_but_completed() {
 fn a_call_filter_without_fields_matches_every_state() {
     assert_eq!(CallFilter::default().state, None::<StateFilter>);
 }
+
+#[test]
+fn the_size_of_an_ok_is_the_length_of_its_response() {
+    let result = AttemptResult::Ok {
+        result: Bytes::from_static(b"12345"),
+    };
+
+    assert_eq!(result.size(), 5);
+}
+
+#[test]
+fn the_size_of_a_declared_error_is_the_length_of_its_blob() {
+    let result = AttemptResult::AppError {
+        err: AppErrorBlob(Bytes::from_static(b"1234567")),
+        retryable: false,
+    };
+
+    assert_eq!(result.size(), 7);
+}
+
+#[test]
+fn a_failure_and_a_cancel_acknowledgement_have_no_size() {
+    let failed = AttemptResult::Failed {
+        detail: "handler crashed".to_owned(),
+        detail_code: String::new(),
+    };
+
+    assert_eq!((failed.size(), AttemptResult::Cancelled.size()), (0, 0));
+}

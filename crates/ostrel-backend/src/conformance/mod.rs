@@ -13,6 +13,7 @@ mod cancellation;
 mod claim;
 mod completion;
 mod contracts;
+mod dedup;
 mod dispatch;
 mod events;
 mod every_method;
@@ -84,6 +85,20 @@ pub use contracts::{
     f106_deleting_a_deleted_contract_is_unchanged_and_an_unknown_one_is_invalid,
     f107_a_contract_pushed_after_its_deletion_continues_its_revision_numbers,
     f111_contract_changes_are_published_on_the_contracts_channel,
+};
+pub use dedup::{
+    f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
+    f24_an_expired_dedup_record_is_treated_absent,
+    f49_the_deadline_of_a_running_call_keeps_the_dedup_record_in_flight_until_it_stops,
+    f79_an_attempt_timeout_keeps_the_dedup_record_in_flight_until_the_stop_completes,
+    f138_a_final_outcome_keeps_or_releases_the_dedup_record_by_its_code,
+    f139_a_completed_idempotent_call_keeps_its_result_until_its_record_expires,
+    f140_an_admit_sent_again_with_the_same_call_id_replays_its_dedup_answer,
+    f141_parallel_admits_of_one_key_make_exactly_one_call,
+    f142_admit_rejects_a_dedup_claim_its_record_does_not_back,
+    f143_dedup_record_reads_the_record_of_an_op_scope_and_key_and_sweep_deletes_the_expired,
+    f144_a_lost_answer_and_a_duplicated_admit_make_one_call,
+    f145_a_completed_record_attaches_with_its_cached_flag_by_the_size_of_the_result,
 };
 pub use dispatch::{
     f25_dispatch_queues_the_call_and_publishes_enqueued,
@@ -281,6 +296,18 @@ macro_rules! run_conformance {
             f135_resolve_reports_what_each_reason_ended_or_stopped,
             f136_cancel_reports_what_it_stopped_or_finished_and_a_repeat_reports_a_replay,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
+            f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
+            f24_an_expired_dedup_record_is_treated_absent,
+            f49_the_deadline_of_a_running_call_keeps_the_dedup_record_in_flight_until_it_stops,
+            f79_an_attempt_timeout_keeps_the_dedup_record_in_flight_until_the_stop_completes,
+            f138_a_final_outcome_keeps_or_releases_the_dedup_record_by_its_code,
+            f139_a_completed_idempotent_call_keeps_its_result_until_its_record_expires,
+            f140_an_admit_sent_again_with_the_same_call_id_replays_its_dedup_answer,
+            f141_parallel_admits_of_one_key_make_exactly_one_call,
+            f142_admit_rejects_a_dedup_claim_its_record_does_not_back,
+            f143_dedup_record_reads_the_record_of_an_op_scope_and_key_and_sweep_deletes_the_expired,
+            f144_a_lost_answer_and_a_duplicated_admit_make_one_call,
+            f145_a_completed_record_attaches_with_its_cached_flag_by_the_size_of_the_result,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
