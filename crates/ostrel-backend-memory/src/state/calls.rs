@@ -7,7 +7,7 @@ use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, CallFilter, CallRecord, CallRecordError, CallState, CallSummary, Cursor,
-    DispatchSpec, Invocation, NewCall, Page, Paged, StoredResult, Target,
+    DispatchSpec, Invocation, Moved, NewCall, Page, Paged, StoredResult, Target,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -15,7 +15,7 @@ use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 use super::call_snapshot::{CallSnapshot, CallSnapshotError};
 use super::outcomes::of_code;
 use super::queues::QueuedInvocation;
-use super::stored_call::StoredCall;
+use super::stored_call::{Observed, StoredCall};
 use super::sweep::{batch_size, count};
 use crate::error::{MemoryBackendError, UnsupportedFeature};
 
@@ -133,6 +133,18 @@ impl CallsState {
         self.calls
             .insert(call.call_id, StoredCall::new(call, snapshot, now));
         Ok(Admitted::New)
+    }
+
+    /// Where the call and its attempts are, whether or not it has expired: the starting point of a transition
+    /// whose effect on them `moved_since` reports.
+    pub(crate) fn observe(&self, call_id: &CallId) -> Option<Observed> {
+        self.calls.get(call_id).map(StoredCall::observe)
+    }
+
+    /// What a transition made of the call since `before`; `None` if the call was absent before it or is gone.
+    pub(crate) fn moved_since(&self, call_id: &CallId, before: Option<&Observed>) -> Option<Moved> {
+        let stored = self.calls.get(call_id)?;
+        Some(stored.moved_since(before?))
     }
 
     pub(crate) fn record(&self, call_id: &CallId, now: Ts) -> Option<CallRecord> {

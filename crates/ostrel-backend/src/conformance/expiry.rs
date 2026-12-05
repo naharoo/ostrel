@@ -860,13 +860,11 @@ pub async fn f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcom
         (&overloaded, OutcomeCode::Overloaded),
         (&no_responders, OutcomeCode::NoResponders),
     ] {
+        let applied = backend
+            .resolve(queue_expired(unicast_attempt(call.call_id, 1), code))
+            .await?;
         assert!(
-            matches!(
-                backend
-                    .resolve(queue_expired(unicast_attempt(call.call_id, 1), code))
-                    .await?,
-                Transition::Applied(_)
-            ),
+            matches!(applied, Transition::Applied(_)),
             "the queue expiry of a queued call applies"
         );
         assert_eq!(

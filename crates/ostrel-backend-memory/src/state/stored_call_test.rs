@@ -800,7 +800,7 @@ fn cancelling_an_admitted_call_completes_it_cancelled_without_attempts() {
 
     let outcome = call_level(&stored, OutcomeCode::Cancelled, Executed::No, 0);
     assert!(
-        matches!(result, CancelResult::Finished { call_id: b_call_id, outcome: b_outcome, .. } if b_call_id == call_id(&stored) && b_outcome == outcome.clone())
+        matches!(result, CancelResult::Finished { call_id: b_call_id, outcome: b_outcome, .. } if b_call_id == call_id(&stored) && b_outcome == outcome)
     );
     assert_eq!(
         effects,
@@ -886,15 +886,11 @@ fn cancelling_a_running_call_again_keeps_the_first_cancel() {
         ts(160),
     );
 
-    assert_eq!(
-        again,
-        (
-            CancelResult::Stopping {
-                call_id: call_id(&stored),
-            },
-            CallEffects::default()
-        )
+    let (result, effects) = again;
+    assert!(
+        matches!(result, CancelResult::Stopping { call_id: stopping, moved: Moved { made: Made::Replay, .. } } if stopping == call_id(&stored))
     );
+    assert_eq!(effects, CallEffects::default());
     assert_eq!(stored.record(), first_cancel);
 }
 

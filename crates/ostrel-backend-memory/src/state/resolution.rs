@@ -65,7 +65,10 @@ impl State {
         resolve: &Resolve,
         now: Ts,
     ) -> Result<Transition, ResolveError> {
-        let effects = match parse(resolve)? {
+        let resolution = parse(resolve)?;
+        let call_id = call_of(&resolve.target);
+        let before = self.calls.observe(&call_id);
+        let effects = match resolution {
             Resolution::Deadline(call_id) => return Ok(self.resolve_deadline(call_id, now)),
             Resolution::FailCall(call_id, outcome) => self
                 .calls
@@ -84,8 +87,7 @@ impl State {
                 .get_mut(&attempt_ref.call_id, now)
                 .and_then(|stored| stored.expire_queued(&attempt_ref, &outcome, now)),
         };
-        let call_id = call_of(&resolve.target);
-        Ok(self.apply_transition(call_id, effects))
+        Ok(self.apply_transition(call_id, before.as_ref(), effects))
     }
 }
 
