@@ -14,6 +14,7 @@ mod contract_revisions;
 mod deadlines;
 mod drain;
 mod handler_errors;
+mod key_rotation;
 mod operations;
 mod options;
 mod payload_limits;
