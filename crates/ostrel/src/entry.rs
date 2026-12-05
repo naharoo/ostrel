@@ -1,6 +1,8 @@
 //! Where the process starts.
 
-use std::io::{Read, Write};
+use std::ffi::OsStr;
+use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser as _;
@@ -14,12 +16,18 @@ use crate::telemetry;
 /// What clap leaves the process with when the command line itself is wrong.
 const USAGE: u8 = 2;
 
+/// The file name `protoc` and `buf` invoke the code generator under, which is the binary itself under
+/// another name. Nothing else in the tree spells it.
+pub const PLUGIN_NAME: &str = "protoc-gen-ostrel";
+
 /// Runs the binary.
 ///
-/// Nothing above this reads the command line, which is where a dispatch on the file name in `argv[0]`
-/// belongs: a protoc plugin invocation carries no Ostrel subcommand at all, so it has to be recognised and
-/// served before clap is given the arguments.
+/// The dispatch on `argv[0]` comes before clap is given the arguments, because a plugin invocation
+/// carries no Ostrel subcommand at all: its whole request is on stdin.
 pub fn start() -> ExitCode {
+    if invoked_as_plugin(std::env::args_os().next().as_deref()) {
+        return plugin();
+    }
     let cli = match Cli::try_parse_from(std::env::args_os()) {
         Ok(cli) => cli,
         Err(usage) => {
@@ -56,6 +64,32 @@ pub fn start() -> ExitCode {
     ExitCode::from(exit)
 }
 
+/// Whether this process was invoked as the code generator.
+///
+/// Only the file name of `argv[0]` decides: `protoc` and `buf` invoke the plugin through a symlink or a
+/// copy, so the path in front of the name is wherever an operator put it and says nothing.
+fn invoked_as_plugin(program: Option<&OsStr>) -> bool {
+    program
+        .map(Path::new)
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == OsStr::new(PLUGIN_NAME))
+}
+
+/// Serves one plugin invocation over this process's own stdin and stdout.
+///
+/// No logger is installed: `protoc` reads the response from stdout, and the only subscriber this binary
+/// has writes there, which would make the response unreadable. Nothing on the generator's path logs, so
+/// there is nothing to lose by it, and what goes wrong is either carried in the response itself or
+/// written to stderr here.
+fn plugin() -> ExitCode {
+    let mut request = std::io::stdin().lock();
+    let mut response = std::io::stdout().lock();
+    match ostrel_codegen::plugin::run(&mut request, &mut response) {
+        Ok(()) => ExitCode::from(Exit::Ok.code()),
+        Err(refusal) => refused(&refusal),
+    }
+}
+
 /// Reports what kept the process from running at all, before there is a logger or a runtime to report with.
 fn refused(refusal: &dyn std::fmt::Display) -> ExitCode {
     let mut err = std::io::stderr().lock();
@@ -64,9 +98,6 @@ fn refused(refusal: &dyn std::fmt::Display) -> ExitCode {
     }
     ExitCode::from(Exit::Failed.code())
 }
-
-/// Keeps the trait bounds the streams of [`Io`] need in sight of this module.
-const fn _streams(_out: &dyn Write, _input: &dyn Read) {}
 
 #[cfg(test)]
 #[path = "entry_test.rs"]
