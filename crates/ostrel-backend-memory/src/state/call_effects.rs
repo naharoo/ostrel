@@ -50,7 +50,11 @@ const ATTEMPT_ENTRIES: [ExpiryKind; 4] = [
 ];
 
 /// The entries about a call itself, none of which a completed call needs.
-const CALL_ENTRIES: [ExpiryKind; 2] = [ExpiryKind::Dispatch, ExpiryKind::CallDeadline];
+const CALL_ENTRIES: [ExpiryKind; 3] = [
+    ExpiryKind::Dispatch,
+    ExpiryKind::Wait,
+    ExpiryKind::CallDeadline,
+];
 
 impl State {
     pub(crate) fn apply_call_effects(&mut self, call_id: CallId, effects: CallEffects) {

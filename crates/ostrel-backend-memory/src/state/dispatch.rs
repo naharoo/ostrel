@@ -8,7 +8,8 @@ use super::calls::QueueCallError;
 use super::expiry::{attempt_entry, call_entry};
 
 impl State {
-    /// Enqueues the invocation of an `ADMITTED` call, swapping its `Dispatch` watchdog for a `Queue` entry.
+    /// Enqueues the invocation of an `ADMITTED` or `WAITING` call, swapping its `Dispatch` watchdog and `Wait`
+    /// entry for a `Queue` entry.
     pub(crate) fn dispatch(
         &mut self,
         call_id: &CallId,
@@ -20,6 +21,7 @@ impl State {
         };
         self.expiry
             .remove(&call_entry(ExpiryKind::Dispatch, *call_id));
+        self.expiry.remove(&call_entry(ExpiryKind::Wait, *call_id));
         self.expiry.schedule(
             attempt_entry(ExpiryKind::Queue, &invocation.attempt_ref),
             spec.queue_expires_at,

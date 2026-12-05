@@ -199,13 +199,9 @@ impl Backend for MemoryBackend {
         Ok(state.admit(c, now)?)
     }
 
-    async fn wait(
-        &self,
-        _call: &CallId,
-        _until: Ts,
-        _recheck_at: Option<Ts>,
-    ) -> Result<Transition> {
-        not_implemented("wait")
+    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.wait(call, until, recheck_at, now)?)
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

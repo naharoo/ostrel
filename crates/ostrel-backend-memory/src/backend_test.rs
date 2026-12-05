@@ -114,7 +114,6 @@ async fn now_never_goes_back_when_the_clock_does() {
 async fn only_the_methods_beyond_the_core_loop_fail_as_not_implemented_naming_them() {
     let (backend, _clock) = manual_clock_backend();
     let beyond_the_core_loop = [
-        "wait",
         "grant",
         "stream_state",
         "append",
@@ -365,9 +364,9 @@ async fn completing_resolving_and_cancelling_beyond_the_core_loop_fail_naming_th
         )
         .await
         .unwrap_err();
-    let waited = backend
+    let streamed = backend
         .resolve(Resolve {
-            reason: ResolveReason::WaitExpired,
+            reason: ResolveReason::StreamIdle,
             target: ResolveTarget::Call(call_id),
             next: Next::Final,
         })
@@ -393,8 +392,8 @@ async fn completing_resolving_and_cancelling_beyond_the_core_loop_fail_naming_th
         Some(UnsupportedFeature::Retries)
     );
     assert_eq!(
-        unsupported_feature(&waited),
-        Some(UnsupportedFeature::Waiting)
+        unsupported_feature(&streamed),
+        Some(UnsupportedFeature::Streams)
     );
     assert_eq!(
         unsupported_feature(&by_key),

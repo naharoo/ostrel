@@ -52,6 +52,7 @@ enum Resolution {
     EndAttempt(AttemptRef, AttemptEnd),
     StopAttempt(AttemptRef, AttemptStop),
     ExpireQueued(AttemptRef, Outcome),
+    ExpireWait(CallId),
 }
 
 const A_CALL: &str = "a call";
@@ -86,6 +87,10 @@ impl State {
                 .calls
                 .get_mut(&attempt_ref.call_id, now)
                 .and_then(|stored| stored.expire_queued(&attempt_ref, &outcome, now)),
+            Resolution::ExpireWait(call_id) => self
+                .calls
+                .get_mut(&call_id, now)
+                .and_then(|stored| stored.expire_wait(now)),
         };
         Ok(self.apply_transition(call_id, before.as_ref(), effects))
     }
@@ -124,6 +129,7 @@ enum Reason {
     StopGraceExpired,
     Fail(Outcome),
     QueueExpired(Outcome),
+    WaitExpired,
 }
 
 enum Target {
@@ -141,7 +147,7 @@ fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
         ResolveReason::StopGraceExpired => Ok(Reason::StopGraceExpired),
         ResolveReason::Fail { outcome } => Ok(Reason::Fail(outcome.clone())),
         ResolveReason::QueueExpired { outcome } => Ok(Reason::QueueExpired(outcome.clone())),
-        ResolveReason::WaitExpired => unsupported(UnsupportedFeature::Waiting),
+        ResolveReason::WaitExpired => Ok(Reason::WaitExpired),
         ResolveReason::CollectSatisfied => unsupported(UnsupportedFeature::Broadcast),
         ResolveReason::StreamInterrupted | ResolveReason::StreamIdle => {
             unsupported(UnsupportedFeature::Streams)
@@ -170,6 +176,7 @@ impl Reason {
             Self::StopGraceExpired => "StopGraceExpired",
             Self::Fail(_) => "Fail",
             Self::QueueExpired(_) => "QueueExpired",
+            Self::WaitExpired => "WaitExpired",
         }
     }
 
@@ -224,7 +231,11 @@ impl Reason {
                     queue_expiry_outcome(&outcome)?,
                 ))
             }
-            (Self::Deadline, Target::Attempt(_)) => Err(wrong_target(A_CALL)),
+            (Self::WaitExpired, Target::Call(call_id)) => {
+                final_only(next).ok_or_else(|| wrong_next(FINAL))?;
+                Ok(Resolution::ExpireWait(call_id))
+            }
+            (Self::Deadline | Self::WaitExpired, Target::Attempt(_)) => Err(wrong_target(A_CALL)),
             (
                 Self::AttemptLost
                 | Self::StopGraceExpired
