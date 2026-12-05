@@ -198,6 +198,7 @@ impl<'a> ResponderSessions<'a> {
         self.backend
             .register(Registration {
                 reg_id: accepted.reg_id,
+                client_id: instance.token.client().id.clone(),
                 session_id: instance.session_id.clone(),
                 node_id: self.node_id,
                 group: accepted.group.clone(),

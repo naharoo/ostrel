@@ -94,7 +94,7 @@ impl MeteredBackend {
         let transition = self
             .measured("resolve", self.inner.resolve(resolve))
             .await?;
-        if transition == Transition::Applied {
+        if matches!(transition, Transition::Applied(_)) {
             match &target {
                 ResolveTarget::Attempt(attempt) => {
                     self.measure_end_of(&attempt.call_id, Some(attempt)).await;

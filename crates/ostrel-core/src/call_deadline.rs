@@ -30,7 +30,7 @@ pub async fn reach_deadline(
         next: Next::Final,
     };
     Ok(match backend.resolve(reached).await? {
-        Transition::Applied => DeadlineReached::Applied,
+        Transition::Applied(_) => DeadlineReached::Applied,
         Transition::Stale => DeadlineReached::Stale,
     })
 }

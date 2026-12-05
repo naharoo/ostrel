@@ -100,7 +100,7 @@ impl<'a> Dispatcher<'a> {
             collect: None,
         };
         match self.backend.dispatch(&call.call_id(), spec).await? {
-            Transition::Applied => Ok(Dispatched::Queued {
+            Transition::Applied(_) => Ok(Dispatched::Queued {
                 group,
                 queue_expires_at,
             }),
@@ -141,7 +141,7 @@ impl<'a> Dispatcher<'a> {
             next: Next::Final,
         };
         match self.backend.resolve(failed).await? {
-            Transition::Applied => Ok(Dispatched::Failed(outcome)),
+            Transition::Applied(_) => Ok(Dispatched::Failed(outcome)),
             Transition::Stale => Ok(Dispatched::Stale),
         }
     }

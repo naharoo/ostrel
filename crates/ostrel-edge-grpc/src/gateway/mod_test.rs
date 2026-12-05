@@ -9,7 +9,9 @@ use ostrel_proto::ostrel::gateway::v1::{
 use tonic::{Code, Request};
 
 use super::*;
-use crate::gateway::test_support::{CLIENT, FakeNode, bearer_metadata, deadline, ok_outcome};
+use crate::gateway::test_support::{
+    CLIENT, FakeNode, bearer_metadata, cancel_finished, cancel_stopping, deadline, ok_outcome,
+};
 
 fn op() -> OpId {
     "acme.orders.v1.Orders/Create".parse().expect("an op id")
@@ -323,7 +325,7 @@ async fn a_status_read_of_a_call_no_party_may_have_is_not_found() {
 async fn a_cancel_answers_where_the_call_stands_after_it() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_cancel(Ok(CancelResult::Stopping { call_id }))
+    node.will_cancel(Ok(cancel_stopping(call_id)))
         .will_look_up(Ok(running()));
 
     let answer = node
@@ -358,11 +360,8 @@ async fn a_cancel_answers_where_the_call_stands_after_it() {
 async fn a_cancel_of_a_finished_call_answers_the_outcome_it_kept() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_cancel(Ok(CancelResult::Finished {
-        call_id,
-        outcome: ok_outcome(),
-    }))
-    .will_look_up(Ok(finished()));
+    node.will_cancel(Ok(cancel_finished(call_id, ok_outcome())))
+        .will_look_up(Ok(finished()));
 
     let answer = node
         .service()

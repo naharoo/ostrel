@@ -77,7 +77,7 @@ pub async fn expire_unclaimed(
         next: Next::Final,
     };
     match backend.resolve(expired).await? {
-        Transition::Applied => Ok(QueueExpiry::Ended(outcome)),
+        Transition::Applied(_) => Ok(QueueExpiry::Ended(outcome)),
         Transition::Stale => acknowledge(backend, entry).await,
     }
 }

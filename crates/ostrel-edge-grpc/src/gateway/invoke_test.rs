@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{CallRefused, Finished, Waiting};
-use ostrel_core::cancellation::CancelResult;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Credits, Detach, InvokeClientFrame, InvokeServerFrame, Item,
@@ -15,8 +14,8 @@ use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::frames::{accepted, final_outcome};
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, access_token, admitted_call, authenticated_client, capturing_logs, listener,
-    node_id, ok_outcome,
+    CLIENT, FakeNode, access_token, admitted_call, authenticated_client, cancel_stopping,
+    capturing_logs, listener, node_id, ok_outcome,
 };
 
 /// One `Invoke`: the client frames the test sends, and what the conversation answered.
@@ -404,7 +403,7 @@ async fn an_accepted_call_takes_a_cancel_from_its_own_stream() {
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
-        .will_cancel(Ok(CancelResult::Stopping { call_id }))
+        .will_cancel(Ok(cancel_stopping(call_id)))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "".into(),

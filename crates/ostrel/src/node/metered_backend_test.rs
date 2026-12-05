@@ -170,6 +170,7 @@ async fn admitted(world: &World) -> CallId {
 fn registration(world: &World) -> Registration {
     Registration {
         reg_id: RegId::generate(),
+        client_id: "client-a".to_owned(),
         session_id: SessionId::try_from("session-1").expect("a session id"),
         node_id: world.node,
         group: group(),
@@ -357,6 +358,7 @@ async fn a_call_cancelled_before_a_claim_is_counted_cancelled_with_the_time_it_l
     let CancelResult::Finished {
         call_id: finished,
         outcome,
+        ..
     } = cancelled
     else {
         panic!("a call nobody claimed finishes at once, got {cancelled:?}");
@@ -402,11 +404,8 @@ async fn a_cancel_that_only_stops_a_running_attempt_does_not_finish_the_call() {
         .await
         .expect("the cancel is answered");
 
-    assert_eq!(
-        cancelled,
-        CancelResult::Stopping {
-            call_id: attempt.call_id
-        }
+    assert!(
+        matches!(cancelled, CancelResult::Stopping { call_id: b_call_id, .. } if b_call_id == attempt.call_id)
     );
     assert_eq!(world.total("ostrel_calls_total", &[]), None);
     assert_eq!(world.total("ostrel_attempts_total", &[]), None);
@@ -428,7 +427,7 @@ async fn a_deadline_that_applied_counts_the_call_deadline_exceeded() {
         .await
         .expect("the resolution is answered");
 
-    assert_eq!(transition, Transition::Applied);
+    assert!(matches!(transition, Transition::Applied(_)));
     assert_eq!(
         world.total(
             "ostrel_calls_total",
@@ -484,7 +483,10 @@ async fn a_result_the_backend_accepted_ends_the_attempt_and_the_call() {
         .await
         .expect("the result is answered");
 
-    assert_eq!(completion, Completion::Accepted { is_final: true });
+    assert!(matches!(
+        completion,
+        Completion::Accepted { is_final: true, .. }
+    ));
     assert_eq!(
         world.total(
             "ostrel_attempts_total",
@@ -549,7 +551,7 @@ async fn an_attempt_whose_lease_was_lost_ends_with_no_result_and_so_does_its_cal
         .await
         .expect("the resolution is answered");
 
-    assert_eq!(transition, Transition::Applied);
+    assert!(matches!(transition, Transition::Applied(_)));
     assert_eq!(
         world.total(
             "ostrel_attempts_total",
@@ -632,9 +634,8 @@ async fn known_limitation_a_replayed_result_is_counted_again_because_the_port_do
         .await
         .expect("the replay is answered");
 
-    assert_eq!(
-        replay,
-        Completion::Accepted { is_final: true },
+    assert!(
+        matches!(replay, Completion::Accepted { is_final: true, .. }),
         "an exact replay is answered with the original completion"
     );
     assert_eq!(world.total("ostrel_calls_total", &[]), Some(2.0));

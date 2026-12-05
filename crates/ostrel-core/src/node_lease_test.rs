@@ -54,6 +54,7 @@ impl Fixture {
         self.backend
             .register(Registration {
                 reg_id,
+                client_id: "orders-app".to_owned(),
                 session_id: SessionId::try_from("session-1").expect("the test session id is set"),
                 node_id: self.node_id(),
                 group: group(),

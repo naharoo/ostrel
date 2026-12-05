@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_backend::types::{Admission, NewCall};
+use ostrel_backend::types::{Admission, Made, NewCall};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -272,6 +272,7 @@ async fn an_admission_other_than_this_call_admitted_is_a_contradiction() {
     };
     let another = Admission::Admitted {
         call_id: CallId::generate(),
+        made: Made::New,
     };
     backend.script_admits([
         AdmitReply::Answer(throttled.clone()),

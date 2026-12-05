@@ -18,8 +18,8 @@ use ostrel_config::{
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
-use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, Waiting};
-use ostrel_core::cancellation::{CancelReason, CancelResult};
+use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, CallState, Waiting};
+use ostrel_core::cancellation::{CallMove, CancelReason, CancelResult, Made, Moved};
 use ostrel_core::dispatch::GroupSelection;
 use ostrel_core::responders::{
     AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation, LeaseState,
@@ -413,6 +413,35 @@ pub(crate) struct Asked {
 }
 
 /// A node whose use cases answer what a test programmed and remember what they were asked.
+/// A cancel that started the call's attempt stopping: the answer the edge reads only the call id of.
+pub(crate) fn cancel_stopping(call_id: CallId) -> CancelResult {
+    CancelResult::Stopping {
+        call_id,
+        moved: cancel_moved(CallState::Running, None),
+    }
+}
+
+/// A cancel that found the call finished with `outcome`.
+pub(crate) fn cancel_finished(call_id: CallId, outcome: Outcome) -> CancelResult {
+    CancelResult::Finished {
+        call_id,
+        moved: cancel_moved(CallState::Completed, Some(outcome.clone())),
+        outcome,
+    }
+}
+
+fn cancel_moved(state: CallState, outcome: Option<Outcome>) -> Moved {
+    Moved {
+        made: Made::Replay,
+        call: CallMove {
+            left: state,
+            entered: state,
+            outcome,
+        },
+        attempts: Vec::new(),
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct FakeNode {
     programmed: Arc<Mutex<Programmed>>,
