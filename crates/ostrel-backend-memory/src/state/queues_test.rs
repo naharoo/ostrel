@@ -401,3 +401,21 @@ fn a_round_takes_no_more_than_the_room_it_is_given() {
 
     assert_eq!(taken, vec![added[0].clone()]);
 }
+
+#[test]
+fn an_unassigned_invocation_that_allows_no_group_is_taken_by_none() {
+    let mut queues = QueuesState::default();
+    let create = create();
+    let nobody = unassigned(&create);
+    queues.enqueue(nobody, ts(100), None, Some(Vec::new()), ts(0));
+
+    let taken = round(
+        &mut queues,
+        std::slice::from_ref(&create),
+        "blue",
+        5,
+        |_, _| true,
+    );
+
+    assert_eq!(taken, Vec::new());
+}
