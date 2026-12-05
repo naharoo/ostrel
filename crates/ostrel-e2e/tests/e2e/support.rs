@@ -4,10 +4,16 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::metrics;
 use ostrel_e2e::warehouse::Behaviour;
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    CallStatus, Executed as WireExecuted, GetCallRequest, Outcome, OutcomeCode as WireCode,
+};
 use ostrel_sdk::{Attachment, Call, CallHandle, CallTimeout, Client, Completion, Failure};
 use ostrel_testkit::billing_contract::{self, Invoices};
 use ostrel_testkit::example_contract::{self, Orders};
+use ostrel_testkit::shipping_contract::{Shipments, pb as shipping};
 use prost::Message as _;
 
 pub(crate) type Test = Result<(), Box<dyn Error>>;
@@ -75,6 +81,81 @@ pub(crate) fn issue_call(order_id: &str, timeout: Duration) -> Result<Call, Box<
     Ok(Call::of(Invoices::ISSUE.parse()?, request.encode_to_vec())
         .request_type("acme.billing.v1.IssueRequest".to_owned())
         .timeout(CallTimeout::try_from(timeout)?))
+}
+
+/// A `Shipments/Dispatch` call for `parcel_id`, which behaves as the parcel id scripts.
+pub(crate) fn dispatch_call(parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
+    parcel_call(Shipments::DISPATCH, parcel_id, timeout)
+}
+
+/// A `Shipments/Route` call for `parcel_id`, which names no group yet.
+pub(crate) fn route_call(parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
+    parcel_call(Shipments::ROUTE, parcel_id, timeout)
+}
+
+fn parcel_call(op: &str, parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
+    let request = shipping::Parcel {
+        parcel_id: parcel_id.to_owned(),
+    };
+    Ok(Call::of(op.parse()?, request.encode_to_vec())
+        .request_type("acme.shipping.v1.Parcel".to_owned())
+        .timeout(CallTimeout::try_from(timeout)?))
+}
+
+/// What `GetCall` answers for `call_id`, read through `node` with the result.
+pub(crate) async fn recorded(
+    cluster: &Cluster,
+    node: usize,
+    call_id: CallId,
+) -> Result<CallStatus, Box<dyn Error>> {
+    Ok(cluster
+        .raw_client(node)
+        .await?
+        .get_call(GetCallRequest {
+            call_id: call_id.to_string(),
+            include_result: true,
+            on_behalf_of: String::new(),
+        })
+        .await?)
+}
+
+/// What a cluster holds of the calls it admitted: what its nodes counted and what Redis keeps.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Written {
+    /// Calls the nodes admitted, summed over the cluster.
+    pub admitted: f64,
+    /// Calls the nodes ended, summed over the cluster.
+    pub ended: f64,
+    /// The keys of Redis that hold a call.
+    pub call_keys: Vec<String>,
+}
+
+pub(crate) async fn written(cluster: &Cluster) -> Result<Written, Box<dyn Error>> {
+    let mut admitted = 0.0;
+    let mut ended = 0.0;
+    for node in &cluster.nodes {
+        let samples = metrics::parse(&node.metrics().await?);
+        admitted += metrics::sum(&samples, "ostrel_admission_duration_seconds_count", &[]);
+        ended += metrics::sum(&samples, "ostrel_calls_total", &[]);
+    }
+    Ok(Written {
+        admitted,
+        ended,
+        call_keys: cluster.redis.call_record_keys().await?,
+    })
+}
+
+/// The outcome of `status`, or the error saying that the call has none.
+pub(crate) fn outcome_of(status: &CallStatus) -> Result<&Outcome, Box<dyn Error>> {
+    status
+        .outcome
+        .as_ref()
+        .ok_or_else(|| format!("the call has no outcome: {status:?}").into())
+}
+
+/// The code, what was executed and the detail code of `outcome`, as the wire names them.
+pub(crate) fn triple(outcome: &Outcome) -> (WireCode, WireExecuted, &str) {
+    (outcome.code(), outcome.executed(), &outcome.detail_code)
 }
 
 /// Submits `call` and answers the handle of the call once Ostrel accepted it.

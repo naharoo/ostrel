@@ -1,6 +1,6 @@
 //! The Redis server of a test cluster, in a container that goes when the value does.
 
-use testcontainers::core::{IntoContainerPort, WaitFor};
+use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage};
 
@@ -38,6 +38,26 @@ impl Redis {
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// The keys that hold a call record or its result, which only an admitted call writes.
+    pub async fn call_record_keys(&self) -> Result<Vec<String>, RedisUnavailable> {
+        let mut scanned = self
+            .container
+            .exec(ExecCommand::new([
+                "redis-cli",
+                "--scan",
+                "--pattern",
+                "*call:*",
+            ]))
+            .await?;
+        let stdout = scanned.stdout_to_vec().await?;
+        let mut keys: Vec<String> = String::from_utf8_lossy(&stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        keys.sort();
+        Ok(keys)
     }
 
     /// Makes every command hang, as a server that is alive but unreachable behind a partition does.
