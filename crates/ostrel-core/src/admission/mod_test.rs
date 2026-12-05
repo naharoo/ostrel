@@ -817,7 +817,9 @@ async fn an_admission_is_timed_from_its_start_to_the_admitted_call() {
         .await
         .unwrap();
 
-    let waited_before_the_retry = admit_retry::backoff(&admitted.call_id, 1);
+    let backoff = admit_retry::backoff(&admitted.call_id, 1);
+    let waited_before_the_retry =
+        Duration::from_millis(u64::try_from(backoff.as_micros().div_ceil(1000)).unwrap());
     let exposition = metrics.render();
     assert_eq!(
         series_of_op(
@@ -830,7 +832,7 @@ async fn an_admission_is_timed_from_its_start_to_the_admitted_call() {
     assert_eq!(
         series_of_op(&exposition, "ostrel_admission_duration_seconds_sum", CREATE),
         Some(waited_before_the_retry.as_secs_f64()),
-        "the only time the admission took is the wait before its retry"
+        "the only time the admission took is the wait before its retry, which the timer rounds up to a whole millisecond"
     );
 }
 

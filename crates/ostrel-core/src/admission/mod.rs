@@ -27,6 +27,7 @@ use ostrel_proto::ostrel::internal::v1::{
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::EffectiveOpPolicy;
 use prost::Message as _;
+use tokio::time::Instant;
 
 use crate::admission::admit_retry::{ADMIT_TRIES, AdmitFailure, AdmitRetryBudget};
 use crate::admission::caller::{Caller, CallerAuth, identify_caller};
@@ -133,12 +134,25 @@ impl<'a> AdmissionPipeline<'a> {
     /// The pipeline records what it admits in `metrics`: how long each admission took, and which calls
     /// went to a deprecated op.
     #[must_use]
-    pub fn measured_by(self, _metrics: Arc<Metrics>) -> Self {
-        unimplemented!()
+    pub fn measured_by(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = Some(metrics);
+        self
     }
 
     /// Admits the call, or ends it with the outcome of the step that refused it.
     pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
+        let started = Instant::now();
+        let admitted = self.admit_call(request).await?;
+        if let Some(metrics) = &self.metrics {
+            metrics.admission_observed(&admitted.op, started.elapsed());
+            if admitted.deprecated {
+                metrics.deprecated_call_admitted(&admitted.op);
+            }
+        }
+        Ok(admitted)
+    }
+
+    async fn admit_call(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
         let admitted_at = self
             .clock
             .backend_now()
