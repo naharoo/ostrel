@@ -9,6 +9,7 @@ pub mod call_log;
 pub mod cancellation;
 pub mod dispatch;
 pub mod jitter;
+pub mod metrics;
 pub mod node_clock;
 pub mod node_lease;
 pub mod observation;
