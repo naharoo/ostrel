@@ -7,6 +7,10 @@ fn capacity(capacity: u32) -> Capacity {
     Capacity::new(capacity, &CapsConfig::default()).expect("the test capacity is within the cap")
 }
 
+fn session() -> SessionId {
+    SessionId::try_from("session-1").expect("the test session id is not empty")
+}
+
 fn attempt() -> AttemptRef {
     AttemptRef {
         call_id: CallId::generate(),
@@ -43,7 +47,10 @@ fn a_session_starts_holding_no_registration() {
         Err(UnknownRegistration { reg_id })
     );
     assert_eq!(held.release(&reg_id), Err(UnknownRegistration { reg_id }));
-    assert_eq!(held.claim_id(&reg_id), Err(UnknownRegistration { reg_id }));
+    assert_eq!(
+        held.claim_id(&session(), &reg_id),
+        Err(UnknownRegistration { reg_id })
+    );
 }
 
 #[test]
@@ -266,11 +273,17 @@ fn a_registrations_claim_id_advances_only_once_a_claim_succeeded() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 4).expect("the Session holds it");
 
-    let first = held.claim_id(&reg_id).expect("the Session holds it");
-    let repeated = held.claim_id(&reg_id).expect("the Session holds it");
+    let first = held
+        .claim_id(&session(), &reg_id)
+        .expect("the Session holds it");
+    let repeated = held
+        .claim_id(&session(), &reg_id)
+        .expect("the Session holds it");
     held.claimed(&reg_id, [attempt()])
         .expect("the Session holds it");
-    let next = held.claim_id(&reg_id).expect("the Session holds it");
+    let next = held
+        .claim_id(&session(), &reg_id)
+        .expect("the Session holds it");
 
     assert_eq!(
         repeated, first,
@@ -283,12 +296,15 @@ fn a_registrations_claim_id_advances_only_once_a_claim_succeeded() {
 fn a_claim_that_took_nothing_still_advances_the_claim_id() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 4).expect("the Session holds it");
-    let first = held.claim_id(&reg_id).expect("the Session holds it");
+    let first = held
+        .claim_id(&session(), &reg_id)
+        .expect("the Session holds it");
 
     held.claimed(&reg_id, []).expect("the Session holds it");
 
     assert_ne!(
-        held.claim_id(&reg_id).expect("the Session holds it"),
+        held.claim_id(&session(), &reg_id)
+            .expect("the Session holds it"),
         first,
         "the Backend answered the claim, so its id is spent"
     );
@@ -303,7 +319,23 @@ fn the_claim_ids_of_two_registrations_never_meet() {
     held.hold(second, capacity(4));
 
     assert_ne!(
-        held.claim_id(&first).expect("the Session holds it"),
-        held.claim_id(&second).expect("the Session holds it")
+        held.claim_id(&session(), &first)
+            .expect("the Session holds it"),
+        held.claim_id(&session(), &second)
+            .expect("the Session holds it")
+    );
+}
+
+#[test]
+fn the_claim_ids_of_one_registration_on_two_sessions_never_meet() {
+    let (held, reg_id) = holding(4);
+    let resumed = SessionId::try_from("session-2").expect("the test session id is not empty");
+
+    assert_ne!(
+        held.claim_id(&session(), &reg_id)
+            .expect("the Session holds it"),
+        held.claim_id(&resumed, &reg_id)
+            .expect("the Session holds it"),
+        "a resumed Session counts its claims from zero, and the Backend keeps the claims of the one before"
     );
 }

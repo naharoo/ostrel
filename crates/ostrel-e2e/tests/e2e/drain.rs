@@ -100,8 +100,7 @@ async fn a_call_in_flight_is_unaffected_by_the_drain_of_a_node_that_holds_neithe
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_with_an_idle_connection_that_never_closes_still_drains_and_exits_zero()
--> Test {
+async fn a_node_with_an_idle_connection_that_never_closes_still_drains_and_exits_zero() -> Test {
     let mut cluster = cluster_serving_contracts(3).await?;
     let stuck = TcpStream::connect(cluster.data_address(0)).await?;
     let Timing { drain_timeout, .. } = cluster.timing();

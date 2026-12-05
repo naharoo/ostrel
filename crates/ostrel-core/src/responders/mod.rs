@@ -337,7 +337,7 @@ impl<'a> ResponderSessions<'a> {
             return Ok(Vec::new());
         };
         let claim_id = held
-            .claim_id(reg_id)
+            .claim_id(&instance.session_id, reg_id)
             .map_err(RegistrationError::UnknownRegistration)?;
         let invocations = self
             .backend

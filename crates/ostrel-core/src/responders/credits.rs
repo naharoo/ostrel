@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use ostrel_backend::types::{ClaimId, RegRenewal};
+use ostrel_backend::types::{ClaimId, RegRenewal, SessionId};
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 
 use super::settings::Capacity;
@@ -96,9 +96,15 @@ impl SessionRegistrations {
     }
 
     /// The id of the registration's next claim. A claim the node repeats before the Backend answered one
-    /// carries the same id, so the Backend replays it instead of claiming more invocations.
-    pub fn claim_id(&self, reg_id: &RegId) -> Result<ClaimId, UnknownRegistration> {
-        Ok(claim_id_of(reg_id, self.entry(reg_id)?.claims))
+    /// carries the same id, so the Backend replays it instead of claiming more invocations. The Session is
+    /// in it because a resumed Session counts from zero again, and the Backend keeps a claim's id for a
+    /// replay window that outlives the Session it was made on.
+    pub fn claim_id(
+        &self,
+        session_id: &SessionId,
+        reg_id: &RegId,
+    ) -> Result<ClaimId, UnknownRegistration> {
+        Ok(claim_id_of(session_id, reg_id, self.entry(reg_id)?.claims))
     }
 
     /// Books what a claim the Backend answered took: each attempt spends a credit and counts as in flight,
@@ -155,13 +161,14 @@ impl SessionRegistrations {
     }
 }
 
-/// A registration's claim id: its reg id and the number of claims the Backend has answered.
+/// A registration's claim id: its Session, its reg id and the number of claims the Backend has answered.
 #[expect(
     clippy::expect_used,
-    reason = "a reg id followed by a count is never the empty text, the one thing a claim id refuses"
+    reason = "ids followed by a count are never the empty text, the one thing a claim id refuses"
 )]
-fn claim_id_of(reg_id: &RegId, claims: u32) -> ClaimId {
-    ClaimId::try_from(format!("{reg_id}/{claims}")).expect("a reg id and a count are never empty")
+fn claim_id_of(session_id: &SessionId, reg_id: &RegId, claims: u32) -> ClaimId {
+    ClaimId::try_from(format!("{session_id}/{reg_id}/{claims}"))
+        .expect("a session id, a reg id and a count are never empty")
 }
 
 impl HeldRegistration {
