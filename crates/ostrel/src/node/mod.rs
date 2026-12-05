@@ -50,7 +50,7 @@ use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
-use self::drain::{DrainOf, Stopper, Switch, drain};
+use self::drain::{DrainOf, Housekeeping, Stopper, Switch, drain};
 use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
@@ -239,7 +239,7 @@ async fn run(
         )
     });
 
-    let housekeeping = Switch::new();
+    let switch = Switch::new();
     let loops = housekeeping_loops(Loops {
         backend,
         clock,
@@ -249,9 +249,10 @@ async fn run(
         readiness: Arc::clone(&readiness),
         node_id,
         kind: opened.kind,
-        stop: housekeeping.stopper(),
+        stop: switch.stopper(),
     });
     tokio::pin!(loops);
+    let mut housekeeping = Housekeeping::new(switch, loops);
 
     let streams = Drain::new();
     let mut ports = Switch::new();
@@ -373,26 +374,17 @@ async fn run(
     start.ready();
     tracing::info!(%node_id, "this node is ready");
 
-    tokio::select! {
-        () = &mut loops => tracing::error!("this node's housekeeping stopped on its own"),
-        () = shutdown => {}
-    }
+    housekeeping.alongside(shutdown).await;
     let steps = drain(DrainOf {
         readiness: &readiness,
         streams: &streams,
         listeners: ports,
-        housekeeping,
+        housekeeping: &mut housekeeping,
         lease,
         timeout: config.node.drain_timeout.as_duration(),
     })
     .await;
     tracing::info!(?steps, "this node drained");
-    if tokio::time::timeout(config.node.drain_timeout.as_duration(), loops)
-        .await
-        .is_err()
-    {
-        tracing::warn!("this node's housekeeping did not stop between passes in time");
-    }
     ops.flip_and_join().await;
     Ok(())
 }
@@ -410,7 +402,8 @@ struct Loops<'a> {
     stop: Stopper,
 }
 
-/// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped.
+/// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
+/// node's run polls them until it shuts down and its drain polls them until the connections are gone.
 ///
 /// They interleave on the node's own task rather than running in tasks of their own: the reapers and the
 /// sweepers borrow a jitter and a draw the port does not require to be `Sync`, so neither of them can be
