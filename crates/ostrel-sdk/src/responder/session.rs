@@ -37,18 +37,24 @@ const RESUME: &str = "resume";
 pub(crate) struct Shutdown {
     signal: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     requested_at: Option<Instant>,
+    drain_timeout: Duration,
 }
 
 impl Shutdown {
-    pub(crate) fn new(signal: impl Future<Output = ()> + Send + 'static) -> Self {
+    pub(crate) fn new(
+        signal: impl Future<Output = ()> + Send + 'static,
+        drain_timeout: Duration,
+    ) -> Self {
         Self {
             signal: Some(Box::pin(signal)),
             requested_at: None,
+            drain_timeout,
         }
     }
 
-    pub(crate) fn requested_at(&self) -> Option<Instant> {
-        self.requested_at
+    /// When the responder stops waiting for its handlers, once a shutdown was requested.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.requested_at.map(|at| at + self.drain_timeout)
     }
 
     /// Completes when the shutdown is requested, and never again after that.
@@ -295,10 +301,10 @@ impl Responder {
         let mut authenticated_with = self.gateway.current_token().await.ok();
         loop {
             if live.draining.is_none()
-                && let Some(requested_at) = shutdown.requested_at()
+                && let Some(deadline) = shutdown.deadline()
             {
                 live.link.send(frames::drain())?;
-                live.draining = Some(requested_at + self.registration.drain_timeout());
+                live.draining = Some(deadline);
             }
             self.flush(&live)?;
             if live.draining.is_some() && self.attempts.is_empty() {
