@@ -8,8 +8,8 @@ use ostrel::dev::settings::DevSettings;
 use ostrel::node::StartupAbort;
 use ostrel::node::serving::BindFailed;
 use ostrel_backend::{Clock, ManualClock, SystemClock};
-use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, RejectReason};
 use ostrel_sdk::{CallError, CallTimeout, ClientId, Ctx, Executed, OutcomeCode};
 use tonic::Code;
 use tonic::transport::Channel;
@@ -284,6 +284,33 @@ async fn pushing_bytes_that_are_no_descriptor_set_is_refused_with_what_the_node_
     assert_eq!(
         refused.map_err(|error| error.to_string()),
         Err("acme.orders.v1: DESCRIPTOR_SET_INVALID: the descriptor set is not valid: descriptor set does not decode as a google.protobuf.FileDescriptorSet".to_owned())
+    );
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_of_a_contract_the_node_serves_no_revision_of_is_refused_and_ends() -> TestResult
+{
+    let node = Node::start().await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+
+    let ended = Responder::start(client.serve(handlers).group("warehouse").capacity(1))
+        .ended()
+        .await;
+
+    assert_eq!(
+        ended,
+        Err(StopError::Serve(
+            ostrel_sdk::ServeError::RegistrationRefused {
+                reason: RejectReason::NotFound,
+                violations: vec!["this node serves no revision of acme.orders.v1".to_owned()],
+            }
+        ))
     );
     node.shutdown().await?;
     Ok(())
