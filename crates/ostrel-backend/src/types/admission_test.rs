@@ -6,7 +6,9 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::*;
-use crate::types::{DedupSpec, NewCall, RevisionNumber};
+use ostrel_proto::ostrel::internal::v1::policy_snapshot;
+
+use crate::types::{DedupSpec, NewCall, QuotaCheck, RevisionNumber};
 
 fn op() -> OpId {
     "acme.orders.v1.Orders/Create".parse().unwrap()
@@ -57,6 +59,7 @@ fn a_valid_call_is_parsed_into_the_values_the_backend_uses() {
             stop_grace: None,
             result_retention: Duration::from_mins(15),
             pinned_group: None,
+            dedup: None,
         }
     );
 }
@@ -202,17 +205,96 @@ fn a_zero_progress_interval_is_rejected_naming_the_timer() {
 #[test]
 fn a_call_with_an_unsupported_feature_is_rejected_naming_it() {
     let mut call = call();
-    call.dedup = Some(DedupSpec {
-        scope_hash: [1; 32],
-        key_hash: [2; 32],
-        request_hash: [3; 32],
-    });
+    call.quotas = vec![QuotaCheck::Concurrency {
+        name: "tenant-limit".to_owned(),
+        key_hash: [1; 32],
+        max_in_flight: 4,
+    }];
 
     assert_eq!(
         ValidatedCall::try_from(&call),
         Err(CallRecordError::Unsupported {
             call_id: call.call_id,
-            feature: UnsupportedFeature::Dedup,
+            feature: UnsupportedFeature::ExactQuotas,
+        })
+    );
+}
+
+fn idempotent_call() -> NewCall {
+    let mut call = call();
+    call.dedup = Some(DedupSpec::of("tenant:acme", "order-42", [3; 32]));
+    call.record.policy.as_mut().unwrap().idempotency = Some(policy_snapshot::Idempotency {
+        source: Some(policy_snapshot::idempotency::Source::KeyHeader(true)),
+        window_ms: 3_600_000,
+        scope: String::new(),
+        max_cached_result_bytes: 256,
+    });
+    call
+}
+
+#[test]
+fn a_call_that_claims_a_dedup_record_is_parsed_with_the_terms_of_its_policy() {
+    let validated = ValidatedCall::try_from(&idempotent_call()).unwrap();
+
+    assert_eq!(
+        validated.dedup,
+        Some(DedupTerms {
+            window: Duration::from_hours(1),
+            max_cached_result_bytes: 256,
+        })
+    );
+}
+
+#[test]
+fn a_call_that_claims_no_dedup_record_has_no_terms_whatever_its_policy_says() {
+    let mut call = idempotent_call();
+    call.dedup = None;
+
+    assert_eq!(ValidatedCall::try_from(&call).unwrap().dedup, None);
+}
+
+#[test]
+fn a_dedup_claim_without_an_idempotency_policy_is_rejected() {
+    let mut call = idempotent_call();
+    call.record.policy.as_mut().unwrap().idempotency = None;
+
+    assert_eq!(
+        ValidatedCall::try_from(&call),
+        Err(CallRecordError::DedupWithoutPolicy {
+            call_id: call.call_id,
+        })
+    );
+}
+
+#[test]
+fn a_dedup_claim_with_a_zero_window_is_rejected() {
+    let mut call = idempotent_call();
+    call.record
+        .policy
+        .as_mut()
+        .unwrap()
+        .idempotency
+        .as_mut()
+        .unwrap()
+        .window_ms = 0;
+
+    assert_eq!(
+        ValidatedCall::try_from(&call),
+        Err(CallRecordError::ZeroDedupWindow {
+            call_id: call.call_id,
+        })
+    );
+}
+
+#[test]
+fn a_dedup_claim_whose_record_has_no_idempotency_key_is_rejected() {
+    let mut call = idempotent_call();
+    call.record.idempotency_key.clear();
+
+    assert_eq!(
+        ValidatedCall::try_from(&call),
+        Err(CallRecordError::DedupWithoutKey {
+            call_id: call.call_id,
         })
     );
 }

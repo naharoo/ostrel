@@ -4,6 +4,7 @@ mod admission;
 mod calls;
 mod capabilities;
 mod contracts;
+mod dedup;
 mod expiry;
 mod listing;
 mod membership;
