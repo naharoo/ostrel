@@ -9,12 +9,28 @@ fn args() -> ResponderArgs {
         capacity: 4,
         drain_timeout_ms: 2_500,
         shipping: true,
+        token_endpoint: None,
     }
 }
 
 #[test]
 fn arguments_read_back_from_the_command_line_that_was_written_from_them() {
     assert_eq!(ResponderArgs::parse(args().to_args()), Ok(args()));
+}
+
+#[test]
+fn a_token_endpoint_other_than_the_endpoints_own_reads_back_from_the_command_line() {
+    let apart = ResponderArgs {
+        token_endpoint: Some("http://127.0.0.1:7701/oauth2/token".to_owned()),
+        ..args()
+    };
+
+    assert_eq!(ResponderArgs::parse(apart.to_args()), Ok(apart));
+}
+
+#[test]
+fn a_responder_asks_the_endpoint_for_tokens_when_the_command_line_names_no_other_place() {
+    assert!(!args().to_args().contains(&"--token-endpoint".to_owned()));
 }
 
 #[test]
