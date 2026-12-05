@@ -389,18 +389,11 @@ async fn a_session_carries_the_responder_s_hello_the_token_and_the_capabilities_
     let (received, address) = served(node).await;
     let rpcs = connected(address).await;
 
-    let mut session = (rpcs.session)((), token())
+    let hello =
+        crate::responder::frames::hello(&crate::responder::labels::InstanceLabels::default(), None);
+    let mut session = (rpcs.session)(hello, token())
         .await
         .expect("the node accepts the session");
-    session
-        .outgoing
-        .send(crate::responder::frames::hello(
-            &crate::responder::labels::InstanceLabels::declared(Vec::new())
-                .expect("no labels are within the bounds"),
-            None,
-        ))
-        .await
-        .expect("the session is open");
     let welcome = std::future::poll_fn(|context| session.incoming.as_mut().poll_next(context))
         .await
         .expect("the node answers")
@@ -659,6 +652,7 @@ async fn a_token_a_header_cannot_carry_refuses_the_rpc_rather_than_sending_it() 
     let refused = identified(
         GetCallRequest::default(),
         &AccessToken::issued("at\n1".to_owned()),
+        CAPABILITIES,
     )
     .expect_err("a newline is no metadata value");
 

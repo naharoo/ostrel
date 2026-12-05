@@ -1,3 +1,510 @@
+//! One Session of a responder, from its `Hello` to the moment it ends, and what the responder keeps from one
+//! Session to the next: its registration, its credits and the attempts it is running.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{OpId, RegId};
+use ostrel_proto::ostrel::gateway::v1 as wire;
+use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until};
+use tonic::Code;
+
+use crate::gateway::{Gateway, SessionFrames, SessionStream};
+use crate::responder::attempts::{Ack, Acknowledged, Attempts};
+use crate::responder::credits::Credits;
+use crate::responder::ctx::Cancelled;
+use crate::responder::frames::{
+    self, AttemptStatus, Invoked, Served, SessionViolation, UnreadableInvocation, Welcomed,
+};
+use crate::responder::handlers::{Handler, Handlers};
+use crate::responder::registration::{REG_REF, Registration};
+use crate::responder::reported::Failed;
+use crate::responder::serve::ServeError;
+use crate::token::AccessToken;
+
+/// The capability a node lists when it takes the progress a handler reports.
+const PROGRESS: &str = "progress";
+/// The capability a node lists when it re-binds a reconnecting responder's registrations.
+const RESUME: &str = "resume";
+
+/// A requested shutdown of the responder, which completes once.
+pub(crate) struct Shutdown {
+    signal: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    requested_at: Option<Instant>,
+}
+
+impl Shutdown {
+    pub(crate) fn new(signal: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self {
+            signal: Some(Box::pin(signal)),
+            requested_at: None,
+        }
+    }
+
+    pub(crate) fn requested_at(&self) -> Option<Instant> {
+        self.requested_at
+    }
+
+    /// Completes when the shutdown is requested, and never again after that.
+    pub(crate) async fn requested(&mut self) {
+        let Some(signal) = self.signal.as_mut() else {
+            return std::future::pending().await;
+        };
+        signal.await;
+        self.signal = None;
+        self.requested_at = Some(Instant::now());
+    }
+}
+
+/// Why a Session stopped carrying frames, with nothing wrong in what it carried.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Broken {
+    #[error("the node ended the session {code:?}: {message}")]
+    Rpc { code: Code, message: String },
+    #[error("the node closed the session")]
+    Closed,
+    #[error("the node sent no frame for {}s, so it is gone", without_a_frame.as_secs())]
+    Silent { without_a_frame: Duration },
+    #[error("the node stopped reading the session")]
+    Stalled,
+    #[error("the node no longer holds the registration")]
+    RegistrationLost,
+}
+
+/// How a Session ended, which decides what the responder does next.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Ended {
+    /// The responder shut down in order, and the node knows.
+    Drained,
+    /// The node asks the responder to continue elsewhere.
+    GoAway {
+        wait: Duration,
+    },
+    Broken(Broken),
+    /// What no other node would answer differently.
+    Failed(ServeError),
+}
+
+fn violated(violation: SessionViolation) -> Ended {
+    Ended::Failed(ServeError::Violated(violation))
+}
+
+/// What a Session is opened with: the `Hello`, and whether it asks the node to resume the last Session.
+pub(crate) struct Opening {
+    pub(crate) hello: wire::SessionClientFrame,
+    pub(crate) resuming: bool,
+}
+
+/// The frames a responder writes to the node. A write never waits: a node that stopped reading is left.
+struct Link {
+    outgoing: Sender<wire::SessionClientFrame>,
+}
+
+impl Link {
+    fn send(&self, frame: wire::SessionClientFrame) -> Result<(), Ended> {
+        self.outgoing.try_send(frame).map_err(|error| match error {
+            TrySendError::Full(_) => Ended::Broken(Broken::Stalled),
+            TrySendError::Closed(_) => Ended::Broken(Broken::Closed),
+        })
+    }
+}
+
+async fn next_frame(incoming: &mut SessionFrames) -> Result<wire::SessionServerFrame, Ended> {
+    match poll_fn(|context| incoming.as_mut().poll_next(context)).await {
+        None => Err(Ended::Broken(Broken::Closed)),
+        Some(Err(status)) => Err(Ended::Broken(Broken::Rpc {
+            code: status.code(),
+            message: status.message().to_owned(),
+        })),
+        Some(Ok(frame)) => Ok(frame),
+    }
+}
+
+/// What one open Session knows that the responder does not keep.
+struct Live {
+    link: Link,
+    welcomed: Welcomed,
+    registered: bool,
+    /// When the drain times out, once the responder drains.
+    draining: Option<Instant>,
+    last_heard: Instant,
+}
+
+impl Live {
+    fn takes_progress(&self) -> bool {
+        self.welcomed.lists(PROGRESS)
+    }
+}
+
+struct PreviousSession {
+    id: String,
+    resumable: bool,
+}
+
+/// The responder: what outlives any one Session.
+pub(crate) struct Responder {
+    gateway: Arc<Gateway>,
+    registration: Registration,
+    handlers: BTreeMap<OpId, Handler>,
+    attempts: Attempts,
+    credits: Credits,
+    reg_id: Option<RegId>,
+    previous: Option<PreviousSession>,
+    registered_in_last_session: bool,
+}
+
+impl Responder {
+    pub(crate) fn new(
+        gateway: Arc<Gateway>,
+        registration: Registration,
+        handlers: &Handlers,
+    ) -> Self {
+        let served = registration
+            .ops()
+            .iter()
+            .filter_map(|op| {
+                handlers
+                    .handler(op)
+                    .map(|handler| (op.clone(), handler.clone()))
+            })
+            .collect();
+        Self {
+            gateway,
+            credits: Credits::new(registration.capacity()),
+            registration,
+            handlers: served,
+            attempts: Attempts::new(),
+            reg_id: None,
+            previous: None,
+            registered_in_last_session: false,
+        }
+    }
+
+    pub(crate) fn has_attempts(&self) -> bool {
+        !self.attempts.is_empty()
+    }
+
+    /// Whether the last Session got as far as being registered, which is what a failure to open the next
+    /// one is counted from.
+    pub(crate) fn was_registered(&self) -> bool {
+        self.registered_in_last_session
+    }
+
+    /// What the next Session is opened with.
+    pub(crate) fn opening(&self) -> Opening {
+        let resume = self.resume();
+        Opening {
+            resuming: resume.is_some(),
+            hello: frames::hello(self.registration.labels(), resume),
+        }
+    }
+
+    pub(crate) async fn serve_session(
+        &mut self,
+        stream: SessionStream,
+        resuming: bool,
+        shutdown: &mut Shutdown,
+    ) -> Ended {
+        match self.run_session(stream, resuming, shutdown).await {
+            Err(ended) => ended,
+            Ok(never) => match never {},
+        }
+    }
+
+    /// What reconnecting names to resume, once a node listed the capability and the responder holds a
+    /// registration.
+    fn resume(&self) -> Option<wire::Resume> {
+        let previous = self
+            .previous
+            .as_ref()
+            .filter(|previous| previous.resumable)?;
+        let reg_id = self.reg_id?;
+        Some(wire::Resume {
+            previous_session_id: previous.id.clone(),
+            registrations: vec![self.registration.to_wire(Some(reg_id))],
+            in_flight: self
+                .attempts
+                .in_flight()
+                .iter()
+                .map(frames::wire_attempt)
+                .collect(),
+        })
+    }
+
+    async fn run_session(
+        &mut self,
+        stream: SessionStream,
+        resuming: bool,
+        shutdown: &mut Shutdown,
+    ) -> Result<Infallible, Ended> {
+        self.registered_in_last_session = false;
+        let SessionStream {
+            outgoing,
+            mut incoming,
+        } = stream;
+        let link = Link { outgoing };
+        let welcomed = frames::first_welcome(next_frame(&mut incoming).await?).map_err(violated)?;
+        self.begin(&welcomed, resuming, &link)?;
+        let live = Live {
+            link,
+            welcomed,
+            registered: false,
+            draining: None,
+            last_heard: Instant::now(),
+        };
+        self.exchange(live, incoming, shutdown).await
+    }
+
+    /// What a welcomed Session starts with: the node's view of the attempts, no credits, and a registration
+    /// unless the node re-binds the one the responder has.
+    fn begin(&mut self, welcomed: &Welcomed, resuming: bool, link: &Link) -> Result<(), Ended> {
+        if welcomed.sdk_status() == wire::SdkStatus::Deprecated {
+            tracing::warn!("the node serves this sdk release only as deprecated");
+        }
+        self.previous = Some(PreviousSession {
+            id: welcomed.session_id().to_owned(),
+            resumable: welcomed.lists(RESUME),
+        });
+        self.credits.new_session();
+        for attempt in welcomed.gone() {
+            self.attempts.gone(attempt);
+        }
+        if !(resuming && welcomed.lists(RESUME)) {
+            self.reg_id = None;
+            link.send(frames::register(self.registration.to_wire(None)))?;
+        }
+        Ok(())
+    }
+
+    async fn exchange(
+        &mut self,
+        mut live: Live,
+        mut incoming: SessionFrames,
+        shutdown: &mut Shutdown,
+    ) -> Result<Infallible, Ended> {
+        let interval = live.welcomed.heartbeat_interval();
+        let mut beat = interval_at(Instant::now() + interval, interval);
+        beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let wake = self.attempts.progress_wake();
+        let mut authenticated_with = self.gateway.current_token().await.ok();
+        loop {
+            if live.draining.is_none()
+                && let Some(requested_at) = shutdown.requested_at()
+            {
+                live.link.send(frames::drain())?;
+                live.draining = Some(requested_at + self.registration.drain_timeout());
+            }
+            self.flush(&live)?;
+            if live.draining.is_some() && self.attempts.is_empty() {
+                return Err(self.finish(&live, Ok(())));
+            }
+            let progress_due = self.attempts.next_progress_due(Instant::now());
+            let drain_deadline = live.draining;
+            tokio::select! {
+                frame = next_frame(&mut incoming) => {
+                    live.last_heard = Instant::now();
+                    let served = Served::of(frame?).map_err(violated)?;
+                    self.handle(served, &mut live)?;
+                }
+                _finished = self.attempts.finish_next() => {}
+                _tick = beat.tick() => self.beat(&mut live, &mut authenticated_with).await?,
+                () = sleep_until(progress_due.unwrap_or_else(Instant::now)), if progress_due.is_some() => {}
+                () = wake.notified() => {}
+                () = shutdown.requested(), if live.draining.is_none() => {}
+                () = sleep_until(drain_deadline.unwrap_or_else(Instant::now)), if drain_deadline.is_some() => {
+                    self.attempts.stop_all_for_drain();
+                    let flushed = self.flush(&live);
+                    return Err(self.finish(&live, flushed));
+                }
+            }
+        }
+    }
+
+    /// Writes what is due: results, then the credits the capacity leaves free, then progress.
+    fn flush(&mut self, live: &Live) -> Result<(), Ended> {
+        let Some(reg_id) = self.reg_id.filter(|_| live.registered) else {
+            return Ok(());
+        };
+        for (attempt, reported) in self.attempts.due_results() {
+            live.link.send(frames::result(&attempt, &reported))?;
+        }
+        if live.draining.is_none() {
+            let in_flight = u32::try_from(self.attempts.len()).unwrap_or(u32::MAX);
+            if let Some(credits) = self.credits.next_grant(in_flight) {
+                live.link.send(frames::grant(reg_id, credits))?;
+            }
+        }
+        for (attempt, progress) in self.attempts.due_progress(Instant::now()) {
+            if live.takes_progress() {
+                live.link
+                    .send(frames::progress_heartbeat(&attempt, &progress))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The end of a drain: the registration is given up and the Session closed, unless writing failed.
+    fn finish(&self, live: &Live, written: Result<(), Ended>) -> Ended {
+        let deregistered = written.and_then(|()| match self.reg_id {
+            Some(reg_id) => live.link.send(frames::deregister(reg_id)),
+            None => Ok(()),
+        });
+        deregistered.err().unwrap_or(Ended::Drained)
+    }
+
+    async fn beat(
+        &mut self,
+        live: &mut Live,
+        authenticated_with: &mut Option<AccessToken>,
+    ) -> Result<(), Ended> {
+        let silent = live.last_heard.elapsed();
+        if silent >= live.welcomed.lease_ttl() {
+            return Err(Ended::Broken(Broken::Silent {
+                without_a_frame: silent,
+            }));
+        }
+        match self.gateway.current_token().await {
+            Ok(token) if authenticated_with.as_ref() != Some(&token) => {
+                live.link.send(frames::reauth(&token))?;
+                *authenticated_with = Some(token);
+            }
+            Ok(_still_fresh) => {}
+            Err(error) => tracing::warn!("the session could not be re-authenticated: {error}"),
+        }
+        self.attempts.retry_due();
+        live.link
+            .send(frames::heartbeat(&self.attempts.in_flight()))
+    }
+
+    fn handle(&mut self, served: Served, live: &mut Live) -> Result<(), Ended> {
+        match served {
+            Served::Welcome(_) => Err(violated(SessionViolation::WelcomeTwice)),
+            Served::Registered { reg_ref, reg_id } => {
+                if reg_ref == REG_REF {
+                    tracing::info!(group = %self.registration.group(), %reg_id, "the responder is registered");
+                    self.reg_id = Some(reg_id);
+                    live.registered = true;
+                    self.registered_in_last_session = true;
+                    self.attempts.resend_all();
+                } else {
+                    tracing::debug!(
+                        "the node registered `{reg_ref}`, which this responder never asked for"
+                    );
+                }
+                Ok(())
+            }
+            Served::RegisterFailed {
+                reason, violations, ..
+            } => Err(Ended::Failed(ServeError::RegistrationRefused {
+                reason,
+                violations,
+            })),
+            Served::Invocation(invoked) => self.invoked(*invoked),
+            Served::UnreadableInvocation(unreadable) => self.unreadable(unreadable),
+            Served::HeartbeatAck {
+                registrations,
+                attempts,
+            } => self.acked(&registrations, attempts),
+            Served::ResultAck {
+                attempt,
+                accepted,
+                retry,
+            } => {
+                match self
+                    .attempts
+                    .acknowledged(&attempt, Ack { accepted, retry })
+                {
+                    Acknowledged::Refused => tracing::info!(
+                        call_id = %attempt.call_id,
+                        "the node refused the result of an attempt for good"
+                    ),
+                    Acknowledged::Unknown => tracing::debug!(
+                        call_id = %attempt.call_id,
+                        "the node answered a result this responder holds none of"
+                    ),
+                    Acknowledged::Accepted | Acknowledged::SendAgain => {}
+                }
+                Ok(())
+            }
+            Served::Cancel { attempt, reason } => {
+                self.attempts
+                    .stop(&attempt, Cancelled::Requested { reason });
+                Ok(())
+            }
+            Served::ReAuthed => {
+                tracing::debug!("the node renewed the session's authentication");
+                Ok(())
+            }
+            Served::GoAway { reconnect_after } => Err(Ended::GoAway {
+                wait: reconnect_after.unwrap_or_default(),
+            }),
+        }
+    }
+
+    fn invoked(&mut self, invoked: Invoked) -> Result<(), Ended> {
+        self.credits
+            .invoked()
+            .map_err(|error| violated(SessionViolation::Credits(error)))?;
+        let attempt = invoked.details.attempt.clone();
+        let started = match self.handlers.get(&invoked.op) {
+            Some(handler) => self
+                .attempts
+                .start(invoked, handler.clone(), self.gateway.now()),
+            None => self.attempts.report_unrunnable(attempt, Failed::NoHandler),
+        };
+        if let Err(error) = started {
+            tracing::warn!("an invocation was ignored: {error}");
+        }
+        Ok(())
+    }
+
+    fn unreadable(&mut self, unreadable: UnreadableInvocation) -> Result<(), Ended> {
+        self.credits
+            .invoked()
+            .map_err(|error| violated(SessionViolation::Credits(error)))?;
+        if let Some(attempt) = unreadable.attempt {
+            if let Err(error) = self
+                .attempts
+                .report_unrunnable(attempt, Failed::UnreadableInvocation)
+            {
+                tracing::warn!("an invocation was ignored: {error}");
+            }
+        } else {
+            tracing::warn!("an invocation was dropped: {}", unreadable.fault);
+        }
+        Ok(())
+    }
+
+    fn acked(
+        &mut self,
+        registrations: &[(RegId, bool)],
+        attempts: Vec<(ostrel_proto::identifiers::AttemptRef, AttemptStatus)>,
+    ) -> Result<(), Ended> {
+        if registrations
+            .iter()
+            .any(|(reg_id, live)| !live && Some(*reg_id) == self.reg_id)
+        {
+            return Err(Ended::Broken(Broken::RegistrationLost));
+        }
+        for (attempt, status) in attempts {
+            match status {
+                AttemptStatus::Running => {}
+                AttemptStatus::CancelRequested { reason } => self
+                    .attempts
+                    .stop(&attempt, Cancelled::Requested { reason }),
+                AttemptStatus::Gone => self.attempts.gone(&attempt),
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 #[path = "session_test.rs"]
 mod session_test;

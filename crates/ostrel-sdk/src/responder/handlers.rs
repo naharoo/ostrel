@@ -1,3 +1,222 @@
+//! The handlers a responder serves: one function per op of one contract, and the contract they belong to.
+//!
+//! A generated stub builds [`Handlers`] from the handler trait a service's author implemented; nothing in
+//! here is meant to be written by hand.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use ostrel_proto::canonical_descriptor_set::{ContentHash, ContentHashError};
+use ostrel_proto::identifiers::{OpId, OpIdError};
+
+use crate::responder::ctx::Ctx;
+
+/// What a handler is running: its answer, once it has one.
+pub type HandlerFuture = Pin<Box<dyn Future<Output = Handled> + Send>>;
+
+type Run = Arc<dyn Fn(Ctx, Vec<u8>) -> HandlerFuture + Send + Sync>;
+
+/// How a handler ended, in the terms the wire speaks: bytes, since the runtime holds no codec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Handled {
+    /// The encoded response of the op.
+    Response(Vec<u8>),
+    /// An error the op declares.
+    Declared(DeclaredReply),
+    /// An error the op does not declare, such as a request that does not decode. `description` is for the
+    /// responder's own log: the node is told only that the handler failed with an error the op does not
+    /// declare.
+    Undeclared { description: String },
+}
+
+/// An error an op declares, as a handler reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredReply {
+    type_name: String,
+    payload: Vec<u8>,
+    retryable: bool,
+    message: String,
+}
+
+impl DeclaredReply {
+    /// The error of the protobuf type `type_name`, encoded as `payload`.
+    pub fn new(type_name: &str, payload: Vec<u8>) -> Self {
+        Self {
+            type_name: type_name.to_owned(),
+            payload,
+            retryable: false,
+            message: String::new(),
+        }
+    }
+
+    /// Vouches that the handler committed nothing, so the attempt may be tried again.
+    #[must_use]
+    pub fn retryable(mut self) -> Self {
+        self.retryable = true;
+        self
+    }
+
+    /// A human-readable message, which the node sanitizes before a caller sees it.
+    #[must_use]
+    pub fn with_message(mut self, message: String) -> Self {
+        self.message = message;
+        self
+    }
+
+    pub fn type_name(&self) -> &str {
+        &self.type_name
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    pub fn is_retryable(&self) -> bool {
+        self.retryable
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// The function that serves one op.
+#[derive(Clone)]
+pub struct Handler {
+    op: OpId,
+    run: Run,
+}
+
+impl std::fmt::Debug for Handler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handler")
+            .field("op", &self.op)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HandlersError {
+    #[error("`{op}` is no op id: {source}")]
+    OpUnreadable { op: String, source: OpIdError },
+    #[error("the content hash of the contract is unreadable: {source}")]
+    ContentHashUnreadable { source: ContentHashError },
+    #[error("no handler is given to serve")]
+    NoHandlers,
+    #[error("the op `{op}` has two handlers")]
+    OpHandledTwice { op: OpId },
+    #[error("the handlers belong to two contracts, `{ours}` and `{theirs}`")]
+    DifferentContracts {
+        ours: ContentHash,
+        theirs: ContentHash,
+    },
+}
+
+impl Handler {
+    /// The handler of the op named `op`, which `run` answers each invocation of.
+    pub fn of<Run>(op: &str, run: Run) -> Result<Self, HandlersError>
+    where
+        Run: Fn(Ctx, Vec<u8>) -> HandlerFuture + Send + Sync + 'static,
+    {
+        let op = op
+            .parse::<OpId>()
+            .map_err(|source| HandlersError::OpUnreadable {
+                op: op.to_owned(),
+                source,
+            })?;
+        Ok(Self {
+            op,
+            run: Arc::new(run),
+        })
+    }
+
+    pub fn op(&self) -> &OpId {
+        &self.op
+    }
+
+    pub(crate) fn call(self, ctx: Ctx, payload: Vec<u8>) -> HandlerFuture {
+        (self.run)(ctx, payload)
+    }
+}
+
+/// The handlers of the ops of one contract, with the contract they were generated from, which a registration
+/// names the ops of.
+#[derive(Debug, Clone)]
+pub struct Handlers {
+    descriptor_set: &'static [u8],
+    content_hash: ContentHash,
+    by_op: BTreeMap<OpId, Handler>,
+}
+
+impl Handlers {
+    /// The handlers of the contract whose canonical descriptor set is `descriptor_set` and whose content
+    /// hash is `content_hash`.
+    pub fn new(
+        descriptor_set: &'static [u8],
+        content_hash: &str,
+        handlers: Vec<Handler>,
+    ) -> Result<Self, HandlersError> {
+        let content_hash = content_hash
+            .parse::<ContentHash>()
+            .map_err(|source| HandlersError::ContentHashUnreadable { source })?;
+        if handlers.is_empty() {
+            return Err(HandlersError::NoHandlers);
+        }
+        let mut served = Self {
+            descriptor_set,
+            content_hash,
+            by_op: BTreeMap::new(),
+        };
+        for handler in handlers {
+            served.add(handler)?;
+        }
+        Ok(served)
+    }
+
+    /// The handlers of two services of one contract, served together.
+    pub fn and(mut self, other: Self) -> Result<Self, HandlersError> {
+        if self.content_hash != other.content_hash {
+            return Err(HandlersError::DifferentContracts {
+                ours: self.content_hash,
+                theirs: other.content_hash,
+            });
+        }
+        for handler in other.by_op.into_values() {
+            self.add(handler)?;
+        }
+        Ok(self)
+    }
+
+    fn add(&mut self, handler: Handler) -> Result<(), HandlersError> {
+        if self.by_op.contains_key(handler.op()) {
+            return Err(HandlersError::OpHandledTwice {
+                op: handler.op().clone(),
+            });
+        }
+        self.by_op.insert(handler.op().clone(), handler);
+        Ok(())
+    }
+
+    /// The ops that have a handler, in op id order.
+    pub fn ops(&self) -> impl Iterator<Item = &OpId> {
+        self.by_op.keys()
+    }
+
+    pub(crate) fn handler(&self, op: &OpId) -> Option<&Handler> {
+        self.by_op.get(op)
+    }
+
+    pub(crate) fn descriptor_set(&self) -> &'static [u8] {
+        self.descriptor_set
+    }
+
+    pub(crate) fn content_hash(&self) -> &ContentHash {
+        &self.content_hash
+    }
+}
+
 #[cfg(test)]
 #[path = "handlers_test.rs"]
 mod handlers_test;

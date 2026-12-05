@@ -1,3 +1,204 @@
+//! `ostrel.serve(...)`: the builder of a responder, and the loop that keeps it connected.
+
+use std::future::Future;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_proto::ostrel::gateway::v1::RejectReason;
+use tokio::time::sleep;
+use tonic::Code;
+
+use crate::gateway::{Gateway, RpcFailed, is_transient};
+use crate::responder::frames::SessionViolation;
+use crate::responder::handlers::Handlers;
+use crate::responder::registration::{Draft, Registration, RegistrationError};
+use crate::responder::session::{Broken, Ended, Opening, Responder, Shutdown};
+use crate::token::TokenError;
+
+/// Why a responder stopped serving.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ServeError {
+    #[error(transparent)]
+    Registration(#[from] RegistrationError),
+    #[error("the responder has no access token: {0}")]
+    NoToken(TokenError),
+    #[error("the node refused the session {code:?}: {message}")]
+    Refused { code: Code, message: String },
+    #[error(
+        "the node refused the registration {}: {}",
+        reason.as_str_name(),
+        violations.join(", ")
+    )]
+    RegistrationRefused {
+        reason: RejectReason,
+        violations: Vec<String>,
+    },
+    #[error("the node broke the session protocol: {0}")]
+    Violated(SessionViolation),
+}
+
+/// A responder that is built and not yet running: the handlers it serves, and the settings that can only
+/// narrow what the node sends it. Nothing is checked until it runs, and nothing is sent before it is.
+#[derive(Debug)]
+pub struct Serve {
+    gateway: Arc<Gateway>,
+    handlers: Handlers,
+    draft: Draft,
+}
+
+impl Serve {
+    pub(crate) fn new(gateway: Arc<Gateway>, handlers: Handlers) -> Self {
+        Self {
+            gateway,
+            handlers,
+            draft: Draft::default(),
+        }
+    }
+
+    /// The group the responder serves in.
+    #[must_use]
+    pub fn group(mut self, group: &str) -> Self {
+        self.draft.group = Some(group.to_owned());
+        self
+    }
+
+    /// Serves only these ops of the handlers, instead of all of them.
+    #[must_use]
+    pub fn only(mut self, ops: &[&str]) -> Self {
+        self.draft.only = Some(ops.iter().map(|op| (*op).to_owned()).collect());
+        self
+    }
+
+    /// How many invocations the responder takes on at once.
+    #[must_use]
+    pub fn capacity(mut self, capacity: u32) -> Self {
+        self.draft.capacity = Some(capacity);
+        self
+    }
+
+    /// How long a responder that shuts down waits for its handlers before it stops them.
+    #[must_use]
+    pub fn drain_timeout(mut self, timeout: Duration) -> Self {
+        self.draft.drain_timeout = timeout;
+        self
+    }
+
+    /// One label the responder instance declares about itself, such as its `zone`.
+    #[must_use]
+    pub fn label(mut self, name: &str, value: &str) -> Self {
+        self.draft.labels.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Serves until a failure no other node would answer differently ends the responder.
+    pub async fn run(self) -> Result<(), ServeError> {
+        self.run_until(std::future::pending()).await
+    }
+
+    /// Serves until `shutdown` completes, then drains: the responder takes no more invocations, waits up to its
+    /// drain timeout for its handlers, gives up its registration and closes the session.
+    ///
+    /// A responder that lost its session keeps reconnecting, with the backoff of the sdk, and resumes where it
+    /// was.
+    pub async fn run_until(
+        self,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), ServeError> {
+        let registration = Registration::of(self.draft, &self.handlers)?;
+        let mut responder = Responder::new(Arc::clone(&self.gateway), registration, &self.handlers);
+        let mut shutdown = Shutdown::new(shutdown);
+        let mut failures = 0_u32;
+        loop {
+            if shutdown.requested_at().is_some() && !responder.has_attempts() {
+                return Ok(());
+            }
+            let Opening { hello, resuming } = responder.opening();
+            let opened = tokio::select! {
+                opened = self.gateway.session(hello) => opened,
+                () = shutdown.requested() => continue,
+            };
+            let ended = match opened {
+                Ok(stream) => {
+                    responder
+                        .serve_session(stream, resuming, &mut shutdown)
+                        .await
+                }
+                Err(failed) => {
+                    transient(failed)?;
+                    backoff(&self.gateway, &mut failures, &mut shutdown).await;
+                    continue;
+                }
+            };
+            match ended {
+                Ended::Drained => return Ok(()),
+                Ended::Failed(error) => return Err(error),
+                Ended::GoAway { wait } => {
+                    failures = 0;
+                    pause(wait, &mut shutdown).await;
+                }
+                Ended::Broken(broken) => {
+                    if responder.was_registered() {
+                        failures = 0;
+                    }
+                    tracing::info!("the responder reconnects: {broken}");
+                    match broken {
+                        Broken::Rpc {
+                            code: Code::Unauthenticated,
+                            ..
+                        } => self.gateway.renew_token(),
+                        Broken::Rpc { code, message } if !is_transient(code) => {
+                            return Err(ServeError::Refused { code, message });
+                        }
+                        Broken::Rpc { .. }
+                        | Broken::Closed
+                        | Broken::Silent { .. }
+                        | Broken::Stalled
+                        | Broken::RegistrationLost => {}
+                    }
+                    backoff(&self.gateway, &mut failures, &mut shutdown).await;
+                }
+            }
+        }
+    }
+}
+
+/// Whether a session that could not be opened is worth opening again, which only what no other attempt would
+/// change is not.
+fn transient(failed: RpcFailed) -> Result<(), ServeError> {
+    match failed {
+        RpcFailed::Refused { code, message } if is_transient(code) => {
+            tracing::info!("the node refused the session {code:?}: {message}");
+            Ok(())
+        }
+        RpcFailed::Refused { code, message } => Err(ServeError::Refused { code, message }),
+        RpcFailed::NoToken(cause) if cause.is_transient() => {
+            tracing::info!("the responder has no access token yet: {cause}");
+            Ok(())
+        }
+        RpcFailed::NoToken(cause) => Err(ServeError::NoToken(cause)),
+        RpcFailed::Violated(violation) => Err(ServeError::Refused {
+            code: Code::Internal,
+            message: violation.to_string(),
+        }),
+    }
+}
+
+/// Waits the window the backoff draws for one more consecutive failure.
+async fn backoff(gateway: &Gateway, failures: &mut u32, shutdown: &mut Shutdown) {
+    *failures = failures.saturating_add(1);
+    let failed = NonZeroU32::new(*failures).unwrap_or(NonZeroU32::MIN);
+    pause(gateway.backoff().after(failed), shutdown).await;
+}
+
+/// Waits, until a shutdown is requested if that comes first.
+async fn pause(wait: Duration, shutdown: &mut Shutdown) {
+    tokio::select! {
+        () = sleep(wait) => {}
+        () = shutdown.requested() => {}
+    }
+}
+
 #[cfg(test)]
 #[path = "serve_test.rs"]
 mod serve_test;

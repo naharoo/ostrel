@@ -16,7 +16,7 @@ reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["fs", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "macros", "rt", "sync", "time"] }
 tonic = { workspace = true, features = ["channel", "codegen", "tls-native-roots", "tls-ring"] }
 tracing = { workspace = true }
 uuid = { workspace = true }

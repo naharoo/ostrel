@@ -45,7 +45,8 @@ pub use crate::call::{
     MetadataName, MetadataNameError, UserToken, UserTokenError,
 };
 pub use crate::client::{
-    Attachment, CAPABILITIES, Client, ClientError, SDK_NAME, SDK_VERSION, StatusRead,
+    Attachment, CAPABILITIES, Client, ClientError, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION,
+    StatusRead,
 };
 pub use crate::config::{
     AuthMethod, ClientId, ClientIdError, ClientSecret, ClientSecretError, Config, ConfigError,
@@ -58,6 +59,14 @@ pub use crate::outcome::{
     CallError, Code, Completion, DeclaredError, Executed, Failure, Interruption, OutcomeCode,
     ProtocolViolation, RejectReason, ServerFrameKind, StreamBroken,
 };
+pub use crate::responder::ctx::{Cancelled, Ctx, ForwardedToken, Identity, ProgressError};
+pub use crate::responder::frames::SessionViolation;
+pub use crate::responder::handlers::{
+    DeclaredReply, Handled, Handler, HandlerFuture, Handlers, HandlersError,
+};
+pub use crate::responder::labels::{InstanceLabels, InstanceLabelsError};
+pub use crate::responder::registration::RegistrationError;
+pub use crate::responder::serve::{Serve, ServeError};
 pub use crate::snapshot::{CallSnapshot, CallState};
 pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;

@@ -53,7 +53,7 @@ fn due(attempts: &mut Attempts) -> Vec<(AttemptRef, Reported)> {
 async fn nothing_finishes(attempts: &mut Attempts) {
     tokio::select! {
         finished = attempts.finish_next() => panic!("an attempt finished: {finished:?}"),
-        () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        () = sleep(Duration::from_secs(1)) => {}
     }
 }
 
@@ -104,7 +104,7 @@ async fn waiting_for_an_attempt_to_finish_waits_while_none_runs() {
 
     tokio::select! {
         finished = attempts.finish_next() => panic!("nothing runs, yet {finished:?} finished"),
-        () = tokio::time::sleep(Duration::from_secs(3600)) => {}
+        () = sleep(Duration::from_secs(3600)) => {}
     }
 }
 
@@ -320,16 +320,16 @@ async fn an_attempt_the_node_says_is_gone_stops_its_handler_and_drops_the_result
 async fn the_handler_of_an_attempt_that_is_gone_is_told_why_it_was_stopped() {
     let mut attempts = Attempts::new();
     let sees = Arc::new(Mutex::new(None));
-    let seen = Arc::clone(&sees);
+    let cell = Arc::clone(&sees);
     started(
         &mut attempts,
         CALL,
         1,
         handler(CREATE, move |ctx, _payload| {
-            let seen = Arc::clone(&seen);
+            let cell = Arc::clone(&cell);
             async move {
                 let why = ctx.cancelled().await;
-                *seen.lock().expect("the test's own cell") = Some(why);
+                *cell.lock().expect("the test's own cell") = Some(why);
                 Handled::Response(Vec::new())
             }
         }),
@@ -447,15 +447,15 @@ async fn a_handler_is_told_its_deadline_passed_when_it_does_and_not_before() {
             }
         }),
     );
-    let remaining = Duration::from_secs(DEADLINE - NOW);
+    let a_second = Duration::from_secs(1);
 
-    advance(remaining - Duration::from_secs(1)).await;
+    advance(Duration::from_secs(DEADLINE - NOW - 1)).await;
     tokio::task::yield_now().await;
     assert!(
         !stopped.load(Ordering::SeqCst),
         "the deadline is not here yet"
     );
-    advance(Duration::from_secs(1)).await;
+    advance(a_second).await;
     attempts.finish_next().await;
 
     assert!(stopped.load(Ordering::SeqCst), "the deadline passed");
