@@ -467,8 +467,6 @@ async fn a_dev_control_port_accepts_any_bearer_token_and_refuses_a_request_with_
     Ok(())
 }
 
-// What `serve` runs must not be able to become any of the above.
-
 const P256_D: &str = "vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc";
 const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
 const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
@@ -590,32 +588,82 @@ async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
     Ok(())
 }
 
+fn file(relative: &str, text: &str) -> (String, String) {
+    (relative.to_owned(), text.to_owned())
+}
+
 #[test]
-fn the_permissive_constructors_are_named_nowhere_outside_the_dev_module() -> Ok {
-    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut offenders = Vec::new();
-    let mut directories = vec![sources.clone()];
-    while let Some(directory) = directories.pop() {
-        for entry in std::fs::read_dir(&directory)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                directories.push(path);
-                continue;
-            }
-            let relative = path.strip_prefix(&sources)?.display().to_string();
-            let is_test = relative.ends_with("_test.rs");
-            if relative.starts_with("dev/") || relative.starts_with("dev\\") || is_test {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path)?;
-            for permissive in ["open_to_anyone", "allow_all"] {
-                if text.contains(permissive) {
-                    offenders.push(format!("{relative}: {permissive}"));
-                }
-            }
+fn a_permissive_constructor_named_in_any_crate_outside_the_dev_module_is_an_offender() {
+    let files = [
+        file("ostrel/src/node/mod.rs", "ClientAuth::open_to_anyone(t)"),
+        file("ostrel-core/src/admission.rs", "AuthzDefaults::allow_all()"),
+        file("ostrel-edge-grpc/src/lib.rs", "nothing permissive"),
+    ];
+
+    assert_eq!(
+        offenders_of(&files),
+        vec![
+            "ostrel/src/node/mod.rs: open_to_anyone".to_owned(),
+            "ostrel-core/src/admission.rs: allow_all".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn the_defining_modules_the_dev_module_and_test_code_may_name_the_permissive_constructors() {
+    let files = [
+        file("ostrel-auth/src/client/client_auth.rs", "fn open_to_anyone"),
+        file("ostrel-auth/src/control/auth.rs", "fn open_to_anyone"),
+        file("ostrel-config/src/schema/auth.rs", "fn allow_all"),
+        file("ostrel/src/dev/auth.rs", "ClientAuth::open_to_anyone(t)"),
+        file("ostrel-auth/src/authz/rule_test.rs", "allow_all()"),
+        file("ostrel-core/src/test_support.rs", "open_to_anyone(t)"),
+        file("ostrel-core/src/test_support/auth.rs", "open_to_anyone(t)"),
+    ];
+
+    assert_eq!(offenders_of(&files), Vec::<String>::new());
+}
+
+#[test]
+fn the_embedded_entry_point_is_named_only_by_the_node_and_the_testkit() {
+    let files = [
+        file("ostrel/src/node/start.rs", "Start::Embedded { embedding }"),
+        file(
+            "ostrel-testkit/src/node.rs",
+            "use ostrel::node::embedding::dev_embedded;",
+        ),
+        file(
+            "ostrel-sdk/src/lib.rs",
+            "use ostrel::node::embedding::dev_embedded;",
+        ),
+        file("ostrel-core/src/lib.rs", "dev_embedded(&settings)"),
+    ];
+
+    assert_eq!(
+        offenders_of(&files),
+        vec![
+            "ostrel-sdk/src/lib.rs: node::embedding".to_owned(),
+            "ostrel-sdk/src/lib.rs: dev_embedded".to_owned(),
+            "ostrel-core/src/lib.rs: dev_embedded".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn no_crate_names_a_permissive_constructor_or_the_embedded_entry_point_where_it_must_not() -> Ok {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for member in std::fs::read_dir(&crates)? {
+        let sources = member?.path().join("src");
+        if sources.is_dir() {
+            collect_sources(&crates, &sources, &mut files)?;
         }
     }
 
-    assert_eq!(offenders, Vec::<String>::new());
+    assert!(
+        files.iter().any(|(relative, _)| relative == "ostrel/src/dev/auth.rs"),
+        "the scan reaches the dev module"
+    );
+    assert_eq!(offenders_of(&files), Vec::<String>::new());
     Ok(())
 }
