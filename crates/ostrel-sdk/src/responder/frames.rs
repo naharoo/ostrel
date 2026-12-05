@@ -222,6 +222,8 @@ pub(crate) enum InvocationFault {
     NoDeadline,
     #[error("the deadline of the invocation is no point in time")]
     DeadlineNotATime,
+    #[error("the invocation names no client identity")]
+    NoClient,
 }
 
 /// How the node's frames fail to form a session a responder can serve.

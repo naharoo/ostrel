@@ -378,7 +378,6 @@ fn an_invocation_tells_the_handler_everything_the_node_knows_of_the_call() {
 fn an_invocation_with_no_key_no_user_no_token_and_no_payload_says_so() {
     let invocation = wire::Invocation {
         payload: None,
-        client: None,
         ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
     };
 
@@ -388,7 +387,21 @@ fn an_invocation_with_no_key_no_user_no_token_and_no_payload_says_so() {
     assert_eq!(invoked.details.idempotency_key, None);
     assert!(invoked.details.user.is_none());
     assert!(invoked.details.forwarded_token.is_none());
-    assert_eq!(invoked.details.client.id(), "");
+}
+
+#[test]
+fn an_invocation_that_names_no_client_is_unreadable() {
+    let without = unreadable(wire::Invocation {
+        client: None,
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+
+    assert_eq!(without.attempt, Some(attempt(CALL, 1)));
+    assert_eq!(without.fault, InvocationFault::NoClient);
+    assert_eq!(
+        without.fault.to_string(),
+        "the invocation names no client identity"
+    );
 }
 
 #[test]

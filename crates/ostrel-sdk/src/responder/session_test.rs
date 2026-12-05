@@ -1210,6 +1210,21 @@ async fn progress_waiting_for_a_registration_the_node_never_confirms_does_not_ke
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_registration_the_node_confirms_twice_sends_no_result_again() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    session.result().await;
+
+    session.send(registered("registration")).await;
+    settled().await;
+
+    assert_eq!(session.written(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_registration_the_responder_never_asked_for_is_ignored() {
     let (logs, _logging) = captured();
     let node = FakeNode::new();
