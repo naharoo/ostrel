@@ -1,6 +1,7 @@
 //! The binary as a process: what it prints, what it exits with, and that it drains on `SIGTERM`.
 
 use std::error::Error;
+use std::io::Read as _;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -127,21 +128,27 @@ auth:
         r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
     );
 
-    let mut node = Command::new(OSTREL)
-        .args(["--config", &path.display().to_string(), "serve"])
-        .env("OSTREL_SIGNING_KEYS", keys)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut node = RunningNode(
+        Command::new(OSTREL)
+            .args(["--config", &path.display().to_string(), "serve"])
+            .env("OSTREL_SIGNING_KEYS", keys)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
     let ready = ready_within(ops, Duration::from_secs(20));
     let signalled = Command::new("kill")
-        .args(["-TERM", &node.id().to_string()])
+        .args(["-TERM", &node.0.id().to_string()])
         .status()?;
-    let exit = node.wait()?;
+    let exit = exit_within(&mut node.0, Duration::from_secs(60))?;
 
     assert!(ready, "the node never became ready");
     assert!(signalled.success(), "the node was sent SIGTERM");
-    assert_eq!(exit.code(), Some(0), "a node that drained exits zero");
+    assert_eq!(
+        exit.map(|status| status.code()),
+        Some(Some(0)),
+        "a node that drained exits zero, and in time"
+    );
     Ok(())
 }
 
@@ -170,21 +177,32 @@ ops:
     );
     let path = config_file("binary-dev", &yaml)?;
 
-    let node = Command::new(OSTREL)
-        .args(["--config", &path.display().to_string(), "dev"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut node = RunningNode(
+        Command::new(OSTREL)
+            .args(["--config", &path.display().to_string(), "dev"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?,
+    );
     let ready = ready_within(ops, Duration::from_secs(20));
     let signalled = Command::new("kill")
-        .args(["-TERM", &node.id().to_string()])
+        .args(["-TERM", &node.0.id().to_string()])
         .status()?;
-    let ran = node.wait_with_output()?;
+    let exit = exit_within(&mut node.0, Duration::from_secs(60))?;
 
     assert!(ready, "the node never became ready");
     assert!(signalled.success(), "the node was sent SIGTERM");
-    assert_eq!(ran.status.code(), Some(0), "a node that drained exits zero");
-    let stderr = String::from_utf8(ran.stderr)?;
+    assert_eq!(
+        exit.map(|status| status.code()),
+        Some(Some(0)),
+        "a node that drained exits zero, and in time"
+    );
+    let mut stderr = String::new();
+    node.0
+        .stderr
+        .take()
+        .ok_or("the node's stderr was piped")?
+        .read_to_string(&mut stderr)?;
     let banner = ostrel::dev::banner::text(&ostrel::dev::settings::DevSettings::from_file(&path)?);
     assert!(
         stderr.starts_with(&banner),
