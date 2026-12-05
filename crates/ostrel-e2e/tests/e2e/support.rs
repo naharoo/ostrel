@@ -4,13 +4,15 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::metrics;
-use ostrel_e2e::node_config::Timing;
+use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::Jitter;
 use ostrel_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, CallStatus, CancelCall, Executed as WireExecuted, Final,
     GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome, OutcomeCode as WireCode,
@@ -343,4 +345,60 @@ pub(crate) async fn per_node(
         ));
     }
     Ok(values)
+}
+
+/// The first backoff of the retries of a [`retrying`] cluster: with equal jitter, the first retry waits at
+/// least half of it and less than all of it.
+pub(crate) const FIRST_BACKOFF: Duration = Duration::from_secs(10);
+/// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
+pub(crate) const LEASE_TTL: Duration = Duration::from_hours(3);
+/// The longest call of a [`retrying`] cluster.
+pub(crate) const LONGEST_CALL: Duration = Duration::from_hours(100);
+
+/// The retry the nodes of a [`retrying`] cluster apply: four attempts, a backoff of ten seconds doubling up to
+/// a minute with equal jitter, one redelivery, and a retry that prefers another responder.
+pub(crate) fn retry_policy() -> RetrySpec {
+    RetrySpec {
+        max_attempts: 4,
+        initial: FIRST_BACKOFF,
+        multiplier: 2,
+        max: Duration::from_mins(1),
+        jitter: Jitter::Equal,
+        max_redeliveries: Some(1),
+        prefer_different_responder: Some(true),
+    }
+}
+
+/// A cluster on a manual clock whose ops retry as `retry` says. `Orders/Create` retries on `NO_RESPONDERS`,
+/// `RESPONDER_LOST` and `RESPONDER_FAILED`, as its contract says; the ops of the other contracts retry on
+/// nothing.
+pub(crate) fn retrying(nodes: usize, retry: RetrySpec) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                op_timeout: Some(LONGEST_CALL),
+                retry: Some(retry),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        timing: Timing {
+            lease_ttl: LEASE_TTL,
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
+
+/// An `Orders/Create` call of `order_id`, which behaves as the order id scripts.
+pub(crate) fn create_call(order_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
+    let request = example_contract::pb::CreateOrderRequest {
+        order_id: order_id.to_owned(),
+        sku: "A-1".to_owned(),
+        quantity: 1,
+    };
+    Ok(Call::of(Orders::CREATE.parse()?, request.encode_to_vec())
+        .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
+        .timeout(CallTimeout::try_from(timeout)?))
 }

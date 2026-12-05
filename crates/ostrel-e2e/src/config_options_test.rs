@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use ostrel_auth::client::{ClientSecret, ClientSecretHash};
 use ostrel_config::{ByteSize, CelExpression, ClusterConfig, ConfigDuration};
+use ostrel_proto::ostrel::Jitter;
 
 use super::*;
 use crate::node_config::{CLIENT_ID, CLIENT_SECRET, CLIENT_SECRET_HASH, Extra, NodeConfig, Timing};
@@ -629,6 +630,174 @@ fn a_cached_result_size_of_zero_is_refused() {
         options.validate(&Timing::default()),
         Err(OptionsError::ZeroLimit {
             limit: "max_cached_result_bytes"
+        })
+    );
+}
+
+fn retrying() -> RetrySpec {
+    RetrySpec {
+        max_attempts: 4,
+        initial: Duration::from_secs(10),
+        multiplier: 2,
+        max: Duration::from_mins(1),
+        jitter: Jitter::Equal,
+        max_redeliveries: Some(1),
+        prefer_different_responder: Some(true),
+    }
+}
+
+#[test]
+fn a_cluster_with_no_retry_sets_none_of_its_policy_fields() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.retry.max_attempts, None);
+    assert_eq!(policy.max_redeliveries, None);
+}
+
+#[test]
+fn the_retry_a_scenario_sets_is_the_op_policy_default_of_the_config() {
+    let options = ConfigOptions {
+        retry: Some(retrying()),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.retry.max_attempts, Some(4));
+    assert_eq!(
+        policy.retry.backoff.initial,
+        Some(ConfigDuration::from_secs(10))
+    );
+    assert_eq!(policy.retry.backoff.multiplier, Some(2.0));
+    assert_eq!(
+        policy.retry.backoff.max,
+        Some(ConfigDuration::from_secs(60))
+    );
+    assert_eq!(policy.retry.backoff.jitter, Some(Jitter::Equal));
+    assert_eq!(policy.retry.prefer_different_responder, Some(true));
+    assert_eq!(policy.max_redeliveries, Some(1));
+}
+
+#[test]
+fn a_retry_names_no_retry_on_so_that_the_ops_of_a_probe_are_never_retried() {
+    let options = ConfigOptions {
+        retry: Some(retrying()),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert!(policy.retry.retry_on.is_empty());
+}
+
+#[test]
+fn a_retry_that_leaves_the_optional_fields_unset_leaves_them_to_the_config() {
+    let options = ConfigOptions {
+        retry: Some(RetrySpec {
+            max_redeliveries: None,
+            prefer_different_responder: None,
+            ..retrying()
+        }),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.max_redeliveries, None);
+    assert_eq!(policy.retry.prefer_different_responder, None);
+}
+
+#[test]
+fn a_retry_beside_the_other_defaults_keeps_them() {
+    let options = ConfigOptions {
+        retry: Some(retrying()),
+        op_timeout: Some(Duration::from_mins(31)),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.timeout, Some(ConfigDuration::from_secs(31 * 60)));
+    assert_eq!(policy.retry.max_attempts, Some(4));
+}
+
+#[test]
+fn a_valid_retry_is_accepted() {
+    let options = ConfigOptions {
+        retry: Some(retrying()),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(options.validate(&Timing::default()), Ok(()));
+}
+
+#[test]
+fn a_retry_with_no_attempt_is_refused() {
+    let options = ConfigOptions {
+        retry: Some(RetrySpec {
+            max_attempts: 0,
+            ..retrying()
+        }),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::RetryWithoutAttempts)
+    );
+}
+
+#[test]
+fn a_backoff_that_starts_at_no_time_at_all_is_refused() {
+    let options = ConfigOptions {
+        retry: Some(RetrySpec {
+            initial: Duration::ZERO,
+            ..retrying()
+        }),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroInterval {
+            name: "retry_backoff_initial"
+        })
+    );
+}
+
+#[test]
+fn a_backoff_multiplier_below_one_is_refused() {
+    let options = ConfigOptions {
+        retry: Some(RetrySpec {
+            multiplier: 0,
+            ..retrying()
+        }),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::BackoffMultiplierBelowOne)
+    );
+}
+
+#[test]
+fn a_backoff_that_ends_before_it_starts_is_refused() {
+    let options = ConfigOptions {
+        retry: Some(RetrySpec {
+            max: Duration::from_secs(5),
+            ..retrying()
+        }),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::BackoffEndsBeforeItStarts {
+            initial: Duration::from_secs(10),
+            max: Duration::from_secs(5)
         })
     );
 }

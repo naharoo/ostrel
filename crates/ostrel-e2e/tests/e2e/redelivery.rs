@@ -5,24 +5,16 @@ use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
-use ostrel_sdk::{Call, CallTimeout, Completion};
-use ostrel_testkit::example_contract::{Orders, pb};
+use ostrel_sdk::Completion;
+use ostrel_testkit::example_contract::pb;
+use ostrel_e2e::wait::until;
+use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
 use prost::Message as _;
 
 use crate::support::{
-    LONG_CALL, Test, accepted, cluster_with, options, outcome_of, recorded, triple,
+    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
+    options, outcome_of, recorded, retrying, retry_policy, triple,
 };
-
-fn create_call(order_id: &str) -> Result<Call, Box<dyn std::error::Error>> {
-    let request = pb::CreateOrderRequest {
-        order_id: order_id.to_owned(),
-        sku: "A-1".to_owned(),
-        quantity: 1,
-    };
-    Ok(Call::of(Orders::CREATE.parse()?, request.encode_to_vec())
-        .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
-        .timeout(CallTimeout::try_from(LONG_CALL)?))
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_ok_with_two_attempts()
@@ -32,7 +24,7 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("redelivered");
-    let handle = accepted(&caller, create_call(&order)?).await?;
+    let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
     let started = format!("started {order}");
     lost.event("the first attempt starting", &started, GRACE)
@@ -68,5 +60,67 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     assert_eq!(ended.attempts, 2);
     assert_eq!(lost.count(&started), 1);
     assert_eq!(standby.count(&started), 1);
+    Ok(())
+}
+
+async fn until_backing_off(
+    cluster: &ostrel_e2e::cluster::Cluster,
+    call_id: ostrel_proto::identifiers::CallId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    until("the call backing off", GRACE, || async {
+        let status = recorded(cluster, 0, call_id).await.ok()?;
+        (status.state() == WireState::Backoff).then_some(())
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_attempt() -> Test {
+    let cluster = cluster_with(retrying(3, retry_policy())).await?;
+    let mut first = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("exhausted");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL / 2)?).await?;
+    let call_id = handle.call_id();
+    first.event("the first attempt starting", &started, GRACE).await?;
+
+    first.kill().await?;
+    cluster.advance_clock(LEASE_TTL + Duration::from_secs(1)).await?;
+    let mut second = cluster.responder(1, "warehouse", 1)?;
+    second
+        .event("the redelivered attempt starting", &started, GRACE)
+        .await?;
+    second.kill().await?;
+    cluster.advance_clock(LEASE_TTL + Duration::from_secs(1)).await?;
+    until_backing_off(&cluster, call_id).await?;
+    let mut third = cluster.responder(2, "warehouse", 1)?;
+    cluster.until_serving(&caller).await?;
+    let waiting = recorded(&cluster, 0, call_id).await?;
+    let started_while_waiting = third.count(&started);
+    cluster.advance_clock(FIRST_BACKOFF).await?;
+    third
+        .event("the retry starting", &started, GRACE)
+        .await?;
+    third.release("held").await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(waiting.state(), WireState::Backoff);
+    assert_eq!(started_while_waiting, 0);
+    assert_eq!(third.count(&started), 1);
+    let Completion::Response(payload) = completion else {
+        return Err(format!("the call was expected to answer: {completion:?}").into());
+    };
+    assert_eq!(
+        pb::CreateOrderResponse::decode(payload.as_slice())?.order_id,
+        order
+    );
+    let status = recorded(&cluster, 0, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 3);
+    assert_eq!((first.count(&started), second.count(&started)), (1, 1));
     Ok(())
 }

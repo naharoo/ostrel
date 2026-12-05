@@ -1,0 +1,257 @@
+//! A call whose attempt ended with an outcome its policy retries waits in backoff on the clock of the cluster,
+//! and its next attempt runs where the policy says. The backoff is read on the manual clock, and what ran is
+//! counted by what the handlers recorded.
+//!
+//! `Orders/Create` retries on `NO_RESPONDERS`, `RESPONDER_LOST` and `RESPONDER_FAILED`: a retryable declared
+//! error needs a handler that sets `retryable`, which the SDK cannot yet, so these scenarios use an absent
+//! responder (`NO_RESPONDERS`), a handler that panics (`RESPONDER_FAILED`) and a killed responder
+//! (`RESPONDER_LOST`).
+
+use std::error::Error;
+use std::time::Duration;
+
+use ostrel_e2e::cluster::Cluster;
+use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
+use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::warehouse::Behaviour;
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    CallHeader, CallState as WireState, Executed as WireExecuted, InvokeClientFrame,
+    InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
+};
+use ostrel_sdk::Completion;
+use ostrel_testkit::example_contract::{Orders, pb};
+use prost::Message as _;
+
+use crate::support::{
+    FIRST_BACKOFF, Test, accepted, accepted_call_id, cluster_with, create_call, final_of,
+    outcome_of, recorded, retry_policy, retrying, triple,
+};
+
+/// The least the first retry waits: the equal jitter keeps half of the backoff.
+const LOWEST_FIRST_BACKOFF: Duration = Duration::from_secs(5);
+
+async fn state_of(cluster: &Cluster, call_id: CallId) -> Result<WireState, Box<dyn Error>> {
+    Ok(recorded(cluster, 0, call_id).await?.state())
+}
+
+async fn until_in(
+    cluster: &Cluster,
+    call_id: CallId,
+    wanted: WireState,
+) -> Result<(), Box<dyn Error>> {
+    until("the call reaching its state", GRACE, || async {
+        (state_of(cluster, call_id).await.ok()? == wanted).then_some(())
+    })
+    .await?;
+    Ok(())
+}
+
+struct RawCall {
+    _client: RawClient,
+    stream: RawStream<InvokeClientFrame, InvokeServerFrame>,
+    call_id: CallId,
+}
+
+/// Sends an `Orders/Create` of `order_id` the way a raw caller does, with `max_attempts` of its header, and
+/// answers once the node accepted it.
+async fn raw_create(
+    cluster: &Cluster,
+    order_id: &str,
+    max_attempts: u32,
+    timeout: Duration,
+) -> Result<RawCall, Box<dyn Error>> {
+    let client = cluster.raw_client(0).await?;
+    let mut stream = client.invoke();
+    let request = pb::CreateOrderRequest {
+        order_id: order_id.to_owned(),
+        sku: "A-1".to_owned(),
+        quantity: 1,
+    };
+    let header = CallHeader {
+        max_attempts,
+        timeout: Some(prost_types::Duration::try_from(timeout)?),
+        type_name: "acme.orders.v1.CreateOrderRequest".to_owned(),
+        ..call_header(Orders::CREATE, request.encode_to_vec())
+    };
+    stream
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Header(header)),
+        })
+        .await?;
+    let call_id = accepted_call_id(&mut stream).await?;
+    Ok(RawCall {
+        _client: client,
+        stream,
+        call_id,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_and_is_dispatched_by_the_upper()
+-> Test {
+    let cluster = cluster_with(retrying(3, retry_policy())).await?;
+    let caller = cluster.client(0).await?;
+    let order = Behaviour::Answer.order_id("backoff");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, create_call(&order, crate::support::LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    until_in(&cluster, call_id, WireState::Backoff).await?;
+    let responder = cluster.responder(1, "warehouse", 1)?;
+    cluster.until_serving(&caller).await?;
+
+    cluster
+        .advance_clock(LOWEST_FIRST_BACKOFF - Duration::from_millis(1))
+        .await?;
+    let before_the_lower_bound = state_of(&cluster, call_id).await?;
+    let started_before = responder.count(&started);
+    cluster
+        .advance_clock(FIRST_BACKOFF - LOWEST_FIRST_BACKOFF + Duration::from_millis(1))
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(before_the_lower_bound, WireState::Backoff);
+    assert_eq!(started_before, 0);
+    assert!(matches!(completion, Completion::Response(_)), "{completion:?}");
+    let status = recorded(&cluster, 2, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 2);
+    assert_eq!(responder.count(&started), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcome_of_the_last_attempt()
+-> Test {
+    let cluster = cluster_with(retrying(
+        1,
+        ostrel_e2e::config_options::RetrySpec {
+            prefer_different_responder: Some(false),
+            ..retry_policy()
+        },
+    ))
+    .await?;
+    let responder = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Panic("always".to_owned()).order_id("budget");
+    let started = format!("started {order}");
+    let mut call = raw_create(&cluster, &order, 2, crate::support::LONG_CALL).await?;
+    until_in(&cluster, call.call_id, WireState::Backoff).await?;
+
+    cluster.advance_clock(FIRST_BACKOFF).await?;
+    final_of(&mut call.stream).await?;
+
+    let status = recorded(&cluster, 0, call.call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(
+        triple(ended),
+        (WireCode::ResponderFailed, WireExecuted::Unknown, "")
+    );
+    assert_eq!(ended.attempts, 2);
+    assert_eq!(responder.count(&started), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_calls_failure_whose_retry_could_not_finish_before_the_deadline_is_final_at_once() -> Test {
+    let cluster = cluster_with(retrying(1, retry_policy())).await?;
+    let mut call = raw_create(
+        &cluster,
+        &Behaviour::Answer.order_id("headroom"),
+        0,
+        Duration::from_secs(5),
+    )
+    .await?;
+
+    final_of(&mut call.stream).await?;
+
+    let status = recorded(&cluster, 0, call.call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(
+        triple(ended),
+        (WireCode::NoResponders, WireExecuted::No, "")
+    );
+    assert_eq!(ended.attempts, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_allows_one_attempt_ends_its_call_at_the_first_failure_whatever_the_policy_allows()
+-> Test {
+    let cluster = cluster_with(retrying(1, retry_policy())).await?;
+    let mut call = raw_create(
+        &cluster,
+        &Behaviour::Answer.order_id("one-attempt"),
+        1,
+        crate::support::LONG_CALL,
+    )
+    .await?;
+
+    final_of(&mut call.stream).await?;
+
+    let status = recorded(&cluster, 0, call.call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(
+        triple(ended),
+        (WireCode::NoResponders, WireExecuted::No, "")
+    );
+    assert_eq!(ended.attempts, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_that_prefers_another_responder_runs_there_and_not_where_the_first_attempt_failed()
+-> Test {
+    let cluster = cluster_with(retrying(1, retry_policy())).await?;
+    let first = cluster.responder(0, "warehouse", 1)?;
+    let second = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::PanicOnFirstAttempt("first".to_owned()).order_id("elsewhere");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, create_call(&order, crate::support::LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    until_in(&cluster, call_id, WireState::Backoff).await?;
+
+    cluster.advance_clock(FIRST_BACKOFF).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert!(matches!(completion, Completion::Response(_)), "{completion:?}");
+    let status = recorded(&cluster, 0, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 2);
+    assert_eq!((first.count(&started), second.count(&started)), (1, 1));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_once_the_avoid_window_has_passed()
+-> Test {
+    let cluster = cluster_with(retrying(1, retry_policy())).await?;
+    let responder = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::PanicOnFirstAttempt("only".to_owned()).order_id("alone");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, create_call(&order, crate::support::LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    until_in(&cluster, call_id, WireState::Backoff).await?;
+
+    cluster.advance_clock(FIRST_BACKOFF).await?;
+    until_in(&cluster, call_id, WireState::Queued).await?;
+    let started_inside_the_window = responder.count(&started);
+    cluster.advance_clock(Duration::from_secs(1)).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(started_inside_the_window, 1);
+    assert!(matches!(completion, Completion::Response(_)), "{completion:?}");
+    let status = recorded(&cluster, 0, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 2);
+    assert_eq!(responder.count(&started), 2);
+    Ok(())
+}

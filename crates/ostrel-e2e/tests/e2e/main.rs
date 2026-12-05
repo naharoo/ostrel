@@ -34,6 +34,7 @@ mod responder_drain;
 mod responders;
 mod result_replay;
 mod retention;
+mod retries;
 
 mod session;
 mod shipping;

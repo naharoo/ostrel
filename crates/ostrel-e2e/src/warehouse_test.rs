@@ -12,6 +12,7 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
         Behaviour::AfterCancelled("after".to_owned()),
         Behaviour::Gate("first".to_owned()),
         Behaviour::Panic("secret-marker".to_owned()),
+        Behaviour::PanicOnFirstAttempt("first-marker".to_owned()),
         Behaviour::DeclaredError,
         Behaviour::UndeclaredError,
         Behaviour::UndecodableReply,
@@ -104,4 +105,37 @@ fn a_parcel_that_scripts_a_failure_is_answered_with_an_error_the_handler_cannot_
 #[test]
 fn the_label_of_a_parcel_names_it() {
     assert_eq!(label_number("p-1"), "LBL-p-1");
+}
+
+#[test]
+fn a_handler_scripted_to_panic_on_its_first_attempt_panics_on_that_attempt_only() {
+    let behaviour = Behaviour::PanicOnFirstAttempt("m".to_owned());
+
+    assert_eq!(
+        [1, 2, 3].map(|attempt| behaviour.panics_on_attempt(attempt)),
+        [true, false, false]
+    );
+}
+
+#[test]
+fn a_handler_scripted_to_panic_panics_on_every_attempt() {
+    let behaviour = Behaviour::Panic("m".to_owned());
+
+    assert_eq!(
+        [1, 2, 3].map(|attempt| behaviour.panics_on_attempt(attempt)),
+        [true, true, true]
+    );
+}
+
+#[test]
+fn a_handler_scripted_to_answer_panics_on_no_attempt() {
+    assert!(!Behaviour::Answer.panics_on_attempt(1));
+}
+
+#[test]
+fn the_marker_of_a_panic_on_the_first_attempt_is_kept_whole() {
+    assert_eq!(
+        Behaviour::of("panic-first:a:b:c"),
+        Behaviour::PanicOnFirstAttempt("a".to_owned())
+    );
 }
