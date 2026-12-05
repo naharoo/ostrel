@@ -1,8 +1,6 @@
 //! A responder whose token endpoint is cut: the Session it holds expires, and a node that ends a renewed one
 //! twice ends the responder.
 
-use std::time::Duration;
-
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::proxy::Proxy;
