@@ -3,7 +3,9 @@ use std::num::NonZeroU32;
 
 use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
-use ostrel_backend::types::{Admission, AppErrorBlob, Capabilities, Made, NewCall};
+use ostrel_backend::types::{
+    Admission, AppErrorBlob, CallSelector, CancelRequest, CancelResult, Capabilities, Made, NewCall,
+};
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{GroupName, NodeId};
 use redis::AsyncCommands;
@@ -2280,4 +2282,103 @@ async fn a_redelivery_queues_the_next_attempt_and_the_dispatch_that_follows_a_re
             queue_expires_at.unix_micros()
         )]
     );
+}
+
+/// The attempt record of `call` as the scripts before the retry continuations wrote it: no `accepted_final`.
+async fn age_attempt_record(redis: &TestRedis, call: &NewCall, attempt: u32) {
+    let key = format!("test:call:{}", call.call_id);
+    let field = format!("att::{attempt}");
+    let json = hash_field(redis, &key, &field).await.unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&json).unwrap();
+    record.as_object_mut().unwrap().remove("accepted_final");
+    let _: () = redis
+        .admin()
+        .await
+        .hset(&key, &field, record.to_string())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_result_accepted_before_the_retry_continuations_replays_as_final() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
+    let attempt = run_call(&redis, &backend, &call).await;
+    let ok = || AttemptResult::Ok {
+        result: Bytes::from_static(b"order 42"),
+    };
+    backend.complete(&attempt, ok(), Next::Final).await.unwrap();
+    age_attempt_record(&redis, &call, 1).await;
+
+    let replay = backend.complete(&attempt, ok(), Next::Final).await.unwrap();
+
+    let Completion::Accepted { is_final, moved } = replay else {
+        panic!("an exact replay is accepted again: {replay:?}");
+    };
+    assert!(
+        is_final,
+        "a result accepted by the old scripts made its call final"
+    );
+    assert_eq!(moved.made, Made::Replay);
+}
+
+#[tokio::test]
+async fn a_call_dispatched_before_the_retry_continuations_counts_its_attempts_as_it_did() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let attempt = run_call(&redis, &backend, &call).await;
+    let key = format!("test:call:{}", call.call_id);
+    let _: () = redis.admin().await.hdel(&key, "br::begun").await.unwrap();
+    let retry_at = Ts::try_from(redis_time_micros(&redis).await + 2_000_000).unwrap();
+
+    backend
+        .complete(&attempt, retryable_failure(), Next::RetryAt(retry_at))
+        .await
+        .unwrap();
+    let cancelled = backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "stop".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let CancelResult::Finished { outcome, .. } = cancelled else {
+        panic!("a call in BACKOFF with no live attempt is finished by a cancel: {cancelled:?}");
+    };
+    assert_eq!(
+        outcome.attempts, 1,
+        "one attempt was made: the retry was never dispatched"
+    );
+}
+
+#[tokio::test]
+async fn a_call_queued_before_the_retry_continuations_completes_with_the_attempts_it_dispatched() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut call = sample_call();
+    call.record.policy.as_mut().unwrap().result_retention_ms = 900_000;
+    let attempt = run_call(&redis, &backend, &call).await;
+    let key = format!("test:call:{}", call.call_id);
+    let _: () = redis.admin().await.hdel(&key, "br::begun").await.unwrap();
+
+    backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    assert_eq!(record.outcome.map(|outcome| outcome.attempts), Some(1));
 }

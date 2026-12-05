@@ -1077,3 +1077,202 @@ pub async fn f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_sl
     .await?;
     Ok(())
 }
+
+fn no_responders() -> Outcome {
+    attempt_outcome(OutcomeCode::NoResponders, Executed::No)
+}
+
+pub async fn f162_a_pre_claim_failure_of_a_call_in_backoff_retries_again_or_waits_for_the_stopping_attempt<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    f162_with_the_stopping_attempt_untouched(factory).await?;
+    f162_ending_it_for_good_waits_for_the_stopping_attempt(factory).await
+}
+
+async fn f162_with_the_stopping_attempt_untouched<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let stopped = timed_out(&fixture, GRACE, MINUTE, Duration::from_secs(2)).await?;
+    let call_id = stopped.call_id();
+    let node_id = stopped.running.responder.node_id;
+    let again = later(stopped.retry_at, Duration::from_secs(3));
+    fixture.clock().set(stopped.retry_at)?;
+
+    assert_eq!(
+        backend
+            .resolve(super::retrying::of_call(
+                super::retrying::fail(OutcomeCode::NoResponders, ""),
+                call_id,
+                Next::RetryAt(again)
+            ))
+            .await?,
+        applied(
+            call_moved(CallState::Backoff, CallState::Backoff, None),
+            Vec::new()
+        ),
+        "a RetryDue that finds no usable group retries again while attempt 1 is still stopping"
+    );
+    assert_eq!(
+        standing(&branch_of(backend, &call_id).await?),
+        (CallState::Backoff, 3, 2, 0, None, None),
+        "the current attempt moved on to 3, two retries were counted, nothing is pending"
+    );
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&stopped.first(), node_id)])
+            .await?,
+        vec![AttemptState::CancelRequested {
+            reason: REASON.to_owned()
+        }],
+        "attempt 1 is untouched: stopping and live"
+    );
+    assert_eq!(claimed_of(backend, ExpiryKind::RetryDue).await?, Vec::new());
+    fixture.clock().set(again)?;
+    assert_eq!(
+        claimed_of(backend, ExpiryKind::RetryDue).await?,
+        retry_due_of(call_id),
+        "the RetryDue entry moved to the new time"
+    );
+    assert_eq!(
+        backend
+            .resolve(lost(
+                &stopped.first(),
+                Next::Redeliver {
+                    queue_expires_at: stopped.running.call.deadline
+                }
+            ))
+            .await?,
+        Transition::Stale,
+        "attempt 1's lease has not ended yet"
+    );
+    fixture
+        .clock()
+        .set(later(stopped.retry_at, ATTEMPT_LEASE_TTL))?;
+    assert!(matches!(
+        backend.resolve(lost(&stopped.first(), Next::Final)).await?,
+        Transition::Applied(_)
+    ));
+    assert_eq!(
+        standing(&branch_of(backend, &call_id).await?),
+        (CallState::Backoff, 3, 2, 0, None, None),
+        "the end of attempt 1 does not finalise or redeliver the call"
+    );
+    Ok(())
+}
+
+async fn f162_ending_it_for_good_waits_for_the_stopping_attempt<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let stopped = timed_out(&fixture, GRACE, MINUTE, Duration::from_secs(2)).await?;
+    let call_id = stopped.call_id();
+    let pending = call_outcome(call_id, OutcomeCode::NoResponders, Executed::Unknown, 1);
+
+    assert_eq!(
+        backend
+            .resolve(super::retrying::of_call(
+                super::retrying::fail(OutcomeCode::NoResponders, ""),
+                call_id,
+                Next::Final
+            ))
+            .await?,
+        applied(
+            call_moved(CallState::Backoff, CallState::Running, None),
+            Vec::new()
+        ),
+        "a final failure of a call in BACKOFF with a live stopping attempt keeps the call running"
+    );
+    assert_eq!(
+        standing(&branch_of(backend, &call_id).await?),
+        (CallState::Running, 2, 1, 0, Some(pending.clone()), None),
+        "it is the pending outcome"
+    );
+    assert_eq!(
+        entries_due_for(
+            &fixture,
+            call_id,
+            later(conformance_start(), Duration::from_secs(40))
+        )
+        .await?
+        .into_iter()
+        .map(|(kind, _)| kind)
+        .collect::<Vec<_>>(),
+        vec![ExpiryKind::AttemptLease, ExpiryKind::StopGrace],
+        "the RetryDue entry is gone"
+    );
+    assert!(matches!(
+        backend
+            .complete(&stopped.first(), AttemptResult::Cancelled, Next::Final)
+            .await?,
+        Completion::Accepted { is_final: true, .. }
+    ));
+    assert_eq!(
+        record_of(backend, &call_id).await?.outcome,
+        Some(pending),
+        "the call completes with it when the attempt ends"
+    );
+    Ok(())
+}
+
+pub async fn f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_and_changes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let beyond =
+        ostrel_proto::identifiers::Ts::try_from((1_i64 << 53) + 1).map_err(|_negative| {
+            ConformanceError::Setup {
+                what: "a time past the range is a time",
+            }
+        })?;
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = plain_call(backend).await?;
+    let running = super::retrying::run_leased(&fixture, call, super::retrying::SHORT_LEASE).await?;
+    let lease_ends = later(conformance_start(), super::retrying::SHORT_LEASE);
+    fixture.clock().set(lease_ends)?;
+    let before = record_of(backend, &running.call_id()).await?;
+
+    for next in [
+        Next::RetryAt(beyond),
+        Next::Redeliver {
+            queue_expires_at: beyond,
+        },
+    ] {
+        let completed = backend
+            .complete(&running.attempt(), app_error(true), next.clone())
+            .await;
+        assert!(
+            matches!(completed, Err(crate::BackendError::Invalid { .. })),
+            "complete with {next:?} is invalid: {completed:?}"
+        );
+        let resolved = backend
+            .resolve(lost(&running.attempt(), next.clone()))
+            .await;
+        assert!(
+            matches!(resolved, Err(crate::BackendError::Invalid { .. })),
+            "resolve with {next:?} is invalid: {resolved:?}"
+        );
+    }
+    let stopped = backend
+        .resolve(super::retrying::timed_out(
+            &running.attempt(),
+            Next::StopAndRetryAt(beyond),
+        ))
+        .await;
+    assert!(
+        matches!(stopped, Err(crate::BackendError::Invalid { .. })),
+        "StopAndRetryAt beyond the range is invalid: {stopped:?}"
+    );
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?,
+        before,
+        "nothing changed"
+    );
+    Ok(())
+}
