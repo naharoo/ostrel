@@ -1,7 +1,10 @@
 use std::ffi::OsString;
 use std::io;
+use std::time::Duration;
 
+use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_redis::LAYOUT_VERSION;
+use ostrel_proto::identifiers::Ts;
 use ostrel_config::{BackendConfig, BackendKind, ClusterConfig, SecretSource};
 
 use super::*;
@@ -177,5 +180,24 @@ async fn a_redis_backend_without_its_own_section_is_refused() {
     assert_eq!(
         error.to_string(),
         "`backend.kind` is redis but the `backend.redis` section is missing"
+    );
+}
+
+#[tokio::test]
+async fn a_memory_backend_opened_on_a_clock_reads_backend_time_from_it() {
+    let start = Ts::try_from(1_700_000_000_000_000_i64).expect("the start is a backend time");
+    let clock = Arc::new(ManualClock::new(start));
+
+    let opened = open_on(&memory(), &NOTHING, Arc::clone(&clock) as Arc<dyn Clock>)
+        .await
+        .expect("a memory backend opens");
+
+    assert_eq!(opened.backend.now().await.expect("it tells the time"), start);
+    clock
+        .advance(Duration::from_secs(90))
+        .expect("the clock moves forward");
+    assert_eq!(
+        opened.backend.now().await.expect("it tells the time"),
+        Ts::try_from(1_700_000_090_000_000_i64).expect("a backend time")
     );
 }

@@ -1,0 +1,135 @@
+//! A dev node a program runs inside itself: the ports it bound, which are the only way to reach it when it
+//! asked for free ones, the clock it reads, and that it lets its ports go when it stops.
+
+use std::error::Error;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel::dev::settings::DevSettings;
+use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
+use ostrel::node::serving::BindFailed;
+use ostrel::node::StartupAbort;
+use ostrel_backend::ManualClock;
+use ostrel_proto::identifiers::Ts;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+type Ok = Result<(), Box<dyn Error>>;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+struct Embedded {
+    ports: BoundPorts,
+    stop: oneshot::Sender<()>,
+    node: JoinHandle<Result<(), StartupAbort>>,
+}
+
+impl Embedded {
+    async fn start() -> Result<Self, Box<dyn Error>> {
+        let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+        let (embedding, bound) = Embedding::on(clock);
+        let (stop, stopped) = oneshot::channel::<()>();
+        let node = tokio::spawn(async move {
+            let settings = DevSettings::built_in().on_free_ports();
+            dev_embedded(&settings, embedding, async move {
+                let _asked = stopped.await;
+            })
+            .await
+        });
+        let ports = tokio::time::timeout(PATIENCE, bound)
+            .await
+            .map_err(|_stalled| "the node did not report its ports in time")??;
+        Ok(Self { ports, stop, node })
+    }
+
+    async fn stop(self) -> Result<Result<(), StartupAbort>, Box<dyn Error>> {
+        let _asked = self.stop.send(());
+        Ok(tokio::time::timeout(PATIENCE, self.node)
+            .await
+            .map_err(|_stalled| "the node did not stop in time")??)
+    }
+}
+
+fn accepting(address: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+}
+
+async fn readyz(address: SocketAddr) -> Result<(u16, String), Box<dyn Error>> {
+    let answer = reqwest::get(format!("http://{address}/readyz")).await?;
+    Ok((answer.status().as_u16(), answer.text().await?))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_embedded_node_serves_every_port_it_reports_on_loopback() -> Ok {
+    let node = Embedded::start().await?;
+    let ports = node.ports.clone();
+
+    let data = ports.listener("dev").ok_or("the dev listener is reported")?;
+    let control = ports.control.ok_or("the control port is reported")?;
+    assert_eq!(readyz(ports.ops).await?, (200, "ok".to_owned()));
+    for address in [data, control, ports.ops] {
+        assert!(address.ip().is_loopback(), "{address} is no loopback");
+        assert_ne!(address.port(), 0);
+        assert!(accepting(address), "{address} does not accept");
+    }
+    assert_eq!(node.stop().await?.map_err(|abort| abort.to_string()), Ok(()));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_embedded_nodes_at_once_take_different_ports() -> Ok {
+    let (first, second) = tokio::join!(Embedded::start(), Embedded::start());
+    let (first, second) = (first?, second?);
+
+    let taken = |node: &Embedded| {
+        [
+            node.ports.listener("dev"),
+            node.ports.control,
+            Some(node.ports.ops),
+        ]
+    };
+    for port in taken(&first) {
+        assert!(!taken(&second).contains(&port), "{port:?} is taken twice");
+    }
+    assert_eq!(readyz(first.ports.ops).await?, (200, "ok".to_owned()));
+    assert_eq!(readyz(second.ports.ops).await?, (200, "ok".to_owned()));
+    first.stop().await??;
+    second.stop().await??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_embedded_node_lets_its_ports_go() -> Ok {
+    let node = Embedded::start().await?;
+    let ports = node.ports.clone();
+    let data = ports.listener("dev").ok_or("the dev listener is reported")?;
+    let control = ports.control.ok_or("the control port is reported")?;
+
+    node.stop().await??;
+
+    for address in [data, control, ports.ops] {
+        assert!(!accepting(address), "{address} still accepts");
+        TcpListener::bind(address)?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_embedded_node_that_cannot_bind_a_port_aborts_and_reports_no_ports() -> Ok {
+    let taken = TcpListener::bind("127.0.0.1:0")?;
+    let busy = taken.local_addr()?;
+    let mut settings = DevSettings::built_in().on_free_ports();
+    settings.config.ops.bind = busy.to_string().parse()?;
+    let (embedding, bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));
+
+    let aborted = dev_embedded(&settings, embedding, std::future::pending()).await;
+
+    let Err(StartupAbort::Bind(BindFailed { address, source })) = aborted else {
+        return Err(format!("expected a bind failure, got {aborted:?}").into());
+    };
+    assert_eq!(address, busy.to_string());
+    assert_eq!(source.kind(), std::io::ErrorKind::AddrInUse);
+    assert!(bound.await.is_err(), "a node that never started reported its ports");
+    Ok(())
+}
