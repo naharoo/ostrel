@@ -464,13 +464,14 @@ impl Responder {
         match served {
             Served::Welcome(_) => Err(violated(SessionViolation::WelcomeTwice)),
             Served::Registered { reg_ref, reg_id } => {
+                let held_every_registration = self.registrations.all_confirmed();
                 if let Some(index) = self.registrations.confirm(&reg_ref, reg_id) {
                     tracing::info!(
                         group = ?self.registrations.group(index),
                         %reg_id,
                         "the responder is registered"
                     );
-                    if self.registrations.all_confirmed() {
+                    if !held_every_registration && self.registrations.all_confirmed() {
                         self.registered_in_last_session = true;
                         self.attempts.resend_all();
                     }
