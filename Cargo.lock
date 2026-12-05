@@ -2133,12 +2133,17 @@ dependencies = [
 name = "ostrel-testkit"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "ostrel",
+ "ostrel-backend",
  "ostrel-codegen",
  "ostrel-proto",
+ "ostrel-registry",
  "ostrel-sdk",
  "prost",
  "prost-build",
  "protox",
+ "thiserror",
  "tokio",
  "tonic",
 ]
