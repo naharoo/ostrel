@@ -1,4 +1,5 @@
 use std::fmt;
+use std::net::{IpAddr, Ipv6Addr};
 use std::str::FromStr;
 
 use serde::de::{self, Deserialize, Deserializer};
@@ -25,6 +26,23 @@ impl HostPort {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Whether the address reaches this machine only: `localhost` or a loopback IP literal. Any other host
+    /// name is not resolved, so it is not loopback, and neither is an IPv4-mapped IPv6 address.
+    pub fn is_loopback(&self) -> bool {
+        if self.host.eq_ignore_ascii_case("localhost") {
+            return true;
+        }
+        let literal = self
+            .host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .map_or_else(
+                || self.host.parse::<IpAddr>().ok(),
+                |host| host.parse::<Ipv6Addr>().ok().map(IpAddr::V6),
+            );
+        literal.is_some_and(|address| address.is_loopback())
     }
 }
 
