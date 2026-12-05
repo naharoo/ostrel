@@ -1,5 +1,6 @@
 //! The frames an open Session exchanges until it closes.
 
+use ostrel_core::call_log::CallLogContext;
 use ostrel_core::responders::{
     RegisterError, RegisterRefused, Registered, RegistrationError, RegistrationRequest,
     ReportedResult, ResultAck, Unauthenticated,
@@ -8,6 +9,7 @@ use ostrel_proto::identifiers::{AttemptRef, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tonic::Status;
+use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
@@ -305,14 +307,24 @@ async fn report(
     result: ReportedResult,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
-    let (session, recorded) = (service.responders.complete)(session, attempt.clone(), result).await;
-    let ack = match recorded {
-        Ok(()) => ResultAck::ACCEPTED,
-        Err(refused) => {
-            tracing::info!(reason = %refused, "a result a responder reported was not recorded");
-            refused.ack()
-        }
-    };
+    let (session, ack) = async {
+        let (session, recorded) =
+            (service.responders.complete)(session, attempt.clone(), result).await;
+        let ack = match recorded {
+            Ok(()) => ResultAck::ACCEPTED,
+            Err(refused) => {
+                tracing::info!(reason = %refused, "a result a responder reported was not recorded");
+                refused.ack()
+            }
+        };
+        (session, ack)
+    }
+    .instrument(
+        CallLogContext::of(attempt.call_id)
+            .attempt(attempt.attempt)
+            .span(),
+    )
+    .await;
     write(sink, vec![result_ack(&attempt, ack)], session).await
 }
 

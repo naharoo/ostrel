@@ -5,11 +5,13 @@ use std::time::Duration;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::Attached;
+use ostrel_core::call_log::CallLogContext;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, InvokeServerFrame, attach_client_frame,
 };
 use tonic::Status;
+use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
 use crate::gateway::accepted_call::{self, Request};
@@ -104,7 +106,13 @@ async fn wait(
             if sink.send(attached(&attachment)).await.is_err() {
                 return;
             }
-            accepted_call::serve(service, &party, attachment, frames, asked_of_attach, sink).await;
+            accepted_call::serve(service, &party, attachment, frames, asked_of_attach, sink)
+                .instrument(
+                    CallLogContext::of(call_id)
+                        .caller(&party.client.id, &party.tenant)
+                        .span(),
+                )
+                .await;
         }
         Err(refused) => sink.end_with(final_outcome(refused.outcome(), &[])).await,
     }

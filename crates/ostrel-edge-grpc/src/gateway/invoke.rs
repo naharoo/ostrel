@@ -3,10 +3,12 @@
 use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::attachments::Attachment;
+use ostrel_core::call_log::CallLogContext;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
 };
 use tonic::Status;
+use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
 use crate::gateway::accepted_call::{self, Request};
@@ -75,6 +77,7 @@ async fn converse(
     frames: ClientFrames<InvokeClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
+    let trace = header.trace.clone().unwrap_or_default();
     let admitted = match (service.calls.admit)(admission(service, authenticated, header)).await {
         Ok(admitted) => admitted,
         Err(refused) => return sink.end_with(final_outcome(refused.outcome(), &[])).await,
@@ -82,14 +85,20 @@ async fn converse(
     if sink.send(accepted(&admitted)).await.is_err() {
         return;
     }
+    let party = authenticated.caller();
+    let context = CallLogContext::of(admitted.call_id)
+        .op(&admitted.op)
+        .caller(&party.client.id, &party.tenant)
+        .trace(&trace);
     accepted_call::serve(
         service,
-        authenticated.caller(),
+        party,
         Attachment::of_caller(&admitted),
         frames,
         asked_of_invoke,
         sink,
     )
+    .instrument(context.span())
     .await;
 }
 
