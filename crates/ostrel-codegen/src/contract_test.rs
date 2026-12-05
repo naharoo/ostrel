@@ -110,6 +110,22 @@ service Quotes {
 }
 
 #[test]
+fn a_service_without_an_rpc_beside_one_with_an_rpc_generates_nothing() {
+    let contract = contract_of(
+        r"
+message M {}
+service Empty {}
+service Orders {
+  rpc Create(M) returns (M);
+}
+",
+    );
+
+    let services: Vec<&str> = contract.services().iter().map(Service::name).collect();
+    assert_eq!(services, ["Orders"]);
+}
+
+#[test]
 fn files_of_two_packages_are_two_contracts() {
     let error = Contract::of_request(&request_of(
         &[
