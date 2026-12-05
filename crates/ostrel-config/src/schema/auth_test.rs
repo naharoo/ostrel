@@ -20,6 +20,18 @@ fn authz_defaults_deny_call_and_serve() {
 }
 
 #[test]
+fn allow_all_authz_defaults_allow_every_call_serve_and_cancel() {
+    assert_eq!(
+        AuthzDefaults::allow_all(),
+        AuthzDefaults {
+            default_call: CelExpression::new("true"),
+            default_serve: CelExpression::new("true"),
+            default_cancel: CelExpression::new("true"),
+        }
+    );
+}
+
+#[test]
 fn authz_default_cancel_allows_the_creating_client_or_same_scope() {
     let authz: AuthzDefaults = parse_section("{}");
     assert_eq!(
