@@ -7,10 +7,15 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytes = { workspace = true }
+ostrel = { path = "../ostrel" }
+ostrel-backend = { path = "../ostrel-backend" }
 ostrel-proto = { path = "../ostrel-proto" }
+ostrel-registry = { path = "../ostrel-registry" }
 ostrel-sdk = { path = "../ostrel-sdk" }
 prost = { workspace = true }
-tokio = { workspace = true, features = ["sync"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "time"] }
