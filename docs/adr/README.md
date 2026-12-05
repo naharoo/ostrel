@@ -7,7 +7,7 @@ This directory records every product and implementation decision for Ostrel that
 ADRs use a lightweight MADR format; copy [template.md](template.md):
 
 - `# NNNN. Title`
-- `- Status: Proposed | Accepted | Superseded by [NNNN](…) | Amended by [NNNN](…)`
+- `- Status: Accepted | Proposed | Superseded by [NNNN](…) | Amended by [NNNN](…)`
 - `- Date: YYYY-MM-DD`
 - `## Context`, `## Decision`, `## Consequences`, and optionally `## Alternatives considered`.
 
@@ -17,6 +17,7 @@ File names are `NNNN-kebab-case-title.md`.
 
 - **Numbers** are four digits, assigned sequentially and never reused, even for rejected or withdrawn ADRs.
 - **One decision per ADR** from ADR 0020 onward.
+- **Merging accepts.** The pull request that adds an ADR is its approval: the author writes `Accepted` in that pull request, and merging it makes the ADR accepted, so no later pull request is needed to change its status. A reviewer who rejects the decision rejects the pull request. `Proposed` is only for an ADR that must stay open after its pull request merges, and its Context says why.
 - **Accepted ADRs are immutable.** The only allowed edit is appending an "Amended by" or "Superseded by" note to the Status line. To change a decision, write a new ADR that amends or supersedes it and link both ways.
 - **Founding ADRs 0001–0019** migrate the former product-owner decisions ledger (`DECISIONS.md`), one ADR per ledger section. They preserve the ledger item numbers L1–L138. These L-numbers are immutable identifiers referenced from the spec (for example "L67" or "L32/L33"); never renumber, reuse or drop them.
 - **Implementation-time choices** — where the spec is silent or marks something as a spec default [SD] — are recorded by implementers as new ADRs.
@@ -66,47 +67,47 @@ File names are `NNNN-kebab-case-title.md`.
 | [0039](0039-cancelled-broadcast-outcome.md) | Outcome of a cancelled Broadcast call | Accepted |
 | [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted |
 | [0041](0041-protobuf-compilation-and-internal-records.md) | Protobuf compilation and internal records | Accepted |
-| [0042](0042-identifier-and-value-formats.md) | Identifier and value formats | Proposed |
+| [0042](0042-identifier-and-value-formats.md) | Identifier and value formats | Accepted |
 | [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049; mirrored enums amended by 0054; secret resolution amended by 0056 |
 | [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted; amended by 0056 |
-| [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Proposed |
-| [0046](0046-backend-port-types.md) | Backend port types | Proposed; amended by 0052, 0055, 0066 |
+| [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Accepted |
+| [0046](0046-backend-port-types.md) | Backend port types | Accepted; amended by 0052, 0055, 0066 |
 | [0047](0047-config-structural-validation.md) | Config structural validation | Accepted; amended by 0054 |
-| [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Proposed; amended by 0054, 0056 and 0057 |
-| [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Proposed; amended by 0056 |
-| [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Proposed; amended by 0052 |
-| [0051](0051-client-auth-tokens-and-keys.md) | Client auth: tokens, keys and federation | Proposed |
-| [0052](0052-contracts-nodes-and-membership-in-the-backend.md) | Contracts, nodes and membership in the Backend | Proposed |
-| [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Proposed; amended by 0058, 0065 |
+| [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Accepted; amended by 0054, 0056 and 0057 |
+| [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Accepted; amended by 0056 |
+| [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Accepted; amended by 0052 |
+| [0051](0051-client-auth-tokens-and-keys.md) | Client auth: tokens, keys and federation | Accepted |
+| [0052](0052-contracts-nodes-and-membership-in-the-backend.md) | Contracts, nodes and membership in the Backend | Accepted |
+| [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Accepted; amended by 0058, 0065 |
 | [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |
-| [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Proposed; amended by 0059, 0066 |
-| [0056](0056-config-value-types-after-the-config-audit.md) | Config value types after the config audit | Proposed |
-| [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems, never-empty error lists and caps on unlimited values | Proposed |
-| [0058](0058-redis-contracts-nodes-and-membership.md) | Redis contracts, nodes and membership | Proposed; amended by 0069 |
-| [0059](0059-completion-resolution-progress-and-cancel-in-the-backend.md) | Completion, resolution, progress and cancel in the Backend | Proposed; amended by 0066 |
-| [0060](0060-semantic-rules.md) | Semantic rules: what they judge, where they point and how they report | Proposed |
-| [0061](0061-breaking-change-check-and-responder-compatibility.md) | Breaking-change check and responder compatibility | Proposed |
-| [0062](0062-authorization-decisions-and-tenant-resolution.md) | Authorization decisions and tenant resolution | Proposed |
-| [0063](0063-oauth-routes-on-data-listeners.md) | OAuth routes on data listeners | Proposed |
-| [0064](0064-redis-admission-dispatch-and-claim.md) | Redis admission, dispatch and claim | Proposed; amended by 0067, 0066 |
-| [0065](0065-redis-tls.md) | Redis TLS | Proposed |
-| [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md) | Expiry, sweeping, results and notifications in the Backend | Proposed; amended by 0069 |
-| [0067](0067-redis-completion-resolution-progress-and-cancel.md) | Redis completion, resolution, progress and cancel | Proposed; amended by 0069 |
-| [0068](0068-contract-push-pipeline-revisions-and-schema-validation.md) | Contract push pipeline, revision distribution and schema validation | Proposed |
-| [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md) | Redis expiry, sweeping, results, notifications and calls | Proposed; amended by 0073 |
-| [0070](0070-core-admission-and-its-local-backend-fake.md) | Core admission: its local Backend fake and the choices the spec leaves open | Proposed |
+| [0055](0055-admission-dispatch-and-claim-in-the-backend.md) | Admission, dispatch and claim in the Backend | Accepted; amended by 0059, 0066 |
+| [0056](0056-config-value-types-after-the-config-audit.md) | Config value types after the config audit | Accepted |
+| [0057](0057-cluster-policy-problems-and-never-empty-error-lists.md) | Cluster policy problems, never-empty error lists and caps on unlimited values | Accepted |
+| [0058](0058-redis-contracts-nodes-and-membership.md) | Redis contracts, nodes and membership | Accepted; amended by 0069 |
+| [0059](0059-completion-resolution-progress-and-cancel-in-the-backend.md) | Completion, resolution, progress and cancel in the Backend | Accepted; amended by 0066 |
+| [0060](0060-semantic-rules.md) | Semantic rules: what they judge, where they point and how they report | Accepted |
+| [0061](0061-breaking-change-check-and-responder-compatibility.md) | Breaking-change check and responder compatibility | Accepted |
+| [0062](0062-authorization-decisions-and-tenant-resolution.md) | Authorization decisions and tenant resolution | Accepted |
+| [0063](0063-oauth-routes-on-data-listeners.md) | OAuth routes on data listeners | Accepted |
+| [0064](0064-redis-admission-dispatch-and-claim.md) | Redis admission, dispatch and claim | Accepted; amended by 0067, 0066 |
+| [0065](0065-redis-tls.md) | Redis TLS | Accepted |
+| [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md) | Expiry, sweeping, results and notifications in the Backend | Accepted; amended by 0069 |
+| [0067](0067-redis-completion-resolution-progress-and-cancel.md) | Redis completion, resolution, progress and cancel | Accepted; amended by 0069 |
+| [0068](0068-contract-push-pipeline-revisions-and-schema-validation.md) | Contract push pipeline, revision distribution and schema validation | Accepted |
+| [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md) | Redis expiry, sweeping, results, notifications and calls | Accepted; amended by 0073 |
+| [0070](0070-core-admission-and-its-local-backend-fake.md) | Core admission: its local Backend fake and the choices the spec leaves open | Accepted |
 | [0071](0071-minimal-control-port-contract-check-and-push.md) | Minimal control port: contract check and push | Accepted; amends 0068; amended by 0073 |
-| [0072](0072-one-home-for-the-backends-shared-rules.md) | One home for the Backends' shared rules | Proposed |
-| [0073](0073-hardening-after-the-review-of-the-merged-m1-code.md) | Hardening after the review of the merged core, control and Redis code | Proposed; amends 0069 and 0071 |
-| [0074](0074-core-dispatch-and-group-selection.md) | Core dispatch: group selection, pre-claim outcomes and the reaper-driven path | Proposed |
-| [0075](0075-core-responder-sessions-and-completion.md) | Core responder sessions: registration, credits and the result a responder reports | Proposed |
-| [0076](0076-core-attachments-deadlines-cancel-and-stopping.md) | Core attachments, the call deadline, cancel and the bound on a stop | Proposed |
-| [0077](0077-core-reapers-sweepers-and-the-node-lease.md) | Core reapers, sweepers, the node lease and the housekeeping loops | Proposed |
-| [0078](0078-grpc-edge-for-callers.md) | The gRPC edge for callers: frames, statuses and the shape of the Gateway service | Proposed |
-| [0079](0079-grpc-edge-for-responders.md) | The gRPC edge for responders: the Session, its identity and what a claim can carry | Proposed |
-| [0080](0080-rust-sdk-caller-runtime.md) | The Rust SDK's caller runtime: what it never resubmits, and the waits it makes | Proposed |
-| [0081](0081-rust-codegen-protoc-gen-ostrel.md) | Rust codegen: what `protoc-gen-ostrel` writes, and what it refuses | Proposed |
-| [0082](0082-the-binary-and-what-a-node-does-to-start-and-to-stop.md) | The binary: its subcommands, what a node does to start and to stop, and what it refuses | Proposed |
-| [0083](0083-sdk-interruptions-for-unsent-calls-and-unreadable-results.md) | SDK interruptions for a call it never sent and a result it cannot read | Proposed |
+| [0072](0072-one-home-for-the-backends-shared-rules.md) | One home for the Backends' shared rules | Accepted |
+| [0073](0073-hardening-after-the-review-of-the-merged-m1-code.md) | Hardening after the review of the merged core, control and Redis code | Accepted; amends 0069 and 0071 |
+| [0074](0074-core-dispatch-and-group-selection.md) | Core dispatch: group selection, pre-claim outcomes and the reaper-driven path | Accepted |
+| [0075](0075-core-responder-sessions-and-completion.md) | Core responder sessions: registration, credits and the result a responder reports | Accepted |
+| [0076](0076-core-attachments-deadlines-cancel-and-stopping.md) | Core attachments, the call deadline, cancel and the bound on a stop | Accepted |
+| [0077](0077-core-reapers-sweepers-and-the-node-lease.md) | Core reapers, sweepers, the node lease and the housekeeping loops | Accepted |
+| [0078](0078-grpc-edge-for-callers.md) | The gRPC edge for callers: frames, statuses and the shape of the Gateway service | Accepted |
+| [0079](0079-grpc-edge-for-responders.md) | The gRPC edge for responders: the Session, its identity and what a claim can carry | Accepted |
+| [0080](0080-rust-sdk-caller-runtime.md) | The Rust SDK's caller runtime: what it never resubmits, and the waits it makes | Accepted |
+| [0081](0081-rust-codegen-protoc-gen-ostrel.md) | Rust codegen: what `protoc-gen-ostrel` writes, and what it refuses | Accepted |
+| [0082](0082-the-binary-and-what-a-node-does-to-start-and-to-stop.md) | The binary: its subcommands, what a node does to start and to stop, and what it refuses | Accepted |
+| [0083](0083-sdk-interruptions-for-unsent-calls-and-unreadable-results.md) | SDK interruptions for a call it never sent and a result it cannot read | Accepted |
 | [0084](0084-rust-sdk-responder-runtime-and-handler-trait.md) | The Rust SDK's responder runtime and the handler trait: what a responder promises, and what it never says | Proposed |
-| [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) | `ostrel dev`: a deliberate hole that no config can open | Proposed |
+| [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) | `ostrel dev`: a deliberate hole that no config can open | Accepted |

@@ -1,6 +1,6 @@
 # 0069. Redis expiry, sweeping, results, notifications and calls
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

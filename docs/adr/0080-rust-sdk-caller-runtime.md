@@ -1,6 +1,6 @@
 # 0080. The Rust SDK's caller runtime: what it never resubmits, and the waits it makes
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context

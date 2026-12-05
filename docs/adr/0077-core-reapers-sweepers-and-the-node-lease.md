@@ -1,6 +1,6 @@
 # 0077. Core reapers, sweepers, the node lease and the housekeeping loops
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context

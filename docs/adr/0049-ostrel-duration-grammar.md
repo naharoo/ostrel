@@ -1,6 +1,6 @@
 # 0049. Ostrel duration grammar
 
-- Status: Proposed. Supersedes the duration part of [0043](0043-config-yaml-parsing-and-schema-interpretation.md). Amended by [0056](0056-config-value-types-after-the-config-audit.md): `ConfigDuration`
+- Status: Accepted. Supersedes the duration part of [0043](0043-config-yaml-parsing-and-schema-interpretation.md). Amended by [0056](0056-config-value-types-after-the-config-audit.md): `ConfigDuration`
 - Date: 2026-12-03
 
 ## Context

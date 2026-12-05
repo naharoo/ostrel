@@ -1,6 +1,6 @@
 # 0074. Core dispatch: group selection, pre-claim outcomes and the reaper-driven path
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context

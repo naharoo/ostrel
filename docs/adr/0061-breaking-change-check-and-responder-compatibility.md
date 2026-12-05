@@ -1,6 +1,6 @@
 # 0061. Breaking-change check and responder compatibility
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

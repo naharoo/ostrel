@@ -1,6 +1,6 @@
 # 0081. Rust codegen: what `protoc-gen-ostrel` writes, and what it refuses
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context

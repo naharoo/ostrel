@@ -1,6 +1,6 @@
 # 0082. The binary: its subcommands, what a node does to start and to stop, and what it refuses
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context

@@ -1,6 +1,6 @@
 # 0056. Config value types after the config audit
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

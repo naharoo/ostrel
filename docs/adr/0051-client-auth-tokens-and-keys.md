@@ -1,6 +1,6 @@
 # 0051. Client auth: tokens, keys and federation
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

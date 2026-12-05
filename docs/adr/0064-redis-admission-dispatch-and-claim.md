@@ -1,6 +1,6 @@
 # 0064. Redis admission, dispatch and claim
 
-- Status: Proposed; amended by [0067](0067-redis-completion-resolution-progress-and-cancel.md), [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md)
+- Status: Accepted; amended by [0067](0067-redis-completion-resolution-progress-and-cancel.md), [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md)
 - Date: 2026-12-03
 
 ## Context

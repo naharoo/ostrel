@@ -1,6 +1,6 @@
 # 0062. Authorization decisions and tenant resolution
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-03
 
 ## Context

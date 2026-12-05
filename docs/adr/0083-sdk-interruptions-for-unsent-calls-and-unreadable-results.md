@@ -1,6 +1,6 @@
 # 0083. SDK interruptions for a call it never sent and a result it cannot read
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context
