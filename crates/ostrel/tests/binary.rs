@@ -145,6 +145,54 @@ auth:
     Ok(())
 }
 
+#[test]
+fn a_dev_node_prints_its_banner_first_and_drains_on_sigterm_and_exits_zero() -> Ok {
+    let ops = free_port()?;
+    let yaml = format!(
+        "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:{}
+control:
+  bind: 127.0.0.1:{}
+  ui:
+    enabled: false
+ops:
+  bind: 127.0.0.1:{ops}
+",
+        free_port()?,
+        free_port()?,
+    );
+    let path = config_file("binary-dev", &yaml)?;
+
+    let node = Command::new(OSTREL)
+        .args(["--config", &path.display().to_string(), "dev"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let ready = ready_within(ops, Duration::from_secs(20));
+    let signalled = Command::new("kill")
+        .args(["-TERM", &node.id().to_string()])
+        .status()?;
+    let ran = node.wait_with_output()?;
+
+    assert!(ready, "the node never became ready");
+    assert!(signalled.success(), "the node was sent SIGTERM");
+    assert_eq!(ran.status.code(), Some(0), "a node that drained exits zero");
+    let stderr = String::from_utf8(ran.stderr)?;
+    let banner = ostrel::dev::banner::text(&ostrel::dev::settings::DevSettings::from_file(&path)?);
+    assert!(
+        stderr.starts_with(&banner),
+        "the banner is the first thing the node says: {stderr}"
+    );
+    Ok(())
+}
+
 /// Whether the node's ops port says it is ready within `within`.
 fn ready_within(ops: u16, within: Duration) -> bool {
     let started = Instant::now();
