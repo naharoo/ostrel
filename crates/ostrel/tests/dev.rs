@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser as _;
 use ostrel::cli::Cli;
@@ -139,20 +139,29 @@ macro_rules! recording {
     };
 }
 
+const ANSWER_DEADLINE: Duration = Duration::from_secs(10);
+const ANSWER_POLL: Duration = Duration::from_millis(50);
+const ANSWER_ATTEMPT: Duration = Duration::from_secs(2);
+
+/// What `url` answers once its node listens, retrying a refused connection until `ANSWER_DEADLINE`.
 async fn answered(url: &str) -> Result<(u16, String), Box<dyn Error>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()?;
-    for _try in 0..100u32 {
+    let client = reqwest::Client::builder().timeout(ANSWER_ATTEMPT).build()?;
+    let deadline = Instant::now() + ANSWER_DEADLINE;
+    loop {
         match client.get(url).send().await {
             Ok(answer) => {
                 let status = answer.status().as_u16();
                 return Ok((status, answer.text().await?));
             }
-            Err(_not_yet) => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(not_yet) if Instant::now() >= deadline => {
+                return Err(format!(
+                    "{url} never answered within {ANSWER_DEADLINE:?}: {not_yet}"
+                )
+                .into());
+            }
+            Err(_not_yet) => tokio::time::sleep(ANSWER_POLL).await,
         }
     }
-    Err(format!("{url} never answered").into())
 }
 
 fn accepting(port: u16) -> bool {
@@ -584,6 +593,71 @@ async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
             )
         };
         assert_eq!(message, Some(expected), "{name}");
+    }
+    Ok(())
+}
+
+/// Where each permissive name may appear: in the module that defines it, in the dev module, in test code.
+const DEFINING_MODULES: [&str; 3] = [
+    "ostrel-auth/src/client/client_auth.rs",
+    "ostrel-auth/src/control/auth.rs",
+    "ostrel-config/src/schema/auth.rs",
+];
+const PERMISSIVE_NAMES: [&str; 2] = ["open_to_anyone", "allow_all"];
+
+/// The embedded dev node is started from a test's process: only the node that implements it and the testkit
+/// that embeds it name its entry point.
+const EMBEDDED_ENTRY: [&str; 2] = ["node::embedding", "dev_embedded"];
+const EMBEDDERS: [&str; 2] = ["ostrel/", "ostrel-testkit/"];
+
+fn is_test_code(relative: &str) -> bool {
+    relative.ends_with("_test.rs")
+        || relative.ends_with("/test_support.rs")
+        || relative.contains("/test_support/")
+}
+
+/// Every `name` a file of `files` (crate-relative path and text) mentions where it must not.
+fn offenders_of(files: &[(String, String)]) -> Vec<String> {
+    let mut offenders = Vec::new();
+    for (relative, text) in files {
+        if is_test_code(relative) {
+            continue;
+        }
+        let may_open = DEFINING_MODULES.contains(&relative.as_str())
+            || relative.starts_with("ostrel/src/dev/");
+        let may_embed = EMBEDDERS.iter().any(|crate_dir| relative.starts_with(crate_dir));
+        let forbidden = PERMISSIVE_NAMES
+            .iter()
+            .filter(|_| !may_open)
+            .chain(EMBEDDED_ENTRY.iter().filter(|_| !may_embed));
+        for name in forbidden {
+            if text.contains(name) {
+                offenders.push(format!("{relative}: {name}"));
+            }
+        }
+    }
+    offenders
+}
+
+/// The `.rs` files under `directory`, as paths relative to `crates` with `/` separators.
+fn collect_sources(
+    crates: &Path,
+    directory: &Path,
+    into: &mut Vec<(String, String)>,
+) -> Result<(), Box<dyn Error>> {
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_sources(crates, &path, into)?;
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let relative = path
+                .strip_prefix(crates)?
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            into.push((relative, std::fs::read_to_string(&path)?));
+        }
     }
     Ok(())
 }
