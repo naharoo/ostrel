@@ -32,6 +32,7 @@ use ostrel_core::cancellation::Cancellations;
 use ostrel_core::dispatch::Dispatcher;
 use ostrel_core::dispatch::group_selection::GroupDraw;
 use ostrel_core::jitter::IntervalJitter;
+use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
@@ -242,7 +243,20 @@ async fn run(
     let stop = ops.signal();
     ops.run(serving(
         ops_listener,
-        ops_port::router(Arc::clone(&readiness)),
+        ops_port::router(
+            Arc::clone(&readiness),
+            ops_port::Scrape {
+                metrics: Arc::new(Metrics::new(
+                    node_id,
+                    true,
+                    &BuildInfo {
+                        version: version::BINARY_VERSION,
+                        protocol: "ostrel.gateway.v1",
+                    },
+                )),
+                invalid_ops: Arc::new(|| 0),
+            },
+        ),
         stop,
     ));
 

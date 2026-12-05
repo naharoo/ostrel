@@ -11,6 +11,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::Serialize;
 
+use ostrel_core::metrics::Metrics;
+
 use super::readiness::{Readiness, ReadinessCheck};
 
 pub const LIVEZ_PATH: &str = "/livez";
@@ -23,6 +25,21 @@ pub const METRICS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8
 /// What a probe answers when it holds.
 const ALIVE: &str = "ok";
 
+/// What a scrape of `/metrics` reads: the metrics a node holds, and what it samples at the scrape instead of
+/// measuring along the way.
+#[derive(Clone)]
+pub struct Scrape {
+    pub metrics: Arc<Metrics>,
+    /// How many ops of the latest revisions are invalid.
+    pub invalid_ops: Arc<dyn Fn() -> usize + Send + Sync>,
+}
+
+#[derive(Clone)]
+struct OpsState {
+    readiness: Arc<Readiness>,
+    scrape: Scrape,
+}
+
 /// The 503 body of a node that is not ready: the conditions that do not hold.
 #[derive(Serialize)]
 struct NotReady {
@@ -30,12 +47,12 @@ struct NotReady {
 }
 
 /// The ops port's routes. Nothing here is authenticated: the port is reachable inside the cluster only.
-pub fn router(readiness: Arc<Readiness>) -> Router {
+pub fn router(readiness: Arc<Readiness>, scrape: Scrape) -> Router {
     Router::new()
         .route(LIVEZ_PATH, get(livez))
         .route(READYZ_PATH, get(readyz))
         .route(METRICS_PATH, get(metrics))
-        .with_state(readiness)
+        .with_state(OpsState { readiness, scrape })
 }
 
 /// Answers while this process's event loop runs. It reads nothing, least of all the Backend: a node whose
@@ -44,8 +61,8 @@ async fn livez() -> &'static str {
     ALIVE
 }
 
-async fn readyz(State(readiness): State<Arc<Readiness>>) -> Response {
-    let failing = readiness.failing(Instant::now());
+async fn readyz(State(state): State<OpsState>) -> Response {
+    let failing = state.readiness.failing(Instant::now());
     if failing.is_empty() {
         return ALIVE.into_response();
     }
