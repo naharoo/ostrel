@@ -31,8 +31,12 @@ async fn main() -> ExitCode {
 
 async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     let endpoint: Endpoint = args.endpoint.parse()?;
+    let token_endpoint = match &args.token_endpoint {
+        Some(token_endpoint) => token_endpoint.parse()?,
+        None => endpoint.serving_tokens(),
+    };
     let client = Client::connect(&Config {
-        token_endpoint: endpoint.serving_tokens(),
+        token_endpoint,
         endpoint,
         credentials: Credentials::ClientSecret {
             client_id: args.client_id.parse()?,
