@@ -129,3 +129,35 @@ fn deserialization_reports_invalid_address() {
         "`localhost` has no port; expected host:port"
     );
 }
+
+#[test]
+fn loopback_addresses_are_loopback() {
+    for address in [
+        "127.0.0.1:7700",
+        "127.255.255.254:7700",
+        "localhost:7700",
+        "LocalHost:7700",
+        "[::1]:7700",
+    ] {
+        let parsed: HostPort = address.parse().unwrap();
+        assert!(parsed.is_loopback(), "{address} is a loopback address");
+    }
+}
+
+#[test]
+fn every_other_host_is_not_loopback() {
+    for address in [
+        "0.0.0.0:7700",
+        "[::]:7700",
+        "10.0.0.5:7700",
+        "128.0.0.1:7700",
+        "[::ffff:127.0.0.1]:7700",
+        "[2001:db8::1]:7700",
+        "example.com:7700",
+        "localhost.example.com:7700",
+        "redis-0:7700",
+    ] {
+        let parsed: HostPort = address.parse().unwrap();
+        assert!(!parsed.is_loopback(), "{address} is not a loopback address");
+    }
+}
