@@ -15,6 +15,7 @@ mod options;
 mod payload_limits;
 mod raw;
 mod reattach;
+mod registration;
 mod relay;
 mod responder_drain;
 mod result_replay;
