@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{AppErrorBlobError, AttemptResult, Completion, Next};
+use ostrel_backend::types::{AppErrorBlobError, AttemptResult, Completion, Next, NextError};
 use ostrel_proto::identifiers::{AttemptRef, Ts};
 
 use super::State;
@@ -14,12 +14,16 @@ pub(crate) enum CompleteError {
     KeepsAttemptLive,
     #[error(transparent)]
     AppError(#[from] AppErrorBlobError),
+    #[error(transparent)]
+    Continuation(#[from] NextError),
 }
 
 impl From<CompleteError> for BackendError {
     fn from(error: CompleteError) -> Self {
         match error {
-            CompleteError::KeepsAttemptLive | CompleteError::AppError(_) => Self::Invalid {
+            CompleteError::KeepsAttemptLive
+            | CompleteError::AppError(_)
+            | CompleteError::Continuation(_) => Self::Invalid {
                 detail: error.to_string(),
             },
         }
@@ -36,6 +40,7 @@ impl State {
         next: &Next,
         now: Ts,
     ) -> Result<Completion, CompleteError> {
+        next.check_range()?;
         match next {
             Next::Final | Next::RetryAt(_) | Next::Redeliver { .. } => {}
             Next::Stop { .. } | Next::StopAndRetryAt(_) => {

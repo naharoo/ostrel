@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Next, Resolve, ResolveReason, ResolveTarget, Transition};
+use ostrel_backend::types::{Next, NextError, Resolve, ResolveReason, ResolveTarget, Transition};
 use ostrel_proto::identifiers::{AttemptRef, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
@@ -27,6 +27,8 @@ pub(crate) enum ResolveError {
     NotAQueueExpiryOutcome { code: &'static str },
     #[error(transparent)]
     Outcome(#[from] DecidedOutcomeError),
+    #[error(transparent)]
+    Continuation(#[from] NextError),
 }
 
 impl From<ResolveError> for BackendError {
@@ -38,7 +40,8 @@ impl From<ResolveError> for BackendError {
             ResolveError::WrongTarget { .. }
             | ResolveError::WrongContinuation { .. }
             | ResolveError::NotAQueueExpiryOutcome { .. }
-            | ResolveError::Outcome(_) => Self::Invalid {
+            | ResolveError::Outcome(_)
+            | ResolveError::Continuation(_) => Self::Invalid {
                 detail: error.to_string(),
             },
         }
@@ -108,6 +111,7 @@ fn call_of(target: &ResolveTarget) -> CallId {
 /// Checks, in order, that the in-memory Backend supports the reason and the target, then that the reason takes
 /// this target and continuation.
 fn parse(resolve: &Resolve) -> Result<Resolution, ResolveError> {
+    resolve.next.check_range()?;
     let reason = applied_reason(&resolve.reason)?;
     let target = match &resolve.target {
         ResolveTarget::Branch { .. } => {

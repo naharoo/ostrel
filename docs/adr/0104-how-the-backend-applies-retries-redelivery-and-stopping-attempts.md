@@ -15,13 +15,13 @@
 |---|---|---|---|---|---|
 | `complete` | yes | yes | yes | invalid | invalid |
 | `resolve` `AttemptLost`, `Fail` of an attempt | yes | yes | yes | invalid | invalid |
-| `resolve` `QueueExpired`, `WaitExpired`, `Fail` of a call | yes | yes (a call that has claimed no attempt) | invalid | invalid | invalid |
+| `resolve` `QueueExpired`, `WaitExpired`, `Fail` of a call | yes | yes (a call whose current attempt is not claimed) | invalid | invalid | invalid |
 | `resolve` `AttemptTimedOut`, `ProgressMissed` | invalid | invalid | invalid | yes | yes |
 | `resolve` `StopGraceExpired`, `Deadline` | yes | invalid | invalid | invalid | invalid |
 
-A continuation names a time beyond the range the Backend holds exactly: invalid. A continuation applies only to the current attempt and only when it does not win: a winning result is final whatever came with it, a stopping attempt's end completes the call with the pending outcome, and a non-current attempt ends only itself.
+A continuation names a time beyond 2^53 µs, the latest time every adapter holds exactly (`MAX_BACKEND_TIME_MICROS` in the port, checked by `Next::check_range`): invalid, before anything changes, in every adapter. A continuation applies only to the current attempt and only when it does not win: a winning result is final whatever came with it, a stopping attempt's end completes the call with the pending outcome, and a non-current attempt ends only itself.
 
-**A retry before a claim.** `RetryAt` with `Fail`, `QueueExpired` or `WaitExpired` sends a call that has claimed no attempt to `BACKOFF` from `ADMITTED`, `WAITING`, `QUEUED` (by its queue expiry) or `BACKOFF` itself, advancing the current attempt and moving the `RetryDue` entry; applied to a call that is `QUEUED` through `Fail`, or `RUNNING`, it is `Stale`.
+**A pre-claim failure and a retry.** `RetryAt` with `Fail` of a call, `QueueExpired` or `WaitExpired` sends the call to `BACKOFF` from `ADMITTED`, `WAITING`, `QUEUED` (by its queue expiry) or `BACKOFF` itself, advancing the current attempt and moving the `RetryDue` entry. The state is the only precondition: a call in `BACKOFF` takes it whether its earlier attempt ended or is still live and stopping (a `RetryDue` that finds no usable group), and a live stopping attempt is left as it is, to win late or end alone. `Fail` with `Final` of a call in `BACKOFF` with a live attempt is the pending outcome, the call runs on and completes when the last live attempt ends. Applied to a call that is `QUEUED` through `Fail`, or `RUNNING` with its current attempt claimed, a retry is `Stale`.
 
 **A dispatch from `BACKOFF`.** It names the current attempt; another number is `Stale`, as the call has moved on, not invalid. It removes the `RetryDue` entry. Racing reapers are separated by the entry's visibility and by the precondition: of two dispatches exactly one applies.
 
@@ -39,7 +39,7 @@ A continuation names a time beyond the range the Backend holds exactly: invalid.
 
 **The cached result size limit.** A result over `max_cached_result_bytes` completes the Dedup Record with `cached` false, and the call keeps its stored result for its result retention all the same: the call's own parties read it by call id, and only a duplicate, which learns `cached` from the record, is answered `RESULT_EXPIRED` by the core. The Backend never drops a payload sooner.
 
-**The Redis layout.** `layout.rs` stays at version 1: only keys and fields were added. The `RetryDue` entry is the member `call_id|` (the empty name of a unicast branch) of `exp:RetryDue`; the call hash gains `br::begun`; an attempt's JSON gains `accepted_final`; an `inv` hash stores `avoid_session` (empty for none).
+**The Redis layout.** `layout.rs` stays at version 1: only keys and fields were added, and a record written by the earlier scripts is read as the earlier scripts meant it. The `RetryDue` entry is the member `call_id|` (the empty name of a unicast branch) of `exp:RetryDue`. The call hash gains `br::begun`; where it is absent the call has dispatched the attempt it is on once it is past `ADMITTED` and `WAITING` (and an old call cannot be in `BACKOFF`), and every transition into `BACKOFF` writes it. An attempt's JSON gains `accepted_final`; where it is absent the accepted result made its call final, as every one did. An `inv` hash gains `avoid_session`; where it is absent the invocation avoids no Session. `br::retries` and `br::redeliveries` were written at admission and are read as 0 when absent; `enqueued_at` was already written by the earlier dispatch.
 
 ## Consequences
 

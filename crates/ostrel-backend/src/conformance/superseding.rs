@@ -1078,10 +1078,6 @@ pub async fn f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_sl
     Ok(())
 }
 
-fn no_responders() -> Outcome {
-    attempt_outcome(OutcomeCode::NoResponders, Executed::No)
-}
-
 pub async fn f162_a_pre_claim_failure_of_a_call_in_backoff_retries_again_or_waits_for_the_stopping_attempt<
     F: BackendFactory,
 >(

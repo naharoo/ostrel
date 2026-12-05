@@ -1,7 +1,6 @@
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 use super::*;
-use crate::ttl::MAX_EXACT_INTEGER;
 
 fn ts(micros: i64) -> Ts {
     Ts::try_from(micros).unwrap()
@@ -40,27 +39,6 @@ fn every_next_maps_to_its_continuation() {
         Continuation::of(&Next::StopAndRetryAt(at)),
         Ok(Continuation::StopAndRetry(at))
     );
-}
-
-#[test]
-fn a_time_beyond_the_range_scripts_hold_is_refused() {
-    let beyond = ts(MAX_EXACT_INTEGER + 1);
-    for next in [
-        Next::RetryAt(beyond),
-        Next::Redeliver {
-            queue_expires_at: beyond,
-        },
-        Next::StopAndRetryAt(beyond),
-    ] {
-        let error = Continuation::of(&next).unwrap_err();
-
-        assert_eq!(error, ContinuationError::BeyondTimeRange { at: beyond });
-        assert!(matches!(
-            BackendError::from(error),
-            BackendError::Invalid { detail } if detail.contains("beyond the backend time range")
-        ));
-    }
-    assert!(Continuation::of(&Next::RetryAt(ts(MAX_EXACT_INTEGER))).is_ok());
 }
 
 #[test]

@@ -254,7 +254,37 @@ pub enum Next {
     StopAndRetryAt(Ts),
 }
 
+/// The latest time, in microseconds since the Unix epoch, a continuation may name: 2^53, which every adapter holds
+/// exactly.
+pub const MAX_BACKEND_TIME_MICROS: i64 = 1 << 53;
+
+/// Why a continuation cannot be applied whatever its call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NextError {
+    #[error("the time {at} of a continuation is beyond the backend time range")]
+    BeyondTimeRange { at: Ts },
+}
+
 impl Next {
+    /// The time the continuation waits for, if it names one: the retry time or the queue expiry.
+    pub fn time(&self) -> Option<Ts> {
+        match self {
+            Self::RetryAt(at) | Self::StopAndRetryAt(at) => Some(*at),
+            Self::Redeliver { queue_expires_at } => Some(*queue_expires_at),
+            Self::Final | Self::Stop { .. } => None,
+        }
+    }
+
+    /// Checks the time of the continuation against the range of [`MAX_BACKEND_TIME_MICROS`].
+    pub fn check_range(&self) -> Result<(), NextError> {
+        match self.time() {
+            Some(at) if at.unix_micros() > MAX_BACKEND_TIME_MICROS => {
+                Err(NextError::BeyondTimeRange { at })
+            }
+            Some(_) | None => Ok(()),
+        }
+    }
+
     /// Whether the attempt ends now, rather than staying live as a stopping attempt.
     pub fn ends_attempt(&self) -> bool {
         match self {
