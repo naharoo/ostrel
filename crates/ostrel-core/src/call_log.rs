@@ -121,7 +121,6 @@ impl CallLogContext {
     }
 }
 
-/// Records the outcome a call, or one of its attempts, ended with on a call span.
 pub fn record_outcome(span: &Span, outcome: OutcomeCode) {
     span.record("outcome", outcome.as_str_name());
 }
