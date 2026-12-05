@@ -154,9 +154,7 @@ fn the_deadline_of_a_running_call_stops_its_attempt_once() {
         ),
         (
             CallState::Running,
-            vec![Some(
-                ostrel_proto::ostrel::gateway::v1::OutcomeCode::DeadlineExceeded
-            )]
+            vec![Some(OutcomeCode::DeadlineExceeded)]
         )
     );
     assert_eq!(

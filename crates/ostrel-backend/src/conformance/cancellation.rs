@@ -274,12 +274,18 @@ pub async fn f47_cancelling_a_finished_call_changes_nothing_and_returns_its_outc
         .await?;
     let cancelled_record = record_of(backend, &queued.call_id).await?;
     fixture.clock().advance(Duration::from_secs(1))?;
-    assert_eq!(
-        backend
-            .cancel(by_id(queued.call_id), cancel_request("again"))
-            .await?,
-        first,
-        "cancelling a cancelled call again returns the same outcome"
+    let again = backend
+        .cancel(by_id(queued.call_id), cancel_request("again"))
+        .await?;
+    assert!(
+        matches!(
+            (&first, &again),
+            (
+                CancelResult::Finished { call_id: first_call, outcome: first_outcome, .. },
+                CancelResult::Finished { call_id: again_call, outcome: again_outcome, .. },
+            ) if first_call == again_call && first_outcome == again_outcome
+        ),
+        "cancelling a cancelled call again returns the same outcome: {first:?}, {again:?}"
     );
     assert_eq!(
         record_of(backend, &queued.call_id).await?,

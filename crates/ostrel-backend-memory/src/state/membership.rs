@@ -64,6 +64,10 @@ pub(crate) enum MembershipError {
     RepeatedOp { reg_id: RegId, op: OpId },
     #[error("registration {reg_id} is live with another group or other ops")]
     Redefined { reg_id: RegId },
+    #[error("registration {reg_id} has no owning client")]
+    NoOwner { reg_id: RegId },
+    #[error("registration {reg_id} belongs to another client")]
+    OtherOwner { reg_id: RegId },
     #[error("the registrations listing did not hand out cursor {cursor}")]
     ForeignCursor { cursor: Cursor },
     #[error(transparent)]
@@ -73,10 +77,13 @@ pub(crate) enum MembershipError {
 impl From<MembershipError> for BackendError {
     fn from(error: MembershipError) -> Self {
         match error {
-            MembershipError::Redefined { .. } => Self::Conflict {
-                detail: error.to_string(),
-            },
-            MembershipError::NoOps { .. }
+            MembershipError::Redefined { .. } | MembershipError::OtherOwner { .. } => {
+                Self::Conflict {
+                    detail: error.to_string(),
+                }
+            }
+            MembershipError::NoOwner { .. }
+            | MembershipError::NoOps { .. }
             | MembershipError::RepeatedOp { .. }
             | MembershipError::ForeignCursor { .. }
             | MembershipError::Ttl(_) => Self::Invalid {
@@ -92,12 +99,18 @@ impl MembershipState {
     /// restarts its lease and keeps its advertised credits; its group and ops cannot change.
     pub(crate) fn register(&mut self, r: Registration, now: Ts) -> Result<(), MembershipError> {
         validate_ops(&r)?;
+        if r.client_id.is_empty() {
+            return Err(MembershipError::NoOwner { reg_id: r.reg_id });
+        }
         let expires_at = expires_at(now, r.lease_ttl)?;
         let live = self
             .registrations
             .get(&r.reg_id)
             .filter(|lease| lease.is_live(now));
         let advertised_credits = match live {
+            Some(lease) if lease.registration.client_id != r.client_id => {
+                return Err(MembershipError::OtherOwner { reg_id: r.reg_id });
+            }
             Some(lease)
                 if lease.registration.group != r.group || lease.registration.ops != r.ops =>
             {

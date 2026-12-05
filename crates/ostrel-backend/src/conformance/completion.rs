@@ -17,7 +17,7 @@ use super::{
 };
 use crate::types::{
     AppErrorBlob, AttemptResult, CallSelector, CallState, CancelRequest, Channel, Completion,
-    Event, NewCall, Next, Resolve, ResolveReason, ResolveTarget,
+    Event, Made, Moved, NewCall, Next, Resolve, ResolveReason, ResolveTarget,
 };
 use crate::{Backend, BackendError};
 
@@ -364,12 +364,21 @@ pub async fn f81_complete_replayed_exactly_returns_the_original_completion<F: Ba
             matches!(accepted, Completion::Accepted { is_final: true, .. }),
             "{result:?} completes the call"
         );
-        assert_eq!(
-            backend
-                .complete(&running.attempt(), result.clone(), Next::Final)
-                .await?,
-            accepted,
-            "an exact replay of {result:?} returns the original completion"
+        let replayed = backend
+            .complete(&running.attempt(), result.clone(), Next::Final)
+            .await?;
+        assert!(
+            matches!(
+                (&accepted, &replayed),
+                (
+                    Completion::Accepted { is_final: first, moved: original },
+                    Completion::Accepted { is_final: again, moved: replay },
+                ) if first == again
+                    && replay.made == Made::Replay
+                    && replay.call.entered == original.call.entered
+                    && replay.call.outcome == original.call.outcome
+            ),
+            "an exact replay of {result:?} returns the original completion, as a replay: {accepted:?}, {replayed:?}"
         );
         assert_eq!(
             record_of(backend, &running.call_id()).await?,
@@ -394,9 +403,15 @@ pub async fn f81_complete_replayed_exactly_returns_the_original_completion<F: Ba
             backend
                 .complete(&running.attempt(), ok_result("done"), Next::Final)
                 .await?,
-            Completion::Accepted { is_final: true, .. }
+            Completion::Accepted {
+                is_final: true,
+                moved: Moved {
+                    made: Made::Replay,
+                    ..
+                }
+            }
         ),
-        "a completion executed twice, as after a lost reply, is accepted"
+        "a completion executed twice, as after a lost reply, is accepted as a replay"
     );
     Ok(())
 }

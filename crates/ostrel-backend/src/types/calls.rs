@@ -102,6 +102,10 @@ pub struct DedupRecord {
 
 /// The result of a precondition-checked transition (`wait`, `dispatch`, `resolve`).
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "an answer is returned once and matched at once, so boxing the move would only add an allocation per transition"
+)]
 pub enum Transition {
     Applied(Moved),
     /// The call, branch or attempt has moved on; nothing changed. A transition sent again after its answer was
@@ -256,6 +260,10 @@ impl Next {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "an answer is returned once and matched at once, so boxing the move would only add an allocation per result"
+)]
 pub enum Completion {
     /// The result was recorded; `is_final` when it made the call or branch final. An exact replay returns the
     /// original completion with `moved.made` set to [`Made::Replay`].

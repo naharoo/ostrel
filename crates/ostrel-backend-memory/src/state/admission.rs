@@ -1,5 +1,5 @@
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{Admission, ExpiryKind, NewCall};
+use ostrel_backend::types::{Admission, ExpiryKind, Made, NewCall};
 use ostrel_proto::identifiers::Ts;
 
 use super::State;
@@ -33,16 +33,17 @@ impl State {
         let dispatch_due = expires_at(now, call.dispatch_grace)?;
         let call_id = call.call_id;
         let deadline = call.deadline;
-        match self.calls.admit(call, now)? {
+        let made = match self.calls.admit(call, now)? {
             Admitted::New => {
                 self.expiry
                     .schedule(call_entry(ExpiryKind::Dispatch, call_id), dispatch_due);
                 self.expiry
                     .schedule(call_entry(ExpiryKind::CallDeadline, call_id), deadline);
+                Made::New
             }
-            Admitted::Replayed => {}
-        }
-        Ok(Admission::Admitted { call_id })
+            Admitted::Replayed => Made::Replay,
+        };
+        Ok(Admission::Admitted { call_id, made })
     }
 }
 

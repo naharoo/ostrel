@@ -1,7 +1,8 @@
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallRecord, CallState, CallSummary,
-    CancelMark, CancelResult, Completion, NewCall, SessionId, StoppingMark, StoredResult,
+    AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
+    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Made, Moved, NewCall,
+    SessionId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -53,13 +54,50 @@ struct StoredAttempt {
     record: AttemptRecord,
     /// When the progress interval runs from: the claim, or the latest progress report.
     progress_from: Ts,
-    /// The result accepted from the attempt and the answer given, for an exact replay.
-    accepted: Option<(AttemptResult, Completion)>,
+    /// The result accepted from the attempt and whether it made the call final, for an exact replay.
+    accepted: Option<(AttemptResult, bool)>,
+}
+
+/// Where a call and its attempts were before a transition, to tell what the transition moved.
+#[derive(Debug, Clone)]
+pub(crate) struct Observed {
+    state: CallState,
+    phases: Vec<AttemptPhase>,
 }
 
 impl StoredAttempt {
     fn is_live(&self) -> bool {
         self.record.ended_at.is_none()
+    }
+
+    fn phase(&self) -> AttemptPhase {
+        if self.record.ended_at.is_some() {
+            AttemptPhase::Ended
+        } else if self.record.stopping.is_some() {
+            AttemptPhase::Stopping
+        } else {
+            AttemptPhase::Running
+        }
+    }
+
+    /// The attempt as a move that changed nothing, which is what a replay reports.
+    fn standing(&self, attempt: AttemptRef) -> AttemptMove {
+        let phase = self.phase();
+        self.moved_from(attempt, phase)
+    }
+
+    fn moved_from(&self, attempt: AttemptRef, left: AttemptPhase) -> AttemptMove {
+        let entered = self.phase();
+        AttemptMove {
+            attempt,
+            left,
+            entered,
+            outcome: self
+                .record
+                .outcome
+                .clone()
+                .filter(|_| entered == AttemptPhase::Ended),
+        }
     }
 
     /// A live attempt may be running its handler, so whether it executed is unknown until it ends.
@@ -220,6 +258,55 @@ impl StoredCall {
         }
     }
 
+    pub(crate) fn observe(&self) -> Observed {
+        Observed {
+            state: self.branch.state,
+            phases: self.attempts.iter().map(StoredAttempt::phase).collect(),
+        }
+    }
+
+    /// What the transition since `before` made: the call's state and outcome, and each attempt whose phase
+    /// changed.
+    pub(crate) fn moved_since(&self, before: &Observed) -> Moved {
+        let attempts = self
+            .attempts
+            .iter()
+            .zip(&before.phases)
+            .filter(|(attempt, left)| attempt.phase() != **left)
+            .map(|(attempt, left)| {
+                attempt.moved_from(self.attempt_ref(attempt.record.attempt), *left)
+            })
+            .collect();
+        Moved {
+            made: Made::New,
+            call: CallMove {
+                left: before.state,
+                entered: self.branch.state,
+                outcome: self.branch.outcome.clone(),
+            },
+            attempts,
+        }
+    }
+
+    /// What a request reports that found its transition made already: the call and the attempts chosen by
+    /// `involved` stand where they are.
+    fn replayed(&self, involved: impl Fn(&StoredAttempt) -> bool) -> Moved {
+        Moved {
+            made: Made::Replay,
+            call: CallMove {
+                left: self.branch.state,
+                entered: self.branch.state,
+                outcome: self.branch.outcome.clone(),
+            },
+            attempts: self
+                .attempts
+                .iter()
+                .filter(|attempt| involved(attempt))
+                .map(|attempt| attempt.standing(self.attempt_ref(attempt.record.attempt)))
+                .collect(),
+        }
+    }
+
     pub(crate) fn current_attempt(&self) -> AttemptRef {
         self.attempt_ref(self.branch.current_attempt)
     }
@@ -354,6 +441,7 @@ impl StoredCall {
         now: Ts,
     ) -> (Completion, CallEffects) {
         let unchanged = |completion| (completion, CallEffects::default());
+        let before = self.observe();
         let Some(index) = self.attempt_index(attempt_ref) else {
             return unchanged(Completion::Gone);
         };
@@ -362,9 +450,10 @@ impl StoredCall {
             .get(index)
             .and_then(|attempt| attempt.accepted.as_ref())
             .filter(|(accepted, _)| accepted == reported.result())
-            .map(|(_, completion)| *completion);
-        if let Some(completion) = replayed {
-            return unchanged(completion);
+            .map(|(_, is_final)| *is_final);
+        if let Some(is_final) = replayed {
+            let moved = self.replayed(|attempt| attempt.record.attempt == attempt_ref.attempt);
+            return unchanged(Completion::Accepted { is_final, moved });
         }
         if self.branch.outcome.is_some() {
             return unchanged(Completion::AlreadyCompleted);
@@ -378,7 +467,6 @@ impl StoredCall {
         };
         let ResultOutcome { outcome, wins } =
             of_result(&reported, attempt.record.stopping.is_some());
-        let completion = Completion::Accepted { is_final: true };
         let result = reported.into_result();
         let decider = if wins {
             Decider::WinningResult {
@@ -387,13 +475,17 @@ impl StoredCall {
         } else {
             Decider::Other
         };
-        attempt.accepted = Some((result, completion));
+        attempt.accepted = Some((result, true));
         attempt.end(outcome.clone(), now);
         let decisive = match (&self.branch.pending_outcome, wins) {
             (Some(pending), false) => pending.clone(),
             (Some(_) | None, true) | (None, false) => outcome,
         };
         self.complete(&decisive, decider, now);
+        let completion = Completion::Accepted {
+            is_final: true,
+            moved: self.moved_since(&before),
+        };
         (completion, ended(attempt_ref))
     }
 
@@ -508,17 +600,26 @@ impl StoredCall {
     /// nothing.
     pub(crate) fn cancel(&mut self, mark: CancelMark, now: Ts) -> (CancelResult, CallEffects) {
         let call_id = self.admitted.call_id;
+        let before = self.observe();
         if let Some(outcome) = self.branch.outcome.clone() {
+            let moved = self.replayed(|_| false);
             return (
-                CancelResult::Finished { call_id, outcome },
+                CancelResult::Finished {
+                    call_id,
+                    outcome,
+                    moved,
+                },
                 CallEffects::default(),
             );
         }
         match self.branch.state {
             CallState::Running => {
-                let stopping = CancelResult::Stopping { call_id };
                 if self.record.cancel.is_some() {
-                    return (stopping, CallEffects::default());
+                    let moved = self.replayed(StoredAttempt::is_live);
+                    return (
+                        CancelResult::Stopping { call_id, moved },
+                        CallEffects::default(),
+                    );
                 }
                 let reason = mark.reason.clone();
                 self.record.cancel = Some(mark);
@@ -526,7 +627,9 @@ impl StoredCall {
                     self.branch.pending_outcome = None;
                 }
                 self.offer_pending(&of_code(OutcomeCode::Cancelled), PendingKind::Firm);
-                (stopping, self.stop_live_attempts(&reason, now))
+                let effects = self.stop_live_attempts(&reason, now);
+                let moved = self.moved_since(&before);
+                (CancelResult::Stopping { call_id, moved }, effects)
             }
             CallState::Admitted
             | CallState::Waiting
@@ -536,7 +639,15 @@ impl StoredCall {
                 self.record.cancel = Some(mark);
                 let (outcome, effects) =
                     self.complete_unclaimed(&of_code(OutcomeCode::Cancelled), now);
-                (CancelResult::Finished { call_id, outcome }, effects)
+                let moved = self.moved_since(&before);
+                (
+                    CancelResult::Finished {
+                        call_id,
+                        outcome,
+                        moved,
+                    },
+                    effects,
+                )
             }
         }
     }

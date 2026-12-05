@@ -14,6 +14,7 @@ impl State {
         call_id: &CallId,
         spec: &DispatchSpec,
     ) -> Result<Transition, QueueCallError> {
+        let before = self.calls.observe(call_id);
         let Some(invocation) = self.calls.queue(call_id, spec)? else {
             return Ok(Transition::Stale);
         };
@@ -36,7 +37,10 @@ impl State {
         );
         self.publish_call_changed(*call_id, CallState::Queued);
         self.queues.enqueue(invocation, spec.queue_expires_at);
-        Ok(Transition::Applied)
+        Ok(self
+            .calls
+            .moved_since(call_id, before.as_ref())
+            .map_or(Transition::Stale, Transition::Applied))
     }
 
     pub(crate) fn publish_call_changed(&mut self, call_id: CallId, state: CallState) {
