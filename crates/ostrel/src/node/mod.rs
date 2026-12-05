@@ -434,14 +434,23 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         IntervalJitter::UNIFORM,
     );
     let sweepers = Sweepers::new(backend, &config.housekeeping, IntervalJitter::UNIFORM);
+    let [
+        lease_kind,
+        dispatch,
+        attempt_lease,
+        stop_grace,
+        queue,
+        call_deadline,
+    ] = Reapers::KINDS;
     let reaping = async {
-        let mut passes = Vec::with_capacity(Reapers::KINDS.len());
-        for kind in Reapers::KINDS {
-            passes.push(reapers.run_until(kind, stop.clone().signal()));
-        }
-        for pass in passes {
-            pass.await;
-        }
+        tokio::join!(
+            reapers.run_until(lease_kind, stop.clone().signal()),
+            reapers.run_until(dispatch, stop.clone().signal()),
+            reapers.run_until(attempt_lease, stop.clone().signal()),
+            reapers.run_until(stop_grace, stop.clone().signal()),
+            reapers.run_until(queue, stop.clone().signal()),
+            reapers.run_until(call_deadline, stop.clone().signal()),
+        );
     };
     tokio::join!(
         reaping,
