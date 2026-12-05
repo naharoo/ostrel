@@ -305,6 +305,9 @@ pub struct ConfigOptions {
     /// The timeout of every op that sets none, which is also the longest a caller can give a call. Unset
     /// leaves the config's own.
     pub op_timeout: Option<Duration>,
+    /// The largest result a Dedup Record keeps for every op that sets none, so that a duplicate of a larger one
+    /// is told its result expired. Unset leaves the config's own.
+    pub max_cached_result_bytes: Option<u64>,
 }
 
 impl Default for ConfigOptions {
@@ -319,6 +322,7 @@ impl Default for ConfigOptions {
             limits: Limits::default(),
             manual_clock: false,
             op_timeout: None,
+            max_cached_result_bytes: None,
         }
     }
 }
@@ -336,6 +340,7 @@ impl ConfigOptions {
         for (limit, bytes) in [
             ("max_request_bytes", self.limits.max_request_bytes),
             ("max_response_bytes", self.limits.max_response_bytes),
+            ("max_cached_result_bytes", self.max_cached_result_bytes),
         ] {
             if bytes == Some(0) {
                 return Err(OptionsError::ZeroLimit { limit });
@@ -543,7 +548,10 @@ impl ConfigOptions {
             ("max_request_bytes", self.limits.max_request_bytes),
             ("max_response_bytes", self.limits.max_response_bytes),
         ];
-        if limits.iter().all(|(_name, bytes)| bytes.is_none()) && self.op_timeout.is_none() {
+        if limits.iter().all(|(_name, bytes)| bytes.is_none())
+            && self.op_timeout.is_none()
+            && self.max_cached_result_bytes.is_none()
+        {
             return String::new();
         }
         let mut yaml = String::from("defaults:\n  op_policy:\n");
@@ -554,6 +562,10 @@ impl ConfigOptions {
             if let Some(bytes) = bytes {
                 push_line(&mut yaml, 4, &format!("{name}: {bytes}"));
             }
+        }
+        if let Some(bytes) = self.max_cached_result_bytes {
+            push_line(&mut yaml, 4, "idempotency:");
+            push_line(&mut yaml, 6, &format!("max_cached_result_bytes: {bytes}"));
         }
         yaml
     }

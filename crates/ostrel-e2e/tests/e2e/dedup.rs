@@ -37,9 +37,11 @@ fn create_request(order_id: &str, sku: &str) -> Vec<u8> {
 }
 
 fn create_call(order_id: &str, sku: &str) -> Result<Call, Box<dyn std::error::Error>> {
-    Ok(Call::of(Orders::CREATE.parse()?, create_request(order_id, sku))
-        .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
-        .timeout(CallTimeout::try_from(LONG_CALL)?))
+    Ok(
+        Call::of(Orders::CREATE.parse()?, create_request(order_id, sku))
+            .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
+            .timeout(CallTimeout::try_from(LONG_CALL)?),
+    )
 }
 
 fn create_header_frame(order_id: &str, sku: &str) -> InvokeClientFrame {
@@ -119,7 +121,8 @@ async fn two_identical_calls_from_two_nodes_run_once_and_both_get_the_result() -
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_duplicate_is_accepted_as_an_attachment_to_the_first_call_and_a_fresh_call_is_not() -> Test {
+async fn a_duplicate_is_accepted_as_an_attachment_to_the_first_call_and_a_fresh_call_is_not() -> Test
+{
     let cluster = cluster_with(options(2)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let sdk = cluster.client(0).await?;
@@ -144,7 +147,10 @@ async fn a_duplicate_is_accepted_as_an_attachment_to_the_first_call_and_a_fresh_
     assert!(duplicate.attached);
     assert_eq!(duplicate.call_id, fresh.call_id);
     for done in [&first_final, &second_final] {
-        let outcome = done.outcome.as_ref().ok_or("the final frame has no outcome")?;
+        let outcome = done
+            .outcome
+            .as_ref()
+            .ok_or("the final frame has no outcome")?;
         assert_eq!(
             (outcome.code(), outcome.call_id.as_str()),
             (WireCode::Ok, fresh.call_id.as_str())
@@ -180,7 +186,10 @@ async fn another_request_under_the_same_key_ends_idempotency_conflict_naming_the
     responder.release("conflict").await?;
     let result = bounded("the first call ending", GRACE, first.result()).await?;
 
-    let outcome = done.outcome.as_ref().ok_or("the final frame has no outcome")?;
+    let outcome = done
+        .outcome
+        .as_ref()
+        .ok_or("the final frame has no outcome")?;
     assert_eq!(
         (outcome.code(), outcome.executed(), outcome.call_id.as_str()),
         (
@@ -189,8 +198,15 @@ async fn another_request_under_the_same_key_ends_idempotency_conflict_naming_the
             first_id.to_string().as_str()
         )
     );
-    assert_eq!(outcome.detail, "the idempotency key is held by another request");
-    assert_eq!(written(&cluster).await?.call_keys, before, "no call was written for the refused request");
+    assert_eq!(
+        outcome.detail,
+        "the idempotency key is held by another request"
+    );
+    assert_eq!(
+        written(&cluster).await?.call_keys,
+        before,
+        "no call was written for the refused request"
+    );
     assert_eq!(order_of(result)?, order);
     assert_eq!(responder.count(&format!("started {order}")), 1);
     Ok(())
@@ -311,7 +327,8 @@ async fn a_call_that_failed_releases_its_key_so_the_same_key_runs_again() -> Tes
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_nothing_executed_releases_its_key_so_the_same_key_runs_once_a_responder_serves() -> Test {
+async fn a_call_nothing_executed_releases_its_key_so_the_same_key_runs_once_a_responder_serves()
+-> Test {
     let cluster = cluster_with(options(2)).await?;
     let caller = cluster.client(0).await?;
     let order = Behaviour::Answer.order_id("nobody");
@@ -364,7 +381,10 @@ async fn a_duplicate_of_a_call_that_is_stopping_attaches_and_starts_no_second_ex
     assert!(duplicate.attached);
     assert_eq!(duplicate.call_id, first_id.to_string());
     for done in [&first_final, &second_final] {
-        let outcome = done.outcome.as_ref().ok_or("the final frame has no outcome")?;
+        let outcome = done
+            .outcome
+            .as_ref()
+            .ok_or("the final frame has no outcome")?;
         assert_eq!(
             (outcome.code(), outcome.call_id.as_str()),
             (WireCode::Cancelled, duplicate.call_id.as_str())
