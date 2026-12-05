@@ -23,7 +23,7 @@ use crate::node_config::{
 };
 use crate::ports::Ports;
 use crate::raw_client::{RawClient, RawError};
-use crate::redis::{Redis, RedisUnavailable};
+use crate::redis::{Redis, RedisUnavailable, Server};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
@@ -37,6 +37,7 @@ pub struct ClusterOptions {
     pub nodes: usize,
     pub timing: Timing,
     pub extra: Extra,
+    pub server: Server,
 }
 
 impl ClusterOptions {
@@ -47,6 +48,7 @@ impl ClusterOptions {
             nodes,
             timing: Timing::default(),
             extra: Extra::default(),
+            server: Server::default(),
         }
     }
 }
@@ -117,7 +119,7 @@ impl Cluster {
             None => None,
         };
         options.extra.options.validate(&options.timing)?;
-        let redis = Redis::start().await?;
+        let redis = Redis::start_of(options.server).await?;
         let issuer = Issuer::start().await?;
         let dir = std::env::temp_dir().join(format!("ostrel-e2e-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).map_err(ClusterError::Directory)?;
@@ -337,9 +339,20 @@ impl Cluster {
         group: &str,
         capacity: u32,
     ) -> Result<ResponderProcess, ClusterError> {
-        let token_endpoint = self.node(node).data_endpoint();
+        self.responder_via(endpoint, &self.node(node).data_endpoint(), group, capacity)
+    }
+
+    /// Starts a responder process that reaches the gateway at `endpoint` and asks the token endpoint of the
+    /// server at `token_server` for its tokens, such as a proxy's a scenario cuts.
+    pub fn responder_via(
+        &self,
+        endpoint: &str,
+        token_server: &str,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
         let mut args = Self::responder_args(endpoint, group, capacity, false);
-        args.token_endpoint = Some(format!("{token_endpoint}/oauth2/token"));
+        args.token_endpoint = Some(format!("{token_server}/oauth2/token"));
         Ok(ResponderProcess::start(&self.responder_binary, &args)?)
     }
 
