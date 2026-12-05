@@ -302,6 +302,9 @@ pub struct ConfigOptions {
     pub limits: Limits,
     /// Whether the nodes and the Backend read a clock the scenario moves, not Redis time.
     pub manual_clock: bool,
+    /// The timeout of every op that sets none, which is also the longest a caller can give a call. Unset
+    /// leaves the config's own.
+    pub op_timeout: Option<Duration>,
 }
 
 impl Default for ConfigOptions {
@@ -315,6 +318,7 @@ impl Default for ConfigOptions {
             control_principals: Vec::new(),
             limits: Limits::default(),
             manual_clock: false,
+            op_timeout: None,
         }
     }
 }
@@ -336,6 +340,9 @@ impl ConfigOptions {
             if bytes == Some(0) {
                 return Err(OptionsError::ZeroLimit { limit });
             }
+        }
+        if self.op_timeout == Some(Duration::ZERO) {
+            return Err(OptionsError::ZeroInterval { name: "op_timeout" });
         }
         validate_timing(timing)
     }
@@ -536,10 +543,13 @@ impl ConfigOptions {
             ("max_request_bytes", self.limits.max_request_bytes),
             ("max_response_bytes", self.limits.max_response_bytes),
         ];
-        if limits.iter().all(|(_name, bytes)| bytes.is_none()) {
+        if limits.iter().all(|(_name, bytes)| bytes.is_none()) && self.op_timeout.is_none() {
             return String::new();
         }
         let mut yaml = String::from("defaults:\n  op_policy:\n");
+        if let Some(timeout) = self.op_timeout {
+            push_line(&mut yaml, 4, &format!("timeout: {}ms", timeout.as_millis()));
+        }
         for (name, bytes) in limits {
             if let Some(bytes) = bytes {
                 push_line(&mut yaml, 4, &format!("{name}: {bytes}"));
