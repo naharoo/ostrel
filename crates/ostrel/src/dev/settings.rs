@@ -152,6 +152,19 @@ impl DevSettings {
         Self::from_file(path)
     }
 
+    /// The same settings with every port the node binds left to the operating system, so that nodes in one
+    /// process or on one machine never contend for a port. The hosts stay what they were, loopback included.
+    #[must_use]
+    pub fn on_free_ports(mut self) -> Self {
+        let config = &mut self.config;
+        for listener in &mut config.listeners {
+            listener.bind = listener.bind.on_port(0);
+        }
+        config.control.bind = config.control.bind.on_port(0);
+        config.ops.bind = config.ops.bind.on_port(0);
+        self
+    }
+
     fn replacing(parsed: ClusterConfig, source: ConfigSource) -> Self {
         let ignored = ignored_sections(&parsed);
         let mut config = parsed;

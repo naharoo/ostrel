@@ -7,13 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel::dev::settings::DevSettings;
+use ostrel::node::StartupAbort;
 use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
 use ostrel::node::serving::BindFailed;
-use ostrel::node::StartupAbort;
 use ostrel_backend::ManualClock;
 use ostrel_proto::identifiers::Ts;
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 
 type Ok = Result<(), Box<dyn Error>>;
 
@@ -22,7 +21,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 struct Embedded {
     ports: BoundPorts,
     stop: oneshot::Sender<()>,
-    node: JoinHandle<Result<(), StartupAbort>>,
+    node: std::thread::JoinHandle<Result<(), StartupAbort>>,
 }
 
 impl Embedded {
@@ -30,12 +29,14 @@ impl Embedded {
         let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
         let (embedding, bound) = Embedding::on(clock);
         let (stop, stopped) = oneshot::channel::<()>();
-        let node = tokio::spawn(async move {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        let node = std::thread::spawn(move || {
             let settings = DevSettings::built_in().on_free_ports();
-            dev_embedded(&settings, embedding, async move {
+            runtime.block_on(dev_embedded(&settings, embedding, async move {
                 let _asked = stopped.await;
-            })
-            .await
+            }))
         });
         let ports = tokio::time::timeout(PATIENCE, bound)
             .await
@@ -45,9 +46,11 @@ impl Embedded {
 
     async fn stop(self) -> Result<Result<(), StartupAbort>, Box<dyn Error>> {
         let _asked = self.stop.send(());
-        Ok(tokio::time::timeout(PATIENCE, self.node)
+        let joined = tokio::task::spawn_blocking(move || self.node.join());
+        let ended = tokio::time::timeout(PATIENCE, joined)
             .await
-            .map_err(|_stalled| "the node did not stop in time")??)
+            .map_err(|_stalled| "the node did not stop in time")??;
+        ended.map_err(|_panicked| "the node panicked".into())
     }
 }
 
@@ -65,7 +68,9 @@ async fn an_embedded_node_serves_every_port_it_reports_on_loopback() -> Ok {
     let node = Embedded::start().await?;
     let ports = node.ports.clone();
 
-    let data = ports.listener("dev").ok_or("the dev listener is reported")?;
+    let data = ports
+        .listener("dev")
+        .ok_or("the dev listener is reported")?;
     let control = ports.control.ok_or("the control port is reported")?;
     assert_eq!(readyz(ports.ops).await?, (200, "ok".to_owned()));
     for address in [data, control, ports.ops] {
@@ -73,7 +78,10 @@ async fn an_embedded_node_serves_every_port_it_reports_on_loopback() -> Ok {
         assert_ne!(address.port(), 0);
         assert!(accepting(address), "{address} does not accept");
     }
-    assert_eq!(node.stop().await?.map_err(|abort| abort.to_string()), Ok(()));
+    assert_eq!(
+        node.stop().await?.map_err(|abort| abort.to_string()),
+        Ok(())
+    );
     Ok(())
 }
 
@@ -103,7 +111,9 @@ async fn two_embedded_nodes_at_once_take_different_ports() -> Ok {
 async fn a_stopped_embedded_node_lets_its_ports_go() -> Ok {
     let node = Embedded::start().await?;
     let ports = node.ports.clone();
-    let data = ports.listener("dev").ok_or("the dev listener is reported")?;
+    let data = ports
+        .listener("dev")
+        .ok_or("the dev listener is reported")?;
     let control = ports.control.ok_or("the control port is reported")?;
 
     node.stop().await??;
@@ -123,13 +133,16 @@ async fn an_embedded_node_that_cannot_bind_a_port_aborts_and_reports_no_ports() 
     settings.config.ops.bind = busy.to_string().parse()?;
     let (embedding, bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));
 
-    let aborted = dev_embedded(&settings, embedding, std::future::pending()).await;
+    let aborted = Box::pin(dev_embedded(&settings, embedding, std::future::pending())).await;
 
     let Err(StartupAbort::Bind(BindFailed { address, source })) = aborted else {
         return Err(format!("expected a bind failure, got {aborted:?}").into());
     };
     assert_eq!(address, busy.to_string());
     assert_eq!(source.kind(), std::io::ErrorKind::AddrInUse);
-    assert!(bound.await.is_err(), "a node that never started reported its ports");
+    assert!(
+        bound.await.is_err(),
+        "a node that never started reported its ports"
+    );
     Ok(())
 }

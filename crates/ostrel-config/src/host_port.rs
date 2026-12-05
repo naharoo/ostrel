@@ -28,6 +28,15 @@ impl HostPort {
         self.port
     }
 
+    /// The same host on another port.
+    #[must_use]
+    pub fn on_port(&self, port: u16) -> Self {
+        Self {
+            host: self.host.clone(),
+            port,
+        }
+    }
+
     /// Whether the address reaches this machine only: `localhost` or a loopback IP literal. Any other host
     /// name is not resolved, so it is not loopback, and neither is an IPv4-mapped IPv6 address.
     pub fn is_loopback(&self) -> bool {
