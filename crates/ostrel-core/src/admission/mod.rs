@@ -42,7 +42,7 @@ use crate::admission::op_expressions::{
 use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolve_op};
 use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_payload::validate_request;
-use crate::dispatch::GroupSelection;
+use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection};
 use crate::metrics::Metrics;
 use crate::node_clock::{NodeClock, instant_after, system_time};
 use crate::policy_snapshot::policy_snapshot;
@@ -149,7 +149,31 @@ impl<'a> AdmissionPipeline<'a> {
                 metrics.deprecated_call_admitted(&admitted.op);
             }
         }
+        self.dispatch(&admitted).await;
         Ok(admitted)
+    }
+
+    /// Dispatches the call the Backend admitted, as the reaper of its `Dispatch` watchdog does for a call whose
+    /// node did not. A dispatch that fails leaves the call admitted and its watchdog entry in place, so the
+    /// caller is still accepted and a reaper on any node finishes the dispatch.
+    async fn dispatch(&self, admitted: &AdmittedCall) {
+        let dispatcher = Dispatcher::new(
+            self.backend,
+            self.clock,
+            &self.housekeeping,
+            GroupDraw::UNIFORM,
+        );
+        let result = match DispatchableCall::admitted(admitted) {
+            Ok(call) => dispatcher.dispatch(&call).await,
+            Err(not_dispatchable) => Err(not_dispatchable.into()),
+        };
+        if let Err(error) = result {
+            tracing::warn!(
+                call_id = %admitted.call_id,
+                %error,
+                "the call was admitted and not dispatched; its watchdog dispatches it"
+            );
+        }
     }
 
     async fn admit_call(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {

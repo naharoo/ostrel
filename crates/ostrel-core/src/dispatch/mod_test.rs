@@ -51,6 +51,7 @@ async fn fixture_with_clocks(
         .await
         .expect("the fake Backend answers its time");
     let cel = cel_compiler();
+    backend.fail(FailingMethod::Members, 1);
     let request = AdmissionRequest {
         op: op.to_owned(),
         listener: listener("internal"),

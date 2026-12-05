@@ -337,8 +337,11 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
 }
 
 #[tokio::test]
-async fn the_admission_writes_to_the_backend_once() {
+async fn the_admission_writes_the_call_and_then_dispatches_it() {
     let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
     fixture.backend.take_calls();
 
     pipeline(&fixture)
@@ -347,8 +350,10 @@ async fn the_admission_writes_to_the_backend_once() {
         .unwrap();
 
     let calls = fixture.backend.take_calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 3, "{calls:?}");
     assert!(matches!(calls[0], FakeCall::Admit(_)));
+    assert_eq!(calls[1], FakeCall::Members { op: op(CREATE) });
+    assert!(matches!(calls[2], FakeCall::Dispatch { .. }));
 }
 
 #[tokio::test]

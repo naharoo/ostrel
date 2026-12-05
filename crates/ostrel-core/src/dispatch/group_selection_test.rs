@@ -1,5 +1,5 @@
-use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 use ostrel_proto::identifiers::{GroupName, GroupNameError};
 use ostrel_proto::ostrel::group_selection::Mode;
@@ -64,9 +64,9 @@ fn any_admits_every_live_group_when_no_group_advertises_credits() {
 #[test]
 fn any_selects_the_candidate_the_draw_names() {
     let members = [group("eu", 1, 4), group("us", 1, 4), group("ap", 0, 4)];
-    let bounds = RefCell::new(Vec::new());
+    let bounds = Mutex::new(Vec::new());
     let draw = |bound: NonZeroUsize| {
-        bounds.borrow_mut().push(bound.get());
+        bounds.lock().unwrap().push(bound.get());
         1
     };
 
@@ -77,7 +77,7 @@ fn any_selects_the_candidate_the_draw_names() {
         Some("us".to_owned())
     );
     assert_eq!(
-        bounds.into_inner(),
+        bounds.into_inner().unwrap(),
         vec![2],
         "the draw is bounded by the number of candidates"
     );

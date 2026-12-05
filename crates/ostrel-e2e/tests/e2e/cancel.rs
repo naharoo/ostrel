@@ -86,7 +86,10 @@ async fn a_call_cancelled_before_any_claim_stays_cancelled_with_executed_no_when
     assert!(status.cancel_requested);
     let outcome = outcome_of(&status)?;
     assert_eq!(triple(outcome), (WireCode::Cancelled, WireExecuted::No, ""));
-    assert_eq!(outcome.attempts, 0);
+    assert_eq!(
+        outcome.attempts, 1,
+        "the call was dispatched, so its first attempt began, and no responder ever claimed it"
+    );
     assert_eq!(second.status, Some(status.clone()));
     assert_eq!(read, status);
     assert_eq!(busy.responder.count("started answer:queued"), 0);
@@ -321,7 +324,10 @@ async fn a_cancel_written_with_the_header_before_the_call_is_accepted_cancels_it
         .ok_or("the final frame has no outcome")?;
     assert_eq!(triple(outcome), (WireCode::Cancelled, WireExecuted::No, ""));
     assert_eq!(outcome.call_id, call_id.to_string());
-    assert_eq!(outcome.attempts, 0);
+    assert_eq!(
+        outcome.attempts, 1,
+        "the call was dispatched, so its first attempt began, and no responder ever claimed it"
+    );
     assert_eq!(busy.responder.count("started answer:early"), 0);
     Ok(())
 }

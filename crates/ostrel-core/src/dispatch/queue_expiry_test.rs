@@ -61,6 +61,7 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
         .expect("the fake Backend answers its time");
     let cel = cel_compiler();
     let node_id = NodeId::generate();
+    backend.fail(FailingMethod::Members, 1);
     let admitted = AdmissionPipeline::new(
         &backend,
         &latest,

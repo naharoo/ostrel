@@ -21,7 +21,7 @@ pub enum GroupSelection {
 /// Which of a call's candidate groups `ANY` selection takes: a draw answering a number below the bound it is
 /// given. A number at or above the bound wraps, so no draw selects outside the candidates.
 pub struct GroupDraw<'a> {
-    pub below: &'a dyn Fn(NonZeroUsize) -> usize,
+    pub below: &'a (dyn Fn(NonZeroUsize) -> usize + Sync),
 }
 
 impl GroupDraw<'static> {

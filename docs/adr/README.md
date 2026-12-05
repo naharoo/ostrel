@@ -114,7 +114,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) | `ostrel dev`: a deliberate hole that no config can open | Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) |
 | [0087](0087-one-session-for-every-contract-a-responder-serves.md) | One Session for every contract a responder serves | Accepted |
 | 0088 | Never assigned: the number was skipped, and numbers are never reused | n/a |
-| [0089](0089-testkit-an-embedded-node-a-test-starts-and-drops.md) | Testkit: an embedded node a test starts and drops, on its own clock and ports | Accepted. Amended by [0091](0091-an-embedded-dev-node-refuses-a-public-bind-itself.md) |
+| [0089](0089-testkit-an-embedded-node-a-test-starts-and-drops.md) | Testkit: an embedded node a test starts and drops, on its own clock and ports | Accepted. Amended by [0091](0091-an-embedded-dev-node-refuses-a-public-bind-itself.md) and [0111](0111-the-node-that-admits-a-call-dispatches-it-and-the-watchdog-is-for-the-node-that-died.md) |
 | [0090](0090-a-draining-node-keeps-its-housekeeping-until-its-connections-are-gone.md) | A draining node keeps its housekeeping until its connections are gone | Accepted |
 | [0091](0091-an-embedded-dev-node-refuses-a-public-bind-itself.md) | An embedded dev node refuses a public bind itself | Accepted |
 | [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) | Contract answers, `config check --no-secrets` and the reach of the dev containment scan | Accepted |
@@ -133,3 +133,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0107](0107-group-concurrency-is-a-set-of-running-attempts-counted-at-the-claim.md) | Group concurrency is a set of running attempts, counted at the claim | Accepted |
 | [0108](0108-a-broadcast-is-a-call-of-branches-each-a-unicast-call-and-the-backend-counts-its-collect-policy.md) | A Broadcast is a call of branches, each a unicast call, and the Backend counts its Collect Policy | Accepted |
 | [0109](0109-a-cancel-by-key-is-the-cancel-of-the-call-a-record-names-and-the-event-stream-of-a-node-is-the-one-the-port-has.md) | A cancel by key is the cancel of the call a record names, and the event stream of a node is the one the port has | Accepted |
+| [0111](0111-the-node-that-admits-a-call-dispatches-it-and-the-watchdog-is-for-the-node-that-died.md) | The node that admits a call dispatches it, and the watchdog is for the node that died | Accepted. Amends [0089](0089-testkit-an-embedded-node-a-test-starts-and-drops.md) |
