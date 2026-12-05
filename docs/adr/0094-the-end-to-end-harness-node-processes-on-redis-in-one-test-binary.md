@@ -1,6 +1,6 @@
 # 0094. The end-to-end harness: node processes on Redis, in one test binary
 
-- Status: Accepted
+- Status: Accepted. Amended by [0096](0096-the-end-to-end-harness-a-manual-clock-typed-config-and-the-frames-a-scenario-writes.md)
 - Date: 2026-12-05
 
 ## Context
