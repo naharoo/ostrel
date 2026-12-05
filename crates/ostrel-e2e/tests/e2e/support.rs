@@ -310,3 +310,29 @@ pub(crate) fn attach_header_frame(call_id: CallId) -> AttachClientFrame {
         })),
     }
 }
+
+/// The value of the series of `name` that carry `labels`, summed over every node of the cluster.
+pub(crate) async fn summed(
+    cluster: &Cluster,
+    name: &str,
+    labels: &[(&str, &str)],
+) -> Result<f64, Box<dyn Error>> {
+    Ok(per_node(cluster, name, labels).await?.into_iter().sum())
+}
+
+/// The value of the series of `name` that carry `labels`, on each node of the cluster in turn.
+pub(crate) async fn per_node(
+    cluster: &Cluster,
+    name: &str,
+    labels: &[(&str, &str)],
+) -> Result<Vec<f64>, Box<dyn Error>> {
+    let mut values = Vec::new();
+    for node in &cluster.nodes {
+        values.push(metrics::sum(
+            &metrics::parse(&node.metrics().await?),
+            name,
+            labels,
+        ));
+    }
+    Ok(values)
+}
