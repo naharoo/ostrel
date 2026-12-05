@@ -51,18 +51,91 @@ pub enum Unobservable {
 
 /// The end of the call, if its record is final. `finished_at` is the node's estimate of Backend time.
 pub fn call_finished(
-    _record: &CallRecord,
-    _finished_at: Ts,
+    record: &CallRecord,
+    finished_at: Ts,
 ) -> Result<Option<CallFinished>, Unobservable> {
-    unimplemented!()
+    if !record.state.is_terminal() {
+        return Ok(None);
+    }
+    let call_id = &record.init.call_id;
+    let outcome = record
+        .outcome
+        .as_ref()
+        .ok_or_else(|| Unobservable::CompletedWithoutOutcome {
+            call_id: call_id.clone(),
+        })?;
+    let pattern = record.init.exchange_pattern;
+    let exchange_pattern = ExchangePattern::try_from(pattern)
+        .ok()
+        .filter(|known| *known != ExchangePattern::Unspecified)
+        .ok_or_else(|| Unobservable::UnreadableExchangePattern {
+            call_id: call_id.clone(),
+            code: pattern,
+        })?;
+    Ok(Some(CallFinished {
+        op: op_of(record)?,
+        exchange_pattern,
+        outcome: outcome_code(call_id, outcome.code)?,
+        duration: u64::try_from(
+            finished_at
+                .unix_micros()
+                .saturating_sub(record.admitted_at.unix_micros()),
+        )
+        .map_or(Duration::ZERO, Duration::from_micros),
+    }))
 }
 
 /// The end of `attempt`, if the record says it ended.
 pub fn attempt_ended(
-    _record: &CallRecord,
-    _attempt: &AttemptRef,
+    record: &CallRecord,
+    attempt: &AttemptRef,
 ) -> Result<Option<AttemptEnded>, Unobservable> {
-    unimplemented!()
+    let Some(made) = record
+        .branches
+        .iter()
+        .filter(|branch| branch.branch == attempt.branch)
+        .flat_map(|branch| &branch.attempts)
+        .find(|made| made.attempt == attempt.attempt)
+    else {
+        return Ok(None);
+    };
+    if made.ended_at.is_none() {
+        return Ok(None);
+    }
+    let outcome =
+        made.outcome
+            .as_ref()
+            .ok_or_else(|| Unobservable::AttemptEndedWithoutOutcome {
+                call_id: record.init.call_id.clone(),
+                attempt: attempt.attempt.get(),
+            })?;
+    Ok(Some(AttemptEnded {
+        op: op_of(record)?,
+        group: made.group.clone(),
+        outcome: outcome_code(&record.init.call_id, outcome.code)?,
+    }))
+}
+
+fn op_of(record: &CallRecord) -> Result<OpId, Unobservable> {
+    record
+        .init
+        .op_id
+        .parse()
+        .map_err(|error| Unobservable::OpNotAnOpId {
+            call_id: record.init.call_id.clone(),
+            named: record.init.op_id.clone(),
+            error,
+        })
+}
+
+fn outcome_code(call_id: &str, code: i32) -> Result<OutcomeCode, Unobservable> {
+    OutcomeCode::try_from(code)
+        .ok()
+        .filter(|known| *known != OutcomeCode::Unspecified)
+        .ok_or_else(|| Unobservable::UnreadableOutcome {
+            call_id: call_id.to_owned(),
+            code,
+        })
 }
 
 #[cfg(test)]

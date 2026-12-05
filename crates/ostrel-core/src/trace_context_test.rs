@@ -125,7 +125,7 @@ fn an_all_zero_parent_id_is_refused() {
 #[test]
 fn a_parent_id_of_the_wrong_length_is_refused() {
     assert_eq!(
-        parsed(&format!("00-{TRACE_ID}-{}-01", &PARENT_ID[..15])),
+        parsed(&format!("00-{TRACE_ID}-b7ad6b716920333-01")),
         Err(TraceParentError::ParentId)
     );
 }

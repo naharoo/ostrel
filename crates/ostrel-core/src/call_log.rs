@@ -3,6 +3,7 @@
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
 use ostrel_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
 use tracing::Span;
+use tracing::field::{Empty, display};
 
 use crate::trace_context::TraceId;
 
@@ -37,46 +38,89 @@ pub struct CallLogContext {
 }
 
 impl CallLogContext {
-    pub fn of(_call_id: CallId) -> Self {
-        unimplemented!()
+    pub fn of(call_id: CallId) -> Self {
+        Self {
+            call_id,
+            op: None,
+            client_id: None,
+            tenant: None,
+            trace_id: None,
+            group: None,
+            attempt: None,
+        }
     }
 
     #[must_use]
-    pub fn op(self, _op: &OpId) -> Self {
-        unimplemented!()
+    pub fn op(mut self, op: &OpId) -> Self {
+        self.op = Some(op.clone());
+        self
     }
 
     #[must_use]
-    pub fn caller(self, _client_id: &str, _tenant: &str) -> Self {
-        unimplemented!()
+    pub fn caller(mut self, client_id: &str, tenant: &str) -> Self {
+        self.client_id = Some(client_id.to_owned());
+        self.tenant = Some(tenant.to_owned());
+        self
     }
 
     /// The trace the caller put the call in. A `traceparent` that is not valid leaves the trace id out.
     #[must_use]
-    pub fn trace(self, _trace: &TraceContext) -> Self {
-        unimplemented!()
+    pub fn trace(mut self, trace: &TraceContext) -> Self {
+        self.trace_id = TraceId::from_traceparent(&trace.traceparent).ok();
+        self
     }
 
     #[must_use]
-    pub fn group(self, _group: &GroupName) -> Self {
-        unimplemented!()
+    pub fn group(mut self, group: &GroupName) -> Self {
+        self.group = Some(group.clone());
+        self
     }
 
     #[must_use]
-    pub fn attempt(self, _attempt: AttemptNumber) -> Self {
-        unimplemented!()
+    pub fn attempt(mut self, attempt: AttemptNumber) -> Self {
+        self.attempt = Some(attempt);
+        self
     }
 
     /// The span a node enters, or instruments a future with, while it works on the call. The outcome is
     /// recorded on it later, once there is one.
     pub fn span(&self) -> Span {
-        unimplemented!()
+        let span = tracing::info_span!(
+            "call",
+            call_id = %self.call_id,
+            trace_id = Empty,
+            op = Empty,
+            group = Empty,
+            attempt = Empty,
+            client_id = Empty,
+            tenant = Empty,
+            outcome = Empty,
+        );
+        if let Some(trace_id) = &self.trace_id {
+            span.record("trace_id", display(trace_id));
+        }
+        if let Some(op) = &self.op {
+            span.record("op", display(op));
+        }
+        if let Some(group) = &self.group {
+            span.record("group", display(group));
+        }
+        if let Some(attempt) = self.attempt {
+            span.record("attempt", display(attempt));
+        }
+        if let Some(client_id) = &self.client_id {
+            span.record("client_id", client_id.as_str());
+        }
+        if let Some(tenant) = &self.tenant {
+            span.record("tenant", tenant.as_str());
+        }
+        span
     }
 }
 
 /// Records the outcome a call, or one of its attempts, ended with on a call span.
-pub fn record_outcome(_span: &Span, _outcome: OutcomeCode) {
-    unimplemented!()
+pub fn record_outcome(span: &Span, outcome: OutcomeCode) {
+    span.record("outcome", outcome.as_str_name());
 }
 
 #[cfg(test)]
