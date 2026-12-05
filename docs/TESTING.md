@@ -50,7 +50,7 @@ Use `proptest` where an algorithm has a law that example tests cannot cover well
 | Unit | `src/foo_test.rs` next to `src/foo.rs` | One module, including private items | `just test` |
 | Integration | `crates/<crate>/tests/*.rs` | One crate through its public API; may start containers | `just test` |
 | Conformance | harness in `ostrel-backend` (`conformance` module); invoked from each adapter's `tests/` | Backend behaviour, executable spec | `just test`, `just conformance` |
-| End-to-end / acceptance / chaos | `crates/ostrel-e2e/tests/e2e/` (one test binary, one module per group) | Multiple node processes, SDKs, Redis, failures; milestone acceptance criteria. The Backend conformance criterion is `just conformance`, which `just test` runs ([ADR 0094](adr/0094-the-end-to-end-harness-node-processes-on-redis-in-one-test-binary.md)) | `just e2e` |
+| End-to-end / acceptance / chaos | `crates/ostrel-e2e/tests/e2e/` (one test binary, one module per group) | Multiple node processes, SDKs, Redis, failures; milestone acceptance criteria. The Backend conformance criterion is `just conformance`, which `just test` runs ([ADR 0094](adr/0094-the-end-to-end-harness-node-processes-on-redis-in-one-test-binary.md), [ADR 0096](adr/0096-the-end-to-end-harness-a-manual-clock-typed-config-and-the-frames-a-scenario-writes.md)) | `just e2e` |
 | Benchmarks | `crates/<crate>/benches/` | Performance; never a gate | `just bench` |
 
 ### Unit test files
@@ -84,6 +84,16 @@ Test names state the behaviour and the condition, in glossary terms: `admit_reje
 - A flaky test is a bug. Retries are disabled in the runner; fix the race or the test, never re-run until green.
 - `ostrel-testkit` depends on product crates, so a crate's **unit** tests (`foo_test.rs`) must never use it: they would link a second copy of the crate under test and its types would not match. Crates allowed to dev-depend on it ([`architecture/dependency-rules.toml`](architecture/dependency-rules.toml)) use it from their `tests/` integration tests only. Domain crates test against `ostrel-backend-memory` or local fakes instead.
 - Every file in a crate's `tests/` is its own binary, and a binary that uses the testkit links the whole node. A crate keeps its testkit-using integration tests in one `tests/` file.
+
+### The end-to-end harness
+
+A scenario starts a `Cluster` of `ostrel serve` processes on one Redis container and talks to it as a caller, a responder, an operator or a stranger. What it can ask for ([ADR 0094](adr/0094-the-end-to-end-harness-node-processes-on-redis-in-one-test-binary.md), [ADR 0096](adr/0096-the-end-to-end-harness-a-manual-clock-typed-config-and-the-frames-a-scenario-writes.md)):
+
+- **The config as values.** `ConfigOptions` (clients and their secrets, `authz`, token lifetime, signing keys, a federated issuer, control principals, payload limits) and `Timing` (heartbeat, lease, reapers, grace periods, drain) render the config files. The defaults are the cluster every scenario has had, and options that contradict each other are refused before a node starts.
+- **A clock it moves.** `ConfigOptions::manual_clock` makes the nodes and the Backend read a clock `Cluster::advance_clock` moves, so a dedup window, a backoff bound or a thirty-minute deadline is crossed without waiting. Only the suite's own node binary reads it; `ostrel serve` never does. A node's own timestamps follow an advance at its next Backend-time refresh.
+- **Frames.** `RawClient` writes any frame of the caller, attach and responder streams in any order; `FrameRelay` sits between a client and the nodes, counts the frames of each stream by kind and swallows the next one of a kind a scenario names; `Proxy` cuts and redirects connections.
+- **Responders.** The warehouse responder is scripted by the `order_id` (or `parcel_id`) of the call, with gates a scenario releases; `--shipping` makes it serve the third example contract too.
+- **Waits** are conditions with a name and a bound (`until`, `bounded`); a tolerance is a spec quantity plus the named `GRACE`. A hosted runner is slower than a laptop, so no scenario relies on a margin.
 
 ## Commands
 
