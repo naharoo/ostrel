@@ -6,7 +6,7 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
     Admission, CallState, DedupRecordState, DedupSpec, DispatchSpec, ExpiryId, ExpiryKind,
-    ExpirySubject, GroupInfo, Made, Target,
+    ExpirySubject, GroupInfo, Made, NewCall, Target,
 };
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
@@ -15,8 +15,10 @@ use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason, TraceContext,
 };
 use ostrel_registry::latest_revisions::LatestRevisions;
+use prost_reflect::{DynamicMessage, Value};
 
 use super::*;
+use crate::admission::request_hash::request_hash;
 use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
@@ -403,6 +405,7 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Register(_)
             | FakeCall::Renew { .. }
             | FakeCall::Deregister { .. }
+            | FakeCall::DedupRecord { .. }
             | FakeCall::Dispatch { .. }
             | FakeCall::ClaimInvocations(_)
             | FakeCall::Complete { .. }
@@ -516,7 +519,7 @@ async fn an_admission_the_backend_contradicts_ends_the_call_internal() {
     fixture
         .backend
         .script_admits(vec![crate::test_backend::AdmitReply::Answer(
-            ostrel_backend::types::Admission::Throttled {
+            Admission::Throttled {
                 quota: "per-tenant".to_owned(),
                 retry_after: Duration::from_secs(1),
             },
@@ -1193,13 +1196,10 @@ async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
     }
 }
 
-fn reservation_message(id: &str) -> prost_reflect::DynamicMessage {
+fn reservation_message(id: &str) -> DynamicMessage {
     let mut request = keyed_message("Reservation");
-    request.set_field_by_name(
-        "reservation_id",
-        prost_reflect::Value::String(id.to_owned()),
-    );
-    request.set_field_by_name("sku", prost_reflect::Value::String("A-1".to_owned()));
+    request.set_field_by_name("reservation_id", Value::String(id.to_owned()));
+    request.set_field_by_name("sku", Value::String("A-1".to_owned()));
     request
 }
 
@@ -1209,7 +1209,7 @@ fn reservation(id: &str) -> Vec<u8> {
 
 fn stamped() -> Vec<u8> {
     let mut request = keyed_message("Stamped");
-    request.set_field_by_name("sku", prost_reflect::Value::String("A-1".to_owned()));
+    request.set_field_by_name("sku", Value::String("A-1".to_owned()));
     prost::Message::encode_to_vec(&request)
 }
 
@@ -1218,7 +1218,7 @@ fn header_key(fixture: &mut Fixture, key: &str) {
 }
 
 /// The one call the Backend admitted.
-fn stored_call(fixture: &Fixture) -> ostrel_backend::types::NewCall {
+fn stored_call(fixture: &Fixture) -> NewCall {
     let mut stored = fixture.backend.admitted();
     assert_eq!(stored.len(), 1, "one call was written");
     stored.remove(0).0
@@ -1239,7 +1239,7 @@ async fn a_call_of_an_op_that_reads_its_key_from_a_field_claims_the_key_in_the_c
         Some(DedupSpec::of(
             "tenant:acme",
             "res-1",
-            crate::admission::request_hash::request_hash(&reservation_message("res-1"))
+            request_hash(&reservation_message("res-1"))
         ))
     );
     assert_eq!(call.record.idempotency_key, "res-1");
@@ -1320,10 +1320,19 @@ async fn an_op_whose_scope_is_the_cluster_claims_its_keys_in_that_scope_for_ever
     );
 }
 
+/// One illegal shape of a key: what it is, the op, its request, the key the caller sent and what it is told.
+type KeyCase = (
+    &'static str,
+    &'static str,
+    Vec<u8>,
+    Option<String>,
+    &'static str,
+);
+
 #[tokio::test]
 async fn every_illegal_shape_of_a_key_is_rejected_and_writes_nothing() {
     let too_long = "k".repeat(257);
-    let cases: Vec<(&str, &str, Vec<u8>, Option<&str>, &str)> = vec![
+    let cases: Vec<KeyCase> = vec![
         (
             "a key field that is empty",
             "Reserve",
@@ -1349,21 +1358,21 @@ async fn every_illegal_shape_of_a_key_is_rejected_and_writes_nothing() {
             "a header key that is too long",
             "Stamp",
             stamped(),
-            Some(too_long.as_str()),
+            Some(too_long.clone()),
             "the idempotency key is 257 bytes, over the limit of 256 bytes",
         ),
         (
             "a header key with a control character",
             "Stamp",
             stamped(),
-            Some("a\u{7f}b"),
+            Some("a\u{7f}b".to_owned()),
             "the idempotency key holds a character that does not print",
         ),
     ];
 
     for (what, name, payload, header, detail) in cases {
         let mut fixture = keyed_fixture(name, payload).await;
-        fixture.request.options.idempotency_key = header.map(str::to_owned);
+        fixture.request.options.idempotency_key = header;
 
         let outcome = pipeline(&fixture)
             .admit(fixture.request.clone())
@@ -1590,7 +1599,10 @@ async fn another_request_under_the_same_key_is_an_idempotency_conflict_naming_th
         .await
         .unwrap_err();
 
-    assert_eq!(error, AdmissionError::IdempotencyConflict { call_id: first });
+    assert_eq!(
+        error,
+        AdmissionError::IdempotencyConflict { call_id: first }
+    );
     nothing_else_was_done(&fixture);
 }
 
@@ -1677,11 +1689,15 @@ async fn a_result_that_was_not_cached_of_a_call_with_no_record_is_a_backend_cont
         .await
         .unwrap_err();
 
-    assert_eq!(error, AdmissionError::BackendContradicted { call_id: first });
+    assert_eq!(
+        error,
+        AdmissionError::BackendContradicted { call_id: first }
+    );
 }
 
 #[tokio::test]
-async fn a_result_that_was_not_cached_of_a_call_the_backend_cannot_read_is_ambiguous_and_names_it() {
+async fn a_result_that_was_not_cached_of_a_call_the_backend_cannot_read_is_ambiguous_and_names_it()
+{
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
     let first = original();

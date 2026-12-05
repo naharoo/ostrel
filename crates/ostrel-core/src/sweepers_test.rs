@@ -73,6 +73,7 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
             SweepKind::Results,
             SweepKind::Registrations,
             SweepKind::Nodes,
+            SweepKind::Dedup,
         ]
     );
     assert_eq!(
@@ -81,15 +82,14 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
             .filter(|kind| !SWEPT.contains(kind))
             .collect::<Vec<_>>(),
         vec![
-            SweepKind::Dedup,
             SweepKind::Streams,
             SweepKind::Revisions,
             SweepKind::Deks,
             SweepKind::Audit,
             SweepKind::Quotas,
         ],
-        "Dedup Records, stream channels, DEKs, audit events and quota keys arrive with the milestones that \
-         create them, and no sweep is given the retention revisions would be measured against"
+        "stream channels, DEKs, audit events and quota keys arrive with the milestones that create them, \
+         and no sweep is given the retention revisions would be measured against"
     );
 }
 
@@ -299,9 +299,12 @@ async fn a_pass_sweeps_the_dedup_records_and_answers_after_the_calls_and_their_l
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Sweep { kind, batch } => Some((kind, batch)),
-            _other => None,
+        .filter_map(|call| {
+            if let FakeCall::Sweep { kind, batch } = call {
+                Some((kind, batch))
+            } else {
+                None
+            }
         })
         .collect::<Vec<_>>();
     let batch = housekeeping().sweep_batch;

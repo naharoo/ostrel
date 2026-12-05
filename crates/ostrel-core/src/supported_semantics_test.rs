@@ -82,9 +82,6 @@ fn each_policy_feature_beyond_the_core_loop_is_not_supported_yet() {
         with(|policy| policy.retry.max_attempts = op_layer(2)),
         with(|policy| policy.progress_interval = op_layer(Some(ConfigDuration::from_secs(5)))),
         with(|policy| {
-            policy.idempotency.key_source = op_layer(Some(IdempotencyKeySource::Header));
-        }),
-        with(|policy| {
             policy.quotas = op_layer(vec![Quota {
                 name: "per-client".to_owned(),
                 kind: quota::Kind::Concurrency.into(),
@@ -105,7 +102,6 @@ fn each_policy_feature_beyond_the_core_loop_is_not_supported_yet() {
             Err(UnsupportedFeature::WaitForResponder),
             Err(UnsupportedFeature::Retries),
             Err(UnsupportedFeature::ProgressRequirement),
-            Err(UnsupportedFeature::Idempotency),
             Err(UnsupportedFeature::Quotas),
             Err(UnsupportedFeature::PayloadEncryption),
         ]
@@ -163,7 +159,6 @@ fn each_unsupported_feature_is_named_for_the_caller() {
         UnsupportedFeature::WaitForResponder,
         UnsupportedFeature::Retries,
         UnsupportedFeature::ProgressRequirement,
-        UnsupportedFeature::Idempotency,
         UnsupportedFeature::Quotas,
         UnsupportedFeature::PayloadEncryption,
     ]
@@ -178,7 +173,6 @@ fn each_unsupported_feature_is_named_for_the_caller() {
             "waiting for responders is not supported yet",
             "retries are not supported yet",
             "progress requirements are not supported yet",
-            "idempotency is not supported yet",
             "quotas are not supported yet",
             "payload encryption is not supported yet",
         ]

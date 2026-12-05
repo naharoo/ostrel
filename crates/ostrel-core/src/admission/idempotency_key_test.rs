@@ -1,6 +1,7 @@
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostrel_registry::op_policy::IdempotencyKeySource;
 use proptest::prelude::*;
-use prost_reflect::{ReflectMessage as _, Value};
+use prost_reflect::{DynamicMessage, Value};
 
 use super::*;
 use crate::test_support::keyed_message;
@@ -11,13 +12,13 @@ fn field(path: &str) -> IdempotencyKeySource {
 
 fn key_of(
     source: &IdempotencyKeySource,
-    request: &prost_reflect::DynamicMessage,
+    request: &DynamicMessage,
     header: Option<&str>,
 ) -> Result<Option<String>, KeyError> {
     key_of_call(source, request, header).map(|key| key.map(|key| key.as_str().to_owned()))
 }
 
-fn reservation(id: &str) -> prost_reflect::DynamicMessage {
+fn reservation(id: &str) -> DynamicMessage {
     let mut request = keyed_message("Reservation");
     request.set_field_by_name("reservation_id", Value::String(id.to_owned()));
     request
@@ -50,17 +51,13 @@ fn a_string_field_that_is_empty_or_unset_is_a_missing_key() {
 fn a_bytes_field_is_the_key_in_base64url_without_padding() {
     let mut request = keyed_message("Filed");
 
-    let keys = [
-        vec![0xfb_u8, 0xff, 0xfe],
-        vec![0xff, 0xff],
-        vec![0xff],
-    ]
-    .into_iter()
-    .map(|digest| {
-        request.set_field_by_name("digest", Value::Bytes(digest.into()));
-        key_of(&field("digest"), &request, None)
-    })
-    .collect::<Vec<_>>();
+    let keys = [vec![0xfb_u8, 0xff, 0xfe], vec![0xff, 0xff], vec![0xff]]
+        .into_iter()
+        .map(|digest| {
+            request.set_field_by_name("digest", Value::Bytes(digest.into()));
+            key_of(&field("digest"), &request, None)
+        })
+        .collect::<Vec<_>>();
 
     assert_eq!(
         keys,
@@ -126,7 +123,7 @@ fn a_field_behind_a_message_is_read_through_it_and_a_message_that_is_absent_is_a
         .get_field_by_name("inner")
         .and_then(|field| field.kind().as_message().cloned())
         .expect("Deep has an inner message");
-    let mut inner = prost_reflect::DynamicMessage::new(inner_type);
+    let mut inner = DynamicMessage::new(inner_type);
     inner.set_field_by_name("ref", Value::String("deep-1".to_owned()));
     present.set_field_by_name("inner", Value::Message(inner));
 
@@ -177,7 +174,10 @@ fn a_key_is_between_one_and_256_bytes_after_it_is_written() {
     let multibyte_longest = "é".repeat(128);
     let multibyte_too_long = "é".repeat(129);
 
-    assert_eq!(IdempotencyKey::parse("k").map(|key| key.as_str().len()), Ok(1));
+    assert_eq!(
+        IdempotencyKey::parse("k").map(|key| key.as_str().len()),
+        Ok(1)
+    );
     assert_eq!(
         IdempotencyKey::parse(&longest).map(|key| key.as_str().len()),
         Ok(256)
@@ -304,7 +304,7 @@ proptest! {
         let text = key.expect("a digest is a key");
         prop_assert!(!text.contains('=') && !text.contains('+') && !text.contains('/'));
         prop_assert_eq!(
-            base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &text)
+            URL_SAFE_NO_PAD.decode(&text)
                 .expect("the key is base64url"),
             digest
         );

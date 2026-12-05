@@ -29,12 +29,12 @@ use ostrel_backend::types::{
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Completion, ContractChange, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo,
-    Invocation, LeaseState, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
-    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget,
-    Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark,
-    StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek,
-    expires_at,
+    DedupRecordState, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind,
+    ExpirySubject, GroupInfo, Invocation, LeaseState, Made, Moved, NewCall, Next, NodeInfo, Page,
+    Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve,
+    ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    SessionId, StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target,
+    Transition, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
@@ -89,6 +89,11 @@ pub(crate) enum FakeCall {
     },
     Deregister {
         reg_id: RegId,
+    },
+    DedupRecord {
+        op: OpId,
+        scope: String,
+        key: String,
     },
     Dispatch {
         call_id: CallId,
@@ -367,6 +372,8 @@ struct FakeState {
     /// The nodes that heartbeated, with their leases.
     nodes: BTreeMap<NodeId, StoredNode>,
     admitted: BTreeMap<CallId, StoredCall>,
+    /// The call that claimed each key, by op, scope hash and key hash.
+    claims: BTreeMap<(OpId, [u8; 32], [u8; 32]), CallId>,
     /// The records a test set, which `call` answers instead of the admitted call's.
     records: BTreeMap<CallId, CallRecord>,
     registrations: BTreeMap<RegId, StoredRegistration>,
@@ -552,10 +559,11 @@ impl FakeBackend {
         })
     }
 
-    /// `admit` as the conformance suite specifies it for calls without dedup or quotas.
+    /// `admit` as the conformance suite specifies it for calls without quotas. A call that claims a key is
+    /// admitted and holds the key; the fake answers no attach or conflict of its own, which a test scripts.
     fn apply_admit(&self, call: NewCall) -> Result<Admission> {
-        if call.dedup.is_some() || !call.quotas.is_empty() {
-            return self.refused("admit with dedup or quotas");
+        if !call.quotas.is_empty() {
+            return self.refused("admit with quotas");
         }
         if let Some(detail) = invalid_new_call(&call) {
             return Err(BackendError::Invalid { detail });
@@ -577,6 +585,11 @@ impl FakeBackend {
         let call_id = call.call_id;
         let watchdog_due = due_at(admitted_at, call.dispatch_grace);
         let deadline = call.deadline;
+        if let Some(spec) = call.dedup {
+            state
+                .claims
+                .insert((call.op.clone(), spec.scope_hash, spec.key_hash), call_id);
+        }
         state.admitted.insert(
             call_id,
             StoredCall {
@@ -1982,8 +1995,19 @@ impl Backend for FakeBackend {
             selector: s.clone(),
             request: c.clone(),
         });
-        let CallSelector::CallId(call_id) = s else {
-            return self.refused("cancel of a call selected by its idempotency key");
+        let call_id = match s {
+            CallSelector::CallId(call_id) => call_id,
+            CallSelector::IdempotencyKey { op, scope, key } => {
+                let held = self
+                    .state()
+                    .claims
+                    .get(&(op, dedup_hash(&scope), dedup_hash(&key)))
+                    .copied();
+                let Some(held) = held else {
+                    return Ok(CancelResult::NotFound);
+                };
+                held
+            }
         };
         let reason = CancelReason::try_from(c.reason).map_err(|error| BackendError::Invalid {
             detail: error.to_string(),
@@ -2017,13 +2041,32 @@ impl Backend for FakeBackend {
             .and_then(|stored| stored.result.clone()))
     }
 
-    async fn dedup_record(
-        &self,
-        _op: &OpId,
-        _scope: &str,
-        _key: &str,
-    ) -> Result<Option<DedupRecord>> {
-        self.refused("dedup_record")
+    async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
+        self.record(FakeCall::DedupRecord {
+            op: op.clone(),
+            scope: scope.to_owned(),
+            key: key.to_owned(),
+        });
+        let state = self.state();
+        let Some(call_id) = state
+            .claims
+            .get(&(op.clone(), dedup_hash(scope), dedup_hash(key)))
+        else {
+            return Ok(None);
+        };
+        let Some(stored) = state.admitted.get(call_id) else {
+            return Ok(None);
+        };
+        let Some(spec) = stored.call.dedup else {
+            return Ok(None);
+        };
+        Ok(Some(DedupRecord {
+            call_id: *call_id,
+            request_hash: spec.request_hash,
+            state: DedupRecordState::InFlight,
+            admitted_at: stored.admitted_at,
+            expires_at: None,
+        }))
     }
 
     async fn grant(&self, _s: &StreamRef, _granted_seq: u64, _granted_bytes: u64) -> Result<()> {

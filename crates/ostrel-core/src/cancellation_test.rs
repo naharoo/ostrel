@@ -14,11 +14,11 @@ use ostrel_config::{AuthzDefaults, CelExpression};
 
 use super::*;
 use crate::admission::caller::Caller;
+use crate::admission::idempotency_key::KeyError;
 use crate::attachments::CallRefused;
 use crate::call_authz::CallAuthz;
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeCall};
-use crate::admission::idempotency_key::KeyError;
 use crate::test_support::{
     CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings, authz_defaults, caller,
     calling_client, cel_compiler, config, new_call, op,
@@ -646,8 +646,16 @@ async fn a_key_that_no_call_can_hold_is_refused_before_the_backend_is_asked() {
     let long = "k".repeat(257);
     let cases = [
         ("an empty key", "", KeyError::Empty),
-        ("a key over the limit", long.as_str(), KeyError::TooLong { bytes: 257 }),
-        ("a key with a control character", "a\nb", KeyError::NotPrintable),
+        (
+            "a key over the limit",
+            long.as_str(),
+            KeyError::TooLong { bytes: 257 },
+        ),
+        (
+            "a key with a control character",
+            "a\nb",
+            KeyError::NotPrintable,
+        ),
     ];
 
     for (what, key, error) in cases {
@@ -733,7 +741,10 @@ fn every_refusal_of_a_cancel_by_key_has_the_outcome_the_spec_gives_it() {
     );
     assert_eq!(
         KeyCancelRefused::InvalidKey(KeyError::Empty).outcome(),
-        rejected(RejectReason::InvalidArgument, "the idempotency key is empty")
+        rejected(
+            RejectReason::InvalidArgument,
+            "the idempotency key is empty"
+        )
     );
     assert_eq!(
         KeyCancelRefused::UnknownOp.outcome(),

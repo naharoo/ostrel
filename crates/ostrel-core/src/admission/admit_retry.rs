@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::Backend;
-use ostrel_backend::types::{Admission, NewCall};
+use ostrel_backend::types::{Admission, DedupRecordState, NewCall};
 use ostrel_proto::identifiers::CallId;
 use tokio::time::Instant;
 
@@ -38,6 +38,20 @@ impl AdmitRetryBudget {
     }
 }
 
+/// How the Backend answered the admission of a call it accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmitAnswer {
+    /// The call was admitted, now or by an earlier try of the same call id.
+    New,
+    /// The key the call claims is held by `call_id`, by a request equal to this one.
+    Attached {
+        call_id: CallId,
+        record_state: DedupRecordState,
+    },
+    /// The key the call claims is held by `call_id`, by another request.
+    Conflict { call_id: CallId },
+}
+
 /// Why the admission of a call did not succeed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmitFailure {
@@ -49,13 +63,14 @@ pub enum AdmitFailure {
     Contradicted(Admission),
 }
 
-/// Admits the call, retrying with the same `call_id` while the budget allows.
+/// Admits the call, retrying with the same `call_id` while the budget allows. A call that claims no key can only
+/// be admitted; any other answer to it, like a throttle before quotas exist, is a contradiction.
 pub async fn admit_with_retries(
     backend: &dyn Backend,
     call: &NewCall,
     budget: AdmitRetryBudget,
     until_deadline: Duration,
-) -> Result<(), AdmitFailure> {
+) -> Result<AdmitAnswer, AdmitFailure> {
     let window = budget.within.min(until_deadline);
     let started = Instant::now();
     let mut failed_tries = 0_u32;
@@ -63,7 +78,22 @@ pub async fn admit_with_retries(
     while failed_tries < budget.tries.get() {
         let remaining = window.saturating_sub(started.elapsed());
         match tokio::time::timeout(remaining, backend.admit(call.clone())).await {
-            Ok(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => return Ok(()),
+            Ok(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
+                return Ok(AdmitAnswer::New);
+            }
+            Ok(Ok(Admission::Attached {
+                call_id,
+                record_state,
+                ..
+            })) if call.dedup.is_some() => {
+                return Ok(AdmitAnswer::Attached {
+                    call_id,
+                    record_state,
+                });
+            }
+            Ok(Ok(Admission::Conflict { call_id, .. })) if call.dedup.is_some() => {
+                return Ok(AdmitAnswer::Conflict { call_id });
+            }
             Ok(Ok(admission)) => return Err(AdmitFailure::Contradicted(admission)),
             Ok(Err(error)) => {
                 if !error.proves_not_executed() {

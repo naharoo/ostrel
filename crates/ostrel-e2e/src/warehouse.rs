@@ -94,8 +94,8 @@ impl Behaviour {
 /// Says that a handler started or ended, in a way the test that started this responder can read.
 pub type Report = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
-/// A warehouse that serves the ops of the orders and billing contracts a node of this release admits: the
-/// ones that set no idempotency key.
+/// A warehouse that serves the ops of the orders and billing contracts. An op that sets an idempotency key reads
+/// it from the `order_id` that also scripts what the handler does, so a duplicate repeats the same script.
 #[derive(Clone)]
 pub struct Warehouse {
     pub gates: Gates,

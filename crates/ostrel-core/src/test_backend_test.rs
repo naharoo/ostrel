@@ -73,7 +73,6 @@ macro_rules! refuses {
 async fn every_method_the_fake_does_not_implement_is_refused() {
     let backend = FakeBackend::new(backend_clock());
     let package: ContractPackage = "acme.orders.v1".parse().unwrap();
-    let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
     let write = RevisionWrite {
         package: package.clone(),
         content_hash: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -97,7 +96,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, registrations(RegFilter::default(), page()));
     refuses!(backend, wait(&call_id(), Ts::UNIX_EPOCH, None));
     refuses!(backend, calls(CallFilter::default(), page()));
-    refuses!(backend, dedup_record(&op, "tenant:acme", "key-1"));
     refuses!(backend, grant(&stream, 0, 0));
     refuses!(backend, stream_state(&stream));
     refuses!(
@@ -445,28 +443,6 @@ async fn the_fake_refuses_a_call_with_a_dispatch_grace_of_no_microsecond() {
 
     assert!(
         matches!(refused, Err(BackendError::Invalid { .. })),
-        "{refused:?}"
-    );
-}
-
-#[tokio::test]
-async fn the_fake_refuses_a_call_with_a_dedup_record() {
-    let backend = FakeBackend::new(backend_clock());
-    let call = admitted_call();
-
-    let refused = backend
-        .admit(NewCall {
-            dedup: Some(DedupSpec {
-                scope_hash: [0; 32],
-                key_hash: [0; 32],
-                request_hash: [0; 32],
-            }),
-            ..call
-        })
-        .await;
-
-    assert!(
-        matches!(refused, Err(BackendError::Internal { .. })),
         "{refused:?}"
     );
 }
@@ -2129,27 +2105,6 @@ fn cancel_request() -> CancelRequest {
         reason: "the caller went away".to_owned(),
         by: "orders-app".to_owned(),
     }
-}
-
-#[tokio::test]
-async fn the_fake_refuses_a_cancel_that_selects_a_call_by_idempotency_key() {
-    let backend = FakeBackend::new(backend_clock());
-
-    let refused = backend
-        .cancel(
-            CallSelector::IdempotencyKey {
-                op: "acme.orders.v1.Orders/Create".parse().unwrap(),
-                scope: "tenant:acme".to_owned(),
-                key: "key-1".to_owned(),
-            },
-            cancel_request(),
-        )
-        .await;
-
-    assert!(
-        matches!(refused, Err(BackendError::Internal { .. })),
-        "{refused:?}"
-    );
 }
 
 #[tokio::test]

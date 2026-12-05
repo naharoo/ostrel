@@ -2029,6 +2029,7 @@ dependencies = [
  "protox",
  "rand",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",

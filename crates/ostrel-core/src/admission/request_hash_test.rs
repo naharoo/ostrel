@@ -1,14 +1,9 @@
 use proptest::prelude::*;
 use prost::Message as _;
-use prost_reflect::{DynamicMessage, ReflectMessage as _, Value};
+use prost_reflect::{DynamicMessage, MapKey, ReflectMessage as _, Value};
 
 use super::*;
 use crate::test_support::keyed_message;
-
-/// Lowercase hexadecimal of a digest.
-fn hex(digest: [u8; 32]) -> String {
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
 
 fn tagged(tag: &str, labels: &[(&str, &str)]) -> DynamicMessage {
     let mut request = keyed_message("Tagged");
@@ -20,7 +15,7 @@ fn tagged(tag: &str, labels: &[(&str, &str)]) -> DynamicMessage {
                 .iter()
                 .map(|(key, value)| {
                     (
-                        prost_reflect::MapKey::String((*key).to_owned()),
+                        MapKey::String((*key).to_owned()),
                         Value::String((*value).to_owned()),
                     )
                 })
@@ -33,8 +28,12 @@ fn tagged(tag: &str, labels: &[(&str, &str)]) -> DynamicMessage {
 #[test]
 fn the_hash_of_an_empty_request_is_the_sha256_of_no_bytes() {
     assert_eq!(
-        hex(request_hash(&keyed_message("Tagged"))),
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        request_hash(&keyed_message("Tagged")),
+        [
+            0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f,
+            0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b,
+            0x78, 0x52, 0xb8, 0x55,
+        ]
     );
 }
 

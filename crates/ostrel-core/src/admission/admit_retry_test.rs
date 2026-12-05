@@ -56,7 +56,7 @@ async fn an_admitted_call_needs_one_try() {
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(()), admits(&call, 1), 1)
+        (Ok(AdmitAnswer::New), admits(&call, 1), 1)
     );
 }
 
@@ -70,7 +70,7 @@ async fn unexecuted_tries_are_retried_with_the_same_call() {
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(()), admits(&call, 3), 1)
+        (Ok(AdmitAnswer::New), admits(&call, 3), 1)
     );
 }
 
@@ -84,7 +84,7 @@ async fn an_ambiguous_try_that_admitted_the_call_is_answered_by_the_replay() {
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
-        (Ok(()), admits(&call, 2), 1),
+        (Ok(AdmitAnswer::New), admits(&call, 2), 1),
         "the call is admitted once, by the first try"
     );
 }

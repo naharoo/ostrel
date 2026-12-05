@@ -15,6 +15,8 @@ use ostrel_registry::op_policy::PolicyField;
 use ostrel_registry::schema_validation::PayloadError;
 
 use crate::admission::custom_metadata::MetadataViolation;
+use crate::admission::idempotency_key::KeyError;
+use crate::attachments::result_expired_outcome;
 use crate::policy_snapshot::UnrepresentableDuration;
 use crate::supported_semantics::UnsupportedFeature;
 
@@ -52,6 +54,10 @@ pub enum Rejection {
     TimeoutNotPositive,
     WaitForResponderNegative,
     IdempotencyKeyNotAccepted,
+    /// The key of the call is missing where the op requires one, or is not a key.
+    IdempotencyKey(KeyError),
+    /// The call claims an idempotency key and its caller has no identity that defines a dedup scope.
+    IdempotencyScopeAnonymous,
     TargetGroupNotTargeted,
     TargetGroupMissing,
     TargetGroupInvalid(GroupNameError),
@@ -88,6 +94,8 @@ impl Rejection {
             | Self::TimeoutNotPositive
             | Self::WaitForResponderNegative
             | Self::IdempotencyKeyNotAccepted
+            | Self::IdempotencyKey(_)
+            | Self::IdempotencyScopeAnonymous
             | Self::TargetGroupNotTargeted
             | Self::TargetGroupMissing
             | Self::TargetGroupInvalid(_)
@@ -136,6 +144,8 @@ impl Rejection {
             | Self::TimeoutNotPositive
             | Self::WaitForResponderNegative
             | Self::IdempotencyKeyNotAccepted
+            | Self::IdempotencyKey(_)
+            | Self::IdempotencyScopeAnonymous
             | Self::TargetGroupNotTargeted
             | Self::TargetGroupMissing
             | Self::TargetUnresolved(_)
@@ -190,6 +200,10 @@ impl fmt::Display for Rejection {
             Self::IdempotencyKeyNotAccepted => {
                 f.write_str("the op does not take an idempotency key")
             }
+            Self::IdempotencyKey(error) => write!(f, "{error}"),
+            Self::IdempotencyScopeAnonymous => f.write_str(
+                "the call claims an idempotency key and its caller has no identity to scope it by",
+            ),
             Self::TargetGroupNotTargeted => f.write_str("the op does not select target groups"),
             Self::TargetGroupMissing => f.write_str("the op requires a target group"),
             Self::TargetGroupInvalid(error) => write!(f, "{error}"),
@@ -217,6 +231,17 @@ pub enum AdmissionError {
     BackendAmbiguous { call_id: CallId },
     #[error("the backend contradicted the admission")]
     BackendContradicted { call_id: CallId },
+    /// Another request holds the key; `call_id` is the call it was made for.
+    #[error("the idempotency key is held by call {call_id} for another request")]
+    IdempotencyConflict { call_id: CallId },
+    /// The call that holds the key finished, and its result is not the one the Dedup Record kept.
+    #[error("call {call_id} finished and its result was not kept")]
+    ResultExpired {
+        call_id: CallId,
+        code: OutcomeCode,
+        executed: Executed,
+        attempts: u32,
+    },
 }
 
 impl From<UnsupportedFeature> for Rejection {
@@ -270,6 +295,19 @@ impl AdmissionError {
                 call_id: call_id.to_string(),
                 ..Outcome::default()
             },
+            Self::IdempotencyConflict { call_id } => Outcome {
+                code: OutcomeCode::IdempotencyConflict.into(),
+                executed: Executed::No.into(),
+                detail: "the idempotency key is held by another request".to_owned(),
+                call_id: call_id.to_string(),
+                ..Outcome::default()
+            },
+            Self::ResultExpired {
+                call_id,
+                code,
+                executed,
+                attempts,
+            } => result_expired_outcome(*call_id, *code, *executed, *attempts),
         }
     }
 }

@@ -18,6 +18,7 @@ use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
 use self::lookup::Found;
+pub(crate) use self::lookup::result_expired_outcome;
 pub use self::lookup::{
     CallLookup, CallRefused, CallState, Finished, InProgress, TtlError, UnsupportedFeature,
 };

@@ -127,14 +127,7 @@ impl CallRefused {
                 code,
                 executed,
                 attempts,
-            } => Outcome {
-                code: OutcomeCode::ResultExpired.into(),
-                executed: (*executed).into(),
-                detail_code: code.as_str_name().to_owned(),
-                attempts: *attempts,
-                call_id: call_id.to_string(),
-                ..Outcome::default()
-            },
+            } => result_expired_outcome(*call_id, *code, *executed, *attempts),
             Self::OpNotAnOpId { call_id }
             | Self::NoPolicySnapshot { call_id }
             | Self::ZeroTimeout { call_id }
@@ -148,7 +141,25 @@ impl CallRefused {
     }
 }
 
-fn rejected(reason: RejectReason, detail: String) -> Outcome {
+/// What a party is told when the call it named finished and no longer keeps the result: how the call ended,
+/// and nothing of what it answered.
+pub(crate) fn result_expired_outcome(
+    call_id: CallId,
+    code: OutcomeCode,
+    executed: Executed,
+    attempts: u32,
+) -> Outcome {
+    Outcome {
+        code: OutcomeCode::ResultExpired.into(),
+        executed: executed.into(),
+        detail_code: code.as_str_name().to_owned(),
+        attempts,
+        call_id: call_id.to_string(),
+        ..Outcome::default()
+    }
+}
+
+pub(crate) fn rejected(reason: RejectReason, detail: String) -> Outcome {
     Outcome {
         code: OutcomeCode::Rejected.into(),
         executed: Executed::No.into(),
@@ -158,7 +169,7 @@ fn rejected(reason: RejectReason, detail: String) -> Outcome {
     }
 }
 
-fn internal(call_id: String) -> Outcome {
+pub(crate) fn internal(call_id: String) -> Outcome {
     Outcome {
         code: OutcomeCode::Internal.into(),
         executed: Executed::Unknown.into(),

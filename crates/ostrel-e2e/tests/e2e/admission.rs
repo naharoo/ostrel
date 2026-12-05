@@ -215,7 +215,7 @@ async fn a_call_of_an_op_whose_contract_was_never_pushed_is_rejected_not_found_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_of_an_op_that_sets_an_idempotency_key_is_rejected_unsupported_by_name_and_nothing_is_written()
+async fn a_call_whose_required_idempotency_key_field_is_empty_is_rejected_invalid_argument_and_nothing_is_written()
 -> Test {
     let cluster = cluster_serving_contracts(2).await?;
     let raw = cluster.raw_client(0).await?;
@@ -227,11 +227,14 @@ async fn a_call_of_an_op_that_sets_an_idempotency_key_is_rejected_unsupported_by
         (
             WireCode::Rejected,
             WireExecuted::No,
-            WireReason::Unsupported,
+            WireReason::InvalidArgument,
             ""
         )
     );
-    assert_eq!(outcome.detail, "idempotency is not supported yet");
+    assert_eq!(
+        outcome.detail,
+        "the idempotency key field order_id is missing or empty"
+    );
     Ok(())
 }
 

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
-use ostrel_backend::types::NewCall;
+use ostrel_backend::types::{DedupRecordState, DedupSpec, NewCall};
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Identity, TraceContext};
@@ -29,20 +29,23 @@ use ostrel_proto::ostrel::internal::v1::{
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::EffectiveOpPolicy;
 use prost::Message as _;
+use prost_reflect::DynamicMessage;
 use tokio::time::Instant;
 
-use crate::admission::admit_retry::{ADMIT_TRIES, AdmitFailure, AdmitRetryBudget};
+use crate::admission::admit_retry::{ADMIT_TRIES, AdmitAnswer, AdmitFailure, AdmitRetryBudget};
 use crate::admission::caller::{Caller, CallerAuth, identify_caller};
 use crate::admission::caller_options::{
     CallOptions, TightenedPolicy, match_target_group, milliseconds, tighten_caller_options,
     tightened_policy,
 };
 use crate::admission::custom_metadata::validate_metadata;
+use crate::admission::idempotency_key::{IdempotencyKey, key_of_call};
 use crate::admission::op_expressions::{
     CallContext, authorize_call, resolve_scope, resolve_target,
 };
 use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolve_op};
 use crate::admission::rejection::{AdmissionError, Rejection};
+use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::validate_request;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection};
 use crate::metrics::Metrics;
@@ -80,9 +83,8 @@ pub struct AdmittedCall {
     pub effective_timeout: Duration,
     pub effective_wait_for_responder: Duration,
     pub effective_max_attempts: u32,
-    /// Whether the call joined an existing one by its idempotency key. Always false while admission sends no
-    /// Dedup Record, as a Backend answers `Attached` only for a call that carries one; filling it from the
-    /// `Admission` waits for deduplication.
+    /// Whether the call joined an existing one by its idempotency key: `call_id` is then the call it joined,
+    /// `deadline` is this caller's own, and nothing was admitted or dispatched for it.
     pub attached: bool,
     pub deprecated: bool,
     /// How the group of the call is chosen, with the group a TARGETED op pinned it to.
@@ -151,7 +153,9 @@ impl<'a> AdmissionPipeline<'a> {
                 metrics.deprecated_call_admitted(&admitted.op);
             }
         }
-        self.dispatch(&admitted).await;
+        if !admitted.attached {
+            self.dispatch(&admitted).await;
+        }
         Ok(admitted)
     }
 
@@ -216,39 +220,101 @@ impl<'a> AdmissionPipeline<'a> {
         };
         authorize_call(&op.policy, &context, self.cel, self.auth.authz_defaults())?;
         let tightened = tighten_caller_options(&op.policy, &request.options)?;
+        let key = call_key(&op, &payload, &tightened)?;
         let policy = tightened_policy(&op.policy, &tightened);
         let snapshot = policy_snapshot(&policy, op.exchange_pattern)
             .map_err(Rejection::PolicyUnrepresentable)?;
         let deadline = deadline(admitted_at, tightened.timeout)?;
         let scope = resolve_scope(&policy, &caller, &op.id, self.cel)?;
+        let claim = Claim::of(key, &scope, &payload)?;
         let selection = self.selection(&policy, &context, &tightened)?;
         let call_id = CallId::generate();
         let new_call = self.new_call(
-            &request, &op, &caller, &tightened, &snapshot, &metadata, scope, call_id, deadline,
+            &request,
+            &op,
+            &caller,
+            &snapshot,
+            &metadata,
+            scope,
+            call_id,
+            deadline,
             &selection,
+            claim.as_ref(),
         );
         let budget = AdmitRetryBudget::new(ADMIT_TRIES, tightened.timeout);
-        match admit_retry::admit_with_retries(self.backend, &new_call, budget, tightened.timeout)
-            .await
+        let answer = match admit_retry::admit_with_retries(
+            self.backend,
+            &new_call,
+            budget,
+            tightened.timeout,
+        )
+        .await
         {
-            Ok(()) => Ok(AdmittedCall {
-                call_id,
-                op: op.id.clone(),
-                revision: op.revision.meta().revision.get(),
-                admitted_at,
-                deadline,
-                effective_timeout: tightened.timeout,
-                effective_wait_for_responder: tightened.wait_for_responder,
-                effective_max_attempts: tightened.max_attempts,
-                attached: false,
-                deprecated: op.deprecated,
-                selection,
-            }),
-            Err(AdmitFailure::Unavailable) => Err(AdmissionError::Unavailable),
-            Err(AdmitFailure::Ambiguous) => Err(AdmissionError::BackendAmbiguous { call_id }),
-            Err(AdmitFailure::Contradicted(_)) => {
-                Err(AdmissionError::BackendContradicted { call_id })
+            Ok(answer) => answer,
+            Err(AdmitFailure::Unavailable) => return Err(AdmissionError::Unavailable),
+            Err(AdmitFailure::Ambiguous) => {
+                return Err(AdmissionError::BackendAmbiguous { call_id });
             }
+            Err(AdmitFailure::Contradicted(_)) => {
+                return Err(AdmissionError::BackendContradicted { call_id });
+            }
+        };
+        let (call_id, attached) = self.joined(answer, call_id).await?;
+        Ok(AdmittedCall {
+            call_id,
+            op: op.id.clone(),
+            revision: op.revision.meta().revision.get(),
+            admitted_at,
+            deadline,
+            effective_timeout: tightened.timeout,
+            effective_wait_for_responder: tightened.wait_for_responder,
+            effective_max_attempts: tightened.max_attempts,
+            attached,
+            deprecated: op.deprecated,
+            selection,
+        })
+    }
+
+    /// The call the caller waits on and whether it joined it: its own, or the one that holds its key. A key
+    /// held by another request, or by a call whose result the record did not keep, ends the call instead.
+    async fn joined(
+        &self,
+        answer: AdmitAnswer,
+        own: CallId,
+    ) -> Result<(CallId, bool), AdmissionError> {
+        match answer {
+            AdmitAnswer::New => Ok((own, false)),
+            AdmitAnswer::Attached {
+                call_id,
+                record_state,
+            } => match record_state {
+                DedupRecordState::Completed { cached: false } => {
+                    Err(self.result_expired(call_id).await)
+                }
+                DedupRecordState::InFlight | DedupRecordState::Completed { cached: true } => {
+                    Ok((call_id, true))
+                }
+            },
+            AdmitAnswer::Conflict { call_id } => {
+                Err(AdmissionError::IdempotencyConflict { call_id })
+            }
+        }
+    }
+
+    /// How the call that holds the key ended, for the duplicate that finds its result gone.
+    async fn result_expired(&self, original: CallId) -> AdmissionError {
+        match self.backend.call(&original).await {
+            Ok(Some(record)) => match record.outcome {
+                Some(outcome) => AdmissionError::ResultExpired {
+                    call_id: original,
+                    code: outcome.code(),
+                    executed: outcome.executed(),
+                    attempts: outcome.attempts,
+                },
+                None => AdmissionError::BackendContradicted { call_id: original },
+            },
+            Ok(None) => AdmissionError::BackendContradicted { call_id: original },
+            Err(_unreadable) => AdmissionError::BackendAmbiguous { call_id: original },
         }
     }
 
@@ -289,13 +355,13 @@ impl<'a> AdmissionPipeline<'a> {
         request: &AdmissionRequest,
         op: &ResolvedOp,
         caller: &Caller,
-        tightened: &TightenedPolicy,
         snapshot: &PolicySnapshot,
         metadata: &CallMetadata,
         scope: String,
         call_id: CallId,
         deadline: Ts,
         selection: &GroupSelection,
+        claim: Option<&Claim>,
     ) -> NewCall {
         let forward = ForwardBlob {
             client: Some(Identity {
@@ -324,7 +390,7 @@ impl<'a> AdmissionPipeline<'a> {
             client_id: caller.client.id.clone(),
             user_subject: String::new(),
             user_issuer: String::new(),
-            idempotency_key: tightened.idempotency_key.clone().unwrap_or_default(),
+            idempotency_key: claim.map_or_else(String::new, |claim| claim.key.as_str().to_owned()),
             request: request.payload.clone().unwrap_or_default(),
             forward: forward.encode_to_vec(),
             metadata: metadata.encode_to_vec(),
@@ -344,10 +410,47 @@ impl<'a> AdmissionPipeline<'a> {
             record,
             deadline,
             dispatch_grace: self.housekeeping.dispatch_grace.as_duration(),
-            dedup: None,
+            dedup: claim.map(|claim| claim.dedup),
             quotas: Vec::new(),
         }
     }
+}
+
+/// The key a call claims and the Dedup Record claim the Backend takes for it.
+struct Claim {
+    key: IdempotencyKey,
+    dedup: DedupSpec,
+}
+
+impl Claim {
+    /// The claim of a call that has a key; a key cannot be claimed in a scope nobody has.
+    fn of(
+        key: Option<IdempotencyKey>,
+        scope: &str,
+        request: &DynamicMessage,
+    ) -> Result<Option<Self>, Rejection> {
+        let Some(key) = key else {
+            return Ok(None);
+        };
+        if scope.is_empty() {
+            return Err(Rejection::IdempotencyScopeAnonymous);
+        }
+        let dedup = DedupSpec::of(scope, key.as_str(), request_hash(request));
+        Ok(Some(Self { key, dedup }))
+    }
+}
+
+/// The key the call claims, from where its op reads it.
+fn call_key(
+    op: &ResolvedOp,
+    request: &DynamicMessage,
+    tightened: &TightenedPolicy,
+) -> Result<Option<IdempotencyKey>, Rejection> {
+    let Some(source) = &op.policy.idempotency.key_source.value else {
+        return Ok(None);
+    };
+    key_of_call(source, request, tightened.idempotency_key.as_deref())
+        .map_err(Rejection::IdempotencyKey)
 }
 
 /// The deadline of a call admitted at `admitted_at` with the effective timeout.

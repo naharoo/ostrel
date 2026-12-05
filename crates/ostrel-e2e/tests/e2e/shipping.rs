@@ -1,4 +1,4 @@
-//! The ops of the shipping contract, which set no idempotency key and so are served by a node of this release.
+//! The ops of the shipping contract, which set no idempotency key and so never meet a duplicate.
 
 use std::time::Duration;
 
