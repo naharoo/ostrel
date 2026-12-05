@@ -189,7 +189,7 @@ impl Node {
             ),
         )
         .await?;
-        Ok(answered?)
+        Ok(answered?.line)
     }
 
     /// A client of the node, authenticated as `testkit`.

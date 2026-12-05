@@ -12,7 +12,7 @@ use crate::cli::{
     CONTROL_TOKEN_VAR, Cli, Command, ConfigCommand, ContractArgs, ContractCommand, SecretCommand,
 };
 use crate::config_check::{self, BackendReach, ConfigProblems, Secrets};
-use crate::contract::{self, ContractEndpoint, ContractRefused};
+use crate::contract::{self, ContractAnswer, ContractEndpoint, ContractRefused};
 use crate::io::Io;
 use crate::{keygen, secret_hash, version};
 use crate::{node, signals};
@@ -75,6 +75,22 @@ fn answered<T: Display, E: Display>(io: &mut Io<'_>, found: Result<T, E>) -> Exi
     }
 }
 
+/// Answers what a contract subcommand made of the contract: its warnings to the error stream, so that the
+/// output stream holds the answer alone.
+fn contract_answered<E: Display>(io: &mut Io<'_>, found: Result<ContractAnswer, E>) -> Exit {
+    match found {
+        Ok(answer) => {
+            for warning in &answer.warnings {
+                if writeln!(io.err, "{warning}").is_err() {
+                    tracing::warn!("a warning could not be written to the error stream");
+                }
+            }
+            printed(io, &answer.line)
+        }
+        Err(refusal) => refuse(io.err, &refusal),
+    }
+}
+
 /// Writes the data layout this node requires, after checking the config that names the Backend.
 async fn migrated(cli: &Cli, io: &mut Io<'_>) -> Result<u32, MigrateRefused> {
     let checked = config_check::checked(&cli.config, Secrets::Resolve, &io.secrets)?;
@@ -92,13 +108,13 @@ async fn contracted(
     endpoint: ContractEndpoint,
     contract: &ContractArgs,
     mode: PushMode,
-) -> Result<String, ContractRefused> {
+) -> Result<ContractAnswer, ContractRefused> {
     let descriptor_set = contract::descriptor_set(&contract.files, &contract.proto_paths)?;
     if contract.offline {
         return contract::offline(&cli.config, &contract.package, &descriptor_set, &io.secrets)
             .await;
     }
-    let url = contract.control.as_deref().unwrap_or_default();
+    let url = contract::control_url(contract)?;
     let token = (io.secrets.env_var)(CONTROL_TOKEN_VAR)
         .and_then(|token| token.into_string().ok())
         .ok_or(ContractRefused::NoToken {
@@ -180,7 +196,7 @@ pub async fn run(cli: &Cli, io: &mut Io<'_>) -> Exit {
                 ),
             };
             let contracted = contracted(cli, io, endpoint, contract, mode).await;
-            answered(io, contracted)
+            contract_answered(io, contracted)
         }
         Command::Keygen { kind, algorithm } => {
             answered(io, keygen::keys_document(*kind, *algorithm))
