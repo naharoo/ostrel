@@ -35,11 +35,12 @@ pub(super) enum Start<'a> {
 
 impl Start<'_> {
     /// The config the node runs on, checked. A dev node reads no secret: the sections that name one are not
-    /// the ones it runs on.
+    /// the ones it runs on, and it refuses a bind that is not loopback however its settings were made.
     pub(super) fn config(&self, secrets: &SecretSource<'_>) -> Result<CheckedConfig, StartupAbort> {
         Ok(match self {
             Self::Serve { cli } => config_check::checked(&cli.config, Secrets::Resolve, secrets)?,
             Self::Dev { settings, .. } | Self::Embedded { settings, .. } => {
+                settings.loopback_only()?;
                 CheckedConfig::of(settings.config.clone(), Secrets::Skip, secrets)?
             }
         })

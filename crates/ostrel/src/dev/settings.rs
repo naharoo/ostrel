@@ -183,7 +183,7 @@ impl DevSettings {
         }
     }
 
-    fn loopback_only(&self) -> Result<(), DevRefused> {
+    pub(crate) fn loopback_only(&self) -> Result<(), DevRefused> {
         let config = &self.config;
         let binds = config
             .listeners
