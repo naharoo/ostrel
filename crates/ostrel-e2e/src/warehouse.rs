@@ -25,8 +25,9 @@ pub enum Behaviour {
     Sleep(Duration),
     /// Never answers.
     Hang,
-    /// Answers once the call is cancelled, and returns when it is.
-    UntilCancelled,
+    /// Says `cancelled` once the call is cancelled, and answers once the named gate is released, so that
+    /// a scenario decides when the answer of a call that was cancelled arrives.
+    AfterCancelled(String),
     /// Answers once the named gate is released.
     Gate(String),
     /// Panics with the named marker.
@@ -40,7 +41,7 @@ impl Behaviour {
             Self::Answer => format!("answer:{tag}"),
             Self::Sleep(duration) => format!("sleep:{}:{tag}", duration.as_millis()),
             Self::Hang => format!("hang:{tag}"),
-            Self::UntilCancelled => format!("until-cancelled:{tag}"),
+            Self::AfterCancelled(name) => format!("after-cancelled:{name}:{tag}"),
             Self::Gate(name) => format!("gate:{name}:{tag}"),
             Self::Panic(marker) => format!("panic:{marker}:{tag}"),
         }
@@ -54,7 +55,7 @@ impl Behaviour {
                 Self::Sleep(Duration::from_millis(millis))
             }),
             (Some("hang"), _) => Self::Hang,
-            (Some("until-cancelled"), _) => Self::UntilCancelled,
+            (Some("after-cancelled"), Some(name)) => Self::AfterCancelled(name.to_owned()),
             (Some("gate"), Some(name)) => Self::Gate(name.to_owned()),
             (Some("panic"), Some(marker)) => Self::Panic(marker.to_owned()),
             _other => Self::Answer,
@@ -84,8 +85,10 @@ impl Warehouse {
             Behaviour::Answer => {}
             Behaviour::Sleep(duration) => tokio::time::sleep(duration).await,
             Behaviour::Hang => std::future::pending().await,
-            Behaviour::UntilCancelled => {
+            Behaviour::AfterCancelled(name) => {
                 let _cancelled = ctx.cancelled().await;
+                (self.report)("cancelled", order_id);
+                self.gates.wait(&name).await;
             }
             Behaviour::Gate(name) => self.gates.wait(&name).await,
             Behaviour::Panic(marker) => panic!("{marker}"),

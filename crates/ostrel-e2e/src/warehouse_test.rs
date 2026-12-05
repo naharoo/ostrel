@@ -6,7 +6,7 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
         Behaviour::Answer,
         Behaviour::Sleep(Duration::from_millis(1_500)),
         Behaviour::Hang,
-        Behaviour::UntilCancelled,
+        Behaviour::AfterCancelled("after".to_owned()),
         Behaviour::Gate("first".to_owned()),
         Behaviour::Panic("secret-marker".to_owned()),
     ] {
