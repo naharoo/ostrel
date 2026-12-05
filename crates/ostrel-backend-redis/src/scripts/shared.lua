@@ -39,6 +39,10 @@ local keys = {
   dedup = function(name) return key('dedup:' .. name) end,
   dedup_expiry = function() return key('dedup:expiry') end,
   answer = function(call_id) return key('admit:' .. call_id) end,
+  quota_rate = function(name) return key('quota:rate:' .. name) end,
+  quota_rate_expiry = function() return key('quota:rate:expiry') end,
+  quota_slots = function(name) return key('quota:slots:' .. name) end,
+  quota_slots_index = function() return key('quota:slots:index') end,
 }
 
 -- The notification channels of the calls and queues a script finds in the state it reads.
@@ -207,6 +211,95 @@ local function live_dedup(name, now)
     return nil
   end
   return {call_id = f[1], request_hash = f[2], state = f[3], cached = f[4], admitted_at = f[5], expires_at = f[6]}
+end
+
+-- Whether a call still holds the concurrency slots it took: its record exists, has not expired and is not completed.
+local function holds_slot(call_id, now)
+  local f = redis.call('HMGET', keys.call(call_id), 'state', 'expires_at')
+  return f[1] ~= false and f[1] ~= 'COMPLETED' and not has_expired(f[2], now)
+end
+
+-- The quotas `admit` is told of, from the arguments from `first` on: a count, then per quota its kind, name, hex of
+-- its key and two numbers.
+local function parse_quotas(first)
+  local quotas = {}
+  for i = 1, tonumber(ARGV[first]) do
+    local base = first + (i - 1) * 5
+    quotas[i] = {kind = ARGV[base + 1], name = ARGV[base + 2], key = ARGV[base + 3], first = tonumber(ARGV[base + 4]),
+      second = tonumber(ARGV[base + 5])}
+  end
+  return quotas
+end
+
+-- Checks the GCRA of every rate quota at `now` without consuming any: the keys with the arrival time each would be
+-- left at, or nil and the reply that throttles the call.
+local function check_rates(quotas, now)
+  local taken = {}
+  for _, quota in ipairs(quotas) do
+    if quota.kind == 'rate' then
+      local stored = redis.call('GET', keys.quota_rate(quota.key))
+      local tat = now
+      if stored then
+        tat = math.max(tonumber(stored), now)
+      end
+      local allowed_from = tat - quota.second
+      if now < allowed_from then
+        return nil, {'throttled', quota.name, tonumber(digits(allowed_from - now))}
+      end
+      table.insert(taken, {quota.key, tat + quota.first})
+    end
+  end
+  return taken, nil
+end
+
+local function consume_rates(taken)
+  for _, rate in ipairs(taken) do
+    local name = keys.quota_rate(rate[1])
+    redis.call('SET', name, digits(rate[2]))
+    redis.call('ZADD', keys.quota_rate_expiry(), rate[2], rate[1])
+    set_native_expiry(name, rate[2])
+  end
+end
+
+-- Removes the holders of the concurrency key from `slots` whose call no longer holds a slot; returns how many hold
+-- one and how many it removed. A key left empty leaves the index of keys to sweep.
+local function prune_slots(name, now)
+  local slots = keys.quota_slots(name)
+  local held, pruned = 0, 0
+  for _, call_id in ipairs(redis.call('SMEMBERS', slots)) do
+    if holds_slot(call_id, now) then
+      held = held + 1
+    else
+      redis.call('SREM', slots, call_id)
+      pruned = pruned + 1
+    end
+  end
+  if held == 0 then
+    redis.call('ZREM', keys.quota_slots_index(), name)
+  end
+  return held, pruned
+end
+
+-- The reply that throttles the call if a concurrency key is at its limit once its stale slots are pruned, else nil.
+local function check_slots(quotas, now)
+  for _, quota in ipairs(quotas) do
+    if quota.kind == 'slots' then
+      local held = prune_slots(quota.key, now)
+      if held >= quota.first then
+        return {'throttled', quota.name, 0}
+      end
+    end
+  end
+  return nil
+end
+
+local function take_slots(quotas, call_id, now)
+  for _, quota in ipairs(quotas) do
+    if quota.kind == 'slots' then
+      redis.call('SADD', keys.quota_slots(quota.key), call_id)
+      redis.call('ZADD', keys.quota_slots_index(), 'NX', now, quota.key)
+    end
+  end
 end
 
 -- A unicast call as the transitions of its attempts read it, or nil if it is unknown or has expired by `now`.

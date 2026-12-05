@@ -113,7 +113,7 @@ fn a_throttled_reply_names_the_quota_and_the_microseconds_to_wait() {
         throttled(&mut reply).unwrap(),
         Admission::Throttled {
             quota: "tenant-rate".to_owned(),
-            retry_after: Duration::from_micros(1_500_000)
+            retry_after: Duration::from_millis(1_500)
         }
     );
     reply.finish().unwrap();
