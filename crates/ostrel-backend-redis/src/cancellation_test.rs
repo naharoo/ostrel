@@ -1,3 +1,5 @@
+use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made, Moved};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
@@ -114,31 +116,139 @@ fn an_unknown_call_is_not_found() {
     );
 }
 
+fn moved_row(made: &str, left: &str, entered: &str, outcome: Value, attempts: Vec<Value>) -> Value {
+    Value::Array(vec![
+        text(made),
+        text(left),
+        text(entered),
+        outcome,
+        Value::Array(attempts),
+    ])
+}
+
+fn stopping_attempt(left: &str, entered: &str) -> Value {
+    Value::Array(vec![
+        text(""),
+        Value::Int(1),
+        text(left),
+        text(entered),
+        Value::Array(Vec::new()),
+    ])
+}
+
+fn moved(
+    made: Made,
+    left: CallState,
+    entered: CallState,
+    phases: &[(AttemptPhase, AttemptPhase)],
+) -> Moved {
+    Moved {
+        made,
+        call: CallMove {
+            left,
+            entered,
+            outcome: None,
+        },
+        attempts: phases
+            .iter()
+            .map(|(left, entered)| AttemptMove {
+                attempt: AttemptRef {
+                    call_id: call_id(),
+                    branch: Branch::Unicast,
+                    attempt: AttemptNumber::try_from(1).unwrap(),
+                },
+                left: *left,
+                entered: *entered,
+                outcome: None,
+            })
+            .collect(),
+    }
+}
+
 #[test]
-fn a_running_call_is_stopping() {
+fn a_running_call_is_stopping_and_says_what_stopped() {
+    let reply = Value::Array(vec![
+        text("stopping"),
+        moved_row(
+            "new",
+            "RUNNING",
+            "RUNNING",
+            Value::Array(Vec::new()),
+            vec![stopping_attempt("RUNNING", "STOPPING")],
+        ),
+    ]);
+
     assert_eq!(
-        result_of(Value::Array(vec![text("stopping")])).unwrap(),
-        CancelResult::Stopping { call_id: call_id() }
+        result_of(reply).unwrap(),
+        CancelResult::Stopping {
+            call_id: call_id(),
+            moved: moved(
+                Made::New,
+                CallState::Running,
+                CallState::Running,
+                &[(AttemptPhase::Running, AttemptPhase::Stopping)]
+            ),
+        }
+    );
+}
+
+#[test]
+fn a_cancel_sent_again_to_a_stopping_call_is_a_replay() {
+    let reply = Value::Array(vec![
+        text("stopping"),
+        moved_row(
+            "replay",
+            "RUNNING",
+            "RUNNING",
+            Value::Array(Vec::new()),
+            vec![stopping_attempt("STOPPING", "STOPPING")],
+        ),
+    ]);
+
+    assert_eq!(
+        result_of(reply).unwrap(),
+        CancelResult::Stopping {
+            call_id: call_id(),
+            moved: moved(
+                Made::Replay,
+                CallState::Running,
+                CallState::Running,
+                &[(AttemptPhase::Stopping, AttemptPhase::Stopping)]
+            ),
+        }
     );
 }
 
 #[test]
 fn a_finished_call_returns_its_outcome_naming_the_call() {
+    let cancelled_row =
+        || Value::Array(vec![text("CANCELLED"), text("NO"), Value::Int(1), text("")]);
+    let cancelled = Outcome {
+        code: OutcomeCode::Cancelled.into(),
+        executed: Executed::No.into(),
+        attempts: 1,
+        call_id: CALL.to_owned(),
+        ..Outcome::default()
+    };
     let reply = Value::Array(vec![
         text("finished"),
-        Value::Array(vec![text("CANCELLED"), text("NO"), Value::Int(1), text("")]),
+        cancelled_row(),
+        moved_row("new", "QUEUED", "COMPLETED", cancelled_row(), Vec::new()),
     ]);
 
     assert_eq!(
         result_of(reply).unwrap(),
         CancelResult::Finished {
             call_id: call_id(),
-            outcome: Outcome {
-                code: OutcomeCode::Cancelled.into(),
-                executed: Executed::No.into(),
-                attempts: 1,
-                call_id: CALL.to_owned(),
-                ..Outcome::default()
+            outcome: cancelled.clone(),
+            moved: Moved {
+                made: Made::New,
+                call: CallMove {
+                    left: CallState::Queued,
+                    entered: CallState::Completed,
+                    outcome: Some(cancelled),
+                },
+                attempts: Vec::new(),
             },
         }
     );

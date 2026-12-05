@@ -1,4 +1,4 @@
-use ostrel_backend::types::{CollectRule, SessionId};
+use ostrel_backend::types::{CallMove, CallState, CollectRule, Made, Moved, SessionId};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 
 use super::*;
@@ -212,9 +212,26 @@ fn a_dispatch_is_applied_or_stale() {
 
     assert_eq!(
         dispatching
-            .transition(Value::Array(vec![text("applied")]))
+            .transition(Value::Array(vec![
+                text("applied"),
+                Value::Array(vec![
+                    text("new"),
+                    text("ADMITTED"),
+                    text("QUEUED"),
+                    Value::Array(Vec::new()),
+                    Value::Array(Vec::new()),
+                ]),
+            ]))
             .unwrap(),
-        Transition::Applied
+        Transition::Applied(Moved {
+            made: Made::New,
+            call: CallMove {
+                left: CallState::Admitted,
+                entered: CallState::Queued,
+                outcome: None,
+            },
+            attempts: Vec::new(),
+        })
     );
     assert_eq!(
         dispatching

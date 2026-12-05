@@ -1,7 +1,9 @@
 use bytes::Bytes;
-use ostrel_backend::types::AppErrorBlob;
+use ostrel_backend::types::{
+    AppErrorBlob, AttemptMove, AttemptPhase, CallMove, CallState, Made, Moved,
+};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::error::{RedisBackendError, UnsupportedFeature};
@@ -133,20 +135,116 @@ fn a_refused_result_is_invalid_and_an_unsupported_continuation_internal() {
     );
 }
 
+fn completing() -> Completing<'static> {
+    static ATTEMPT: std::sync::OnceLock<AttemptRef> = std::sync::OnceLock::new();
+    Completing::new(ATTEMPT.get_or_init(attempt), &ok(), &Next::Final).unwrap()
+}
+
+fn moved_row(made: &str, left: &str, entered: &str) -> Value {
+    Value::Array(vec![
+        text(made),
+        text(left),
+        text(entered),
+        Value::Array(vec![text("OK"), text("YES"), Value::Int(2), text("")]),
+        Value::Array(vec![Value::Array(vec![
+            text(""),
+            Value::Int(2),
+            text("RUNNING"),
+            text("ENDED"),
+            Value::Array(vec![text("OK"), text("YES"), Value::Int(0), text("")]),
+        ])]),
+    ])
+}
+
 #[test]
 fn every_completion_has_its_reply() {
+    let accepted = completing()
+        .completion(Value::Array(vec![
+            text("accepted"),
+            moved_row("new", "RUNNING", "COMPLETED"),
+        ]))
+        .unwrap();
+
+    assert_eq!(
+        accepted,
+        Completion::Accepted {
+            is_final: true,
+            moved: Moved {
+                made: Made::New,
+                call: CallMove {
+                    left: CallState::Running,
+                    entered: CallState::Completed,
+                    outcome: Some(Outcome {
+                        code: OutcomeCode::Ok.into(),
+                        executed: Executed::Yes.into(),
+                        attempts: 2,
+                        call_id: CALL.to_owned(),
+                        ..Outcome::default()
+                    }),
+                },
+                attempts: vec![AttemptMove {
+                    attempt: attempt(),
+                    left: AttemptPhase::Running,
+                    entered: AttemptPhase::Ended,
+                    outcome: Some(Outcome {
+                        code: OutcomeCode::Ok.into(),
+                        executed: Executed::Yes.into(),
+                        ..Outcome::default()
+                    }),
+                }],
+            },
+        }
+    );
     for (tag, expected) in [
-        ("accepted", Completion::Accepted { is_final: true }),
         ("already_completed", Completion::AlreadyCompleted),
         ("gone", Completion::Gone),
     ] {
-        assert_eq!(completion(tagged(tag)).unwrap(), expected, "{tag}");
+        assert_eq!(
+            completing().completion(tagged(tag)).unwrap(),
+            expected,
+            "{tag}"
+        );
     }
 }
 
 #[test]
+fn a_replayed_completion_says_it_is_one() {
+    let replayed = completing()
+        .completion(Value::Array(vec![
+            text("accepted"),
+            moved_row("replay", "COMPLETED", "COMPLETED"),
+        ]))
+        .unwrap();
+
+    assert!(matches!(
+        replayed,
+        Completion::Accepted {
+            is_final: true,
+            moved: Moved {
+                made: Made::Replay,
+                ..
+            }
+        }
+    ));
+}
+
+#[test]
+fn an_accepted_completion_without_its_move_is_unexpected() {
+    let error = completing().completion(tagged("accepted")).unwrap_err();
+
+    assert_eq!(
+        internal(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "an array",
+            found: "nil".to_owned(),
+        }
+    );
+}
+
+#[test]
 fn an_unknown_completion_reply_is_unexpected() {
-    let error = completion(tagged("lost")).unwrap_err();
+    let error = completing().completion(tagged("lost")).unwrap_err();
 
     assert_eq!(
         internal(&error),
@@ -160,7 +258,9 @@ fn an_unknown_completion_reply_is_unexpected() {
 
 #[test]
 fn a_completion_reply_with_more_fields_is_unexpected() {
-    let error = completion(Value::Array(vec![text("gone"), text("extra")])).unwrap_err();
+    let error = completing()
+        .completion(Value::Array(vec![text("gone"), text("extra")]))
+        .unwrap_err();
 
     assert_eq!(
         internal(&error),

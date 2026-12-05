@@ -27,6 +27,7 @@ fn page(after: Option<&str>, limit: u32) -> Page {
 fn registration(reg_id: &str, ops: &[&str]) -> Registration {
     Registration {
         reg_id: reg_id.parse().unwrap(),
+        client_id: "client-a".to_owned(),
         session_id: SessionId::try_from("s1").unwrap(),
         node_id: NODE.parse().unwrap(),
         group: "blue".parse().unwrap(),
@@ -44,6 +45,7 @@ fn registration(reg_id: &str, ops: &[&str]) -> Registration {
 fn listed_row(reg_id: &str, labels: &[&str]) -> Value {
     Value::Array(vec![
         text(reg_id),
+        text("client-a"),
         text("s1"),
         text(NODE),
         text("blue"),
@@ -79,7 +81,7 @@ fn internal(error: &BackendError) -> &RedisBackendError {
 }
 
 #[test]
-fn register_sends_the_registration_its_ops_and_its_labels() {
+fn register_sends_the_registration_its_owning_client_its_ops_and_its_labels() {
     let r = registration(REG_A, &[CREATE, CANCEL]);
 
     let args = Registering::new(&r).unwrap().args("ostrel:membership");
@@ -88,6 +90,7 @@ fn register_sends_the_registration_its_ops_and_its_labels() {
         args,
         ScriptArgs::new()
             .text(REG_A)
+            .text("client-a")
             .text("s1")
             .text(NODE)
             .text("blue")
@@ -126,6 +129,62 @@ fn a_registration_listing_an_op_twice_is_invalid() {
         detail(error),
         format!("registration {REG_A} lists op {CREATE} more than once")
     );
+}
+
+#[test]
+fn a_registration_without_an_owning_client_is_invalid() {
+    let r = Registration {
+        client_id: String::new(),
+        ..registration(REG_A, &[CREATE])
+    };
+
+    let error = Registering::new(&r).unwrap_err();
+
+    assert!(matches!(error, BackendError::Invalid { .. }), "{error:?}");
+    assert_eq!(
+        detail(error),
+        format!("registration {REG_A} has no owning client")
+    );
+}
+
+#[test]
+fn taking_a_live_registration_of_another_client_is_a_conflict() {
+    let r = registration(REG_A, &[CREATE]);
+
+    let error = Registering::new(&r)
+        .unwrap()
+        .outcome(Value::Array(vec![text("other_owner")]))
+        .unwrap_err();
+
+    assert!(matches!(error, BackendError::Conflict { .. }), "{error:?}");
+    assert_eq!(
+        detail(error),
+        format!("registration {REG_A} belongs to another client")
+    );
+}
+
+#[test]
+fn a_registration_a_node_without_owners_wrote_is_listed_without_an_owning_client() {
+    let legacy = Value::Array(vec![
+        text(REG_A),
+        text(""),
+        text("s1"),
+        text(NODE),
+        text("blue"),
+        Value::Array(vec![text(CREATE)]),
+        Value::Int(4),
+        Value::Int(2),
+        Value::Array(Vec::new()),
+        Value::Int(30_000_000),
+        Value::Int(1_000),
+    ]);
+
+    let page = Listing::new(RegFilter::default(), page(None, 10))
+        .unwrap()
+        .page(Value::Array(vec![legacy]))
+        .unwrap();
+
+    assert_eq!(page.items[0].registration.client_id, "");
 }
 
 #[test]

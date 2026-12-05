@@ -1,0 +1,290 @@
+use ostrel_backend::types::{AttemptMove, AttemptPhase, CallMove, CallState, Made};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+
+use super::*;
+use crate::error::RedisBackendError;
+use crate::scripts::ScriptName;
+
+const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
+
+fn call_id() -> CallId {
+    CALL.parse().unwrap()
+}
+
+fn text(value: &str) -> Value {
+    Value::BulkString(value.as_bytes().to_vec())
+}
+
+fn row(values: Vec<Value>) -> Value {
+    Value::Array(values)
+}
+
+fn outcome_row(code: &str, executed: &str, attempts: i64) -> Value {
+    row(vec![
+        text(code),
+        text(executed),
+        Value::Int(attempts),
+        text(""),
+    ])
+}
+
+fn attempt_row(left: &str, entered: &str, outcome: Value) -> Value {
+    row(vec![
+        text(""),
+        Value::Int(1),
+        text(left),
+        text(entered),
+        outcome,
+    ])
+}
+
+fn reply_of(moved: Value) -> Fields {
+    Fields::new(ScriptName::Complete, Value::Array(vec![moved])).unwrap()
+}
+
+fn unexpected(error: &BackendError) -> &RedisBackendError {
+    let BackendError::Internal { source } = error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    source.downcast_ref::<RedisBackendError>().unwrap()
+}
+
+fn attempt_ref() -> AttemptRef {
+    AttemptRef {
+        call_id: call_id(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::try_from(1).unwrap(),
+    }
+}
+
+#[test]
+fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
+    let mut reply = reply_of(row(vec![
+        text("new"),
+        text("RUNNING"),
+        text("COMPLETED"),
+        outcome_row("OK", "YES", 1),
+        row(vec![attempt_row(
+            "RUNNING",
+            "ENDED",
+            outcome_row("OK", "YES", 0),
+        )]),
+    ]));
+
+    let moved = moved(&mut reply, call_id()).unwrap();
+
+    assert_eq!(
+        moved,
+        Moved {
+            made: Made::New,
+            call: CallMove {
+                left: CallState::Running,
+                entered: CallState::Completed,
+                outcome: Some(Outcome {
+                    code: OutcomeCode::Ok.into(),
+                    executed: Executed::Yes.into(),
+                    attempts: 1,
+                    call_id: CALL.to_owned(),
+                    ..Outcome::default()
+                }),
+            },
+            attempts: vec![AttemptMove {
+                attempt: attempt_ref(),
+                left: AttemptPhase::Running,
+                entered: AttemptPhase::Ended,
+                outcome: Some(Outcome {
+                    code: OutcomeCode::Ok.into(),
+                    executed: Executed::Yes.into(),
+                    ..Outcome::default()
+                }),
+            }],
+        }
+    );
+    reply.finish().unwrap();
+}
+
+#[test]
+fn a_move_that_started_an_attempt_stopping_has_no_outcome() {
+    let mut reply = reply_of(row(vec![
+        text("new"),
+        text("RUNNING"),
+        text("RUNNING"),
+        row(Vec::new()),
+        row(vec![attempt_row("RUNNING", "STOPPING", row(Vec::new()))]),
+    ]));
+
+    let moved = moved(&mut reply, call_id()).unwrap();
+
+    assert_eq!(moved.call.outcome, None);
+    assert_eq!(
+        moved.attempts,
+        vec![AttemptMove {
+            attempt: attempt_ref(),
+            left: AttemptPhase::Running,
+            entered: AttemptPhase::Stopping,
+            outcome: None,
+        }]
+    );
+}
+
+#[test]
+fn a_replay_is_read_as_a_replay_without_attempts() {
+    let mut reply = reply_of(row(vec![
+        text("replay"),
+        text("COMPLETED"),
+        text("COMPLETED"),
+        outcome_row("CANCELLED", "NO", 1),
+        row(Vec::new()),
+    ]));
+
+    let moved = moved(&mut reply, call_id()).unwrap();
+
+    assert_eq!(moved.made, Made::Replay);
+    assert_eq!(moved.call.left, CallState::Completed);
+    assert_eq!(moved.call.entered, CallState::Completed);
+    assert_eq!(moved.attempts, Vec::new());
+}
+
+#[test]
+fn every_call_state_and_attempt_phase_has_its_name() {
+    for (name, state) in [
+        ("ADMITTED", CallState::Admitted),
+        ("WAITING", CallState::Waiting),
+        ("QUEUED", CallState::Queued),
+        ("RUNNING", CallState::Running),
+        ("BACKOFF", CallState::Backoff),
+        ("COMPLETED", CallState::Completed),
+    ] {
+        let mut reply = reply_of(row(vec![
+            text("new"),
+            text(name),
+            text(name),
+            row(Vec::new()),
+            row(Vec::new()),
+        ]));
+        assert_eq!(moved(&mut reply, call_id()).unwrap().call.left, state);
+    }
+    for (name, phase) in [
+        ("RUNNING", AttemptPhase::Running),
+        ("STOPPING", AttemptPhase::Stopping),
+        ("ENDED", AttemptPhase::Ended),
+    ] {
+        let mut reply = reply_of(row(vec![
+            text("new"),
+            text("RUNNING"),
+            text("RUNNING"),
+            row(Vec::new()),
+            row(vec![attempt_row(name, name, row(Vec::new()))]),
+        ]));
+        assert_eq!(
+            moved(&mut reply, call_id()).unwrap().attempts[0].left,
+            phase
+        );
+    }
+}
+
+#[test]
+fn an_unknown_made_tag_is_unexpected() {
+    let mut reply = reply_of(row(vec![
+        text("twice"),
+        text("RUNNING"),
+        text("RUNNING"),
+        row(Vec::new()),
+        row(Vec::new()),
+    ]));
+
+    let error = moved(&mut reply, call_id()).unwrap_err();
+
+    assert_eq!(
+        unexpected(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "a known reply tag",
+            found: "bulk-string('\"twice\"')".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn an_unknown_call_state_is_unexpected() {
+    let mut reply = reply_of(row(vec![
+        text("new"),
+        text("PAUSED"),
+        text("RUNNING"),
+        row(Vec::new()),
+        row(Vec::new()),
+    ]));
+
+    let error = moved(&mut reply, call_id()).unwrap_err();
+
+    assert_eq!(
+        unexpected(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "a call state",
+            found: "bulk-string('\"PAUSED\"')".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn an_unknown_attempt_phase_is_unexpected() {
+    let mut reply = reply_of(row(vec![
+        text("new"),
+        text("RUNNING"),
+        text("RUNNING"),
+        row(Vec::new()),
+        row(vec![attempt_row("PAUSED", "ENDED", row(Vec::new()))]),
+    ]));
+
+    let error = moved(&mut reply, call_id()).unwrap_err();
+
+    assert_eq!(
+        unexpected(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "an attempt phase",
+            found: "bulk-string('\"PAUSED\"')".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_move_with_more_fields_than_it_has_is_unexpected() {
+    let mut reply = reply_of(row(vec![
+        text("new"),
+        text("RUNNING"),
+        text("RUNNING"),
+        row(Vec::new()),
+        row(Vec::new()),
+        text("extra"),
+    ]));
+
+    let error = moved(&mut reply, call_id()).unwrap_err();
+
+    assert_eq!(
+        unexpected(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "no more fields",
+            found: "bulk-string('\"extra\"')".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_move_that_is_not_an_array_is_unexpected() {
+    let mut reply = reply_of(text("new"));
+
+    let error = moved(&mut reply, call_id()).unwrap_err();
+
+    assert_eq!(
+        unexpected(&error),
+        &RedisBackendError::UnexpectedReply {
+            script: "complete",
+            expected: "an array",
+            found: "bulk-string('\"new\"')".to_owned(),
+        }
+    );
+}

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use ostrel_backend::types::{CallRecordError, DedupSpec, QuotaCheck};
+use ostrel_backend::types::{CallRecordError, DedupSpec, Made, QuotaCheck};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
@@ -518,7 +518,8 @@ fn a_new_call_is_admitted() {
     assert_eq!(
         admission,
         Admission::Admitted {
-            call_id: call.call_id
+            call_id: call.call_id,
+            made: Made::New
         }
     );
 }
@@ -532,7 +533,8 @@ fn a_replay_of_the_admitted_call_is_admitted() {
     assert_eq!(
         admission,
         Admission::Admitted {
-            call_id: call.call_id
+            call_id: call.call_id,
+            made: Made::Replay
         }
     );
 }
