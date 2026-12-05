@@ -55,10 +55,12 @@ message QuoteResponse {
 }
 
 service Orders {
-  // Two declared errors and an idempotency key field the stub checks before it sends, delivered at least once.
+  // Two declared errors and an idempotency key field the stub checks before it sends, delivered at least once,
+  // and retried when no responder was there, when its responder was lost and when its handler failed.
   rpc Create(CreateOrderRequest) returns (CreateOrderResponse) {
     option (ostrel.op) = {
       delivery: AT_LEAST_ONCE
+      retry: {retry_on: [NO_RESPONDERS, RESPONDER_LOST, RESPONDER_FAILED]}
       errors: ["acme.orders.v1.InsufficientStock", "acme.orders.v1.OrderAlreadyExists"]
       idempotency: {key_field: "order_id"}
     };
