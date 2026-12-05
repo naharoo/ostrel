@@ -69,7 +69,8 @@ pub trait Backend: Send + Sync + 'static {
         // idempotent by c.call_id (a replay returns the original Admitted/Attached/Conflict; Throttled is re-evaluated)
         // Admission::Admitted{call_id, made} | Attached{call_id, record_state, made} | Conflict{call_id, made}
         //          | Throttled{quota, retry_after}
-        // `made` is Made::New for the admission this request made and Made::Replay for a call id sent again
+        // `made` is Made::New for the admission this request made and Made::Replay for a call id sent again;
+        // an Attached or Conflict answer is kept until the deadline of the call it answered, to be replayed
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition>;
         // ADMITTED → WAITING, or WAITING → WAITING (re-schedule, stale-checked);
         // Wait expiry at recheck_at.unwrap_or(until); removes Dispatch entry

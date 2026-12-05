@@ -122,3 +122,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0094](0094-the-end-to-end-harness-node-processes-on-redis-in-one-test-binary.md) | The end-to-end harness: node processes on Redis, in one test binary | Accepted |
 | [0095](0095-a-work-package-built-in-stages-on-one-branch.md) | A work package built in stages on one branch | Accepted. Amends 0040 |
 | [0097](0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md) | A transition says what it made, and a registration names its owner | Accepted. Amends [0085](0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) |
+| [0098](0098-dedup-records-are-claimed-by-admit-and-settled-by-the-call-that-owns-them.md) | Dedup Records are claimed by `admit` and settled by the call that owns them | Accepted |
