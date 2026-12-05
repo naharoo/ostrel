@@ -91,3 +91,10 @@ async fn waiting_for_no_calls_answers_with_whatever_was_recorded() {
 
     assert_eq!(log.wait_for(0).await, [7]);
 }
+
+#[test]
+fn a_default_log_is_an_empty_one() {
+    let log: CallLog<u8> = CallLog::default();
+
+    assert_eq!(log.count(), 0);
+}

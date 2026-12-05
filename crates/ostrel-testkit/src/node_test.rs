@@ -10,7 +10,7 @@ use ostrel::node::serving::BindFailed;
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, RejectReason};
-use ostrel_sdk::{CallError, CallTimeout, ClientId, Ctx, Executed, OutcomeCode};
+use ostrel_sdk::{CallError, CallTimeout, ClientId, Ctx, Executed, OutcomeCode, RegistrationError};
 use tonic::Code;
 use tonic::transport::Channel;
 
@@ -309,6 +309,45 @@ async fn a_responder_of_a_contract_the_node_serves_no_revision_of_is_refused_and
             reason: RejectReason::NotFound,
             violations: vec!["this node serves no revision of acme.orders.v1".to_owned()],
         }))
+    );
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_on_a_manual_clock_gives_the_test_the_clock_it_reads_and_serves_clients()
+-> TestResult {
+    let before = SystemClock.now();
+    let (node, clock) = Node::start_with_manual_clock().await?;
+
+    let start = clock.now();
+    let advanced = clock.advance(Duration::from_secs(90))?;
+
+    assert!(start >= before, "the clock starts at the system time");
+    assert_eq!(advanced.unix_micros() - start.unix_micros(), 90_000_000);
+    node.client().await?;
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_responder_that_could_not_register_answers_why_it_ended() -> TestResult {
+    let node = Node::start().await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+
+    let stopped = Responder::start(client.serve(handlers).capacity(1))
+        .stop()
+        .await;
+
+    assert_eq!(
+        stopped,
+        Err(StopError::Serve(ServeError::Registration(
+            RegistrationError::GroupMissing
+        )))
     );
     node.shutdown().await?;
     Ok(())

@@ -76,3 +76,13 @@ fn an_embedding_hands_the_node_the_clock_it_was_given() {
         Ts::try_from(1_700_000_005_000_000_i64).expect("a backend time")
     );
 }
+
+#[tokio::test]
+async fn an_embedding_that_was_told_of_no_ops_port_reports_nothing() {
+    let (mut embedding, bound) = embedding();
+    embedding.note(Port::Control, address(7003));
+
+    embedding.report();
+
+    assert!(bound.await.is_err());
+}
