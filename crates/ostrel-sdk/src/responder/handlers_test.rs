@@ -58,10 +58,10 @@ async fn a_handler_runs_the_function_it_was_made_of() {
         Handled::Response(answer)
     });
 
-    let handled = handler.call(built(details()).ctx, b"!".to_vec()).await;
+    let answered = handler.call(built(details()).ctx, b"!".to_vec()).await;
 
     assert_eq!(
-        handled,
+        answered,
         Handled::Response(format!("{}!", crate::responder::test_support::CALL).into_bytes())
     );
 }

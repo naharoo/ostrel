@@ -490,8 +490,8 @@ fn an_invocation_with_no_deadline_or_one_that_is_no_time_is_unreadable_but_answe
     });
     let impossible = unreadable(wire::Invocation {
         deadline: Some(prost_types::Timestamp {
-            seconds: i64::MAX,
-            nanos: 0,
+            seconds: i64::MIN,
+            nanos: -1,
         }),
         ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
     });

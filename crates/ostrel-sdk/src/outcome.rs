@@ -9,7 +9,7 @@ use ostrel_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
 use crate::token::TokenError;
 
 const INVALID_RESPONSE: &str = "INVALID_RESPONSE";
-const UNDECLARED_ERROR: &str = "UNDECLARED_ERROR";
+pub(crate) const UNDECLARED_ERROR: &str = "UNDECLARED_ERROR";
 
 pub use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
 pub use tonic::Code;

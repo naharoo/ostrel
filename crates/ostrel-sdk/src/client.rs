@@ -17,6 +17,8 @@ use crate::conversation::{Conversation, Ended, Read};
 use crate::gateway::{Gateway, RpcFailed};
 use crate::handle::CallHandle;
 use crate::outcome::{Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind};
+use crate::responder::handlers::Handlers;
+use crate::responder::serve::Serve;
 use crate::snapshot::CallSnapshot;
 use crate::token::{ClientTokens, TokenError};
 use crate::transport::{ConnectError, Connection};
@@ -28,6 +30,9 @@ pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The optional features of the Gateway protocol this caller runtime uses, in the `ostrel-capabilities`
 /// metadata of every rpc.
 pub const CAPABILITIES: &str = "attach,moved,progress";
+/// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
+/// in the `ostrel-capabilities` metadata of its rpc.
+pub const RESPONDER_CAPABILITIES: [&str; 2] = ["progress", "resume"];
 
 /// The client a caller reaches Ostrel through. Cloning it shares the connection and the access token.
 #[derive(Clone)]
@@ -93,6 +98,12 @@ impl Client {
 
     pub(crate) fn over(gateway: Arc<Gateway>) -> Self {
         Self { gateway }
+    }
+
+    /// A responder of `handlers`, which serves them once it is told how and runs. It needs a group and a
+    /// capacity; everything else narrows what a node sends it.
+    pub fn serve(&self, handlers: Handlers) -> Serve {
+        Serve::new(Arc::clone(&self.gateway), handlers)
     }
 
     /// Submits the call and answers once Ostrel accepted it, or with how it ended before that.

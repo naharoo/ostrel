@@ -1,3 +1,412 @@
+//! The attempts a responder is running or still owes the node a result for: their handlers, the signals that
+//! stop them, the results waiting to be delivered and the progress waiting to be sent.
+//!
+//! An attempt stays here until the node says it is over, which is later than the handler returning: the
+//! node keeps its lease alive through the heartbeats that list it, and an attempt whose result nobody accepted
+//! is delivered again.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use ostrel_proto::identifiers::AttemptRef;
+use tokio::sync::{Notify, watch};
+use tokio::task::{Id, JoinSet};
+use tokio::time::{Instant, sleep};
+
+use crate::gateway::remaining;
+use crate::responder::ctx::{Cancelled, Ctx, Progress, ProgressSlot};
+use crate::responder::frames::Invoked;
+use crate::responder::handlers::{Handled, Handler, HandlerFuture};
+use crate::responder::reported::{Failed, Reported};
+
+/// The shortest time between two progress reports of one attempt.
+const PROGRESS_GAP: Duration = Duration::from_secs(1);
+
+type Stop = Arc<watch::Sender<Option<Cancelled>>>;
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum AttemptsError {
+    #[error(
+        "the attempt {}/{}/{} is already running",
+        attempt.call_id, attempt.branch, attempt.attempt
+    )]
+    AlreadyRunning { attempt: AttemptRef },
+}
+
+/// What a node answered a result with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ack {
+    pub(crate) accepted: bool,
+    pub(crate) retry: bool,
+}
+
+/// What an acknowledgement did to the attempt it was about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Acknowledged {
+    Accepted,
+    Refused,
+    SendAgain,
+    /// The attempt is none whose result was sent, so nothing changed.
+    Unknown,
+}
+
+#[derive(Debug)]
+enum Delivery {
+    /// To be sent at the next opportunity.
+    Due,
+    /// Sent, and not acknowledged yet.
+    Awaiting,
+    /// The node asked for it again, which the next heartbeat does.
+    Retry,
+}
+
+#[derive(Debug)]
+enum State {
+    Running,
+    Reported {
+        reported: Reported,
+        delivery: Delivery,
+    },
+}
+
+struct Attempt {
+    stop: Stop,
+    progress: Arc<ProgressSlot>,
+    last_progress_sent: Option<Instant>,
+    task: Option<Id>,
+    state: State,
+}
+
+pub(crate) struct Attempts {
+    running: HashMap<AttemptRef, Attempt>,
+    tasks: JoinSet<Handled>,
+    by_task: HashMap<Id, AttemptRef>,
+    progress_wake: Arc<Notify>,
+}
+
+fn stop_with(stop: &watch::Sender<Option<Cancelled>>, why: Cancelled) {
+    stop.send_if_modified(|current| {
+        if current.is_some() {
+            return false;
+        }
+        *current = Some(why);
+        true
+    });
+}
+
+/// Runs the handler, and tells it its deadline passed when it does. A handler is never stopped by force for
+/// its deadline: the node ends the call, and the handler decides how to wind down.
+async fn run_until_deadline(
+    mut running: HandlerFuture,
+    stop: Stop,
+    left: Option<Duration>,
+) -> Handled {
+    let Some(left) = left else {
+        stop_with(&stop, Cancelled::DeadlinePassed);
+        return running.await;
+    };
+    tokio::select! {
+        handled = &mut running => handled,
+        () = sleep(left) => {
+            stop_with(&stop, Cancelled::DeadlinePassed);
+            running.await
+        }
+    }
+}
+
+impl Attempts {
+    pub(crate) fn new() -> Self {
+        Self {
+            running: HashMap::new(),
+            tasks: JoinSet::new(),
+            by_task: HashMap::new(),
+            progress_wake: Arc::new(Notify::new()),
+        }
+    }
+
+    /// What wakes the session when an attempt has progress to send.
+    pub(crate) fn progress_wake(&self) -> Arc<Notify> {
+        Arc::clone(&self.progress_wake)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.running.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.running.is_empty()
+    }
+
+    fn entry(&self, task: Option<Id>, state: State) -> Attempt {
+        let (stop, _stopped) = watch::channel(None);
+        Attempt {
+            stop: Arc::new(stop),
+            progress: Arc::new(ProgressSlot::new(Arc::clone(&self.progress_wake))),
+            last_progress_sent: None,
+            task,
+            state,
+        }
+    }
+
+    /// Starts the handler of an invocation.
+    pub(crate) fn start(
+        &mut self,
+        invoked: Invoked,
+        handler: Handler,
+        now: SystemTime,
+    ) -> Result<(), AttemptsError> {
+        let Invoked {
+            op: _,
+            payload,
+            details,
+        } = invoked;
+        let attempt = details.attempt.clone();
+        if self.running.contains_key(&attempt) {
+            return Err(AttemptsError::AlreadyRunning { attempt });
+        }
+        let left = remaining(details.deadline, &now);
+        let mut entry = self.entry(None, State::Running);
+        let ctx = Ctx::of(details, entry.stop.subscribe(), Arc::clone(&entry.progress));
+        let task = self.tasks.spawn(run_until_deadline(
+            handler.call(ctx, payload),
+            Arc::clone(&entry.stop),
+            left,
+        ));
+        entry.task = Some(task.id());
+        self.by_task.insert(task.id(), attempt.clone());
+        self.running.insert(attempt, entry);
+        Ok(())
+    }
+
+    /// Records an attempt no handler can run, as the failure it is, to be reported like any other result.
+    pub(crate) fn report_unrunnable(
+        &mut self,
+        attempt: AttemptRef,
+        failed: Failed,
+    ) -> Result<(), AttemptsError> {
+        if self.running.contains_key(&attempt) {
+            return Err(AttemptsError::AlreadyRunning { attempt });
+        }
+        let entry = self.entry(
+            None,
+            State::Reported {
+                reported: Reported::Failed(failed),
+                delivery: Delivery::Due,
+            },
+        );
+        self.running.insert(attempt, entry);
+        Ok(())
+    }
+
+    /// Waits until a handler finishes and records its result, which is then due. An attempt the node already
+    /// forgot is not reported: its handler finished into nothing.
+    pub(crate) async fn finish_next(&mut self) -> Option<AttemptRef> {
+        loop {
+            if self.tasks.is_empty() {
+                return std::future::pending().await;
+            }
+            let Some(joined) = self.tasks.join_next_with_id().await else {
+                continue;
+            };
+            if let Some(attempt) = self.finished(joined) {
+                return Some(attempt);
+            }
+        }
+    }
+
+    fn finished(
+        &mut self,
+        joined: Result<(Id, Handled), tokio::task::JoinError>,
+    ) -> Option<AttemptRef> {
+        let (id, outcome) = match joined {
+            Ok((id, handled)) => (id, Ok(handled)),
+            Err(error) => (error.id(), Err(error)),
+        };
+        let attempt = self.by_task.remove(&id)?;
+        let reported = match outcome {
+            Ok(handled) => {
+                if let Handled::Undeclared { description } = &handled {
+                    tracing::error!(
+                        call_id = %attempt.call_id,
+                        "a handler failed with an error the op does not declare: {description}"
+                    );
+                }
+                Reported::of(handled)
+            }
+            Err(error) if error.is_panic() => {
+                tracing::error!(
+                    call_id = %attempt.call_id,
+                    "a handler panicked: {}",
+                    panic_message(error.into_panic().as_ref())
+                );
+                Reported::Failed(Failed::Panicked)
+            }
+            Err(_aborted) => return None,
+        };
+        let entry = self.running.get_mut(&attempt)?;
+        entry.state = State::Reported {
+            reported,
+            delivery: Delivery::Due,
+        };
+        Some(attempt)
+    }
+
+    /// The results to send now, each of which then waits for its acknowledgement.
+    pub(crate) fn due_results(&mut self) -> Vec<(AttemptRef, Reported)> {
+        let mut due = Vec::new();
+        for (attempt, entry) in &mut self.running {
+            if let State::Reported {
+                reported,
+                delivery: delivery @ Delivery::Due,
+            } = &mut entry.state
+            {
+                *delivery = Delivery::Awaiting;
+                due.push((attempt.clone(), reported.clone()));
+            }
+        }
+        due.sort_by_key(|(attempt, _)| order(attempt));
+        due
+    }
+
+    pub(crate) fn acknowledged(&mut self, attempt: &AttemptRef, ack: Ack) -> Acknowledged {
+        let Some(Attempt {
+            state: State::Reported { delivery, .. },
+            ..
+        }) = self.running.get_mut(attempt)
+        else {
+            return Acknowledged::Unknown;
+        };
+        if !ack.accepted && ack.retry {
+            *delivery = Delivery::Retry;
+            return Acknowledged::SendAgain;
+        }
+        self.running.remove(attempt);
+        if ack.accepted {
+            Acknowledged::Accepted
+        } else {
+            Acknowledged::Refused
+        }
+    }
+
+    /// Makes due the results the node asked for again.
+    pub(crate) fn retry_due(&mut self) {
+        for entry in self.running.values_mut() {
+            if let State::Reported { delivery, .. } = &mut entry.state
+                && matches!(delivery, Delivery::Retry)
+            {
+                *delivery = Delivery::Due;
+            }
+        }
+    }
+
+    /// Makes due every result the node did not accept yet, for a node that never saw them.
+    pub(crate) fn resend_all(&mut self) {
+        for entry in self.running.values_mut() {
+            if let State::Reported { delivery, .. } = &mut entry.state {
+                *delivery = Delivery::Due;
+            }
+        }
+    }
+
+    /// Tells the handler of an attempt why it is being stopped. The first reason is the one it keeps.
+    pub(crate) fn stop(&mut self, attempt: &AttemptRef, why: Cancelled) {
+        if let Some(entry) = self.running.get(attempt) {
+            stop_with(&entry.stop, why);
+        }
+    }
+
+    /// The node holds the attempt no more: its handler is told, its result is never sent and its credit is
+    /// free at once, whether or not the handler has stopped.
+    pub(crate) fn gone(&mut self, attempt: &AttemptRef) {
+        let Some(entry) = self.running.remove(attempt) else {
+            return;
+        };
+        stop_with(&entry.stop, Cancelled::Gone);
+        if let Some(task) = entry.task {
+            self.by_task.remove(&task);
+        }
+    }
+
+    /// The attempts the node should hear the responder still holds, in a stable order.
+    pub(crate) fn in_flight(&self) -> Vec<AttemptRef> {
+        let mut attempts: Vec<AttemptRef> = self.running.keys().cloned().collect();
+        attempts.sort_by_key(order);
+        attempts
+    }
+
+    /// The drain timeout passed: every handler still running is stopped for good and its attempt reported as
+    /// failed.
+    pub(crate) fn stop_all_for_drain(&mut self) {
+        while let Some(joined) = self.tasks.try_join_next_with_id() {
+            self.finished(joined);
+        }
+        for entry in self.running.values_mut() {
+            if matches!(entry.state, State::Running) {
+                stop_with(&entry.stop, Cancelled::DrainTimeout);
+                entry.state = State::Reported {
+                    reported: Reported::Failed(Failed::DrainTimeout),
+                    delivery: Delivery::Due,
+                };
+                if let Some(task) = entry.task.take() {
+                    self.by_task.remove(&task);
+                }
+            }
+        }
+        self.tasks.abort_all();
+    }
+
+    /// The progress to send now: at most one report per attempt, and only when the attempt's last was sent a
+    /// second ago.
+    pub(crate) fn due_progress(&mut self, now: Instant) -> Vec<(AttemptRef, Progress)> {
+        let mut due = Vec::new();
+        for (attempt, entry) in &mut self.running {
+            let allowed = entry
+                .last_progress_sent
+                .is_none_or(|sent| now.duration_since(sent) >= PROGRESS_GAP);
+            if matches!(entry.state, State::Running)
+                && allowed
+                && let Some(progress) = entry.progress.take()
+            {
+                entry.last_progress_sent = Some(now);
+                due.push((attempt.clone(), progress));
+            }
+        }
+        due.sort_by_key(|(attempt, _)| order(attempt));
+        due
+    }
+
+    /// When the earliest report that is waiting may be sent.
+    pub(crate) fn next_progress_due(&self, now: Instant) -> Option<Instant> {
+        self.running
+            .values()
+            .filter(|entry| matches!(entry.state, State::Running) && entry.progress.is_waiting())
+            .map(|entry| {
+                entry
+                    .last_progress_sent
+                    .map_or(now, |sent| sent + PROGRESS_GAP)
+            })
+            .min()
+    }
+}
+
+/// The order attempts are listed in, so a frame never depends on a hash.
+fn order(attempt: &AttemptRef) -> (String, String, u32) {
+    (
+        attempt.call_id.to_string(),
+        attempt.branch.to_string(),
+        attempt.attempt.get(),
+    )
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a panic with no message")
+}
+
 #[cfg(test)]
 #[path = "attempts_test.rs"]
 mod attempts_test;

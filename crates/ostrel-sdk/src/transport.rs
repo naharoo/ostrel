@@ -11,23 +11,26 @@ use futures_core::Stream;
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, CancelRequest, Detach, GetCallRequest, InvokeClientFrame,
-    attach_client_frame, invoke_client_frame,
+    SessionClientFrame, attach_client_frame, invoke_client_frame,
 };
 use tokio::sync::mpsc::{Receiver, channel};
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use tonic::{Request, Status};
 
-use crate::client::{CAPABILITIES, SDK_NAME, SDK_VERSION};
+use crate::client::{CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
 use crate::config::Endpoint;
 use crate::conversation::Conversation;
-use crate::gateway::GatewayRpcs;
+use crate::gateway::{GatewayRpcs, SessionStream};
 use crate::token::{
     AccessToken, AskForToken, EndpointAnswer, ReadFile, TokenError, TokenForm, TokenSource,
 };
 
 /// How many detaches of one call stream fit in its channel; a caller detaches once.
 const DETACHES: usize = 1;
+/// How many frames a responder's session holds that the connection has not carried yet. A responder writes
+/// a few frames a heartbeat, so a node that lets this many pile up has stopped reading.
+const SESSION_FRAMES: usize = 256;
 
 const AUTHORIZATION: &str = "authorization";
 const SDK: &str = "ostrel-sdk";
@@ -79,6 +82,7 @@ impl Connection {
         let invoking = self.0.clone();
         let attaching = self.0.clone();
         let cancelling = self.0.clone();
+        let sessioning = self.0.clone();
         let reading = self.0;
         GatewayRpcs {
             invoke: Arc::new(move |header, token| {
@@ -90,7 +94,9 @@ impl Connection {
                         invoke_frame(invoke_client_frame::Frame::Detach(Detach {})),
                         signals,
                     );
-                    let answer = client.invoke(identified(frames, &token)?).await?;
+                    let answer = client
+                        .invoke(identified(frames, &token, CAPABILITIES)?)
+                        .await?;
                     Ok(Conversation::new(Box::pin(answer.into_inner()), detach))
                 })
             }),
@@ -103,14 +109,18 @@ impl Connection {
                         attach_frame(attach_client_frame::Frame::Detach(Detach {})),
                         signals,
                     );
-                    let answer = client.attach(identified(frames, &token)?).await?;
+                    let answer = client
+                        .attach(identified(frames, &token, CAPABILITIES)?)
+                        .await?;
                     Ok(Conversation::new(Box::pin(answer.into_inner()), detach))
                 })
             }),
             cancel: Arc::new(move |request: CancelRequest, token| {
                 let mut client = GatewayClient::new(cancelling.clone());
                 Box::pin(async move {
-                    let answer = client.cancel(identified(request, &token)?).await?;
+                    let answer = client
+                        .cancel(identified(request, &token, CAPABILITIES)?)
+                        .await?;
                     answer
                         .into_inner()
                         .status
@@ -120,8 +130,28 @@ impl Connection {
             call_status: Arc::new(move |request: GetCallRequest, token| {
                 let mut client = GatewayClient::new(reading.clone());
                 Box::pin(async move {
-                    let answer = client.get_call(identified(request, &token)?).await?;
+                    let answer = client
+                        .get_call(identified(request, &token, CAPABILITIES)?)
+                        .await?;
                     Ok(answer.into_inner())
+                })
+            }),
+            session: Arc::new(move |hello, token| {
+                let mut client = GatewayClient::new(sessioning.clone());
+                Box::pin(async move {
+                    let (outgoing, frames) = channel(SESSION_FRAMES);
+                    let capabilities = RESPONDER_CAPABILITIES.join(",");
+                    let answer = client
+                        .session(identified(
+                            Outgoing {
+                                opening: Some(hello),
+                                frames,
+                            },
+                            &token,
+                            &capabilities,
+                        )?)
+                        .await?;
+                    Ok(SessionStream::new(outgoing, Box::pin(answer.into_inner())))
                 })
             }),
         }
@@ -156,12 +186,16 @@ async fn tls(authority: Option<&Path>) -> Result<ClientTlsConfig, ConnectError> 
 }
 
 /// The request of one rpc, naming the caller's token, the sdk and the features it uses.
-fn identified<T>(message: T, token: &AccessToken) -> Result<Request<T>, Status> {
+fn identified<T>(
+    message: T,
+    token: &AccessToken,
+    capabilities: &str,
+) -> Result<Request<T>, Status> {
     let mut request = Request::new(message);
     let metadata = request.metadata_mut();
     metadata.insert(AUTHORIZATION, value(&format!("Bearer {}", token.expose()))?);
     metadata.insert(SDK, value(&format!("{SDK_NAME}/{SDK_VERSION}"))?);
-    metadata.insert(CAPABILITIES_OF_SDK, value(CAPABILITIES)?);
+    metadata.insert(CAPABILITIES_OF_SDK, value(capabilities)?);
     Ok(request)
 }
 
@@ -169,6 +203,25 @@ fn identified<T>(message: T, token: &AccessToken) -> Result<Request<T>, Status> 
 fn value(text: &str) -> Result<MetadataValue<tonic::metadata::Ascii>, Status> {
     MetadataValue::try_from(text)
         .map_err(|_not_a_value| Status::invalid_argument("the access token is no metadata value"))
+}
+
+/// The frames a responder writes to its session, as the stream the connection carries: its `Hello` first,
+/// since a node reads it before it answers the rpc, and then whatever the responder writes.
+struct Outgoing {
+    opening: Option<SessionClientFrame>,
+    frames: Receiver<SessionClientFrame>,
+}
+
+impl Stream for Outgoing {
+    type Item = SessionClientFrame;
+
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let outgoing = self.get_mut();
+        if let Some(hello) = outgoing.opening.take() {
+            return Poll::Ready(Some(hello));
+        }
+        outgoing.frames.poll_recv(context)
+    }
 }
 
 /// The client frames of one call stream: the frame that opens it, then its detach frame once the caller

@@ -1,13 +1,17 @@
 //! The gateway listener a client reaches, and the rules every rpc on it follows.
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use futures_core::Stream;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachHeader, CallHeader, CallStatus, CancelRequest, GetCallRequest,
+    AttachHeader, CallHeader, CallStatus, CancelRequest, GetCallRequest, SessionClientFrame,
+    SessionServerFrame,
 };
+use tokio::sync::mpsc::Sender;
 use tokio::time::Duration;
 use tonic::{Code, Status};
 
@@ -21,7 +25,7 @@ use crate::token::{AccessToken, ClientTokens, TokenError};
 pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// One rpc on the gateway, as the call lifecycle asks for it.
-type Rpc<Request, Answer> = Arc<
+pub(crate) type Rpc<Request, Answer> = Arc<
     dyn Fn(Request, AccessToken) -> Pin<Box<dyn Future<Output = Result<Answer, Status>> + Send>>
         + Send
         + Sync,
@@ -35,6 +39,29 @@ pub(crate) struct GatewayRpcs {
     pub(crate) attach: Rpc<AttachHeader, Conversation>,
     pub(crate) cancel: Rpc<CancelRequest, CallStatus>,
     pub(crate) call_status: Rpc<GetCallRequest, CallStatus>,
+    pub(crate) session: Rpc<SessionClientFrame, SessionStream>,
+}
+
+/// The server frames of a responder's `Session`.
+pub(crate) type SessionFrames =
+    Pin<Box<dyn Stream<Item = Result<SessionServerFrame, Status>> + Send>>;
+
+/// One open `Session`: the frames a responder writes, and the frames the node answers with.
+pub(crate) struct SessionStream {
+    pub(crate) outgoing: Sender<SessionClientFrame>,
+    pub(crate) incoming: SessionFrames,
+}
+
+impl SessionStream {
+    pub(crate) fn new(outgoing: Sender<SessionClientFrame>, incoming: SessionFrames) -> Self {
+        Self { outgoing, incoming }
+    }
+}
+
+impl fmt::Debug for SessionStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionStream")
+    }
 }
 
 /// Why an rpc on the gateway answered no result.
@@ -139,6 +166,20 @@ impl Gateway {
             .await
     }
 
+    /// Opens the `Session` of a responder with its `Hello`, which a node reads before it answers the rpc.
+    pub(crate) async fn session(
+        &self,
+        hello: SessionClientFrame,
+    ) -> Result<SessionStream, RpcFailed> {
+        self.authenticated(|token| (self.rpcs.session)(hello.clone(), token))
+            .await
+    }
+
+    /// The access token the client holds now, fetched when the held one is past its renewal point.
+    pub(crate) async fn current_token(&self) -> Result<AccessToken, TokenError> {
+        self.tokens.token().await
+    }
+
     /// Asks that the call the request selects stop, and answers where it stands afterwards.
     pub(crate) async fn cancel(&self, request: CancelRequest) -> Result<CallSnapshot, RpcFailed> {
         let status = self
@@ -170,7 +211,7 @@ impl Gateway {
         match start(token).await {
             Ok(answer) => Ok(answer),
             Err(status) if status.code() == Code::Unauthenticated => {
-                self.renew();
+                self.renew_token();
                 let renewed = self.token().await?;
                 start(renewed).await.map_err(|status| refused(&status))
             }
@@ -184,9 +225,15 @@ impl Gateway {
 
     /// Drops the held token. The lock keeps two rpcs that were refused together from each dropping the
     /// other's renewal, and is never held across an await.
-    fn renew(&self) {
+    pub(crate) fn renew_token(&self) {
         let _renewing = self.renewing.lock();
         self.tokens.renew();
+    }
+}
+
+impl fmt::Debug for Gateway {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Gateway")
     }
 }
 

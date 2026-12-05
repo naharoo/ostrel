@@ -308,6 +308,11 @@ async fn an_rpc_of_a_federated_client_whose_assertion_is_not_projected_sends_not
     assert_eq!(fake.headers().len(), 0);
 }
 
+/// The `Hello` a responder opens its session with.
+fn opening() -> SessionClientFrame {
+    crate::responder::frames::hello(&crate::responder::labels::InstanceLabels::default(), None)
+}
+
 fn session_gateway(node: &Arc<FakeNode>, source: TokenSource) -> Gateway {
     gateway(node.rpcs(), source)
 }
@@ -319,12 +324,13 @@ async fn a_session_is_opened_with_the_client_s_access_token_and_carries_frames_b
     let gateway = session_gateway(&node, issuing_tokens(&issued));
 
     let stream = gateway
-        .session()
+        .session(opening())
         .await
         .expect("the node accepts the session");
     let mut session = node.session().await;
 
     assert_eq!(node.tokens(), ["at-1"]);
+    session.hello().await;
     stream
         .outgoing
         .try_send(crate::responder::frames::drain())
@@ -336,11 +342,11 @@ async fn a_session_is_opened_with_the_client_s_access_token_and_carries_frames_b
 async fn a_session_the_gateway_answers_unauthenticated_is_opened_once_more_with_a_renewed_token() {
     let issued = Arc::new(Mutex::new(0));
     let node = FakeNode::new();
-    node.refuses(tonic::Status::unauthenticated("the token expired"));
+    node.refuses(Status::unauthenticated("the token expired"));
     let gateway = session_gateway(&node, issuing_tokens(&issued));
 
     gateway
-        .session()
+        .session(opening())
         .await
         .expect("the renewed token is accepted");
 
@@ -351,12 +357,12 @@ async fn a_session_the_gateway_answers_unauthenticated_is_opened_once_more_with_
 async fn a_second_unauthenticated_answer_to_a_session_reaches_the_responder_rather_than_looping() {
     let issued = Arc::new(Mutex::new(0));
     let node = FakeNode::new();
-    node.refuses(tonic::Status::unauthenticated("the client is disabled"));
-    node.refuses(tonic::Status::unauthenticated("the client is disabled"));
+    node.refuses(Status::unauthenticated("the client is disabled"));
+    node.refuses(Status::unauthenticated("the client is disabled"));
     let gateway = session_gateway(&node, issuing_tokens(&issued));
 
     let refused = gateway
-        .session()
+        .session(opening())
         .await
         .expect_err("the gateway refuses the renewed token too");
 

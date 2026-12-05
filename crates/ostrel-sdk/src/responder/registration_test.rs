@@ -35,7 +35,7 @@ fn a_draft_that_names_nothing_waits_thirty_seconds_for_its_handlers_to_drain() {
     assert_eq!(draft.group, None);
     assert_eq!(draft.only, None);
     assert_eq!(draft.capacity, None);
-    assert!(draft.labels.is_empty());
+    assert_eq!(draft.labels, Vec::<(String, String)>::new());
 }
 
 #[test]

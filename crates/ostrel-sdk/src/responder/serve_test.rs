@@ -390,11 +390,11 @@ fn tokens_that_answer(answers: Vec<Result<EndpointAnswer, TokenError>>) -> Token
     }
 }
 
-fn issued(token: &str) -> Result<EndpointAnswer, TokenError> {
-    Ok(EndpointAnswer {
+fn issued(token: &str) -> EndpointAnswer {
+    EndpointAnswer {
         status: 200,
         body: format!(r#"{{"access_token": "{token}", "expires_in": 900}}"#).into_bytes(),
-    })
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -402,7 +402,7 @@ async fn a_token_endpoint_that_cannot_be_reached_is_tried_again_after_a_backoff(
     let node = FakeNode::new();
     let tokens = tokens_that_answer(vec![
         Err(TokenError::endpoint_unreachable("the endpoint is down")),
-        issued("at-1"),
+        Ok(issued("at-1")),
     ]);
     let started = Instant::now();
     let serve = client_of(&node, tokens)
@@ -478,7 +478,7 @@ async fn a_registration_the_node_no_longer_holds_is_resumed_on_a_new_session() {
 async fn a_node_that_stops_reading_the_session_is_left() {
     let node = FakeNode::with_room(2);
     let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
-    let mut first = node.session().await;
+    let first = node.session().await;
     first.send(server::Frame::Welcome(welcome())).await;
     first.send(registered("registration")).await;
 

@@ -536,13 +536,7 @@ async fn the_deadline_of_the_attempt_reaches_the_handler_when_it_passes() {
     let invoked = Instant::now();
     session.send(invocation(CALL, 1, CREATE, b"")).await;
 
-    let result = loop {
-        match session.frame().await.expect("the session stays open") {
-            client::Frame::Heartbeat(_) => session.send(heartbeat_ack(vec![])).await,
-            client::Frame::Result(result) => break result,
-            other => panic!("the test wanted a result, got {other:?}"),
-        }
-    };
+    let result = session.result_acking_heartbeats().await;
 
     assert_eq!(invoked.elapsed(), Duration::from_secs(30));
     assert_eq!(payload_of(&result), b"the attempt's deadline passed");
@@ -635,6 +629,11 @@ async fn a_result_is_not_sent_again_once_the_node_says_its_attempt_is_gone() {
     session.result().await;
 
     session.send(heartbeat_ack(vec![gone_state(CALL, 1)])).await;
+    assert_eq!(
+        session.grant().await.n,
+        1,
+        "the credit of a gone attempt is free"
+    );
     let beat = session.heartbeat().await;
 
     assert_eq!(beat, wire::Heartbeat::default());
@@ -812,6 +811,7 @@ async fn a_responder_that_is_draining_grants_no_credit_for_the_attempts_it_finis
     let mut session = node.session().await;
     session.established().await;
     session.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
     running.shut_down();
     session.drain().await;
 
@@ -841,13 +841,7 @@ async fn the_handlers_still_running_when_the_drain_timeout_passes_are_reported_f
 
     running.shut_down();
     session.drain().await;
-    let result = loop {
-        match session.frame().await.expect("the session stays open") {
-            client::Frame::Heartbeat(_) => session.send(heartbeat_ack(vec![])).await,
-            client::Frame::Result(result) => break result,
-            other => panic!("the test wanted a result, got {other:?}"),
-        }
-    };
+    let result = session.result_acking_heartbeats().await;
 
     assert_eq!(asked.elapsed(), Duration::from_secs(60));
     assert_eq!(result.r#ref, Some(wire_attempt(&attempt(CALL, 1))));
@@ -858,16 +852,7 @@ async fn the_handlers_still_running_when_the_drain_timeout_passes_are_reported_f
             detail_code: "DRAIN_TIMEOUT".to_owned(),
         }
     );
-    loop {
-        match session.frame().await.expect("the session stays open") {
-            client::Frame::Heartbeat(_) | client::Frame::Result(_) => {}
-            client::Frame::Deregister(deregister) => {
-                assert_eq!(deregister.reg_id, REG);
-                break;
-            }
-            other => panic!("the test wanted a deregister, got {other:?}"),
-        }
-    }
+    assert_eq!(session.deregister_amid_heartbeats().await.reg_id, REG);
     assert!(session.closed_by_the_sdk().await);
     assert_eq!(running.ended().await, Ok(()));
 }
@@ -880,13 +865,7 @@ async fn the_session_is_re_authenticated_once_the_client_s_token_was_renewed() {
     session.established().await;
     let opened = Instant::now();
 
-    let reauth = loop {
-        match session.frame().await.expect("the session stays open") {
-            client::Frame::Heartbeat(_) => session.send(heartbeat_ack(vec![])).await,
-            client::Frame::Reauth(reauth) => break reauth,
-            other => panic!("the test wanted a re-auth, got {other:?}"),
-        }
-    };
+    let reauth = session.reauth_acking_heartbeats().await;
 
     assert_eq!(reauth.access_token, "at-2");
     let waited = opened.elapsed();

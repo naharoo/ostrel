@@ -10,7 +10,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, RegId};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::{
     session_client_frame as client, session_server_frame as server,
@@ -26,6 +26,7 @@ use crate::backoff::ReconnectBackoff;
 use crate::client::Client;
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::gateway::{Gateway, GatewayRpcs, SessionStream};
+use crate::responder::attempts::Ack;
 use crate::responder::ctx::{CallDetails, Cancelled, Ctx, Identity, ProgressSlot};
 use crate::responder::frames::Invoked;
 use crate::responder::handlers::{Handled, Handler, Handlers};
@@ -46,8 +47,19 @@ pub(crate) const DEADLINE: u64 = NOW + 30;
 pub(crate) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 pub(crate) const LEASE_TTL: Duration = Duration::from_secs(30);
 
-pub(crate) fn call_id() -> CallId {
-    CALL.parse().expect("the test's own call id")
+impl Ack {
+    pub(crate) const ACCEPTED: Self = Self {
+        accepted: true,
+        retry: false,
+    };
+    pub(crate) const REFUSED: Self = Self {
+        accepted: false,
+        retry: false,
+    };
+    pub(crate) const SEND_AGAIN: Self = Self {
+        accepted: false,
+        retry: true,
+    };
 }
 
 pub(crate) fn attempt(call: &str, number: u32) -> AttemptRef {
@@ -64,10 +76,6 @@ pub(crate) fn wire_attempt(attempt: &AttemptRef) -> wire::AttemptRef {
         branch: attempt.branch.to_string(),
         attempt: attempt.attempt.get(),
     }
-}
-
-pub(crate) fn reg_id() -> RegId {
-    REG.parse().expect("the test's own registration id")
 }
 
 /// A handler of `op` that runs `run`.
@@ -151,16 +159,11 @@ pub(crate) struct NodeSession {
 }
 
 impl NodeSession {
-    async fn next<T>(
-        &mut self,
-        wanted: &str,
-        pick: impl FnOnce(client::Frame) -> Result<T, client::Frame>,
-    ) -> T {
-        let frame = self
-            .frame()
+    /// The next frame the sdk wrote, which the test wanted to be `wanted`.
+    async fn wanted(&mut self, wanted: &str) -> client::Frame {
+        self.frame()
             .await
-            .unwrap_or_else(|| panic!("the sdk closed its stream while the test wanted {wanted}"));
-        pick(frame).unwrap_or_else(|other| panic!("the test wanted {wanted}, got {other:?}"))
+            .unwrap_or_else(|| panic!("the sdk closed its stream while the test wanted {wanted}"))
     }
 
     /// The next frame the sdk wrote, or nothing once it closed its stream.
@@ -175,67 +178,108 @@ impl NodeSession {
     }
 
     pub(crate) async fn hello(&mut self) -> wire::Hello {
-        self.next("a Hello", |frame| match frame {
-            client::Frame::Hello(hello) => Ok(hello),
-            other => Err(other),
-        })
-        .await
+        let frame = self.wanted("a Hello").await;
+        if let client::Frame::Hello(hello) = frame {
+            hello
+        } else {
+            panic!("the test wanted a Hello, got {frame:?}")
+        }
     }
 
     pub(crate) async fn register(&mut self) -> wire::Register {
-        self.next("a Register", |frame| match frame {
-            client::Frame::Register(register) => Ok(register),
-            other => Err(other),
-        })
-        .await
+        let frame = self.wanted("a Register").await;
+        if let client::Frame::Register(register) = frame {
+            register
+        } else {
+            panic!("the test wanted a Register, got {frame:?}")
+        }
     }
 
     pub(crate) async fn grant(&mut self) -> wire::GrantInvocations {
-        self.next("a GrantInvocations", |frame| match frame {
-            client::Frame::Grant(grant) => Ok(grant),
-            other => Err(other),
-        })
-        .await
+        let frame = self.wanted("a GrantInvocations").await;
+        if let client::Frame::Grant(grant) = frame {
+            grant
+        } else {
+            panic!("the test wanted a GrantInvocations, got {frame:?}")
+        }
     }
 
     pub(crate) async fn heartbeat(&mut self) -> wire::Heartbeat {
-        self.next("a Heartbeat", |frame| match frame {
-            client::Frame::Heartbeat(heartbeat) => Ok(heartbeat),
-            other => Err(other),
-        })
-        .await
+        let frame = self.wanted("a Heartbeat").await;
+        if let client::Frame::Heartbeat(heartbeat) = frame {
+            heartbeat
+        } else {
+            panic!("the test wanted a Heartbeat, got {frame:?}")
+        }
     }
 
     pub(crate) async fn result(&mut self) -> wire::Result {
-        self.next("a Result", |frame| match frame {
-            client::Frame::Result(result) => Ok(result),
-            other => Err(other),
-        })
-        .await
+        let frame = self.wanted("a Result").await;
+        if let client::Frame::Result(result) = frame {
+            result
+        } else {
+            panic!("the test wanted a Result, got {frame:?}")
+        }
     }
 
     pub(crate) async fn drain(&mut self) -> wire::Drain {
-        self.next("a Drain", |frame| match frame {
-            client::Frame::Drain(drain) => Ok(drain),
-            other => Err(other),
-        })
-        .await
+        let frame = self.wanted("a Drain").await;
+        if let client::Frame::Drain(drain) = frame {
+            drain
+        } else {
+            panic!("the test wanted a Drain, got {frame:?}")
+        }
     }
 
     pub(crate) async fn deregister(&mut self) -> wire::Deregister {
-        self.next("a Deregister", |frame| match frame {
-            client::Frame::Deregister(deregister) => Ok(deregister),
-            other => Err(other),
-        })
-        .await
+        let frame = self.wanted("a Deregister").await;
+        if let client::Frame::Deregister(deregister) = frame {
+            deregister
+        } else {
+            panic!("the test wanted a Deregister, got {frame:?}")
+        }
     }
 
-    pub(crate) async fn reauth(&mut self) -> wire::ReAuth {
-        self.next("a ReAuth", |frame| match frame {
-            client::Frame::Reauth(reauth) => Ok(reauth),
-            other => Err(other),
-        })
-        .await
+    /// The next result, answering every heartbeat the sdk writes on the way, as a node that stays alive does.
+    pub(crate) async fn result_acking_heartbeats(&mut self) -> wire::Result {
+        loop {
+            let frame = self.wanted("a Result").await;
+            if let client::Frame::Heartbeat(_) = frame {
+                self.send(heartbeat_ack(Vec::new())).await;
+            } else if let client::Frame::Result(result) = frame {
+                return result;
+            } else {
+                panic!("the test wanted a Result, got {frame:?}")
+            }
+        }
+    }
+
+    /// The next re-authentication, answering every heartbeat on the way.
+    pub(crate) async fn reauth_acking_heartbeats(&mut self) -> wire::ReAuth {
+        loop {
+            let frame = self.wanted("a ReAuth").await;
+            if let client::Frame::Heartbeat(_) = frame {
+                self.send(heartbeat_ack(Vec::new())).await;
+            } else if let client::Frame::Reauth(reauth) = frame {
+                return reauth;
+            } else {
+                panic!("the test wanted a ReAuth, got {frame:?}")
+            }
+        }
+    }
+
+    /// The deregistration, whatever heartbeats and results the sdk wrote before it.
+    pub(crate) async fn deregister_amid_heartbeats(&mut self) -> wire::Deregister {
+        loop {
+            let frame = self.wanted("a Deregister").await;
+            if let client::Frame::Heartbeat(_) | client::Frame::Result(_) = frame {
+                continue;
+            }
+            if let client::Frame::Deregister(deregister) = frame {
+                return deregister;
+            }
+            panic!("the test wanted a Deregister, got {frame:?}")
+        }
     }
 
     /// Whether the sdk closed its stream, having written nothing more.
@@ -344,7 +388,7 @@ impl FakeNode {
     pub(crate) fn rpcs(self: &Arc<Self>) -> GatewayRpcs {
         let node = Arc::clone(self);
         GatewayRpcs {
-            session: Arc::new(move |(), token| {
+            session: Arc::new(move |hello, token| {
                 let node = Arc::clone(&node);
                 Box::pin(async move {
                     node.tokens
@@ -360,10 +404,17 @@ impl FakeNode {
                         return Err(status);
                     }
                     let (to_node, from_sdk) = channel(node.room);
+                    to_node
+                        .try_send(hello)
+                        .expect("a session has room for its hello");
                     let (to_sdk, incoming) = channel(256);
                     let incoming: Incoming = Box::pin(Received(incoming));
                     node.opened
-                        .send(NodeSession { from_sdk, to_sdk, seen: Vec::new() })
+                        .send(NodeSession {
+                            from_sdk,
+                            to_sdk,
+                            seen: Vec::new(),
+                        })
                         .expect("the test still waits for sessions");
                     Ok(SessionStream::new(to_node, incoming))
                 })
@@ -427,10 +478,6 @@ impl Running {
     /// How the responder ended.
     pub(crate) async fn ended(self) -> Result<(), ServeError> {
         self.task.await.expect("the responder never panics")
-    }
-
-    pub(crate) fn is_over(&self) -> bool {
-        self.task.is_finished()
     }
 }
 
@@ -584,7 +631,7 @@ impl std::io::Write for Sink {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0
             .lock()
-            .expect("the test's own log")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend_from_slice(bytes);
         Ok(bytes.len())
     }

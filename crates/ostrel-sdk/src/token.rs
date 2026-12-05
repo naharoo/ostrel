@@ -26,6 +26,8 @@ const CLIENT_ASSERTION_TYPE: &str = "client_assertion_type";
 /// The statuses a token endpoint reports a refused grant with (RFC 6749).
 const REFUSALS: [u16; 2] = [400, 401];
 const ISSUED: u16 = 200;
+/// The first status a token endpoint answers with when it failed on its side.
+const SERVER_ERRORS: u16 = 500;
 
 /// The access token a client authenticates its RPCs with. Never printed, so no value formatted for a log can
 /// carry it.
@@ -142,6 +144,20 @@ pub enum TokenError {
 }
 
 impl TokenError {
+    /// Whether asking the token endpoint again may be answered differently: it could not be reached, or it
+    /// failed on its side.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::EndpointUnreachable { .. } => true,
+            Self::UnexpectedStatus { status } => *status >= SERVER_ERRORS,
+            Self::AssertionUnreadable { .. }
+            | Self::AssertionNotText { .. }
+            | Self::AssertionEmpty { .. }
+            | Self::Refused { .. }
+            | Self::Malformed(_) => false,
+        }
+    }
+
     /// The endpoint could not be reached at all. The cause is kept as its text, since the error travels
     /// through the plain function that asks the endpoint.
     pub fn endpoint_unreachable(cause: impl fmt::Display) -> Self {
