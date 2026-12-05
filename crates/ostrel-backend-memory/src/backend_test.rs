@@ -298,20 +298,29 @@ async fn a_completed_call_is_read_at_backend_time_and_absent_once_expired() {
 }
 
 #[tokio::test]
-async fn completing_resolving_and_cancelling_beyond_the_core_loop_fail_naming_the_unsupported_feature()
- {
+async fn resolving_a_stream_beyond_the_core_loop_fails_naming_the_unsupported_feature() {
     let (backend, _clock) = manual_clock_backend();
-    let call_id = CallId::generate();
 
     let streamed = backend
         .resolve(Resolve {
             reason: ResolveReason::StreamIdle,
-            target: ResolveTarget::Call(call_id),
+            target: ResolveTarget::Call(CallId::generate()),
             next: Next::Final,
         })
         .await
         .unwrap_err();
-    let by_key = backend
+
+    assert_eq!(
+        unsupported_feature(&streamed),
+        Some(UnsupportedFeature::Streams)
+    );
+}
+
+#[tokio::test]
+async fn cancelling_by_a_key_nobody_claimed_finds_no_call() {
+    let (backend, _clock) = manual_clock_backend();
+
+    let cancelled = backend
         .cancel(
             CallSelector::IdempotencyKey {
                 op: create(),
@@ -324,16 +333,9 @@ async fn completing_resolving_and_cancelling_beyond_the_core_loop_fail_naming_th
             },
         )
         .await
-        .unwrap_err();
+        .unwrap();
 
-    assert_eq!(
-        unsupported_feature(&streamed),
-        Some(UnsupportedFeature::Streams)
-    );
-    assert_eq!(
-        unsupported_feature(&by_key),
-        Some(UnsupportedFeature::Dedup)
-    );
+    assert_eq!(cancelled, CancelResult::NotFound);
 }
 
 #[tokio::test]
