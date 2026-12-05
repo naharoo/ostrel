@@ -1,6 +1,6 @@
 # 0084. The Rust SDK's responder runtime and the handler trait: what a responder promises, and what it never says
 
-- Status: Accepted. Amended by [0087](0087-one-session-for-every-contract-a-responder-serves.md): one Session carries the registrations of every contract a responder serves, where the first paragraph of this decision kept one Session per registration; the rest of this ADR stands
+- Status: Accepted. Amended by [0087](0087-one-session-for-every-contract-a-responder-serves.md): one Session carries the registrations of every contract a responder serves, where the first paragraph of this decision kept one Session per registration; the rest of this ADR stands. Amended by [0093](0093-responder-runtime-a-token-fetch-that-never-answers-and-an-unauthenticated-that-repeats.md): a token request that never answers, and an `UNAUTHENTICATED` that repeats
 - Date: 2026-12-05
 
 ## Context
