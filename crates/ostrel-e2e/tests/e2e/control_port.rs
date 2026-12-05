@@ -41,17 +41,19 @@ fn owned_by_one_principal() -> ClusterOptions {
 
 /// The status, the title of the problem and the codes and paths of its errors.
 fn problem(answer: &ControlAnswer) -> (u16, Value, Value) {
-    let codes: Vec<Value> = answer.body["errors"]
-        .as_array()
+    let codes: Vec<Value> = answer
+        .body
+        .get("errors")
+        .and_then(Value::as_array)
         .map_or_else(Vec::new, |errors| {
             errors
                 .iter()
-                .map(|error| json!([error["code"], error["path"]]))
+                .map(|error| json!([error.get("code"), error.get("path")]))
                 .collect()
         });
     (
         answer.status,
-        answer.body["title"].clone(),
+        answer.body.get("title").cloned().unwrap_or(Value::Null),
         Value::Array(codes),
     )
 }
@@ -75,15 +77,10 @@ async fn push_as(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_push_is_allowed_to_the_principal_that_owns_the_package_and_a_forced_one_to_an_admin_only()
+async fn a_push_is_allowed_to_the_principal_that_owns_the_package_and_to_no_other_whatever_its_role()
 -> Test {
     let cluster = cluster_with(owned_by_one_principal()).await?;
-    let original = Contract::of(DESCRIPTOR_SET)?;
-    let additive = original.clone().with_rpc("Invoices", "Archive")?;
-    let breaking =
-        original
-            .clone()
-            .with_request_type("Invoices", "Issue", ".acme.billing.v1.Invoice")?;
+    let additive = Contract::of(DESCRIPTOR_SET)?.with_rpc("Invoices", "Archive")?;
     let owner_token = cluster.issuer.token(OWNER)?;
 
     let owner_pushes = push_as(&cluster, OWNER, &additive, false).await?;
@@ -109,6 +106,38 @@ async fn a_push_is_allowed_to_the_principal_that_owns_the_package_and_a_forced_o
             false,
         )
         .await?;
+
+    assert_eq!(owner_pushes.status, 200, "{:?}", owner_pushes.body);
+    assert_eq!(owner_pushes.body.get("revision"), Some(&json!(2)));
+    let not_the_owner = (
+        403,
+        json!("Forbidden"),
+        json!([["NOT_OWNER", BILLING_PACKAGE]]),
+    );
+    assert_eq!(problem(&operator_pushes), not_the_owner);
+    assert_eq!(problem(&viewer_pushes), not_the_owner);
+    assert_eq!(problem(&viewer_checks), not_the_owner);
+    assert_eq!(owner_checks.status, 200, "{:?}", owner_checks.body);
+    assert_eq!(
+        problem(&owner_pushes_unowned),
+        (
+            403,
+            json!("Forbidden"),
+            json!([["ADMIN_ONLY", example_contract::PACKAGE]])
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_breaking_push_is_rejected_a_forced_one_needs_an_admin_and_a_request_without_a_valid_token_or_package_is_refused()
+-> Test {
+    let cluster = cluster_with(owned_by_one_principal()).await?;
+    let original = Contract::of(DESCRIPTOR_SET)?;
+    let additive = original.clone().with_rpc("Invoices", "Archive")?;
+    let breaking = original.with_request_type("Invoices", "Issue", ".acme.billing.v1.Invoice")?;
+    let owner_token = cluster.issuer.token(OWNER)?;
+
     let owner_breaks = push_as(&cluster, OWNER, &breaking, false).await?;
     let owner_forces = push_as(&cluster, OWNER, &breaking, true).await?;
     let admin_forces = cluster
@@ -142,25 +171,6 @@ async fn a_push_is_allowed_to_the_principal_that_owns_the_package_and_a_forced_o
         )
         .await?;
 
-    assert_eq!(owner_pushes.status, 200, "{:?}", owner_pushes.body);
-    assert_eq!(owner_pushes.body["revision"], 2);
-    let not_the_owner = (
-        403,
-        json!("Forbidden"),
-        json!([["NOT_OWNER", BILLING_PACKAGE]]),
-    );
-    assert_eq!(problem(&operator_pushes), not_the_owner);
-    assert_eq!(problem(&viewer_pushes), not_the_owner);
-    assert_eq!(problem(&viewer_checks), not_the_owner);
-    assert_eq!(owner_checks.status, 200, "{:?}", owner_checks.body);
-    assert_eq!(
-        problem(&owner_pushes_unowned),
-        (
-            403,
-            json!("Forbidden"),
-            json!([["ADMIN_ONLY", example_contract::PACKAGE]])
-        )
-    );
     assert_eq!(
         problem(&owner_breaks),
         (
@@ -178,7 +188,7 @@ async fn a_push_is_allowed_to_the_principal_that_owns_the_package_and_a_forced_o
         )
     );
     assert_eq!(admin_forces.status, 200, "{:?}", admin_forces.body);
-    assert_eq!(admin_forces.body["revision"], 3);
+    assert_eq!(admin_forces.body.get("revision"), Some(&json!(2)));
     assert_eq!(
         problem(&without_token),
         (401, json!("Unauthorized"), json!([]))
@@ -209,12 +219,18 @@ async fn a_push_of_the_bytes_the_cluster_holds_returns_its_revision_and_writes_n
         .push(0, BILLING_PACKAGE, &additive.descriptor_set)
         .await?;
 
-    assert_eq!((again.status, &again.body["revision"]), (200, &json!(1)));
     assert_eq!(
-        again.body["content_hash"],
-        Contract::of(DESCRIPTOR_SET)?.content_hash
+        (again.status, again.body.get("revision")),
+        (200, Some(&json!(1)))
     );
-    assert_eq!((next.status, &next.body["revision"]), (200, &json!(2)));
+    assert_eq!(
+        again.body.get("content_hash"),
+        Some(&json!(Contract::of(DESCRIPTOR_SET)?.content_hash))
+    );
+    assert_eq!(
+        (next.status, next.body.get("revision")),
+        (200, Some(&json!(2)))
+    );
     Ok(())
 }
 
@@ -269,8 +285,8 @@ async fn a_revision_that_removes_an_rpc_a_responder_serves_is_rejected_until_the
         )
     );
     assert_eq!(
-        (allowed.status, &allowed.body["revision"]),
-        (200, &json!(3)),
+        (allowed.status, allowed.body.get("revision")),
+        (200, Some(&json!(3))),
         "{:?}",
         allowed.body
     );
@@ -305,7 +321,10 @@ async fn a_call_keeps_the_revision_it_was_admitted_under_while_a_new_one_is_push
 
     assert_eq!((first, second), (1, 2));
     assert_eq!(
-        finished.outcome.as_ref().map(|outcome| outcome.code()),
+        finished
+            .outcome
+            .as_ref()
+            .map(ostrel_proto::ostrel::gateway::v1::Outcome::code),
         Some(ostrel_proto::ostrel::gateway::v1::OutcomeCode::Ok)
     );
     Ok(())

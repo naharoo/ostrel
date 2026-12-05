@@ -189,18 +189,24 @@ impl Cluster {
         index: usize,
         signing_keys: Vec<SigningKey>,
     ) -> Result<(), ClusterError> {
-        self.node(index).terminate()?;
         let drain_timeout = self.launch.timing.drain_timeout;
-        let exit = self.nodes[index]
-            .exited_within(drain_timeout + GRACE)
-            .await?;
+        let node = self.nodes.get_mut(index).ok_or_else(|| {
+            ClusterError::Io(std::io::Error::other(format!(
+                "the cluster has no node {index}"
+            )))
+        })?;
+        node.terminate()?;
+        let exit = node.exited_within(drain_timeout + GRACE).await?;
         if exit.code() != Some(0) {
             return Err(ClusterError::Io(std::io::Error::other(format!(
                 "the node drained and exited with {exit}"
             ))));
         }
         self.launch.extra.options.signing_keys = signing_keys;
-        self.nodes[index] = Node::start(&self.launch, self.redis.url()).await?;
+        let started = Node::start(&self.launch, self.redis.url()).await?;
+        if let Some(slot) = self.nodes.get_mut(index) {
+            *slot = started;
+        }
         Ok(())
     }
 
