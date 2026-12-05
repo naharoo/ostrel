@@ -195,7 +195,7 @@ fn an_at_most_once_call_never_retries_where_a_handler_might_have_run() {
         ),
         (attempt_timeout(), RetryOn::AttemptTimeout),
     ] {
-        let mut case = Case::of(ended.clone(), &[retry_on]);
+        let mut case = Case::of(ended, &[retry_on]);
         case.delivery = Delivery::AtMostOnce;
         assert_eq!(case.decide(&SHORTEST), None, "{retry_on:?}");
         case.delivery = Delivery::AtLeastOnce;
@@ -491,7 +491,7 @@ proptest! {
             retry_on: Vec::new(),
             prefer_different_responder: false,
         };
-        let below = move |bound: NonZeroU64| drawn % bound.get();
+        let below = move |bound: NonZeroU64| drawn % bound;
         let delay = backoff_delay(&rule, retry, None, &BackoffDraw { below: &below });
         let base = backoff_delay(
             &RetryRule { jitter: Jitter::None, ..rule.clone() },
@@ -517,7 +517,7 @@ proptest! {
     ) {
         let mut rule = rule(&[]);
         rule.jitter = jitter;
-        let below = move |bound: NonZeroU64| drawn % bound.get();
+        let below = move |bound: NonZeroU64| drawn % bound;
         let floor = Duration::from_millis(retry_after_ms);
         let delay = backoff_delay(&rule, retry, Some(floor), &BackoffDraw { below: &below });
         prop_assert!(delay >= floor);
@@ -538,7 +538,7 @@ proptest! {
         case.now = at(now_s);
         case.deadline = at(now_s + left_s);
         case.attempt_timeout = attempt_timeout_s.map(Duration::from_secs);
-        let below = move |bound: NonZeroU64| drawn % bound.get();
+        let below = move |bound: NonZeroU64| drawn % bound;
         if let Some(retry_at) = case.decide(&BackoffDraw { below: &below }) {
             prop_assert!(retry_at >= case.now);
             let needed = case.attempt_timeout.unwrap_or_else(|| {
