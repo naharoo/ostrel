@@ -218,4 +218,7 @@ Rules:
 |---|---|
 | **Call context** | The fields a node's log line carries while the node works on a call (`trace_id`, `call_id`, `op`, `group`, `attempt`, `client_id`, `tenant`, `outcome`), set by the `call` span; `CallLogContext` in code. |
 | **Metered Backend** | The Backend of a node wrapped so that every method call is timed and counted and the end of an attempt or of a call is measured once the transition that made it applied; `MeteredBackend` in code. |
+| **Moved** | What a Backend transition reports it made: whether it made the change itself or an earlier send of the same request had (`Made`), the states the call and its attempts left and entered, and the outcomes they ended with; a node counts an outcome once, when it reads one that is new. |
+| **Owning client** | The client that owns a registration, recorded when it is made: only that client re-binds the registration to a new Session. |
+| **Replay** | A request the Backend finds already made, as a transition sent again after its answer was lost: it moves nothing and its answer says so. |
 | **Scrape** | A read of `/metrics` on the ops port. A gauge that is sampled rather than measured along the way, such as the invalid ops of the registry, is read at it. |

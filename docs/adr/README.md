@@ -110,7 +110,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0082](0082-the-binary-and-what-a-node-does-to-start-and-to-stop.md) | The binary: its subcommands, what a node does to start and to stop, and what it refuses | Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) |
 | [0083](0083-sdk-interruptions-for-unsent-calls-and-unreadable-results.md) | SDK interruptions for a call it never sent and a result it cannot read | Accepted |
 | [0084](0084-rust-sdk-responder-runtime-and-handler-trait.md) | The Rust SDK's responder runtime and the handler trait: what a responder promises, and what it never says | Accepted. Amended by [0087](0087-one-session-for-every-contract-a-responder-serves.md) and [0093](0093-responder-runtime-a-token-fetch-that-never-answers-and-an-unauthenticated-that-repeats.md) |
-| [0085](0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) | Observability in M1: what is measured, what is logged, and what waits | Accepted |
+| [0085](0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) | Observability in M1: what is measured, what is logged, and what waits | Accepted. Amended by [0097](0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md) |
 | [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) | `ostrel dev`: a deliberate hole that no config can open | Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md) |
 | [0087](0087-one-session-for-every-contract-a-responder-serves.md) | One Session for every contract a responder serves | Accepted |
 | 0088 | Never assigned: the number was skipped, and numbers are never reused | n/a |
@@ -121,3 +121,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0093](0093-responder-runtime-a-token-fetch-that-never-answers-and-an-unauthenticated-that-repeats.md) | The responder runtime: a token fetch that never answers, and an `UNAUTHENTICATED` that repeats | Accepted. Amends [0084](0084-rust-sdk-responder-runtime-and-handler-trait.md) |
 | [0094](0094-the-end-to-end-harness-node-processes-on-redis-in-one-test-binary.md) | The end-to-end harness: node processes on Redis, in one test binary | Accepted |
 | [0095](0095-a-work-package-built-in-stages-on-one-branch.md) | A work package built in stages on one branch | Accepted. Amends 0040 |
+| [0097](0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md) | A transition says what it made, and a registration names its owner | Accepted. Amends [0085](0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) |

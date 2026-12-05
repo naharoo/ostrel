@@ -1,6 +1,6 @@
 # 0085. Observability in M1: what is measured, what is logged, and what waits
 
-- Status: Accepted
+- Status: Accepted. Amended by [0097](0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md)
 - Date: 2026-12-05
 
 ## Context
