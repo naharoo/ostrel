@@ -40,6 +40,7 @@ use membership::MembershipState;
 use nodes::NodesState;
 use notifications::NotificationsState;
 use queues::QueuesState;
+use quotas::QuotasState;
 pub(crate) use time::{TimeState, expires_at};
 
 /// Everything the in-memory Backend holds. Each Backend method is one atomic transition because it runs
@@ -53,6 +54,7 @@ pub(crate) struct State {
     pub(crate) membership: MembershipState,
     pub(crate) calls: CallsState,
     pub(crate) dedup: DedupState,
+    pub(crate) quotas: QuotasState,
     pub(crate) queues: QueuesState,
     pub(crate) claim_replays: ClaimReplaysState,
     pub(crate) expiry: ExpiryState,

@@ -473,7 +473,7 @@ async fn an_admit_over_its_quota_is_throttled_and_makes_no_call() {
     let answer = backend.admit(second.clone()).await.unwrap();
 
     assert!(
-        matches!(&answer, ostrel_backend::types::Admission::Throttled { quota, .. } if quota == "per-client"),
+        matches!(&answer, Admission::Throttled { quota, .. } if quota == "per-client"),
         "{answer:?}"
     );
     assert_eq!(backend.call(&second.call_id).await.unwrap(), None);
