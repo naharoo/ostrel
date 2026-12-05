@@ -18,7 +18,10 @@ fn fails_at_once() -> std::future::Ready<io::Result<()>> {
     std::future::ready(Err(cannot_listen()))
 }
 
-async fn answered(sigterm: impl Future<Output = io::Result<()>>, sigint: impl Future<Output = io::Result<()>>) -> Result<(), &'static str> {
+async fn answered(
+    sigterm: impl Future<Output = io::Result<()>>,
+    sigint: impl Future<Output = io::Result<()>>,
+) -> Result<(), &'static str> {
     tokio::time::timeout(LONG, on_first_of(sigterm, sigint))
         .await
         .map_err(|_elapsed| "no signal ended the wait")
@@ -26,14 +29,22 @@ async fn answered(sigterm: impl Future<Output = io::Result<()>>, sigint: impl Fu
 
 #[tokio::test(start_paused = true)]
 async fn a_sigterm_ends_the_wait() {
-    let ended = answered(arrives_after(Duration::from_secs(3)), std::future::pending()).await;
+    let ended = answered(
+        arrives_after(Duration::from_secs(3)),
+        std::future::pending(),
+    )
+    .await;
 
     assert_eq!(ended, Ok(()));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_sigint_ends_the_wait() {
-    let ended = answered(std::future::pending(), arrives_after(Duration::from_secs(3))).await;
+    let ended = answered(
+        std::future::pending(),
+        arrives_after(Duration::from_secs(3)),
+    )
+    .await;
 
     assert_eq!(ended, Ok(()));
 }
