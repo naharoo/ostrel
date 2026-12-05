@@ -1,15 +1,29 @@
 //! The metrics of a node, and the one place their names, types and labels are spelled.
+//!
+//! Every metric carries the `node` label as a constant of the registry, so no recording method takes one.
+//! A label is a bounded name from a contract, a config or a fixed enum, never something that identifies a
+//! call, a caller or a user.
 
+use std::borrow::Cow;
+use std::fmt;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::ExpiryKind;
 use ostrel_proto::identifiers::{NodeId, OpId};
+use prometheus_client::encoding::{
+    EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text,
+};
+use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::family::Family;
+use prometheus_client::metrics::gauge::Gauge;
+use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
+use prometheus_client::registry::Registry;
 
 use crate::observation::{AttemptEnded, CallFinished};
 
 /// The `Content-Type` a scraper reads the exposition as.
-pub const CONTENT_TYPE: &str = "";
+pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
 
 /// What `ostrel_build_info` reports about this node.
 #[derive(Debug, Clone, Copy)]
@@ -18,54 +32,272 @@ pub struct BuildInfo<'a> {
     pub protocol: &'a str,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct OpLabels {
+    op: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct CallLabels {
+    op: String,
+    exchange_pattern: &'static str,
+    outcome: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct CallOutcomeLabels {
+    op: String,
+    outcome: &'static str,
+}
+
+/// The labels of an attempt. The `group` label is left out of the series where the config turns it off,
+/// which a derived label set cannot express: an absent value would still be a label with an empty value.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct AttemptLabels {
+    op: String,
+    group: Option<String>,
+    outcome: &'static str,
+}
+
+impl EncodeLabelSet for AttemptLabels {
+    fn encode(&self, encoder: &mut LabelSetEncoder<'_>) -> Result<(), fmt::Error> {
+        ("op", self.op.as_str()).encode(encoder.encode_label())?;
+        if let Some(group) = &self.group {
+            ("group", group.as_str()).encode(encoder.encode_label())?;
+        }
+        ("outcome", self.outcome).encode(encoder.encode_label())
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct KindLabels {
+    kind: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct MethodLabels {
+    method: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct MethodFailureLabels {
+    method: &'static str,
+    kind: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct BuildLabels {
+    version: String,
+    protocol: String,
+}
+
+type HistogramFamily<Labels> = Family<Labels, Histogram, fn() -> Histogram>;
+
+/// From 5 ms to about 78 minutes: a call lasts as long as its op's timeout allows.
+fn call_duration_histogram() -> Histogram {
+    Histogram::new(exponential_buckets(0.005, 2.5, 16))
+}
+
+/// From 0.5 ms to 16 s: what one admission or one Backend request takes.
+fn request_duration_histogram() -> Histogram {
+    Histogram::new(exponential_buckets(0.0005, 2.0, 16))
+}
+
 /// Every metric a node exposes. A node holds one, shared by everything that measures.
 #[derive(Debug)]
-pub struct Metrics;
+pub struct Metrics {
+    registry: Registry,
+    group_label: bool,
+    admission_duration: HistogramFamily<OpLabels>,
+    deprecated_calls: Family<OpLabels, Counter>,
+    calls: Family<CallLabels, Counter>,
+    call_duration: HistogramFamily<CallOutcomeLabels>,
+    attempts: Family<AttemptLabels, Counter>,
+    reaper_claims: Family<KindLabels, Counter>,
+    backend_requests: HistogramFamily<MethodLabels>,
+    backend_errors: Family<MethodFailureLabels, Counter>,
+    registry_invalid_ops: Gauge,
+}
 
 impl Metrics {
     /// `group_label` is `observability.metrics.group_label`: where it is false, `ostrel_attempts_total` has
     /// no `group` label.
-    pub fn new(_node: NodeId, _group_label: bool, _build: &BuildInfo<'_>) -> Self {
-        unimplemented!()
+    pub fn new(node: NodeId, group_label: bool, build: &BuildInfo<'_>) -> Self {
+        let mut registry = Registry::with_labels(
+            [(Cow::Borrowed("node"), Cow::Owned(node.to_string()))].into_iter(),
+        );
+        let calls = Family::default();
+        let call_duration =
+            Family::new_with_constructor(call_duration_histogram as fn() -> Histogram);
+        let admission_duration =
+            Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
+        let attempts = Family::default();
+        let deprecated_calls = Family::default();
+        let backend_requests =
+            Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
+        let backend_errors = Family::default();
+        let reaper_claims = Family::default();
+        let registry_invalid_ops = Gauge::default();
+        let build_info = Family::<BuildLabels, Gauge>::default();
+        build_info
+            .get_or_create(&BuildLabels {
+                version: build.version.to_owned(),
+                protocol: build.protocol.to_owned(),
+            })
+            .set(1);
+
+        registry.register(
+            "ostrel_calls",
+            "Calls that reached their final outcome",
+            calls.clone(),
+        );
+        registry.register(
+            "ostrel_call_duration_seconds",
+            "Seconds from admission to the final outcome of a call",
+            call_duration.clone(),
+        );
+        registry.register(
+            "ostrel_admission_duration_seconds",
+            "Seconds a node took to admit a call",
+            admission_duration.clone(),
+        );
+        registry.register("ostrel_attempts", "Attempts that ended", attempts.clone());
+        registry.register(
+            "ostrel_deprecated_calls",
+            "Calls admitted to an op its contract deprecates",
+            deprecated_calls.clone(),
+        );
+        registry.register(
+            "ostrel_backend_requests_seconds",
+            "Seconds a Backend method call took",
+            backend_requests.clone(),
+        );
+        registry.register(
+            "ostrel_backend_errors",
+            "Backend method calls that failed",
+            backend_errors.clone(),
+        );
+        registry.register(
+            "ostrel_reaper_claims",
+            "Due entries claimed by the reapers of this node",
+            reaper_claims.clone(),
+        );
+        registry.register(
+            "ostrel_registry_invalid_ops",
+            "Ops of the latest revisions that are invalid",
+            registry_invalid_ops.clone(),
+        );
+        registry.register(
+            "ostrel_build_info",
+            "The version and protocol of this node, always 1",
+            build_info,
+        );
+        Self {
+            registry,
+            group_label,
+            admission_duration,
+            deprecated_calls,
+            calls,
+            call_duration,
+            attempts,
+            reaper_claims,
+            backend_requests,
+            backend_errors,
+            registry_invalid_ops,
+        }
     }
 
-    pub fn admission_observed(&self, _op: &OpId, _took: Duration) {
-        unimplemented!()
+    pub fn admission_observed(&self, op: &OpId, took: Duration) {
+        self.admission_duration
+            .get_or_create(&OpLabels { op: op.to_string() })
+            .observe(took.as_secs_f64());
     }
 
-    pub fn deprecated_call_admitted(&self, _op: &OpId) {
-        unimplemented!()
+    pub fn deprecated_call_admitted(&self, op: &OpId) {
+        self.deprecated_calls
+            .get_or_create(&OpLabels { op: op.to_string() })
+            .inc();
     }
 
-    pub fn call_finished(&self, _finished: &CallFinished) {
-        unimplemented!()
+    pub fn call_finished(&self, finished: &CallFinished) {
+        let op = finished.op.to_string();
+        let outcome = finished.outcome.as_str_name();
+        self.calls
+            .get_or_create(&CallLabels {
+                op: op.clone(),
+                exchange_pattern: finished.exchange_pattern.as_str_name(),
+                outcome,
+            })
+            .inc();
+        self.call_duration
+            .get_or_create(&CallOutcomeLabels { op, outcome })
+            .observe(finished.duration.as_secs_f64());
     }
 
-    pub fn attempt_ended(&self, _ended: &AttemptEnded) {
-        unimplemented!()
+    pub fn attempt_ended(&self, ended: &AttemptEnded) {
+        self.attempts
+            .get_or_create(&AttemptLabels {
+                op: ended.op.to_string(),
+                group: self.group_label.then(|| ended.group.to_string()),
+                outcome: ended.outcome.as_str_name(),
+            })
+            .inc();
     }
 
     /// `entries` due entries of `kind` were claimed by one pass; a pass that claimed none adds nothing.
-    pub fn reaper_claimed(&self, _kind: ExpiryKind, _entries: usize) {
-        unimplemented!()
+    pub fn reaper_claimed(&self, kind: ExpiryKind, entries: usize) {
+        if let Some(claimed) = u64::try_from(entries).ok().filter(|claimed| *claimed > 0) {
+            self.reaper_claims
+                .get_or_create(&KindLabels { kind: kind.name() })
+                .inc_by(claimed);
+        }
     }
 
     /// One Backend method call that took `took` and, where it failed, why.
     pub fn backend_request(
         &self,
-        _method: &'static str,
-        _took: Duration,
-        _failure: Option<&BackendError>,
+        method: &'static str,
+        took: Duration,
+        failure: Option<&BackendError>,
     ) {
-        unimplemented!()
+        self.backend_requests
+            .get_or_create(&MethodLabels { method })
+            .observe(took.as_secs_f64());
+        if let Some(error) = failure {
+            self.backend_errors
+                .get_or_create(&MethodFailureLabels {
+                    method,
+                    kind: failure_kind(error),
+                })
+                .inc();
+        }
     }
 
-    pub fn set_registry_invalid_ops(&self, _count: usize) {
-        unimplemented!()
+    pub fn set_registry_invalid_ops(&self, count: usize) {
+        self.registry_invalid_ops
+            .set(i64::try_from(count).unwrap_or(i64::MAX));
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "encoding into a String cannot fail: the only error an encoder reports is its writer's, and a String's never fails"
+    )]
     pub fn render(&self) -> String {
-        unimplemented!()
+        let mut exposition = String::new();
+        prometheus_text::encode(&mut exposition, &self.registry)
+            .expect("a String takes every write");
+        exposition
+    }
+}
+
+/// The `kind` label of a failed Backend method call.
+fn failure_kind(error: &BackendError) -> &'static str {
+    match error {
+        BackendError::NotExecuted { .. } => "not_executed",
+        BackendError::Ambiguous { .. } => "ambiguous",
+        BackendError::Conflict { .. } => "conflict",
+        BackendError::Invalid { .. } => "invalid",
+        BackendError::Internal { .. } => "internal",
     }
 }
 
