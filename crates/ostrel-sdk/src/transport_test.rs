@@ -696,6 +696,35 @@ async fn a_token_endpoint_that_cannot_be_reached_is_reported() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_token_endpoint_that_never_answers_is_given_up_on_when_the_request_timeout_passes() {
+    let silent = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the test's own port");
+    let endpoint: Endpoint = format!(
+        "http://{}/oauth2/token",
+        silent.local_addr().expect("a port")
+    )
+    .parse()
+    .expect("the test's own endpoint");
+    let source = token_source(&endpoint);
+    let asked = tokio::time::Instant::now();
+
+    let answered = tokio::time::timeout(TOKEN_REQUEST_TIMEOUT * 3, (source.ask)(grant())).await;
+
+    let Ok(Err(error)) = answered else {
+        panic!("the request was not given up on: {answered:?}");
+    };
+    assert!(error.is_transient(), "{error}");
+    assert!(
+        error
+            .to_string()
+            .starts_with("the token endpoint cannot be reached:"),
+        "{error}"
+    );
+    assert_eq!(asked.elapsed(), TOKEN_REQUEST_TIMEOUT);
+}
+
 #[tokio::test]
 async fn a_client_reads_its_assertion_from_the_file_it_was_projected_into() {
     let projected = written("ostrel-sdk-assertion", b"the-assertion");

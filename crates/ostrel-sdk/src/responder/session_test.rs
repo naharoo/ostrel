@@ -20,7 +20,7 @@ use crate::responder::test_support::{
     billing_handlers, cancel, cancel_requested_state, captured, client_of, echoing, gone_state,
     handler, handlers, heartbeat_ack, invocation, invocation_frame, issued, issuing_tokens,
     registered, registered_as, result_ack, running, running_state, serving, settled,
-    tokens_that_answer, welcome, wire_attempt,
+    tokens_that_answer, tokens_that_stop_answering_after, welcome, wire_attempt,
 };
 use crate::token::TokenError;
 
@@ -1132,6 +1132,32 @@ async fn a_token_that_cannot_be_renewed_is_logged_and_the_session_goes_on() {
         logs.text()
     );
     assert_eq!(session.written().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_token_endpoint_that_never_answers_stops_neither_the_heartbeats_nor_the_results() {
+    let node = FakeNode::new();
+    let _running = running(
+        client_of(&node, tokens_that_stop_answering_after("at-1"))
+            .serve(handlers(vec![echoing(CREATE)]))
+            .group("billing")
+            .capacity(2),
+    );
+    let mut session = node.session().await;
+    session.established().await;
+    let opened = Instant::now();
+
+    let served = tokio::time::timeout(Duration::from_secs(700), async {
+        while opened.elapsed() < Duration::from_secs(620) {
+            session.heartbeat().await;
+            session.send(heartbeat_ack(vec![])).await;
+        }
+        session.send(invocation(CALL, 1, CREATE, b"late")).await;
+        payload_of(&session.result_acking_heartbeats().await).to_vec()
+    })
+    .await;
+
+    assert_eq!(served, Ok(b"late".to_vec()));
 }
 
 #[tokio::test(start_paused = true)]
