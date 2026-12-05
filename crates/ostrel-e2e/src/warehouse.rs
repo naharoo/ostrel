@@ -49,6 +49,9 @@ pub enum Behaviour {
     UndeclaredError,
     /// Answers with bytes that are no response of the op. Only the shipping ops can reply this way.
     UndecodableReply,
+    /// Fails with an error the handler cannot name as one of the op's declared errors, as a handler does
+    /// that hit a database error. Only the shipping ops can fail this way.
+    Fail,
 }
 
 impl Behaviour {
@@ -64,6 +67,7 @@ impl Behaviour {
             Self::DeclaredError => format!("declared:{tag}"),
             Self::UndeclaredError => format!("undeclared:{tag}"),
             Self::UndecodableReply => format!("undecodable:{tag}"),
+            Self::Fail => format!("fail:{tag}"),
         }
     }
 
@@ -81,6 +85,7 @@ impl Behaviour {
             (Some("declared"), _) => Self::DeclaredError,
             (Some("undeclared"), _) => Self::UndeclaredError,
             (Some("undecodable"), _) => Self::UndecodableReply,
+            (Some("fail"), _) => Self::Fail,
             _other => Self::Answer,
         }
     }
@@ -117,7 +122,8 @@ impl Warehouse {
             Behaviour::Answer
             | Behaviour::DeclaredError
             | Behaviour::UndeclaredError
-            | Behaviour::UndecodableReply => {}
+            | Behaviour::UndecodableReply
+            | Behaviour::Fail => {}
         }
         (self.report)("finished", order_id);
     }
@@ -143,6 +149,9 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
             shipping::Label::default().encode_to_vec(),
         )),
         Behaviour::UndecodableReply => Handled::Response(UNDECODABLE.to_vec()),
+        Behaviour::Fail => Handled::Undeclared {
+            description: format!("the handler failed on {parcel_id}"),
+        },
         Behaviour::Answer
         | Behaviour::Sleep(_)
         | Behaviour::Hang
