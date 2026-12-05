@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptResult, CallState, DedupRecordState, DedupRef, ExpirySubject, Made, Next,
+    AttemptResult, CallState, DedupRecordState, DedupRef, ExpirySubject, Made, Next, QuotaCheck,
 };
 
 use crate::state::call_snapshot::CallSnapshotError;
@@ -11,7 +11,7 @@ use super::*;
 use crate::state::dedup::RecordKey;
 use crate::state::test_support::{
     BEFORE_EXPIRY, DEDUP_KEY, DEDUP_SCOPE, DEDUP_WINDOW_MS, attempt, create, due, idempotent_call,
-    new_call, run, ts,
+    new_call, quoted_call, rate_check, run, slots_check, ts,
 };
 
 #[test]
@@ -408,4 +408,218 @@ fn a_rejected_attach_is_rejected_again_when_sent_again() {
 
     assert_eq!(state.admit(invalid.clone(), ts(20)), Err(rejection.clone()));
     assert_eq!(state.admit(invalid, ts(21)), Err(rejection));
+}
+
+fn throttled(quota: &str, retry_after: Duration) -> Admission {
+    Admission::Throttled {
+        quota: quota.to_owned(),
+        retry_after,
+    }
+}
+
+fn admitted(call: &NewCall) -> Admission {
+    Admission::Admitted {
+        call_id: call.call_id,
+        made: Made::New,
+    }
+}
+
+#[test]
+fn an_admit_over_its_rate_is_throttled_and_writes_nothing() {
+    let mut state = State::default();
+    let quotas = || vec![rate_check("tenant-rate", "acme", 1.0, 1)];
+    state
+        .admit(quoted_call(&create(), ts(500), quotas()), ts(0))
+        .unwrap();
+    let refused = quoted_call(&create(), ts(500), quotas());
+
+    let answer = state.admit(refused.clone(), ts(0)).unwrap();
+
+    assert_eq!(answer, throttled("tenant-rate", Duration::from_secs(1)));
+    assert_eq!(state.calls.record(&refused.call_id, BEFORE_EXPIRY), None);
+    assert_eq!(
+        due(&mut state, ExpiryKind::CallDeadline, ts(500)).len(),
+        1,
+        "only the admitted call has a deadline entry"
+    );
+}
+
+#[test]
+fn an_admit_at_the_limit_of_its_concurrency_is_throttled_with_no_time_to_wait() {
+    let mut state = State::default();
+    let quotas = || vec![slots_check("tenant-calls", "acme", 1)];
+    state
+        .admit(quoted_call(&create(), ts(500), quotas()), ts(0))
+        .unwrap();
+    let refused = quoted_call(&create(), ts(500), quotas());
+
+    assert_eq!(
+        state.admit(refused.clone(), ts(0)).unwrap(),
+        throttled("tenant-calls", Duration::ZERO)
+    );
+    assert_eq!(state.calls.record(&refused.call_id, BEFORE_EXPIRY), None);
+}
+
+#[test]
+fn the_slot_of_a_call_whose_deadline_completed_it_is_free_again() {
+    let mut state = State::default();
+    let quotas = || vec![slots_check("tenant-calls", "acme", 1)];
+    let first = quoted_call(&create(), ts(500), quotas());
+    state.admit(first.clone(), ts(0)).unwrap();
+    state.calls.complete_at_deadline(&first.call_id, ts(500));
+    let next = quoted_call(&create(), ts(900), quotas());
+
+    assert_eq!(state.admit(next.clone(), ts(600)).unwrap(), admitted(&next));
+}
+
+#[test]
+fn a_refusal_by_the_concurrency_quota_leaves_the_rate_quota_unconsumed() {
+    let mut state = State::default();
+    state
+        .admit(
+            quoted_call(
+                &create(),
+                ts(500),
+                vec![slots_check("tenant-calls", "acme", 1)],
+            ),
+            ts(0),
+        )
+        .unwrap();
+    let both = vec![
+        rate_check("tenant-rate", "acme", 1.0, 1),
+        slots_check("tenant-calls", "acme", 1),
+    ];
+
+    assert_eq!(
+        state
+            .admit(quoted_call(&create(), ts(500), both), ts(0))
+            .unwrap(),
+        throttled("tenant-calls", Duration::ZERO)
+    );
+
+    let only_rate = quoted_call(
+        &create(),
+        ts(500),
+        vec![rate_check("tenant-rate", "acme", 1.0, 1)],
+    );
+    assert_eq!(
+        state.admit(only_rate.clone(), ts(0)).unwrap(),
+        admitted(&only_rate)
+    );
+}
+
+#[test]
+fn a_replayed_admission_consumes_no_quota_again() {
+    let mut state = State::default();
+    let call = quoted_call(
+        &create(),
+        ts(500),
+        vec![
+            rate_check("tenant-rate", "acme", 1.0, 2),
+            slots_check("tenant-calls", "acme", 2),
+        ],
+    );
+    state.admit(call.clone(), ts(0)).unwrap();
+
+    assert_eq!(
+        state.admit(call.clone(), ts(0)).unwrap(),
+        Admission::Admitted {
+            call_id: call.call_id,
+            made: Made::Replay
+        }
+    );
+
+    let next = quoted_call(&create(), ts(500), call.quotas.clone());
+    assert_eq!(
+        state.admit(next.clone(), ts(0)).unwrap(),
+        admitted(&next),
+        "one rate and one slot are left"
+    );
+}
+
+fn idempotent_quoted(request: u8, quotas: Vec<QuotaCheck>) -> NewCall {
+    NewCall {
+        quotas,
+        ..idempotent_call(&create(), ts(500), request)
+    }
+}
+
+#[test]
+fn an_attach_and_a_conflict_consume_rate_and_no_slot() {
+    let mut state = State::default();
+    let quotas = || {
+        vec![
+            rate_check("tenant-rate", "acme", 1.0, 3),
+            slots_check("tenant-calls", "acme", 1),
+        ]
+    };
+    state.admit(idempotent_quoted(1, quotas()), ts(0)).unwrap();
+
+    let duplicate = state.admit(idempotent_quoted(1, quotas()), ts(0)).unwrap();
+    let rival = state.admit(idempotent_quoted(2, quotas()), ts(0)).unwrap();
+
+    assert!(
+        matches!(duplicate, Admission::Attached { .. }),
+        "{duplicate:?}"
+    );
+    assert!(matches!(rival, Admission::Conflict { .. }), "{rival:?}");
+    assert_eq!(
+        state.admit(idempotent_quoted(1, quotas()), ts(0)).unwrap(),
+        throttled("tenant-rate", Duration::from_secs(1)),
+        "the three of the burst are spent"
+    );
+}
+
+#[test]
+fn a_replayed_attach_consumes_no_rate_again() {
+    let mut state = State::default();
+    let quotas = || vec![rate_check("tenant-rate", "acme", 1.0, 3)];
+    state.admit(idempotent_quoted(1, quotas()), ts(0)).unwrap();
+    let duplicate = idempotent_quoted(1, quotas());
+    state.admit(duplicate.clone(), ts(0)).unwrap();
+
+    let replay = state.admit(duplicate, ts(0)).unwrap();
+
+    assert!(
+        matches!(
+            replay,
+            Admission::Attached {
+                made: Made::Replay,
+                ..
+            }
+        ),
+        "{replay:?}"
+    );
+    let another = quoted_call(&create(), ts(500), quotas());
+    assert_eq!(
+        state.admit(another.clone(), ts(0)).unwrap(),
+        admitted(&another),
+        "the call and its one attach consumed two of the burst of three"
+    );
+}
+
+#[test]
+fn a_quota_that_cannot_be_enforced_is_rejected_and_consumes_nothing() {
+    let mut state = State::default();
+    let bad = quoted_call(
+        &create(),
+        ts(500),
+        vec![
+            rate_check("tenant-rate", "acme", 1.0, 1),
+            slots_check("tenant-calls", "acme", 0),
+        ],
+    );
+
+    let error = state.admit(bad, ts(0)).unwrap_err();
+
+    assert!(matches!(
+        BackendError::from(error),
+        BackendError::Invalid { .. }
+    ));
+    let good = quoted_call(
+        &create(),
+        ts(500),
+        vec![rate_check("tenant-rate", "acme", 1.0, 1)],
+    );
+    assert_eq!(state.admit(good.clone(), ts(0)).unwrap(), admitted(&good));
 }

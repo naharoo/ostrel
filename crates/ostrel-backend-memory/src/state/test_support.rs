@@ -8,7 +8,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::types::{
     AppErrorBlob, AttemptResult, ClaimId, ClaimRequest, DedupSpec, DispatchSpec, Event,
-    EventStream, ExpiryKind, ExpirySubject, NewCall, Registration, SessionId, Target,
+    EventStream, ExpiryKind, ExpirySubject, NewCall, QuotaCheck, QuotaTerms, Registration,
+    SessionId, Target, quota_key_hash,
 };
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
@@ -237,4 +238,35 @@ pub(crate) fn malformed_app_error_result() -> AttemptResult {
 /// `result` parsed, as the Backend parses every result before applying it.
 pub(crate) fn reported(result: AttemptResult) -> ReportedResult {
     ReportedResult::parse(result).unwrap()
+}
+
+/// A rate quota of `name` for `key`.
+pub(crate) fn rate_check(name: &str, key: &str, rate_per_second: f64, burst: u32) -> QuotaCheck {
+    QuotaCheck::Rate {
+        name: name.to_owned(),
+        key_hash: quota_key_hash(name, key),
+        rate_per_second,
+        burst,
+    }
+}
+
+/// A concurrency quota of `name` for `key`.
+pub(crate) fn slots_check(name: &str, key: &str, max_in_flight: u32) -> QuotaCheck {
+    QuotaCheck::Concurrency {
+        name: name.to_owned(),
+        key_hash: quota_key_hash(name, key),
+        max_in_flight,
+    }
+}
+
+pub(crate) fn terms(check: &QuotaCheck) -> QuotaTerms {
+    QuotaTerms::of(check).unwrap()
+}
+
+/// A call of `op` under `quotas`.
+pub(crate) fn quoted_call(op: &OpId, deadline: Ts, quotas: Vec<QuotaCheck>) -> NewCall {
+    NewCall {
+        quotas,
+        ..new_call(op, deadline)
+    }
 }

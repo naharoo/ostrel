@@ -11,8 +11,8 @@ use super::samples::{RESULT_RETENTION, later, new_call, op};
 use super::scenarios::{ok_result, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    Admission, AttemptResult, CallSelector, ExpiryKind, ExpirySubject, Made, NewCall, Next,
-    QuotaCheck, Resolve, ResolveReason, ResolveTarget, SweepKind,
+    Admission, AttemptResult, CallSelector, ExpiryKind, ExpirySubject, NewCall, Next, QuotaCheck,
+    Resolve, ResolveReason, ResolveTarget, SweepKind,
 };
 use crate::{Backend, BackendError};
 

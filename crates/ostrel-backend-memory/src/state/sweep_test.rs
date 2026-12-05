@@ -109,12 +109,7 @@ fn sweeping_nodes_removes_the_dead_ones() {
 fn kinds_the_memory_backend_keeps_no_records_of_sweep_nothing() {
     let mut state = State::default();
 
-    for kind in [
-        SweepKind::Streams,
-        SweepKind::Quotas,
-        SweepKind::Deks,
-        SweepKind::Audit,
-    ] {
+    for kind in [SweepKind::Streams, SweepKind::Deks, SweepKind::Audit] {
         assert_eq!(state.sweep(kind, batch(10), ts(0)), Ok(0), "{kind:?}");
     }
 }
@@ -181,6 +176,33 @@ fn sweeping_dedup_deletes_expired_completed_records_and_answers_and_nothing_else
     );
     assert_eq!(
         state.sweep(SweepKind::Dedup, batch(10), ts(window_ends)),
+        Ok(0)
+    );
+}
+
+#[test]
+fn a_quotas_sweep_deletes_the_rate_states_and_slots_that_cannot_throttle_any_more() {
+    use crate::state::test_support::{create, quoted_call, rate_check, slots_check};
+
+    let mut state = State::default();
+    let call = quoted_call(
+        &create(),
+        ts(500),
+        vec![
+            rate_check("tenant-rate", "acme", 1.0, 1),
+            slots_check("tenant-calls", "acme", 1),
+        ],
+    );
+    state.admit(call.clone(), ts(0)).unwrap();
+    state.calls.complete_at_deadline(&call.call_id, ts(500));
+
+    assert_eq!(state.sweep(SweepKind::Quotas, batch(10), ts(500)), Ok(1));
+    assert_eq!(
+        state.sweep(SweepKind::Quotas, batch(10), ts(1_000_000)),
+        Ok(1)
+    );
+    assert_eq!(
+        state.sweep(SweepKind::Quotas, batch(10), ts(1_000_000)),
         Ok(0)
     );
 }
