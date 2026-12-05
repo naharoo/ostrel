@@ -36,6 +36,7 @@ mod resolution;
 mod results;
 mod samples;
 mod scenarios;
+mod waiting;
 
 use std::time::Duration;
 
@@ -184,6 +185,18 @@ pub use resolution::{
     f122_a_failure_the_core_decides_completes_the_call_or_ends_the_attempt,
 };
 pub use results::f127_a_completed_call_keeps_its_result_for_its_result_retention;
+pub use waiting::{
+    f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_a_responder_appears,
+    f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiting_one,
+    f151_a_responder_that_appears_takes_the_waiting_call_exactly_once,
+    f152_a_wait_expires_at_its_end_by_backend_time_and_exactly_one_reaper_ends_it,
+    f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_its_entry,
+    f154_an_invocation_queued_for_a_responder_to_appear_expires_at_the_end_of_the_wait,
+    f155_a_waiting_call_holds_its_concurrency_slot_until_it_ends,
+    f156_a_waiting_call_keeps_its_dedup_record_in_flight_until_it_ends,
+    f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_executed_changes_nothing,
+    f158_a_dispatch_or_claim_of_a_waiting_call_whose_answer_was_lost_takes_effect_once,
+};
 
 use crate::{BackendError, BoxError, ManualClockError};
 
@@ -329,6 +342,16 @@ macro_rules! run_conformance {
             f147_admit_rejects_quota_terms_it_cannot_enforce,
             f148_a_lost_answer_never_consumes_a_quota_twice,
             f149_sweep_deletes_the_rate_state_that_cannot_throttle_any_more,
+            f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_a_responder_appears,
+            f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiting_one,
+            f151_a_responder_that_appears_takes_the_waiting_call_exactly_once,
+            f152_a_wait_expires_at_its_end_by_backend_time_and_exactly_one_reaper_ends_it,
+            f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_its_entry,
+            f154_an_invocation_queued_for_a_responder_to_appear_expires_at_the_end_of_the_wait,
+            f155_a_waiting_call_holds_its_concurrency_slot_until_it_ends,
+            f156_a_waiting_call_keeps_its_dedup_record_in_flight_until_it_ends,
+            f157_a_wait_whose_answer_was_lost_reports_a_replay_and_one_not_executed_changes_nothing,
+            f158_a_dispatch_or_claim_of_a_waiting_call_whose_answer_was_lost_takes_effect_once,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

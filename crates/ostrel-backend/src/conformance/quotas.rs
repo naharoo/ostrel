@@ -42,7 +42,7 @@ fn rate(name: &str, key: &str, rate_per_second: f64, burst: u32) -> QuotaCheck {
     }
 }
 
-fn slots(name: &str, key: &str, max_in_flight: u32) -> QuotaCheck {
+pub(super) fn slots(name: &str, key: &str, max_in_flight: u32) -> QuotaCheck {
     QuotaCheck::Concurrency {
         name: name.to_owned(),
         key_hash: hashed(name, key),
@@ -50,7 +50,7 @@ fn slots(name: &str, key: &str, max_in_flight: u32) -> QuotaCheck {
     }
 }
 
-fn throttled(quota: &str, retry_after: Duration) -> Admission {
+pub(super) fn throttled(quota: &str, retry_after: Duration) -> Admission {
     Admission::Throttled {
         quota: quota.to_owned(),
         retry_after,
@@ -73,7 +73,7 @@ async fn now<B: Backend>(backend: &B) -> Result<Ts, ConformanceError> {
 }
 
 /// Admits a call under `quotas` at the Backend's time.
-async fn admit_under<B: Backend>(
+pub(super) async fn admit_under<B: Backend>(
     backend: &B,
     quotas: Vec<QuotaCheck>,
 ) -> Result<(NewCall, Admission), ConformanceError> {
