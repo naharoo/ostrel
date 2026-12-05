@@ -18,8 +18,8 @@ use super::*;
 use crate::call_log::CallLog;
 use crate::drive::advancing;
 use crate::example_contract::{
-    DESCRIPTOR_SET, Orders, OrdersCancelError, OrdersClient, OrdersCreateError, OrdersHandler,
-    OrdersMoveError, OrdersReserveError, OrdersTrackError, PACKAGE, pb,
+    CONTENT_HASH, DESCRIPTOR_SET, Orders, OrdersCancelError, OrdersClient, OrdersCreateError,
+    OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersTrackError, PACKAGE, pb,
 };
 use crate::stall::within;
 
@@ -258,6 +258,35 @@ async fn a_node_that_cannot_bind_its_ops_port_aborts_with_the_bind_failure() -> 
 fn the_op_of_the_example_contract_the_tests_call_is_the_one_the_stub_names() {
     assert_eq!(Orders::CREATE, "acme.orders.v1.Orders/Create");
     assert_eq!(PACKAGE, "acme.orders.v1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pushing_the_example_contract_answers_its_first_revision() -> TestResult {
+    let node = Node::start().await?;
+
+    let pushed = node.push(PACKAGE, DESCRIPTOR_SET).await?;
+
+    assert_eq!(
+        pushed,
+        format!("revision 1 ({CONTENT_HASH}): first revision")
+    );
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pushing_bytes_that_are_no_descriptor_set_is_refused_with_what_the_node_found() -> TestResult
+{
+    let node = Node::start().await?;
+
+    let refused = node.push(PACKAGE, b"not a descriptor set").await;
+
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err("acme.orders.v1: DESCRIPTOR_SET_INVALID: the descriptor set is not valid: descriptor set does not decode as a google.protobuf.FileDescriptorSet".to_owned())
+    );
+    node.shutdown().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
