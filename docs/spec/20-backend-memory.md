@@ -4,6 +4,7 @@
 - Clock: the `Clock` port (`trait Clock { fn now(&self) -> Ts; }` with `SystemClock` and `ManualClock`, tests advance it) is defined in `ostrel-backend`; the memory adapter takes one by injection.
 - Expiry indexes: `BTreeMap<(Ts, ExpiryId), ExpiryKind>` per kind; `claim_expired` moves entries to `now + claim_ttl`.
 - Queues: `VecDeque` per `(op, group)` plus unassigned per op.
+- Group in-flight set per `(op, group)`: the attempts running there, counted against the call each time and so never stale ([ADR 0107](../adr/0107-group-concurrency-is-a-set-of-running-attempts-counted-at-the-claim.md)).
 - Notifications: each subscription has its own bounded inbox; publishing delivers to every open subscription of the channel, and a full inbox drops its oldest event. Lossy by nature (tests also exercise polling).
 - `sweep` deletes expired records (no native expiry) — capability `native_expiry = false`. It is never given the registry's revision retention, so it refuses to sweep `Revisions` ([ADR 0066](../adr/0066-expiry-sweeping-results-and-notifications-in-the-backend.md)).
 - Capabilities: `notifications: true, durable: false, multi_node: false`.

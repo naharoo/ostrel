@@ -124,6 +124,7 @@ Rules:
 | **Branch** | In a broadcast, the part of the call delivered to one group. |
 | **Collect Policy** | How broadcast branch results determine call completion: `ALL`, `FIRST_OK`, `QUORUM(n)`. |
 | **Membership snapshot** | The set of groups with ≥1 live registration for an op at dispatch time. |
+| **Group in-flight set** | The attempts of one op that are live in one group and whose lease has not passed; `group_max_in_flight` bounds it. Its members are the group's **places**: a claim takes a place, and every end of the attempt gives it back. |
 | **Unassigned queue** | The queue of an op not tied to a group, used while waiting for a responder; any group's registrations (or only `allowed_groups`) may claim from it. Its group text is `*`. |
 
 ## Execution

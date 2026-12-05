@@ -81,7 +81,7 @@ Let `W = policy.wait_for_responder` (after tightening), `wait_until = min(admitt
 
 **Retries** (`RetryDue`, [§22.2](22-clustering-reapers.md)) re-run steps 1–3 with no waiting (`W` is considered elapsed): if no group is usable, the new attempt immediately ends `NO_RESPONDERS`/`OVERLOADED` (→ [§13.3](13-retries-redelivery.md)). Broadcast branch retries stay in their group; if that group has no live registrations the branch attempt ends `NO_RESPONDERS`.
 
-**Group concurrency** (`group_max_in_flight`, [§26.4](26-quotas-capacity.md)) is enforced at claim time, not at dispatch: queued invocations wait until a slot is free or their queue expiry (→ `OVERLOADED`).
+**Group concurrency** (`group_max_in_flight`, [§26.4](26-quotas-capacity.md)) is enforced at claim time, not at dispatch: queued invocations wait until a slot is free or their queue expiry (→ `OVERLOADED`). A claim by a registration reads its group's queue of the op and the op's unassigned queue, takes the older head of the two that the group may claim and has room for, and runs the attempt in the claimer's group.
 
 ## 11.6 Delivery modes
 
