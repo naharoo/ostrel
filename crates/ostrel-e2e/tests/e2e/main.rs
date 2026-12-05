@@ -3,6 +3,7 @@
 mod acceptance;
 mod admission;
 mod calls;
+mod cancel;
 mod cancel_reason;
 mod chaos;
 mod clock;
