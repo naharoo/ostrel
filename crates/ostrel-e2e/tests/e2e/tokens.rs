@@ -19,7 +19,9 @@ use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call, opti
 const TOKEN_LIFETIME: Duration = Duration::from_secs(6);
 const OTHER_CLIENT: &str = "e2e-other";
 
-fn short_lived_tokens(nodes: usize) -> Result<ClusterOptions, Box<dyn std::error::Error>> {
+pub(crate) fn short_lived_tokens(
+    nodes: usize,
+) -> Result<ClusterOptions, Box<dyn std::error::Error>> {
     Ok(ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
