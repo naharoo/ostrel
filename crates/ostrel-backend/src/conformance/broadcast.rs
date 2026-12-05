@@ -31,8 +31,8 @@ use super::{
 use crate::types::{
     Admission, AttemptPhase, AttemptResult, BranchRecord, CallRecord, CallState, CancelResult,
     Channel, CollectRule, Completion, DecidedOutcome, DedupRecordState, DispatchSpec, Event,
-    EventStream, ExpiryKind, ExpirySubject, Invocation, Made, NewCall, Next, Registration, Target,
-    Transition,
+    EventStream, ExpiryKind, ExpirySubject, Invocation, Made, NewCall, Next, Registration, Resolve,
+    ResolveTarget, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -1861,5 +1861,53 @@ pub async fn f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_
         ),
         "no group after the wait ends the call NO_RESPONDERS with no branch"
     );
+    Ok(())
+}
+
+pub async fn f180_a_branch_still_running_when_the_collect_is_decided_is_decided_as_unknown_with_its_attempt<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us", "ap"], quorum(2)?).await?;
+    let id = fleet.call_id();
+    fleet.claim(backend, "ap", "first").await?;
+    for name in ["eu", "us"] {
+        let ended = backend
+            .resolve(Resolve {
+                reason: super::retrying::fail(OutcomeCode::NoResponders, ""),
+                target: ResolveTarget::Branch {
+                    call_id: id,
+                    branch: branch_of_group(name),
+                },
+                next: Next::Final,
+            })
+            .await?;
+        assert!(matches!(ended, Transition::Applied(_)), "{ended:?}");
+    }
+
+    let record = fleet.record(backend).await?;
+    let no_responders = |name: &str| {
+        result_of(
+            name,
+            of_branch(id, OutcomeCode::NoResponders, Executed::No, 1),
+            "",
+        )
+    };
+    assert_eq!(
+        record.decided_outcome,
+        snapshot(
+            of_branch(id, OutcomeCode::Incomplete, Executed::Unknown, 3),
+            vec![
+                no_responders("eu"),
+                no_responders("us"),
+                result_of("ap", collect_cancelled(id, Executed::Unknown, 1), ""),
+            ]
+        ),
+        "the running branch is decided CANCELLED/COLLECT_SATISFIED, executed UNKNOWN with its attempt, and so is the call"
+    );
+    assert_eq!(record.outcome, None, "the running branch is still stopping");
     Ok(())
 }
