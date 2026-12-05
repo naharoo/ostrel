@@ -38,9 +38,6 @@ fn encode_field(field: &FieldDescriptor, value: &Value, bytes: &mut Vec<u8>) {
             }
         }
         Value::List(values) if field.is_packed() => {
-            if values.is_empty() {
-                return;
-            }
             let mut payload = Vec::new();
             for element in values {
                 encode_payload(&field.kind(), element, &mut payload);
@@ -67,25 +64,24 @@ fn encode_field(field: &FieldDescriptor, value: &Value, bytes: &mut Vec<u8>) {
 }
 
 fn encode_map_entry(field: &FieldDescriptor, key: &MapKey, value: &Value, bytes: &mut Vec<u8>) {
-    let Kind::Message(entry) = field.kind() else {
-        return;
-    };
-    let key_field = entry.map_entry_key_field();
-    let value_field = entry.map_entry_value_field();
-    let mut payload = Vec::new();
-    encode_single(
-        key_field.number(),
-        &key_field.kind(),
-        &Value::from(key.clone()),
-        &mut payload,
-    );
-    encode_single(
-        value_field.number(),
-        &value_field.kind(),
-        value,
-        &mut payload,
-    );
-    encode_delimited(field.number(), &payload, bytes);
+    if let Some(entry) = field.kind().as_message() {
+        let key_field = entry.map_entry_key_field();
+        let value_field = entry.map_entry_value_field();
+        let mut payload = Vec::new();
+        encode_single(
+            key_field.number(),
+            &key_field.kind(),
+            &Value::from(key.clone()),
+            &mut payload,
+        );
+        encode_single(
+            value_field.number(),
+            &value_field.kind(),
+            value,
+            &mut payload,
+        );
+        encode_delimited(field.number(), &payload, bytes);
+    }
 }
 
 fn encode_single(number: u32, kind: &Kind, value: &Value, bytes: &mut Vec<u8>) {

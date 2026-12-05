@@ -82,39 +82,36 @@ fn field_key(request: &DynamicMessage, path: &str) -> Result<IdempotencyKey, Key
     let missing = || KeyError::FieldMissing {
         path: path.to_owned(),
     };
+    let (parents, last) = path.rsplit_once('.').unwrap_or(("", path));
     let mut message = request;
-    let mut segments = path.split('.').peekable();
-    while let Some(segment) = segments.next() {
+    for segment in parents.split('.').filter(|segment| !segment.is_empty()) {
         let field = message
             .descriptor()
             .get_field_by_name(segment)
             .ok_or_else(missing)?;
-        if segments.peek().is_some() {
-            if !message.has_field(&field) {
-                return Err(missing());
-            }
-            let Cow::Borrowed(value) = message.get_field(&field) else {
-                return Err(missing());
-            };
-            message = value.as_message().ok_or_else(missing)?;
-            continue;
-        }
-        let value = message.get_field(&field);
-        let text = match (field.kind(), value.as_ref()) {
-            (Kind::String, Value::String(text)) => text.clone(),
-            (Kind::Bytes, Value::Bytes(bytes)) => URL_SAFE_NO_PAD.encode(bytes),
-            (_integer, Value::I32(number)) if integer_is_set(message, &field) => number.to_string(),
-            (_integer, Value::I64(number)) if integer_is_set(message, &field) => number.to_string(),
-            (_integer, Value::U32(number)) if integer_is_set(message, &field) => number.to_string(),
-            (_integer, Value::U64(number)) if integer_is_set(message, &field) => number.to_string(),
-            _other => return Err(missing()),
-        };
-        if text.is_empty() {
+        let Cow::Borrowed(value) = message.get_field(&field) else {
             return Err(missing());
-        }
-        return IdempotencyKey::parse(&text);
+        };
+        message = value.as_message().ok_or_else(missing)?;
     }
-    Err(missing())
+    let field = message
+        .descriptor()
+        .get_field_by_name(last)
+        .ok_or_else(missing)?;
+    let value = message.get_field(&field);
+    let text = match (field.kind(), value.as_ref()) {
+        (Kind::String, Value::String(text)) => text.clone(),
+        (Kind::Bytes, Value::Bytes(bytes)) => URL_SAFE_NO_PAD.encode(bytes),
+        (_integer, Value::I32(number)) if integer_is_set(message, &field) => number.to_string(),
+        (_integer, Value::I64(number)) if integer_is_set(message, &field) => number.to_string(),
+        (_integer, Value::U32(number)) if integer_is_set(message, &field) => number.to_string(),
+        (_integer, Value::U64(number)) if integer_is_set(message, &field) => number.to_string(),
+        _other => return Err(missing()),
+    };
+    if text.is_empty() {
+        return Err(missing());
+    }
+    IdempotencyKey::parse(&text)
 }
 
 fn integer_is_set(message: &DynamicMessage, field: &FieldDescriptor) -> bool {
