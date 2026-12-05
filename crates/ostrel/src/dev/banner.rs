@@ -1,7 +1,5 @@
 //! What a dev node prints before it listens, so that nobody mistakes it for a node that protects anything.
 
-use std::fmt::Write as _;
-
 use super::settings::{ConfigSource, DevSettings};
 
 const RULE: &str =
@@ -74,9 +72,8 @@ pub fn text(settings: &DevSettings) -> String {
     banner
 }
 
-/// Appends to a `String`, which cannot fail to take what is written to it.
 fn push(banner: &mut String, text: std::fmt::Arguments<'_>) {
-    banner.write_fmt(text).unwrap_or_default();
+    banner.push_str(&std::fmt::format(text));
 }
 
 #[cfg(test)]
