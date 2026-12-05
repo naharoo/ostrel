@@ -145,6 +145,10 @@ pub trait Backend: Send + Sync + 'static {
         // CancelAttempt notifications; terminal or decided (broadcast) → no-op returning the outcome
         // CancelResult::Stopping{call_id, moved} | Finished{call_id, outcome, moved} | NotFound; a cancel that finds
         // the call finished, or its attempts stopping already, reports moved.made = Replay
+        // CallSelector::IdempotencyKey{op, scope, key} cancels the call the live Dedup Record of (op, scope, key) names, in
+        // the same atomic step as a cancel by CallId; no live record (another scope or op, unknown, expired, a lost call)
+        // → NotFound and nothing changes; a COMPLETED record → Finished with the call's outcome, made = Replay. A reason
+        // over 256 characters is Invalid whatever the selector (ADR 0109)
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>>;
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>>;
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
@@ -253,7 +257,7 @@ pub enum AttemptPhase { Running, Stopping, Ended }
 - Only the identity of a request that the Backend can recognise is a replay: an `admit` by `call_id` and a `complete` by attempt and result, a `cancel` that finds its flag set or its call finished. A `dispatch` or `resolve` sent again finds its precondition gone and is `Stale`, as before; only the answer to its first send says what it made.
 - A node counts each call and attempt outcome once, when it reads `Made::New` with an `outcome`. `claim_invocations`, `progress` and `register` report no move, and `wait` reports the call entering or staying in `WAITING` with no outcome and no attempt: none of them ends an attempt or a call.
 
-Transitions that change call state publish `CallChanged` on `Call(call_id)`; dispatch publishes `Enqueued` on `Queue{op, group}`; register/deregister/expiry publish `MembershipChanged`; cancel of a running attempt publishes `CancelAttempt` on `Node(attempt.node_id)`. Publishing happens inside the atomic transition where the backend supports it, otherwise immediately after.
+Transitions that change call state publish `CallChanged` on `Call(call_id)`; dispatch publishes `Enqueued` on `Queue{op, group}`; register/deregister/expiry publish `MembershipChanged`; every transition that stops a running attempt (a cancel, the call deadline, an attempt or progress timeout, a failure the core decides, a winning result that supersedes it, a Collect Policy that is satisfied) publishes `CancelAttempt{attempt, reason}` on `Node(node_id)` of the node the attempt is leased to now, in the order of the transitions, and a re-homed attempt's next one goes to its new node. Notifications are hints: a subscriber that connects late or loses its connection or notifications misses events, and the `progress` answer `CANCEL_REQUESTED{reason}` is the guarantee ([ADR 0109](../adr/0109-a-cancel-by-key-is-the-cancel-of-the-call-a-record-names-and-the-event-stream-of-a-node-is-the-one-the-port-has.md)). Publishing happens inside the atomic transition where the backend supports it, otherwise immediately after.
 
 ## 19.4 Expiry claiming
 
