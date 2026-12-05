@@ -39,7 +39,8 @@ async fn the_nodes_of_both_the_caller_and_the_responder_die_and_a_third_node_car
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_responder_that_resumed_on_another_node_is_given_the_calls_made_after_it_resumed() -> Test {
+async fn a_responder_that_resumed_on_another_node_is_given_the_calls_made_after_it_resumed() -> Test
+{
     let mut cluster = cluster_serving_contracts(3).await?;
     let in_front_of_responder = Proxy::start(vec![cluster.data_address(1)]).await?;
     let responder = cluster.responder_at(&in_front_of_responder.endpoint(), "warehouse", 4)?;
