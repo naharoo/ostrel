@@ -4,7 +4,6 @@ use std::time::Duration;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
-use futures_core::Stream as _;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, Detach, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
 };
@@ -22,7 +21,7 @@ fn detach() -> InvokeClientFrame {
 }
 
 async fn next_request_frame(frames: &mut Frames<InvokeClientFrame>) -> Option<InvokeClientFrame> {
-    std::future::poll_fn(|context| std::pin::Pin::new(&mut *frames).poll_next(context)).await
+    std::future::poll_fn(|context| Pin::new(&mut *frames).poll_next(context)).await
 }
 
 #[tokio::test]

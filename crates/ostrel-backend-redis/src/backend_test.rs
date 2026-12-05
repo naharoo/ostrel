@@ -1496,7 +1496,7 @@ mod test_clock {
     async fn a_clock_installed_for_the_process_is_the_time_the_next_connection_reads() {
         let redis = TestRedis::start().await;
         let clock = Arc::new(ManualClock::new(Ts::try_from(5_000_000).unwrap()));
-        crate::install_process_clock(Arc::clone(&clock) as Arc<dyn ostrel_backend::Clock>);
+        crate::install_process_clock(Arc::clone(&clock) as Arc<dyn Clock>);
         let connected = RedisBackend::connect(redis.settings(PREFIX)).await;
         crate::remove_process_clock();
         let backend = connected.unwrap();

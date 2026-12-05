@@ -212,9 +212,8 @@ fn a_token_ttl_of_zero_is_refused() {
 
 #[test]
 fn the_default_signing_keys_are_the_one_active_key_every_cluster_has() {
-    let keys: serde_json::Value =
-        serde_json::from_str(&ConfigOptions::default().signing_keys_json())
-            .expect("the signing keys are JSON");
+    let keys: Value = serde_json::from_str(&ConfigOptions::default().signing_keys_json())
+        .expect("the signing keys are JSON");
 
     assert_eq!(keys["keys"].as_array().map(Vec::len), Some(1));
     assert_eq!(keys["keys"][0]["kid"], "sk-1");
@@ -232,7 +231,7 @@ fn a_second_signing_key_is_listed_beside_the_first_and_a_verify_only_key_holds_n
         ..ConfigOptions::default()
     };
 
-    let keys: serde_json::Value =
+    let keys: Value =
         serde_json::from_str(&options.signing_keys_json()).expect("the signing keys are JSON");
 
     assert_eq!(keys["keys"].as_array().map(Vec::len), Some(2));
@@ -256,7 +255,7 @@ fn rotating_the_keys_promotes_the_second_and_demotes_the_first() {
         signing_keys: rotated,
         ..ConfigOptions::default()
     };
-    let keys: serde_json::Value =
+    let keys: Value =
         serde_json::from_str(&options.signing_keys_json()).expect("the signing keys are JSON");
     assert_eq!(keys["keys"][0]["status"], "verify_only");
     assert!(keys["keys"][0]["jwk"]["d"].is_null());

@@ -193,10 +193,10 @@ fn housekeeping_extra(
 ) -> String {
     let mut lines = String::new();
     if let Some(interval) = wait_recheck_interval {
-        lines.push_str(&format!("  wait_recheck_interval: {}\n", millis(interval)));
+        lines.extend(["  wait_recheck_interval: ", &millis(interval), "\n"]);
     }
     if let Some(grace) = stop_grace {
-        lines.push_str(&format!("  stop_grace: {}\n", millis(grace)));
+        lines.extend(["  stop_grace: ", &millis(grace), "\n"]);
     }
     lines
 }

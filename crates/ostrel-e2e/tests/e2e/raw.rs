@@ -57,8 +57,11 @@ async fn a_well_formed_raw_call_is_served_by_a_warehouse_responder_and_ends_ok_w
     else {
         return Err(format!("the call answered {frames:?}").into());
     };
-    let outcome = done.outcome.clone().ok_or("the final frame has no outcome")?;
-    assert!(!accepted.call_id.is_empty());
+    let outcome = done
+        .outcome
+        .clone()
+        .ok_or("the final frame has no outcome")?;
+    assert_ne!(accepted.call_id, "");
     assert!(!accepted.attached);
     assert_eq!(
         (outcome.code(), outcome.attempts, outcome.call_id.as_str()),
@@ -95,15 +98,17 @@ async fn a_raw_responder_session_serves_the_call_of_an_sdk_caller_and_is_acknowl
         session_server_frame::Frame::Welcome(_)
     ));
     session
-        .send(session_frame(session_client_frame::Frame::Register(Register {
-            reg_ref: "r-1".to_owned(),
-            group: "raw".to_owned(),
-            ops: vec![Invoices::ISSUE.to_owned()],
-            capacity: 1,
-            descriptor_set: billing_contract::DESCRIPTOR_SET.to_vec(),
-            descriptor_hash: billing_contract::CONTENT_HASH.to_owned(),
-            ..Register::default()
-        })))
+        .send(session_frame(session_client_frame::Frame::Register(
+            Register {
+                reg_ref: "r-1".to_owned(),
+                group: "raw".to_owned(),
+                ops: vec![Invoices::ISSUE.to_owned()],
+                capacity: 1,
+                descriptor_set: billing_contract::DESCRIPTOR_SET.to_vec(),
+                descriptor_hash: billing_contract::CONTENT_HASH.to_owned(),
+                ..Register::default()
+            },
+        )))
         .await?;
     let session_frame_registered = expect_session_frame(&mut session).await?;
     let session_server_frame::Frame::Registered(registered) = session_frame_registered else {
@@ -111,10 +116,12 @@ async fn a_raw_responder_session_serves_the_call_of_an_sdk_caller_and_is_acknowl
     };
     assert_eq!(registered.reg_ref, "r-1");
     session
-        .send(session_frame(session_client_frame::Frame::Grant(GrantInvocations {
-            reg_id: registered.reg_id,
-            n: 1,
-        })))
+        .send(session_frame(session_client_frame::Frame::Grant(
+            GrantInvocations {
+                reg_id: registered.reg_id,
+                n: 1,
+            },
+        )))
         .await?;
     let handle = accepted(&caller, issue_call("raw-2", Duration::from_secs(20))?).await?;
 
@@ -123,15 +130,17 @@ async fn a_raw_responder_session_serves_the_call_of_an_sdk_caller_and_is_acknowl
         return Err(format!("the session was given {session_frame_invocation:?}").into());
     };
     session
-        .send(session_frame(session_client_frame::Frame::Result(WireResult {
-            r#ref: invocation.r#ref.clone(),
-            result: Some(wire_result::Result::Payload(
-                billing::Invoice {
-                    number: "INV-raw".to_owned(),
-                }
-                .encode_to_vec(),
-            )),
-        })))
+        .send(session_frame(session_client_frame::Frame::Result(
+            WireResult {
+                r#ref: invocation.r#ref.clone(),
+                result: Some(wire_result::Result::Payload(
+                    billing::Invoice {
+                        number: "INV-raw".to_owned(),
+                    }
+                    .encode_to_vec(),
+                )),
+            },
+        )))
         .await?;
 
     let acknowledged = expect_session_frame(&mut session).await?;

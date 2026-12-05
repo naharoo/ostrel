@@ -47,8 +47,8 @@ impl ClockFile {
 
     /// How far the clock is ahead of the system clock.
     pub fn offset(&self) -> Result<Duration, ClockFileError> {
-        let content =
-            std::fs::read_to_string(&self.path).map_err(|error| ClockFileError::Io(error.to_string()))?;
+        let content = std::fs::read_to_string(&self.path)
+            .map_err(|error| ClockFileError::Io(error.to_string()))?;
         parse(&content)
             .and_then(|micros| u64::try_from(micros).ok())
             .map(Duration::from_micros)
@@ -57,7 +57,8 @@ impl ClockFile {
 
     /// Moves the clock forward by `by`, for every clock that reads the file.
     pub fn advance(&self, by: Duration) -> Result<(), ClockFileError> {
-        let current = i64::try_from(self.offset()?.as_micros()).map_err(|_overflow| ClockFileError::Overflow)?;
+        let current = i64::try_from(self.offset()?.as_micros())
+            .map_err(|_overflow| ClockFileError::Overflow)?;
         let by = i64::try_from(by.as_micros()).map_err(|_overflow| ClockFileError::Overflow)?;
         self.write(current.checked_add(by).ok_or(ClockFileError::Overflow)?)
     }
@@ -72,7 +73,11 @@ impl ClockFile {
 }
 
 fn parse(content: &str) -> Option<i64> {
-    content.trim().parse::<i64>().ok().filter(|micros| *micros >= 0)
+    content
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|micros| *micros >= 0)
 }
 
 /// The clock of a node: the system clock plus the offset in the file, which never goes back.

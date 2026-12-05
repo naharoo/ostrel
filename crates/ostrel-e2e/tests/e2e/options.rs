@@ -121,10 +121,9 @@ async fn a_second_signing_key_is_published_beside_the_first_and_tokens_still_ver
     .await?
     .json()
     .await?;
-    let kids: Vec<&str> = keys["keys"]
-        .as_array()
-        .map(|keys| keys.iter().filter_map(|key| key["kid"].as_str()).collect())
-        .unwrap_or_default();
+    let kids: Vec<&str> = keys["keys"].as_array().map_or_else(Vec::new, |keys| {
+        keys.iter().filter_map(|key| key["kid"].as_str()).collect()
+    });
     let called = cluster
         .client(0)
         .await?
@@ -167,7 +166,8 @@ async fn a_client_of_the_federated_issuer_authenticates_with_an_assertion() -> T
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_control_principal_of_a_lesser_role_is_refused_a_push_and_a_second_admin_is_not() -> Test {
+async fn a_control_principal_of_a_lesser_role_is_refused_a_push_and_a_second_admin_is_not() -> Test
+{
     let cluster = cluster_with(configured(
         1,
         ConfigOptions {
@@ -197,8 +197,11 @@ async fn a_control_principal_of_a_lesser_role_is_refused_a_push_and_a_second_adm
         }
     };
 
-    let (viewer, second_admin, stranger) =
-        (push(viewer).await?, push(second_admin).await?, push(stranger).await?);
+    let (viewer, second_admin, stranger) = (
+        push(viewer).await?,
+        push(second_admin).await?,
+        push(stranger).await?,
+    );
 
     assert_eq!(viewer.status, 403, "{:?}", viewer.body);
     assert_eq!(second_admin.status, 200, "{:?}", second_admin.body);

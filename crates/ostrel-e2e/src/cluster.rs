@@ -22,11 +22,11 @@ use crate::node_config::{
     CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
 };
 use crate::ports::Ports;
-use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
 use crate::raw_client::{RawClient, RawError};
 use crate::redis::{Redis, RedisUnavailable};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
+use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
 use crate::wait::{GRACE, Stalled, until};
 
 /// What a cluster is made of.
@@ -213,7 +213,11 @@ impl Cluster {
     }
 
     /// A raw client of `node`, authenticated as the registered client `client`.
-    pub async fn raw_client_as(&self, node: usize, client: &str) -> Result<RawClient, ClusterError> {
+    pub async fn raw_client_as(
+        &self,
+        node: usize,
+        client: &str,
+    ) -> Result<RawClient, ClusterError> {
         let secret = self.secret_of(client)?;
         Ok(RawClient::connect(&self.node(node).data_endpoint(), client, &secret).await?)
     }
@@ -237,14 +241,19 @@ impl Cluster {
     }
 
     /// A client of `node` that authenticates as `client` with an assertion of the federated issuer.
-    pub async fn federated_client(&self, node: usize, client: &str) -> Result<Client, ClusterError> {
+    pub async fn federated_client(
+        &self,
+        node: usize,
+        client: &str,
+    ) -> Result<Client, ClusterError> {
         let (Some(issuer), Some(federation)) = (
             &self.federated_issuer,
             &self.launch.extra.options.federation,
         ) else {
             return Err(ClusterError::UnknownClient(client.to_owned()));
         };
-        let assertion = issuer.token_for(client, &federation.audience, Duration::from_secs(3600))?;
+        let assertion =
+            issuer.token_for(client, &federation.audience, Duration::from_secs(3600))?;
         let assertion_file = self.dir().join(format!("assertion-{client}.jwt"));
         std::fs::write(&assertion_file, assertion)?;
         let client_id: ClientId = client.parse().map_err(io_error)?;
