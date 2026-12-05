@@ -10,7 +10,8 @@ use ostrel_config::{BackendKind, SecretSource};
 
 use super::*;
 use crate::dev::banner;
-use crate::dev::settings::DevSettings;
+use crate::dev::settings::{DevRefused, DevSettings};
+use crate::node::embedding::Embedding;
 
 fn nothing() -> SecretSource<'static> {
     SecretSource {
@@ -213,5 +214,60 @@ fn a_dev_start_that_cannot_show_its_banner_aborts() {
             "the dev banner cannot be written, so the node does not start: the stream is closed"
                 .to_owned()
         )
+    );
+}
+
+fn reachable_from_the_network() -> DevSettings {
+    let mut settings = DevSettings::built_in();
+    settings.config.listeners[0].bind = "0.0.0.0:7001".parse().expect("an address");
+    settings.config.control.bind = "10.0.0.1:7003".parse().expect("an address");
+    settings.config.ops.bind = "192.168.1.1:7004".parse().expect("an address");
+    settings
+}
+
+const REFUSED_BINDS: &str = "\
+`listeners[0].bind` is `0.0.0.0:7001`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)
+`control.bind` is `10.0.0.1:7003`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)
+`ops.bind` is `192.168.1.1:7004`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)";
+
+#[test]
+fn a_dev_start_refuses_a_bind_that_is_not_loopback_whoever_set_it() {
+    let settings = reachable_from_the_network();
+    let mut banner = Vec::new();
+
+    let aborted = Start::Dev {
+        settings: &settings,
+        banner: &mut banner,
+    }
+    .config(&nothing())
+    .err();
+
+    assert_eq!(
+        aborted.map(|abort| abort.to_string()),
+        Some(REFUSED_BINDS.to_owned())
+    );
+}
+
+#[test]
+fn an_embedded_start_refuses_a_bind_that_is_not_loopback_whoever_set_it() {
+    let settings = reachable_from_the_network();
+    let (embedding, _bound) = Embedding::on(Arc::new(ostrel_backend::ManualClock::new(
+        ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+    )));
+
+    let aborted = Start::Embedded {
+        settings: &settings,
+        embedding,
+    }
+    .config(&nothing())
+    .err();
+
+    assert!(
+        matches!(aborted, Some(StartupAbort::Dev(DevRefused::NotLoopback(_)))),
+        "{aborted:?} is the dev refusal"
+    );
+    assert_eq!(
+        aborted.map(|abort| abort.to_string()),
+        Some(REFUSED_BINDS.to_owned())
     );
 }
