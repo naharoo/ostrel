@@ -308,7 +308,8 @@ local function load_call(call_id, now)
   local f = redis.call('HMGET', call, 'op', 'deadline', 'stop_grace', 'attempt_timeout', 'progress_interval',
     'cancel', 'deadline_applied', 'result_retention', branch_field(UNICAST, 'state'), branch_field(UNICAST, 'current_attempt'),
     branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'), branch_field(UNICAST, 'pending'),
-    branch_field(UNICAST, 'outcome'), 'expires_at', 'dedup', 'dedup_window', 'max_cached', 'admitted_at', 'wait_until')
+    branch_field(UNICAST, 'outcome'), 'expires_at', 'dedup', 'dedup_window', 'max_cached', 'admitted_at', 'wait_until',
+    branch_field(UNICAST, 'retries'), branch_field(UNICAST, 'redeliveries'), branch_field(UNICAST, 'begun'))
   if not f[1] or has_expired(f[15], now) then
     return nil
   end
@@ -317,7 +318,8 @@ local function load_call(call_id, now)
     deadline_applied = f[7] ~= false, result_retention = tonumber(f[8]), state = f[9], current_attempt = tonumber(f[10]),
     inv = f[11], group = f[12], pending = decoded(f[13]), outcome = decoded(f[14]), dedup = f[16] or nil,
     dedup_window = tonumber(f[17]), max_cached = tonumber(f[18]), admitted_at = tonumber(f[19]),
-    wait_until = tonumber(f[20])}
+    wait_until = tonumber(f[20]), retries = tonumber(f[21]) or 0, redeliveries = tonumber(f[22]) or 0,
+    begun = tonumber(f[23]) or 0}
 end
 
 -- The claimed attempts of the call, oldest first, each `{number, record}` with its record decoded.
@@ -372,12 +374,36 @@ local function call_executed(won, attempts)
   return 'NO'
 end
 
--- The attempts a call has dispatched: none before its first dispatch.
+-- The attempts a call has dispatched: the number of the last one, none before the first dispatch.
 local function attempts_made(call)
-  if call.state == 'ADMITTED' or call.state == 'WAITING' then
-    return 0
+  return call.begun
+end
+
+-- Whether an attempt of the call, current or not, has not ended.
+local function has_live(attempts)
+  for _, attempt in ipairs(attempts) do
+    if not attempt.record.ended_at then
+      return true
+    end
   end
-  return call.current_attempt
+  return false
+end
+
+-- The expiry id of the call's branch: `call_id|branch`.
+local function branch_id(call_id)
+  return call_id .. SUBJECT_SEPARATOR .. UNICAST
+end
+
+-- The outcome of an attempt that ended at its stop grace with no pending outcome to follow, which is so when it had
+-- stopped for a retry.
+local function stop_grace_outcome(reason)
+  if reason == 'ATTEMPT_TIMEOUT' then
+    return {code = 'DEADLINE_EXCEEDED'}
+  end
+  if reason == 'PROGRESS_TIMEOUT' then
+    return {code = 'RESPONDER_FAILED'}
+  end
+  return {code = 'CANCELLED'}
 end
 
 -- The code and details of `source` as the outcome of the call, with what only the Backend knows.
@@ -419,20 +445,50 @@ local function settle_dedup(call, outcome, won, now, result_size)
   return expires_at
 end
 
+-- Deletes the invocation the call has queued, if any, with its queue expiry.
+local function dequeue(call)
+  if call.inv then
+    redis.call('ZREM', keys.queue(call.op, call.group), call.inv)
+    redis.call('DEL', keys.inv(call.inv))
+    redis.call('ZREM', keys.expiry('Queue'), attempt_id(call.id, UNICAST, call.current_attempt))
+    redis.call('HDEL', call.key, branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'))
+    call.inv = nil
+    call.group = nil
+  end
+end
+
+-- Removes the entry that makes the call's next attempt due: the call no longer backs off.
+local function cancel_retry(call)
+  redis.call('ZREM', keys.expiry('RetryDue'), branch_id(call.id))
+end
+
+-- Ends every attempt still live, once another attempt won, and tells each one's node to cancel it.
+local function supersede_live_attempts(call, attempts, now)
+  for _, attempt in ipairs(attempts) do
+    if not attempt.record.ended_at then
+      attempt.record.outcome = {code = 'CANCELLED', executed = 'UNKNOWN'}
+      attempt.record.ended_at = digits(now)
+      save_attempt(call, attempt)
+      remove_entries(ATTEMPT_ENTRIES, attempt_id(call.id, UNICAST, attempt.number))
+      publish(channels.node(attempt.record.node), {event = 'CancelAttempt', call_id = call.id, branch = UNICAST,
+        attempt = digits(attempt.number), reason = 'SUPERSEDED'})
+    end
+  end
+end
+
 -- Ends the call with `source` as its outcome, deleting its queued invocation and every entry of the call, and keeps
 -- its result: the response `payload` of a winning OK, else nothing. The call and its result expire once kept for the
 -- call's result retention, and no sooner than the Dedup Record it owns completes with; never, if that is beyond the
 -- times scripts hold exactly. `result_size` is what the winning result counts against the record's cache limit.
 -- Returns the outcome.
 local function complete_call(call, attempts, source, won, now, payload, result_size)
+  if won then
+    supersede_live_attempts(call, attempts, now)
+  end
   local outcome = call_outcome(call, attempts, source, won)
   local json = cjson.encode(outcome)
-  if call.inv then
-    redis.call('ZREM', keys.queue(call.op, call.group), call.inv)
-    redis.call('DEL', keys.inv(call.inv))
-    redis.call('ZREM', keys.expiry('Queue'), attempt_id(call.id, UNICAST, call.current_attempt))
-    redis.call('HDEL', call.key, branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'))
-  end
+  dequeue(call)
+  cancel_retry(call)
   redis.call('HSET', call.key, 'state', 'COMPLETED', 'outcome', json,
     branch_field(UNICAST, 'state'), 'COMPLETED', branch_field(UNICAST, 'outcome'), json)
   redis.call('HDEL', call.key, branch_field(UNICAST, 'pending'))
@@ -461,25 +517,6 @@ local function complete_call(call, attempts, source, won, now, payload, result_s
   return outcome
 end
 
--- Ends a live attempt with `ended` (code, executed, details) and the call with its pending outcome unless the
--- result won, else with `source` and the winning result's `payload`. Without retries a call has at most one live
--- attempt, so its end ends the call.
-local function end_attempt_and_call(call, attempts, attempt, ended, source, won, now, payload, result_size)
-  attempt.record.outcome = ended
-  attempt.record.ended_at = digits(now)
-  save_attempt(call, attempt)
-  remove_entries(ATTEMPT_ENTRIES, attempt_id(call.id, UNICAST, attempt.number))
-  local decisive = source
-  if call.pending and not won then
-    decisive = call.pending
-  end
-  local response = nil
-  if won then
-    response = payload
-  end
-  complete_call(call, attempts, decisive, won, now, response, result_size)
-end
-
 -- The first pending outcome wins: `source` becomes the pending outcome only if there is none. One set by an attempt
 -- or progress timeout yields to an explicit cancel.
 local function offer_pending(call, attempts, source, yields_to_cancel)
@@ -494,28 +531,124 @@ local function offer_pending(call, attempts, source, yields_to_cancel)
   redis.call('HSET', call.key, branch_field(UNICAST, 'pending'), cjson.encode(pending))
 end
 
+-- Marks the live attempt stopping for `reason`, or gives it the later reason if it is stopping already, and tells its
+-- node to cancel it.
+local function stop_one(call, attempt, reason, now)
+  local id = attempt_id(call.id, UNICAST, attempt.number)
+  if attempt.record.stopping then
+    attempt.record.stopping.reason = reason
+  else
+    local stop_grace_due = call.stop_grace and lease_end(now, call.stop_grace)
+    attempt.record.stopping = {reason = reason, since = digits(now)}
+    remove_entries(STOPPED_TIMERS, id)
+    if stop_grace_due then
+      redis.call('ZADD', keys.expiry('StopGrace'), stop_grace_due, id)
+    end
+  end
+  save_attempt(call, attempt)
+  publish(channels.node(attempt.record.node), {event = 'CancelAttempt', call_id = call.id, branch = UNICAST,
+    attempt = digits(attempt.number), reason = reason})
+end
+
 -- Marks every live attempt stopping for `reason`, or gives one already stopping the later reason while it keeps its
--- start, and tells each attempt's node to cancel it.
+-- start, and tells each attempt's node to cancel it. The call runs on, so its queued invocation and its retry are gone.
 local function stop_live_attempts(call, attempts, reason, now)
-  local stop_grace_due = call.stop_grace and lease_end(now, call.stop_grace)
+  dequeue(call)
+  cancel_retry(call)
+  redis.call('HSET', call.key, 'state', 'RUNNING', branch_field(UNICAST, 'state'), 'RUNNING')
+  call.state = 'RUNNING'
   for _, attempt in ipairs(attempts) do
     if not attempt.record.ended_at then
-      local id = attempt_id(call.id, UNICAST, attempt.number)
-      if attempt.record.stopping then
-        attempt.record.stopping.reason = reason
-      else
-        attempt.record.stopping = {reason = reason, since = digits(now)}
-        remove_entries(STOPPED_TIMERS, id)
-        if stop_grace_due then
-          redis.call('ZADD', keys.expiry('StopGrace'), stop_grace_due, id)
-        end
-      end
-      save_attempt(call, attempt)
-      publish(channels.node(attempt.record.node), {event = 'CancelAttempt', call_id = call.id, branch = UNICAST,
-        attempt = digits(attempt.number), reason = reason})
+      stop_one(call, attempt, reason, now)
     end
   end
   publish_call_changed(call.id, 'RUNNING')
+end
+
+-- Sends the call to BACKOFF with its next attempt due at `at`: the attempt that ended, or never started, is followed
+-- by the next number.
+local function back_off(call, at)
+  local following, retries = call.current_attempt + 1, call.retries + 1
+  redis.call('HSET', call.key, 'state', 'BACKOFF', branch_field(UNICAST, 'state'), 'BACKOFF',
+    branch_field(UNICAST, 'current_attempt'), digits(following), branch_field(UNICAST, 'retries'), digits(retries))
+  redis.call('ZREM', keys.expiry('Dispatch'), call.id)
+  redis.call('ZREM', keys.expiry('Wait'), call.id)
+  redis.call('ZADD', keys.expiry('RetryDue'), digits(at), branch_id(call.id))
+  call.state, call.current_attempt, call.retries = 'BACKOFF', following, retries
+  publish_call_changed(call.id, 'BACKOFF')
+end
+
+-- Queues the invocation of `attempt` in the group's queue until `queue_expires_at`, as the call's current attempt.
+-- A session to avoid may not claim it for a second.
+local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid)
+  -- Fixed-width ids sort as they were issued, so invocations enqueued at the same time are taken in order.
+  local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))
+  redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', UNICAST, 'attempt', digits(attempt),
+    'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid', avoid or '')
+  redis.call('ZADD', keys.queue(call.op, group), now, inv_id)
+  redis.call('ZADD', keys.expiry('Queue'), queue_expires_at, attempt_id(call.id, UNICAST, attempt))
+  redis.call('HSET', call.key, 'state', 'QUEUED', branch_field(UNICAST, 'state'), 'QUEUED',
+    branch_field(UNICAST, 'current_attempt'), digits(attempt), branch_field(UNICAST, 'inv'), inv_id,
+    branch_field(UNICAST, 'group'), group, branch_field(UNICAST, 'begun'), digits(attempt))
+  publish(channels.queue(call.op, group), {event = 'Enqueued', op = call.op, group = group})
+  publish_call_changed(call.id, 'QUEUED')
+  call.state, call.current_attempt, call.begun, call.inv, call.group = 'QUEUED', attempt, attempt, inv_id, group
+end
+
+-- Queues the next attempt at once in `group` until `queue_expires_at`.
+local function redeliver(call, group, queue_expires_at, now)
+  local redeliveries = call.redeliveries + 1
+  redis.call('HSET', call.key, branch_field(UNICAST, 'redeliveries'), digits(redeliveries))
+  call.redeliveries = redeliveries
+  enqueue_invocation(call, group, call.current_attempt + 1, queue_expires_at, now)
+end
+
+-- What follows the end of an attempt, as the adapter sends it: `final`, `retry` at a time, or `redeliver` until a
+-- queue expiry.
+local function next_of(kind, at)
+  return {kind = kind, at = tonumber(at)}
+end
+
+-- Ends the call with `source` as the outcome of its attempt that has no claim: at once if no attempt is live, else as
+-- its pending outcome while its live attempts stop.
+local function end_call_by(call, attempts, source, now)
+  if has_live(attempts) then
+    offer_pending(call, attempts, source, false)
+    stop_live_attempts(call, attempts, source.code, now)
+  else
+    complete_call(call, attempts, source, false, now)
+  end
+end
+
+-- Ends a live attempt with `ended` (code, executed, details) and applies what its end does to the call, current
+-- attempt or not: a winning result completes the call; a pending outcome becomes final once no attempt is live; an
+-- attempt that is no longer current ends only itself; the end of the current attempt follows `next`, with `source`
+-- as the outcome it ends the call with.
+local function end_attempt_and_call(call, attempts, attempt, ended, source, won, now, payload, result_size, upon)
+  attempt.record.outcome = ended
+  attempt.record.ended_at = digits(now)
+  save_attempt(call, attempt)
+  remove_entries(ATTEMPT_ENTRIES, attempt_id(call.id, UNICAST, attempt.number))
+  if won then
+    complete_call(call, attempts, source, true, now, payload, result_size)
+    return
+  end
+  if call.pending then
+    if not has_live(attempts) then
+      complete_call(call, attempts, call.pending, false, now)
+    end
+    return
+  end
+  if attempt.number ~= call.current_attempt then
+    return
+  end
+  if upon.kind == 'retry' then
+    back_off(call, upon.at)
+  elseif upon.kind == 'redeliver' then
+    redeliver(call, attempt.record.group, digits(upon.at), now)
+  else
+    end_call_by(call, attempts, source, now)
+  end
 end
 
 -- Where a claimed attempt is in its life: RUNNING, STOPPING or ENDED.

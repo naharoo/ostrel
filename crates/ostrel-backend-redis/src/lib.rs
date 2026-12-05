@@ -9,6 +9,7 @@ mod cancellation;
 mod claim;
 mod completion;
 mod connection;
+mod continuation;
 mod contracts;
 mod dedup;
 mod dispatch;

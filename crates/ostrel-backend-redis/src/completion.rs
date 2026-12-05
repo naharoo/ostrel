@@ -3,7 +3,7 @@ use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::AttemptRef;
 use redis::Value;
 
-use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::continuation::{Continuation, ContinuationError};
 use crate::moved::moved;
 use crate::outcomes::ReportedResult;
 use crate::reply::Fields;
@@ -12,21 +12,22 @@ use crate::scripts::{ScriptArgs, ScriptName};
 /// Why the Redis Backend refuses a result before looking at its attempt.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CompleteError {
-    #[error("completing needs {feature}, which the Redis backend does not support yet")]
-    Unsupported { feature: UnsupportedFeature },
-    #[error("a result ends its attempt, so its continuation cannot be Next::Stop")]
+    #[error(
+        "a result ends its attempt, so its continuation cannot keep it live (Next::Stop, Next::StopAndRetryAt)"
+    )]
     KeepsAttemptLive,
     #[error(transparent)]
     AppError(#[from] AppErrorBlobError),
+    #[error(transparent)]
+    Continuation(#[from] ContinuationError),
 }
 
 impl From<CompleteError> for BackendError {
     fn from(error: CompleteError) -> Self {
         match error {
-            CompleteError::Unsupported { feature } => {
-                RedisBackendError::Unsupported { feature }.into()
-            }
-            CompleteError::KeepsAttemptLive | CompleteError::AppError(_) => Self::Invalid {
+            CompleteError::KeepsAttemptLive
+            | CompleteError::AppError(_)
+            | CompleteError::Continuation(_) => Self::Invalid {
                 detail: error.to_string(),
             },
         }
@@ -40,6 +41,8 @@ pub(crate) struct Completing<'a> {
     reported: ReportedResult,
     /// What the result counts against the cache limit of a Dedup Record.
     size: u64,
+    /// What follows the attempt when the result does not win.
+    continuation: Continuation,
 }
 
 impl<'a> Completing<'a> {
@@ -49,45 +52,48 @@ impl<'a> Completing<'a> {
         result: &AttemptResult,
         next: &Next,
     ) -> Result<Self, CompleteError> {
-        match next {
-            Next::Final => {}
-            Next::Stop { .. } => return Err(CompleteError::KeepsAttemptLive),
-            Next::RetryAt(_) | Next::Redeliver { .. } | Next::StopAndRetryAt(_) => {
-                return Err(CompleteError::Unsupported {
-                    feature: UnsupportedFeature::Retries,
-                });
+        let continuation = match next {
+            Next::Stop { .. } | Next::StopAndRetryAt(_) => {
+                return Err(CompleteError::KeepsAttemptLive);
             }
-        }
+            Next::Final | Next::RetryAt(_) | Next::Redeliver { .. } => Continuation::of(next)?,
+        };
         Ok(Self {
             attempt,
             reported: ReportedResult::parse(result)?,
             size: result.size(),
+            continuation,
         })
     }
 
     pub(crate) fn args(&self) -> ScriptArgs {
-        self.reported
+        let args = self
+            .reported
             .push_args(
                 ScriptArgs::new()
                     .text(self.attempt.call_id)
                     .text(&self.attempt.branch)
                     .text(self.attempt.attempt),
             )
-            .text(self.size)
+            .text(self.size);
+        self.continuation.push_args(args)
     }
 }
 
 impl Completing<'_> {
-    /// Reads the `complete` script's reply: `accepted` with what it moved, `already_completed` or `gone`. Without
-    /// retries every accepted result is final.
+    /// Reads the `complete` script's reply: `accepted` with whether it made the call final and what it moved,
+    /// `already_completed` or `gone`.
     pub(crate) fn completion(&self, reply: Value) -> Result<Completion> {
         let mut reply = Fields::new(ScriptName::Complete, reply)?;
         let tag = reply.text()?;
         let completion = match tag.as_str() {
-            "accepted" => Completion::Accepted {
-                is_final: true,
-                moved: moved(&mut reply, self.attempt.call_id)?,
-            },
+            "accepted" => {
+                let is_final = reply.text()? == "1";
+                Completion::Accepted {
+                    is_final,
+                    moved: moved(&mut reply, self.attempt.call_id)?,
+                }
+            }
             "already_completed" => Completion::AlreadyCompleted,
             "gone" => Completion::Gone,
             _ => return Err(reply.unknown_tag(&tag)),

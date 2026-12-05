@@ -55,6 +55,26 @@ fn dispatch_sends_the_call_its_branch_group_attempt_and_queue_expiry() {
             .text("default")
             .text(2)
             .text(9_000)
+            .text("")
+    );
+}
+
+#[test]
+fn the_session_to_avoid_is_sent_with_the_dispatch() {
+    let avoiding = DispatchSpec {
+        avoid_session: Some(SessionId::try_from("s0").unwrap()),
+        ..to_default()
+    };
+
+    assert_eq!(
+        Dispatching::new(call_id(), &avoiding).unwrap().args(),
+        ScriptArgs::new()
+            .text(CALL)
+            .text("")
+            .text("default")
+            .text(2)
+            .text(9_000)
+            .text("s0")
     );
 }
 
@@ -105,23 +125,14 @@ fn a_dispatch_beyond_the_core_loop_is_refused_naming_the_feature() {
         },
         ..to_default()
     };
-    let avoiding = DispatchSpec {
-        avoid_session: Some(SessionId::try_from("s0").unwrap()),
-        ..to_default()
-    };
 
-    for (spec, feature) in [
-        (unassigned, UnsupportedFeature::UnassignedQueue),
-        (avoiding, UnsupportedFeature::AvoidSession),
-    ] {
-        assert_eq!(
-            rejection(&spec),
-            DispatchError::Unsupported {
-                call_id: call_id(),
-                feature,
-            }
-        );
-    }
+    assert_eq!(
+        rejection(&unassigned),
+        DispatchError::Unsupported {
+            call_id: call_id(),
+            feature: UnsupportedFeature::UnassignedQueue,
+        }
+    );
 }
 
 #[test]
@@ -137,7 +148,8 @@ fn a_queue_expiry_beyond_the_backend_time_range_is_rejected() {
             .text(Branch::Unicast)
             .text("default")
             .text(2)
-            .text(at_limit.queue_expires_at))
+            .text(at_limit.queue_expires_at)
+            .text(""))
     );
 
     let beyond = DispatchSpec {

@@ -2,6 +2,8 @@ local claim_id, reg_id, session, node_id = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
 local max, lease_ttl, replay_window = tonumber(ARGV[5]), tonumber(ARGV[6]), tonumber(ARGV[7])
 -- How many queued invocations a claim reads from a queue at a time while looking for a claimable one.
 local SCAN_WINDOW = 32
+-- How long, in microseconds, an invocation that avoids a Session is kept from it.
+local AVOIDING = 1000000
 
 local now = backend_now()
 local lease_expires_at = lease_end(now, lease_ttl)
@@ -53,6 +55,11 @@ local function drop(queue, inv_id, invocation)
   end
 end
 
+-- Whether the invocation avoids the claiming Session and is younger than the second it is kept from it.
+local function is_avoided(invocation)
+  return invocation[5] == session and now < tonumber(invocation[6]) + AVOIDING
+end
+
 -- The oldest claimable invocation of the op's queue in the group. One whose queue expiry has come stays
 -- queued for its Queue reaper.
 local function claimable_head(op, group)
@@ -66,11 +73,12 @@ local function claimable_head(op, group)
     local dropped = 0
     for i = 1, #window, 2 do
       local inv_id = window[i]
-      local invocation = redis.call('HMGET', keys.inv(inv_id), 'call_id', 'branch', 'attempt', 'expires_at')
+      local invocation = redis.call('HMGET', keys.inv(inv_id), 'call_id', 'branch', 'attempt', 'expires_at', 'avoid',
+        'enqueued_at')
       if is_stale(invocation) then
         drop(queue, inv_id, invocation)
         dropped = dropped + 1
-      elseif tonumber(invocation[4]) > now then
+      elseif tonumber(invocation[4]) > now and not is_avoided(invocation) then
         return {queue = queue, inv_id = inv_id, enqueued_at = tonumber(window[i + 1]),
           call_id = invocation[1], branch = invocation[2], attempt = tonumber(invocation[3])}
       end

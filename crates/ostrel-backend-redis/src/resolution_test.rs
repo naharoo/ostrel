@@ -92,6 +92,14 @@ fn expected_args(
         .bytes(outcome.1)
         .text(outcome.2)
         .text(reason)
+        .text(
+            if kind == "attempt_timed_out" || kind == "progress_missed" {
+                "stop"
+            } else {
+                "final"
+            },
+        )
+        .text("")
 }
 
 #[test]
@@ -321,22 +329,14 @@ fn a_queue_expiry_applies_to_an_attempt_and_takes_next_final() {
         Resolving::new(&of_attempt(reason(), stop(OutcomeCode::Overloaded, ""))),
         Err(ResolveError::WrongContinuation {
             reason: "QueueExpired",
-            expected: "Next::Final"
+            expected: "Next::Final or Next::RetryAt"
         })
     );
-    assert_eq!(
-        internal(&BackendError::from(
-            Resolving::new(&of_attempt(reason(), Next::RetryAt(ts(5)))).unwrap_err()
-        )),
-        &RedisBackendError::Unsupported {
-            feature: UnsupportedFeature::Retries
-        }
-    );
+    assert!(Resolving::new(&of_attempt(reason(), Next::RetryAt(ts(5)))).is_ok());
 }
 
 #[test]
 fn resolutions_beyond_the_core_loop_are_unsupported() {
-    let lost = |next| of_attempt(ResolveReason::AttemptLost, next);
     let beyond = [
         (
             of_call(ResolveReason::CollectSatisfied, Next::Final),
@@ -360,17 +360,6 @@ fn resolutions_beyond_the_core_loop_are_unsupported() {
                 next: Next::Final,
             },
             UnsupportedFeature::Broadcast,
-        ),
-        (lost(Next::RetryAt(ts(100))), UnsupportedFeature::Retries),
-        (
-            lost(Next::Redeliver {
-                queue_expires_at: ts(100),
-            }),
-            UnsupportedFeature::Retries,
-        ),
-        (
-            lost(Next::StopAndRetryAt(ts(100))),
-            UnsupportedFeature::Retries,
         ),
     ];
 
@@ -444,7 +433,15 @@ fn a_reason_with_a_continuation_it_does_not_take_is_refused() {
     };
     let stop_only = |reason| ResolveError::WrongContinuation {
         reason,
-        expected: "Next::Stop",
+        expected: "Next::Stop or Next::StopAndRetryAt",
+    };
+    let ending = |reason| ResolveError::WrongContinuation {
+        reason,
+        expected: "Next::Final, Next::RetryAt or Next::Redeliver",
+    };
+    let final_or_retry = |reason| ResolveError::WrongContinuation {
+        reason,
+        expected: "Next::Final or Next::RetryAt",
     };
     let pending = || stop(OutcomeCode::DeadlineExceeded, "");
     let cases = [
@@ -454,11 +451,11 @@ fn a_reason_with_a_continuation_it_does_not_take_is_refused() {
         ),
         (
             of_call(fail(OutcomeCode::Internal, ""), pending()),
-            final_only("Fail"),
+            final_or_retry("Fail"),
         ),
         (
             of_attempt(ResolveReason::AttemptLost, pending()),
-            final_only("AttemptLost"),
+            ending("AttemptLost"),
         ),
         (
             of_attempt(ResolveReason::StopGraceExpired, pending()),
@@ -659,7 +656,7 @@ fn a_wait_expiry_applies_to_a_call_and_takes_next_final() {
         )),
         Err(ResolveError::WrongContinuation {
             reason: "WaitExpired",
-            expected: "Next::Final"
+            expected: "Next::Final or Next::RetryAt"
         })
     );
 }
