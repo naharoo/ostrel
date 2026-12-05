@@ -1,6 +1,6 @@
 # 0112. The core reads, writes and scopes an idempotency key, and answers a duplicate from what `admit` says
 
-- Status: Accepted
+- Status: Accepted. Amends [0038](0038-attach-and-cancel-by-creating-client.md)
 - Date: 2026-12-05
 
 ## Context
@@ -56,6 +56,8 @@ An op with an idempotency key is served: duplicates run once, a duplicate after 
 A cancel by key costs two reads before the cancel. A caller cannot tell a key that is held by another scope from one nobody holds, and cannot tell either from a call it may not cancel.
 
 The wire still has no key selector, so no end-to-end scenario cancels by key; the core tests pin that a party reaches no key outside its scope.
+
+A cancel by key has a window the core does not close. It reads the record and the call, applies `authz.cancel`, and then the Backend cancels by op, scope and key. In between, the record can be released and the key claimed by another call of the same scope, so the call cancelled may not be the one the rule was applied to. The core does not compare the call id the Backend's answer names with the one it authorised. The window is confined to one scope and one key, and nothing reaches it until the wire has a key selector; the milestone plan has a row for closing it.
 
 ## Alternatives considered
 

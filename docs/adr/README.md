@@ -63,7 +63,7 @@ File names are `NNNN-kebab-case-title.md`.
 | [0035](0035-auxiliary-metric-labels.md) | Auxiliary metric labels | Accepted |
 | [0036](0036-attempt-timeout-retry.md) | Attempt timeout and retry | Accepted |
 | [0037](0037-stop-grace-default-unset.md) | `stop_grace` is unset by default | Accepted |
-| [0038](0038-attach-and-cancel-by-creating-client.md) | Attach and cancel by the creating client | Accepted |
+| [0038](0038-attach-and-cancel-by-creating-client.md) | Attach and cancel by the creating client | Accepted. Amended by [0112](0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md) |
 | [0039](0039-cancelled-broadcast-outcome.md) | Outcome of a cancelled Broadcast call | Accepted |
 | [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted. Amended by 0095 |
 | [0041](0041-protobuf-compilation-and-internal-records.md) | Protobuf compilation and internal records | Accepted |
@@ -135,4 +135,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0109](0109-a-cancel-by-key-is-the-cancel-of-the-call-a-record-names-and-the-event-stream-of-a-node-is-the-one-the-port-has.md) | A cancel by key is the cancel of the call a record names, and the event stream of a node is the one the port has | Accepted |
 | [0110](0110-an-advance-of-the-manual-clock-reaches-every-node-before-the-harness-returns.md) | An advance of the manual clock reaches every node before the harness returns | Accepted. Amends [0096](0096-the-end-to-end-harness-a-manual-clock-typed-config-and-the-frames-a-scenario-writes.md) |
 | [0111](0111-the-node-that-admits-a-call-dispatches-it-and-the-watchdog-is-for-the-node-that-died.md) | The node that admits a call dispatches it, and the watchdog is for the node that died | Accepted. Amends [0089](0089-testkit-an-embedded-node-a-test-starts-and-drops.md) |
-| [0112](0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md) | The core reads, writes and scopes an idempotency key, and answers a duplicate from what `admit` says | Accepted |
+| [0112](0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md) | The core reads, writes and scopes an idempotency key, and answers a duplicate from what `admit` says | Accepted. Amends [0038](0038-attach-and-cancel-by-creating-client.md) |
