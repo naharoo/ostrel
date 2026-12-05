@@ -244,7 +244,10 @@ impl Attempts {
                 Err(_aborted) => return None,
             },
         };
-        let entry = self.running.get_mut(&attempt)?;
+        let entry = self
+            .running
+            .get_mut(&attempt)
+            .filter(|entry| matches!(entry.state, State::Running))?;
         entry.state = State::Reported {
             reported,
             delivery: Delivery::Due,
