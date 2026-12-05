@@ -27,6 +27,7 @@ mod payload_limits;
 mod protocol;
 mod raw;
 mod reattach;
+mod redelivery;
 mod registration;
 mod relay;
 mod responder_drain;
