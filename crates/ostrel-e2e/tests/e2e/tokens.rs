@@ -16,9 +16,8 @@ use tonic::Code;
 use crate::session::{Session, frame, next_frame, open_with_welcome};
 use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call, options};
 
-/// A token's whole seconds of expiry take up to a second of its life, and the SDK renews at a heartbeat once
-/// two thirds of it have passed. The renewal is left a third of the lifetime less that second and one
-/// heartbeat to arrive in, however slow the machine that runs the scenario.
+/// The SDK renews at a heartbeat once two thirds of the lifetime it was told have passed. The renewal is left
+/// a third of the lifetime less one heartbeat to arrive in, however slow the machine that runs the scenario.
 pub(crate) const TOKEN_LIFETIME: Duration = Duration::from_secs(12);
 const HEARTBEAT: Duration = Duration::from_millis(250);
 const OTHER_CLIENT: &str = "e2e-other";

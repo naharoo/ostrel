@@ -5,8 +5,9 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::warehouse::invoice_number;
 
-use crate::support::{Test, cluster_with};
+use crate::support::{LONG_CALL, Test, cluster_with, invoice_of, issue_call};
 use crate::tokens::{TOKEN_LIFETIME, short_lived_tokens};
 
 /// More renewals than a responder writes in the time its tokens live.
@@ -64,8 +65,11 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
         (responder.count("finished probe") > probes_before_the_cut).then_some(())
     })
     .await?;
+    let served = caller.call(issue_call("after-the-cut", LONG_CALL)?).await;
 
     assert_eq!(hellos_while_cut, 1, "no Session opens without a token");
+    assert_eq!(invoice_of(served)?, invoice_number("after-the-cut"));
+    assert_eq!(responder.count("started after-the-cut"), 1);
     Ok(())
 }
 
