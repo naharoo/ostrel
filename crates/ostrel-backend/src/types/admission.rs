@@ -7,8 +7,8 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
 use super::calls::NewCall;
-use super::dedup::DedupTerms;
 use super::contracts::RevisionNumber;
+use super::dedup::DedupTerms;
 
 /// A feature a call, dispatch or transition may ask for that an adapter does not support yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

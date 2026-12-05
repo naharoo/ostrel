@@ -12,7 +12,9 @@ use super::samples::{
     RESULT_RETENTION, dispatch_to, earlier, first_page, group, later, new_call, op, unicast_attempt,
 };
 use super::scenarios::{GROUP, app_error, decided, ok_result, queue, record_of, run};
-use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
+use super::{
+    BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
+};
 use crate::types::{
     Admission, AttemptResult, CallFilter, CallSelector, CancelRequest, DedupRecord,
     DedupRecordState, DedupRef, DedupSpec, Made, NewCall, Next, Resolve, ResolveReason,
@@ -285,6 +287,16 @@ pub async fn f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts
         "an attach and a conflict leave the record as it was"
     );
 
+    assert_separate_records(&fixture, &original, &duplicate).await
+}
+
+/// Another scope, key and op have records of their own, and the attach and the conflict made no call.
+async fn assert_separate_records<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    original: &NewCall,
+    duplicate: &NewCall,
+) -> Result<(), ConformanceError> {
+    let backend = fixture.backend();
     let now = fixture.backend().now().await?;
     let other_scope = keyed_with(&create(), now, ("user:other", KEY), "request-a", TERMS);
     let other_key = keyed_with(&create(), now, (SCOPE, "order-18"), "request-a", TERMS);
@@ -1015,10 +1027,10 @@ pub async fn f140_an_admit_sent_again_with_the_same_call_id_replays_its_dedup_an
         dedup: rival.dedup,
         ..duplicate.clone()
     };
-    let refused = backend.admit(same_id_other_request).await;
+    let other_request = backend.admit(same_id_other_request).await;
     assert!(
-        matches!(refused, Err(BackendError::Conflict { .. })),
-        "a call id admitted for another request is a conflict: {refused:?}"
+        matches!(other_request, Err(BackendError::Conflict { .. })),
+        "a call id admitted for another request is a conflict: {other_request:?}"
     );
     Ok(())
 }
@@ -1088,38 +1100,19 @@ pub async fn f141_parallel_admits_of_one_key_make_exactly_one_call<F: BackendFac
     let equal: Vec<NewCall> = (0..SENDERS)
         .map(|_| idempotent(conformance_start(), "request-a"))
         .collect();
-    let answers = concurrently(
-        equal
-            .iter()
-            .map(|call| backend.admit(call.clone()))
-            .collect(),
-    )
-    .await
-    .into_iter()
-    .collect::<Result<Vec<_>, _>>()?;
-    let made: Vec<&NewCall> = equal
-        .iter()
-        .zip(&answers)
-        .filter(|(_, answer)| matches!(answer, Admission::Admitted { .. }))
-        .map(|(call, _)| call)
-        .collect();
-    assert_eq!(
-        made.len(),
-        1,
-        "exactly one of {SENDERS} equal requests made a call: {answers:?}"
-    );
+    let (made, answers) = exactly_one_makes_a_call(backend, &equal, "equal requests").await?;
     for (call, answer) in equal.iter().zip(&answers) {
-        if call.call_id != made[0].call_id {
+        if call.call_id != made.call_id {
             assert_eq!(
                 answer,
-                &attached(made[0], in_flight()),
+                &attached(&made, in_flight()),
                 "every other sender attached to the call that was made"
             );
         }
     }
     assert_eq!(
         calls_of(backend, &create()).await?,
-        vec![made[0].call_id],
+        vec![made.call_id],
         "one call exists"
     );
 
@@ -1128,8 +1121,27 @@ pub async fn f141_parallel_admits_of_one_key_make_exactly_one_call<F: BackendFac
     let rivals: Vec<NewCall> = (0..SENDERS)
         .map(|sender| idempotent(conformance_start(), &format!("request-{sender}")))
         .collect();
+    let (made, answers) = exactly_one_makes_a_call(backend, &rivals, "different requests").await?;
+    let conflicts = answers
+        .iter()
+        .filter(|answer| **answer == conflicting(&made))
+        .count();
+    assert_eq!(
+        conflicts,
+        SENDERS - 1,
+        "every other sender conflicts with it: {answers:?}"
+    );
+    Ok(())
+}
+
+/// Sends `calls` together and returns the one of them that made a call, with every answer.
+async fn exactly_one_makes_a_call<B: Backend>(
+    backend: &FaultyBackend<B>,
+    calls: &[NewCall],
+    what: &str,
+) -> Result<(NewCall, Vec<Admission>), ConformanceError> {
     let answers = concurrently(
-        rivals
+        calls
             .iter()
             .map(|call| backend.admit(call.clone()))
             .collect(),
@@ -1137,7 +1149,7 @@ pub async fn f141_parallel_admits_of_one_key_make_exactly_one_call<F: BackendFac
     .await
     .into_iter()
     .collect::<Result<Vec<_>, _>>()?;
-    let made: Vec<&NewCall> = rivals
+    let made: Vec<&NewCall> = calls
         .iter()
         .zip(&answers)
         .filter(|(_, answer)| matches!(answer, Admission::Admitted { .. }))
@@ -1146,18 +1158,13 @@ pub async fn f141_parallel_admits_of_one_key_make_exactly_one_call<F: BackendFac
     assert_eq!(
         made.len(),
         1,
-        "exactly one of {SENDERS} different requests made a call: {answers:?}"
+        "exactly one of {} {what} made a call: {answers:?}",
+        calls.len()
     );
-    let conflicts = answers
-        .iter()
-        .filter(|answer| **answer == conflicting(made[0]))
-        .count();
-    assert_eq!(
-        conflicts,
-        SENDERS - 1,
-        "every other sender conflicts with it: {answers:?}"
-    );
-    Ok(())
+    let call = made.first().ok_or(ConformanceError::Setup {
+        what: "one of the senders made a call",
+    })?;
+    Ok(((*call).clone(), answers))
 }
 
 pub async fn f142_admit_rejects_a_dedup_claim_its_record_does_not_back<F: BackendFactory>(
