@@ -6,6 +6,7 @@
 
 pub mod cluster;
 pub mod config_options;
+pub mod frame_relay;
 pub mod gates;
 pub mod issuer;
 pub mod metrics;

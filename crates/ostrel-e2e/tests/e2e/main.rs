@@ -6,5 +6,6 @@ mod chaos;
 mod drain;
 mod options;
 mod raw;
+mod relay;
 mod shipping;
 mod support;
