@@ -49,6 +49,16 @@ if kind == 'queue_expired' then
   return {'applied', moved_since(call, attempts, before)}
 end
 
+-- A waiting call whose wait has ended completes, unless the deadline has come too: then the deadline handling
+-- decides.
+if kind == 'wait_expired' then
+  if call.state ~= 'WAITING' or not call.wait_until or now < call.wait_until or now >= call.deadline then
+    return {'stale'}
+  end
+  complete_call(call, attempts, source, false, now)
+  return {'applied', moved_since(call, attempts, before)}
+end
+
 local attempt = live_attempt(attempts, branch, number)
 if not attempt then
   return {'stale'}

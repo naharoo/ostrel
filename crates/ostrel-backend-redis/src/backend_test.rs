@@ -337,6 +337,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "members",
         "registrations",
         "admit",
+        "wait",
         "dispatch",
         "claim_invocations",
         "complete",
@@ -369,7 +370,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 9);
+    assert_eq!(called.len() - implemented.len(), 8);
 }
 
 const ORDERS: &str = "acme.orders.v1";

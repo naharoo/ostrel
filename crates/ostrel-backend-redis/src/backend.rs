@@ -48,6 +48,7 @@ use crate::settings::RedisSettings;
 use crate::stored_result::stored_result;
 use crate::sweeping::Sweeping;
 use crate::time::{NonDecreasing, TimeSource, ts_from_reply};
+use crate::waiting::Waiting;
 
 /// State survives restarts as far as the operator's persistence allows, all nodes share it, and Redis
 /// expires keys itself. The largest value is Redis's 512 MiB string limit.
@@ -296,13 +297,9 @@ impl Backend for RedisBackend {
         admitting.outcome(self.run(ScriptName::Admit, &admitting.args()).await?)
     }
 
-    async fn wait(
-        &self,
-        _call: &CallId,
-        _until: Ts,
-        _recheck_at: Option<Ts>,
-    ) -> Result<Transition> {
-        not_implemented("wait")
+    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
+        let waiting = Waiting::new(*call, until, recheck_at)?;
+        waiting.transition(self.run(ScriptName::Wait, &waiting.args()).await?)
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {

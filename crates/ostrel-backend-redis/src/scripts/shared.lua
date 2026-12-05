@@ -162,7 +162,7 @@ local STOPPED_TIMERS = {'AttemptTimeout', 'Progress'}
 -- Every expiry entry an attempt can have.
 local ATTEMPT_ENTRIES = {'AttemptLease', 'AttemptTimeout', 'Progress', 'StopGrace'}
 -- The expiry entries about a call itself, none of which a completed call needs.
-local CALL_ENTRIES = {'Dispatch', 'CallDeadline'}
+local CALL_ENTRIES = {'Dispatch', 'Wait', 'CallDeadline'}
 
 local function remove_entries(kinds, id)
   for _, kind in ipairs(kinds) do
@@ -308,7 +308,7 @@ local function load_call(call_id, now)
   local f = redis.call('HMGET', call, 'op', 'deadline', 'stop_grace', 'attempt_timeout', 'progress_interval',
     'cancel', 'deadline_applied', 'result_retention', branch_field(UNICAST, 'state'), branch_field(UNICAST, 'current_attempt'),
     branch_field(UNICAST, 'inv'), branch_field(UNICAST, 'group'), branch_field(UNICAST, 'pending'),
-    branch_field(UNICAST, 'outcome'), 'expires_at', 'dedup', 'dedup_window', 'max_cached', 'admitted_at')
+    branch_field(UNICAST, 'outcome'), 'expires_at', 'dedup', 'dedup_window', 'max_cached', 'admitted_at', 'wait_until')
   if not f[1] or has_expired(f[15], now) then
     return nil
   end
@@ -316,7 +316,8 @@ local function load_call(call_id, now)
     attempt_timeout = tonumber(f[4]), progress_interval = tonumber(f[5]), cancelled = f[6] ~= false,
     deadline_applied = f[7] ~= false, result_retention = tonumber(f[8]), state = f[9], current_attempt = tonumber(f[10]),
     inv = f[11], group = f[12], pending = decoded(f[13]), outcome = decoded(f[14]), dedup = f[16] or nil,
-    dedup_window = tonumber(f[17]), max_cached = tonumber(f[18]), admitted_at = tonumber(f[19])}
+    dedup_window = tonumber(f[17]), max_cached = tonumber(f[18]), admitted_at = tonumber(f[19]),
+    wait_until = tonumber(f[20])}
 end
 
 -- The claimed attempts of the call, oldest first, each `{number, record}` with its record decoded.
