@@ -1161,6 +1161,55 @@ async fn a_token_endpoint_that_never_answers_stops_neither_the_heartbeats_nor_th
 }
 
 #[tokio::test(start_paused = true)]
+async fn progress_waiting_for_a_registration_the_node_never_confirms_does_not_keep_the_session_busy()
+ {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let reporting = Arc::clone(&gate);
+    let handler = handler(CREATE, move |ctx, _payload| {
+        let reporting = Arc::clone(&reporting);
+        async move {
+            reporting
+                .acquire()
+                .await
+                .expect("the gate stays open")
+                .forget();
+            ctx.progress(Some(50), "half").expect("within bounds");
+            std::future::pending().await
+        }
+    });
+    let _running = running(serving(&node, handlers(vec![handler])));
+    let mut first = node.session().await;
+    first.established().await;
+    first.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
+    first.fail(Status::unavailable("the node died")).await;
+    let mut second = node.session().await;
+    second.hello().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+    gate.add_permits(1);
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+
+    let (out_of_patience, impatient) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        let _sent = out_of_patience.send(());
+    });
+    let heartbeat = tokio::select! {
+        heartbeat = second.heartbeat() => Some(heartbeat),
+        _ = impatient => None,
+    };
+
+    assert_eq!(
+        heartbeat.map(|heartbeat| heartbeat.in_flight.len()),
+        Some(1),
+        "the session spun on the progress it could not send instead of waiting for the heartbeat"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_registration_the_responder_never_asked_for_is_ignored() {
     let (logs, _logging) = captured();
     let node = FakeNode::new();
