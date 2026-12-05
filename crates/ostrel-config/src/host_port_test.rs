@@ -161,3 +161,16 @@ fn every_other_host_is_not_loopback() {
         assert!(!parsed.is_loopback(), "{address} is not a loopback address");
     }
 }
+
+#[test]
+fn on_port_keeps_the_host_and_replaces_the_port() {
+    for (input, port, expected) in [
+        ("127.0.0.1:7700", 0, "127.0.0.1:0"),
+        ("localhost:9090", 4000, "localhost:4000"),
+        ("[::1]:7700", 65535, "[::1]:65535"),
+    ] {
+        let moved = input.parse::<HostPort>().unwrap().on_port(port);
+
+        assert_eq!(moved.to_string(), expected);
+    }
+}

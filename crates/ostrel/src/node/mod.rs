@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod control_port;
 pub mod drain;
+pub mod embedding;
 pub mod housekeeping;
 pub mod listeners;
 pub mod metered_backend;

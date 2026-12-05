@@ -434,3 +434,53 @@ fn the_default_config_path_that_is_present_is_read_not_replaced_by_the_built_in_
         Some("cannot read config file `/etc/ostrel/ostrel.yaml`".to_owned())
     );
 }
+
+#[test]
+fn free_ports_ask_for_port_zero_on_every_bind_of_the_built_in_settings() {
+    let settings = DevSettings::built_in().on_free_ports();
+
+    assert_eq!(
+        binds(&settings),
+        ["127.0.0.1:0", "127.0.0.1:0", "127.0.0.1:0"]
+    );
+}
+
+#[test]
+fn free_ports_keep_the_loopback_host_of_every_bind() {
+    let yaml = "\
+cluster:
+  name: dev
+listeners:
+  - name: first
+    kind: grpc
+    bind: localhost:7701
+  - name: second
+    kind: grpc
+    bind: '[::1]:7702'
+control:
+  bind: 127.0.0.1:7790
+  ui:
+    enabled: false
+ops:
+  bind: localhost:9090
+";
+    let settings = settings_of("free-ports-hosts", yaml).on_free_ports();
+
+    assert_eq!(
+        binds(&settings),
+        ["localhost:0", "[::1]:0", "127.0.0.1:0", "localhost:0"]
+    );
+    assert!(settings.config.listeners.iter().all(|l| l.bind.is_loopback()));
+}
+
+#[test]
+fn free_ports_change_nothing_but_the_ports() {
+    let settings = DevSettings::built_in();
+
+    let freed = settings.clone().on_free_ports();
+
+    assert_eq!(freed.source, settings.source);
+    assert_eq!(freed.ignored, settings.ignored);
+    assert_eq!(freed.config.backend, settings.config.backend);
+    assert_eq!(freed.config.cluster, settings.config.cluster);
+}
