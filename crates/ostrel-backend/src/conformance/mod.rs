@@ -11,6 +11,7 @@ mod admission;
 mod admission_codes;
 mod broadcast;
 mod call_listing;
+mod cancel_by_key;
 mod cancellation;
 mod claim;
 mod completion;
@@ -18,6 +19,7 @@ mod continuations;
 mod contracts;
 mod dedup;
 mod dispatch;
+mod event_stream;
 mod events;
 mod every_method;
 mod expiry;
@@ -72,6 +74,10 @@ pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
     f130_a_non_terminal_listing_of_one_finds_a_live_call_of_the_op_among_completed_ones,
     f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
+};
+pub use cancel_by_key::{
+    f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
+    f182_a_cancel_by_key_executed_twice_or_whose_answer_was_lost_takes_effect_once,
 };
 pub use cancellation::{
     f45_cancelling_an_unclaimed_call_completes_it_cancelled_without_executing,
@@ -128,6 +134,15 @@ pub use dispatch::{
     f25_dispatch_queues_the_call_and_publishes_enqueued,
     f31_an_unclaimed_invocation_expires_into_a_claimable_queue_entry,
     f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_cannot_take,
+};
+pub use event_stream::{
+    f183_every_cause_that_stops_an_attempt_tells_the_node_holding_it_its_reason,
+    f184_a_subscriber_that_missed_the_event_still_learns_the_reason_from_its_heartbeat,
+    f185_the_events_of_one_attempt_arrive_in_the_order_its_reasons_came,
+    f186_a_retry_and_a_redelivery_publish_each_state_they_put_the_call_in,
+    f187_an_attempt_stopped_for_a_retry_and_a_retry_before_a_claim_publish_their_changes,
+    f188_waiting_and_the_unassigned_queue_publish_the_changes_they_make,
+    f189_a_broadcast_publishes_its_dispatch_its_decision_and_the_cancel_of_its_branches,
 };
 pub use every_method::{MethodCall, call_every_method};
 pub use expiry::{
@@ -469,6 +484,15 @@ macro_rules! run_conformance {
             f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_ends_without_responders,
             f180_a_branch_still_running_when_the_collect_is_decided_is_decided_as_unknown_with_its_attempt,
             f181_an_incomplete_broadcast_completes_its_dedup_record_when_its_last_branch_ends,
+            f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
+            f182_a_cancel_by_key_executed_twice_or_whose_answer_was_lost_takes_effect_once,
+            f183_every_cause_that_stops_an_attempt_tells_the_node_holding_it_its_reason,
+            f184_a_subscriber_that_missed_the_event_still_learns_the_reason_from_its_heartbeat,
+            f185_the_events_of_one_attempt_arrive_in_the_order_its_reasons_came,
+            f186_a_retry_and_a_redelivery_publish_each_state_they_put_the_call_in,
+            f187_an_attempt_stopped_for_a_retry_and_a_retry_before_a_claim_publish_their_changes,
+            f188_waiting_and_the_unassigned_queue_publish_the_changes_they_make,
+            f189_a_broadcast_publishes_its_dispatch_its_decision_and_the_cancel_of_its_branches,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
