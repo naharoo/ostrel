@@ -406,7 +406,9 @@ async fn a_result_the_backend_already_completed_elsewhere_is_not_retried() {
     let fixture = fixture().await;
     fixture
         .backend
-        .script_completes(vec![CompleteReply::Answer(Completion::AlreadyCompleted)]);
+        .script_completes(vec![CompleteReply::Answer(Box::new(
+            Completion::AlreadyCompleted,
+        ))]);
 
     let refused = complete(&fixture, ReportedResult::Cancelled).await;
 
@@ -425,7 +427,7 @@ async fn a_result_the_backend_reports_gone_is_an_unknown_attempt() {
     let fixture = fixture().await;
     fixture
         .backend
-        .script_completes(vec![CompleteReply::Answer(Completion::Gone)]);
+        .script_completes(vec![CompleteReply::Answer(Box::new(Completion::Gone))]);
 
     let refused = complete(&fixture, ReportedResult::Cancelled).await;
 

@@ -241,9 +241,17 @@ async fn cancelling_a_call_that_already_finished_changes_nothing() {
         .await
         .expect("cancelling a terminal call is a no-op");
 
-    assert_eq!(
-        again, finished,
-        "a second cancel reports the outcome the call already has"
+    assert!(
+        matches!(
+            (&again, &finished),
+            (
+                CancelResult::Finished { call_id: again_call, outcome: again_outcome, moved: replay },
+                CancelResult::Finished { call_id: first_call, outcome: first_outcome, .. },
+            ) if again_call == first_call
+                && again_outcome == first_outcome
+                && replay.made == Made::Replay
+        ),
+        "a second cancel reports the outcome the call already has, as a replay: {again:?}"
     );
     assert_eq!(
         fixture.backend.take_calls(),
