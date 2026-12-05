@@ -190,6 +190,19 @@ pub enum AttemptResult {
     Cancelled,
 }
 
+impl AttemptResult {
+    /// The bytes the result counts against a Dedup Record's cache limit: an `OK`'s response, a declared error's
+    /// blob, and nothing for the rest, which are never cached.
+    pub fn size(&self) -> u64 {
+        let bytes = match self {
+            Self::Ok { result } => result.len(),
+            Self::AppError { err, .. } => err.0.len(),
+            Self::Failed { .. } | Self::Cancelled => 0,
+        };
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
 /// An encoded `AppError`. Payload encryption envelopes only its `payload`; its `type`, `retryable` and `message`
 /// stay readable, so the Backend returns them in `Outcome.app_error`.
 #[derive(Debug, Clone, PartialEq, Eq)]

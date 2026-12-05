@@ -7,6 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
 use super::calls::NewCall;
+use super::dedup::DedupTerms;
 use super::contracts::RevisionNumber;
 
 /// A feature a call, dispatch or transition may ask for that an adapter does not support yet.
@@ -56,6 +57,8 @@ pub struct ValidatedCall {
     pub result_retention: Duration,
     /// The group a TARGETED call is pinned to; none when its op selects no target.
     pub pinned_group: Option<GroupName>,
+    /// The terms of the call's Dedup Record; none when the call claims no record.
+    pub dedup: Option<DedupTerms>,
 }
 
 /// The group a call's record says it is pinned to, parsed once; `None` when the record names none.
@@ -97,6 +100,12 @@ pub enum CallRecordError {
         named: String,
         error: GroupNameError,
     },
+    #[error("call {call_id} claims a Dedup Record but its policy snapshot has no idempotency")]
+    DedupWithoutPolicy { call_id: CallId },
+    #[error("call {call_id} claims a Dedup Record but its idempotency window is zero")]
+    ZeroDedupWindow { call_id: CallId },
+    #[error("call {call_id} claims a Dedup Record but its record has no idempotency key")]
+    DedupWithoutKey { call_id: CallId },
     #[error("call {call_id} needs {feature}, which the Backend does not support yet")]
     Unsupported {
         call_id: CallId,
@@ -148,6 +157,7 @@ impl ValidatedCall {
             Ok(_) => {}
         }
         check_supported(call, policy)?;
+        let dedup = dedup_terms(call, policy)?;
         let attempt_timeout = timer(policy.attempt_timeout_ms)
             .map_err(|_zero| CallRecordError::ZeroAttemptTimeout { call_id })?;
         let progress_interval = timer(policy.progress_interval_ms)
@@ -168,6 +178,7 @@ impl ValidatedCall {
                 .filter(|stop_grace| !stop_grace.is_zero()),
             result_retention: Duration::from_millis(policy.result_retention_ms),
             pinned_group: group,
+            dedup,
         })
     }
 }
@@ -197,9 +208,6 @@ fn check_supported(
     if policy.dispatch == i32::from(Dispatch::Broadcast) {
         return Err(unsupported(UnsupportedFeature::Broadcast));
     }
-    if call.dedup.is_some() {
-        return Err(unsupported(UnsupportedFeature::Dedup));
-    }
     if !call.quotas.is_empty() {
         return Err(unsupported(UnsupportedFeature::ExactQuotas));
     }
@@ -211,6 +219,30 @@ fn check_supported(
         return Err(unsupported(UnsupportedFeature::GroupMaxInFlight));
     }
     Ok(())
+}
+
+fn dedup_terms(
+    call: &NewCall,
+    policy: &ostrel_proto::ostrel::internal::v1::PolicySnapshot,
+) -> Result<Option<DedupTerms>, CallRecordError> {
+    if call.dedup.is_none() {
+        return Ok(None);
+    }
+    let call_id = call.call_id;
+    let idempotency = policy
+        .idempotency
+        .as_ref()
+        .ok_or(CallRecordError::DedupWithoutPolicy { call_id })?;
+    if idempotency.window_ms == 0 {
+        return Err(CallRecordError::ZeroDedupWindow { call_id });
+    }
+    if call.record.idempotency_key.is_empty() {
+        return Err(CallRecordError::DedupWithoutKey { call_id });
+    }
+    Ok(Some(DedupTerms {
+        window: Duration::from_millis(idempotency.window_ms),
+        max_cached_result_bytes: idempotency.max_cached_result_bytes,
+    }))
 }
 
 fn timer(milliseconds: Option<u64>) -> Result<Option<Duration>, ZeroTimer> {

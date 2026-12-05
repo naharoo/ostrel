@@ -31,6 +31,7 @@ pub use contracts::{
     ContractChange, ContractChanges, PutRevision, Revision, RevisionMeta, RevisionNumber,
     RevisionNumberError, RevisionWrite, Seq, SeqError,
 };
+pub use dedup::{DedupTerms, RecordEffect, dedup_hash};
 pub use expiry::{Expired, ExpiredError, ExpiryKind, ExpirySubject, ExpirySubjectKind, SweepKind};
 pub use listing::{AuditFilter, Page, Paged};
 pub use membership::{
