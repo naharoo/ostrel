@@ -58,3 +58,36 @@ fn a_log_whose_calls_are_not_clone_still_clones() {
 
     assert_eq!(log.count(), 1);
 }
+
+#[tokio::test]
+async fn waiting_for_calls_already_recorded_answers_at_once() {
+    let log = CallLog::new();
+    log.record("first");
+    log.record("second");
+
+    assert_eq!(log.wait_for(2).await, ["first", "second"]);
+}
+
+#[tokio::test]
+async fn waiting_for_calls_answers_when_the_last_one_arrives_from_another_task() {
+    let log = CallLog::new();
+    let waiting = tokio::spawn({
+        let log = log.clone();
+        async move { log.wait_for(3).await }
+    });
+
+    log.record(1);
+    tokio::task::yield_now().await;
+    log.record(2);
+    log.record(3);
+
+    assert_eq!(waiting.await.expect("the waiter does not panic"), [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn waiting_for_no_calls_answers_with_whatever_was_recorded() {
+    let log = CallLog::new();
+    log.record(7);
+
+    assert_eq!(log.wait_for(0).await, [7]);
+}
