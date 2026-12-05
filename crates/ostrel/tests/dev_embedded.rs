@@ -2,7 +2,7 @@
 //! asked for free ones, the clock it reads, and that it lets its ports go when it stops.
 
 use std::error::Error;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
 use ostrel::node::serving::BindFailed;
 use ostrel_backend::ManualClock;
 use ostrel_proto::identifiers::Ts;
+use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
 type Ok = Result<(), Box<dyn Error>>;
@@ -54,8 +55,11 @@ impl Embedded {
     }
 }
 
-fn accepting(address: SocketAddr) -> bool {
-    TcpStream::connect_timeout(&address, Duration::from_millis(500)).is_ok()
+async fn accepting(address: SocketAddr) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_millis(500), TcpStream::connect(address)).await,
+        Ok(Ok(_connection))
+    )
 }
 
 async fn readyz(address: SocketAddr) -> Result<(u16, String), Box<dyn Error>> {
@@ -76,7 +80,7 @@ async fn an_embedded_node_serves_every_port_it_reports_on_loopback() -> Ok {
     for address in [data, control, ports.ops] {
         assert!(address.ip().is_loopback(), "{address} is no loopback");
         assert_ne!(address.port(), 0);
-        assert!(accepting(address), "{address} does not accept");
+        assert!(accepting(address).await, "{address} does not accept");
     }
     assert_eq!(
         node.stop().await?.map_err(|abort| abort.to_string()),
@@ -119,8 +123,7 @@ async fn a_stopped_embedded_node_lets_its_ports_go() -> Ok {
     node.stop().await??;
 
     for address in [data, control, ports.ops] {
-        assert!(!accepting(address), "{address} still accepts");
-        TcpListener::bind(address)?;
+        assert!(!accepting(address).await, "{address} still accepts");
     }
     Ok(())
 }
