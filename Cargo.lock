@@ -1921,6 +1921,7 @@ dependencies = [
  "futures-core",
  "ostrel-proto",
  "prost",
+ "sha2",
  "thiserror",
  "tokio",
 ]
