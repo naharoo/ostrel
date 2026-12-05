@@ -15,6 +15,7 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
         Behaviour::DeclaredError,
         Behaviour::UndeclaredError,
         Behaviour::UndecodableReply,
+        Behaviour::Fail,
     ] {
         assert_eq!(Behaviour::of(&behaviour.order_id("o-1")), behaviour);
     }
@@ -87,6 +88,17 @@ fn a_parcel_that_scripts_an_undecodable_reply_is_answered_with_bytes_that_are_no
     };
 
     assert!(shipping::Label::decode(bytes.as_slice()).is_err());
+}
+
+#[test]
+fn a_parcel_that_scripts_a_failure_is_answered_with_an_error_the_handler_cannot_name() {
+    let parcel = Behaviour::Fail.order_id("p-1");
+
+    let Handled::Undeclared { description } = shipping_reply(&parcel) else {
+        panic!("the reply was not an undeclared error");
+    };
+
+    assert!(description.contains(&parcel), "{description}");
 }
 
 #[test]
