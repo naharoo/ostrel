@@ -1493,6 +1493,39 @@ mod test_clock {
     }
 
     #[tokio::test]
+    async fn a_clock_installed_for_the_process_is_the_time_the_next_connection_reads() {
+        let redis = TestRedis::start().await;
+        let clock = Arc::new(ManualClock::new(Ts::try_from(5_000_000).unwrap()));
+        crate::install_process_clock(Arc::clone(&clock) as Arc<dyn ostrel_backend::Clock>);
+        let connected = RedisBackend::connect(redis.settings(PREFIX)).await;
+        crate::remove_process_clock();
+        let backend = connected.unwrap();
+
+        assert_eq!(
+            backend.now().await.unwrap(),
+            Ts::try_from(5_000_000).unwrap()
+        );
+        clock.advance(Duration::from_secs(30)).unwrap();
+        assert_eq!(
+            backend.now().await.unwrap(),
+            Ts::try_from(35_000_000).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn once_the_process_clock_is_removed_a_connection_reads_redis_time() {
+        crate::install_process_clock(Arc::new(ManualClock::new(Ts::try_from(5_000_000).unwrap())));
+        crate::remove_process_clock();
+        let redis = TestRedis::start().await;
+        let before = redis_time_micros(&redis).await;
+
+        let reading = connect(&redis).await.now().await.unwrap().unix_micros();
+
+        let after = redis_time_micros(&redis).await;
+        assert!(before <= reading && reading <= after, "{reading}");
+    }
+
+    #[tokio::test]
     async fn under_injected_time_nothing_expires_natively() {
         let redis = TestRedis::start().await;
         let (backend, _clock) = connect_at(&redis, 1_000).await;

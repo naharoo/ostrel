@@ -3,6 +3,7 @@
 mod acceptance;
 mod calls;
 mod chaos;
+mod clock;
 mod drain;
 mod options;
 mod raw;

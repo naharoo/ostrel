@@ -12,6 +12,8 @@ base64 = { workspace = true }
 futures-core = { workspace = true }
 ostrel = { path = "../ostrel" }
 ostrel-auth = { path = "../ostrel-auth" }
+ostrel-backend = { path = "../ostrel-backend" }
+ostrel-backend-redis = { path = "../ostrel-backend-redis", features = ["test-clock"] }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-sdk = { path = "../ostrel-sdk" }
 ostrel-testkit = { path = "../ostrel-testkit" }
