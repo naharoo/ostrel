@@ -458,3 +458,38 @@ async fn a_responder_that_registers_right_after_a_push_is_never_refused_for_want
     }
     Ok(())
 }
+
+#[test]
+fn a_thread_that_ends_is_joined_with_its_answer() {
+    let thread = std::thread::spawn(|| 7);
+
+    let joined = joined_within("the thread ending", Duration::from_secs(60), thread);
+
+    assert_eq!(joined.ok().and_then(Result::ok), Some(7));
+}
+
+#[test]
+fn a_thread_that_panicked_is_joined_with_the_panic() {
+    let thread = std::thread::spawn(|| -> u8 { panic!("the thread panics") });
+
+    let joined = joined_within("the thread ending", Duration::from_secs(60), thread);
+
+    assert!(matches!(joined, Ok(Err(_))));
+}
+
+#[test]
+fn a_thread_that_does_not_end_stalls_naming_what_it_was_joined_for() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || drop(held.recv()));
+
+    let joined = joined_within("the thread ending", Duration::from_millis(50), thread);
+
+    assert_eq!(
+        joined.err(),
+        Some(Stalled {
+            what: "the thread ending".to_owned(),
+            after: Duration::from_millis(50),
+        })
+    );
+    drop(release);
+}
