@@ -2,9 +2,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
-use futures_core::Stream as _;
 use axum::http::StatusCode;
 use axum::routing::post;
+use futures_core::Stream as _;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, Detach, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
 };
@@ -22,11 +22,7 @@ fn detach() -> InvokeClientFrame {
 }
 
 async fn next_request_frame(frames: &mut Frames<InvokeClientFrame>) -> Option<InvokeClientFrame> {
-    std::future::poll_fn(|context| {
-        std::pin::Pin::new(&mut *frames)
-            .poll_next(context)
-    })
-    .await
+    std::future::poll_fn(|context| std::pin::Pin::new(&mut *frames).poll_next(context)).await
 }
 
 #[tokio::test]
@@ -40,8 +36,14 @@ async fn frames_the_scenario_sends_are_written_in_the_order_it_sent_them() {
         })),
     };
 
-    sender.send(header.clone()).await.expect("the stream takes a frame");
-    sender.send(detach()).await.expect("the stream takes a frame");
+    sender
+        .send(header.clone())
+        .await
+        .expect("the stream takes a frame");
+    sender
+        .send(detach())
+        .await
+        .expect("the stream takes a frame");
 
     assert_eq!(next_request_frame(&mut written).await, Some(header));
     assert_eq!(next_request_frame(&mut written).await, Some(detach()));
@@ -61,12 +63,16 @@ async fn the_request_stream_ends_when_the_scenario_closes_it() {
 async fn a_frame_sent_after_the_stream_was_closed_is_refused() {
     let (sender, _receiver) = mpsc::channel::<InvokeClientFrame>(4);
     let (_answer, answering) = oneshot::channel();
-    let mut stream = RawStream::from_parts(sender, answering);
+    let mut stream: RawStream<InvokeClientFrame, InvokeServerFrame> =
+        RawStream::from_parts(sender, answering);
 
     stream.close();
     let sent = stream.send(detach()).await;
 
-    assert_eq!(sent.err().map(|error| error.to_string()), Some("the stream is closed".to_owned()));
+    assert_eq!(
+        sent.err().map(|error| error.to_string()),
+        Some("the stream is closed".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -79,7 +85,10 @@ async fn a_frame_sent_to_a_stream_the_node_ended_is_refused() {
     drop(receiver);
     let sent = stream.send(detach()).await;
 
-    assert_eq!(sent.err().map(|error| error.to_string()), Some("the stream is closed".to_owned()));
+    assert_eq!(
+        sent.err().map(|error| error.to_string()),
+        Some("the stream is closed".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -144,12 +153,16 @@ async fn token_endpoint(status: StatusCode, body: serde_json::Value) -> (String,
                     .filter_map(|pair| pair.split_once('='))
                     .map(|(name, value)| (name.to_owned(), value.to_owned()))
                     .collect();
-                seen.lock().unwrap_or_else(PoisonError::into_inner).push(form);
+                seen.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(form);
                 (status, axum::Json(body))
             }
         }),
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port is free");
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
     let address = listener.local_addr().expect("an address");
     tokio::spawn(async move { drop(axum::serve(listener, app).await) });
     (format!("http://{address}"), forms)
@@ -220,5 +233,9 @@ fn an_endpoint_that_is_no_uri_is_refused() {
 fn a_token_that_no_header_can_carry_is_refused() {
     let connected = RawClient::with_token("http://127.0.0.1:1", "line\nbreak");
 
-    assert!(matches!(connected, Err(RawError::TokenNotMetadata)), "{:?}", connected.err());
+    assert!(
+        matches!(connected, Err(RawError::TokenNotMetadata)),
+        "{:?}",
+        connected.err()
+    );
 }

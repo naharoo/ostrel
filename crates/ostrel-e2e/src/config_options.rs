@@ -4,7 +4,6 @@
 //! key, every call and serve allowed, and one control principal that every valid token reaches as admin.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::time::Duration;
 
 use ostrel_auth::client::{
@@ -584,7 +583,7 @@ fn validate_timing(timing: &Timing) -> Result<(), OptionsError> {
 }
 
 fn push_line(yaml: &mut String, indent: usize, line: &str) {
-    drop(writeln!(yaml, "{:indent$}{line}", ""));
+    yaml.extend([" ".repeat(indent).as_str(), line, "\n"]);
 }
 
 /// A CEL string literal.
