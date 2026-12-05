@@ -1,0 +1,419 @@
+use std::io;
+use std::path::PathBuf;
+
+use ostrel_config::{AuthzDefaults, BackendConfig, BackendKind, ConfigDuration, SecretSource};
+
+use super::*;
+use crate::cli::DEFAULT_CONFIG_PATH;
+use crate::config_check::{self, CheckedConfig, Secrets};
+
+const PRODUCTION: &str = "\
+cluster:
+  name: production
+backend:
+  kind: redis
+  redis:
+    url_env: PRODUCTION_REDIS_URL
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+control:
+  bind: 127.0.0.1:7790
+  ui:
+    enabled: false
+ops:
+  bind: 127.0.0.1:9090
+auth:
+  client:
+    issuer: https://ostrel.production.acme.com
+    signing_keys_env: PRODUCTION_SIGNING_KEYS
+  control:
+    issuers:
+      - name: corporate
+        issuer: https://login.acme.com
+        audiences: [ostrel]
+    roles:
+      admin: 'true'
+  authz:
+    default_call: 'false'
+";
+
+fn nothing() -> SecretSource<'static> {
+    SecretSource {
+        env_var: &|_| None,
+        read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
+    }
+}
+
+fn file(name: &str, yaml: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("ostrel-dev-settings-{name}.yaml"));
+    std::fs::write(&path, yaml).expect("the fixture is written");
+    path
+}
+
+fn settings_of(name: &str, yaml: &str) -> DevSettings {
+    DevSettings::from_file(&file(name, yaml)).expect("the fixture's settings load")
+}
+
+fn binds(settings: &DevSettings) -> Vec<String> {
+    settings
+        .config
+        .listeners
+        .iter()
+        .map(|listener| listener.bind.to_string())
+        .chain([
+            settings.config.control.bind.to_string(),
+            settings.config.ops.bind.to_string(),
+        ])
+        .collect()
+}
+
+#[test]
+fn the_built_in_settings_serve_one_grpc_listener_the_control_port_and_the_ops_port_on_loopback() {
+    let settings = DevSettings::built_in();
+
+    assert_eq!(settings.source, ConfigSource::BuiltIn);
+    assert_eq!(settings.ignored, Vec::new());
+    assert_eq!(
+        settings
+            .config
+            .listeners
+            .iter()
+            .map(|listener| (listener.name.as_str(), listener.kind))
+            .collect::<Vec<_>>(),
+        [("dev", ostrel_config::ListenerKind::Grpc)]
+    );
+    assert_eq!(
+        binds(&settings),
+        ["127.0.0.1:7700", "127.0.0.1:7790", "127.0.0.1:9090"]
+    );
+    assert!(settings.config.listeners[0].require_client_auth);
+}
+
+#[test]
+fn the_built_in_settings_name_the_in_memory_backend_and_the_dev_cluster() {
+    let settings = DevSettings::built_in();
+
+    assert_eq!(settings.config.cluster.name, "dev");
+    assert_eq!(
+        settings.config.backend,
+        BackendConfig {
+            kind: BackendKind::Memory,
+            redis: None,
+        }
+    );
+}
+
+#[test]
+fn the_built_in_settings_pass_every_check_a_node_makes() {
+    let checked = CheckedConfig::of(DevSettings::built_in().config, Secrets::Skip, &nothing());
+
+    assert_eq!(checked.err().map(|problems| problems.to_string()), None);
+}
+
+#[test]
+fn the_settings_configure_a_placeholder_client_auth_that_no_secret_backs() {
+    let client = DevSettings::built_in()
+        .config
+        .auth
+        .client
+        .expect("the dev client auth is configured");
+
+    assert_eq!(client.issuer, "http://localhost");
+    assert_eq!(client.token_ttl, ConfigDuration::from_mins(15));
+    assert_eq!(client.clients, Vec::new());
+    assert_eq!(client.federation, Vec::new());
+    assert_eq!(client.clients_files, Vec::<String>::new());
+}
+
+#[test]
+fn the_settings_allow_every_call_where_an_op_defines_no_rule() {
+    assert_eq!(
+        DevSettings::built_in().config.auth.authz,
+        AuthzDefaults::allow_all()
+    );
+}
+
+#[test]
+fn a_config_file_keeps_everything_but_its_backend_and_its_auth() {
+    let settings = settings_of("production", PRODUCTION);
+
+    assert_eq!(settings.config.cluster.name, "production");
+    assert_eq!(binds(&settings), ["127.0.0.1:7700", "127.0.0.1:7790", "127.0.0.1:9090"]);
+    assert_eq!(
+        settings.source,
+        ConfigSource::File(file("production", PRODUCTION))
+    );
+}
+
+#[test]
+fn a_config_file_loses_the_backend_it_names() {
+    let settings = settings_of("production-backend", PRODUCTION);
+
+    assert_eq!(
+        settings.config.backend,
+        BackendConfig {
+            kind: BackendKind::Memory,
+            redis: None,
+        }
+    );
+}
+
+#[test]
+fn a_config_file_loses_the_auth_it_configures_and_gets_the_dev_auth() {
+    let settings = settings_of("production-auth", PRODUCTION);
+
+    assert_eq!(settings.config.auth.user, None);
+    assert_eq!(settings.config.auth.control, None);
+    assert_eq!(settings.config.auth.authz, AuthzDefaults::allow_all());
+    assert_eq!(
+        settings.config.auth.client,
+        DevSettings::built_in().config.auth.client
+    );
+}
+
+#[test]
+fn every_section_a_config_file_loses_is_reported_in_the_order_of_the_file() {
+    let settings = settings_of("production-ignored", PRODUCTION);
+
+    assert_eq!(
+        settings.ignored,
+        [
+            IgnoredSection::BackendKind(BackendKind::Redis),
+            IgnoredSection::BackendRedis,
+            IgnoredSection::AuthClient,
+            IgnoredSection::AuthControl,
+            IgnoredSection::AuthAuthz,
+        ]
+    );
+}
+
+#[test]
+fn an_ignored_section_is_named_by_its_config_key() {
+    assert_eq!(
+        [
+            IgnoredSection::BackendKind(BackendKind::Redis).to_string(),
+            IgnoredSection::BackendRedis.to_string(),
+            IgnoredSection::AuthClient.to_string(),
+            IgnoredSection::AuthUser.to_string(),
+            IgnoredSection::AuthControl.to_string(),
+            IgnoredSection::AuthAuthz.to_string(),
+        ],
+        [
+            "backend.kind: redis",
+            "backend.redis",
+            "auth.client",
+            "auth.user",
+            "auth.control",
+            "auth.authz",
+        ]
+    );
+}
+
+#[test]
+fn a_config_file_that_names_the_in_memory_backend_and_no_auth_loses_nothing() {
+    let yaml = PRODUCTION
+        .replace("kind: redis\n  redis:\n    url_env: PRODUCTION_REDIS_URL", "kind: memory");
+    let without_auth = yaml.split("auth:").next().expect("the config has a head");
+
+    let settings = settings_of("memory-only", without_auth);
+
+    assert_eq!(settings.ignored, Vec::new());
+}
+
+#[test]
+fn the_user_auth_of_a_config_file_is_reported_as_ignored() {
+    let yaml = format!(
+        "{}  user:\n    issuers:\n      - name: users\n        issuer: https://users.acme.com\n        audiences: [ostrel]\n",
+        PRODUCTION.split("  control:").next().expect("the config has a head")
+    );
+
+    let settings = settings_of("user-auth", &yaml);
+
+    assert_eq!(
+        settings.ignored,
+        [
+            IgnoredSection::BackendKind(BackendKind::Redis),
+            IgnoredSection::BackendRedis,
+            IgnoredSection::AuthClient,
+            IgnoredSection::AuthUser,
+        ]
+    );
+}
+
+#[test]
+fn the_settings_of_a_production_config_pass_every_check_a_node_makes_without_reading_a_secret() {
+    let asked = std::sync::Mutex::new(Vec::new());
+    let secrets = SecretSource {
+        env_var: &|name| {
+            asked.lock().expect("the recorder is not poisoned").push(name.to_owned());
+            None
+        },
+        read_file: &|path| {
+            asked
+                .lock()
+                .expect("the recorder is not poisoned")
+                .push(path.display().to_string());
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        },
+    };
+
+    let checked = CheckedConfig::of(
+        settings_of("production-checked", PRODUCTION).config,
+        Secrets::Skip,
+        &secrets,
+    );
+
+    assert_eq!(checked.err().map(|problems| problems.to_string()), None);
+    assert_eq!(
+        *asked.lock().expect("the recorder is not poisoned"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_config_file_that_cannot_be_read_is_refused_as_config_check_refuses_it() {
+    let missing = PathBuf::from("/nonexistent/ostrel.yaml");
+
+    let refused = DevSettings::from_file(&missing).err();
+
+    assert_eq!(
+        refused.map(|refusal| refusal.to_string()),
+        Some("cannot read config file `/nonexistent/ostrel.yaml`".to_owned())
+    );
+}
+
+#[test]
+fn a_config_file_with_a_key_dev_mode_would_need_is_refused_as_config_check_refuses_it() {
+    let path = file("dev-key", &format!("dev: true\n{PRODUCTION}"));
+    let as_check_refuses_it = config_check::checked(&path, Secrets::Skip, &nothing())
+        .err()
+        .map(|problems| problems.to_string());
+
+    let refused = DevSettings::from_file(&path).err();
+
+    assert!(as_check_refuses_it.is_some());
+    assert_eq!(refused.map(|refusal| refusal.to_string()), as_check_refuses_it);
+}
+
+const OPEN: &str = "\
+cluster:
+  name: open
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+";
+
+#[test]
+fn a_bind_that_is_not_loopback_is_refused_with_the_key_that_sets_it() {
+    let refused = DevSettings::from_file(&file("open", OPEN)).err();
+
+    assert_eq!(
+        refused.map(|refusal| refusal.to_string()),
+        Some(
+            "`listeners[0].bind` is `0.0.0.0:7700`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)\n\
+             `control.bind` is `0.0.0.0:7790`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)\n\
+             `ops.bind` is `0.0.0.0:9090`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn only_the_binds_that_are_not_loopback_are_named() {
+    let yaml = "\
+cluster:
+  name: half-open
+backend:
+  kind: memory
+listeners:
+  - name: one
+    kind: grpc
+    bind: 127.0.0.1:7700
+  - name: two
+    kind: grpc
+    bind: '[::]:7701'
+control:
+  bind: 127.0.0.1:7790
+ops:
+  bind: 127.0.0.1:9090
+";
+
+    let refused = DevSettings::from_file(&file("half-open", yaml)).err();
+
+    assert_eq!(
+        refused.map(|refusal| refusal.to_string()),
+        Some(
+            "`listeners[1].bind` is `[::]:7701`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn localhost_and_the_loopback_literals_are_accepted() {
+    let yaml = "\
+cluster:
+  name: loopback
+backend:
+  kind: memory
+listeners:
+  - name: one
+    kind: grpc
+    bind: localhost:7700
+  - name: two
+    kind: grpc
+    bind: '[::1]:7701'
+  - name: three
+    kind: grpc
+    bind: 127.0.0.2:7702
+control:
+  bind: 127.0.0.1:7790
+ops:
+  bind: 127.0.0.1:9090
+";
+
+    let settings = settings_of("loopback", yaml);
+
+    assert_eq!(
+        binds(&settings),
+        [
+            "localhost:7700",
+            "[::1]:7701",
+            "127.0.0.2:7702",
+            "127.0.0.1:7790",
+            "127.0.0.1:9090"
+        ]
+    );
+}
+
+#[test]
+fn the_default_config_path_that_is_absent_gives_the_built_in_settings() {
+    let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| false);
+
+    assert_eq!(loaded.map(|settings| settings.source).ok(), Some(ConfigSource::BuiltIn));
+}
+
+#[test]
+fn a_config_path_the_user_gave_that_is_absent_is_refused_not_replaced_by_the_built_in_settings() {
+    let loaded = DevSettings::load(Path::new("/nonexistent/mine.yaml"), &|_| false);
+
+    assert_eq!(
+        loaded.err().map(|refusal| refusal.to_string()),
+        Some("cannot read config file `/nonexistent/mine.yaml`".to_owned())
+    );
+}
+
+#[test]
+fn the_default_config_path_that_is_present_is_read_not_replaced_by_the_built_in_settings() {
+    let loaded = DevSettings::load(Path::new(DEFAULT_CONFIG_PATH), &|_| true);
+
+    assert_eq!(
+        loaded.err().map(|refusal| refusal.to_string()),
+        Some("cannot read config file `/etc/ostrel/ostrel.yaml`".to_owned())
+    );
+}

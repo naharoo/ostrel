@@ -40,7 +40,7 @@ fn version_prints_one_json_line_and_exits_zero() -> Ok {
 
 #[test]
 fn a_command_line_the_binary_does_not_understand_exits_two() -> Ok {
-    let ran = Command::new(OSTREL).arg("dev").output()?;
+    let ran = Command::new(OSTREL).arg("frobnicate").output()?;
 
     assert_eq!(ran.status.code(), Some(2));
     Ok(())

@@ -1,0 +1,600 @@
+//! A node `ostrel dev` starts, as a developer meets it: what it prints before it listens, what it lets in,
+//! and that nothing `serve` runs can be made to behave like it.
+
+use std::error::Error;
+use std::io::{self, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use clap::Parser as _;
+use ostrel::cli::Cli;
+use ostrel::dev::banner;
+use ostrel::dev::settings::DevSettings;
+use ostrel::node::{StartupAbort, dev, serve};
+use ostrel::run::{Exit, run};
+use ostrel_config::SecretSource;
+use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
+use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+use tonic::Code;
+use tonic::metadata::MetadataValue;
+
+type Ok = Result<(), Box<dyn Error>>;
+
+fn free_port() -> Result<u16, Box<dyn Error>> {
+    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+/// The ports one node of these tests serves.
+struct Ports {
+    data: u16,
+    control: u16,
+    ops: u16,
+}
+
+impl Ports {
+    fn free() -> Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            data: free_port()?,
+            control: free_port()?,
+            ops: free_port()?,
+        })
+    }
+
+    fn all(&self) -> [u16; 3] {
+        [self.ops, self.control, self.data]
+    }
+}
+
+fn config_file(name: &str, yaml: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("dev-{name}.yaml"));
+    std::fs::write(&path, yaml)?;
+    Ok(path)
+}
+
+/// What a deployment's config names: a real Redis, its own auth, and loopback binds for these tests.
+fn production(ports: &Ports) -> String {
+    format!(
+        "\
+cluster:
+  name: production
+backend:
+  kind: redis
+  redis:
+    url_env: PRODUCTION_REDIS_URL
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:{data}
+control:
+  bind: 127.0.0.1:{control}
+  ui:
+    enabled: false
+ops:
+  bind: 127.0.0.1:{ops}
+auth:
+  client:
+    issuer: https://ostrel.production.acme.com
+    signing_keys_env: PRODUCTION_SIGNING_KEYS
+  control:
+    issuers:
+      - name: corporate
+        issuer: https://login.acme.com
+        audiences: [ostrel]
+    roles:
+      admin: 'true'
+",
+        data = ports.data,
+        control = ports.control,
+        ops = ports.ops,
+    )
+}
+
+fn dev_cli(path: &Path) -> Result<Cli, Box<dyn Error>> {
+    Ok(Cli::try_parse_from([
+        "ostrel",
+        "--config",
+        &path.display().to_string(),
+        "dev",
+    ])?)
+}
+
+/// Every secret the node asked for, by name or path.
+struct Asked(Mutex<Vec<String>>);
+
+impl Asked {
+    fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn note(&self, what: String) {
+        self.0.lock().expect("the recorder is not poisoned").push(what);
+    }
+
+    fn all(&self) -> Vec<String> {
+        self.0.lock().expect("the recorder is not poisoned").clone()
+    }
+}
+
+macro_rules! recording {
+    ($asked:expr) => {
+        SecretSource {
+            env_var: &|name| {
+                $asked.note(name.to_owned());
+                None
+            },
+            read_file: &|path| {
+                $asked.note(path.display().to_string());
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            },
+        }
+    };
+}
+
+async fn answered(url: &str) -> Result<(u16, String), Box<dyn Error>> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()?;
+    for _try in 0..100u32 {
+        match client.get(url).send().await {
+            Ok(answer) => {
+                let status = answer.status().as_u16();
+                return Ok((status, answer.text().await?));
+            }
+            Err(_not_yet) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+    Err(format!("{url} never answered").into())
+}
+
+fn accepting(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(200),
+    )
+    .is_ok()
+}
+
+/// Runs a dev node until `body` has finished with it, and answers what the node and the body returned.
+async fn running<T>(
+    cli: &Cli,
+    secrets: &SecretSource<'_>,
+    banner: &mut dyn Write,
+    ops_port: u16,
+    body: impl std::future::Future<Output = Result<T, Box<dyn Error>>>,
+) -> Result<(Result<(), StartupAbort>, T), Box<dyn Error>> {
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let node = dev(cli, secrets, banner, async move {
+        let _asked = stopped.await;
+    });
+    let driving = async {
+        answered(&format!("http://127.0.0.1:{ops_port}/readyz")).await?;
+        let driven = body.await;
+        let _asked = stop.send(());
+        driven
+    };
+    let (served, driven) = tokio::join!(Box::pin(node), driving);
+    Ok((served, driven?))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_runs_the_in_memory_backend_whatever_the_config_names_and_reads_no_secret()
+-> Ok {
+    let ports = Ports::free()?;
+    let path = config_file("production", &production(&ports))?;
+    let cli = dev_cli(&path)?;
+    let asked = Asked::new();
+    let secrets = recording!(asked);
+    let mut banner = Vec::new();
+
+    let (served, ready) = running(&cli, &secrets, &mut banner, ports.ops, async {
+        answered(&format!("http://127.0.0.1:{}/readyz", ports.ops)).await
+    })
+    .await?;
+
+    assert!(served.is_ok(), "a node that drained exits zero");
+    assert_eq!(ready, (200, "ok".to_owned()));
+    assert_eq!(asked.all(), Vec::<String>::new());
+    let shown = String::from_utf8(banner)?;
+    assert_eq!(shown, banner::text(&DevSettings::from_file(&path)?));
+    assert!(
+        shown.contains("backend.kind: redis, backend.redis, auth.client, auth.control"),
+        "{shown}"
+    );
+    Ok(())
+}
+
+/// A banner stream that notes, every time it is written to, which of the node's ports already accept.
+struct ProbingBanner {
+    ports: Vec<u16>,
+    accepting_while_written: Vec<bool>,
+    written: Vec<u8>,
+}
+
+impl Write for ProbingBanner {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.accepting_while_written
+            .extend(self.ports.iter().map(|port| accepting(*port)));
+        self.written.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_prints_its_banner_before_any_of_its_ports_accepts() -> Ok {
+    let ports = Ports::free()?;
+    let path = config_file("order", &production(&ports))?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = ProbingBanner {
+        ports: ports.all().to_vec(),
+        accepting_while_written: Vec::new(),
+        written: Vec::new(),
+    };
+
+    let (served, accepting_after) = running(&cli, &secrets, &mut banner, ports.ops, async {
+        Ok(ports.all().map(accepting))
+    })
+    .await?;
+
+    assert!(served.is_ok());
+    assert_eq!(banner.accepting_while_written, [false, false, false]);
+    assert_eq!(accepting_after, [true, true, true]);
+    assert!(!banner.written.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_prints_its_banner_on_every_start() -> Ok {
+    let ports = Ports::free()?;
+    let path = config_file("every-start", &production(&ports))?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banners = Vec::new();
+
+    for _start in 0..2 {
+        let mut banner = Vec::new();
+        let (served, ()) = running(&cli, &secrets, &mut banner, ports.ops, async { Ok(()) }).await?;
+        assert!(served.is_ok());
+        banners.push(String::from_utf8(banner)?);
+    }
+
+    assert_eq!(banners[0], banners[1]);
+    assert_eq!(banners[0], banner::text(&DevSettings::from_file(&path)?));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_that_cannot_show_its_banner_binds_no_port() -> Ok {
+    struct Closed;
+
+    impl Write for Closed {
+        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("the stream is closed"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("the stream is closed"))
+        }
+    }
+    let ports = Ports::free()?;
+    let path = config_file("closed-banner", &production(&ports))?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+
+    let aborted = Box::pin(dev(&cli, &secrets, &mut Closed, std::future::pending())).await;
+
+    assert_eq!(
+        aborted.err().map(|abort| abort.to_string()),
+        Some(
+            "the dev banner cannot be written, so the node does not start: the stream is closed"
+                .to_owned()
+        )
+    );
+    assert_eq!(ports.all().map(accepting), [false, false, false]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_refuses_a_bind_that_is_not_loopback_before_it_prints_or_binds_anything() -> Ok {
+    let ports = Ports::free()?;
+    let open = production(&ports).replace(
+        &format!("127.0.0.1:{}", ports.data),
+        &format!("0.0.0.0:{}", ports.data),
+    );
+    let path = config_file("not-loopback", &open)?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = Vec::new();
+
+    let aborted = Box::pin(dev(&cli, &secrets, &mut banner, std::future::pending())).await;
+
+    assert_eq!(
+        aborted.err().map(|abort| abort.to_string()),
+        Some(format!(
+            "`listeners[0].bind` is `0.0.0.0:{}`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)",
+            ports.data
+        ))
+    );
+    assert_eq!(banner, Vec::<u8>::new());
+    assert_eq!(ports.all().map(accepting), [false, false, false]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_dev_subcommand_leaves_a_refusal_on_the_error_stream_and_exits_one() -> Ok {
+    let ports = Ports::free()?;
+    let open = production(&ports).replace(
+        &format!("127.0.0.1:{}", ports.ops),
+        &format!("0.0.0.0:{}", ports.ops),
+    );
+    let path = config_file("refused-subcommand", &open)?;
+    let cli = dev_cli(&path)?;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut io = ostrel::io::Io {
+        out: &mut out,
+        err: &mut err,
+        input: &mut io::empty(),
+        secrets: SecretSource {
+            env_var: &|_| None,
+            read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
+        },
+    };
+
+    let exit = run(&cli, &mut io).await;
+
+    assert_eq!(exit, Exit::Failed);
+    assert_eq!(out, Vec::<u8>::new());
+    assert_eq!(
+        String::from_utf8(err)?,
+        format!(
+            "`ops.bind` is `0.0.0.0:{}`, but `ostrel dev` serves loopback addresses only (127.0.0.1, [::1] or localhost)\n",
+            ports.ops
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_issues_a_token_to_any_client_id_and_lets_a_caller_without_one_in() -> Ok {
+    let ports = Ports::free()?;
+    let path = config_file("open-door", &production(&ports))?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = Vec::new();
+
+    let (served, (token_status, with_token, without_token)) =
+        running(&cli, &secrets, &mut banner, ports.ops, async {
+            let issued = reqwest::Client::new()
+                .post(format!("http://127.0.0.1:{}/oauth2/token", ports.data))
+                .form(&[
+                    ("grant_type", "client_credentials"),
+                    ("client_id", "never-registered"),
+                ])
+                .send()
+                .await?;
+            let token_status = issued.status().as_u16();
+            let body: serde_json::Value = issued.json().await?;
+            let token = body["access_token"]
+                .as_str()
+                .ok_or("the token endpoint issued no access_token")?
+                .to_owned();
+            let with_token = get_call(ports.data, Some(&token)).await?;
+            let without_token = get_call(ports.data, None).await?;
+            Ok((token_status, with_token, without_token))
+        })
+        .await?;
+
+    assert!(served.is_ok());
+    assert_eq!(token_status, 200);
+    assert_eq!(with_token, Code::NotFound);
+    assert_eq!(
+        without_token,
+        Code::NotFound,
+        "a caller without a token reaches the call lookup as the client dev"
+    );
+    Ok(())
+}
+
+/// The code `GetCall` answers for a call that does not exist, which is the code of whoever got far enough
+/// to ask.
+async fn get_call(port: u16, token: Option<&str>) -> Result<Code, Box<dyn Error>> {
+    let mut client = GatewayClient::connect(format!("http://127.0.0.1:{port}")).await?;
+    let mut request = tonic::Request::new(GetCallRequest {
+        call_id: "c_01890000-0000-7000-8000-000000000000".to_owned(),
+        include_result: false,
+        on_behalf_of: String::new(),
+    });
+    if let Some(token) = token {
+        request
+            .metadata_mut()
+            .insert("authorization", MetadataValue::try_from(format!("Bearer {token}"))?);
+    }
+    Ok(client
+        .get_call(request)
+        .await
+        .err()
+        .map_or(Code::Ok, |status| status.code()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_control_port_accepts_any_bearer_token_and_refuses_a_request_with_none() -> Ok {
+    let ports = Ports::free()?;
+    let path = config_file("control", &production(&ports))?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = Vec::new();
+
+    let (served, (anything, none)) = running(&cli, &secrets, &mut banner, ports.ops, async {
+        let url = format!("http://127.0.0.1:{}/api/v1/contracts:check", ports.control);
+        let client = reqwest::Client::new();
+        let anything = client
+            .post(&url)
+            .bearer_auth("whatever")
+            .json(&serde_json::json!({}))
+            .send()
+            .await?
+            .status()
+            .as_u16();
+        let none = client.post(&url).send().await?.status().as_u16();
+        Ok((anything, none))
+    })
+    .await?;
+
+    assert!(served.is_ok());
+    assert_eq!(none, 401);
+    assert_eq!(anything, 422);
+    Ok(())
+}
+
+// What `serve` runs must not be able to become any of the above.
+
+const P256_D: &str = "vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc";
+const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
+const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
+const SIGNING_KEYS_VAR: &str = "OSTREL_TEST_SIGNING_KEYS";
+
+fn serve_config(ports: &Ports, extra: &str) -> String {
+    format!(
+        "\
+{extra}cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:{data}
+control:
+  bind: 127.0.0.1:{control}
+  ui:
+    enabled: false
+ops:
+  bind: 127.0.0.1:{ops}
+auth:
+  client:
+    issuer: https://ostrel.internal.acme.com
+    signing_keys_env: {SIGNING_KEYS_VAR}
+",
+        data = ports.data,
+        control = ports.control,
+        ops = ports.ops,
+    )
+}
+
+fn serve_cli(path: &Path) -> Result<Cli, Box<dyn Error>> {
+    Ok(Cli::try_parse_from([
+        "ostrel",
+        "--config",
+        &path.display().to_string(),
+        "serve",
+    ])?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_node_refuses_a_client_id_nobody_registered_and_a_caller_without_a_token() -> Ok {
+    let ports = Ports::free()?;
+    let path = config_file("serve-closed-door", &serve_config(&ports, ""))?;
+    let cli = serve_cli(&path)?;
+    let keys = format!(
+        r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
+    );
+    let secrets = SecretSource {
+        env_var: &|name| (name == SIGNING_KEYS_VAR).then(|| keys.clone().into()),
+        read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let node = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    });
+    let probing = async {
+        answered(&format!("http://127.0.0.1:{}/readyz", ports.ops)).await?;
+        let issued = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{}/oauth2/token", ports.data))
+            .form(&[
+                ("grant_type", "client_credentials"),
+                ("client_id", "never-registered"),
+            ])
+            .send()
+            .await?;
+        let status = issued.status().as_u16();
+        let body: serde_json::Value = issued.json().await?;
+        let without_token = get_call(ports.data, None).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((status, body, without_token))
+    };
+
+    let (served, probed) = tokio::join!(Box::pin(node), probing);
+    let (status, body, without_token) = probed?;
+
+    assert!(served.is_ok());
+    assert_eq!(status, 401);
+    assert_eq!(body["error"], "invalid_client");
+    assert_eq!(without_token, Code::Unauthenticated);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
+    let ports = Ports::free()?;
+    let secrets = SecretSource {
+        env_var: &|_| None,
+        read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
+    };
+
+    for (name, extra) in [("top-level", "dev: true\n"), ("auth", "")] {
+        let yaml = if name == "auth" {
+            serve_config(&ports, "").replace("auth:\n", "auth:\n  dev: true\n")
+        } else {
+            serve_config(&ports, extra)
+        };
+        let path = config_file(&format!("serve-dev-key-{name}"), &yaml)?;
+        let cli = serve_cli(&path)?;
+
+        let aborted = Box::pin(serve(&cli, &secrets, std::future::pending())).await;
+
+        let message = aborted.err().map(|abort| abort.to_string());
+        let expected = if name == "auth" {
+            format!("invalid config file `{}`: auth: unknown field `dev`, expected one of client, user, control, authz, cel at line 18 column 3", path.display())
+        } else {
+            format!("invalid config file `{}`: unknown field `dev`, expected one of cluster, node, backend, listeners, control, ops, responders, defaults, caps, groups, tenancy, metadata, auth, registry, quotas, crypto, observability, audit, housekeeping, sdk at line 1 column 1", path.display())
+        };
+        assert_eq!(message, Some(expected), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_permissive_constructors_are_named_nowhere_outside_the_dev_module() -> Ok {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut offenders = Vec::new();
+    let mut directories = vec![sources.clone()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                directories.push(path);
+                continue;
+            }
+            let relative = path.strip_prefix(&sources)?.display().to_string();
+            let is_test = relative.ends_with("_test.rs");
+            if relative.starts_with("dev/") || relative.starts_with("dev\\") || is_test {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)?;
+            for permissive in ["open_to_anyone", "allow_all"] {
+                if text.contains(permissive) {
+                    offenders.push(format!("{relative}: {permissive}"));
+                }
+            }
+        }
+    }
+
+    assert_eq!(offenders, Vec::<String>::new());
+    Ok(())
+}
