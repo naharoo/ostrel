@@ -114,7 +114,7 @@ const TABLE: [(&str, &str, &[&str], bool); 22] = [
     ),
 ];
 
-/// `ostrel_build_info`, which the table lists last.
+/// Always shipped, so it carries no shipped flag and sits outside `TABLE`.
 const BUILD_INFO: (&str, &str, &[&str]) = (
     "ostrel_build_info",
     "gauge",
