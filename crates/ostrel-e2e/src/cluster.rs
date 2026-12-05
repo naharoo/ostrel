@@ -502,6 +502,25 @@ impl Cluster {
         .await
     }
 
+    /// Checks a contract through the control port of `node` as the principal `token` names.
+    pub async fn check_as(
+        &self,
+        node: usize,
+        token: &str,
+        package: &str,
+        descriptor_set: &[u8],
+    ) -> Result<ControlAnswer, ClusterError> {
+        self.control(
+            node,
+            "contracts:check",
+            Some(token),
+            package,
+            descriptor_set,
+            false,
+        )
+        .await
+    }
+
     /// Pushes through `node` and waits until every node serves the revision the push wrote: a node that was
     /// asked to check the same descriptor set has read the cluster's revisions.
     pub async fn push_everywhere(
