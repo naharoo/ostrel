@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::collections::HashMap;
 
 use ostrel_backend::conformance::call_every_method;
-use ostrel_backend::types::{DedupSpec, QuotaCheck, ResolveReason, ResolveTarget, Target};
+use ostrel_backend::types::{DedupRecordState, QuotaCheck, ResolveReason, ResolveTarget, Target};
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::Dispatch;
@@ -13,7 +13,9 @@ use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 
 use super::*;
 use crate::UnsupportedFeature;
-use crate::state::test_support::{create, dispatch_to, new_call};
+use crate::state::test_support::{
+    DEDUP_KEY, DEDUP_SCOPE, create, dispatch_to, idempotent_call, new_call,
+};
 
 /// Replays scripted readings, standing in for a host clock that steps back.
 struct ScriptedClock {
@@ -113,7 +115,6 @@ async fn only_the_methods_beyond_the_core_loop_fail_as_not_implemented_naming_th
     let (backend, _clock) = manual_clock_backend();
     let beyond_the_core_loop = [
         "wait",
-        "dedup_record",
         "grant",
         "stream_state",
         "append",
@@ -239,17 +240,6 @@ async fn admitting_a_call_beyond_the_core_loop_fails_naming_the_unsupported_feat
         call
     };
     let beyond = [
-        (
-            NewCall {
-                dedup: Some(DedupSpec {
-                    scope_hash: [1; 32],
-                    key_hash: [2; 32],
-                    request_hash: [3; 32],
-                }),
-                ..call()
-            },
-            UnsupportedFeature::Dedup,
-        ),
         (
             NewCall {
                 quotas: vec![QuotaCheck::Rate {
@@ -447,4 +437,26 @@ async fn an_unusable_progress_lease_is_an_invalid_argument() {
         matches!(&error, BackendError::Invalid { detail } if detail == "a ttl must be longer than zero"),
         "{error:?}"
     );
+}
+
+#[tokio::test]
+async fn a_dedup_record_is_read_by_its_op_scope_and_key() {
+    let (backend, _clock) = manual_clock_backend();
+    let call = idempotent_call(&create(), ts(5_000_000), 1);
+    backend.admit(call.clone()).await.unwrap();
+
+    let found = backend
+        .dedup_record(&create(), DEDUP_SCOPE, DEDUP_KEY)
+        .await
+        .unwrap();
+    let other_key = backend
+        .dedup_record(&create(), DEDUP_SCOPE, "order-18")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        found.map(|record| (record.call_id, record.state)),
+        Some((call.call_id, DedupRecordState::InFlight))
+    );
+    assert_eq!(other_key, None);
 }

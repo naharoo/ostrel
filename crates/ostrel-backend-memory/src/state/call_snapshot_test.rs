@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{DedupSpec, NewCall, QuotaCheck, RevisionNumber};
+use ostrel_backend::types::{DedupTerms, NewCall, QuotaCheck, RevisionNumber};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -13,7 +13,10 @@ use super::*;
 use crate::MemoryBackendError;
 use crate::error::UnsupportedFeature;
 use crate::state::calls::AdmitCallError;
-use crate::state::test_support::{RESULT_RETENTION_MS, create, new_call, ts};
+use crate::state::test_support::{
+    DEDUP_WINDOW_MS, MAX_CACHED_RESULT_BYTES, RESULT_RETENTION_MS, create, idempotent_call,
+    new_call, ts,
+};
 
 fn call() -> NewCall {
     new_call(&create(), ts(1_000))
@@ -55,6 +58,7 @@ fn a_unicast_at_most_once_call_parses_into_what_the_backend_delivers() {
             stop_grace: None,
             result_retention: Duration::from_millis(RESULT_RETENTION_MS),
             pinned_group: None,
+            dedup: None,
         }
     );
 }
@@ -236,19 +240,15 @@ fn a_broadcast_call_is_unsupported() {
 }
 
 #[test]
-fn a_call_with_a_dedup_spec_is_unsupported() {
-    let call = NewCall {
-        dedup: Some(DedupSpec {
-            scope_hash: [1; 32],
-            key_hash: [2; 32],
-            request_hash: [3; 32],
-        }),
-        ..call()
-    };
+fn a_call_with_a_dedup_spec_parses_with_the_terms_of_its_policy() {
+    let call = idempotent_call(&create(), ts(1_000), 1);
 
     assert_eq!(
-        rejection(&call),
-        unsupported(&call, UnsupportedFeature::Dedup)
+        CallSnapshot::parse(&call).unwrap().dedup,
+        Some(DedupTerms {
+            window: Duration::from_millis(DEDUP_WINDOW_MS),
+            max_cached_result_bytes: MAX_CACHED_RESULT_BYTES,
+        })
     );
 }
 

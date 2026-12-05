@@ -11,6 +11,7 @@ mod claim;
 mod claim_replays;
 mod completion;
 mod contracts;
+mod dedup;
 mod dispatch;
 mod expiry;
 mod layout;

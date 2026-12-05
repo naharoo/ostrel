@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AppErrorBlob, AttemptResult, ClaimId, ClaimRequest, DispatchSpec, Event, EventStream,
-    ExpiryKind, ExpirySubject, NewCall, Registration, SessionId, Target,
+    AppErrorBlob, AttemptResult, ClaimId, ClaimRequest, DedupSpec, DispatchSpec, Event,
+    EventStream, ExpiryKind, ExpirySubject, NewCall, Registration, SessionId, Target,
 };
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, TraceContext};
-use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
 use prost::Message as _;
 
@@ -90,6 +90,31 @@ pub(crate) fn new_call(op: &OpId, deadline: Ts) -> NewCall {
         dedup: None,
         quotas: Vec::new(),
     }
+}
+
+/// The window of every idempotent test call: a thousand milliseconds, that is a million microseconds of test time.
+pub(crate) const DEDUP_WINDOW_MS: u64 = 1_000;
+
+/// The most bytes of result an idempotent test call caches.
+pub(crate) const MAX_CACHED_RESULT_BYTES: u64 = 8;
+
+pub(crate) const DEDUP_SCOPE: &str = "tenant:acme";
+pub(crate) const DEDUP_KEY: &str = "order-17";
+
+/// A call of `op` under [`DEDUP_KEY`] in [`DEDUP_SCOPE`] asking for the request `request`, with the policy of an
+/// op whose results are cached up to [`MAX_CACHED_RESULT_BYTES`] for [`DEDUP_WINDOW_MS`].
+pub(crate) fn idempotent_call(op: &OpId, deadline: Ts, request: u8) -> NewCall {
+    let mut call = new_call(op, deadline);
+    DEDUP_KEY.clone_into(&mut call.record.idempotency_key);
+    DEDUP_SCOPE.clone_into(&mut call.record.scope);
+    call.record.policy.as_mut().unwrap().idempotency = Some(policy_snapshot::Idempotency {
+        source: Some(policy_snapshot::idempotency::Source::KeyHeader(true)),
+        window_ms: DEDUP_WINDOW_MS,
+        scope: String::new(),
+        max_cached_result_bytes: MAX_CACHED_RESULT_BYTES,
+    });
+    call.dedup = Some(DedupSpec::of(DEDUP_SCOPE, DEDUP_KEY, [request; 32]));
+    call
 }
 
 pub(crate) fn dispatch_to(group_name: &str, queue_expires_at: Ts) -> DispatchSpec {
