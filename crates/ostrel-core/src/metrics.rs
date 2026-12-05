@@ -244,11 +244,17 @@ impl Metrics {
     }
 
     /// `entries` due entries of `kind` were claimed by one pass; a pass that claimed none adds nothing.
+    #[expect(
+        clippy::expect_used,
+        reason = "a count of entries held in memory is at most isize::MAX, which a u64 holds"
+    )]
     pub fn reaper_claimed(&self, kind: ExpiryKind, entries: usize) {
-        if let Some(claimed) = u64::try_from(entries).ok().filter(|claimed| *claimed > 0) {
+        if entries > 0 {
             self.reaper_claims
-                .get_or_create(&KindLabels { kind: kind.name() })
-                .inc_by(claimed);
+                .get_or_create(&KindLabels {
+                    kind: expiry_kind_label(kind),
+                })
+                .inc_by(u64::try_from(entries).expect("a usize fits a u64"));
         }
     }
 
@@ -272,9 +278,13 @@ impl Metrics {
         }
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a count of ops held in memory is at most isize::MAX, which an i64 holds"
+    )]
     pub fn set_registry_invalid_ops(&self, count: usize) {
         self.registry_invalid_ops
-            .set(i64::try_from(count).unwrap_or(i64::MAX));
+            .set(i64::try_from(count).expect("a usize count of in-memory ops fits an i64"));
     }
 
     #[expect(
@@ -286,6 +296,22 @@ impl Metrics {
         prometheus_text::encode(&mut exposition, &self.registry)
             .expect("a String takes every write");
         exposition
+    }
+}
+
+fn expiry_kind_label(kind: ExpiryKind) -> &'static str {
+    match kind {
+        ExpiryKind::NodeLease => "node_lease",
+        ExpiryKind::Dispatch => "dispatch",
+        ExpiryKind::AttemptLease => "attempt_lease",
+        ExpiryKind::AttemptTimeout => "attempt_timeout",
+        ExpiryKind::Progress => "progress",
+        ExpiryKind::StopGrace => "stop_grace",
+        ExpiryKind::Queue => "queue",
+        ExpiryKind::Wait => "wait",
+        ExpiryKind::RetryDue => "retry_due",
+        ExpiryKind::CallDeadline => "call_deadline",
+        ExpiryKind::StreamIdle => "stream_idle",
     }
 }
 

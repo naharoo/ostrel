@@ -35,7 +35,7 @@ impl ExpiryKind {
         Self::StreamIdle,
     ];
 
-    /// The stable name of the kind, as used in expiry index keys and the `kind` metric label.
+    /// The stable name of the kind, as used in expiry index keys.
     pub fn name(self) -> &'static str {
         match self {
             Self::NodeLease => "NodeLease",
