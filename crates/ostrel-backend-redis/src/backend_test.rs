@@ -2209,6 +2209,37 @@ async fn an_in_flight_record_whose_call_record_is_missing_is_treated_absent() {
     );
 }
 
+#[tokio::test]
+async fn cancelling_by_the_key_of_a_lost_call_finds_no_call() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let lost = idempotent_sample();
+    backend.admit(lost.clone()).await.unwrap();
+    let _deleted: i64 = redis
+        .admin()
+        .await
+        .del(format!("{PREFIX}call:{}", lost.call_id))
+        .await
+        .unwrap();
+
+    let cancelled = backend
+        .cancel(
+            CallSelector::IdempotencyKey {
+                op: lost.op.clone(),
+                scope: "tenant:acme".to_owned(),
+                key: "order-17".to_owned(),
+            },
+            CancelRequest {
+                reason: "stop".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(cancelled, CancelResult::NotFound);
+}
+
 fn retryable_failure() -> AttemptResult {
     AttemptResult::Failed {
         detail: "boom".to_owned(),
