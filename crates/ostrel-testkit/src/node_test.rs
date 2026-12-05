@@ -26,8 +26,13 @@ use crate::stall::{Stalled, within};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const PATIENCE: Duration = Duration::from_secs(20);
+const DRIVEN_PATIENCE: Duration = Duration::from_secs(40);
 const STEP: Duration = Duration::from_secs(1);
+
+/// Slow enough that the 30 s of the clock's time a call is given last over half a minute of real time, which
+/// the node needs to hand the call to a handler, while the clock still passes the grace of a dispatch that
+/// waits for the watchdog in a few seconds of real time.
+const SLOW_STEP: Duration = Duration::from_millis(200);
 
 /// A warehouse whose `move` starts and never finishes, so that only the node ends the call.
 struct Stuck {
@@ -115,19 +120,19 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
             })
-            .timeout(CallTimeout::try_from(Duration::from_secs(20))?)
+            .timeout(CallTimeout::try_from(Duration::from_secs(30))?)
             .into_future(),
     );
     advancing(
         &clock,
-        STEP,
+        SLOW_STEP,
         "the handler starting",
-        PATIENCE,
+        DRIVEN_PATIENCE,
         started.wait_for(1),
     )
     .await?;
 
-    clock.advance(Duration::from_secs(25))?;
+    clock.advance(Duration::from_secs(35))?;
 
     let ended = within("the call ending", PATIENCE, call).await??;
     let Err(CallError::Ostrel(failure)) = ended else {
@@ -397,7 +402,7 @@ async fn a_call_nobody_serves_ends_no_responders_once_the_dispatch_grace_has_pas
         &clock,
         STEP,
         "the call ending",
-        PATIENCE,
+        DRIVEN_PATIENCE,
         OrdersClient::new(&client)?
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
