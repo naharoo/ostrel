@@ -72,9 +72,12 @@ impl NodeClock {
         let mut ticks = tokio::time::interval_at(Instant::now() + interval, interval);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            ticks.tick().await;
-            if let Err(error) = self.refresh(backend).await {
-                tracing::warn!(%error, "backend time could not be read; keeping the previous offset");
+            let asked_for = next_refresh(&mut ticks).await;
+            match self.refresh(backend).await {
+                Ok(()) => acknowledge(asked_for),
+                Err(error) => {
+                    tracing::warn!(%error, "backend time could not be read; keeping the previous offset");
+                }
             }
         }
     }
@@ -84,6 +87,73 @@ impl NodeClock {
             .offset_micros
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a refresh answers: the request it covers, which only a build with `test-clock` ever makes.
+type Requested = u64;
+
+#[cfg(not(feature = "test-clock"))]
+async fn next_refresh(ticks: &mut tokio::time::Interval) -> Requested {
+    ticks.tick().await;
+    0
+}
+
+#[cfg(feature = "test-clock")]
+async fn next_refresh(ticks: &mut tokio::time::Interval) -> Requested {
+    tokio::select! {
+        _ = ticks.tick() => forced_refresh::requested_so_far(),
+        asked_for = forced_refresh::wait_for_request() => asked_for,
+    }
+}
+
+#[cfg(not(feature = "test-clock"))]
+fn acknowledge(_asked_for: Requested) {}
+
+#[cfg(feature = "test-clock")]
+fn acknowledge(asked_for: Requested) {
+    forced_refresh::acknowledge(asked_for);
+}
+
+/// A process that forces its node clocks to read Backend time at once, and can tell when they have. The
+/// end-to-end harness's own node binary uses it to make a move of its manual clock reach the offset of the
+/// node before the scenario that moved it goes on; `ostrel serve` never calls it.
+#[cfg(feature = "test-clock")]
+pub mod forced_refresh {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use tokio::sync::Notify;
+
+    use super::Requested;
+
+    static REQUESTED: AtomicU64 = AtomicU64::new(0);
+    static REFRESHED: AtomicU64 = AtomicU64::new(0);
+    static WAKE: Notify = Notify::const_new();
+
+    /// Asks the node clock of this process to read Backend time now. The answer is the number of the request,
+    /// which [`refreshed`] reaches once a read that began after it has taken effect.
+    pub fn request() -> u64 {
+        let number = REQUESTED.fetch_add(1, Ordering::SeqCst) + 1;
+        WAKE.notify_one();
+        number
+    }
+
+    /// The number of the last request a successful read of Backend time covered.
+    pub fn refreshed() -> u64 {
+        REFRESHED.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn requested_so_far() -> Requested {
+        REQUESTED.load(Ordering::SeqCst)
+    }
+
+    pub(super) async fn wait_for_request() -> Requested {
+        WAKE.notified().await;
+        requested_so_far()
+    }
+
+    pub(super) fn acknowledge(asked_for: Requested) {
+        REFRESHED.fetch_max(asked_for, Ordering::SeqCst);
     }
 }
 

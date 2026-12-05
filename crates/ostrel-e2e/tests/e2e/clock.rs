@@ -49,7 +49,9 @@ async fn a_call_with_a_long_deadline_ends_deadline_exceeded_once_the_clock_is_ad
     let ending = handle.result();
     tokio::pin!(ending);
     let early = bounded("the call not ending", Duration::from_secs(3), &mut ending).await;
-    cluster.advance_clock(LONG_DEADLINE + Duration::from_secs(1))?;
+    cluster
+        .advance_clock(LONG_DEADLINE + Duration::from_secs(1))
+        .await?;
     let completion = bounded("the call ending", GRACE, ending).await?;
 
     assert!(
@@ -68,7 +70,7 @@ async fn a_call_with_a_long_deadline_ends_deadline_exceeded_once_the_clock_is_ad
 async fn a_cluster_that_did_not_ask_for_a_manual_clock_refuses_to_advance_one() -> Test {
     let cluster = cluster_serving_contracts(1).await?;
 
-    let advanced = cluster.advance_clock(Duration::from_secs(60));
+    let advanced = cluster.advance_clock(Duration::from_secs(60)).await;
 
     assert!(
         matches!(advanced, Err(ClusterError::NoManualClock)),
@@ -87,7 +89,7 @@ async fn a_call_admitted_right_after_an_advance_longer_than_its_timeout_gets_a_d
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
 
-    cluster.advance_clock(CALL_TIMEOUT * 20)?;
+    cluster.advance_clock(CALL_TIMEOUT * 20).await?;
     let handle = accepted(&caller, issue_call("o-after-advance", CALL_TIMEOUT)?).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -108,7 +110,9 @@ async fn a_deadline_computed_before_an_advance_expires_right_after_it_and_one_co
         .event("the handler starting", &format!("started {held}"), GRACE)
         .await?;
 
-    cluster.advance_clock(CALL_TIMEOUT + Duration::from_secs(1))?;
+    cluster
+        .advance_clock(CALL_TIMEOUT + Duration::from_secs(1))
+        .await?;
     let after = accepted(&caller, issue_call("o-after", CALL_TIMEOUT)?).await?;
     let expired = bounded("the first call ending", GRACE, before.result()).await?;
     let served = bounded("the second call ending", GRACE, after.result()).await?;

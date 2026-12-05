@@ -74,10 +74,12 @@ async fn a_result_that_arrives_just_before_the_deadline_ends_the_call_ok_and_the
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    cluster.advance_clock(FIVE_SECONDS_BEFORE_THE_DEADLINE)?;
+    cluster
+        .advance_clock(FIVE_SECONDS_BEFORE_THE_DEADLINE)
+        .await?;
     responder.release("held").await?;
     let completion = bounded("the result", GRACE, handle.result()).await?;
-    cluster.advance_clock(Duration::from_secs(10))?;
+    cluster.advance_clock(Duration::from_secs(10)).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
     let status = until("the call read back", GRACE + CLOCK_REFRESH, || async {
@@ -106,7 +108,9 @@ async fn a_result_that_arrives_after_the_deadline_is_recorded_as_the_outcome_and
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    cluster.advance_clock(CALL_TIMEOUT + Duration::from_secs(1))?;
+    cluster
+        .advance_clock(CALL_TIMEOUT + Duration::from_secs(1))
+        .await?;
     let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
     responder.release("held").await?;
     responder
@@ -159,7 +163,7 @@ async fn a_party_that_attached_with_a_shorter_deadline_gets_deadline_exceeded_wh
         return Err("the call that was still running had ended".into());
     };
 
-    cluster.advance_clock(Duration::from_secs(61))?;
+    cluster.advance_clock(Duration::from_secs(61)).await?;
     let joined_ending = bounded(
         "the attachment's deadline",
         GRACE + CLOCK_REFRESH,
@@ -200,7 +204,7 @@ async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_w
     let mut heartbeats = through_relay.count(Rpc::Session, Direction::ToNode, "Heartbeat")?;
 
     for _step in 0..STEPS {
-        cluster.advance_clock(STEP)?;
+        cluster.advance_clock(STEP).await?;
         heartbeats = through_relay
             .until_count(
                 "a heartbeat of the responder after the clock moved",

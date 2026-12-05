@@ -256,6 +256,11 @@ impl Node {
         })
     }
 
+    /// The process id of the node, until it has exited.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     /// Whether the node process is still running.
     pub fn is_running(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))

@@ -1,6 +1,6 @@
 # 0096. The end-to-end harness: a manual clock, typed config, and the frames a scenario writes
 
-- Status: Accepted. Amends [0094](0094-the-end-to-end-harness-node-processes-on-redis-in-one-test-binary.md)
+- Status: Accepted. Amends [0094](0094-the-end-to-end-harness-node-processes-on-redis-in-one-test-binary.md). Amended by [0110](0110-an-advance-of-the-manual-clock-reaches-every-node-before-the-harness-returns.md)
 - Date: 2026-12-05
 
 ## Context

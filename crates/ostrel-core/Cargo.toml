@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Lets a process force every node clock in it to read Backend time at once, for the end-to-end harness's own
+# node binary. Nothing in a node calls it.
+test-clock = ["tokio/sync"]
+
 [dependencies]
 bytes = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
