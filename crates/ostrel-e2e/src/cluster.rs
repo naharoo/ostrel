@@ -15,20 +15,17 @@ use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
+use crate::config_options::ADMIN_SUBJECT;
 use crate::issuer::{Issuer, IssuerError};
 use crate::node::{Launch, Node, StartError};
 use crate::node_config::{
     CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
-    signing_keys,
 };
 use crate::ports::Ports;
 use crate::redis::{Redis, RedisUnavailable};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
 use crate::wait::{GRACE, Stalled, until};
-
-/// The subject of the control tokens a cluster signs for its tests.
-const ADMIN_SUBJECT: &str = "e2e-admin";
 
 /// What a cluster is made of.
 #[derive(Debug, Clone)]
@@ -373,7 +370,7 @@ async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
         .arg(&path)
         .arg("migrate")
         .env(REDIS_URL_VAR, &launch.redis_url)
-        .env(SIGNING_KEYS_VAR, signing_keys())
+        .env(SIGNING_KEYS_VAR, launch.extra.options.signing_keys_json())
         .stdin(Stdio::null())
         .output()
         .await?;

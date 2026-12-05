@@ -1,4 +1,601 @@
 //! The options a scenario sets on the config of a cluster, without writing YAML.
+//!
+//! The defaults are the cluster every test has always started: one client with a secret, one active signing
+//! key, every call and serve allowed, and one control principal that every valid token reaches as admin.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use ostrel_auth::client::{
+    ClientSecret, KeygenError, SigningKeyStatus, TokenSigningAlgorithm, generate_signing_key,
+    hash_client_secret,
+};
+use serde_json::{Value, json};
+
+use crate::node_config::{CLIENT_ID, CLIENT_SECRET, CLIENT_SECRET_HASH, Timing};
+
+/// The subject of the control tokens a cluster signs for its tests. It always holds the admin role.
+pub const ADMIN_SUBJECT: &str = "e2e-admin";
+
+const P256_D: &str = "vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc";
+const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
+const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
+const FIRST_KEY_ID: &str = "sk-1";
+
+/// Why the options a scenario asked for do not make a cluster.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OptionsError {
+    #[error("the secret of client `{client}` is empty")]
+    EmptyClientSecret { client: String },
+    #[error("the secret of client `{client}` cannot be hashed")]
+    SecretNotHashed { client: String },
+    #[error("a cluster with no client has nobody to call it")]
+    NoClients,
+    #[error("client `{client}` is listed twice")]
+    DuplicateClient { client: String },
+    #[error("client `{client}` has no secret and is not federated, so it cannot authenticate")]
+    ClientWithoutMethod { client: String },
+    #[error("client `{client}` is federated, and the cluster trusts no federated issuer")]
+    FederatedClientWithoutFederation { client: String },
+    #[error("no client lists the federation `{federation}`")]
+    FederationWithoutClient { federation: String },
+    #[error("the federation `{federation}` names no issuer yet: bind it to one first")]
+    FederationNotBound { federation: String },
+    #[error("the authz rule `{rule}` is empty")]
+    EmptyAuthzRule { rule: &'static str },
+    #[error("a token that lives no time at all cannot be used")]
+    ZeroTokenTtl,
+    #[error("the signing key cannot be generated: {0}")]
+    KeyNotGenerated(KeygenError),
+    #[error("no signing key is active, so nothing signs")]
+    NoActiveSigningKey,
+    #[error("more than one signing key is active")]
+    SeveralActiveSigningKeys,
+    #[error("the signing key `{kid}` is listed twice")]
+    DuplicateSigningKey { kid: String },
+    #[error("the control principal `{subject}` is listed twice")]
+    DuplicateControlPrincipal { subject: String },
+    #[error("the cluster's own admin cannot hold a lesser role: its pushes would be refused")]
+    AdminDemoted,
+    #[error("the limit `{limit}` is zero, which no payload fits")]
+    ZeroLimit { limit: &'static str },
+    #[error(
+        "a heartbeat every {heartbeat_interval:?} is more than a third of a lease of {lease_ttl:?}"
+    )]
+    HeartbeatTooLong {
+        heartbeat_interval: Duration,
+        lease_ttl: Duration,
+    },
+    #[error("the interval `{name}` is zero")]
+    ZeroInterval { name: &'static str },
+}
+
+/// A client of the registry, and how it authenticates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientSpec {
+    pub id: String,
+    /// The secret, which a scenario hands the SDK; the config holds only its hash.
+    pub secret: Option<String>,
+    pub secret_hash: Option<String>,
+    /// Whether the client authenticates with an assertion of the federated issuer.
+    pub federated: bool,
+}
+
+impl ClientSpec {
+    /// A client that authenticates with `secret`, whose argon2id hash the config carries.
+    pub fn with_secret(id: &str, secret: &str) -> Result<Self, OptionsError> {
+        if secret.is_empty() {
+            return Err(OptionsError::EmptyClientSecret {
+                client: id.to_owned(),
+            });
+        }
+        let hash =
+            hash_client_secret(&ClientSecret::new(secret.to_owned())).map_err(|_unhashable| {
+                OptionsError::SecretNotHashed {
+                    client: id.to_owned(),
+                }
+            })?;
+        Ok(Self {
+            id: id.to_owned(),
+            secret: Some(secret.to_owned()),
+            secret_hash: Some(hash.to_string()),
+            federated: false,
+        })
+    }
+
+    /// A client that authenticates with an assertion of the federated issuer, and with nothing else.
+    pub fn federated(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            secret: None,
+            secret_hash: None,
+            federated: true,
+        }
+    }
+
+    fn registered() -> Self {
+        Self {
+            id: CLIENT_ID.to_owned(),
+            secret: Some(CLIENT_SECRET.to_owned()),
+            secret_hash: Some(CLIENT_SECRET_HASH.to_owned()),
+            federated: false,
+        }
+    }
+}
+
+/// The CEL rules that decide who may call, serve and cancel the ops whose contract sets none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Authz {
+    pub call: String,
+    pub serve: String,
+    /// Unset leaves the rule the config defaults to.
+    pub cancel: Option<String>,
+}
+
+impl Default for Authz {
+    fn default() -> Self {
+        Self {
+            call: "true".to_owned(),
+            serve: "true".to_owned(),
+            cancel: None,
+        }
+    }
+}
+
+impl Authz {
+    /// A rule that holds for the clients named and for nobody else.
+    pub fn clients_only(ids: &[&str]) -> String {
+        format!(
+            "client.id in [{}]",
+            ids.iter()
+                .map(|id| cel_string(id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
+/// Whether a signing key signs tokens, or only verifies those a key before it signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyStatus {
+    Active,
+    VerifyOnly,
+}
+
+impl KeyStatus {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::VerifyOnly => "verify_only",
+        }
+    }
+}
+
+/// A key of the signing keys document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SigningKey {
+    pub kid: String,
+    pub status: KeyStatus,
+    jwk: Value,
+}
+
+impl SigningKey {
+    /// The key every cluster signs with.
+    pub fn first(status: KeyStatus) -> Self {
+        Self {
+            kid: FIRST_KEY_ID.to_owned(),
+            status,
+            jwk: json!({"kty": "EC", "crv": "P-256", "x": P256_X, "y": P256_Y, "d": P256_D}),
+        }
+    }
+
+    /// A key of its own, made when it is asked for.
+    pub fn generated(status: KeyStatus) -> Result<Self, OptionsError> {
+        let made = generate_signing_key(
+            TokenSigningAlgorithm::Es256,
+            match status {
+                KeyStatus::Active => SigningKeyStatus::Active,
+                KeyStatus::VerifyOnly => SigningKeyStatus::VerifyOnly,
+            },
+        )
+        .map_err(OptionsError::KeyNotGenerated)?;
+        let entry: Value = serde_json::from_str(&made.to_json()).unwrap_or(Value::Null);
+        Ok(Self {
+            kid: made.kid().to_owned(),
+            status,
+            jwk: entry.get("jwk").cloned().unwrap_or(Value::Null),
+        })
+    }
+
+    #[must_use]
+    pub fn with_status(&self, status: KeyStatus) -> Self {
+        Self {
+            status,
+            ..self.clone()
+        }
+    }
+
+    /// The entry of the document: a key that only verifies carries its public part alone.
+    fn entry(&self) -> Value {
+        let mut jwk = self.jwk.clone();
+        if self.status == KeyStatus::VerifyOnly
+            && let Some(members) = jwk.as_object_mut()
+        {
+            members.remove("d");
+        }
+        json!({"kid": self.kid, "status": self.status.name(), "jwk": jwk})
+    }
+}
+
+/// An external issuer of client assertions the cluster trusts, which maps the subject of an assertion to a
+/// client id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Federation {
+    pub name: String,
+    pub audience: String,
+    issuer: String,
+    jwks_uri: String,
+}
+
+impl Federation {
+    pub fn of(name: &str, audience: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            audience: audience.to_owned(),
+            issuer: String::new(),
+            jwks_uri: String::new(),
+        }
+    }
+
+    /// Names the issuer, which a cluster starts for it and learns the address of only then.
+    pub fn bind(&mut self, issuer: &str, jwks_uri: &str) {
+        issuer.clone_into(&mut self.issuer);
+        jwks_uri.clone_into(&mut self.jwks_uri);
+    }
+
+    fn is_bound(&self) -> bool {
+        !self.issuer.is_empty() && !self.jwks_uri.is_empty()
+    }
+}
+
+/// What a principal of the control port may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlRole {
+    Viewer,
+    Operator,
+    Admin,
+}
+
+/// A subject of control tokens, and the role it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlPrincipal {
+    pub subject: String,
+    pub role: ControlRole,
+}
+
+impl ControlPrincipal {
+    pub fn new(subject: &str, role: ControlRole) -> Self {
+        Self {
+            subject: subject.to_owned(),
+            role,
+        }
+    }
+}
+
+/// The payload limits every op of the cluster gets, in bytes. Unset leaves the config's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Limits {
+    pub max_request_bytes: Option<u64>,
+    pub max_response_bytes: Option<u64>,
+}
+
+/// What a scenario sets on the config of a cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigOptions {
+    pub clients: Vec<ClientSpec>,
+    pub authz: Authz,
+    pub token_ttl: Option<Duration>,
+    pub signing_keys: Vec<SigningKey>,
+    pub federation: Option<Federation>,
+    /// Principals besides the cluster's own admin. With none, every valid control token is an admin's.
+    pub control_principals: Vec<ControlPrincipal>,
+    pub limits: Limits,
+}
+
+impl Default for ConfigOptions {
+    fn default() -> Self {
+        Self {
+            clients: vec![ClientSpec::registered()],
+            authz: Authz::default(),
+            token_ttl: None,
+            signing_keys: vec![SigningKey::first(KeyStatus::Active)],
+            federation: None,
+            control_principals: Vec::new(),
+            limits: Limits::default(),
+        }
+    }
+}
+
+impl ConfigOptions {
+    /// Refuses a combination that cannot make a cluster, before any node is started on it.
+    pub fn validate(&self, timing: &Timing) -> Result<(), OptionsError> {
+        self.validate_clients()?;
+        self.validate_authz()?;
+        if self.token_ttl == Some(Duration::ZERO) {
+            return Err(OptionsError::ZeroTokenTtl);
+        }
+        self.validate_signing_keys()?;
+        self.validate_control_principals()?;
+        for (limit, bytes) in [
+            ("max_request_bytes", self.limits.max_request_bytes),
+            ("max_response_bytes", self.limits.max_response_bytes),
+        ] {
+            if bytes == Some(0) {
+                return Err(OptionsError::ZeroLimit { limit });
+            }
+        }
+        validate_timing(timing)
+    }
+
+    fn validate_clients(&self) -> Result<(), OptionsError> {
+        if self.clients.is_empty() {
+            return Err(OptionsError::NoClients);
+        }
+        let mut seen = BTreeSet::new();
+        for client in &self.clients {
+            if !seen.insert(client.id.as_str()) {
+                return Err(OptionsError::DuplicateClient {
+                    client: client.id.clone(),
+                });
+            }
+            if client.secret_hash.is_none() && !client.federated {
+                return Err(OptionsError::ClientWithoutMethod {
+                    client: client.id.clone(),
+                });
+            }
+        }
+        match &self.federation {
+            Some(federation) if !federation.is_bound() => Err(OptionsError::FederationNotBound {
+                federation: federation.name.clone(),
+            }),
+            Some(federation) if !self.clients.iter().any(|client| client.federated) => {
+                Err(OptionsError::FederationWithoutClient {
+                    federation: federation.name.clone(),
+                })
+            }
+            Some(_federation) => Ok(()),
+            None => self
+                .clients
+                .iter()
+                .find(|client| client.federated)
+                .map_or(Ok(()), |client| {
+                    Err(OptionsError::FederatedClientWithoutFederation {
+                        client: client.id.clone(),
+                    })
+                }),
+        }
+    }
+
+    fn validate_authz(&self) -> Result<(), OptionsError> {
+        for (rule, text) in [
+            ("call", Some(&self.authz.call)),
+            ("serve", Some(&self.authz.serve)),
+            ("cancel", self.authz.cancel.as_ref()),
+        ] {
+            if text.is_some_and(String::is_empty) {
+                return Err(OptionsError::EmptyAuthzRule { rule });
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_signing_keys(&self) -> Result<(), OptionsError> {
+        let mut seen = BTreeSet::new();
+        for key in &self.signing_keys {
+            if !seen.insert(key.kid.as_str()) {
+                return Err(OptionsError::DuplicateSigningKey {
+                    kid: key.kid.clone(),
+                });
+            }
+        }
+        match self
+            .signing_keys
+            .iter()
+            .filter(|key| key.status == KeyStatus::Active)
+            .count()
+        {
+            0 => Err(OptionsError::NoActiveSigningKey),
+            1 => Ok(()),
+            _several => Err(OptionsError::SeveralActiveSigningKeys),
+        }
+    }
+
+    fn validate_control_principals(&self) -> Result<(), OptionsError> {
+        let mut seen = BTreeSet::new();
+        for principal in &self.control_principals {
+            if !seen.insert(principal.subject.as_str()) {
+                return Err(OptionsError::DuplicateControlPrincipal {
+                    subject: principal.subject.clone(),
+                });
+            }
+            if principal.subject == ADMIN_SUBJECT && principal.role != ControlRole::Admin {
+                return Err(OptionsError::AdminDemoted);
+            }
+        }
+        Ok(())
+    }
+
+    /// The signing keys document every node of the cluster reads.
+    pub fn signing_keys_json(&self) -> String {
+        json!({"keys": self.signing_keys.iter().map(SigningKey::entry).collect::<Vec<_>>()})
+            .to_string()
+    }
+
+    /// The lines of `auth.client` after its `issuer`, indented as they sit in the file.
+    pub(crate) fn client_lines(&self, signing_keys_env: &str) -> String {
+        let mut yaml = String::new();
+        if let Some(ttl) = self.token_ttl {
+            push_line(&mut yaml, 4, &format!("token_ttl: {}ms", ttl.as_millis()));
+        }
+        push_line(
+            &mut yaml,
+            4,
+            &format!("signing_keys_env: {signing_keys_env}"),
+        );
+        if let Some(federation) = &self.federation {
+            push_line(&mut yaml, 4, "federation:");
+            push_line(&mut yaml, 6, &format!("- name: {}", federation.name));
+            push_line(&mut yaml, 8, &format!("issuer: {}", federation.issuer));
+            push_line(&mut yaml, 8, &format!("jwks_uri: {}", federation.jwks_uri));
+            push_line(&mut yaml, 8, &format!("audience: {}", federation.audience));
+            push_line(&mut yaml, 8, "client_id: claims.sub");
+        }
+        push_line(&mut yaml, 4, "clients:");
+        for client in &self.clients {
+            push_line(&mut yaml, 6, &format!("- id: {}", client.id));
+            push_line(&mut yaml, 8, "methods:");
+            if client.federated
+                && let Some(federation) = &self.federation
+            {
+                push_line(&mut yaml, 10, &format!("federation: [{}]", federation.name));
+            }
+            if let Some(hash) = &client.secret_hash {
+                push_line(&mut yaml, 10, "client_secret:");
+                push_line(&mut yaml, 12, &format!("hash: '{hash}'"));
+            }
+        }
+        yaml
+    }
+
+    /// The lines of `auth.control.roles`.
+    pub(crate) fn role_lines(&self) -> String {
+        let mut yaml = String::new();
+        if self.control_principals.is_empty() {
+            push_line(&mut yaml, 6, "admin: 'true'");
+            return yaml;
+        }
+        for (role, name) in [
+            (ControlRole::Admin, "admin"),
+            (ControlRole::Operator, "operator"),
+            (ControlRole::Viewer, "viewer"),
+        ] {
+            let mut subjects: Vec<&str> = Vec::new();
+            if role == ControlRole::Admin {
+                subjects.push(ADMIN_SUBJECT);
+            }
+            subjects.extend(
+                self.control_principals
+                    .iter()
+                    .filter(|principal| principal.role == role)
+                    .map(|principal| principal.subject.as_str()),
+            );
+            if !subjects.is_empty() {
+                let rule = format!(
+                    "control.subject in [{}]",
+                    subjects
+                        .iter()
+                        .map(|subject| cel_string(subject))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                push_line(&mut yaml, 6, &format!("{name}: {}", yaml_string(&rule)));
+            }
+        }
+        yaml
+    }
+
+    /// The lines of `auth.authz`.
+    pub(crate) fn authz_lines(&self) -> String {
+        let mut yaml = String::new();
+        push_line(
+            &mut yaml,
+            4,
+            &format!("default_call: {}", yaml_string(&self.authz.call)),
+        );
+        push_line(
+            &mut yaml,
+            4,
+            &format!("default_serve: {}", yaml_string(&self.authz.serve)),
+        );
+        if let Some(cancel) = &self.authz.cancel {
+            push_line(
+                &mut yaml,
+                4,
+                &format!("default_cancel: {}", yaml_string(cancel)),
+            );
+        }
+        yaml
+    }
+
+    /// The `defaults` section the payload limits are in, or nothing when no limit is set.
+    pub(crate) fn defaults_section(&self) -> String {
+        let limits = [
+            ("max_request_bytes", self.limits.max_request_bytes),
+            ("max_response_bytes", self.limits.max_response_bytes),
+        ];
+        if limits.iter().all(|(_name, bytes)| bytes.is_none()) {
+            return String::new();
+        }
+        let mut yaml = String::from("defaults:\n  op_policy:\n");
+        for (name, bytes) in limits {
+            if let Some(bytes) = bytes {
+                push_line(&mut yaml, 4, &format!("{name}: {bytes}"));
+            }
+        }
+        yaml
+    }
+}
+
+fn validate_timing(timing: &Timing) -> Result<(), OptionsError> {
+    let intervals = [
+        ("heartbeat_interval", Some(timing.heartbeat_interval)),
+        ("lease_ttl", Some(timing.lease_ttl)),
+        ("reaper_interval", Some(timing.reaper_interval)),
+        ("poll_interval", Some(timing.poll_interval)),
+        (
+            "contracts_poll_interval",
+            Some(timing.contracts_poll_interval),
+        ),
+        ("sweep_interval", Some(timing.sweep_interval)),
+        (
+            "invoke_keepalive_interval",
+            Some(timing.invoke_keepalive_interval),
+        ),
+        ("wait_recheck_interval", timing.wait_recheck_interval),
+    ];
+    for (name, interval) in intervals {
+        if interval == Some(Duration::ZERO) {
+            return Err(OptionsError::ZeroInterval { name });
+        }
+    }
+    let heartbeats_fit_in_lease = timing
+        .heartbeat_interval
+        .checked_mul(3)
+        .is_some_and(|heartbeats| heartbeats <= timing.lease_ttl);
+    if heartbeats_fit_in_lease {
+        Ok(())
+    } else {
+        Err(OptionsError::HeartbeatTooLong {
+            heartbeat_interval: timing.heartbeat_interval,
+            lease_ttl: timing.lease_ttl,
+        })
+    }
+}
+
+fn push_line(yaml: &mut String, indent: usize, line: &str) {
+    drop(writeln!(yaml, "{:indent$}{line}", ""));
+}
+
+/// A CEL string literal.
+fn cel_string(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// A YAML single-quoted scalar.
+fn yaml_string(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
 
 #[cfg(test)]
 #[path = "config_options_test.rs"]
