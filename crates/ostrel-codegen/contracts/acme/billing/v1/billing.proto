@@ -1,0 +1,18 @@
+// A second example contract, so that a responder serving two protobuf packages is compiled against the
+// sdk it calls. It is generated with the same generator as the contract of the golden stub.
+
+syntax = "proto3";
+
+package acme.billing.v1;
+
+message IssueRequest {
+  string order_id = 1;
+}
+
+message Invoice {
+  string number = 1;
+}
+
+service Invoices {
+  rpc Issue(IssueRequest) returns (Invoice);
+}
