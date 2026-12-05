@@ -20,9 +20,13 @@
 
 ## Consequences
 
-- An attempt end that is not yet wired to the rule still ends final: no `Next::RetryAt` or `Next::StopAndRetryAt` is produced, no node reaps `RetryDue`, `avoid_session` is never set and `supported_semantics` keeps refusing retries. The rule is tested and ready for those.
+- A result a responder reports (a retryable declared error, or a failure), a lost lease whose redeliveries are used up, an unclaimed invocation and a pre-claim failure of the dispatch each ask `attempt_end::next_after` for their continuation, which reads the call's record: only the running current attempt of a call with no pending outcome and no cancel is retried, and any other attempt ends only itself. A response, a final declared error and an acknowledged cancel are never retried.
+- The jitter of those retries is drawn from `BackoffDraw::UNIFORM` inside `next_after`; the draw is a parameter only of the pure rule. A test of a retry time therefore uses a policy without jitter, and the jitter bounds are pinned on the rule.
+- Reading the call and Backend time costs a Backend call at the end of an attempt, which is made only when the call's policy snapshot allows a second attempt; every other call ends as before.
+- A node reaps `RetryDue`: it dispatches the attempt the call is on through the one dispatch rule, with `avoid_session` set to the Session of the previous attempt when the policy prefers another responder, and a retry that finds no usable group goes through the rule again, which ends the call with its last outcome when the attempts are used up. A reaper that finds the call moved on acknowledges the entry.
+- Retries are no longer refused: `supported_semantics` allows `max_attempts` above one, and the port's `UnsupportedFeature::Retries`, which no adapter raised any more, is removed.
+- Not wired yet: `Next::StopAndRetryAt` (attempt timeouts), a retry that prefers another group (only `avoid_session` is set), the admission retry and the first-wins table are left, as the milestone's rows say.
 - A lost lease costs one read of the call that the Backend's own transition could have saved; it is the price of keeping the Backend free of policy.
-- The fall-through from exhausted redeliveries to the retry rule is `Next::Final` until the rule is wired.
 
 ## Alternatives considered
 
