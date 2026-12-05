@@ -549,3 +549,30 @@ async fn the_attempts_a_heartbeat_ack_says_are_gone_are_forgotten_whichever_sess
         Some(Vec::new())
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_that_shuts_down_with_attempts_it_cannot_deliver_gives_up_when_its_drain_timeout_passes()
+ {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running =
+        running(serving(&node, handlers(vec![gated(&gate)])).drain_timeout(Duration::from_secs(5)));
+    let mut first = node.session().await;
+    first.established().await;
+    first.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
+    first.fail(Status::unavailable("the node died")).await;
+    for _ in 0..20 {
+        node.refuses(Status::unavailable("the node is down"));
+    }
+    settled().await;
+    let asked = Instant::now();
+
+    running.shut_down();
+    let ended = tokio::time::timeout(Duration::from_secs(60), running.ended())
+        .await
+        .expect("a responder that cannot reach its node gives up at its drain timeout");
+
+    assert_eq!(ended, Ok(()));
+    assert_eq!(asked.elapsed(), Duration::from_secs(5));
+}
