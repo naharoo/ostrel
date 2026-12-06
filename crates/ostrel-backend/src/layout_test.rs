@@ -57,7 +57,10 @@ fn a_node_of_the_previous_layout_is_refused_by_a_cluster_at_this_one() {
             supported: 1
         })
     );
-    assert_eq!(check_layout_for(LAYOUT_VERSION, Some(LAYOUT_VERSION)), Ok(()));
+    assert_eq!(
+        check_layout_for(LAYOUT_VERSION, Some(LAYOUT_VERSION)),
+        Ok(())
+    );
 }
 
 #[test]

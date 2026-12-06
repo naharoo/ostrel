@@ -27,7 +27,8 @@ pub(crate) fn check_migration_target(to: u32) -> Result<(), BackendError> {
     }
 }
 
-/// What a migration to `to` achieved, given the layout it found (`None` when it wrote `to` itself).
+/// What a migration to `to` achieved, given the layout it found (`None` when it wrote `to` itself). The previous
+/// layout stores nothing in a shape the next cannot read, so its only migration is writing the version.
 pub(crate) fn migration_outcome(previous: Option<u32>, to: u32) -> Result<(), BackendError> {
     let Some(previous) = previous else {
         return Ok(());
@@ -39,7 +40,7 @@ pub(crate) fn migration_outcome(previous: Option<u32>, to: u32) -> Result<(), Ba
                 "the backend layout {previous} is newer than layout {to}; a migration never downgrades"
             ),
         }),
-        Ordering::Less => Err(RedisBackendError::NoMigrationPath { from: previous, to }.into()),
+        Ordering::Less => Ok(()),
     }
 }
 

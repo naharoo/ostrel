@@ -3,8 +3,9 @@
 use std::cmp::Ordering;
 
 /// The data layout this release reads and writes, whatever Backend holds it. A node of layout N must keep working while nodes of layout
-/// N−1 still run, or refuse to start with a clear message.
-pub const LAYOUT_VERSION: u32 = 1;
+/// N−1 still run, or refuse to start with a clear message. Layout 2 stores nothing in a shape layout 1 cannot read, but a node of layout 1
+/// mishandles the calls of layout 2 nodes (retries, waiting, Broadcast, progress), so it must refuse to start on a cluster at layout 2.
+pub const LAYOUT_VERSION: u32 = 2;
 
 /// Why a node must not start on the Backend's current layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -23,19 +24,20 @@ pub enum LayoutCheckError {
 
 /// Whether a node may start on a Backend whose layout version is `found`.
 pub fn check_layout(found: Option<u32>) -> Result<(), LayoutCheckError> {
+    check_layout_for(LAYOUT_VERSION, found)
+}
+
+fn check_layout_for(supported: u32, found: Option<u32>) -> Result<(), LayoutCheckError> {
     let Some(found) = found else {
         return Err(LayoutCheckError::NotMigrated);
     };
-    match found.cmp(&LAYOUT_VERSION) {
+    match found.cmp(&supported) {
         Ordering::Less => Err(LayoutCheckError::Older {
             found,
-            required: LAYOUT_VERSION,
+            required: supported,
         }),
         Ordering::Equal => Ok(()),
-        Ordering::Greater => Err(LayoutCheckError::Newer {
-            found,
-            supported: LAYOUT_VERSION,
-        }),
+        Ordering::Greater => Err(LayoutCheckError::Newer { found, supported }),
     }
 }
 

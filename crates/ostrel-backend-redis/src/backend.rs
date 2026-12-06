@@ -177,7 +177,7 @@ impl Backend for RedisBackend {
             .run_script(
                 ScriptName::Migrate,
                 &[self.keys.layout()],
-                &ScriptArgs::new().text(to),
+                &ScriptArgs::new().text(to).text(to - 1),
             )
             .await?;
         let previous = previous.as_deref().map(parse_layout).transpose()?;

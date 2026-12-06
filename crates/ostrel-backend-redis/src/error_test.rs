@@ -180,10 +180,6 @@ fn adapter_failures_say_what_went_wrong() {
         "the stored backend layout \"x\" is not a layout version"
     );
     assert_eq!(
-        RedisBackendError::NoMigrationPath { from: 1, to: 2 }.to_string(),
-        "no migration leads from layout 1 to layout 2"
-    );
-    assert_eq!(
         RedisBackendError::TimeOutOfRange { unix_micros: -1 }.to_string(),
         "Redis time -1 µs is outside the backend time range"
     );

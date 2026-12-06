@@ -44,7 +44,7 @@ async fn call_meta_and_contract_methods(backend: &dyn Backend, s: &Samples) -> V
     vec![
         outcome("now", backend.now().await),
         outcome("layout_version", backend.layout_version().await),
-        outcome("migrate", backend.migrate(1).await),
+        outcome("migrate", backend.migrate(2).await),
         outcome(
             "put_revision",
             backend.put_revision(s.revision_write(), Seq::ZERO).await,

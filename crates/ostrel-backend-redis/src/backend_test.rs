@@ -242,7 +242,10 @@ async fn migrate_raises_the_previous_layout_and_keeps_every_other_key() {
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
     assert_eq!(backend.layout_version().await.unwrap(), Some(2));
-    assert_eq!(check_layout(backend.layout_version().await.unwrap()), Ok(()));
+    assert_eq!(
+        check_layout(backend.layout_version().await.unwrap()),
+        Ok(())
+    );
     let record: String = admin.get("test:call:c1").await.unwrap();
     assert_eq!(record, "a record of the previous layout");
 }
