@@ -1098,16 +1098,6 @@ fn two_refusals_are_equal_only_when_they_hold_the_same_thing() {
         ResultRefused::SchemaUnavailable { call_id: other }
     );
     assert_ne!(
-        ResultRefused::NotYetSupported {
-            call_id,
-            feature: UnsupportedFeature::Streams
-        },
-        ResultRefused::NotYetSupported {
-            call_id,
-            feature: UnsupportedFeature::Broadcast
-        }
-    );
-    assert_ne!(
         backend(),
         backend(),
         "a Backend error carries a cause no other error shares"

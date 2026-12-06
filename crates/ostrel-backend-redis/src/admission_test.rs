@@ -9,7 +9,7 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use prost::Message as _;
 
 use super::*;
-use crate::error::UnsupportedFeature;
+use crate::error::RedisBackendError;
 use crate::test_support::{sample_call, ts};
 use crate::ttl::{MAX_EXACT_INTEGER, TtlError};
 
@@ -573,21 +573,6 @@ fn a_call_id_admitted_as_another_call_is_a_conflict() {
     assert_eq!(
         detail(error),
         format!("call {call_id} is already admitted as another call")
-    );
-}
-
-#[test]
-fn an_unsupported_feature_is_an_internal_error_naming_it() {
-    let error = BackendError::from(AdmissionError::Record(CallRecordError::Unsupported {
-        call_id: CallId::generate(),
-        feature: UnsupportedFeature::Broadcast,
-    }));
-
-    assert_eq!(
-        internal(&error),
-        &RedisBackendError::Unsupported {
-            feature: UnsupportedFeature::Broadcast
-        }
     );
 }
 

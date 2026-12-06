@@ -2,7 +2,7 @@
 
 use ostrel_backend::types::{
     AttemptRecord, AttemptResult, BranchRecord, CallRecord, Completion, Next, RevisionNumber,
-    SessionId, UnsupportedFeature,
+    SessionId,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
@@ -56,11 +56,6 @@ pub enum ResultRefused {
     /// The node holds no revision that says what a valid result of this call looks like.
     #[error("this node cannot check a result of call {call_id} against its contract")]
     SchemaUnavailable { call_id: CallId },
-    #[error("call {call_id} needs {feature}, which the core loop does not support yet")]
-    NotYetSupported {
-        call_id: CallId,
-        feature: UnsupportedFeature,
-    },
     #[error(transparent)]
     Unreadable(UnreadableRecord),
 }
@@ -90,7 +85,6 @@ impl ResultRefused {
             Self::UnknownAttempt
             | Self::AlreadyCompleted
             | Self::Backend(_)
-            | Self::NotYetSupported { .. }
             | Self::Unreadable(_) => ResultAck::FINAL,
         }
     }
@@ -107,16 +101,6 @@ impl PartialEq for ResultRefused {
                 Self::SchemaUnavailable { call_id: ours },
                 Self::SchemaUnavailable { call_id: theirs },
             ) => ours == theirs,
-            (
-                Self::NotYetSupported {
-                    call_id: ours,
-                    feature: our_feature,
-                },
-                Self::NotYetSupported {
-                    call_id: theirs,
-                    feature: their_feature,
-                },
-            ) => ours == theirs && our_feature == their_feature,
             (Self::Unreadable(ours), Self::Unreadable(theirs)) => ours == theirs,
             _ => false,
         }

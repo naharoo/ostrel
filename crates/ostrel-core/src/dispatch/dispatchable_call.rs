@@ -2,7 +2,7 @@
 
 use ostrel_backend::types::{
     BranchRecord, CallRecord, CallState, CollectRule, GroupLimits, GroupLimitsError, SessionId,
-    UnsupportedFeature, pinned_group,
+    pinned_group,
 };
 use ostrel_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupName, GroupNameError, OpId, OpIdError, Ts,
@@ -76,11 +76,6 @@ pub struct DispatchableCall {
 /// Why a call's attempt cannot be dispatched.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotDispatchable {
-    #[error("call {call_id} needs {feature}, which the core loop does not support yet")]
-    Unsupported {
-        call_id: CallId,
-        feature: UnsupportedFeature,
-    },
     #[error("the record of call {call_id} names op {named:?}, which is not an op id: {error}")]
     OpNotAnOpId {
         call_id: CallId,

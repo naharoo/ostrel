@@ -6,9 +6,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, CallFilter, CallRecord, CallRecordError, CallState, CallSummary, CollectRule,
-    Cursor, DispatchSpec, Invocation, Moved, NewCall, Page, Paged, QueueGroup, StoredResult,
-    Target, check_time_range,
+    AttemptRecord, CallFilter, CallRecord, CallState, CallSummary, CollectRule, Cursor,
+    DispatchSpec, Invocation, Moved, NewCall, Page, Paged, QueueGroup, StoredResult, Target,
+    check_time_range,
 };
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -21,7 +21,6 @@ use super::queues::QueuedInvocation;
 use super::stored::{Seen, Stored};
 use super::stored_call::StoredCall;
 use super::sweep::{batch_size, count};
-use crate::error::MemoryBackendError;
 
 /// Call records with their branches and attempts: a unicast call is a call of one branch, a Broadcast one of a
 /// branch per group.
@@ -51,9 +50,6 @@ impl From<AdmitCallError> for BackendError {
             AdmitCallError::Reused { .. } => Self::Conflict {
                 detail: error.to_string(),
             },
-            AdmitCallError::Snapshot(CallRecordError::Unsupported { feature, .. }) => {
-                MemoryBackendError::Unsupported { feature }.into()
-            }
             AdmitCallError::Snapshot(error) => error.into(),
         }
     }
