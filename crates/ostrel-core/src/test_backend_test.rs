@@ -2934,6 +2934,36 @@ async fn the_fake_makes_a_call_wait_and_dispatches_a_waiting_call_to_the_unassig
     );
 }
 
+#[tokio::test]
+async fn the_fake_ends_the_wait_of_a_call_that_backs_off_as_the_adapters_do() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    let until = Ts::try_from(backend_now().unix_micros() + 2_000_000).unwrap();
+    backend.wait(&call.call_id, until, None).await.unwrap();
+    clock.advance(Duration::from_secs(3)).unwrap();
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
+
+    let transition = backend
+        .resolve(unclaimed_failure(call.call_id, 1, Next::RetryAt(retry_at)))
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(transition, Transition::Applied(_)),
+        "{transition:?}"
+    );
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Backoff));
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(call.call_id)),
+        None,
+        "a call that left waiting has no wait entry"
+    );
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    assert_eq!(record.wait_until, None);
+}
+
 fn failed_with_a_retry(attempt: &AttemptRef, retry_at: Ts) -> (AttemptRef, AttemptResult, Next) {
     (
         attempt.clone(),
