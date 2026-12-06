@@ -519,9 +519,9 @@ async fn an_admission_the_backend_contradicts_ends_the_call_internal() {
     fixture
         .backend
         .script_admits(vec![crate::test_backend::AdmitReply::Answer(
-            Admission::Throttled {
-                quota: "per-tenant".to_owned(),
-                retry_after: Duration::from_secs(1),
+            Admission::Admitted {
+                call_id: CallId::generate(),
+                made: Made::New,
             },
         )]);
 
@@ -534,6 +534,81 @@ async fn an_admission_the_backend_contradicts_ends_the_call_internal() {
     assert_eq!(outcome.code, i32::from(OutcomeCode::Internal));
     assert_eq!(outcome.executed, i32::from(Executed::Unknown));
     assert!(outcome.call_id.starts_with("c_"));
+}
+
+fn throttle(retry_after: Duration) -> crate::test_backend::AdmitReply {
+    crate::test_backend::AdmitReply::Answer(Admission::Throttled {
+        quota: "per-tenant".to_owned(),
+        retry_after,
+    })
+}
+
+#[tokio::test]
+async fn a_throttled_admission_of_an_op_that_does_not_retry_it_ends_the_call_throttled() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([throttle(Duration::from_secs(1))]);
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Throttled.into(),
+            executed: Executed::No.into(),
+            detail: "the quota per-tenant is used up".to_owned(),
+            retry_after: Some(prost_types::Duration {
+                seconds: 1,
+                nanos: 0
+            }),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(fixture.backend.admitted(), Vec::new());
+    assert_eq!(fixture.backend.take_calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_throttled_admission_of_an_op_that_retries_it_is_admitted_after_the_retry_after() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    fixture.backend.script_admits([
+        throttle(Duration::from_secs(3)),
+        throttle(Duration::from_secs(2)),
+    ]);
+    let started = tokio::time::Instant::now();
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.backend.admitted().len(), 1);
+    assert_eq!(fixture.backend.admitted()[0].0.call_id, admitted.call_id);
+    assert!(started.elapsed() >= Duration::from_secs(5));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_op_that_retries_unavailable_is_admitted_after_more_than_three_unexecuted_tries() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::NotExecuted; 6]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.backend.admitted().len(), 1);
+    assert_eq!(fixture.backend.admitted()[0].0.call_id, admitted.call_id);
+    assert_eq!(fixture.backend.take_calls().len(), 7);
 }
 
 #[tokio::test]

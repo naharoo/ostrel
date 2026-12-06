@@ -122,6 +122,9 @@ service Orders {
   }
   rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
   rpc Reporting(CreateOrder) returns (Order) { option (ostrel.op) = { progress_interval: "5s" }; }
+  rpc Persistent(CreateOrder) returns (Order) {
+    option (ostrel.op) = { retry: { retry_on: [THROTTLED, UNAVAILABLE] } };
+  }
 }
 "#;
 

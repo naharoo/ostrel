@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ostrel_auth::authz::Denial;
 use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
@@ -288,6 +290,27 @@ fn an_unexecuted_admission_ends_the_call_unavailable_without_a_call_id() {
             code: OutcomeCode::Unavailable.into(),
             executed: Executed::No.into(),
             detail: "the backend is unavailable".to_owned(),
+            ..Outcome::default()
+        }
+    );
+}
+
+#[test]
+fn a_throttled_admission_ends_the_call_throttled_with_its_retry_after_and_no_call_id() {
+    assert_eq!(
+        AdmissionError::Throttled {
+            quota: "per-tenant".to_owned(),
+            retry_after: Duration::from_millis(1500),
+        }
+        .outcome(),
+        Outcome {
+            code: OutcomeCode::Throttled.into(),
+            executed: Executed::No.into(),
+            detail: "the quota per-tenant is used up".to_owned(),
+            retry_after: Some(prost_types::Duration {
+                seconds: 1,
+                nanos: 500_000_000
+            }),
             ..Outcome::default()
         }
     );
