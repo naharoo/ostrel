@@ -72,7 +72,7 @@ pub enum Rejection {
     /// A quota that applies to the call cannot be enforced as written.
     QuotaDefinition(QuotaDefinitionError),
     QuotaKeyUnresolved(EvaluationError),
-    /// The Backend, or a node's own share of a quota, could not admit the call as it is.
+    /// A node's own share of a quota cannot be enforced as the quota is defined.
     AdmissionInvalid(String),
     DeadlineUnrepresentable,
 }
@@ -254,6 +254,10 @@ pub enum AdmissionError {
     BackendAmbiguous { call_id: CallId },
     #[error("the backend contradicted the admission")]
     BackendContradicted { call_id: CallId },
+    /// The Backend found the admission invalid, which the node built from values it validated: nothing was
+    /// admitted, and the caller is shown nothing of why.
+    #[error("the backend found the admission invalid")]
+    BackendRefused,
     /// Another request holds the key; `call_id` is the call it was made for.
     #[error("the idempotency key is held by call {call_id} for another request")]
     IdempotencyConflict { call_id: CallId },
@@ -323,6 +327,12 @@ impl AdmissionError {
                 executed: Executed::Unknown.into(),
                 detail: "internal error".to_owned(),
                 call_id: call_id.to_string(),
+                ..Outcome::default()
+            },
+            Self::BackendRefused => Outcome {
+                code: OutcomeCode::Internal.into(),
+                executed: Executed::No.into(),
+                detail: "internal error".to_owned(),
                 ..Outcome::default()
             },
             Self::IdempotencyConflict { call_id } => Outcome {

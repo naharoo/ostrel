@@ -351,7 +351,7 @@ pub struct LocalQuotas {
 impl LocalQuotas {
     /// Admits `call` in the Backend once the node's own quotas have room for it. A call a local quota refuses
     /// is answered as the Backend answers a throttled one and never reaches it, and a share the node cannot
-    /// enforce is `Invalid`. What the node took is given back where the Backend did not keep the call: all of
+    /// enforce is its own error. What the node took is given back where the Backend did not keep the call: all of
     /// it for a call that was throttled or provably not admitted, the slots only for a call that attached to
     /// another or conflicted, since it still spent its rate. A call whose admission may have run keeps what it
     /// took, for its resend to find, until its deadline has passed.
@@ -361,24 +361,23 @@ impl LocalQuotas {
         clock: &NodeClock,
         quotas: &[AppliedQuota],
         call: NewCall,
-    ) -> Result<Admission, BackendError> {
+    ) -> Result<Admission, LocalAdmitError> {
         let local: Vec<&AppliedQuota> = local_quotas(quotas).collect();
         if local.is_empty() {
-            return backend.admit(call).await;
+            return Ok(backend.admit(call).await?);
         }
         let nodes = self.live_nodes(backend, clock).await;
         let demand: Vec<LocalDemand> = local
             .iter()
             .map(|quota| demand_of(quota, nodes))
-            .collect::<Result<_, _>>()
-            .map_err(|unenforceable| BackendError::Invalid {
-                detail: unenforceable.to_string(),
-            })?;
+            .collect::<Result<_, _>>()?;
         self.prune_slots_at_their_limit(backend, &demand).await;
         let now = clock
             .backend_now()
-            .map_err(|source| BackendError::NotExecuted {
-                source: Box::new(source),
+            .map_err(|source| {
+                LocalAdmitError::Backend(BackendError::NotExecuted {
+                    source: Box::new(source),
+                })
             })?;
         let call_id = call.call_id;
         let reserved = self
@@ -400,7 +399,7 @@ impl LocalQuotas {
             Err(_may_have_run) => {}
         }
         drop(state);
-        answer
+        Ok(answer?)
     }
 
     /// The number of live nodes as this node last read it, read again once ten seconds have passed or when the
@@ -456,9 +455,19 @@ impl LocalQuotas {
     }
 }
 
+/// Why a node did not admit a call: its own share of a quota cannot be enforced, which is the quota's
+/// definition and not the Backend's doing, or the Backend failed.
+#[derive(Debug, thiserror::Error)]
+pub enum LocalAdmitError {
+    #[error(transparent)]
+    ShareUnenforceable(#[from] ShareUnenforceable),
+    #[error(transparent)]
+    Backend(#[from] BackendError),
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("the share of quota `{quota}` cannot be enforced: {error}")]
-struct ShareUnenforceable {
+pub struct ShareUnenforceable {
     quota: String,
     error: ostrel_backend::types::QuotaTermsError,
 }

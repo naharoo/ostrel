@@ -482,7 +482,11 @@ fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
         AdmitFailure::Throttled { quota, retry_after } => {
             AdmissionError::Throttled { quota, retry_after }
         }
-        AdmitFailure::Invalid { detail } => Rejection::AdmissionInvalid(detail).into(),
+        AdmitFailure::ShareUnenforceable { detail } => Rejection::AdmissionInvalid(detail).into(),
+        AdmitFailure::Invalid { detail } => {
+            tracing::error!(%call_id, %detail, "the Backend found an admission the node built invalid");
+            AdmissionError::BackendRefused
+        }
         AdmitFailure::Ambiguous => AdmissionError::BackendAmbiguous { call_id },
         AdmitFailure::Contradicted(_) => AdmissionError::BackendContradicted { call_id },
     }

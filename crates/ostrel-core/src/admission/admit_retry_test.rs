@@ -250,7 +250,7 @@ async fn a_conflict_is_not_retried_and_leaves_the_call_ambiguous() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_admission_the_backend_rejects_as_invalid_is_not_retried_whatever_the_policy_and_says_why()
+async fn an_admission_the_backend_rejects_as_invalid_is_not_retried_whatever_the_policy_and_keeps_the_backends_text_for_the_log()
  {
     let backend = FakeBackend::new(backend_clock());
     let mut call = new_call();

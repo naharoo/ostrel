@@ -13,6 +13,8 @@ use ostrel_proto::ostrel::RetryOn;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 use tokio::time::Instant;
 
+use crate::quotas::local::LocalAdmitError;
+
 /// The shortest a retry ever waits, so a node never spins against a Backend that answers at once.
 pub const BACKOFF_FLOOR: Duration = Duration::from_millis(50);
 
@@ -106,9 +108,11 @@ pub enum AdmitFailure {
         quota: String,
         retry_after: Duration,
     },
-    /// The Backend, or this node for its own share of a quota, rejected the admission as invalid: it never ran,
-    /// and sending it again changes nothing.
+    /// The Backend rejected the admission as invalid: it never ran, and sending it again changes nothing. What
+    /// the node built contradicts itself, so the detail is for the node's log only.
     Invalid { detail: String },
+    /// This node cannot enforce its own share of a quota as the policy defines it: the admission never ran.
+    ShareUnenforceable { detail: String },
     /// The Backend answered with something else than this call's admission.
     Contradicted(Admission),
 }
@@ -123,7 +127,13 @@ pub async fn admit_with_retries(
     budget: AdmitRetryBudget,
     until_deadline: Duration,
 ) -> Result<AdmitAnswer, AdmitFailure> {
-    admit_through(|call| backend.admit(call), call, budget, until_deadline).await
+    admit_through(
+        |call| async { backend.admit(call).await.map_err(LocalAdmitError::Backend) },
+        call,
+        budget,
+        until_deadline,
+    )
+    .await
 }
 
 /// [`admit_with_retries`] for an admission that is more than one Backend call: `attempt` is run for every
@@ -136,7 +146,7 @@ pub async fn admit_through<F, Attempt>(
 ) -> Result<AdmitAnswer, AdmitFailure>
 where
     F: Fn(NewCall) -> Attempt,
-    Attempt: Future<Output = Result<Admission, BackendError>>,
+    Attempt: Future<Output = Result<Admission, LocalAdmitError>>,
 {
     let started = Instant::now();
     let mut tries = 0_u32;
@@ -177,10 +187,15 @@ where
                 wait
             }
             Ok(Ok(admission)) => return Err(AdmitFailure::Contradicted(admission)),
-            Ok(Err(BackendError::Invalid { detail })) => {
+            Ok(Err(LocalAdmitError::ShareUnenforceable(unenforceable))) => {
+                return Err(AdmitFailure::ShareUnenforceable {
+                    detail: unenforceable.to_string(),
+                });
+            }
+            Ok(Err(LocalAdmitError::Backend(BackendError::Invalid { detail }))) => {
                 return Err(AdmitFailure::Invalid { detail });
             }
-            Ok(Err(error)) => {
+            Ok(Err(LocalAdmitError::Backend(error))) => {
                 if !error.proves_not_executed() {
                     every_try_proved_not_executed = false;
                 }

@@ -654,13 +654,13 @@ fn a_call(node: &Node) -> NewCall {
     new_call(CallSettings::default(), node.clock.backend_now().unwrap())
 }
 
-async fn admit(node: &Node, quotas: &[AppliedQuota]) -> Result<Admission, BackendError> {
+async fn admit(node: &Node, quotas: &[AppliedQuota]) -> Result<Admission, LocalAdmitError> {
     node.quotas
         .admit(&node.backend, &node.clock, quotas, a_call(node))
         .await
 }
 
-fn admitted(admission: &Result<Admission, BackendError>) -> bool {
+fn admitted(admission: &Result<Admission, LocalAdmitError>) -> bool {
     matches!(admission, Ok(Admission::Admitted { .. }))
 }
 
@@ -668,7 +668,7 @@ fn throttled(quota: &str, retry_after: Duration) -> (String, Duration) {
     (quota.to_owned(), retry_after)
 }
 
-fn throttle_of(answer: &Result<Admission, BackendError>) -> Option<(String, Duration)> {
+fn throttle_of(answer: &Result<Admission, LocalAdmitError>) -> Option<(String, Duration)> {
     match answer {
         Ok(Admission::Throttled { quota, retry_after }) => Some((quota.clone(), *retry_after)),
         _ => None,
@@ -975,7 +975,7 @@ async fn a_call_the_backend_proves_it_never_admitted_gives_back_its_rate() {
     let next = admit(&node, &quotas).await;
 
     assert!(
-        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        matches!(failed, Err(LocalAdmitError::Backend(BackendError::NotExecuted { .. }))),
         "{failed:?}"
     );
     assert!(admitted(&next), "{next:?}");
@@ -992,7 +992,7 @@ async fn a_call_whose_admission_may_have_run_keeps_its_rate() {
     let next = admit(&node, &quotas).await;
 
     assert!(
-        matches!(ambiguous, Err(BackendError::Ambiguous { .. })),
+        matches!(ambiguous, Err(LocalAdmitError::Backend(BackendError::Ambiguous { .. }))),
         "{ambiguous:?}"
     );
     assert_eq!(
@@ -1062,7 +1062,7 @@ async fn a_call_the_backend_proves_it_never_admitted_gives_back_what_the_local_q
     let next = admit(&node, &quotas).await;
 
     assert!(
-        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        matches!(failed, Err(LocalAdmitError::Backend(BackendError::NotExecuted { .. }))),
         "{failed:?}"
     );
     assert!(admitted(&next), "{next:?}");
@@ -1079,7 +1079,7 @@ async fn a_call_whose_admission_may_have_run_keeps_its_slot() {
     let next = admit(&node, &quotas).await;
 
     assert!(
-        matches!(ambiguous, Err(BackendError::Ambiguous { .. })),
+        matches!(ambiguous, Err(LocalAdmitError::Backend(BackendError::Ambiguous { .. }))),
         "{ambiguous:?}"
     );
     assert_eq!(
@@ -1222,7 +1222,7 @@ async fn a_call_resent_after_an_answer_that_was_lost_takes_its_local_rate_once()
     let one_too_many = admit(&node, &quotas).await;
 
     assert!(
-        matches!(lost, Err(BackendError::Ambiguous { .. })),
+        matches!(lost, Err(LocalAdmitError::Backend(BackendError::Ambiguous { .. }))),
         "{lost:?}"
     );
     assert_eq!(
@@ -1330,11 +1330,11 @@ async fn a_share_that_cannot_be_enforced_is_invalid_and_consumes_nothing() {
     let answer = admit(&node, &quotas).await;
     let after = admit(&node, &[local_slots("per-client", "orders-app", 1)]).await;
 
-    let Err(BackendError::Invalid { detail }) = answer else {
-        panic!("a share that cannot be enforced is invalid: {answer:?}");
+    let Err(LocalAdmitError::ShareUnenforceable(unenforceable)) = answer else {
+        panic!("a share that cannot be enforced is its own error: {answer:?}");
     };
     assert_eq!(
-        detail,
+        unenforceable.to_string(),
         "the share of quota `per-tenant` cannot be enforced: a burst at this rate spans more than a year"
     );
     assert!(admitted(&after), "{after:?}");
