@@ -1,6 +1,7 @@
 //! Why a call was rejected, and the outcome the caller gets.
 
 use std::fmt;
+use std::time::Duration;
 
 use ostrel_auth::authz::Denial;
 use ostrel_auth::cel::{CompileError, EvaluationError};
@@ -227,6 +228,11 @@ pub enum AdmissionError {
     Rejected(Rejection),
     #[error("the backend is unavailable")]
     Unavailable,
+    #[error("the quota {quota} is used up")]
+    Throttled {
+        quota: String,
+        retry_after: Duration,
+    },
     #[error("the backend did not confirm the admission")]
     BackendAmbiguous { call_id: CallId },
     #[error("the backend contradicted the admission")]
@@ -277,6 +283,13 @@ impl AdmissionError {
                 code: OutcomeCode::Unavailable.into(),
                 executed: Executed::No.into(),
                 detail: "the backend is unavailable".to_owned(),
+                ..Outcome::default()
+            },
+            Self::Throttled { quota, retry_after } => Outcome {
+                code: OutcomeCode::Throttled.into(),
+                executed: Executed::No.into(),
+                detail: format!("the quota {quota} is used up"),
+                retry_after: prost_types::Duration::try_from(*retry_after).ok(),
                 ..Outcome::default()
             },
             Self::BackendAmbiguous { call_id } => Outcome {

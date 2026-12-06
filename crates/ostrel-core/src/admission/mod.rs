@@ -32,7 +32,9 @@ use prost::Message as _;
 use prost_reflect::DynamicMessage;
 use tokio::time::Instant;
 
-use crate::admission::admit_retry::{ADMIT_TRIES, AdmitAnswer, AdmitFailure, AdmitRetryBudget};
+use crate::admission::admit_retry::{
+    ADMIT_TRIES, AdmitAnswer, AdmitFailure, AdmitRetryBudget, AdmitRetryOn,
+};
 use crate::admission::caller::{Caller, CallerAuth, identify_caller};
 use crate::admission::caller_options::{
     CallOptions, TightenedPolicy, match_target_group, milliseconds, tighten_caller_options,
@@ -241,7 +243,8 @@ impl<'a> AdmissionPipeline<'a> {
             &selection,
             claim.as_ref(),
         );
-        let budget = AdmitRetryBudget::new(ADMIT_TRIES, tightened.timeout);
+        let budget = AdmitRetryBudget::new(ADMIT_TRIES, tightened.timeout)
+            .retrying_on(AdmitRetryOn::of_snapshot(snapshot.retry.as_ref()));
         let answer = match admit_retry::admit_with_retries(
             self.backend,
             &new_call,
@@ -252,6 +255,9 @@ impl<'a> AdmissionPipeline<'a> {
         {
             Ok(answer) => answer,
             Err(AdmitFailure::Unavailable) => return Err(AdmissionError::Unavailable),
+            Err(AdmitFailure::Throttled { quota, retry_after }) => {
+                return Err(AdmissionError::Throttled { quota, retry_after });
+            }
             Err(AdmitFailure::Ambiguous) => {
                 return Err(AdmissionError::BackendAmbiguous { call_id });
             }
