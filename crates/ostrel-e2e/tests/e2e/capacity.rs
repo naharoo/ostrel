@@ -16,7 +16,7 @@ use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptRef, CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
-    RejectReason as WireReason, Welcome, session_server_frame,
+    Register, RejectReason as WireReason, Welcome, session_server_frame,
 };
 use ostrel_sdk::{CallHandle, Client};
 
@@ -70,12 +70,15 @@ async fn cluster_of(options: ClusterOptions) -> Result<Cluster, Box<dyn Error>> 
 async fn registered_without_credit(
     cluster: &Cluster,
     group: &str,
+    capacity: u32,
 ) -> Result<(Session, String, Welcome), Box<dyn Error>> {
     let (mut session, welcome) =
         crate::session::open_with_welcome(&cluster.raw_client(0).await?).await?;
-    let Answer::Registered(registered) =
-        register(&mut session, billing_registration("raw", group)).await?
-    else {
+    let registration = Register {
+        capacity,
+        ..billing_registration("raw", group)
+    };
+    let Answer::Registered(registered) = register(&mut session, registration).await? else {
         return Err("the registration was refused".into());
     };
     let written = heartbeat_acked(&mut session).await?;
@@ -107,7 +110,7 @@ async fn invocation(session: &mut Session) -> Result<AttemptRef, Box<dyn Error>>
 async fn a_call_whose_group_advertises_no_credit_ends_overloaded_after_the_claim_grace_and_not_before()
 -> Test {
     let cluster = cluster_of(capacity(None)?).await?;
-    let (_session, _reg_id, _welcome) = registered_without_credit(&cluster, "raw").await?;
+    let (_session, _reg_id, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
     let caller = cluster.client(0).await?;
     let (_handle, call_id) = call_of(&cluster, &caller, "no-credit").await?;
 
@@ -132,7 +135,7 @@ async fn a_call_whose_group_advertises_no_credit_ends_overloaded_after_the_claim
 async fn a_credit_that_frees_up_before_the_claim_grace_ends_is_claimed_by_the_call_that_waited_for_it()
 -> Test {
     let cluster = cluster_of(capacity(None)?).await?;
-    let (mut session, reg_id, _welcome) = registered_without_credit(&cluster, "raw").await?;
+    let (mut session, reg_id, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
     let caller = cluster.client(0).await?;
     let (handle, _call_id) = call_of(&cluster, &caller, "freed-up").await?;
     cluster.advance_clock(UNDER_THE_GRACE).await?;
@@ -152,7 +155,7 @@ async fn a_credit_that_frees_up_before_the_claim_grace_ends_is_claimed_by_the_ca
 #[tokio::test(flavor = "multi_thread")]
 async fn a_registration_whose_lease_ended_is_not_selected_for_a_call() -> Test {
     let cluster = cluster_of(capacity(None)?).await?;
-    let (mut session, reg_id, _welcome) = registered_without_credit(&cluster, "raw").await?;
+    let (mut session, reg_id, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
     grant_credits(&mut session, &reg_id, 1).await?;
     let written = heartbeat_acked(&mut session).await?;
     assert_eq!(written, Vec::new(), "no call exists to be given yet");
@@ -216,10 +219,46 @@ async fn a_group_limit_of_one_runs_the_second_call_only_once_the_first_has_ended
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_group_is_at_its_limit_ends_overloaded_after_the_claim_grace_though_a_credit_is_free()
+-> Test {
+    let cluster = cluster_of(capacity(Some(1))?).await?;
+    let (mut session, reg_id, _welcome) = registered_without_credit(&cluster, "raw", 2).await?;
+    grant_credits(&mut session, &reg_id, 2).await?;
+    let caller = cluster.client(0).await?;
+    let running = accepted(&caller, issue_call("running", LONGEST_CALL)?).await?;
+    let held = invocation(&mut session).await?;
+    let (_waiting, call_id) = call_of(&cluster, &caller, "over-the-limit").await?;
+
+    let given_at_the_limit = heartbeat_acked(&mut session).await?;
+    cluster.advance_clock(UNDER_THE_GRACE).await?;
+    cluster.until_reapers_passed(ExpiryKind::Queue).await?;
+    let before = recorded(&cluster, 0, call_id).await?;
+    cluster.advance_clock(PAST_THE_GRACE).await?;
+    until_in(&cluster, 0, call_id, WireState::Completed).await?;
+    let ended = recorded(&cluster, 0, call_id).await?;
+    session.send(result_frame(&held, "INV-running")).await?;
+
+    assert_eq!(given_at_the_limit, Vec::new());
+    assert_eq!((before.state(), before.outcome), (WireState::Queued, None));
+    let outcome = outcome_of(&ended)?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Overloaded, WireExecuted::No, "")
+    );
+    assert_eq!(outcome.attempts, 1);
+    assert_eq!(
+        invoice_of(bounded("the result", GRACE, running.result()).await?)?,
+        "INV-running",
+        "the call that held the place was not disturbed"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_resume_that_names_another_clients_registration_is_refused_and_the_owner_keeps_serving()
 -> Test {
     let cluster = cluster_of(capacity(None)?).await?;
-    let (mut owner, reg_id, welcome) = registered_without_credit(&cluster, "raw").await?;
+    let (mut owner, reg_id, welcome) = registered_without_credit(&cluster, "raw", 1).await?;
     let stranger = cluster.raw_client_as(0, OTHER_CLIENT).await?;
     let mut stolen = billing_registration("stolen", "raw");
     stolen.reg_id.clone_from(&reg_id);
