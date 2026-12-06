@@ -288,7 +288,7 @@ async fn a_retry_after_that_is_honoured_is_admitted_and_before_it_is_over_the_ca
     let first = ended(&caller, moved("h0")?, WHOLE).await?;
     let spent = ended(&caller, moved("h1")?, WHOLE).await?;
 
-    cluster.advance_clock(EARLY).await?;
+    cluster.advance_clock_renewing(EARLY, MOVE, 1).await?;
     let before_it_is_over = ended(&caller, moved("h2")?, REST).await?;
     cluster.advance_clock(REST).await?;
     let when_it_is_over = ended(&caller, moved("h3")?, WHOLE).await?;

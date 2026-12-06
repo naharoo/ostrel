@@ -235,7 +235,9 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
         .await?;
     let serving = cluster.responder(0, "warehouse", 1)?;
 
-    cluster.advance_clock(PAST_THE_INTERVAL).await?;
+    cluster
+        .advance_clock_renewing(PAST_THE_INTERVAL, Orders::CREATE, 2)
+        .await?;
     stalled
         .event(
             "the first attempt told to stop",
@@ -417,7 +419,9 @@ async fn a_responder_that_reports_progress_is_not_stopped_though_it_outlives_the
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    cluster.advance_clock(UNDER_THE_INTERVAL).await?;
+    cluster
+        .advance_clock_renewing(UNDER_THE_INTERVAL, Orders::CREATE, 1)
+        .await?;
     cluster.until_reapers_passed(ExpiryKind::Progress).await?;
     responder.release("report").await?;
     let reported = until("the report reaching the call", GRACE, || async {

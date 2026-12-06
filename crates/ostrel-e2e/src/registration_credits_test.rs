@@ -148,17 +148,3 @@ fn the_leases_are_renewed_once_every_listed_registration_ends_at_or_after_the_fl
     assert!(!renewed(&[], 5_000, 1));
     assert!(renewed(&[], 5_000, 0));
 }
-
-#[test]
-fn the_time_of_redis_is_read_from_its_seconds_and_microseconds() {
-    assert_eq!(parse_time("1780000000\n123456\n"), Some(1_780_000_000_123_456));
-    assert_eq!(parse_time("5\n7"), Some(5_000_007));
-}
-
-#[test]
-fn something_that_is_not_the_time_of_redis_is_refused() {
-    assert_eq!(parse_time(""), None);
-    assert_eq!(parse_time("5\n"), None);
-    assert_eq!(parse_time("five\n7\n"), None);
-    assert_eq!(parse_time("5\n1000000\n"), None, "a second holds under a million microseconds");
-}

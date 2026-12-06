@@ -129,7 +129,9 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
         .await?;
     let serving = cluster.responder(0, "warehouse", 1)?;
 
-    cluster.advance_clock(PAST_THE_ATTEMPT_TIMEOUT).await?;
+    cluster
+        .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::CREATE, 2)
+        .await?;
     stalled
         .event(
             "the first attempt told to stop",
@@ -181,7 +183,9 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
         .event("the first attempt starting", &started, GRACE)
         .await?;
 
-    cluster.advance_clock(PAST_THE_ATTEMPT_TIMEOUT).await?;
+    cluster
+        .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::CREATE, 1)
+        .await?;
     responder
         .event(
             "the first attempt told to stop",
@@ -300,7 +304,9 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
     } else {
         (&mut second, &mut first)
     };
-    cluster.advance_clock(PAST_THE_ATTEMPT_TIMEOUT).await?;
+    cluster
+        .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::CREATE, 2)
+        .await?;
     until("the call backing off", GRACE, || async {
         let status = recorded(&cluster, 0, call_id).await.ok()?;
         (status.state() == WireState::Backoff).then_some(())
@@ -309,11 +315,15 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
     let lost_before = attempts_lost(&cluster).await?;
 
     victim.kill().await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    cluster
+        .advance_clock_renewing(FIRST_BACKOFF, Orders::CREATE, 1)
+        .await?;
     survivor
         .event("the retry starting", &started, GRACE)
         .await?;
-    cluster.advance_clock(REST_OF_THE_LEASE).await?;
+    cluster
+        .advance_clock_renewing(REST_OF_THE_LEASE, Orders::CREATE, 1)
+        .await?;
     until("the stopping attempt's end", GRACE, || async {
         (attempts_lost(&cluster).await.ok()? > lost_before).then_some(())
     })

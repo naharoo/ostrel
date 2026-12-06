@@ -26,7 +26,7 @@ use crate::ports::Ports;
 use crate::raw_client::{RawClient, RawError};
 use crate::reaper_passes::{passes_over, sweeps_over};
 use crate::redis::{Redis, RedisUnavailable, Server};
-use crate::registration_credits::served;
+use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
@@ -184,6 +184,56 @@ impl Cluster {
             .await?;
         }
         Ok(())
+    }
+
+    /// Moves the clock by `by` as [`Cluster::advance_clock`] does and answers once `registrations` registrations
+    /// serving `op` hold a lease that ends later than any lease held before the move could. A responder renews its lease by a heartbeat that runs
+    /// on real time, so a scenario that moves the clock by more than a lease in all, between two heartbeats, finds
+    /// the registration lapsed and the call it dispatches next ended `NO_RESPONDERS`.
+    pub async fn advance_clock_renewing(
+        &self,
+        by: Duration,
+        op: &str,
+        registrations: usize,
+    ) -> Result<(), ClusterError> {
+        let before = self.redis.registrations(op).await?;
+        let floor = before
+            .iter()
+            .map(|registration| registration.expires_at)
+            .max()
+            .unwrap_or_default()
+            .saturating_add(u64::try_from(by.as_micros()).unwrap_or(u64::MAX));
+        self.advance_clock(by).await?;
+        let seen = std::sync::Mutex::new(String::new());
+        let waited = until("registrations renewing their lease", GRACE, || async {
+            let listed = self.redis.registrations(op).await.ok()?;
+            *seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = format!("{listed:?}");
+            renewed(&listed, floor, registrations).then_some(())
+        })
+        .await;
+        waited.map_err(|stalled| {
+            let seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ClusterError::Io(std::io::Error::other(format!(
+                "{stalled}; the Backend lists the registrations {seen} for {op}, and {registrations} were to end at {floor} or later"
+            )))
+        })
+    }
+
+    /// The Backend's time in microseconds: the system clock moved by the manual clock's offset, which is what the
+    /// nodes hand the Backend.
+    fn backend_micros(&self) -> Result<u64, ClusterError> {
+        let offset = match &self.clock {
+            Some(clock) => clock.offset()?,
+            None => Duration::ZERO,
+        };
+        let since_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io_error)?;
+        u64::try_from((since_epoch + offset).as_micros()).map_err(io_error)
     }
 
     /// Answers once every running node has two more passes of the reaper of `kind` over than its counter read
@@ -563,8 +613,8 @@ impl Cluster {
         self.until_credits_advertised(Invoices::ISSUE, 1).await
     }
 
-    /// Waits until `registrations` registrations serving `op` are listed in the Backend and one of them advertises
-    /// a credit. A responder that served a call advertises the credits it held at its last heartbeat, which is
+    /// Waits until `registrations` registrations serving `op` are listed in the Backend with a lease that is live
+    /// by its clock, and one of them advertises a credit. A responder that served a call advertises the credits it held at its last heartbeat, which is
     /// zero when that heartbeat followed its claim and not yet the grant that gives the credit back, and a
     /// dispatch of a call that asked for no wait ends `OVERLOADED` against that zero. No caller can tell the two states apart, so a
     /// scenario that depends on a responder of one credit waits here after the call that used it and before the
@@ -576,11 +626,13 @@ impl Cluster {
     ) -> Result<(), ClusterError> {
         let seen = std::sync::Mutex::new(String::new());
         let advertised = until("registrations advertising a credit", GRACE, || async {
-            let credits = self.redis.advertised_credits(op).await;
+            let listed = self.redis.registrations(op).await;
+            let now = self.backend_micros().ok()?;
             *seen
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = format!("{credits:?}");
-            served(&credits.ok()?, registrations).then_some(())
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                format!("{listed:?} at {now}");
+            served(&listed.ok()?, registrations, now).then_some(())
         })
         .await;
         advertised.map_err(|stalled| {
@@ -588,7 +640,7 @@ impl Cluster {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             ClusterError::Io(std::io::Error::other(format!(
-                "{stalled}; the Backend lists the credits {seen} for {op}, and {registrations} registrations were to be listed, one advertising a credit"
+                "{stalled}; the Backend lists the registrations {seen} for {op}, and {registrations} live registrations were to be listed, one advertising a credit"
             )))
         })
     }
