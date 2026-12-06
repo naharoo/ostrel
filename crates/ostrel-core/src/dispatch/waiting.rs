@@ -167,7 +167,7 @@ impl Dispatcher<'_> {
         now: Ts,
     ) -> Result<Dispatched, DispatchError> {
         let outcome = PreClaimOutcome::NoResponders;
-        let next = if call.retries_allowed() && !matches!(call.plan(), DispatchPlan::Broadcast(_)) {
+        let next = if call.retries_allowed() {
             next_after(
                 record,
                 &call.branch(),

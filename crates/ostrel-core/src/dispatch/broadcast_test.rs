@@ -421,7 +421,7 @@ async fn the_retry_of_a_broadcast_that_found_no_group_takes_the_snapshot_again_a
         .await
         .expect("the retry is dispatched");
 
-    let queue_expires_at = retry_at_after(fixture.admitted_at().await, 1 + 5);
+    let queue_expires_at = retry_at_after(fixture.admitted_at().await, 5);
     assert_eq!(
         dispatched,
         Dispatched::Broadcast {
@@ -446,19 +446,52 @@ async fn the_retry_of_a_broadcast_that_found_no_group_takes_the_snapshot_again_a
 
 #[tokio::test]
 async fn the_retry_of_a_broadcast_never_waits_again_and_goes_through_the_retry_rule() {
-    let (fixture, entry) = backed_off_with(
-        |policy| {
-            retrying_no_responders(policy);
-            policy.wait_for_responder_ms = 10_000;
-        },
-        Vec::new(),
-    )
+    let fixture = admitted(|policy| {
+        retrying_no_responders(policy);
+        policy.wait_for_responder_ms = 10_000;
+    })
     .await;
-    let now = fixture.admitted_at().await + 1_000_000;
+    fixture.members(Vec::new());
+    fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast waits");
+    let wait_entry = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(fixture.call_id))
+        .expect("a waiting call has a Wait entry")
+        .0;
+    fixture
+        .time
+        .advance(Duration::from_secs(10))
+        .expect("the test instant is valid");
+    fixture
+        .dispatcher()
+        .wait_due(&wait_entry, fixture.call_id)
+        .await
+        .expect("the wait is over and the Broadcast backs off");
+    let retry_entry = fixture
+        .backend
+        .expiry_entry(
+            ExpiryKind::RetryDue,
+            &ExpirySubject::Branch {
+                call_id: fixture.call_id,
+                branch: Branch::Unicast,
+            },
+        )
+        .expect("a backed off Broadcast has a RetryDue entry")
+        .0;
+    fixture
+        .time
+        .advance(Duration::from_secs(1))
+        .expect("the test instant is valid");
+    let now = fixture.admitted_at().await + 11_000_000;
+    fixture.backend.take_calls();
 
     let dispatched = fixture
         .dispatcher()
-        .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+        .retry_due(&retry_entry, fixture.call_id, &Branch::Unicast)
         .await
         .expect("the retry is dispatched");
 

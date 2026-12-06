@@ -330,13 +330,13 @@ fn plan_of(
         (DispatchPlan::Broadcast(_), Some(Branch::Group(group))) => {
             Ok(DispatchPlan::Branch(group.clone()))
         }
-        (DispatchPlan::Unicast, Some(named @ Branch::Group(_)))
-        | (DispatchPlan::Broadcast(_), Some(named @ Branch::Unicast)) => Err(no_such(named)),
+        (DispatchPlan::Unicast, Some(named @ Branch::Group(_))) => Err(no_such(named)),
         (plan, _) => Ok(plan),
     }
 }
 
-/// The branch of the record the plan dispatches an attempt of; a Broadcast has none before its dispatch.
+/// The branch of the record the plan dispatches an attempt of. A Broadcast that is not dispatched yet is the one
+/// Unicast branch whose attempt a retry dispatches; one that is has none, its branches being its groups'.
 fn branch_of<'r>(
     call_id: CallId,
     record: &'r CallRecord,
@@ -359,7 +359,7 @@ fn branch_of<'r>(
                 branch: named,
             })
         }
-        DispatchPlan::Broadcast(_) => Ok(None),
+        DispatchPlan::Broadcast(_) => Ok(find(&Branch::Unicast)),
     }
 }
 

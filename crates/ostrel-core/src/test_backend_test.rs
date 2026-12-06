@@ -3691,6 +3691,76 @@ async fn the_fake_dispatches_a_broadcast_once_and_answers_stale_to_a_second_disp
 }
 
 #[tokio::test]
+async fn the_fake_dispatches_a_backed_off_broadcast_at_the_attempt_it_backed_off_to_and_not_at_another()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = broadcast_call();
+    backend.admit(call.clone()).await.unwrap();
+    let retry_at = Ts::try_from(clock.now().unix_micros() + 1_000_000).unwrap();
+    backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: Outcome {
+                    code: OutcomeCode::NoResponders.into(),
+                    ..Outcome::default()
+                },
+            },
+            target: ResolveTarget::Unclaimed {
+                call_id: call.call_id,
+                attempt: AttemptNumber::FIRST,
+            },
+            next: Next::RetryAt(retry_at),
+        })
+        .await
+        .unwrap();
+    let second = AttemptNumber::try_from(2).unwrap();
+
+    let first_again = backend
+        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .await
+        .unwrap();
+    let retried = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                attempt: second,
+                ..broadcast_spec(call.deadline)
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(first_again, Transition::Stale);
+    assert!(matches!(retried, Transition::Applied(_)), "{retried:?}");
+    assert_eq!(
+        backend.state_of(&call.call_id),
+        Some(CallState::Queued),
+        "the retry's dispatch queued the branches"
+    );
+    assert_eq!(
+        backend.expiry_entry(
+            ExpiryKind::RetryDue,
+            &ExpirySubject::Branch {
+                call_id: call.call_id,
+                branch: Branch::Unicast
+            }
+        ),
+        None,
+        "and took the RetryDue entry"
+    );
+    assert!(
+        backend
+            .expiry_entry(
+                ExpiryKind::Queue,
+                &ExpirySubject::Attempt(branch_ref(call.call_id, &eu(), 2))
+            )
+            .is_some(),
+        "each branch's invocation is its second attempt"
+    );
+}
+
+#[tokio::test]
 async fn the_fake_refuses_the_dispatch_to_the_group_of_a_branch_of_a_call_that_is_not_a_broadcast()
 {
     let backend = FakeBackend::new(backend_clock());

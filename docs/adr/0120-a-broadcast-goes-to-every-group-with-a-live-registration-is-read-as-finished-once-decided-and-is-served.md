@@ -13,7 +13,7 @@
 
 **One queue expiry per dispatch.** Every branch of a Broadcast gets the same `queue_expires_at`: the later of the end of the wait and a claim grace from now, so a branch that no responder claims ends `OVERLOADED` or `NO_RESPONDERS` on its own, as a unicast call does.
 
-**No group.** A Broadcast with no group, with or after a wait, ends `NO_RESPONDERS`, executed `NO`, with no branch, whatever the policy retries: there is no branch to retry. The wait of a Broadcast is the Backend's.
+**No group.** A Broadcast with no group, with or after a wait, ends its attempt `NO_RESPONDERS`, executed `NO`, with no branch, and the retry rule of the call's policy applies to that outcome as to every pre-claim outcome of a call: a retry backs the Broadcast off as one call, with its own attempt and retries, which its record shows as its one Unicast branch until it is dispatched. The retry takes the membership snapshot again, never waits again, and the retry budget and the headroom before the deadline end it `NO_RESPONDERS`. A Broadcast dispatched with any group has branches, which retry each alone. The wait of a Broadcast is the Backend's.
 
 **One rule per branch.** A branch is dispatched, retried, redelivered and failed by the rules a unicast call follows. A retry goes through the `Branch` resolve target and `retry_due` decides on the state of the branch it names; a result, a lease end, an attempt timeout and a pre-claim end act on the branch their attempt names, never on another.
 

@@ -193,7 +193,7 @@ impl<'a> Dispatcher<'a> {
         if self.backend_now(call)? >= call.deadline() {
             return Ok(Dispatched::Stale);
         }
-        let next = if call.retries_allowed() && !matches!(call.plan(), DispatchPlan::Broadcast(_)) {
+        let next = if call.retries_allowed() {
             let Some(record) = self.backend.call(&call.call_id()).await? else {
                 return Ok(Dispatched::Stale);
             };

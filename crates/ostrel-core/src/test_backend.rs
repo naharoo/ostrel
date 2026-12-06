@@ -1229,13 +1229,18 @@ impl FakeBackend {
         let Some(stored) = state
             .admitted
             .get_mut(&call_id)
-            .filter(|stored| matches!(stored.state, CallState::Admitted | CallState::Waiting))
+            .filter(|stored| match stored.state {
+                CallState::Admitted | CallState::Waiting => spec.attempt == AttemptNumber::FIRST,
+                CallState::Backoff => spec.attempt == stored.current_attempt,
+                CallState::Queued | CallState::Running | CallState::Completed => false,
+            })
         else {
             return Ok(Transition::Stale);
         };
         let left = stored.state;
+        let retries = stored.retries;
         stored.state = CallState::Queued;
-        stored.begun = AttemptNumber::FIRST.get();
+        stored.begun = spec.attempt.get();
         stored.wait_until = None;
         stored.collect = spec.collect;
         stored.branches = groups
@@ -1245,8 +1250,8 @@ impl FakeBackend {
                     group.clone(),
                     StoredBranch {
                         state: CallState::Queued,
-                        current_attempt: AttemptNumber::FIRST,
-                        retries: 0,
+                        current_attempt: spec.attempt,
+                        retries,
                         outcome: None,
                     },
                 )
@@ -1258,11 +1263,14 @@ impl FakeBackend {
         state
             .expiry
             .remove(&(ExpiryKind::Wait, ExpirySubject::Call(call_id)));
+        state
+            .expiry
+            .remove(&retry_due_key_of(call_id, &Branch::Unicast));
         for group in groups {
             schedule_attempt_entry(
                 &mut state.expiry,
                 ExpiryKind::Queue,
-                branch_attempt_ref(call_id, group, AttemptNumber::FIRST),
+                branch_attempt_ref(call_id, group, spec.attempt),
                 spec.queue_expires_at,
             );
         }

@@ -1,6 +1,6 @@
 # 0108. A Broadcast is a call of branches, each a unicast call, and the Backend counts its Collect Policy
 
-- Status: Accepted
+- Status: Accepted (amended by 0120)
 - Date: 2026-12-05
 
 ## Context
