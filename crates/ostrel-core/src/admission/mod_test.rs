@@ -1780,9 +1780,12 @@ async fn two_clients_of_one_scope_claim_the_same_key_and_the_second_attaches_to_
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Admit(call) => Some(call),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Admit(call) = call {
+                Some(call)
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(offered.len(), 2, "both were offered to the Backend");

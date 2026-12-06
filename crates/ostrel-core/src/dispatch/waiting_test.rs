@@ -753,11 +753,14 @@ fn queue_spec_of(fixture: &Fixture, calls: &[FakeCall]) -> DispatchSpec {
     calls
         .iter()
         .rev()
-        .find_map(|call| match call {
-            FakeCall::Dispatch { call_id, spec } if *call_id == fixture.admitted.call_id => {
+        .find_map(|call| {
+            if let FakeCall::Dispatch { call_id, spec } = call
+                && *call_id == fixture.admitted.call_id
+            {
                 Some(spec.clone())
+            } else {
+                None
             }
-            _ => None,
         })
         .expect("the call was queued")
 }

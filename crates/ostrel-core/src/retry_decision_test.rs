@@ -287,7 +287,7 @@ fn equal_jitter_of_an_odd_number_of_microseconds_spans_the_half_rounded_down_to_
     equal.initial = Duration::from_micros(1_000_001);
     assert_eq!(
         backoff_delay(&equal, 1, None, &SHORTEST),
-        Duration::from_micros(500_000)
+        Duration::from_millis(500)
     );
     assert_eq!(
         backoff_delay(&equal, 1, None, &LONGEST),

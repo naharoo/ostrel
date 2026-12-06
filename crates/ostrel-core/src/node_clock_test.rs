@@ -305,5 +305,5 @@ mod forced_refresh_that_cannot_read_backend_time {
         );
     }
 
-    const BACKOFF_FOREVER: Duration = Duration::from_secs(86_400);
+    const BACKOFF_FOREVER: Duration = Duration::from_hours(24);
 }

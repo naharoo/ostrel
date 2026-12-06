@@ -1136,9 +1136,12 @@ async fn a_response_of_the_retry_that_answers_first_is_completed_final_and_asks_
     assert_eq!(
         calls
             .iter()
-            .filter_map(|call| match call {
-                FakeCall::Complete { attempt, next, .. } => Some((attempt.clone(), next.clone())),
-                _ => None,
+            .filter_map(|call| {
+                if let FakeCall::Complete { attempt, next, .. } = call {
+                    Some((attempt.clone(), next.clone()))
+                } else {
+                    None
+                }
             })
             .collect::<Vec<_>>(),
         vec![(second.clone(), Next::Final)]
