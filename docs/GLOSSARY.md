@@ -145,8 +145,8 @@ Rules:
 | **Stopping** | State of a running attempt that Ostrel has decided to end (deadline, cancel, attempt/progress timeout, collect satisfied): cancel sent; ends when the handler stops or its lease is lost, optionally bounded by `stop_grace`. |
 | **Outcome** | How an attempt, a branch, or a call ended. |
 | **Pre-claim outcome** | The outcome of an attempt no responder claimed — `NO_RESPONDERS` or `OVERLOADED` — decided at dispatch, at queue expiry or at wait expiry. It is the attempt's outcome, which the retry algorithm then decides on. |
-| **Claim grace** | `housekeeping.claim_grace`: the time an unclaimed invocation waits in its queue at least, because advertised credits are approximate; the queue expiry of a dispatch is never earlier than a claim grace from now, except where the headroom before the deadline shortens it. |
-| **Headroom** | The time a decision must leave before a call's deadline: the queue expiry stays a *queue headroom* before it, so a call nobody claimed ends `OVERLOADED` and not `DEADLINE_EXCEEDED`, and a retry needs a *retry headroom* to run in. |
+| **Claim grace** | `housekeeping.claim_grace`: the time an unclaimed invocation waits in its queue at least, because advertised credits are approximate; the queue expiry of a dispatch is never earlier than a claim grace from now. |
+| **Headroom** | The time a retry must leave before a call's deadline to run in: a *retry headroom*. |
 | **Continuation** | What a transition that ends an attempt is told to do next, decided by the core's one retry rule: `Final`, `RetryAt`, `Redeliver`, `Stop`, `StopAndRetryAt` (`Next` in code). The Backend applies it only inside its own transition and only where the attempt is still the one it was decided for. |
 | **Dispatch plan** | What a dispatch is of: a unicast call, a Broadcast that has no branch yet, or one branch of a Broadcast that backed off for a retry (`DispatchPlan` in code). |
 | **Wake** | The dispatch of the calls waiting for an op that a node makes when it accepts a registration of the op, through the Backend's listing of calls by op and state; best effort, the `Wait` reaper being the guarantee. |

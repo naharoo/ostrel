@@ -1,6 +1,6 @@
 # 0117. Quotas are the cluster's and the op's own, held exactly by the Backend or for their share by each node
 
-- Status: Accepted. Amended by [0119](0119-an-advertised-zero-of-credits-queues-an-attempt-for-the-claim-grace-and-selection-weighs-a-groups-room.md) (a retry whose group advertises no credits) and [0121](0121-a-nodes-local-quota-bookkeeping-is-bounded-work-beside-an-admission-and-a-timeout-is-whole-milliseconds.md) (the bound on the local bookkeeping)
+- Status: Accepted. Amended by [0121](0121-a-nodes-local-quota-bookkeeping-is-bounded-work-beside-an-admission-and-a-timeout-is-whole-milliseconds.md) (the bound on the local bookkeeping)
 - Date: 2026-12-06
 
 ## Context
@@ -29,7 +29,7 @@ The ledger does not grow with the keys that passed through it. A rate key whose 
 
 **Throttle waits.** The admission retry waits on the node's own clock, so a quota whose interval is far longer than a call's time cannot be waited out by moving the Backend's manual clock while the call waits; its end-to-end scenarios use an interval of seconds.
 
-**The flake of the retry scenarios.** A registration advertises the credits it held at its last heartbeat, so a heartbeat between the claim of the only credit and the grant that returns it advertises zero, and a dispatch in that window ended the call `OVERLOADED`. The product changed: [0119](0119-an-advertised-zero-of-credits-queues-an-attempt-for-the-claim-grace-and-selection-weighs-a-groups-room.md) queues the attempt for the claim grace instead, so a retry on one responder no longer ends `OVERLOADED` on a stale zero.
+**The flake of the retry scenarios.** A registration advertises the credits it held at its last heartbeat, so a heartbeat between the claim of the only credit and the grant that returns it advertises zero, and a dispatch in that window ended the call `OVERLOADED`. The product did not change: a retry whose group advertises no credit ends `OVERLOADED` at once and the retry rule decides, as [§11.5](../spec/11-call-lifecycle.md) says, so a retry that meets such a zero is retried, not lost.
 
 ## Consequences
 
