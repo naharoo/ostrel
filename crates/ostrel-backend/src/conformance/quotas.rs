@@ -520,11 +520,90 @@ pub async fn f23_a_dedup_attach_consumes_rate_and_not_concurrency<F: BackendFact
         "and a throttled attach is no call"
     );
 
-    let slot_holders = calls_of(backend, &create()).await?;
+    let calls_under_the_op = calls_of(backend, &create()).await?;
     assert_eq!(
-        slot_holders,
+        calls_under_the_op,
         vec![original.call_id],
-        "only the original call exists under the key"
+        "only the original call exists under the op"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let room = || vec![slots("tenant-calls", "acme", 2)];
+    let mut original = idempotent(conformance_start(), "request-a");
+    original.quotas = room();
+    assert_eq!(backend.admit(original.clone()).await?, admitted(&original));
+    let mut duplicate = idempotent(conformance_start(), "request-a");
+    duplicate.quotas = room();
+    assert_eq!(
+        backend.admit(duplicate).await?,
+        attached(&original, super::dedup::in_flight())
+    );
+    let mut rival = idempotent(conformance_start(), "request-b");
+    rival.quotas = room();
+    assert_eq!(backend.admit(rival).await?, conflicting(&original));
+    let (second, answer) = admit_under(backend, room()).await?;
+    assert_eq!(
+        answer,
+        admitted(&second),
+        "the attach and the conflict took no slot, so the second of the key's two is free"
+    );
+    let (_, third) = admit_under(backend, room()).await?;
+    assert_eq!(
+        third,
+        throttled("tenant-calls", Duration::ZERO),
+        "and the original and the second hold both"
+    );
+    Ok(())
+}
+
+pub async fn f199_a_keyed_call_refused_by_a_full_concurrency_key_writes_no_call_no_record_and_no_answer<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let (holder, answer) = admit_under(backend, vec![slots("tenant-calls", "acme", 1)]).await?;
+    assert_eq!(answer, admitted(&holder));
+    let mut keyed = keyed_with(
+        &create(),
+        now(backend).await?,
+        (SCOPE, KEY),
+        "request-a",
+        TERMS,
+    );
+    keyed.quotas = vec![
+        rate("tenant-rate", "acme", 1.0, 1),
+        slots("tenant-calls", "acme", 1),
+    ];
+    for attempt in 0..2 {
+        assert_eq!(
+            backend.admit(keyed.clone()).await?,
+            throttled("tenant-calls", Duration::ZERO),
+            "attempt {attempt}: the full key refuses the keyed call after the rate allowed it"
+        );
+    }
+    assert_eq!(
+        (
+            backend.call(&keyed.call_id).await?,
+            record(backend, &create()).await?
+        ),
+        (None, None),
+        "a keyed call the slots refused wrote no call and no Dedup Record"
+    );
+    let (spends_the_rate, answer) =
+        admit_under(backend, vec![rate("tenant-rate", "acme", 1.0, 1)]).await?;
+    assert_eq!(
+        answer,
+        admitted(&spends_the_rate),
+        "the rate the refused call named was not consumed"
+    );
+    keyed.quotas = Vec::new();
+    assert_eq!(
+        backend.admit(keyed.clone()).await?,
+        admitted(&keyed),
+        "no answer was kept for the refused call: its id is admitted as new, not replayed"
     );
     Ok(())
 }
