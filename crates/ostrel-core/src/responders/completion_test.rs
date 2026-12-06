@@ -350,6 +350,116 @@ async fn a_cancel_a_responder_never_needed_to_acknowledge_fails_its_attempt() {
 }
 
 #[tokio::test]
+async fn a_cancel_nobody_asked_for_is_retried_by_the_policy_of_an_at_least_once_call() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    let next = retry_one_second_from_now(&fixture);
+
+    complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    assert!(
+        fixture.backend.take_calls().iter().any(|call| matches!(
+            call,
+            FakeCall::Complete {
+                result: AttemptResult::Cancelled,
+                next: sent,
+                ..
+            } if *sent == next
+        )),
+        "the retry rule is asked about RESPONDER_FAILED"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Backoff)
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_nobody_asked_for_is_not_retried_where_the_policy_does_not_retry_a_failure() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtLeastOnce,
+        &[RetryOn::AppErrorRetryable],
+    ))
+    .await;
+
+    complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
+    let outcome = outcome_of(&fixture).expect("the call ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::ResponderFailed));
+    assert_eq!(outcome.detail_code, "UNREQUESTED_CANCEL");
+}
+
+#[tokio::test]
+async fn a_cancel_nobody_asked_for_is_never_retried_by_an_at_most_once_call() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtMostOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+
+    complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
+    let outcome = outcome_of(&fixture).expect("the call ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::ResponderFailed));
+    assert_eq!(outcome.detail_code, "UNREQUESTED_CANCEL");
+}
+
+#[tokio::test]
+async fn the_acknowledgement_of_a_cancel_that_was_asked_for_is_final_whatever_the_policy() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    fixture.backend.stop_attempt(&fixture.call_id, "CANCELLED");
+
+    complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
+    let outcome = outcome_of(&fixture).expect("the call ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::Cancelled));
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Completed)
+    );
+}
+
+#[tokio::test]
 async fn a_result_for_an_attempt_no_session_ever_claimed_is_unknown() {
     let fixture = fixture().await;
     let unknown = AttemptRef {
