@@ -9,7 +9,7 @@
 
 ## Decision
 
-**A key is one to 256 bytes of text that prints.** `IdempotencyKey::parse` is the one place that checks a key, after it is written: empty is `Empty`, over 256 bytes is `TooLong` with its length, and a Unicode control character (category `Cc`, so also the C1 range and `DEL`) is `NotPrintable`. A space and a letter of any script print. The same function checks the key of a header, the canonical text of a field and the key of a cancel by key, so no rule is written twice.
+**A key is one to 256 bytes of text that prints.** `IdempotencyKey::parse` is the one place that checks a key, after it is written: empty is `Empty`, over 256 bytes is `TooLong` with its length, and a Unicode control character (category `Cc`, so also the C1 range and `DEL`), a line or paragraph separator (U+2028, U+2029) and a bidirectional control (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) are `NotPrintable`, so no key reorders or splits the text of a log line or a screen that shows it. A space and a letter of any script print. The same function checks the key of a header, the canonical text of a field and the key of a cancel by key, so no rule is written twice.
 
 **A key field is read from the decoded request.** A string is the key as it is, bytes are base64url without padding, an integer is its decimal text. An empty string or empty bytes is missing. An integer field with explicit presence (`optional`) must be set, and zero is a key when it is; an integer field without presence is any value, zero included. A field behind a message that is absent is missing, whatever its type, so an integer under an absent message is never the key `0`. Every missing key is `REJECTED/INVALID_ARGUMENT` naming the field's path.
 

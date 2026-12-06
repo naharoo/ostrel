@@ -44,7 +44,7 @@ Rules:
 | **Quota** | A limit on the calls of an op that share a key the quota's CEL expression computes for the call: a **rate** (GCRA) or a **concurrency** limit of calls in flight. The cluster's `quotas` that match the op and the op's own all apply; a call that any one refuses is `THROTTLED`. A quota whose key is empty for the call does not apply to it. |
 | **Exact quota** | A quota the Backend enforces atomically inside `admit` (`mode: exact`, the default). |
 | **Local quota** | A quota each node enforces for its **share** with no Backend round trip (`mode: local`): approximate, and held only by the node's memory. |
-| **Share** | What one node of a cluster of N live nodes may admit of a local quota: its rate divided by N, its burst divided by N and rounded down, its concurrency limit divided by N and rounded up, none of them below one, so a share is never nothing. |
+| **Share** | What one node of a cluster of N live nodes may admit of a local quota: its rate divided by N, its burst divided by N and rounded down, its concurrency limit divided by N and rounded up; a burst or a concurrency share is never below one, and a rate share has no floor. |
 | **Local ledger** | What a node keeps of its local quotas in memory: per rate key the arrivals of the calls it admitted, per concurrency key the calls holding a slot, and for each call whose admission is not over what it took, so that it can be given back exactly; `LocalLedger` in code. |
 
 ## Participants

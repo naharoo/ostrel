@@ -91,7 +91,7 @@ pub trait Backend: Send + Sync + 'static {
         // from BACKOFF the spec's attempt MUST equal the branch's current_attempt (already advanced by
         // RetryAt/StopAndRetryAt), else the dispatch is Stale; otherwise sets current_attempt = attempt.
         // A dispatch is also Stale at or after the call's deadline by Backend time, which only the deadline handling
-        // decides, and from BACKOFF before the time the retry was scheduled for (ADR 0116).
+        // decides, and from BACKOFF before the time the retry was scheduled for (ADR 0116) [SD].
         // `avoid_session`: a claim by that Session skips the invocation while it is younger than 1 s of Backend time
         // enqueues invocation(s), Queue expiry entries; removes Dispatch/Wait/RetryDue
         // entries; notifies queue channels
@@ -129,7 +129,7 @@ pub trait Backend: Send + Sync + 'static {
         //   Backend time is before its deadline, and for a WAITING call once Backend time has reached its `wait_until`,
         //   otherwise Stale (ADR 0116). The same Fail of an attempt no responder has claimed, of a branch of a Broadcast
         //   (ResolveTarget::Branch), names the branch and the attempt it backs off for and applies under the same
-        //   conditions, to a branch in BACKOFF only
+        //   conditions, to a branch in BACKOFF only [SD]
         //   WaitExpired targets a call and takes Next::Final: once Backend time has reached its `wait_until` and is
         //   before its deadline, a WAITING call completes NO_RESPONDERS, executed NO; otherwise Stale
         //   QueueExpired carries the core's OVERLOADED or NO_RESPONDERS (§11.5 step 4), so `next` can depend on it
@@ -146,7 +146,7 @@ pub trait Backend: Send + Sync + 'static {
         // Transition::Applied(Moved)
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
         // renews attempt leases, records progress, re-homes session/node; returns RUNNING|CANCEL_REQUESTED{reason}|GONE
-        // a Session renews or re-homes only an attempt it holds: its own, or one claimed through a live registration it holds that belongs to the client the attempt was claimed for; to any other Session the attempt is GONE and nothing changes
+        // a Session renews or re-homes only an attempt it holds: its own, or one claimed through a live registration it holds that belongs to the client the attempt was claimed for; to any other Session the attempt is GONE and nothing changes [SD]
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
         // CancelRequest{reason, by}. No live attempt → queued invocations deleted, COMPLETED(CANCELLED,
         // executed per §12.5); live attempts → cancel flag, every running attempt marked stopping with
@@ -273,8 +273,8 @@ Transitions that change call state publish `CallChanged` on `Call(call_id)`; dis
 ## 19.4 Expiry claiming
 
 - `claim_expired(kind, batch, claim_ttl)` atomically selects up to `batch` entries with `expires_at ≤ now` and re-schedules each to `now + claim_ttl` (hidden while being processed). It returns `Expired{id, kind, subject}`. The kind fixes what the subject is: a node (`NodeLease`), a call (`Dispatch`, `Wait`, `CallDeadline`, `StreamIdle`), a call/branch (`RetryDue`) or an attempt (`AttemptLease`, `AttemptTimeout`, `Progress`, `StopGrace`, and `Queue`, whose invocation is identified by its attempt).
-- The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on). `ack_expired` removes an entry only while the claim that hid it still holds it: an entry a transition moved or created again since the claim (a progress report, the next backoff) is left where that put it, because its subject still needs it (ADR 0123).
-- A reaper pass starts handling an entry only within half of `claim_ttl` after its claim, by the node's monotonic clock; the entries it has no time left for come due again after the hold, for any node's next pass, neither acknowledged nor lost (ADR 0123).
+- The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on). `ack_expired` removes an entry only while the claim that hid it still holds it: an entry a transition moved or created again since the claim (a progress report, the next backoff) is left where that put it, because its subject still needs it (ADR 0123) [SD].
+- A reaper pass starts handling an entry only within half of `claim_ttl` after its claim, by the node's monotonic clock; the entries it has no time left for come due again after the hold, for any node's next pass, neither acknowledged nor lost (ADR 0123) [SD].
 - If a node dies mid-processing, the entry reappears after `claim_ttl` [SD: 30 s] and another node handles it. Transitions are idempotent/stale-checked, so double handling is harmless.
 
 ## 19.5 Errors

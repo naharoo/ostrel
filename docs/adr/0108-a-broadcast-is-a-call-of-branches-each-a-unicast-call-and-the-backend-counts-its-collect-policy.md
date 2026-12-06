@@ -1,6 +1,6 @@
 # 0108. A Broadcast is a call of branches, each a unicast call, and the Backend counts its Collect Policy
 
-- Status: Accepted (amended by 0120)
+- Status: Accepted. Amended by [0120](0120-a-broadcast-goes-to-every-group-with-a-live-registration-is-read-as-finished-once-decided-and-is-served.md)
 - Date: 2026-12-05
 
 ## Context
