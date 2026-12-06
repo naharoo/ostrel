@@ -10,7 +10,7 @@ At dispatch, after the optional wait ([§11.5](11-call-lifecycle.md): node-drive
 
 ## 15.3 Branch execution
 
-Each branch behaves like a unicast call pinned to its group: own attempts, leases, retries ([§13](13-retries-redelivery.md)), redelivery (ALO), attempt timeouts, queue expiry (`OVERLOADED`/`NO_RESPONDERS` for that branch). Branch failures never retry other branches.
+Each branch behaves like a unicast call pinned to its group: own attempts, leases, retries ([§13](13-retries-redelivery.md); the retries the Broadcast spent finding a group before its branches existed count against every branch, so a branch never exceeds `max_attempts` attempts in all), redelivery (ALO), attempt timeouts, queue expiry (`OVERLOADED`/`NO_RESPONDERS` for that branch). Branch failures never retry other branches.
 
 ## 15.4 Collect policies
 
