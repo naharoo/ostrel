@@ -62,7 +62,7 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
     let cel = cel_compiler();
     let node_id = NodeId::generate();
     backend.fail(FailingMethod::Members, 1);
-    let admitted = AdmissionPipeline::new(
+    let pipeline = AdmissionPipeline::new(
         &backend,
         &latest,
         &clock,
@@ -72,8 +72,8 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
         &config().housekeeping,
         &[],
         node_id,
-    )
-    .admit(AdmissionRequest {
+    );
+    let admitted = Box::pin(pipeline.admit(AdmissionRequest {
         op: op.to_owned(),
         listener: listener("internal"),
         client_token: Some(access_token(
@@ -87,7 +87,7 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
         options: CallOptions::default(),
         node_id,
         trace: TraceContext::default(),
-    })
+    }))
     .await
     .expect("the test call is admitted");
     backend.set_members(&admitted.op, vec![group(group_name, 2, 4)]);

@@ -409,11 +409,11 @@ mod hash_domains {
         ]
     }
 
-    fn quota() -> impl Strategy<Value = (Option<usize>, String, String)> {
+    fn quota() -> impl Strategy<Value = Spec> {
         (proptest::option::of(0..OPS.len()), text(), text())
     }
 
-    fn applied((owner, name, key): &(Option<usize>, String, String)) -> AppliedQuota {
+    fn applied((owner, name, key): &Spec) -> AppliedQuota {
         AppliedQuota {
             name: name.clone(),
             owner: owner.map(|index| op(OPS[index])),
@@ -428,9 +428,7 @@ mod hash_domains {
 
     /// The quota that spells the same bytes the other domain would: an op's own quota as a cluster quota named
     /// after its op, and the other way round.
-    fn lookalike(
-        (owner, name, key): &(Option<usize>, String, String),
-    ) -> (Option<usize>, String, String) {
+    fn lookalike((owner, name, key): &Spec) -> Spec {
         match owner {
             Some(index) => (None, format!("{}\0{name}", OPS[*index]), key.clone()),
             None => OPS
@@ -439,22 +437,18 @@ mod hash_domains {
                 .map_or_else(
                     || (None, name.clone(), format!("{key}\0")),
                     |index| {
-                        (
-                            Some(index),
-                            name[OPS[index].len() + 1..].to_owned(),
-                            key.clone(),
-                        )
+                        let rest = name
+                            .strip_prefix(&format!("{}\0", OPS[index]))
+                            .unwrap_or_default();
+                        (Some(index), rest.to_owned(), key.clone())
                     },
                 ),
         }
     }
 
-    fn pair() -> impl Strategy<
-        Value = (
-            (Option<usize>, String, String),
-            (Option<usize>, String, String),
-        ),
-    > {
+    type Spec = (Option<usize>, String, String);
+
+    fn pair() -> impl Strategy<Value = (Spec, Spec)> {
         prop_oneof![
             (quota(), quota()),
             quota().prop_map(|a| {
