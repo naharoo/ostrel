@@ -27,6 +27,7 @@ mod operations;
 mod options;
 mod payload_limits;
 mod protocol;
+mod quotas;
 mod raw;
 mod reattach;
 mod redelivery;

@@ -157,6 +157,7 @@ pub(crate) enum FailingMethod {
     Sweep,
     Now,
     DedupRecord,
+    Nodes,
 }
 
 /// How the fake answers one `admit`.
@@ -2390,8 +2391,11 @@ impl Backend for FakeBackend {
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
         self.record(FakeCall::Nodes);
         let now = self.clock.now();
-        Ok(self
-            .state()
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::Nodes) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        Ok(state
             .nodes
             .values()
             .filter(|stored| stored.expires_at > now)

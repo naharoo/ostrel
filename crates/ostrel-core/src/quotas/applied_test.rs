@@ -1,0 +1,290 @@
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use ostrel_auth::cel::{
+    Attributes, CelEnvironment, ClientIdentity, CompiledExpression, RequestSchema, Variables,
+};
+use ostrel_backend::types::{QuotaCheck, quota_key_hash};
+use ostrel_config::CelExpression;
+use ostrel_proto::identifiers::OpId;
+use ostrel_registry::op_policy::PolicyField;
+use prost_reflect::{DynamicMessage, MessageDescriptor, Value};
+
+use super::*;
+use crate::admission::caller::Caller;
+use crate::admission::rejection::Rejection;
+use crate::test_support::{cel_compiler, op, orders_revision};
+
+fn create_order_type() -> MessageDescriptor {
+    static POOL: std::sync::OnceLock<prost_reflect::DescriptorPool> = std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let revision = orders_revision(crate::test_support::ORDERS_CONTRACT, 1);
+        prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref()).unwrap()
+    });
+    pool.get_message_by_name("acme.orders.v1.CreateOrder")
+        .unwrap()
+}
+
+fn create_order() -> DynamicMessage {
+    let mut message = DynamicMessage::new(create_order_type());
+    message.set_field_by_name("sku", Value::String("A-1".to_owned()));
+    message.set_field_by_name("quantity", Value::U32(2));
+    message
+}
+
+fn caller(client_id: &str, tenant: &str) -> Caller {
+    Caller {
+        client: ClientIdentity {
+            id: client_id.to_owned(),
+            labels: BTreeMap::new(),
+        },
+        user: Attributes::default(),
+        tenant: tenant.to_owned(),
+    }
+}
+
+fn definition(
+    name: &str,
+    key: &str,
+    source: QuotaSource,
+    enforcement: Enforcement,
+) -> QuotaDefinition {
+    QuotaDefinition {
+        name: name.to_owned(),
+        key: CelExpression::new(key),
+        terms: QuotaTerms::Rate {
+            rate_per_second: 4.0,
+            burst: 8,
+        },
+        enforcement,
+        source,
+    }
+}
+
+fn resolve(
+    definitions: &[QuotaDefinition],
+    caller: &Caller,
+) -> Result<Vec<AppliedQuota>, Rejection> {
+    let op: OpId = op("acme.orders.v1.Orders/Create");
+    let request = create_order();
+    let context = CallContext {
+        op: &op,
+        caller,
+        request: &request,
+        now: SystemTime::UNIX_EPOCH,
+    };
+    resolve_quotas(definitions, &context, &cel_compiler())
+}
+
+fn rate(name: &str, key: &str) -> QuotaDefinition {
+    definition(name, key, QuotaSource::Cluster, Enforcement::Exact)
+}
+
+#[test]
+fn a_quota_is_held_under_the_key_its_expression_computes_for_the_call() {
+    let applied = resolve(
+        &[
+            rate("per-tenant", "tenant"),
+            rate("per-client", "client.id"),
+        ],
+        &caller("orders-app", "acme"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        applied,
+        vec![
+            AppliedQuota {
+                name: "per-tenant".to_owned(),
+                key: "acme".to_owned(),
+                terms: QuotaTerms::Rate {
+                    rate_per_second: 4.0,
+                    burst: 8
+                },
+                enforcement: Enforcement::Exact,
+            },
+            AppliedQuota {
+                name: "per-client".to_owned(),
+                key: "orders-app".to_owned(),
+                terms: QuotaTerms::Rate {
+                    rate_per_second: 4.0,
+                    burst: 8
+                },
+                enforcement: Enforcement::Exact,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_quota_whose_key_is_empty_is_not_applied_to_the_call_and_the_others_are() {
+    let applied = resolve(
+        &[
+            rate("per-tenant", "tenant"),
+            rate("per-client", "client.id"),
+        ],
+        &caller("orders-app", ""),
+    )
+    .unwrap();
+
+    let names: Vec<&str> = applied.iter().map(|quota| quota.name.as_str()).collect();
+    assert_eq!(names, ["per-client"]);
+}
+
+#[test]
+fn a_call_nobody_identified_is_held_to_no_quota_keyed_by_who_calls() {
+    let applied = resolve(
+        &[
+            rate("per-tenant", "tenant"),
+            rate("per-client", "client.id"),
+            rate("per-user", "user.subject"),
+        ],
+        &caller("", ""),
+    )
+    .unwrap();
+
+    assert_eq!(applied, Vec::new());
+}
+
+#[test]
+fn a_quota_of_the_op_may_be_keyed_by_the_request() {
+    let applied = resolve(
+        &[definition(
+            "per-sku",
+            "request.sku",
+            QuotaSource::Op,
+            Enforcement::Exact,
+        )],
+        &caller("orders-app", ""),
+    )
+    .unwrap();
+
+    assert_eq!(applied[0].key, "A-1");
+}
+
+#[test]
+fn a_quota_of_the_cluster_cannot_read_the_request() {
+    let compiled = cel_compiler()
+        .compile_config_expression::<String>(
+            CelEnvironment::QuotaKey(RequestSchema::Unavailable),
+            "request.sku",
+        )
+        .map(|_compiled| ())
+        .unwrap_err();
+
+    assert_eq!(
+        resolve(
+            &[definition(
+                "per-sku",
+                "request.sku",
+                QuotaSource::Cluster,
+                Enforcement::Exact
+            )],
+            &caller("orders-app", ""),
+        ),
+        Err(Rejection::ExpressionUncompilable {
+            field: PolicyField::Quotas,
+            error: compiled,
+        })
+    );
+}
+
+#[test]
+fn a_key_that_fails_to_evaluate_rejects_the_call() {
+    let source = "client.labels['team']";
+    let who = caller("orders-app", "");
+    let compiled: CompiledExpression<String> = cel_compiler()
+        .compile_config_expression(CelEnvironment::QuotaKey(RequestSchema::Unavailable), source)
+        .unwrap();
+    let error = compiled
+        .evaluate(&Variables::Call {
+            client: &who.client,
+            user: &who.user,
+            tenant: &who.tenant,
+            request: &create_order(),
+            op: &op("acme.orders.v1.Orders/Create"),
+            now: SystemTime::UNIX_EPOCH,
+        })
+        .unwrap_err();
+
+    assert_eq!(
+        resolve(&[rate("per-team", source)], &who),
+        Err(Rejection::QuotaKeyUnresolved(error))
+    );
+}
+
+#[test]
+fn only_the_exact_quotas_go_to_the_backend_each_under_the_hash_of_its_name_and_key() {
+    let applied = resolve(
+        &[
+            definition(
+                "exact-rate",
+                "tenant",
+                QuotaSource::Cluster,
+                Enforcement::Exact,
+            ),
+            definition(
+                "local-rate",
+                "tenant",
+                QuotaSource::Cluster,
+                Enforcement::Local,
+            ),
+            QuotaDefinition {
+                terms: QuotaTerms::Concurrency { max_in_flight: 3 },
+                ..definition(
+                    "exact-slots",
+                    "client.id",
+                    QuotaSource::Op,
+                    Enforcement::Exact,
+                )
+            },
+        ],
+        &caller("orders-app", "acme"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        exact_checks(&applied),
+        vec![
+            QuotaCheck::Rate {
+                name: "exact-rate".to_owned(),
+                key_hash: quota_key_hash("exact-rate", "acme"),
+                rate_per_second: 4.0,
+                burst: 8,
+            },
+            QuotaCheck::Concurrency {
+                name: "exact-slots".to_owned(),
+                key_hash: quota_key_hash("exact-slots", "orders-app"),
+                max_in_flight: 3,
+            },
+        ]
+    );
+}
+
+#[test]
+fn the_quotas_of_a_call_enforced_locally_are_the_local_ones() {
+    let applied = resolve(
+        &[
+            definition(
+                "exact-rate",
+                "tenant",
+                QuotaSource::Cluster,
+                Enforcement::Exact,
+            ),
+            definition(
+                "local-rate",
+                "tenant",
+                QuotaSource::Cluster,
+                Enforcement::Local,
+            ),
+        ],
+        &caller("orders-app", "acme"),
+    )
+    .unwrap();
+
+    let local: Vec<&str> = local_quotas(&applied)
+        .map(|quota| quota.name.as_str())
+        .collect();
+
+    assert_eq!(local, ["local-rate"]);
+}

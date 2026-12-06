@@ -319,3 +319,32 @@ async fn a_pass_sweeps_the_dedup_records_and_answers_after_the_calls_and_their_l
         ]
     );
 }
+
+#[tokio::test]
+async fn a_pass_asks_the_backend_to_sweep_the_spent_rate_keys_and_stale_slots_of_quotas() {
+    let fixture = swept().await;
+
+    sweepers(&fixture.backend, shortest()).pass().await;
+
+    assert!(
+        SWEPT.contains(&SweepKind::Quotas),
+        "the core loop sweeps quota keys"
+    );
+    assert!(fixture.backend.take_calls().contains(&FakeCall::Sweep {
+        kind: SweepKind::Quotas,
+        batch: housekeeping().sweep_batch,
+    }));
+}
+
+#[tokio::test]
+async fn a_quotas_sweep_that_fails_does_not_keep_the_other_families_from_being_swept() {
+    let fixture = swept().await;
+    fixture.backend.fail(FailingMethod::Sweep, 5);
+
+    let pass = sweepers(&fixture.backend, shortest()).pass().await;
+
+    assert_eq!(
+        pass.failed,
+        SWEPT.to_vec().into_iter().take(5).collect::<Vec<_>>()
+    );
+}

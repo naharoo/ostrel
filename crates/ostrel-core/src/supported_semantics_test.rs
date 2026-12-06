@@ -208,3 +208,21 @@ fn an_op_that_allows_retries_is_supported() {
 
     assert_eq!(check(&policy, ExchangePattern::RequestResponse), Ok(()));
 }
+
+#[test]
+fn an_op_with_quotas_of_its_own_or_of_the_cluster_is_supported() {
+    let mut policy = builtin_policy();
+    policy.quotas = op_layer(vec![Quota {
+        name: "per-client".to_owned(),
+        kind: quota::Kind::Concurrency.into(),
+        key: "client.id".to_owned(),
+        max_in_flight: Some(2),
+        mode: quota::Mode::Local.into(),
+        ..Quota::default()
+    }]);
+
+    assert_eq!(
+        check_supported_semantics(&op(CREATE), &policy, ExchangePattern::RequestResponse),
+        Ok(())
+    );
+}

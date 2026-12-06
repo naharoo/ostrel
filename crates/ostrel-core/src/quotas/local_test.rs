@@ -1,0 +1,753 @@
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    Admission, CallState, DedupRecordState, Made, NodeInfo, QuotaCheck, RateTerms, quota_key_hash,
+};
+use ostrel_backend::{Backend, BackendError, Clock};
+use ostrel_proto::identifiers::{CallId, NodeId, Ts};
+use proptest::prelude::*;
+
+use super::*;
+use crate::node_clock::NodeClock;
+use crate::quotas::applied::AppliedQuota;
+use crate::quotas::definition::{Enforcement, QuotaTerms};
+use crate::test_backend::{AdmitReply, FailingMethod, FakeBackend, FakeCall};
+use crate::test_support::{CallSettings, backend_clock, local_clock, new_call};
+
+const SECOND: i64 = 1_000_000;
+
+fn at(micros: i64) -> Ts {
+    Ts::try_from(micros).unwrap()
+}
+
+fn nodes(count: u32) -> NonZeroU32 {
+    NonZeroU32::new(count).unwrap()
+}
+
+fn rate_terms(rate_per_second: f64, burst: u32) -> RateTerms {
+    RateTerms::new(rate_per_second, burst).unwrap()
+}
+
+fn rate_demand(name: &str, rate_per_second: f64, burst: u32) -> LocalDemand {
+    LocalDemand {
+        name: name.to_owned(),
+        key_hash: quota_key_hash(name, "acme"),
+        share: Share::Rate(rate_terms(rate_per_second, burst)),
+    }
+}
+
+fn slot_demand(name: &str, limit: u32) -> LocalDemand {
+    LocalDemand {
+        name: name.to_owned(),
+        key_hash: quota_key_hash(name, "acme"),
+        share: Share::Slots(nodes(limit)),
+    }
+}
+
+fn refusal(quota: &str, retry_after: Duration) -> Refusal {
+    Refusal {
+        quota: quota.to_owned(),
+        retry_after,
+    }
+}
+
+#[test]
+fn a_nodes_share_of_a_rate_quota_divides_the_rate_and_rounds_the_burst_up() {
+    let rate = |rate_per_second, burst| QuotaTerms::Rate {
+        rate_per_second,
+        burst,
+    };
+
+    assert_eq!(
+        [
+            share(&rate(10.0, 20), nodes(1)),
+            share(&rate(10.0, 20), nodes(4)),
+            share(&rate(10.0, 5), nodes(4)),
+            share(&rate(10.0, 1), nodes(3)),
+            share(&rate(10.0, 8), nodes(3)),
+        ],
+        [
+            rate(10.0, 20),
+            rate(2.5, 5),
+            rate(2.5, 2),
+            rate(10.0 / 3.0, 1),
+            rate(10.0 / 3.0, 3),
+        ]
+    );
+}
+
+#[test]
+fn a_nodes_share_of_a_concurrency_quota_is_the_limit_divided_and_rounded_up() {
+    let slots = |max_in_flight| QuotaTerms::Concurrency { max_in_flight };
+
+    assert_eq!(
+        [
+            share(&slots(5), nodes(1)),
+            share(&slots(5), nodes(2)),
+            share(&slots(6), nodes(2)),
+            share(&slots(1), nodes(10)),
+            share(&slots(10), nodes(3)),
+        ],
+        [slots(5), slots(3), slots(3), slots(1), slots(4)]
+    );
+}
+
+#[test]
+fn a_rate_admits_its_burst_at_once_and_refuses_the_next_with_the_time_to_wait() {
+    let mut ledger = LocalLedger::default();
+    let demand = [rate_demand("per-tenant", 10.0, 3)];
+    let now = at(1_000 * SECOND);
+
+    let results: Vec<_> = (0..4)
+        .map(|_call| {
+            ledger
+                .reserve(&demand, CallId::generate(), now)
+                .map(|_kept| ())
+        })
+        .collect();
+
+    assert_eq!(
+        results,
+        [
+            Ok(()),
+            Ok(()),
+            Ok(()),
+            Err(refusal("per-tenant", Duration::from_millis(100)))
+        ]
+    );
+}
+
+#[test]
+fn a_refused_call_consumes_nothing_and_is_admitted_exactly_when_its_wait_is_over() {
+    let mut ledger = LocalLedger::default();
+    let demand = [rate_demand("per-tenant", 10.0, 1)];
+    let now = 1_000 * SECOND;
+    ledger
+        .reserve(&demand, CallId::generate(), at(now))
+        .unwrap();
+
+    let refused_twice = [
+        ledger.reserve(&demand, CallId::generate(), at(now)),
+        ledger.reserve(&demand, CallId::generate(), at(now)),
+    ]
+    .map(|result| result.map(|_kept| ()));
+    let one_microsecond_early = ledger
+        .reserve(&demand, CallId::generate(), at(now + 99_999))
+        .map(|_kept| ());
+    let on_time = ledger
+        .reserve(&demand, CallId::generate(), at(now + 100_000))
+        .map(|_kept| ());
+
+    assert_eq!(
+        refused_twice,
+        [
+            Err(refusal("per-tenant", Duration::from_millis(100))),
+            Err(refusal("per-tenant", Duration::from_millis(100)))
+        ]
+    );
+    assert_eq!(
+        one_microsecond_early,
+        Err(refusal("per-tenant", Duration::from_micros(1)))
+    );
+    assert_eq!(on_time, Ok(()));
+}
+
+#[test]
+fn a_concurrency_quota_refuses_the_call_past_its_limit_with_no_time_to_wait_for() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 2)];
+    let now = at(1_000 * SECOND);
+    let first = CallId::generate();
+    let second = CallId::generate();
+
+    ledger.reserve(&demand, first, now).unwrap();
+    ledger.reserve(&demand, second, now).unwrap();
+    let third = ledger
+        .reserve(&demand, CallId::generate(), now)
+        .map(|_kept| ());
+
+    assert_eq!(third, Err(refusal("per-client", Duration::ZERO)));
+    assert_eq!(ledger.holders(quota_key_hash("per-client", "acme")), {
+        let mut held = vec![first, second];
+        held.sort();
+        held
+    });
+}
+
+#[test]
+fn a_call_asking_for_a_slot_it_already_holds_takes_no_second_one() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 1)];
+    let call = CallId::generate();
+    let now = at(1_000 * SECOND);
+
+    ledger.reserve(&demand, call, now).unwrap();
+
+    assert_eq!(ledger.reserve(&demand, call, now).map(|_kept| ()), Ok(()));
+}
+
+#[test]
+fn releasing_a_reservation_frees_its_slots() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 1)];
+    let now = at(1_000 * SECOND);
+    let kept = ledger.reserve(&demand, CallId::generate(), now).unwrap();
+
+    ledger.release(&kept);
+
+    assert_eq!(
+        ledger
+            .reserve(&demand, CallId::generate(), now)
+            .map(|_kept| ()),
+        Ok(())
+    );
+}
+
+#[test]
+fn releasing_the_last_reservation_of_a_rate_gives_back_the_call_it_took() {
+    let mut ledger = LocalLedger::default();
+    let demand = [rate_demand("per-tenant", 10.0, 1)];
+    let now = at(1_000 * SECOND);
+    let kept = ledger.reserve(&demand, CallId::generate(), now).unwrap();
+
+    ledger.release(&kept);
+
+    assert_eq!(
+        ledger
+            .reserve(&demand, CallId::generate(), now)
+            .map(|_kept| ()),
+        Ok(())
+    );
+}
+
+#[test]
+fn releasing_a_reservation_another_call_has_built_on_gives_back_nothing_of_the_rate() {
+    let mut ledger = LocalLedger::default();
+    let demand = [rate_demand("per-tenant", 10.0, 2)];
+    let now = at(1_000 * SECOND);
+    let first = ledger.reserve(&demand, CallId::generate(), now).unwrap();
+    ledger.reserve(&demand, CallId::generate(), now).unwrap();
+
+    ledger.release(&first);
+
+    assert_eq!(
+        ledger
+            .reserve(&demand, CallId::generate(), now)
+            .map(|_kept| ()),
+        Err(refusal("per-tenant", Duration::from_millis(100)))
+    );
+}
+
+#[test]
+fn a_call_one_quota_refuses_consumes_nothing_of_the_others() {
+    let mut ledger = LocalLedger::default();
+    let held = [slot_demand("per-client", 1)];
+    let both = [
+        rate_demand("per-tenant", 10.0, 1),
+        slot_demand("per-client", 1),
+    ];
+    let now = at(1_000 * SECOND);
+    ledger.reserve(&held, CallId::generate(), now).unwrap();
+
+    let refused = ledger
+        .reserve(&both, CallId::generate(), now)
+        .map(|_kept| ());
+    let rate_alone = ledger
+        .reserve(
+            &[rate_demand("per-tenant", 10.0, 1)],
+            CallId::generate(),
+            now,
+        )
+        .map(|_kept| ());
+
+    assert_eq!(refused, Err(refusal("per-client", Duration::ZERO)));
+    assert_eq!(rate_alone, Ok(()));
+}
+
+#[test]
+fn the_first_quota_of_the_call_that_refuses_is_the_one_named() {
+    let mut ledger = LocalLedger::default();
+    let both = [
+        slot_demand("per-client", 1),
+        rate_demand("per-tenant", 10.0, 1),
+    ];
+    let now = at(1_000 * SECOND);
+    ledger.reserve(&both, CallId::generate(), now).unwrap();
+
+    let refused = ledger
+        .reserve(&both, CallId::generate(), now)
+        .map(|_kept| ());
+
+    assert_eq!(refused, Err(refusal("per-client", Duration::ZERO)));
+}
+
+#[test]
+fn dropping_the_slots_of_calls_that_ended_frees_them() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 2)];
+    let now = at(1_000 * SECOND);
+    let ended = CallId::generate();
+    let running = CallId::generate();
+    ledger.reserve(&demand, ended, now).unwrap();
+    ledger.reserve(&demand, running, now).unwrap();
+    let key = quota_key_hash("per-client", "acme");
+
+    ledger.drop_slots(key, &[ended]);
+
+    assert_eq!(ledger.holders(key), vec![running]);
+}
+
+proptest! {
+    #[test]
+    fn a_local_rate_never_admits_more_than_its_burst_plus_what_its_rate_allows_over_the_time_it_ran(
+        rate_per_second in 0.5_f64..2_000.0,
+        burst in 1_u32..20,
+        gaps in proptest::collection::vec(0_i64..400_000, 1..120),
+    ) {
+        let terms = rate_terms(rate_per_second, burst);
+        let demand = [LocalDemand {
+            name: "limited".to_owned(),
+            key_hash: quota_key_hash("limited", "acme"),
+            share: Share::Rate(terms),
+        }];
+        let mut ledger = LocalLedger::default();
+        let start = 1_000 * SECOND;
+        let mut now = start;
+        let mut admitted = 0_i64;
+        for gap in gaps {
+            now += gap;
+            if ledger.reserve(&demand, CallId::generate(), at(now)).is_ok() {
+                admitted += 1;
+            }
+        }
+
+        let allowed = i64::from(burst) + (now - start) / terms.interval_micros();
+        prop_assert!(admitted <= allowed, "{admitted} admitted, {allowed} allowed");
+    }
+
+    #[test]
+    fn a_refused_call_that_waits_the_time_it_was_told_is_admitted_and_one_microsecond_earlier_is_not(
+        rate_per_second in 0.5_f64..2_000.0,
+        burst in 1_u32..10,
+        calls in 1_u32..30,
+    ) {
+        let demand = [rate_demand("limited", rate_per_second, burst)];
+        let mut ledger = LocalLedger::default();
+        let now = 1_000 * SECOND;
+        for _call in 0..calls {
+            let _outcome = ledger.reserve(&demand, CallId::generate(), at(now));
+        }
+
+        if let Err(refused) = ledger.reserve(&demand, CallId::generate(), at(now)) {
+            let wait = i64::try_from(refused.retry_after.as_micros()).unwrap();
+            let early = ledger.reserve(&demand, CallId::generate(), at(now + wait - 1));
+            prop_assert_eq!(early.map(|_kept| ()), Err(refusal("limited", Duration::from_micros(1))));
+            prop_assert!(ledger.reserve(&demand, CallId::generate(), at(now + wait)).is_ok());
+        }
+    }
+}
+
+struct Node {
+    backend: FakeBackend,
+    local: Arc<ostrel_backend::ManualClock>,
+    clock: NodeClock,
+    quotas: LocalQuotas,
+}
+
+async fn node_of_a_cluster_of(live_nodes: u32) -> Node {
+    let backend = FakeBackend::new(backend_clock());
+    for _node in 0..live_nodes {
+        join(&backend).await;
+    }
+    let local = local_clock();
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .unwrap();
+    Node {
+        backend,
+        local,
+        clock,
+        quotas: LocalQuotas::default(),
+    }
+}
+
+async fn join(backend: &FakeBackend) {
+    backend
+        .node_heartbeat(
+            &NodeInfo {
+                node_id: NodeId::generate(),
+                version: "test".to_owned(),
+                started_at: backend_clock().now(),
+            },
+            Duration::from_hours(1),
+        )
+        .await
+        .unwrap();
+}
+
+fn local_rate(name: &str, key: &str, rate_per_second: f64, burst: u32) -> AppliedQuota {
+    AppliedQuota {
+        name: name.to_owned(),
+        key: key.to_owned(),
+        terms: QuotaTerms::Rate {
+            rate_per_second,
+            burst,
+        },
+        enforcement: Enforcement::Local,
+    }
+}
+
+fn local_slots(name: &str, key: &str, max_in_flight: u32) -> AppliedQuota {
+    AppliedQuota {
+        name: name.to_owned(),
+        key: key.to_owned(),
+        terms: QuotaTerms::Concurrency { max_in_flight },
+        enforcement: Enforcement::Local,
+    }
+}
+
+fn a_call(node: &Node) -> ostrel_backend::types::NewCall {
+    new_call(CallSettings::default(), node.clock.backend_now().unwrap())
+}
+
+async fn admit(node: &Node, quotas: &[AppliedQuota]) -> Result<Admission, BackendError> {
+    node.quotas
+        .admit(&node.backend, &node.clock, quotas, a_call(node))
+        .await
+}
+
+fn admitted(admission: &Result<Admission, BackendError>) -> bool {
+    matches!(admission, Ok(Admission::Admitted { .. }))
+}
+
+fn throttled(quota: &str, retry_after: Duration) -> Result<Admission, BackendError> {
+    Ok(Admission::Throttled {
+        quota: quota.to_owned(),
+        retry_after,
+    })
+}
+
+#[tokio::test]
+async fn a_node_of_two_admits_half_the_burst_of_a_local_rate_and_throttles_the_next_call_before_the_backend()
+ {
+    let node = node_of_a_cluster_of(2).await;
+    let quotas = [local_rate("per-tenant", "acme", 10.0, 4)];
+
+    let answers = [
+        admit(&node, &quotas).await,
+        admit(&node, &quotas).await,
+        admit(&node, &quotas).await,
+    ];
+
+    assert_eq!((admitted(&answers[0]), admitted(&answers[1])), (true, true));
+    assert_eq!(
+        answers[2],
+        throttled("per-tenant", Duration::from_millis(200))
+    );
+    assert_eq!(
+        node.backend.admitted().len(),
+        2,
+        "the third never reached the Backend"
+    );
+}
+
+#[tokio::test]
+async fn a_node_alone_in_its_cluster_gets_the_whole_quota() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_rate("per-tenant", "acme", 10.0, 3)];
+
+    let answers = [
+        admit(&node, &quotas).await,
+        admit(&node, &quotas).await,
+        admit(&node, &quotas).await,
+        admit(&node, &quotas).await,
+    ];
+
+    assert_eq!(answers.each_ref().map(admitted), [true, true, true, false]);
+}
+
+#[tokio::test]
+async fn a_cluster_the_backend_lists_no_node_of_counts_as_one_node() {
+    let node = node_of_a_cluster_of(0).await;
+    let quotas = [local_rate("per-tenant", "acme", 10.0, 2)];
+
+    let answers = [admit(&node, &quotas).await, admit(&node, &quotas).await];
+
+    assert_eq!(answers.each_ref().map(admitted), [true, true]);
+}
+
+#[tokio::test]
+async fn the_node_count_is_read_once_and_again_only_after_ten_seconds() {
+    let node = node_of_a_cluster_of(2).await;
+    let quotas = [local_rate("per-tenant", "acme", 100.0, 100)];
+    admit(&node, &quotas).await.unwrap();
+    admit(&node, &quotas).await.unwrap();
+    let reads = |node: &Node| {
+        node.backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Nodes))
+            .count()
+    };
+    let first_two = reads(&node);
+    join(&node.backend).await;
+    node.local
+        .advance(Duration::from_secs(10) - Duration::from_micros(1))
+        .unwrap();
+    admit(&node, &quotas).await.unwrap();
+    let just_before = reads(&node);
+    node.local.advance(Duration::from_micros(1)).unwrap();
+    admit(&node, &quotas).await.unwrap();
+    let on_time = reads(&node);
+
+    assert_eq!((first_two, just_before, on_time), (1, 0, 1));
+}
+
+#[tokio::test]
+async fn a_node_count_that_cannot_be_read_keeps_the_last_one_read() {
+    let node = node_of_a_cluster_of(2).await;
+    let quotas = [local_rate("per-tenant", "acme", 10.0, 4)];
+    admit(&node, &quotas).await.unwrap();
+    node.local.advance(Duration::from_secs(10)).unwrap();
+    node.backend.fail(FailingMethod::Nodes, 1);
+
+    let answers = [
+        admit(&node, &quotas).await,
+        admit(&node, &quotas).await,
+        admit(&node, &quotas).await,
+    ];
+
+    assert_eq!(answers.each_ref().map(admitted), [true, true, false]);
+}
+
+#[tokio::test]
+async fn a_node_count_that_cannot_be_read_at_first_counts_as_one_node() {
+    let node = node_of_a_cluster_of(3).await;
+    node.backend.fail(FailingMethod::Nodes, 1);
+    let quotas = [local_rate("per-tenant", "acme", 10.0, 3)];
+
+    let answers = [
+        admit(&node, &quotas).await,
+        admit(&node, &quotas).await,
+        admit(&node, &quotas).await,
+        admit(&node, &quotas).await,
+    ];
+
+    assert_eq!(answers.each_ref().map(admitted), [true, true, true, false]);
+}
+
+#[tokio::test]
+async fn the_quotas_a_backend_enforces_are_left_to_it() {
+    let node = node_of_a_cluster_of(2).await;
+    let exact = AppliedQuota {
+        enforcement: Enforcement::Exact,
+        ..local_rate("per-tenant", "acme", 10.0, 2)
+    };
+
+    let answers = [
+        admit(&node, std::slice::from_ref(&exact)).await,
+        admit(&node, std::slice::from_ref(&exact)).await,
+        admit(&node, std::slice::from_ref(&exact)).await,
+    ];
+
+    assert_eq!(answers.each_ref().map(admitted), [true, true, true]);
+}
+
+#[tokio::test]
+async fn a_slot_is_held_while_the_call_runs_and_the_call_past_the_limit_is_throttled_with_no_wait()
+{
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+
+    let first = admit(&node, &quotas).await;
+    let second = admit(&node, &quotas).await;
+
+    assert_eq!(
+        (admitted(&first), second),
+        (true, throttled("per-client", Duration::ZERO))
+    );
+}
+
+#[tokio::test]
+async fn the_slot_of_a_call_that_ended_is_free_again_when_the_limit_is_reached() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let Ok(Admission::Admitted { call_id, .. }) = admit(&node, &quotas).await else {
+        panic!("the first call is admitted");
+    };
+    let mut record = node.backend.call(&call_id).await.unwrap().unwrap();
+    record.state = CallState::Completed;
+    node.backend.set_record(call_id, record);
+
+    let next = admit(&node, &quotas).await;
+
+    assert!(admitted(&next), "{next:?}");
+}
+
+#[tokio::test]
+async fn the_slot_of_a_call_the_backend_no_longer_holds_is_free_again_when_the_limit_is_reached() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let Ok(Admission::Admitted { call_id, .. }) = admit(&node, &quotas).await else {
+        panic!("the first call is admitted");
+    };
+    node.backend.lose_record(call_id);
+
+    let next = admit(&node, &quotas).await;
+
+    assert!(admitted(&next), "{next:?}");
+}
+
+#[tokio::test]
+async fn a_slot_whose_call_cannot_be_read_is_kept() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    admit(&node, &quotas).await.unwrap();
+    node.backend.fail(FailingMethod::Call, 1);
+
+    let next = admit(&node, &quotas).await;
+
+    assert_eq!(next, throttled("per-client", Duration::ZERO));
+}
+
+#[tokio::test]
+async fn a_call_the_backend_attaches_to_another_holds_no_slot_and_still_spent_its_rate() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [
+        local_slots("per-client", "orders-app", 1),
+        local_rate("per-tenant", "acme", 10.0, 2),
+    ];
+    node.backend
+        .script_admits([AdmitReply::Answer(Admission::Attached {
+            call_id: CallId::generate(),
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        })]);
+
+    let attached = admit(&node, &quotas).await;
+    let next = admit(&node, &quotas).await;
+    let after_that = admit(&node, &quotas).await;
+
+    assert!(matches!(attached, Ok(Admission::Attached { .. })));
+    assert!(admitted(&next), "the slot the attach never held is free");
+    assert_eq!(
+        after_that,
+        throttled("per-tenant", Duration::from_millis(100)),
+        "the attach and the next call spent the burst of two"
+    );
+}
+
+#[tokio::test]
+async fn a_call_the_backend_throttles_gives_back_what_the_local_quotas_took() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [
+        local_slots("per-client", "orders-app", 1),
+        local_rate("per-tenant", "acme", 10.0, 1),
+    ];
+    node.backend
+        .script_admits([AdmitReply::Answer(Admission::Throttled {
+            quota: "exact-rate".to_owned(),
+            retry_after: Duration::from_secs(3),
+        })]);
+
+    let throttled_by_the_backend = admit(&node, &quotas).await;
+    let next = admit(&node, &quotas).await;
+
+    assert_eq!(
+        throttled_by_the_backend,
+        throttled("exact-rate", Duration::from_secs(3))
+    );
+    assert!(admitted(&next), "{next:?}");
+}
+
+#[tokio::test]
+async fn a_call_the_backend_proves_it_never_admitted_gives_back_what_the_local_quotas_took() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    node.backend.script_admits([AdmitReply::NotExecuted]);
+
+    let failed = admit(&node, &quotas).await;
+    let next = admit(&node, &quotas).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert!(admitted(&next), "{next:?}");
+}
+
+#[tokio::test]
+async fn a_call_whose_admission_may_have_run_keeps_its_slot() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    node.backend
+        .script_admits([AdmitReply::Ambiguous { executed: true }]);
+
+    let ambiguous = admit(&node, &quotas).await;
+    let next = admit(&node, &quotas).await;
+
+    assert!(
+        matches!(ambiguous, Err(BackendError::Ambiguous { .. })),
+        "{ambiguous:?}"
+    );
+    assert_eq!(next, throttled("per-client", Duration::ZERO));
+}
+
+#[tokio::test]
+async fn keys_are_counted_apart() {
+    let node = node_of_a_cluster_of(1).await;
+
+    let answers = [
+        admit(&node, &[local_slots("per-client", "orders-app", 1)]).await,
+        admit(&node, &[local_slots("per-client", "billing-app", 1)]).await,
+        admit(&node, &[local_slots("per-user", "orders-app", 1)]).await,
+    ];
+
+    assert_eq!(answers.each_ref().map(admitted), [true, true, true]);
+}
+
+#[tokio::test]
+async fn a_call_with_no_local_quota_goes_straight_to_the_backend_and_reads_no_node() {
+    let node = node_of_a_cluster_of(2).await;
+    node.backend.take_calls();
+
+    let answer = admit(&node, &[]).await;
+
+    assert!(admitted(&answer));
+    assert!(
+        !node
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Nodes))
+    );
+}
+
+#[tokio::test]
+async fn what_core_sends_the_backend_is_the_call_as_it_was_given() {
+    let node = node_of_a_cluster_of(1).await;
+    let call = a_call(&node);
+    let sent = QuotaCheck::Concurrency {
+        name: "exact-slots".to_owned(),
+        key_hash: quota_key_hash("exact-slots", "orders-app"),
+        max_in_flight: 4,
+    };
+    let call = ostrel_backend::types::NewCall {
+        quotas: vec![sent.clone()],
+        ..call
+    };
+
+    node.quotas
+        .admit(
+            &node.backend,
+            &node.clock,
+            &[local_slots("per-client", "orders-app", 1)],
+            call,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(node.backend.admitted()[0].0.quotas, vec![sent]);
+}

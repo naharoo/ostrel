@@ -158,6 +158,19 @@ service Orders {
   rpc Persistent(CreateOrder) returns (Order) {
     option (ostrel.op) = { retry: { retry_on: [THROTTLED, UNAVAILABLE] } };
   }
+  rpc Metered(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      quotas: [
+        { name: "per-sku", kind: RATE, key: "request.sku", rate_per_second: 2.0, burst: 2 },
+        { name: "per-client", kind: CONCURRENCY, key: "client.id", max_in_flight: 3 }
+      ]
+    };
+  }
+  rpc MeteredLocally(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      quotas: [{ name: "per-sku", kind: RATE, key: "request.sku", rate_per_second: 10.0, burst: 1, mode: LOCAL }]
+    };
+  }
 }
 "#;
 

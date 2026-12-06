@@ -42,6 +42,7 @@ type RejectionCase = (
 
 struct Fixture {
     backend: FakeBackend,
+    local: Arc<ostrel_backend::ManualClock>,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
     cel: CelCompiler,
@@ -70,6 +71,7 @@ async fn fixture() -> Fixture {
     };
     Fixture {
         backend,
+        local,
         latest,
         clock,
         cel: cel_compiler(),
@@ -1326,6 +1328,7 @@ async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
     };
     Fixture {
         backend,
+        local,
         latest,
         clock,
         cel: cel_compiler(),
@@ -2058,5 +2061,369 @@ async fn a_call_of_an_at_least_once_header_op_that_sends_a_key_is_admitted_with_
     assert_eq!(
         fixture.backend.state_of(&admitted.call_id),
         Some(CallState::Queued)
+    );
+}
+
+fn pipeline_with<'a>(fixture: &'a Fixture, quotas: &[QuotaConfig]) -> AdmissionPipeline<'a> {
+    AdmissionPipeline::new(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.clock,
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &fixture.cel,
+        &config().metadata,
+        &housekeeping(),
+        quotas,
+        fixture.request.node_id,
+    )
+}
+
+fn cluster_quota(
+    name: &str,
+    kind: QuotaKind,
+    key: &str,
+    mode: QuotaMode,
+    limit: u32,
+) -> QuotaConfig {
+    QuotaConfig {
+        name: name.to_owned(),
+        ops: vec!["acme.orders.v1.Orders/Create".parse().unwrap()],
+        kind,
+        key: CelExpression::new(key),
+        rate_per_second: (kind == QuotaKind::Rate).then_some(10.0),
+        burst: (kind == QuotaKind::Rate).then_some(limit),
+        max_in_flight: (kind == QuotaKind::Concurrency).then_some(limit),
+        mode,
+    }
+}
+
+fn sent_quotas(fixture: &Fixture) -> Vec<Vec<ostrel_backend::types::QuotaCheck>> {
+    fixture
+        .backend
+        .admitted()
+        .into_iter()
+        .map(|(call, _admitted_at)| call.quotas)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_op_with_quotas_is_served_and_its_quotas_go_to_the_backend_keyed_by_the_call() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Metered".to_owned();
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        sent_quotas(&fixture),
+        vec![vec![
+            ostrel_backend::types::QuotaCheck::Rate {
+                name: "per-sku".to_owned(),
+                key_hash: ostrel_backend::types::quota_key_hash("per-sku", "A-1"),
+                rate_per_second: 2.0,
+                burst: 2,
+            },
+            ostrel_backend::types::QuotaCheck::Concurrency {
+                name: "per-client".to_owned(),
+                key_hash: ostrel_backend::types::quota_key_hash("per-client", "orders-app"),
+                max_in_flight: 3,
+            },
+        ]]
+    );
+}
+
+#[tokio::test]
+async fn the_quotas_of_the_cluster_precede_those_of_the_op_and_a_cluster_quota_of_other_ops_is_not_sent()
+ {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Metered".to_owned();
+    let mut cluster = cluster_quota(
+        "cluster-rate",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Exact,
+        7,
+    );
+    cluster.ops = vec!["acme.orders.v1.Orders/Metered".parse().unwrap()];
+    let mut elsewhere = cluster_quota(
+        "elsewhere",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Exact,
+        7,
+    );
+    elsewhere.ops = vec!["acme.billing.*".parse().unwrap()];
+
+    pipeline_with(&fixture, &[elsewhere, cluster])
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let names: Vec<String> = sent_quotas(&fixture)[0]
+        .iter()
+        .map(|check| check.name().to_owned())
+        .collect();
+    assert_eq!(names, ["cluster-rate", "per-sku", "per-client"]);
+}
+
+#[tokio::test]
+async fn a_quota_whose_key_is_empty_for_the_call_is_not_sent() {
+    let fixture = fixture().await;
+    let quotas = [
+        cluster_quota("blank", QuotaKind::Rate, "\"\"", QuotaMode::Exact, 5),
+        cluster_quota(
+            "per-client",
+            QuotaKind::Concurrency,
+            "client.id",
+            QuotaMode::Exact,
+            5,
+        ),
+    ];
+
+    pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let names: Vec<String> = sent_quotas(&fixture)[0]
+        .iter()
+        .map(|check| check.name().to_owned())
+        .collect();
+    assert_eq!(names, ["per-client"]);
+}
+
+#[tokio::test]
+async fn a_throttled_call_ends_throttled_naming_the_quota_the_backend_named_and_nothing_is_dispatched()
+ {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([crate::test_backend::AdmitReply::Answer(
+            Admission::Throttled {
+                quota: "per-client".to_owned(),
+                retry_after: Duration::from_millis(1500),
+            },
+        )]);
+    let quotas = [cluster_quota(
+        "per-client",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Exact,
+        1,
+    )];
+
+    let outcome = pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Throttled.into(),
+            executed: Executed::No.into(),
+            detail: "the quota per-client is used up".to_owned(),
+            retry_after: Some(prost_types::Duration {
+                seconds: 1,
+                nanos: 500_000_000
+            }),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(fixture.backend.admitted(), Vec::new());
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Dispatch { .. })),
+        "a throttled call is dispatched nowhere"
+    );
+}
+
+#[tokio::test]
+async fn a_local_quota_is_enforced_by_the_node_before_the_backend_and_is_not_sent_to_it() {
+    let fixture = fixture().await;
+    let quotas = [cluster_quota(
+        "local-rate",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Local,
+        2,
+    )];
+    let pipeline = pipeline_with(&fixture, &quotas);
+
+    let first = pipeline.admit(fixture.request.clone()).await;
+    let second = pipeline.admit(fixture.request.clone()).await;
+    let third = pipeline
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert!(first.is_ok() && second.is_ok());
+    assert_eq!(
+        third,
+        Outcome {
+            code: OutcomeCode::Throttled.into(),
+            executed: Executed::No.into(),
+            detail: "the quota local-rate is used up".to_owned(),
+            retry_after: Some(prost_types::Duration {
+                seconds: 0,
+                nanos: 100_000_000
+            }),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(
+        admit_calls(&fixture),
+        2,
+        "the third never reached the Backend"
+    );
+    assert_eq!(sent_quotas(&fixture), vec![Vec::new(), Vec::new()]);
+}
+
+#[tokio::test]
+async fn an_op_that_sets_a_local_quota_of_its_own_is_limited_by_the_node() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/MeteredLocally".to_owned();
+    let pipeline = pipeline(&fixture);
+
+    let first = pipeline.admit(fixture.request.clone()).await;
+    let second = pipeline
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome().code())
+        .unwrap_err();
+
+    assert!(first.is_ok());
+    assert_eq!(second, OutcomeCode::Throttled.into());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_local_throttle_of_an_op_that_retries_it_is_waited_out_by_the_admission_retry() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    let mut quota = cluster_quota(
+        "local-rate",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Local,
+        1,
+    );
+    quota.ops = vec!["acme.orders.v1.Orders/Persistent".parse().unwrap()];
+    let pipeline = pipeline_with(&fixture, &[quota]);
+    pipeline.admit(fixture.request.clone()).await.unwrap();
+    let local = Arc::clone(&fixture.local);
+
+    let admitting = pipeline.admit(fixture.request.clone());
+    let advancing = async {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        local.advance(Duration::from_millis(100)).unwrap();
+    };
+    let (admitted, ()) = tokio::join!(admitting, advancing);
+
+    admitted.unwrap();
+    assert_eq!(admit_calls(&fixture), 2);
+}
+
+#[tokio::test]
+async fn a_quota_key_that_cannot_be_computed_rejects_the_call_before_the_backend_sees_it() {
+    let fixture = fixture().await;
+    let quotas = [cluster_quota(
+        "per-team",
+        QuotaKind::Rate,
+        "client.labels['team']",
+        QuotaMode::Exact,
+        1,
+    )];
+
+    let outcome = pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "a quota's key could not be computed for the call"
+        )
+    );
+    assert_eq!(admit_calls(&fixture), 0);
+}
+
+#[tokio::test]
+async fn a_quota_the_cluster_and_the_op_both_name_makes_the_policy_invalid_and_writes_nothing() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Metered".to_owned();
+    let mut clash = cluster_quota("per-sku", QuotaKind::Rate, "client.id", QuotaMode::Exact, 1);
+    clash.ops = vec!["acme.orders.v1.Orders/Metered".parse().unwrap()];
+
+    let outcome = pipeline_with(&fixture, &[clash])
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::PolicyInvalid,
+            "quota `per-sku` is named twice for one call"
+        )
+    );
+    assert_eq!(admit_calls(&fixture), 0);
+}
+
+#[tokio::test]
+async fn a_call_the_backend_attaches_to_another_is_dispatched_nowhere_though_its_quotas_were_sent()
+{
+    let fixture = fixture().await;
+    let quotas = [cluster_quota(
+        "per-client",
+        QuotaKind::Concurrency,
+        "client.id",
+        QuotaMode::Exact,
+        1,
+    )];
+    let original = ostrel_proto::identifiers::CallId::generate();
+    fixture
+        .backend
+        .script_admits([crate::test_backend::AdmitReply::Answer(
+            Admission::Attached {
+                call_id: original,
+                record_state: DedupRecordState::InFlight,
+                made: Made::New,
+            },
+        )]);
+
+    let admitted = pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await;
+
+    let calls = fixture.backend.take_calls();
+    assert_eq!(
+        admitted.map(|call| (call.call_id, call.attached)),
+        Err(AdmissionError::BackendContradicted { call_id: original }),
+        "the op claims no key, so an attach is not an answer to this call"
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Admit(sent) if sent.quotas.len() == 1))
+            .count(),
+        1
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Dispatch { .. }))
     );
 }
