@@ -328,6 +328,8 @@ impl Warehouse {
             Notices::PROBE,
             Notices::CONFIRM,
             Notices::REPLICATE,
+            Notices::REMIND,
+            Notices::ALERT,
         ]
         .into_iter()
         .map(|op| {

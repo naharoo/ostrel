@@ -3,11 +3,13 @@ use ostrel_proto::identifiers::OpId;
 
 use super::*;
 
-const OPS: [&str; 4] = [
+const OPS: [&str; 6] = [
     Notices::ANNOUNCE,
     Notices::PROBE,
     Notices::CONFIRM,
     Notices::REPLICATE,
+    Notices::REMIND,
+    Notices::ALERT,
 ];
 
 #[test]

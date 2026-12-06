@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
-use ostrel_e2e::config_options::ConfigOptions;
+use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
@@ -1038,6 +1038,158 @@ async fn a_branch_that_answers_ok_after_the_decision_changes_nothing_the_caller_
                 1
             ),
         ]
+    );
+    Ok(())
+}
+
+fn reminding(nodes: usize) -> ClusterOptions {
+    watching_reapers(retrying(
+        nodes,
+        RetrySpec {
+            max_attempts: 2,
+            ..retry_policy()
+        },
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registered_meanwhile_when_it_retries()
+-> Test {
+    let cluster = cluster_serving_fanout_with(reminding(2)).await?;
+    let notice = Behaviour::Answer.order_id("remind-late");
+    let mut call = raw_notice(
+        &cluster,
+        Notices::REMIND,
+        &notice,
+        LONGEST_CALL_ON_THE_CLOCK,
+    )
+    .await?;
+    until_in(&cluster, 0, call.call_id, WireState::Backoff).await?;
+    let east = cluster.fanout_responder(1, "east", 2)?;
+    until_groups_serve(&cluster, Notices::REMIND, &["east"]).await?;
+
+    cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
+    let before = recorded(&cluster, 0, call.call_id).await?.state();
+    let started_before = east.count(&format!("started {notice}"));
+    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    let done = bounded("the Final frame", GRACE, final_of(&mut call.stream)).await??;
+
+    assert_eq!(
+        before,
+        WireState::Backoff,
+        "the retry waits for its backoff"
+    );
+    assert_eq!(started_before, 0, "no branch ran before the retry");
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Ok, WireExecuted::Yes, ""),
+        "{done:?}"
+    );
+    assert_eq!(outcome.attempts, 2);
+    assert_eq!(
+        branches_of(&done.branches)?,
+        vec![seen("east", WireCode::Ok, WireExecuted::Yes, "", 2)]
+    );
+    assert_eq!(east.count(&format!("started {notice}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broadcast_that_finds_no_group_again_when_it_retries_ends_no_responders_after_its_budget()
+-> Test {
+    let cluster = cluster_serving_fanout_with(reminding(2)).await?;
+    let mut call = raw_notice(
+        &cluster,
+        Notices::REMIND,
+        "remind-none",
+        LONGEST_CALL_ON_THE_CLOCK,
+    )
+    .await?;
+    until_in(&cluster, 0, call.call_id, WireState::Backoff).await?;
+
+    cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
+    let before = recorded(&cluster, 0, call.call_id).await?.state();
+    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    let done = bounded("the Final frame", GRACE, final_of(&mut call.stream)).await??;
+
+    assert_eq!(before, WireState::Backoff, "the budget is not spent early");
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::NoResponders, WireExecuted::No, ""),
+        "{done:?}"
+    );
+    assert_eq!(outcome.attempts, 0, "no attempt was dispatched");
+    assert_eq!(done.branches, Vec::<BranchResult>::new());
+    Ok(())
+}
+
+/// A rate of one admission every two seconds with a burst of one, which the node waits out on its own clock:
+/// the manual clock moves only when a scenario says so.
+fn throttling_alerts(nodes: usize) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                op_timeout: Some(CALL_TIMEOUT),
+                ..ConfigOptions::default()
+            },
+            sections: vec![format!(
+                "quotas:\n  - name: alert-rate\n    ops: [\"{}\"]\n    kind: rate\n    key: \"client.id\"\n    \
+                 rate_per_second: 0.5\n    burst: 1\n    mode: exact\n",
+                Notices::ALERT
+            )],
+            log_level: Some("debug".to_owned()),
+            ..Extra::default()
+        },
+        timing: Timing {
+            sweep_interval: Duration::from_millis(100),
+            lease_ttl: Duration::from_hours(2),
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_once() -> Test {
+    let (cluster, responders) =
+        cluster_of_groups_with(throttling_alerts(3), &["east", "north"], Notices::ALERT).await?;
+    let spending = Behaviour::Answer.order_id("alert-0");
+    let waited = Behaviour::Answer.order_id("alert-1");
+    let mut first = raw_notice(&cluster, Notices::ALERT, &spending, CALL_TIMEOUT).await?;
+
+    let mut second = raw_notice(&cluster, Notices::ALERT, &waited, CALL_TIMEOUT).await?;
+    let done = bounded("the Final frame", GRACE, final_of(&mut second.stream)).await??;
+    final_of(&mut first.stream).await?;
+
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Ok, WireExecuted::Yes, ""),
+        "{done:?}"
+    );
+    assert_eq!(
+        sorted(branches_of(&done.branches)?),
+        vec![
+            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen("north", WireCode::Ok, WireExecuted::Yes, "", 1),
+        ]
+    );
+    assert!(
+        cluster.nodes.iter().any(|node| node
+            .logs
+            .lines()
+            .iter()
+            .any(|line| line.contains("the admission was throttled; it is tried again"))),
+        "the second call was throttled at admission and tried again"
+    );
+    assert_eq!(
+        [0, 1].map(|index| responders[index].count(&format!("started {waited}"))),
+        [1, 1]
     );
     Ok(())
 }

@@ -28,6 +28,10 @@ impl Notices {
     pub const CONFIRM: &'static str = "acme.fanout.v1.Notices/Confirm";
     /// Collects from every group and delivers each branch at least once.
     pub const REPLICATE: &'static str = "acme.fanout.v1.Notices/Replicate";
+    /// Collects from every group and retries a Broadcast that found no group.
+    pub const REMIND: &'static str = "acme.fanout.v1.Notices/Remind";
+    /// Collects from every group and retries an admission that was throttled.
+    pub const ALERT: &'static str = "acme.fanout.v1.Notices/Alert";
 }
 
 #[cfg(test)]
