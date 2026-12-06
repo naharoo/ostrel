@@ -121,7 +121,7 @@ impl Dispatcher<'_> {
         let call = DispatchableCall::of_record(call_id, &record)?;
         let members = self.backend.members(call.op()).await?;
         if call.selection().select(&members, &self.draw).is_some() {
-            return self.dispatch(&call).await;
+            return self.dispatch_on(&call, &members).await;
         }
         let until = call.wait_until();
         if now < until {

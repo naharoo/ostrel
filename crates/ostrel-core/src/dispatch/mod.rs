@@ -10,7 +10,7 @@ mod waiting;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason,
+    CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Resolve, ResolveReason,
     ResolveTarget, Target, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
@@ -92,7 +92,16 @@ impl<'a> Dispatcher<'a> {
     /// the pre-claim outcome of a membership that cannot take it.
     pub async fn dispatch(&self, call: &DispatchableCall) -> Result<Dispatched, DispatchError> {
         let members = self.backend.members(call.op()).await?;
-        let Some(selected) = call.selection().select(&members, &self.draw) else {
+        self.dispatch_on(call, &members).await
+    }
+
+    /// `dispatch` on a membership the caller already read, so that the group it chose is the group that is used.
+    async fn dispatch_on(
+        &self,
+        call: &DispatchableCall,
+        members: &[GroupInfo],
+    ) -> Result<Dispatched, DispatchError> {
+        let Some(selected) = call.selection().select(members, &self.draw) else {
             return self.no_group_usable(call).await;
         };
         if selected.advertised_credits == 0 && !call.waits() {
