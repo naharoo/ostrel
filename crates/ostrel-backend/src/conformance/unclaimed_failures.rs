@@ -849,6 +849,7 @@ pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_unti
     );
 
     a_retry_names_the_group_it_is_dispatched_to(&fixture).await?;
+    a_redelivery_names_the_group_of_the_attempt_that_was_lost(&fixture).await?;
     an_invocation_of_the_unassigned_queue_names_no_group(&fixture).await
 }
 
@@ -898,6 +899,39 @@ async fn a_retry_names_the_group_it_is_dispatched_to<B: Backend>(
         "the retry's invocation names the group it was dispatched to, not the first attempt's"
     );
 
+    Ok(())
+}
+
+async fn a_redelivery_names_the_group_of_the_attempt_that_was_lost<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<(), ConformanceError> {
+    let backend = fixture.backend();
+    let mut durable = new_call(&create(), conformance_start());
+    if let Some(policy) = durable.record.policy.as_mut() {
+        policy.delivery = Delivery::AtLeastOnce.into();
+    }
+    let running = super::scenarios::run(fixture, durable).await?;
+    assert_eq!(
+        queued_groups(record_of(backend, &running.call_id()).await?),
+        vec![(CallState::Running, None)],
+        "the claimed attempt waits in no queue"
+    );
+
+    backend
+        .complete(
+            &running.attempt(),
+            super::scenarios::app_error(true),
+            Next::Redeliver {
+                queue_expires_at: running.call.deadline,
+            },
+        )
+        .await?;
+
+    assert_eq!(
+        queued_groups(record_of(backend, &running.call_id()).await?),
+        vec![(CallState::Queued, Some(group(GROUP)))],
+        "a redelivered invocation waits in the queue of the group the lost attempt ran in"
+    );
     Ok(())
 }
 
