@@ -400,8 +400,10 @@ fn from_after<T: Ord + Clone>(mut items: Vec<T>, after: Option<&T>, reads: usize
 struct LocalState {
     ledger: LocalLedger,
     nodes: Option<NodeCount>,
-    /// When the node last swept the slots of ended calls, by its local clock.
+    /// When the node's last sweep of the slots of ended calls finished its batch, by its local clock.
     swept_at: Option<Ts>,
+    /// How many reads the sweep under way has left of its batch; none when no sweep is under way.
+    sweep_reads_left: usize,
     /// The last slot a sweep read, where the next sweep goes on.
     sweep_cursor: Option<Holder>,
     /// The last holder a prune of each key read, where the next prune of the key goes on.
@@ -587,36 +589,48 @@ impl LocalQuotas {
         }
     }
 
-    /// Forgets the slots of the calls that ended, once per [`SLOT_SWEEP_INTERVAL`], whatever their key's limit:
-    /// the keys come from the calls, so a key under its limit would keep the slots of ended calls for good. A
-    /// sweep reads [`SLOT_SWEEP_READS`] slots at most and the next goes on after the last one read, so every
-    /// slot is read within a bounded number of sweeps; a slot is dropped as soon as its call is found ended, so
-    /// a sweep that is dropped keeps what it did. A record that cannot be read leaves its slot for a later
-    /// sweep.
+    /// Forgets the slots of the calls that ended, whatever their key's limit: the keys come from the calls, so a
+    /// key under its limit would keep the slots of ended calls for good. A sweep is a batch of at most
+    /// [`SLOT_SWEEP_READS`] reads that goes on after the last slot read, and the next batch is due one
+    /// [`SLOT_SWEEP_INTERVAL`] after the last one finished. A sweep that an admission's answer cuts short goes on
+    /// with the next admission and does not wait for the interval, so a batch ends within the admissions it
+    /// takes whatever time each read took; a slot is dropped as soon as its call is found ended. A record that
+    /// cannot be read leaves its slot for a later sweep.
     async fn sweep_ended_slots(&self, backend: &dyn Backend, clock: &NodeClock) {
-        let now = clock.local_now();
-        let holders = {
+        let (holders, ends_with_the_ledger) = {
             let mut state = self.state();
-            let interval = i64::try_from(SLOT_SWEEP_INTERVAL.as_micros()).unwrap_or(i64::MAX);
-            if let Some(swept) = state.swept_at
-                && (0..interval).contains(&(now.unix_micros() - swept.unix_micros()))
-            {
-                return;
+            if state.sweep_reads_left == 0 {
+                let now = clock.local_now();
+                let interval = i64::try_from(SLOT_SWEEP_INTERVAL.as_micros()).unwrap_or(i64::MAX);
+                if let Some(swept) = state.swept_at
+                    && (0..interval).contains(&(now.unix_micros() - swept.unix_micros()))
+                {
+                    return;
+                }
+                state.sweep_reads_left = SLOT_SWEEP_READS;
             }
-            state.swept_at = Some(now);
-            state
+            let wanted = state.sweep_reads_left;
+            let holders = state
                 .ledger
-                .settled_holders(state.sweep_cursor.as_ref(), SLOT_SWEEP_READS)
+                .settled_holders(state.sweep_cursor.as_ref(), wanted);
+            let ends_with_the_ledger = holders.len() < wanted;
+            (holders, ends_with_the_ledger)
         };
         for (key_hash, holder) in holders {
             let read = backend.call(&holder).await;
             let mut state = self.state();
             state.sweep_cursor = Some((key_hash, holder));
+            state.sweep_reads_left = state.sweep_reads_left.saturating_sub(1);
             match read {
                 Ok(Some(record)) if !record.state.is_terminal() => {}
                 Ok(Some(_) | None) => state.ledger.drop_slots(key_hash, &[holder]),
                 Err(_unreadable) => {}
             }
+        }
+        let mut state = self.state();
+        if ends_with_the_ledger || state.sweep_reads_left == 0 {
+            state.sweep_reads_left = 0;
+            state.swept_at = Some(clock.local_now());
         }
     }
 
