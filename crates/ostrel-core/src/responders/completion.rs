@@ -164,8 +164,7 @@ pub async fn complete_attempt(
             )
         }
     };
-    let stopping = is_stopping(&record, attempt);
-    let next = match retryable_outcome(&result, stopping).filter(|_| allows_retries(&record)) {
+    let next = match retryable_outcome(&result).filter(|_| allows_retries(&record)) {
         Some(outcome) => next_after(
             &record,
             attempt.attempt,
@@ -178,9 +177,10 @@ pub async fn complete_attempt(
 }
 
 /// The outcome of an attempt whose result the policy may retry: a declared error the handler marked retryable,
-/// or a failure, which includes an acknowledgement of a cancel the attempt was not stopping for. A response, a
-/// declared error that is final and an acknowledgement of a cancel that was asked for are never retried.
-fn retryable_outcome(result: &AttemptResult, stopping: bool) -> Option<Outcome> {
+/// or a failure, which includes an acknowledgement of a cancel. A response and a declared error that is final
+/// are never retried. An acknowledgement of a cancel the attempt was stopping for is answered final by the retry
+/// rule itself, whose pending outcome or cancel it finds in the record.
+fn retryable_outcome(result: &AttemptResult) -> Option<Outcome> {
     match result {
         AttemptResult::AppError {
             err,
@@ -199,27 +199,16 @@ fn retryable_outcome(result: &AttemptResult, stopping: bool) -> Option<Outcome> 
             detail_code: detail_code.clone(),
             ..Outcome::default()
         }),
-        AttemptResult::Cancelled if !stopping => Some(Outcome {
+        AttemptResult::Cancelled => Some(Outcome {
             code: OutcomeCode::ResponderFailed.into(),
             detail_code: UNREQUESTED_CANCEL.to_owned(),
             ..Outcome::default()
         }),
-        AttemptResult::Ok { .. } | AttemptResult::AppError { .. } | AttemptResult::Cancelled => {
-            None
-        }
+        AttemptResult::Ok { .. } | AttemptResult::AppError { .. } => None,
     }
 }
 
 const UNREQUESTED_CANCEL: &str = "UNREQUESTED_CANCEL";
-
-fn is_stopping(record: &CallRecord, attempt: &AttemptRef) -> bool {
-    record
-        .branches
-        .iter()
-        .filter(|branch| branch.branch == attempt.branch)
-        .flat_map(|branch| &branch.attempts)
-        .any(|claimed| claimed.attempt == attempt.attempt && claimed.stopping.is_some())
-}
 
 /// The response schema and descriptor pool of the revision the call snapshotted.
 struct CallContract {

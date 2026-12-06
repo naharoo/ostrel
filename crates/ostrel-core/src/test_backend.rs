@@ -585,24 +585,6 @@ impl FakeBackend {
             .map(|attempt| attempt.record.clone())
     }
 
-    /// Marks the claimed attempt of the call stopping for `reason`, as a cancel or a deadline does.
-    pub(crate) fn stop_attempt(&self, call_id: &CallId, reason: &str) {
-        let since = self.clock.now();
-        let attempt = self
-            .state()
-            .admitted
-            .get_mut(call_id)
-            .and_then(|stored| stored.attempt.as_mut())
-            .expect("the call has a claimed attempt")
-            .record
-            .stopping
-            .replace(StoppingMark {
-                reason: reason.to_owned(),
-                since,
-            });
-        drop(attempt);
-    }
-
     fn state(&self) -> MutexGuard<'_, FakeState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
