@@ -24,7 +24,7 @@ use crate::node_config::{
 };
 use crate::ports::Ports;
 use crate::raw_client::{RawClient, RawError};
-use crate::reaper_passes::passes_of;
+use crate::reaper_passes::{passes_of, sweep_passes};
 use crate::redis::{Redis, RedisUnavailable, Server};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
@@ -199,6 +199,23 @@ impl Cluster {
             until("a node's reaper passing twice", GRACE, || async {
                 (node.pid().is_none() || passes_of(&node.logs.lines(), &name) >= wanted)
                     .then_some(())
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Answers once every running node has finished two passes of its sweepers that began after this call, as
+    /// [`Cluster::until_reapers_passed`] does for a reaper. The nodes must log at debug level.
+    pub async fn until_sweeps_passed(&self) -> Result<(), ClusterError> {
+        let wanted: Vec<usize> = self
+            .nodes
+            .iter()
+            .map(|node| sweep_passes(&node.logs.lines()) + 2)
+            .collect();
+        for (node, wanted) in self.nodes.iter().zip(wanted) {
+            until("a node's sweepers passing twice", GRACE, || async {
+                (node.pid().is_none() || sweep_passes(&node.logs.lines()) >= wanted).then_some(())
             })
             .await?;
         }

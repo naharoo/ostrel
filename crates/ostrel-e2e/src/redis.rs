@@ -79,13 +79,18 @@ impl Redis {
 
     /// The keys that hold a call record or its result, which only an admitted call writes.
     pub async fn call_record_keys(&self) -> Result<Vec<String>, RedisUnavailable> {
+        self.keys("*call:*").await
+    }
+
+    /// The keys that match `pattern`, sorted.
+    pub async fn keys(&self, pattern: &str) -> Result<Vec<String>, RedisUnavailable> {
         let mut scanned = self
             .container
             .exec(ExecCommand::new([
                 self.server.cli(),
                 "--scan",
                 "--pattern",
-                "*call:*",
+                pattern,
             ]))
             .await?;
         let stdout = scanned.stdout_to_vec().await?;

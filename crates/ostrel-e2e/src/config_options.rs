@@ -71,6 +71,8 @@ pub enum OptionsError {
     ZeroInterval { name: &'static str },
     #[error("a retry that allows no attempt makes no call at all")]
     RetryWithoutAttempts,
+    #[error("a cluster that retries throttled calls names them in the retry it already has")]
+    RetryThrottledBesideARetry,
     #[error("a backoff multiplier below one makes the delays shrink")]
     BackoffMultiplierBelowOne,
     #[error("a backoff of at most {max:?} cannot start at {initial:?}")]
@@ -383,6 +385,9 @@ pub struct ConfigOptions {
     /// How long a call waits for a responder where no group is usable, for every op that sets none. Unset
     /// leaves the config's own, which waits for nothing.
     pub wait_for_responder: Option<Duration>,
+    /// Whether every op that sets no `retry_on` retries a `THROTTLED` admission until its call's deadline.
+    /// It cannot be set beside `retry`, which has its own `retry` block.
+    pub retry_throttled: bool,
 }
 
 impl Default for ConfigOptions {
@@ -402,6 +407,7 @@ impl Default for ConfigOptions {
             idempotency_scope: None,
             retry: None,
             wait_for_responder: None,
+            retry_throttled: false,
         }
     }
 }
@@ -416,6 +422,9 @@ impl ConfigOptions {
         }
         self.validate_signing_keys()?;
         self.validate_control_principals()?;
+        if self.retry_throttled && self.retry.is_some() {
+            return Err(OptionsError::RetryThrottledBesideARetry);
+        }
         for (limit, bytes) in [
             ("max_request_bytes", self.limits.max_request_bytes),
             ("max_response_bytes", self.limits.max_response_bytes),
@@ -642,6 +651,7 @@ impl ConfigOptions {
             && self.idempotency_scope.is_none()
             && self.retry.is_none()
             && self.wait_for_responder.is_none()
+            && !self.retry_throttled
         {
             return String::new();
         }
@@ -679,6 +689,10 @@ impl ConfigOptions {
         }
         if let Some(retry) = &self.retry {
             retry.lines(&mut yaml);
+        }
+        if self.retry_throttled {
+            push_line(&mut yaml, 4, "retry:");
+            push_line(&mut yaml, 6, "retry_on: [THROTTLED]");
         }
         yaml
     }

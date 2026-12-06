@@ -926,7 +926,10 @@ fn a_cluster_that_retries_throttled_calls_names_it_in_the_op_policy_default() {
     let set = rendered(options, Timing::default()).defaults.op_policy;
 
     assert_eq!(unset.retry.retry_on, Vec::new());
-    assert_eq!(set.retry.retry_on, vec![ostrel_proto::ostrel::RetryOn::Throttled]);
+    assert_eq!(
+        set.retry.retry_on,
+        vec![ostrel_proto::ostrel::RetryOn::Throttled]
+    );
     assert_eq!(set.retry.max_attempts, None);
 }
 
