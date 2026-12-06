@@ -8,7 +8,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::{CallId, NodeId};
+use ostrel_proto::identifiers::{CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
@@ -230,6 +230,75 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_pass_leaves_the_entries_it_has_no_time_left_to_handle_to_be_claimed_again() {
+    let node = Node::admitted(CallSettings::default()).await;
+    let other = new_call(CallSettings::default(), Ts::try_from(node.fixture.backend.now_micros()).expect("the test instant is valid"));
+    let other_id = other.call_id;
+    node.fixture
+        .backend
+        .admit(other)
+        .await
+        .expect("the second call is admitted");
+    node.advance(DISPATCH_GRACE);
+    let gate = node.fixture.backend.hold_next_call_read();
+
+    let reapers = node.reapers();
+    let (pass, ()) = tokio::join!(
+        async {
+            reapers
+                .pass(ExpiryKind::Dispatch)
+                .await
+                .expect("the reaper claims the due watchdogs")
+        },
+        async {
+            gate.entered().await;
+            tokio::time::advance(HANDLING_WINDOW).await;
+            gate.release();
+        }
+    );
+
+    assert_eq!(
+        pass,
+        ReaperPass {
+            kind: ExpiryKind::Dispatch,
+            claimed: 2,
+            deferred: 1,
+            failed: 0,
+        }
+    );
+    let states = [node.fixture.call_id, other_id].map(|id| node.fixture.backend.state_of(&id));
+    assert_eq!(
+        states.iter().filter(|state| **state == Some(CallState::Admitted)).count(),
+        1,
+        "the entry handled is dispatched or ended, the one left is untouched"
+    );
+    let left = [node.fixture.call_id, other_id]
+        .into_iter()
+        .find(|id| node.fixture.backend.state_of(id) == Some(CallState::Admitted))
+        .expect("one call is left admitted");
+    assert!(
+        node.fixture
+            .backend
+            .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(left))
+            .is_some(),
+        "the entry left is neither acknowledged nor lost"
+    );
+
+    node.advance(CLAIM_TTL);
+    let again = node
+        .reapers()
+        .pass(ExpiryKind::Dispatch)
+        .await
+        .expect("the entry left comes due again");
+    assert_eq!(again.claimed, 1);
+    assert_eq!(again.deferred, 0);
+    assert_ne!(
+        node.fixture.backend.state_of(&left),
+        Some(CallState::Admitted)
+    );
+}
+
 #[tokio::test]
 async fn the_dispatch_reaper_dispatches_a_call_whose_admitting_node_never_did() {
     let node = Node::admitted(CallSettings::default()).await;
@@ -246,6 +315,7 @@ async fn the_dispatch_reaper_dispatches_a_call_whose_admitting_node_never_did() 
         ReaperPass {
             kind: ExpiryKind::Dispatch,
             claimed: 1,
+            deferred: 0,
             failed: 0,
         }
     );
