@@ -114,7 +114,7 @@ async fn ended(
             let wait = match failure.retry_after() {
                 None => Wait::None,
                 Some(wait) if wait.is_zero() => Wait::Zero,
-                Some(wait) if wait <= whole && whole - wait <= ran => Wait::Whole,
+                Some(wait) if wait <= whole && whole.saturating_sub(wait) <= ran => Wait::Whole,
                 Some(wait) => Wait::Other(wait),
             };
             (
