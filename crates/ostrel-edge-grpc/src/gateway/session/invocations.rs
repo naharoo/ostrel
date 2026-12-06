@@ -22,9 +22,8 @@ pub enum UnreadableInvocation {
 
 /// The invocation of one claimed attempt, as its responder reads it.
 ///
-/// The fields no claim carries are left unset: `tenant`, `declared_errors`, `request_type`, `response_type`
-/// and `attempt_deadline` are not in what the Backend answers a claim with, and `progress_interval`,
-/// `initial_credits` and `stream` belong to progress requirements and streams, which the core loop does not
+/// The fields no claim carries are left unset: `request_type` and `response_type` are not in what the Backend
+/// answers a claim with, and `initial_credits` and `stream` belong to streams, which the core loop does not
 /// serve.
 pub fn invocation(claimed: &Invocation) -> Result<wire::SessionServerFrame, UnreadableInvocation> {
     let metadata = CallMetadata::decode(claimed.metadata.clone())
@@ -49,6 +48,12 @@ pub fn invocation(claimed: &Invocation) -> Result<wire::SessionServerFrame, Unre
             user: forward.user,
             lease_expires_at: Some(timestamp(claimed.lease_expires_at)),
             forwarded_token,
+            tenant: claimed.tenant.clone(),
+            declared_errors: claimed.declared_errors.clone(),
+            progress_interval: claimed
+                .progress_interval
+                .and_then(|interval| prost_types::Duration::try_from(interval).ok()),
+            attempt_deadline: claimed.attempt_deadline.map(timestamp),
             ..wire::Invocation::default()
         })),
     })

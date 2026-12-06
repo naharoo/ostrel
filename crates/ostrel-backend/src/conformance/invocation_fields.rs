@@ -8,10 +8,13 @@ use super::retrying::claim_one;
 use super::samples::{ATTEMPT_LEASE_TTL, later, new_call, op};
 use super::scenarios::{app_error, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
-use crate::types::{NewCall, Next};
 use crate::Backend;
+use crate::types::{NewCall, Next};
 
-const DECLARED_ERRORS: [&str; 2] = ["acme.orders.v1.OutOfStock", "acme.orders.v1.PaymentDeclined"];
+const DECLARED_ERRORS: [&str; 2] = [
+    "acme.orders.v1.OutOfStock",
+    "acme.orders.v1.PaymentDeclined",
+];
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -58,9 +61,7 @@ pub async fn f206_an_invocation_carries_the_declared_errors_progress_interval_an
     Ok(())
 }
 
-pub async fn f207_an_invocation_of_a_call_without_them_carries_none_of_them<
-    F: BackendFactory,
->(
+pub async fn f207_an_invocation_of_a_call_without_them_carries_none_of_them<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;

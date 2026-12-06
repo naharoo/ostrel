@@ -19,6 +19,10 @@ fn invocation() -> Invocation {
         forward: Bytes::new(),
         trace: TraceContext::default(),
         lease_expires_at: ts(200),
+        tenant: String::new(),
+        declared_errors: Vec::new(),
+        progress_interval: None,
+        attempt_deadline: None,
     }
 }
 

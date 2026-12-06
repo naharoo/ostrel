@@ -366,6 +366,10 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
             ..TraceContext::default()
         },
         lease_expires_at: deadline(),
+        tenant: String::new(),
+        declared_errors: Vec::new(),
+        progress_interval: None,
+        attempt_deadline: None,
     }
 }
 

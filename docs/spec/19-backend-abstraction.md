@@ -227,6 +227,8 @@ pub struct Invocation {
     pub metadata: Bytes /* encoded CallMetadata, maybe encrypted */, pub forward: Bytes /* encoded ForwardBlob, maybe encrypted */,
     pub trace: TraceContext,
     pub lease_expires_at: Ts,
+    pub tenant: String, pub declared_errors: Vec<String>,
+    pub progress_interval: Option<Duration>, pub attempt_deadline: Option<Ts> /* its own claim + attempt_timeout */,
 }
 pub enum ExpiryKind {
     NodeLease, Dispatch, AttemptLease, AttemptTimeout, Progress, StopGrace,

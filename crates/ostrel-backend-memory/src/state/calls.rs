@@ -21,6 +21,7 @@ use super::queues::QueuedInvocation;
 use super::stored::{Seen, Stored};
 use super::stored_call::StoredCall;
 use super::sweep::{batch_size, count};
+use super::time::due_after;
 
 /// Call records with their branches and attempts: a unicast call is a call of one branch, a Broadcast one of a
 /// branch per group.
@@ -326,7 +327,7 @@ impl CallsState {
             .engine_mut(&attempt_ref.branch)
             .filter(|branch| branch.state() == CallState::Queued)
             .filter(|branch| branch.current_attempt() == *attempt_ref)?;
-        let invocation = invocation(branch, attempt_ref, attempt.lease_expires_at);
+        let invocation = invocation(branch, attempt_ref, &attempt);
         branch.start(attempt);
         Some(StartedAttempt {
             invocation,
@@ -518,7 +519,11 @@ fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<QueueGroup, Que
     }
 }
 
-fn invocation(stored: &StoredCall, attempt_ref: &AttemptRef, lease_expires_at: Ts) -> Invocation {
+fn invocation(
+    stored: &StoredCall,
+    attempt_ref: &AttemptRef,
+    attempt: &AttemptRecord,
+) -> Invocation {
     let admitted = stored.admitted();
     let snapshot = stored.snapshot();
     let record = &admitted.record;
@@ -533,7 +538,17 @@ fn invocation(stored: &StoredCall, attempt_ref: &AttemptRef, lease_expires_at: T
         metadata: Bytes::from(record.metadata.clone()),
         forward: Bytes::from(record.forward.clone()),
         trace: record.trace.clone().unwrap_or_default(),
-        lease_expires_at,
+        lease_expires_at: attempt.lease_expires_at,
+        tenant: record.tenant.clone(),
+        declared_errors: record
+            .policy
+            .as_ref()
+            .map(|policy| policy.errors.clone())
+            .unwrap_or_default(),
+        progress_interval: snapshot.progress_interval,
+        attempt_deadline: snapshot
+            .attempt_timeout
+            .and_then(|timeout| due_after(attempt.claimed_at, timeout)),
     }
 }
 

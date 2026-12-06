@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_backend::types::{ClaimId, ClaimRequest, Invocation, RevisionNumber};
+use ostrel_backend::types::{ClaimId, ClaimRequest, Invocation, RevisionNumber, expires_at};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptRef, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -76,7 +76,7 @@ impl<'r> Claiming<'r> {
                     .nested()?
                     .rows()?
                     .into_iter()
-                    .map(|row| invocation(row, lease_expires_at))
+                    .map(|row| invocation(row, lease_expires_at, self.lease_ttl.duration()))
                     .collect();
                 reply.finish()?;
                 invocations
@@ -93,7 +93,7 @@ impl<'r> Claiming<'r> {
 
 /// Reads `call_id, branch, attempt, deadline, record`. The record was checked when the call was admitted, so a
 /// record that does not describe a deliverable call means the stored state is not what the adapter wrote.
-fn invocation(mut row: Fields, lease_expires_at: Ts) -> Result<Invocation> {
+fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Result<Invocation> {
     let attempt_ref = AttemptRef {
         call_id: row.parse()?,
         branch: row.parse()?,
@@ -118,6 +118,11 @@ fn invocation(mut row: Fields, lease_expires_at: Ts) -> Result<Invocation> {
         Ok(pattern) => pattern,
     };
     row.finish()?;
+    let policy = record.policy.as_ref();
+    let attempt_deadline = policy
+        .and_then(|policy| policy.attempt_timeout_ms)
+        .map(Duration::from_millis)
+        .and_then(|timeout| expires_at(claimed_at(lease_expires_at, lease_ttl)?, timeout).ok());
     Ok(Invocation {
         attempt_ref,
         op,
@@ -130,7 +135,21 @@ fn invocation(mut row: Fields, lease_expires_at: Ts) -> Result<Invocation> {
         forward: Bytes::from(record.forward),
         trace: record.trace.unwrap_or_default(),
         lease_expires_at,
+        tenant: record.tenant,
+        declared_errors: policy
+            .map(|policy| policy.errors.clone())
+            .unwrap_or_default(),
+        progress_interval: policy
+            .and_then(|policy| policy.progress_interval_ms)
+            .map(Duration::from_millis),
+        attempt_deadline,
     })
+}
+
+/// The claim's start, which the claim script leaves out of its reply: the lease it granted ends one ttl after it.
+fn claimed_at(lease_expires_at: Ts, lease_ttl: Duration) -> Option<Ts> {
+    let ttl_micros = i64::try_from(lease_ttl.as_micros()).ok()?;
+    Ts::try_from(lease_expires_at.unix_micros().checked_sub(ttl_micros)?).ok()
 }
 
 fn text_value(text: &str) -> Value {

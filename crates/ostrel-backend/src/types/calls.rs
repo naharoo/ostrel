@@ -170,6 +170,15 @@ pub struct Invocation {
     pub forward: Bytes,
     pub trace: TraceContext,
     pub lease_expires_at: Ts,
+    pub tenant: String,
+    /// The error types the op declares, in the order its policy lists them.
+    pub declared_errors: Vec<String>,
+    /// How soon after its claim or its last report an attempt must report progress; absent without a progress
+    /// requirement.
+    pub progress_interval: Option<Duration>,
+    /// When the attempt times out: its own claim plus the attempt timeout, so a redelivery counts from its claim;
+    /// absent without an attempt timeout.
+    pub attempt_deadline: Option<Ts>,
 }
 
 /// What a responder reported for an attempt.

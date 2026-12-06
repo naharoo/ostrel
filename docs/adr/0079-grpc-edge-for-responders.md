@@ -1,6 +1,6 @@
 # 0079. The gRPC edge for responders: the Session, its identity and what a claim can carry
 
-- Status: Amended by [0123](0123-an-attempt-that-reports-no-progress-is-stopped-like-one-that-outlives-its-timeout-and-a-party-keeps-waiting-for-an-attempt-a-timer-stopped.md)
+- Status: Amended by [0123](0123-an-attempt-that-reports-no-progress-is-stopped-like-one-that-outlives-its-timeout-and-a-party-keeps-waiting-for-an-attempt-a-timer-stopped.md) and [0124](0124-a-claimed-invocation-carries-the-tenant-declared-errors-progress-interval-and-attempt-deadline-of-its-call.md)
 - Date: 2026-12-04
 
 ## Context

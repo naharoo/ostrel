@@ -2437,6 +2437,11 @@ fn start_attempt(
     let (group, _) = stored.queued_in.take()?;
     let attempt = attempt_ref(call_id, stored.current_attempt);
     let record = &stored.call.record;
+    let attempt_timeout = record
+        .policy
+        .as_ref()
+        .and_then(|policy| policy.attempt_timeout_ms)
+        .map(Duration::from_millis);
     let invocation = Invocation {
         attempt_ref: attempt.clone(),
         op: stored.call.op.clone(),
@@ -2451,12 +2456,15 @@ fn start_attempt(
         forward: Bytes::from(record.forward.clone()),
         trace: record.trace.clone().unwrap_or_default(),
         lease_expires_at,
+        tenant: record.tenant.clone(),
+        declared_errors: record
+            .policy
+            .as_ref()
+            .map(|policy| policy.errors.clone())
+            .unwrap_or_default(),
+        progress_interval: progress_interval(record),
+        attempt_deadline: attempt_timeout.and_then(|timeout| expires_at(claimed_at, timeout).ok()),
     };
-    let attempt_timeout = record
-        .policy
-        .as_ref()
-        .and_then(|policy| policy.attempt_timeout_ms)
-        .map(Duration::from_millis);
     stored.state = CallState::Running;
     stored.attempt = Some(StoredAttempt {
         record: AttemptRecord {

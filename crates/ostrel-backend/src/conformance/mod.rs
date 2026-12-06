@@ -14,7 +14,6 @@ mod call_listing;
 mod cancel_by_key;
 mod cancellation;
 mod claim;
-mod invocation_fields;
 mod completion;
 mod continuations;
 mod contracts;
@@ -30,6 +29,7 @@ mod faults;
 mod faulty_backend;
 mod fixture;
 mod group_concurrency;
+mod invocation_fields;
 mod membership;
 mod meta;
 mod moves;
@@ -268,6 +268,11 @@ pub use continuations::{
     f159_a_continuation_whose_answer_was_lost_and_is_sent_again_takes_effect_once,
     f161_a_continuation_a_transition_does_not_take_is_invalid_or_stale,
 };
+pub use invocation_fields::{
+    f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
+    f207_an_invocation_of_a_call_without_them_carries_none_of_them,
+    f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
+};
 pub use retrying::{
     f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_second,
     f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_one_reaper_dispatches_the_next,
@@ -290,11 +295,6 @@ pub use superseding::{
     f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
     f162_a_pre_claim_failure_of_a_call_in_backoff_retries_again_or_waits_for_the_stopping_attempt,
     f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_and_changes_nothing,
-};
-pub use invocation_fields::{
-    f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
-    f207_an_invocation_of_a_call_without_them_carries_none_of_them,
-    f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
 };
 pub use unclaimed_failures::{
     f191_two_failures_of_one_unclaimed_attempt_apply_once,

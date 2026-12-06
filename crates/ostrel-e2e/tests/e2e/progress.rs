@@ -18,7 +18,7 @@ use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptRef, CallState as WireState, CancelAck, Executed as WireExecuted,
+    AttemptRef, CallState as WireState, CancelAck, Executed as WireExecuted, Invocation,
     OutcomeCode as WireCode, Result as WireResult, attempt_state, result as wire_result,
     session_client_frame, session_server_frame,
 };
@@ -65,6 +65,18 @@ async fn holding_an_attempt(
     cluster: &Cluster,
     invoice: &str,
 ) -> Result<(Session, AttemptRef, CallHandle, CallId), Box<dyn Error>> {
+    let (session, invocation, handle, call_id) = given_an_invocation(cluster, invoice).await?;
+    let attempt = invocation
+        .r#ref
+        .ok_or("the invocation has no attempt reference")?;
+    Ok((session, attempt, handle, call_id))
+}
+
+/// A Session that was given the invocation of a call.
+async fn given_an_invocation(
+    cluster: &Cluster,
+    invoice: &str,
+) -> Result<(Session, Invocation, CallHandle, CallId), Box<dyn Error>> {
     let (mut session, _welcome) = open_with_welcome(&cluster.raw_client(0).await?).await?;
     let Answer::Registered(registered) =
         register(&mut session, billing_registration("raw", "raw")).await?
@@ -78,11 +90,8 @@ async fn holding_an_attempt(
     else {
         return Err("the session was given no invocation".into());
     };
-    let attempt = invocation
-        .r#ref
-        .ok_or("the invocation has no attempt reference")?;
     let call_id = handle.call_id();
-    Ok((session, attempt, handle, call_id))
+    Ok((session, invocation, handle, call_id))
 }
 
 async fn state_of(
@@ -323,5 +332,64 @@ async fn a_handler_that_stops_reporting_is_stopped_one_interval_after_its_last_r
     );
     assert_eq!(still_running.state(), WireState::Running);
     assert_eq!(past, attempt_state::State::CancelRequested);
+    Ok(())
+}
+
+const ATTEMPT_TIMEOUT: Duration = Duration::from_mins(30);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invocation_tells_its_handler_the_progress_interval_and_the_deadline_of_its_attempt()
+-> Test {
+    let mut cluster_options = asking_for_progress();
+    cluster_options.extra.options.attempt_timeout = Some(ATTEMPT_TIMEOUT);
+    let cluster = cluster_with(cluster_options).await?;
+
+    let (_session, invocation, _handle, _call_id) =
+        given_an_invocation(&cluster, "INV-told").await?;
+
+    let attempt_deadline = invocation
+        .attempt_deadline
+        .ok_or("the invocation names no attempt deadline")?;
+    let lease_expires_at = invocation
+        .lease_expires_at
+        .ok_or("the invocation names no lease end")?;
+    assert_eq!(
+        invocation.progress_interval,
+        Some(prost_types::Duration {
+            seconds: i64::try_from(PROGRESS_INTERVAL.as_secs())?,
+            nanos: 0
+        })
+    );
+    assert_eq!(
+        attempt_deadline.seconds - lease_expires_at.seconds,
+        i64::try_from(ATTEMPT_TIMEOUT.as_secs())? - i64::try_from(LEASE_TTL.as_secs())?,
+        "the lease and the deadline both count from the claim"
+    );
+    assert_eq!(invocation.declared_errors, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invocation_of_an_op_without_progress_or_an_attempt_timeout_names_neither() -> Test {
+    let cluster = cluster_with(options(1)).await?;
+    let (mut session, _welcome) = open_with_welcome(&cluster.raw_client(0).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, billing_registration("raw", "raw")).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    grant_credits(&mut session, &registered.reg_id, 1).await?;
+    let caller = cluster.client(0).await?;
+    let _handle = accepted(&caller, issue_call("INV-plain", LONGEST_CALL)?).await?;
+
+    let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut session).await?
+    else {
+        return Err("the session was given no invocation".into());
+    };
+
+    assert_eq!(
+        (invocation.progress_interval, invocation.attempt_deadline),
+        (None, None)
+    );
     Ok(())
 }

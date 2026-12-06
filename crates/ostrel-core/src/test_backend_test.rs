@@ -2091,6 +2091,10 @@ async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
             forward: Bytes::new(),
             trace: TraceContext::default(),
             lease_expires_at,
+            tenant: call.record.tenant.clone(),
+            declared_errors: Vec::new(),
+            progress_interval: None,
+            attempt_deadline: None,
         }]
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
