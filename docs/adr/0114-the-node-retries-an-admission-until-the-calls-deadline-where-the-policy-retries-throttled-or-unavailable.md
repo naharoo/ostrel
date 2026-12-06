@@ -21,7 +21,7 @@
 
 ## Consequences
 
-- `AdmissionError::Throttled` is a new end of an admission, with the outcome `THROTTLED`, `retry_after` and no call id. Nothing in a real Backend produces it yet; the quotas stage pins it end to end ([M2.md](../milestones/M2.md)).
+- `AdmissionError::Throttled` is a new end of an admission, with the outcome `THROTTLED`, `retry_after` and no call id. A Backend answers it where an exact quota has nothing left, and a node answers it for a local quota ([ADR 0117](0117-quotas-are-the-clusters-and-the-ops-own-held-exactly-by-the-backend-or-for-their-share-by-each-node.md)).
 - The scenarios of an admission through an outage use the billing contract's `Issue`, whose policy retries `UNAVAILABLE` and `THROTTLED`; a Redis that answers before the deadline ends the call `OK` with one execution, and one that does not answer by the deadline ends it `INTERNAL/BACKEND_AMBIGUOUS`, executed `UNKNOWN`, at the deadline at the latest.
 - The claim hold after an outage is a delay in the end of a call, bounded by the hold, that no rule of the spec names. It is left as a row in [DEFERRED.md](../DEFERRED.md).
 

@@ -22,4 +22,4 @@
 
 [ADR 0079](0079-grpc-edge-for-responders.md)'s refusal of a progress requirement is replaced by this decision.
 
-The interval does not reach a responder and a progress report on the wire is not read by the node: both are left for the wire's work package, so a handler cannot yet report progress, and an op that asks for progress ends `RESPONDER_FAILED/PROGRESS_TIMEOUT` unless the interval is longer than its handlers run.
+The interval reaches the responder in its `Invocation` ([ADR 0124](0124-a-claimed-invocation-carries-the-tenant-declared-errors-progress-interval-and-attempt-deadline-of-its-call.md)), and a progress report in a `Heartbeat` entry (percent 0 to 100, a message of at most 256 characters; an invalid one refuses the frame) reaches the Backend with the attempt it names and alone re-arms the `Progress` expiry. The node lists no `progress` capability, so no `Progress` frame reaches a caller and the SDK's `ctx.progress` is not sent: an op that asks for progress ends `RESPONDER_FAILED/PROGRESS_TIMEOUT` unless its handler reports in a heartbeat entry within the interval.
