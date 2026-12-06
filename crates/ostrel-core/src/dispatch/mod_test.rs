@@ -1055,6 +1055,54 @@ mod retries {
         );
     }
 
+    /// Pins what a retry does today where the group advertises no credit, which a responder's last heartbeat
+    /// can show while its only credit is claimed and about to be returned: the retry has no wait left and ends
+    /// the call. The capacity rules decide whether it should wait instead.
+    #[tokio::test]
+    async fn a_retry_dispatched_while_the_group_advertises_no_credit_ends_the_call_overloaded() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture.backend.set_members(&create(), eu(0));
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        fixture.backend.take_calls();
+
+        let dispatched = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the retry is dispatched");
+
+        assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Overloaded));
+        let resolves: Vec<_> = fixture
+            .backend
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                FakeCall::Resolve(resolve) => Some(resolve),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            resolves,
+            vec![Resolve {
+                target: ResolveTarget::Unclaimed {
+                    call_id: fixture.call_id,
+                    attempt: AttemptNumber::try_from(2).expect("attempt 2 is a number"),
+                },
+                ..resolution(fixture.call_id, OutcomeCode::Overloaded)
+            }]
+        );
+    }
+
     /// A call whose first attempt found no responder and waits in backoff for its retry, whose `RetryDue`
     /// entry is due.
     async fn waiting_for_its_retry(fixture: &CallFixture) -> ExpiryId {
