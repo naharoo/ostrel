@@ -43,7 +43,7 @@
 | `P call:{call_id}:s:up` / `:s:down` | stream | stream items with explicit IDs `0-<seq>`; grants in call hash |
 | `P calls` | zset | every `call_id`, all scored 0, for listing calls in call id order [SD] |
 | `P calls:active` | zset | call_id → admitted_at (control plane listing) |
-| `P calls:waiting:{op}` | zset | the `call_id`s of the calls of `{op}` in `WAITING`, all scored 0, for the listing of an op's waiting calls (the wake a registration makes): `wait` adds the call, and the `Wait` entry's removal (a dispatch, a retry, any end of the call) removes it. A call that waited before this index existed has no entry and is left to its `Wait` entry [SD] |
+| `P calls:waiting:{op}` | zset | the `call_id`s of the calls of `{op}` in `WAITING`, all scored 0, for the listing of an op's waiting calls (the wake a registration makes): `wait` adds the call, and the `Wait` entry's removal (a dispatch, a retry, any end of the call) removes it. A call that waited before this index existed has no entry and is left to its `Wait` entry, and a listing of the index removes every member whose call record is gone [SD] |
 | `P calls:done` | zset | call_id → completed_at |
 | `P calls:expiry` / `P results:expiry` | zset | completed call_id → `expires_at`, for the `Calls` and `Results` sweeps; absent for a call that never expires [SD] |
 | `P calls:node:{node_id}` | set | streaming call ids with a party on that node: `admit` adds the caller node (streaming ops), `claim` and `progress` (re-home) add the responder's node, the call's terminal transition removes it from both, the `NodeLease` handler deletes the set after processing |
