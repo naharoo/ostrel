@@ -159,6 +159,22 @@ service Orders {
   rpc Persistent(CreateOrder) returns (Order) {
     option (ostrel.op) = { retry: { retry_on: [THROTTLED, UNAVAILABLE] } };
   }
+  rpc Bounded(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      retry: {
+        max_attempts: 3, retry_on: [THROTTLED, UNAVAILABLE],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };
+  }
+  rpc BoundedThrottled(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      retry: {
+        max_attempts: 3, retry_on: [THROTTLED],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };
+  }
   rpc Metered(CreateOrder) returns (Order) {
     option (ostrel.op) = {
       quotas: [

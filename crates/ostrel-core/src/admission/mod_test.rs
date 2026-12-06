@@ -2672,3 +2672,185 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
     };
     assert_eq!(sent, vec![vec![rate.clone()], vec![rate]]);
 }
+
+const BOUNDED: &str = "acme.orders.v1.Orders/Bounded";
+const BOUNDED_THROTTLED: &str = "acme.orders.v1.Orders/BoundedThrottled";
+
+fn throttled_outcome(retry_after: Duration) -> Outcome {
+    Outcome {
+        code: OutcomeCode::Throttled.into(),
+        executed: Executed::No.into(),
+        detail: "the quota per-tenant is used up".to_owned(),
+        retry_after: Some(prost_types::Duration {
+            seconds: i64::try_from(retry_after.as_secs()).unwrap(),
+            nanos: i32::try_from(retry_after.subsec_nanos()).unwrap(),
+        }),
+        ..Outcome::default()
+    }
+}
+
+/// Admits the fixture's call with the Backend answering every try as scripted, and answers what became of the
+/// call, the Backend tries it took and how long it took.
+async fn admission_that_ends(
+    mut fixture: Fixture,
+    op: &str,
+    max_attempts: Option<u32>,
+    timeout: Option<Duration>,
+    replies: Vec<crate::test_backend::AdmitReply>,
+) -> (Outcome, usize, Duration) {
+    fixture.request.op = op.to_owned();
+    fixture.request.options.max_attempts = max_attempts;
+    fixture.request.options.timeout = timeout.map(|timeout| prost_types::Duration {
+        seconds: i64::try_from(timeout.as_secs()).unwrap(),
+        nanos: i32::try_from(timeout.subsec_nanos()).unwrap(),
+    });
+    fixture.backend.script_admits(replies);
+    let started = Instant::now();
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+    (outcome, admit_calls(&fixture), started.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_allows_one_attempt_is_told_throttled_at_once_by_an_op_that_retries_it() {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED,
+        Some(1),
+        None,
+        vec![throttle(Duration::ZERO); 5],
+    )
+    .await;
+
+    assert_eq!(outcome, throttled_outcome(Duration::ZERO));
+    assert_eq!((tries, waited), (1, Duration::ZERO));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_op_that_allows_three_attempts_is_tried_three_times_with_its_own_backoff_and_ends_throttled()
+ {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED_THROTTLED,
+        None,
+        None,
+        vec![throttle(Duration::ZERO); 5],
+    )
+    .await;
+
+    assert_eq!(outcome, throttled_outcome(Duration::ZERO));
+    assert_eq!(
+        (tries, waited),
+        (3, Duration::from_secs(3)),
+        "a second of backoff before the second try and two before the third"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_allows_two_attempts_is_tried_twice() {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED_THROTTLED,
+        Some(2),
+        None,
+        vec![throttle(Duration::ZERO); 5],
+    )
+    .await;
+
+    assert_eq!(outcome, throttled_outcome(Duration::ZERO));
+    assert_eq!((tries, waited), (2, Duration::from_secs(1)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_cannot_allow_more_attempts_than_the_op_does() {
+    let (_outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED_THROTTLED,
+        Some(9),
+        None,
+        vec![throttle(Duration::ZERO); 9],
+    )
+    .await;
+
+    assert_eq!((tries, waited), (3, Duration::from_secs(3)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_after_longer_than_the_backoff_is_waited_out() {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED_THROTTLED,
+        Some(2),
+        None,
+        vec![throttle(Duration::from_secs(5)); 5],
+    )
+    .await;
+
+    assert_eq!(outcome, throttled_outcome(Duration::from_secs(5)));
+    assert_eq!((tries, waited), (2, Duration::from_secs(5)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_could_not_finish_before_the_deadline_is_not_made() {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED_THROTTLED,
+        None,
+        Some(Duration::from_secs(10)),
+        vec![throttle(Duration::from_millis(9_500)); 5],
+    )
+    .await;
+
+    assert_eq!(outcome, throttled_outcome(Duration::from_millis(9_500)));
+    assert_eq!(
+        (tries, waited),
+        (1, Duration::ZERO),
+        "a tenth of the timeout must be left after the wait, and half a second is not"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unavailable_backend_is_tried_as_many_times_as_the_call_has_attempts_and_ends_unavailable()
+ {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED,
+        None,
+        None,
+        vec![crate::test_backend::AdmitReply::NotExecuted; 6],
+    )
+    .await;
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Unavailable.into(),
+            executed: Executed::No.into(),
+            detail: "the backend is unavailable".to_owned(),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!((tries, waited), (3, Duration::from_secs(3)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_allows_one_attempt_is_told_unavailable_after_the_tries_a_backend_call_gets()
+{
+    let (outcome, tries, _waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED,
+        Some(1),
+        None,
+        vec![crate::test_backend::AdmitReply::NotExecuted; 6],
+    )
+    .await;
+
+    assert_eq!(outcome.code, i32::from(OutcomeCode::Unavailable));
+    assert_eq!(
+        tries, 3,
+        "the three tries every Backend call gets are not retries of the call"
+    );
+}
