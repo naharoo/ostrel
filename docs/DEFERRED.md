@@ -15,6 +15,7 @@ Cheap now and breaking afterwards, because each changes a public type that users
 | Item | What is missing, and why it waits | Cost of waiting |
 |---|---|---|
 | Span ids | The call record holds only the caller's trace context and the attempt record has no span id, so the node cannot emit the spans of [§28.1](spec/28-observability.md) with ids allocated in advance. Either store a span id on the call and on each attempt, which changes the Backend port, both adapters and the conformance suite, or derive both from `call_id` and the attempt number, which departs from the spec's wording. [ADR 0085](adr/0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) gives both options and their costs. §31 lists spans in no milestone; until they exist, logs carry no `span_id` and no span is emitted or exported. | Records written before the decision lack ids. |
+| The group a queued unicast invocation waits in | A queue expiry of a call that may go to any group is classified against every group of its op, so a group that lost its responders while another has some ends the attempt `OVERLOADED` where `NO_RESPONDERS` is right. The call record does not keep the group the invocation was queued in; both adapters and the `BranchRecord` need that field. | The wrong outcome code, and so the wrong `retry_on` eligibility, in that case. |
 
 ## M3: streaming
 

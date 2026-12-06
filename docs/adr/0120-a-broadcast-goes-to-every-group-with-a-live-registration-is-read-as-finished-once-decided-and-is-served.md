@@ -21,6 +21,8 @@
 
 **Served.** `supported_semantics` no longer refuses `BROADCAST` dispatch. `UnsupportedFeature::Broadcast` of the port, `CallRecordError::Unsupported`, `CallRefused::NotYetSupported`, `ResultRefused::NotYetSupported` and `NotDispatchable::Unsupported` are removed: nothing builds them.
 
+The unclaimed invocation of a branch is classified at its queue expiry against that branch's group; a pinned call is classified against its group and a call that prefers groups against the groups it lists, as those are the only groups that could have claimed the invocation. A call that may go to any group is still classified against every group of its op, because its record does not keep the group its invocation waits in; [DEFERRED](../DEFERRED.md) names the field the record needs.
+
 ## Consequences
 
 - A Broadcast runs end to end on the memory Backend and on Redis: each collect policy, its early exits, a branch that retries alone, the decision at the deadline, a cancel, a duplicate that attaches.

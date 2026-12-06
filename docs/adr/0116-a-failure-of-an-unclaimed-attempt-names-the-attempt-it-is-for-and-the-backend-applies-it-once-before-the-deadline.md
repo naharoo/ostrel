@@ -17,6 +17,10 @@ The core ends an attempt nobody claimed with `resolve` of `Fail` (no usable grou
 
 This amends [ADR 0104](0104-how-the-backend-applies-retries-redelivery-and-stopping-attempts.md): the "state is the only precondition" sentence and the `Fail` of a call row of its table hold for `QueueExpired` and `WaitExpired`, and for a `Fail` that names its attempt as above; `QUEUED` through `Fail` is no longer an exception to a retry being `Stale`, it is `Stale` for a `Final` too.
 
+A branch of a Broadcast is failed before its claim as a call is: `ResolveTarget::Branch` names the attempt, and the Backend applies the failure only to a branch in `BACKOFF` whose current attempt it is, before the deadline, once. A branch with a queued or claimed attempt answers `Stale`, so a reaper that read "no live registration" for a retry and stalled cannot end the branch a later dispatch queued or served. A branch that ends without a responder while queued does so by its queue expiry.
+
+Dispatch follows the same rule for every caller: the Backend answers `Stale` to a dispatch at or after the call's deadline by Backend time, and to a dispatch from `BACKOFF` before the time the retry was scheduled for, so the retry's backoff and a `retry_after` cannot be skipped by a party that read the call before the retry came due. The Redis adapter keeps the retry's time on the call, because a claim moves the entry's own time.
+
 ## Consequences
 
 The window between the read and the `resolve` is closed for a pre-claim failure, and the row that recorded it is gone. A `Fail` that is `Stale` is silent: the party that sent it reports `Dispatched::Stale` and the call's real owner proceeds. `ResolveTarget` has a variant more, which every adapter, the metered wrapper and the fake match.
