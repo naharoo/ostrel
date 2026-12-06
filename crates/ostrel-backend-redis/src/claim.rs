@@ -136,9 +136,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
         trace: record.trace.unwrap_or_default(),
         lease_expires_at,
         tenant: record.tenant,
-        declared_errors: policy
-            .map(|policy| policy.errors.clone())
-            .unwrap_or_default(),
+        declared_errors: policy.map_or_default(|policy| policy.errors.clone()),
         progress_interval: policy
             .and_then(|policy| policy.progress_interval_ms)
             .map(Duration::from_millis),

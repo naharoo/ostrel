@@ -2460,8 +2460,7 @@ fn start_attempt(
         declared_errors: record
             .policy
             .as_ref()
-            .map(|policy| policy.errors.clone())
-            .unwrap_or_default(),
+            .map_or_default(|policy| policy.errors.clone()),
         progress_interval: progress_interval(record),
         attempt_deadline: attempt_timeout.and_then(|timeout| expires_at(claimed_at, timeout).ok()),
     };

@@ -272,12 +272,12 @@ async fn a_handler_that_reports_within_every_interval_is_never_stopped_and_ends_
     let (mut session, attempt, handle, call_id) =
         holding_an_attempt(&cluster, "INV-reporting").await?;
 
-    let mut states = Vec::new();
+    let mut heartbeat_answers = Vec::new();
     for percent in [25, 50, 75] {
         cluster.advance_clock(UNDER_THE_INTERVAL).await?;
         cluster.until_reapers_passed(ExpiryKind::Progress).await?;
         let reported = heartbeat_reporting_progress(&mut session, &attempt, percent).await?;
-        states.push(reported);
+        heartbeat_answers.push(reported);
     }
     let running = recorded(&cluster, 0, call_id).await?;
     session
@@ -290,7 +290,7 @@ async fn a_handler_that_reports_within_every_interval_is_never_stopped_and_ends_
     let status = recorded(&cluster, 0, call_id).await?;
 
     assert_eq!(
-        states,
+        heartbeat_answers,
         vec![vec![(attempt.clone(), attempt_state::State::Running)]; 3]
     );
     assert_eq!(running.state(), WireState::Running);

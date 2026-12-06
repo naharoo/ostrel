@@ -543,8 +543,7 @@ fn invocation(
         declared_errors: record
             .policy
             .as_ref()
-            .map(|policy| policy.errors.clone())
-            .unwrap_or_default(),
+            .map_or_default(|policy| policy.errors.clone()),
         progress_interval: snapshot.progress_interval,
         attempt_deadline: snapshot
             .attempt_timeout

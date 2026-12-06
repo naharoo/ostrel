@@ -153,7 +153,7 @@ fn a_claimed_invocation_carries_its_call_and_the_claims_lease() {
                 baggage: String::new(),
             },
             lease_expires_at: ts(31_000),
-            tenant: call.record.tenant.clone(),
+            tenant: call.record.tenant,
             declared_errors: Vec::new(),
             progress_interval: None,
             attempt_deadline: None,
