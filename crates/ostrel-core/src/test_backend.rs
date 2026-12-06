@@ -1462,26 +1462,15 @@ impl FakeBackend {
                 now,
             ));
         }
-        if let (ResolveReason::AttemptTimedOut, ResolveTarget::Attempt(attempt)) =
-            (&resolve.reason, &resolve.target)
+        if let (Some(timer), ResolveTarget::Attempt(attempt)) =
+            (stop_timer_of(&resolve.reason), &resolve.target)
         {
             return Ok(resolve_stop_of_attempt(
                 &mut state,
                 attempt,
                 &resolve.next,
                 now,
-                &ATTEMPT_TIMED_OUT,
-            ));
-        }
-        if let (ResolveReason::ProgressMissed, ResolveTarget::Attempt(attempt)) =
-            (&resolve.reason, &resolve.target)
-        {
-            return Ok(resolve_stop_of_attempt(
-                &mut state,
-                attempt,
-                &resolve.next,
-                now,
-                &PROGRESS_MISSED,
+                timer,
             ));
         }
         if let Next::RetryAt(retry_at) = &resolve.next {
@@ -1718,6 +1707,16 @@ const PROGRESS_MISSED: AttemptStopTimer = AttemptStopTimer {
         )
     },
 };
+
+fn stop_timer_of(reason: &ResolveReason) -> Option<&'static AttemptStopTimer> {
+    if matches!(reason, ResolveReason::AttemptTimedOut) {
+        Some(&ATTEMPT_TIMED_OUT)
+    } else if matches!(reason, ResolveReason::ProgressMissed) {
+        Some(&PROGRESS_MISSED)
+    } else {
+        None
+    }
+}
 
 /// `resolve` of a timer that stops a running attempt: an attempt whose timer is due starts stopping and stays
 /// live. With `Stop` its call keeps running with the outcome pending; with `StopAndRetryAt` the attempt also

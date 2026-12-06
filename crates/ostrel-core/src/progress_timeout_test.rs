@@ -25,6 +25,8 @@ const LONG_CALL: CallSettings = CallSettings {
 
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
+const JUST_UNDER_THE_INTERVAL: Duration = Duration::from_micros(9_999_999);
+const ONE_SECOND_UNDER_THE_INTERVAL: Duration = Duration::from_secs(9);
 
 fn asks_for_progress_every_ten_seconds(policy: &mut PolicySnapshot) {
     policy.progress_interval_ms = Some(10_000);
@@ -222,7 +224,7 @@ async fn a_heartbeat_is_not_progress_and_the_attempt_that_only_heartbeats_is_sto
     let entry = progress_entry(&fixture);
     fixture
         .clock
-        .advance(PROGRESS_INTERVAL - Duration::from_secs(1))
+        .advance(ONE_SECOND_UNDER_THE_INTERVAL)
         .expect("the test clock stays in range");
     fixture
         .backend
@@ -286,7 +288,7 @@ async fn an_attempt_one_microsecond_before_its_progress_is_due_is_not_stopped_an
     let entry = progress_entry(&fixture);
     fixture
         .clock
-        .advance(PROGRESS_INTERVAL - ONE_MICROSECOND)
+        .advance(JUST_UNDER_THE_INTERVAL)
         .expect("the test clock stays in range");
 
     let early = stop_silent_attempt(&fixture.backend, &entry, &fixture.attempt)

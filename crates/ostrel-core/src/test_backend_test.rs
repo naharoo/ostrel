@@ -2455,8 +2455,6 @@ async fn the_fake_reports_a_stopping_attempt_as_cancel_requested_and_an_ended_on
     assert_eq!(ended, vec![AttemptState::Gone, AttemptState::Gone]);
 }
 
-const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
-
 async fn running_with_a_progress_interval(backend: &FakeBackend) -> (NewCall, AttemptRef) {
     let session = session_id();
     let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
@@ -2562,9 +2560,7 @@ async fn the_fake_stops_an_attempt_that_reported_no_progress_and_leaves_it_live_
             pending_outcome: progress_timeout_outcome(),
         },
     );
-    clock
-        .advance(PROGRESS_INTERVAL - Duration::from_micros(1))
-        .unwrap();
+    clock.advance(Duration::from_micros(9_999_999)).unwrap();
     let early = backend.resolve(stop.clone()).await.unwrap();
     clock.advance(Duration::from_micros(1)).unwrap();
 
