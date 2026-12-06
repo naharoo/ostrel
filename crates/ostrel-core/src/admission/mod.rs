@@ -243,28 +243,25 @@ impl<'a> AdmissionPipeline<'a> {
             &selection,
             claim.as_ref(),
         );
-        let budget = AdmitRetryBudget::new(ADMIT_TRIES, tightened.timeout)
+        let until_deadline = self.time_left_until(deadline)?;
+        let budget = AdmitRetryBudget::new(ADMIT_TRIES, until_deadline)
             .retrying_on(AdmitRetryOn::of_snapshot(snapshot.retry.as_ref()));
-        let answer = match admit_retry::admit_with_retries(
-            self.backend,
-            &new_call,
-            budget,
-            tightened.timeout,
-        )
-        .await
-        {
-            Ok(answer) => answer,
-            Err(AdmitFailure::Unavailable) => return Err(AdmissionError::Unavailable),
-            Err(AdmitFailure::Throttled { quota, retry_after }) => {
-                return Err(AdmissionError::Throttled { quota, retry_after });
-            }
-            Err(AdmitFailure::Ambiguous) => {
-                return Err(AdmissionError::BackendAmbiguous { call_id });
-            }
-            Err(AdmitFailure::Contradicted(_)) => {
-                return Err(AdmissionError::BackendContradicted { call_id });
-            }
-        };
+        let answer =
+            match admit_retry::admit_with_retries(self.backend, &new_call, budget, until_deadline)
+                .await
+            {
+                Ok(answer) => answer,
+                Err(AdmitFailure::Unavailable) => return Err(AdmissionError::Unavailable),
+                Err(AdmitFailure::Throttled { quota, retry_after }) => {
+                    return Err(AdmissionError::Throttled { quota, retry_after });
+                }
+                Err(AdmitFailure::Ambiguous) => {
+                    return Err(AdmissionError::BackendAmbiguous { call_id });
+                }
+                Err(AdmitFailure::Contradicted(_)) => {
+                    return Err(AdmissionError::BackendContradicted { call_id });
+                }
+            };
         let (call_id, attached) = self.joined(answer, call_id).await?;
         Ok(AdmittedCall {
             call_id,
@@ -279,6 +276,17 @@ impl<'a> AdmissionPipeline<'a> {
             deprecated: op.deprecated,
             selection,
         })
+    }
+
+    /// What is left of the call's time at Backend time as this node reads it now: the steps before the first
+    /// try took some of it.
+    fn time_left_until(&self, deadline: Ts) -> Result<Duration, Rejection> {
+        let now = self
+            .clock
+            .backend_now()
+            .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
+        let left = deadline.unix_micros().saturating_sub(now.unix_micros());
+        Ok(Duration::from_micros(u64::try_from(left).unwrap_or(0)))
     }
 
     /// The call the caller waits on and whether it joined it: its own, or the one that holds its key. A key
