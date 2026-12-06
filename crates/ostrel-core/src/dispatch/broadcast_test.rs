@@ -708,7 +708,8 @@ async fn the_watchdog_dispatches_an_admitted_broadcast_to_its_membership_in_one_
 }
 
 #[tokio::test]
-async fn the_watchdog_acknowledges_a_broadcast_that_was_dispatched_already_and_dispatches_nothing() {
+async fn the_watchdog_acknowledges_a_broadcast_that_was_dispatched_already_and_dispatches_nothing()
+{
     let fixture = admitted(|_policy| {}).await;
     fixture.members(vec![member("eu", 1)]);
     let (entry, _) = fixture

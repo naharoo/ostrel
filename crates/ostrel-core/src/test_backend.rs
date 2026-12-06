@@ -1217,6 +1217,15 @@ impl FakeBackend {
             drop(state);
             return self.refused(why);
         }
+        let broadcasts = state.admitted.get(&call_id).map(|stored| {
+            stored.call.record.policy.as_ref().is_some_and(|policy| {
+                policy.dispatch == i32::from(ostrel_proto::ostrel::Dispatch::Broadcast)
+            })
+        });
+        if broadcasts == Some(false) {
+            drop(state);
+            return self.refused("dispatch of a Broadcast to a call that is not one");
+        }
         let Some(stored) = state
             .admitted
             .get_mut(&call_id)
