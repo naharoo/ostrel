@@ -376,6 +376,9 @@ pub struct ConfigOptions {
     /// How long an attempt of every op that sets none may run before it is told to stop. Unset leaves the
     /// config's own, which sets none.
     pub attempt_timeout: Option<Duration>,
+    /// How long an attempt of every op that sets none may go without reporting progress before it is told to
+    /// stop. Unset leaves the config's own, which asks for none.
+    pub progress_interval: Option<Duration>,
     /// The largest result a Dedup Record keeps for every op that sets none, so that a duplicate of a larger one
     /// is told its result expired. Unset leaves the config's own.
     pub max_cached_result_bytes: Option<u64>,
@@ -408,6 +411,7 @@ impl Default for ConfigOptions {
             manual_clock: false,
             op_timeout: None,
             attempt_timeout: None,
+            progress_interval: None,
             max_cached_result_bytes: None,
             idempotency_scope: None,
             retry: None,
@@ -449,6 +453,11 @@ impl ConfigOptions {
         if self.attempt_timeout == Some(Duration::ZERO) {
             return Err(OptionsError::ZeroInterval {
                 name: "attempt_timeout",
+            });
+        }
+        if self.progress_interval == Some(Duration::ZERO) {
+            return Err(OptionsError::ZeroInterval {
+                name: "progress_interval",
             });
         }
         if let Some(retry) = &self.retry {
@@ -656,6 +665,7 @@ impl ConfigOptions {
         if limits.iter().all(|(_name, bytes)| bytes.is_none())
             && self.op_timeout.is_none()
             && self.attempt_timeout.is_none()
+            && self.progress_interval.is_none()
             && self.max_cached_result_bytes.is_none()
             && self.idempotency_scope.is_none()
             && self.retry.is_none()
@@ -674,6 +684,13 @@ impl ConfigOptions {
                 &mut yaml,
                 4,
                 &format!("attempt_timeout: {}ms", timeout.as_millis()),
+            );
+        }
+        if let Some(interval) = self.progress_interval {
+            push_line(
+                &mut yaml,
+                4,
+                &format!("progress_interval: {}ms", interval.as_millis()),
             );
         }
         for (name, bytes) in limits {
