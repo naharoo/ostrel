@@ -42,6 +42,7 @@ fn admitted(call_id: CallId, wait_for_responder: Duration) -> AdmittedCall {
 fn snapshot(mode: Mode, wait_for_responder_ms: u64) -> PolicySnapshot {
     PolicySnapshot {
         dispatch: Dispatch::Unicast.into(),
+        timeout_ms: 30_000,
         wait_for_responder_ms,
         group_selection: Some(policy_snapshot::GroupSelection {
             mode: mode.into(),
@@ -239,6 +240,50 @@ fn a_record_that_waits_for_a_responder_waits_until_the_end_of_its_wait() {
         Ts::try_from(stored.admitted_at.unix_micros() + 1_000_000)
             .expect("the test instant is valid")
     );
+}
+
+#[test]
+fn a_wait_is_counted_from_the_instant_the_deadline_is_counted_from_whenever_the_backend_admitted_the_call() {
+    let call_id = CallId::generate();
+    let mut stored = record(call_id, Some(snapshot(Mode::Any, 1_000)));
+    stored.admitted_at = Ts::try_from(admitted_at().unix_micros() + 400_000)
+        .expect("the test instant is valid");
+
+    let call =
+        DispatchableCall::of_record(call_id, &stored).expect("a record that waits is dispatchable");
+
+    assert_eq!(
+        call.wait_until(),
+        Ts::try_from(admitted_at().unix_micros() + 1_000_000).expect("the test instant is valid"),
+        "the same end as the node that admitted the call computes"
+    );
+}
+
+#[test]
+fn a_wait_longer_than_the_timeout_ends_at_the_deadline() {
+    let call_id = CallId::generate();
+    let stored = record(call_id, Some(snapshot(Mode::Any, 60_000)));
+
+    let call =
+        DispatchableCall::of_record(call_id, &stored).expect("a record that waits is dispatchable");
+
+    assert_eq!(call.wait_until(), deadline());
+}
+
+#[test]
+fn the_end_of_the_wait_a_waiting_record_keeps_is_the_end_of_its_wait() {
+    let call_id = CallId::generate();
+    let mut stored = record(call_id, Some(snapshot(Mode::Any, 1_000)));
+    let kept = Ts::try_from(admitted_at().unix_micros() + 3_000_000)
+        .expect("the test instant is valid");
+    stored.state = CallState::Waiting;
+    stored.branches[0].state = CallState::Waiting;
+    stored.wait_until = Some(kept);
+
+    let call =
+        DispatchableCall::of_record(call_id, &stored).expect("a record that waits is dispatchable");
+
+    assert_eq!(call.wait_until(), kept);
 }
 
 #[test]

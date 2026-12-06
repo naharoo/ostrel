@@ -868,3 +868,50 @@ async fn a_wait_that_ends_under_a_policy_with_one_attempt_ends_the_call_no_respo
         }]
     );
 }
+
+#[tokio::test]
+async fn a_node_clock_ahead_of_the_backend_does_not_end_the_wait_of_a_call_it_wakes() {
+    let local = local_clock();
+    let backend_time = backend_clock();
+    let fixture =
+        fixture_with_clocks(PATIENT, Arc::clone(&local), Arc::clone(&backend_time)).await;
+    let until = wait_until(&fixture);
+    waiting(&fixture).await;
+    local.advance(WAIT + Duration::from_secs(1)).unwrap();
+    fixture.backend.take_calls();
+
+    let woken = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the wake goes on");
+
+    assert_eq!(woken, vec![Dispatched::Waiting { until }]);
+    assert_eq!(resolutions(&fixture), Vec::<Resolve>::new());
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+}
+
+#[tokio::test]
+async fn a_wake_that_finds_no_usable_group_after_the_wait_ended_by_the_nodes_reading_leaves_the_end_to_the_wait_entry()
+ {
+    let local = local_clock();
+    let backend_time = backend_clock();
+    let fixture =
+        fixture_with_clocks(PATIENT, Arc::clone(&local), Arc::clone(&backend_time)).await;
+    let until = wait_until(&fixture);
+    waiting(&fixture).await;
+    backend_time.advance(WAIT).unwrap();
+    local.advance(WAIT).unwrap();
+    fixture.backend.take_calls();
+
+    let woken = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the wake goes on");
+
+    assert_eq!(woken, vec![Dispatched::Waiting { until }]);
+    assert_eq!(resolutions(&fixture), Vec::<Resolve>::new());
+    assert!(wait_entry(&fixture).is_some(), "the entry ends the wait");
+}
