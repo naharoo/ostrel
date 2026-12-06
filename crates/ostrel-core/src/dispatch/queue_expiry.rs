@@ -1,12 +1,13 @@
 //! The expiry of an invocation nobody claimed.
 
-use ostrel_backend::types::pinned_group;
+use ostrel_backend::types::{CallRecord, pinned_group};
 use ostrel_backend::types::{
     ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupNameError, OpIdError};
+use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, GroupNameError, OpIdError};
 
+use super::group_selection::{GroupSelection, GroupSelectionError};
 use super::op_of;
 use super::pre_claim::PreClaimOutcome;
 use crate::attempt_end::{allows_retries, next_after};
@@ -43,6 +44,11 @@ pub enum QueueExpiryError {
         named: String,
         error: GroupNameError,
     },
+    #[error("the record of call {call_id} has a group selection no node can read: {error}")]
+    Selection {
+        call_id: CallId,
+        error: GroupSelectionError,
+    },
     #[error(transparent)]
     Backend(#[from] BackendError),
 }
@@ -72,11 +78,13 @@ pub async fn expire_unclaimed(
             error,
         })?;
     let members = backend.members(&op).await?;
-    let queued_in = match &attempt.branch {
-        Branch::Group(group) => Some(group.clone()),
-        Branch::Unicast => pinned,
+    let claimable_from = match &attempt.branch {
+        Branch::Group(group) => Some(vec![group.clone()]),
+        Branch::Unicast => unicast_selection(&record, pinned)
+            .map_err(|error| QueueExpiryError::Selection { call_id, error })?
+            .and_then(|selection| selection.claimable_from().map(<[GroupName]>::to_vec)),
     };
-    let outcome = PreClaimOutcome::unclaimed(&members, queued_in.as_ref());
+    let outcome = PreClaimOutcome::unclaimed(&members, claimable_from.as_deref());
     let next = if allows_retries(&record) {
         next_after(
             &record,
@@ -101,6 +109,19 @@ pub async fn expire_unclaimed(
         Transition::Applied(_) => Ok(QueueExpiry::Ended(outcome)),
         Transition::Stale => acknowledge(backend, entry).await,
     }
+}
+
+fn unicast_selection(
+    record: &CallRecord,
+    pinned: Option<GroupName>,
+) -> Result<Option<GroupSelection>, GroupSelectionError> {
+    record
+        .init
+        .policy
+        .as_ref()
+        .and_then(|snapshot| snapshot.group_selection.as_ref())
+        .map(|snapshot| GroupSelection::of_record(snapshot, pinned))
+        .transpose()
 }
 
 async fn acknowledge(

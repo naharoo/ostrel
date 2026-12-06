@@ -445,3 +445,19 @@ fn a_record_that_prefers_something_that_is_not_a_group_name_is_refused() {
         })
     );
 }
+
+#[test]
+fn the_groups_an_invocation_can_be_claimed_from_follow_the_selection() {
+    let eu = GroupName::try_from("eu").expect("a group name");
+    let us = GroupName::try_from("us").expect("a group name");
+
+    assert_eq!(GroupSelection::Any.claimable_from(), None);
+    assert_eq!(
+        GroupSelection::Targeted(eu.clone()).claimable_from(),
+        Some([eu.clone()].as_slice())
+    );
+    assert_eq!(
+        GroupSelection::Preferred(vec![us.clone(), eu.clone()]).claimable_from(),
+        Some([us, eu].as_slice())
+    );
+}

@@ -882,7 +882,7 @@ async fn the_branch_of_a_broadcast_that_nobody_claimed_is_overloaded_only_while_
  {
     let members = [member("eu", 0), member("us", 2)];
 
-    let outcome = PreClaimOutcome::unclaimed(&members, Some(&name("eu")));
+    let outcome = PreClaimOutcome::unclaimed(&members, Some(&[name("eu")]));
 
     assert_eq!(outcome, PreClaimOutcome::NoResponders);
     assert_eq!(

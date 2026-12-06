@@ -53,6 +53,16 @@ impl GroupSelection {
         }
     }
 
+    /// The groups an invocation of the call can be claimed from: the group a TARGETED call is pinned to, the
+    /// groups a PREFERRED call lists, and every group (`None`) for any other.
+    pub fn claimable_from(&self) -> Option<&[GroupName]> {
+        match self {
+            Self::Targeted(group) => Some(std::slice::from_ref(group)),
+            Self::Preferred(groups) => Some(groups),
+            Self::Any => None,
+        }
+    }
+
     /// The selection a call's record describes: its policy snapshot's mode, with the group the record pinned a
     /// TARGETED call to, since the snapshot keeps the op's target expression rather than the group it resolved
     /// to.

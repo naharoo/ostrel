@@ -16,13 +16,13 @@ pub enum PreClaimOutcome {
 
 impl PreClaimOutcome {
     /// The outcome of an invocation nobody claimed before its queue expiry: `OVERLOADED` while a group it
-    /// could have been claimed from has a live registration, else `NO_RESPONDERS`. A call pinned to a group
-    /// could only be claimed from that one; any other call's record does not keep the group its invocation
-    /// waits in, so every group of the op stands in for it.
-    pub fn unclaimed(members: &[GroupInfo], queued_in: Option<&GroupName>) -> Self {
+    /// could have been claimed from has a live registration, else `NO_RESPONDERS`. `claimable_from` names the
+    /// groups it could have been claimed from, where the call or its branch limits them; `None` is every group
+    /// of the op.
+    pub fn unclaimed(members: &[GroupInfo], claimable_from: Option<&[GroupName]>) -> Self {
         let claimable = members
             .iter()
-            .filter(|info| queued_in.is_none_or(|group| info.group == *group))
+            .filter(|info| claimable_from.is_none_or(|groups| groups.contains(&info.group)))
             .any(|info| info.live_registrations > 0);
         if claimable {
             Self::Overloaded
