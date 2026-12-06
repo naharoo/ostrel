@@ -27,14 +27,14 @@ use crate::session::{
 };
 use crate::support::{
     LEASE_TTL, LONGEST_CALL, Test, accepted, invoice_of, issue_call, options, outcome_of, recorded,
-    triple, watching_reapers,
+    retry_policy, triple, watching_reapers,
 };
 use crate::waiting::until_in;
 
 const CLAIM_GRACE: Duration = Duration::from_mins(5);
 const UNDER_THE_GRACE: Duration = Duration::from_mins(4);
 const PAST_THE_GRACE: Duration = Duration::from_mins(2);
-/// The call of `UNDER_THE_GRACE` is queued until a headroom of 24 s before its deadline, long past 170 s and
+/// The call of `UNDER_THE_GRACE`, whose op may retry, is queued until a headroom of 24 s before its deadline, long past 170 s and
 /// before 210 s; the exact instant is pinned by the dispatch's own tests.
 const BEFORE_THE_HEADROOM: Duration = Duration::from_secs(170);
 const INTO_THE_HEADROOM: Duration = Duration::from_secs(40);
@@ -160,7 +160,9 @@ async fn a_credit_that_frees_up_before_the_claim_grace_ends_is_claimed_by_the_ca
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_timeout_is_inside_the_claim_grace_waits_for_a_credit_until_a_headroom_before_its_deadline_and_ends_overloaded()
 -> Test {
-    let cluster = cluster_of(capacity(None)?).await?;
+    let mut retrying_options = capacity(None)?;
+    retrying_options.extra.options.retry = Some(retry_policy());
+    let cluster = cluster_of(retrying_options).await?;
     let (_session, _reg_id, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
     let caller = cluster.client(0).await?;
 
