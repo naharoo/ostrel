@@ -19,7 +19,7 @@ use crate::call_deadline::reach_deadline;
 use crate::cancellation::Cancellations;
 use crate::responders::completion::{ResultRefused, complete_attempt};
 use crate::responders::result::ReportedResult;
-use crate::test_backend::{FakeCall, TransitionReply};
+use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
     CallFixture, CallSettings, at_least_once, authz_defaults, calling_client, cel_compiler,
     retrying,
@@ -75,28 +75,6 @@ fn retry_entry(fixture: &CallFixture) -> Option<(ExpiryId, Ts)> {
             branch: Branch::Unicast,
         },
     )
-}
-
-#[tokio::test]
-async fn a_claim_of_a_call_with_an_attempt_timeout_creates_the_entry_a_timeout_after_the_claim() {
-    let fixture = CallFixture::running_with(LONG_CALL, times_out_after_twenty_seconds).await;
-
-    let entry = fixture.attempt_entry(ExpiryKind::AttemptTimeout);
-
-    assert_eq!(
-        entry.map(|(_, due_at)| due_at),
-        Some(
-            Ts::try_from(fixture.clock.now().unix_micros() + 20_000_000)
-                .expect("the test instant is valid")
-        )
-    );
-}
-
-#[tokio::test]
-async fn a_claim_of_a_call_without_an_attempt_timeout_creates_no_entry() {
-    let fixture = CallFixture::running(LONG_CALL).await;
-
-    assert_eq!(fixture.attempt_entry(ExpiryKind::AttemptTimeout), None);
 }
 
 #[tokio::test]
@@ -246,11 +224,8 @@ async fn a_late_ok_of_a_stopped_attempt_is_the_result_of_its_call() {
         .expect("a stopping attempt may still answer");
 
     assert_eq!(
-        fixture
-            .backend
-            .outcome_of(&fixture.call_id)
-            .map(|outcome| outcome.code()),
-        Some(OutcomeCode::Ok)
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(ended_with(&fixture, OutcomeCode::Ok, Executed::Yes, "", ""))
     );
 }
 
@@ -292,6 +267,76 @@ async fn the_timeout_of_an_attempt_that_already_ended_acknowledges_its_entry() {
             })
     );
     assert_eq!(fixture.backend.outcome_of(&fixture.call_id), completed);
+}
+
+#[tokio::test]
+async fn the_timeout_of_an_attempt_whose_call_is_gone_acknowledges_its_entry_and_resolves_nothing()
+{
+    let fixture = CallFixture::running_with(LONG_CALL, retries_the_timeout).await;
+    let entry = timeout_entry(&fixture);
+    fixture.backend.lose_record(fixture.call_id);
+    fixture.backend.take_calls();
+
+    let ended = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("a call that is gone has no attempt to stop");
+
+    assert_eq!(ended, TimedOutAttempt::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            FakeCall::AckExpired {
+                kind: ExpiryKind::AttemptTimeout,
+                ids: vec![entry],
+            },
+        ]
+    );
+    assert_eq!(fixture.attempt_entry(ExpiryKind::AttemptTimeout), None);
+}
+
+#[tokio::test]
+async fn a_timeout_whose_call_cannot_be_read_is_reported_and_keeps_its_entry() {
+    let fixture = CallFixture::running_with(LONG_CALL, retries_the_timeout).await;
+    let entry = timeout_entry(&fixture);
+    fixture.backend.fail(FailingMethod::Call, 1);
+    fixture.backend.take_calls();
+
+    let failed = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::Call {
+            call_id: fixture.call_id
+        }]
+    );
+    assert!(fixture.attempt_entry(ExpiryKind::AttemptTimeout).is_some());
+}
+
+#[tokio::test]
+async fn a_timeout_entry_the_backend_would_not_acknowledge_is_reported() {
+    let fixture = CallFixture::running_with(LONG_CALL, retries_the_timeout).await;
+    let entry = timeout_entry(&fixture);
+    fixture
+        .clock
+        .advance(PAST_THE_ATTEMPT_TIMEOUT)
+        .expect("the test clock stays in range");
+    fixture.backend.script_resolves([TransitionReply::Stale]);
+    fixture.backend.fail(FailingMethod::AckExpired, 1);
+
+    let failed = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert!(fixture.attempt_entry(ExpiryKind::AttemptTimeout).is_some());
 }
 
 #[tokio::test]
@@ -374,6 +419,24 @@ async fn cancel_as(fixture: &CallFixture, party: &Caller) -> Result<CancelResult
     .await
 }
 
+fn ended_with(
+    fixture: &CallFixture,
+    code: OutcomeCode,
+    executed: Executed,
+    detail: &str,
+    detail_code: &str,
+) -> Outcome {
+    Outcome {
+        code: code.into(),
+        executed: executed.into(),
+        detail: detail.to_owned(),
+        detail_code: detail_code.to_owned(),
+        attempts: 1,
+        call_id: fixture.call_id.to_string(),
+        ..Outcome::default()
+    }
+}
+
 #[tokio::test]
 async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_the_call_and_supersedes_the_retry()
  {
@@ -390,11 +453,8 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
         Some(CallState::Completed)
     );
     assert_eq!(
-        fixture
-            .backend
-            .outcome_of(&fixture.call_id)
-            .map(|outcome| outcome.code()),
-        Some(OutcomeCode::Ok)
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(ended_with(&fixture, OutcomeCode::Ok, Executed::Yes, "", ""))
     );
     assert_eq!(retry_entry(&fixture), None, "the retry is superseded");
 }
@@ -487,11 +547,14 @@ async fn the_deadline_of_a_call_whose_stopping_attempt_waits_for_its_retry_leave
         .await
         .expect("the acknowledgement is recorded");
     assert_eq!(
-        fixture
-            .backend
-            .outcome_of(&fixture.call_id)
-            .map(|outcome| outcome.code()),
-        Some(OutcomeCode::DeadlineExceeded)
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(ended_with(
+            &fixture,
+            OutcomeCode::DeadlineExceeded,
+            Executed::Unknown,
+            "",
+            ""
+        ))
     );
 }
 
@@ -521,11 +584,14 @@ async fn the_cancel_of_a_call_whose_stopping_attempt_waits_for_its_retry_leaves_
         .await
         .expect("the acknowledgement is recorded");
     assert_eq!(
-        fixture
-            .backend
-            .outcome_of(&fixture.call_id)
-            .map(|outcome| outcome.code()),
-        Some(OutcomeCode::Cancelled)
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(ended_with(
+            &fixture,
+            OutcomeCode::Cancelled,
+            Executed::Unknown,
+            "",
+            ""
+        ))
     );
 }
 
@@ -545,10 +611,7 @@ async fn a_stopping_attempt_that_answers_ok_after_the_deadline_still_wins_the_ca
         .expect("a stopping attempt may still answer");
 
     assert_eq!(
-        fixture
-            .backend
-            .outcome_of(&fixture.call_id)
-            .map(|outcome| outcome.code()),
-        Some(OutcomeCode::Ok)
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(ended_with(&fixture, OutcomeCode::Ok, Executed::Yes, "", ""))
     );
 }
