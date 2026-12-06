@@ -1,10 +1,9 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_backend::Backend as _;
 use ostrel_backend::types::{
-    AttemptResult, CallState, CancelReason, CancelResult, Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, Next, Resolve,
-    ResolveReason, ResolveTarget,
+    AttemptResult, CallState, CancelReason, CancelResult, Channel, Event, ExpiryId, ExpiryKind,
+    ExpirySubject, Next, Resolve, ResolveReason, ResolveTarget,
 };
 use ostrel_backend::{BackendError, Clock as _};
 use ostrel_proto::identifiers::{Branch, Ts};
@@ -22,7 +21,8 @@ use crate::responders::completion::{ResultRefused, complete_attempt};
 use crate::responders::result::ReportedResult;
 use crate::test_backend::{FakeCall, TransitionReply};
 use crate::test_support::{
-    CallFixture, CallSettings, at_least_once, authz_defaults, calling_client, cel_compiler, retrying,
+    CallFixture, CallSettings, at_least_once, authz_defaults, calling_client, cel_compiler,
+    retrying,
 };
 
 const LONG_CALL: CallSettings = CallSettings {
@@ -349,12 +349,12 @@ async fn report(fixture: &CallFixture, reported: ReportedResult) -> Result<(), R
     .await
 }
 
-fn completed_with(fixture: &CallFixture, next: Next) -> bool {
+fn completed_with(fixture: &CallFixture, next: &Next) -> bool {
     fixture.backend.take_calls().iter().any(|call| {
         matches!(
             call,
             FakeCall::Complete { attempt, next: sent, .. }
-                if *attempt == fixture.attempt && *sent == next
+                if *attempt == fixture.attempt && sent == next
         )
     })
 }
@@ -384,7 +384,7 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
         .await
         .expect("a stopping attempt may still answer");
 
-    assert!(completed_with(&fixture, Next::Final));
+    assert!(completed_with(&fixture, &Next::Final));
     assert_eq!(
         fixture.backend.state_of(&fixture.call_id),
         Some(CallState::Completed)
@@ -414,7 +414,7 @@ async fn the_failure_of_a_stopping_attempt_that_is_no_longer_the_current_one_end
     .expect("the failure is recorded");
 
     assert!(
-        completed_with(&fixture, Next::Final),
+        completed_with(&fixture, &Next::Final),
         "no retry although the policy lists the failure and attempts are left"
     );
     assert_eq!(
@@ -442,7 +442,7 @@ async fn the_cancel_acknowledgement_of_a_stopping_attempt_that_is_no_longer_the_
         .await
         .expect("the acknowledgement is recorded");
 
-    assert!(completed_with(&fixture, Next::Final));
+    assert!(completed_with(&fixture, &Next::Final));
     assert_eq!(
         fixture.backend.state_of(&fixture.call_id),
         Some(CallState::Backoff)
@@ -463,17 +463,26 @@ async fn the_deadline_of_a_call_whose_stopping_attempt_waits_for_its_retry_leave
         .await
         .expect("the deadline is reached");
 
-    assert!(fixture.backend.take_calls().contains(&FakeCall::Resolve(Resolve {
-        reason: ResolveReason::Deadline,
-        target: ResolveTarget::Call(fixture.call_id),
-        next: Next::Final,
-    })));
+    assert!(
+        fixture
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::Deadline,
+                target: ResolveTarget::Call(fixture.call_id),
+                next: Next::Final,
+            }))
+    );
     assert_eq!(
         fixture.backend.state_of(&fixture.call_id),
         Some(CallState::Running),
         "the handler of the stopping attempt may still be running"
     );
-    assert_eq!(retry_entry(&fixture), None, "no attempt is dispatched any more");
+    assert_eq!(
+        retry_entry(&fixture),
+        None,
+        "no attempt is dispatched any more"
+    );
     report(&fixture, ReportedResult::Cancelled)
         .await
         .expect("the acknowledgement is recorded");
@@ -495,12 +504,19 @@ async fn the_cancel_of_a_call_whose_stopping_attempt_waits_for_its_retry_leaves_
         .await
         .expect("the caller may cancel its call");
 
-    assert!(matches!(cancelled, CancelResult::Stopping { .. }), "{cancelled:?}");
+    assert!(
+        matches!(cancelled, CancelResult::Stopping { .. }),
+        "{cancelled:?}"
+    );
     assert_eq!(
         fixture.backend.state_of(&fixture.call_id),
         Some(CallState::Running)
     );
-    assert_eq!(retry_entry(&fixture), None, "no attempt is dispatched any more");
+    assert_eq!(
+        retry_entry(&fixture),
+        None,
+        "no attempt is dispatched any more"
+    );
     report(&fixture, ReportedResult::Cancelled)
         .await
         .expect("the acknowledgement is recorded");

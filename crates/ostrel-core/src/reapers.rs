@@ -9,6 +9,7 @@ use ostrel_config::HousekeepingConfig;
 use tracing::{Instrument as _, Span};
 
 use crate::attempt_lease::{AttemptLeaseEnded, lease_lost};
+use crate::attempt_timeout::{TimedOutAttempt, stop_timed_out_attempt};
 use crate::call_deadline::{DeadlineReached, deadline_due};
 use crate::call_log::CallLogContext;
 use crate::dispatch::{
@@ -31,6 +32,7 @@ pub enum Handled {
     DeadlineReached(DeadlineReached),
     StopGraceEnded(StopGraceEnded),
     AttemptLeaseEnded(AttemptLeaseEnded),
+    AttemptTimedOut(TimedOutAttempt),
     /// The lease of a node that stopped heartbeating was given up.
     NodeLost,
 }
@@ -40,7 +42,7 @@ pub enum Handled {
 #[derive(Debug, thiserror::Error)]
 pub enum ReaperError {
     /// An entry of a kind the core loop never creates, which no node of it can handle: it would need
-    /// attempt timeouts, a progress interval, a wait for a responder, retries or streams.
+    /// a progress interval, a wait for a responder or streams.
     #[error("{kind} entries are not part of the core loop")]
     OutsideTheCoreLoop { kind: ExpiryKind },
     #[error(transparent)]
@@ -71,10 +73,11 @@ pub struct Reapers<'a> {
 
 impl<'a> Reapers<'a> {
     /// The expiry kinds the core loop's calls create; a node runs one reaper for each of them.
-    pub const KINDS: [ExpiryKind; 7] = [
+    pub const KINDS: [ExpiryKind; 8] = [
         ExpiryKind::NodeLease,
         ExpiryKind::Dispatch,
         ExpiryKind::AttemptLease,
+        ExpiryKind::AttemptTimeout,
         ExpiryKind::StopGrace,
         ExpiryKind::Queue,
         ExpiryKind::CallDeadline,
@@ -169,6 +172,9 @@ impl<'a> Reapers<'a> {
             }
             (ExpiryKind::AttemptLease, ExpirySubject::Attempt(attempt)) => {
                 Handled::AttemptLeaseEnded(lease_lost(self.backend, id, attempt).await?)
+            }
+            (ExpiryKind::AttemptTimeout, ExpirySubject::Attempt(attempt)) => {
+                Handled::AttemptTimedOut(stop_timed_out_attempt(self.backend, id, attempt).await?)
             }
             (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)) => {
                 Handled::StopGraceEnded(give_up_stopping(self.backend, id, attempt).await?)

@@ -960,6 +960,9 @@ impl FakeBackend {
         let response = response_of(&result);
         attempt.record.outcome = Some(reported.outcome.clone());
         attempt.record.ended_at = Some(now);
+        if !reported.wins && attempt.record.attempt != stored.current_attempt {
+            return Ok(end_alone(&mut state, attempt_ref, result, now));
+        }
         if let (Next::RetryAt(retry_at), false) = (next, reported.wins) {
             let moved = back_off(&mut state, attempt_ref.call_id, *retry_at);
             let completion = Completion::Accepted {
@@ -1094,6 +1097,22 @@ impl FakeBackend {
                 now,
             ));
         }
+        if let (ResolveReason::AttemptTimedOut, ResolveTarget::Attempt(attempt)) =
+            (&resolve.reason, &resolve.target)
+        {
+            if !matches!(resolve.next, Next::Stop { .. } | Next::StopAndRetryAt(_)) {
+                drop(state);
+                return self.refused(
+                    "resolve of an attempt timeout with a continuation that ends the attempt",
+                );
+            }
+            return Ok(resolve_attempt_timeout(
+                &mut state,
+                attempt,
+                &resolve.next,
+                now,
+            ));
+        }
         if let Next::RetryAt(retry_at) = &resolve.next {
             return Ok(resolve_retry(&mut state, resolve, *retry_at, now));
         }
@@ -1188,6 +1207,47 @@ impl FakeBackend {
     }
 }
 
+/// A result that does not win, from an attempt that is no longer the current one, ends only that attempt: the
+/// call goes on to the attempt it scheduled, unless it was only waiting for this one to end.
+fn end_alone(
+    state: &mut FakeState,
+    attempt_ref: &AttemptRef,
+    result: AttemptResult,
+    now: Ts,
+) -> Completion {
+    let call_id = attempt_ref.call_id;
+    let stored = state
+        .admitted
+        .get_mut(&call_id)
+        .expect("a call that answered has a record");
+    let left = stored.state;
+    let completion = match stored.pending_outcome.clone() {
+        Some(pending) => {
+            stored.complete(pending, &Bytes::new(), now);
+            Completion::Accepted {
+                is_final: true,
+                moved: moved(left, CallState::Completed, stored.outcome.clone()),
+            }
+        }
+        None => Completion::Accepted {
+            is_final: false,
+            moved: moved(left, left, None),
+        },
+    };
+    if let Some(attempt) = stored.attempt.as_mut() {
+        attempt.accepted = Some((result, completion.clone()));
+    }
+    if matches!(completion, Completion::Accepted { is_final: true, .. }) {
+        forget_completed(state, call_id, attempt_ref.clone());
+    } else {
+        state.expiry.remove(&(
+            ExpiryKind::AttemptLease,
+            ExpirySubject::Attempt(attempt_ref.clone()),
+        ));
+    }
+    completion
+}
+
 /// The stop reason a call's own deadline gives the attempt it stops.
 const DEADLINE: &str = "DEADLINE";
 
@@ -1201,7 +1261,7 @@ fn resolve_deadline(state: &mut FakeState, call_id: CallId, now: Ts) -> Transiti
     if stored.state.is_terminal() || now < stored.call.deadline {
         return Transition::Stale;
     }
-    if stored.state != CallState::Running {
+    if stored.state != CallState::Running && stored.live_attempt().is_none() {
         let attempt = attempt_ref(call_id, stored.current_attempt);
         let outcome = stored.decided(OutcomeCode::DeadlineExceeded);
         let left = stored.state;
@@ -1215,6 +1275,12 @@ fn resolve_deadline(state: &mut FakeState, call_id: CallId, now: Ts) -> Transiti
     }
     stored.deadline_applied = true;
     stored.offer_pending(OutcomeCode::DeadlineExceeded);
+    let waiting = stored.state != CallState::Running;
+    stored.state = CallState::Running;
+    stored.queued_in = None;
+    if waiting {
+        state.expiry.remove(&retry_due_key(call_id));
+    }
     state
         .expiry
         .remove(&(ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)));
@@ -1231,6 +1297,76 @@ fn gone_by(attempt: &StoredAttempt, stop_grace: Duration, now: Ts) -> bool {
         .as_ref()
         .and_then(|stopping| due_after(stopping.since, stop_grace))
         .is_some_and(|due| now >= due)
+}
+
+/// The stop reason an attempt that outlived its timeout is given.
+const ATTEMPT_TIMEOUT: &str = "ATTEMPT_TIMEOUT";
+
+/// `resolve(AttemptTimedOut)`: a running attempt whose timeout is due starts stopping and stays live. With
+/// `Stop` its call keeps running with the timeout pending; with `StopAndRetryAt` the attempt also stops being
+/// the current one, and its call waits in `BACKOFF` for the next.
+fn resolve_attempt_timeout(
+    state: &mut FakeState,
+    attempt: &AttemptRef,
+    next: &Next,
+    now: Ts,
+) -> Transition {
+    let call_id = attempt.call_id;
+    let timeout = (
+        ExpiryKind::AttemptTimeout,
+        ExpirySubject::Attempt(attempt.clone()),
+    );
+    if attempt.branch != Branch::Unicast {
+        return Transition::Stale;
+    }
+    let Some(stored) = state.admitted.get_mut(&call_id) else {
+        return Transition::Stale;
+    };
+    let current = stored.current_attempt == attempt.attempt;
+    let allowed = stored
+        .call
+        .record
+        .policy
+        .as_ref()
+        .and_then(|policy| policy.attempt_timeout_ms)
+        .map(Duration::from_millis);
+    let timed_out = stored
+        .live_attempt()
+        .filter(|live| live.record.attempt == attempt.attempt && live.record.stopping.is_none())
+        .and_then(|live| due_after(live.record.claimed_at, allowed?))
+        .is_some_and(|due| now >= due);
+    if stored.state.is_terminal() || !timed_out {
+        return Transition::Stale;
+    }
+    match next {
+        Next::Stop { pending_outcome } => {
+            let left = stored.state;
+            if stored.pending_outcome.is_none() {
+                stored.pending_outcome = Some(stored.decided_outcome(pending_outcome));
+            }
+            state.expiry.remove(&timeout);
+            stop_live_attempt(state, call_id, ATTEMPT_TIMEOUT, now);
+            publish_call_changed(state, call_id, left);
+            Transition::Applied(moved(left, left, None))
+        }
+        Next::StopAndRetryAt(retry_at) if current => {
+            let lease = (
+                ExpiryKind::AttemptLease,
+                ExpirySubject::Attempt(attempt.clone()),
+            );
+            let held = state.expiry.get(&lease).cloned();
+            state.expiry.remove(&timeout);
+            stop_live_attempt(state, call_id, ATTEMPT_TIMEOUT, now);
+            let ended = back_off(state, call_id, *retry_at);
+            if let Some(held) = held {
+                state.expiry.insert(lease, held);
+            }
+            Transition::Applied(ended)
+        }
+        Next::Final | Next::RetryAt(_) | Next::Redeliver { .. } | Next::StopAndRetryAt(_) => {
+            Transition::Stale
+        }
+    }
 }
 
 /// `resolve(StopGraceExpired)`: an attempt that has been stopping longer than its call's stop grace counts as
@@ -1449,7 +1585,7 @@ fn cancel_call(
             moved,
         };
     }
-    if stored.state != CallState::Running {
+    if stored.state != CallState::Running && stored.live_attempt().is_none() {
         stored.cancel = Some(mark(reason, by, now));
         let attempt = attempt_ref(call_id, stored.current_attempt);
         let outcome = stored.decided(OutcomeCode::Cancelled);
@@ -1470,6 +1606,12 @@ fn cancel_call(
     }
     stored.cancel = Some(mark(reason, by, now));
     stored.offer_pending(OutcomeCode::Cancelled);
+    let waiting = stored.state != CallState::Running;
+    stored.state = CallState::Running;
+    stored.queued_in = None;
+    if waiting {
+        state.expiry.remove(&retry_due_key(call_id));
+    }
     stop_live_attempt(state, call_id, reason.as_str(), now);
     publish_call_changed(state, call_id, CallState::Running);
     CancelResult::Stopping {
@@ -1680,6 +1822,11 @@ fn start_attempt(
         trace: record.trace.clone().unwrap_or_default(),
         lease_expires_at,
     };
+    let attempt_timeout = record
+        .policy
+        .as_ref()
+        .and_then(|policy| policy.attempt_timeout_ms)
+        .map(Duration::from_millis);
     stored.state = CallState::Running;
     stored.attempt = Some(StoredAttempt {
         record: AttemptRecord {
@@ -1700,6 +1847,14 @@ fn start_attempt(
     state
         .expiry
         .remove(&(ExpiryKind::Queue, ExpirySubject::Attempt(attempt.clone())));
+    if let Some(due) = attempt_timeout.and_then(|timeout| due_after(claimed_at, timeout)) {
+        schedule_attempt_entry(
+            &mut state.expiry,
+            ExpiryKind::AttemptTimeout,
+            attempt.clone(),
+            due,
+        );
+    }
     schedule_attempt_entry(
         &mut state.expiry,
         ExpiryKind::AttemptLease,
@@ -1813,7 +1968,12 @@ fn forget_call_entries(state: &mut FakeState, call_id: CallId, attempt: AttemptR
             ExpiryKind::AttemptLease,
             ExpirySubject::Attempt(attempt.clone()),
         ),
+        (
+            ExpiryKind::AttemptTimeout,
+            ExpirySubject::Attempt(attempt.clone()),
+        ),
         (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)),
+        retry_due_key(call_id),
     ] {
         state.expiry.remove(&entry);
     }

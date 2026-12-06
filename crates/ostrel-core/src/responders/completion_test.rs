@@ -938,7 +938,7 @@ async fn after_a_timeout_and_a_retry(fixture: &Fixture, retries: u32) -> Attempt
         reason: "ATTEMPT_TIMEOUT".to_owned(),
         since: first.claimed_at,
     });
-    let second = ostrel_backend::types::AttemptRecord {
+    let second = AttemptRecord {
         attempt: second_number,
         stopping: None,
         ..first.clone()
@@ -976,7 +976,14 @@ async fn complete_second(
     second: &AttemptRef,
     reported: ReportedResult,
 ) -> Result<(), ResultRefused> {
-    complete_attempt(&fixture.backend, &fixture.latest, &fixture.session, second, reported).await
+    complete_attempt(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.session,
+        second,
+        reported,
+    )
+    .await
 }
 
 fn sent_with(fixture: &Fixture, attempt: &AttemptRef) -> Vec<Next> {
@@ -984,13 +991,18 @@ fn sent_with(fixture: &Fixture, attempt: &AttemptRef) -> Vec<Next> {
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Complete {
+        .filter_map(|call| {
+            if let FakeCall::Complete {
                 attempt: sent_for,
                 next,
                 ..
-            } if sent_for == *attempt => Some(next),
-            _other => None,
+            } = call
+                && sent_for == *attempt
+            {
+                Some(next)
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -1014,7 +1026,8 @@ async fn the_result_of_the_retry_that_answers_first_is_completed_final_whatever_
 }
 
 #[tokio::test]
-async fn a_failure_of_the_retry_with_attempts_left_is_retried_again_while_the_first_attempt_stops() {
+async fn a_failure_of_the_retry_with_attempts_left_is_retried_again_while_the_first_attempt_stops()
+{
     let fixture = fixture_of(retrying_call(
         3,
         Delivery::AtLeastOnce,
@@ -1022,8 +1035,8 @@ async fn a_failure_of_the_retry_with_attempts_left_is_retried_again_while_the_fi
     ))
     .await;
     let second = after_a_timeout_and_a_retry(&fixture, 1).await;
-    let retry_at = Ts::try_from(fixture.backend.now_micros() + 2_000_000)
-        .expect("the test instant is valid");
+    let retry_at =
+        Ts::try_from(fixture.backend.now_micros() + 2_000_000).expect("the test instant is valid");
     fixture.backend.script_completes([accepted_final(&fixture)]);
 
     complete_second(
@@ -1041,7 +1054,8 @@ async fn a_failure_of_the_retry_with_attempts_left_is_retried_again_while_the_fi
 }
 
 #[tokio::test]
-async fn a_failure_of_the_last_attempt_is_final_for_its_attempt_and_the_call_waits_for_the_stopping_one() {
+async fn a_failure_of_the_last_attempt_is_final_for_its_attempt_and_the_call_waits_for_the_stopping_one()
+ {
     let fixture = fixture_of(retrying_call(
         3,
         Delivery::AtLeastOnce,

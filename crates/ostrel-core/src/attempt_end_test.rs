@@ -8,6 +8,7 @@ use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_backend::Clock as _;
 
 use super::*;
+use crate::retry_decision::ATTEMPT_TIMEOUT;
 use crate::test_support::{CallFixture, CallSettings, at_least_once, retrying};
 
 const LONG_TIMEOUT: CallSettings = CallSettings {
@@ -223,7 +224,7 @@ async fn the_retries_already_scheduled_are_the_budget_and_the_backoff_grows_with
 fn attempt_timeout() -> Outcome {
     Outcome {
         code: OutcomeCode::DeadlineExceeded.into(),
-        detail_code: crate::retry_decision::ATTEMPT_TIMEOUT.to_owned(),
+        detail_code: ATTEMPT_TIMEOUT.to_owned(),
         ..Outcome::default()
     }
 }

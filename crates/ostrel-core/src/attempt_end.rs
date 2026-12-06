@@ -5,9 +5,9 @@ use std::time::Duration;
 use ostrel_backend::types::{CallRecord, Next};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, Ts};
 use ostrel_proto::ostrel::Delivery;
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
-use crate::retry_decision::{BackoffDraw, RetryQuery, RetryRule, retry_at};
+use crate::retry_decision::{ATTEMPT_TIMEOUT, BackoffDraw, RetryQuery, RetryRule, retry_at};
 
 /// Whether the call's policy snapshot allows a second attempt, so that reading Backend time to decide a retry
 /// can be left out of the end of every other call.
@@ -23,30 +23,47 @@ pub fn allows_retries(record: &CallRecord) -> bool {
 /// The continuation of the attempt `attempt` of the call, which ended with `outcome` at `now`: a retry when the
 /// policy snapshot asks for one, else the end of the attempt.
 ///
+/// An attempt that outlived its timeout (`outcome` is `DEADLINE_EXCEEDED` with the detail code
+/// `ATTEMPT_TIMEOUT`) is not over: its handler may still be running, so it is told to stop and stays live, with
+/// the retry scheduled beside it or, where there is none, the timeout as the outcome its call waits with.
+///
 /// Only the current attempt of a call that has no pending outcome and no cancel is retried; any other attempt
 /// ends only itself, and a call whose snapshot holds no usable retry rule never retries.
 pub fn next_after(record: &CallRecord, attempt: AttemptNumber, outcome: &Outcome, now: Ts) -> Next {
-    let Some(snapshot) = &record.init.policy else {
-        return Next::Final;
-    };
-    let Some(Ok(rule)) = snapshot.retry.as_ref().map(RetryRule::of_snapshot) else {
-        return Next::Final;
-    };
-    let Ok(delivery) = Delivery::try_from(snapshot.delivery) else {
-        return Next::Final;
-    };
-    let Some(branch) = record
+    let retry_at = retry_time(record, attempt, outcome, now);
+    match (is_attempt_timeout(outcome), retry_at) {
+        (false, Some(at)) => Next::RetryAt(at),
+        (false, None) => Next::Final,
+        (true, Some(at)) => Next::StopAndRetryAt(at),
+        (true, None) => Next::Stop {
+            pending_outcome: outcome.clone(),
+        },
+    }
+}
+
+fn is_attempt_timeout(outcome: &Outcome) -> bool {
+    outcome.code == i32::from(OutcomeCode::DeadlineExceeded)
+        && outcome.detail_code == ATTEMPT_TIMEOUT
+}
+
+fn retry_time(
+    record: &CallRecord,
+    attempt: AttemptNumber,
+    outcome: &Outcome,
+    now: Ts,
+) -> Option<Ts> {
+    let snapshot = record.init.policy.as_ref()?;
+    let rule = RetryRule::of_snapshot(snapshot.retry.as_ref()?).ok()?;
+    let delivery = Delivery::try_from(snapshot.delivery).ok()?;
+    let branch = record
         .branches
         .iter()
-        .find(|branch| branch.branch == Branch::Unicast)
-    else {
-        return Next::Final;
-    };
+        .find(|branch| branch.branch == Branch::Unicast)?;
     if branch.current_attempt != attempt
         || branch.pending_outcome.is_some()
         || record.cancel.is_some()
     {
-        return Next::Final;
+        return None;
     }
     let query = RetryQuery {
         rule: &rule,
@@ -58,7 +75,7 @@ pub fn next_after(record: &CallRecord, attempt: AttemptNumber, outcome: &Outcome
         timeout: Duration::from_millis(snapshot.timeout_ms),
         attempt_timeout: snapshot.attempt_timeout_ms.map(Duration::from_millis),
     };
-    retry_at(&query, &BackoffDraw::UNIFORM).map_or(Next::Final, Next::RetryAt)
+    retry_at(&query, &BackoffDraw::UNIFORM)
 }
 
 #[cfg(test)]

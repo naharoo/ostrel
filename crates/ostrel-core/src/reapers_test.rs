@@ -210,6 +210,7 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
             ExpiryKind::NodeLease,
             ExpiryKind::Dispatch,
             ExpiryKind::AttemptLease,
+            ExpiryKind::AttemptTimeout,
             ExpiryKind::StopGrace,
             ExpiryKind::Queue,
             ExpiryKind::CallDeadline,
@@ -222,13 +223,12 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
             .filter(|kind| !Reapers::KINDS.contains(kind))
             .collect::<Vec<_>>(),
         vec![
-            ExpiryKind::AttemptTimeout,
             ExpiryKind::Progress,
             ExpiryKind::Wait,
             ExpiryKind::StreamIdle,
         ],
-        "an attempt timeout, a progress interval, a wait for a responder and a stream's idle time \
-         need policies the core loop does not serve"
+        "a progress interval, a wait for a responder and a stream's idle time need policies the core \
+         loop does not serve"
     );
 }
 
@@ -615,7 +615,6 @@ async fn every_expiry_kind_outside_the_core_loop_is_refused() {
     let call = ExpirySubject::Call(node.call_id());
 
     for (kind, subject) in [
-        (ExpiryKind::AttemptTimeout, attempt.clone()),
         (ExpiryKind::Progress, attempt),
         (ExpiryKind::Wait, call.clone()),
         (ExpiryKind::StreamIdle, call),

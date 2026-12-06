@@ -2626,11 +2626,9 @@ async fn the_fake_moves_a_timed_out_attempt_aside_for_its_retry_and_keeps_it_liv
     assert_eq!(stopped.ended_at, None, "the handler may still be running");
     assert!(stopped.stopping.is_some());
     assert_eq!(
-        backend.expiry_entry(
-            ExpiryKind::AttemptLease,
-            &ExpirySubject::Attempt(attempt)
-        )
-        .map(|_entry| ()),
+        backend
+            .expiry_entry(ExpiryKind::AttemptLease, &ExpirySubject::Attempt(attempt))
+            .map(|_entry| ()),
         Some(()),
         "a stopping attempt still holds its lease"
     );
