@@ -141,7 +141,7 @@ async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcom
         },
     ))
     .await?;
-    let responder = cluster.responder(0, "warehouse", 1)?;
+    let responder = cluster.responder(0, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Panic("always".to_owned()).order_id("budget");
@@ -266,7 +266,7 @@ async fn a_retry_that_prefers_another_responder_runs_there_and_not_where_the_fir
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_starved() -> Test {
     let cluster = cluster_with(retrying(1, retry_policy())).await?;
-    let responder = cluster.responder(0, "warehouse", 1)?;
+    let responder = cluster.responder(0, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::PanicOnFirstAttempt("only".to_owned()).order_id("alone");
