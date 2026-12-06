@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use ostrel_backend::types::Next;
 use ostrel_proto::identifiers::{AttemptNumber, Ts};
-use ostrel_proto::ostrel::{Delivery, RetryOn};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::{Delivery, RetryOn};
 
 use ostrel_backend::Clock as _;
 
@@ -490,7 +490,10 @@ async fn an_attempt_timeout_of_a_call_that_has_a_pending_outcome_or_a_cancel_is_
         &attempt_timeout(),
         fixture.clock.now(),
     );
-    assert_eq!(free, Next::StopAndRetryAt(one_second_after(fixture.clock.now())));
+    assert_eq!(
+        free,
+        Next::StopAndRetryAt(one_second_after(fixture.clock.now()))
+    );
 
     for record in [pending, cancelled] {
         let next = next_after(

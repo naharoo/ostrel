@@ -518,7 +518,8 @@ async fn a_throttle_after_an_ambiguous_try_is_retried_by_a_policy_that_retries_i
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_throttle_is_not_a_failed_try_of_the_three_a_policy_that_does_not_retry_unavailable_has() {
+async fn a_throttle_is_not_a_failed_try_of_the_three_a_policy_that_does_not_retry_unavailable_has()
+{
     let throttled_only = budget().retrying_on(AdmitRetryOn::of(&[RetryOn::Throttled]));
     let backend = FakeBackend::new(backend_clock());
     backend.script_admits([

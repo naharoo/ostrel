@@ -558,7 +558,8 @@ async fn an_at_most_once_attempt_lost_is_never_retried_even_when_the_policy_list
 }
 
 #[tokio::test]
-async fn the_lost_lease_of_an_attempt_a_redelivery_replaced_ends_nothing_and_asks_for_no_second_one() {
+async fn the_lost_lease_of_an_attempt_a_redelivery_replaced_ends_nothing_and_asks_for_no_second_one()
+ {
     let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
         at_least_once(3)(policy);
         retrying(3, &[RetryOn::ResponderLost])(policy);

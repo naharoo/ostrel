@@ -181,6 +181,56 @@ fn a_list_or_a_map_has_no_payload_of_its_own() {
     assert_eq!(bytes, Vec::<u8>::new());
 }
 
+fn decoded(name: &str, wire: &[u8]) -> DynamicMessage {
+    DynamicMessage::decode(keyed_message(name).descriptor(), wire).expect("the wire bytes decode")
+}
+
+#[test]
+fn wire_bytes_that_send_a_default_without_presence_hash_like_the_request_that_leaves_it_out() {
+    let empty = request_hash(&keyed_message("Tagged"));
+    let explicit_tag = decoded("Tagged", &[0x0a, 0x00]);
+    let explicit_empty_packed_list = decoded("Tagged", &[0x1a, 0x00]);
+    let explicit_unpacked_zero = decoded("Tagged", &[0x18, 0x00]);
+
+    assert_eq!(request_hash(&explicit_tag), empty);
+    assert_eq!(request_hash(&explicit_empty_packed_list), empty);
+    assert_eq!(
+        request_hash(&explicit_unpacked_zero),
+        request_hash(&decoded("Tagged", &[0x1a, 0x01, 0x00]))
+    );
+    assert_eq!(canonical_encoding(&explicit_tag), Vec::<u8>::new());
+}
+
+#[test]
+fn every_scalar_kind_sent_as_its_default_hashes_like_the_request_that_leaves_it_out() {
+    let empty = request_hash(&keyed_message("Scalars"));
+    let defaults: &[(&str, &[u8])] = &[
+        ("double", &[0x09, 0, 0, 0, 0, 0, 0, 0, 0]),
+        ("float", &[0x15, 0, 0, 0, 0]),
+        ("int32", &[0x18, 0x00]),
+        ("bool", &[0x68, 0x00]),
+        ("bytes", &[0x72, 0x00]),
+        ("enum", &[0x78, 0x00]),
+    ];
+
+    for (kind, wire) in defaults {
+        assert_eq!(
+            request_hash(&decoded("Scalars", wire)),
+            empty,
+            "{kind} sent as its default"
+        );
+    }
+}
+
+#[test]
+fn a_field_with_presence_sent_as_its_default_is_not_the_request_that_leaves_it_out() {
+    let absent = request_hash(&keyed_message("Ticketed"));
+    let explicit_zero = decoded("Ticketed", &[0x08, 0x00]);
+
+    assert_ne!(request_hash(&explicit_zero), absent);
+    assert_eq!(canonical_encoding(&explicit_zero), vec![0x08, 0x00]);
+}
+
 proptest! {
     #[test]
     fn the_hash_of_a_request_does_not_depend_on_the_order_its_map_entries_arrive_in(
