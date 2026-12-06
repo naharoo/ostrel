@@ -516,6 +516,22 @@ const SLOT_SWEEP_READS: usize = 1_024;
 /// admissions and a call throttled before then is a call the quota had room for, never one it should refuse.
 const PRUNE_READS: usize = 16;
 
+fn refuses_a_share_of_slots(demand: &[LocalDemand], refusal: &Refusal) -> bool {
+    demand
+        .iter()
+        .any(|wanted| wanted.name == refusal.quota && matches!(wanted.share, Share::Slots(_)))
+}
+
+/// Whether a Dedup Record exists for the key of `call`, so that the Backend answers it as a duplicate, which
+/// takes no slot. A record that cannot be read is no record: the call stays refused.
+async fn names_a_dedup_record(backend: &dyn Backend, call: &NewCall) -> bool {
+    call.dedup.is_some()
+        && backend
+            .dedup_record(&call.op, &call.record.scope, &call.record.idempotency_key)
+            .await
+            .is_ok_and(|record| record.is_some())
+}
+
 /// While an admission awaits the Backend: if the admission is dropped before it is answered, what the call took
 /// stays for its resend until the deadline has passed.
 struct InFlight<'a> {
@@ -543,7 +559,9 @@ pub struct LocalQuotas {
 
 impl LocalQuotas {
     /// Admits `call` in the Backend once the node's own quotas have room for it. A call a local quota refuses
-    /// is answered as the Backend answers a throttled one and never reaches it, and a share the node cannot
+    /// is answered as the Backend answers a throttled one and never reaches it, except a call that a full share
+    /// of slots refuses while a Dedup Record names its key: it reaches the Backend with its rates reserved and
+    /// no slot, because a duplicate is never throttled by concurrency, and a share the node cannot
     /// enforce is its own error. What the node took is given back where the Backend did not keep the call: all of
     /// it for a call that was throttled or provably not admitted, the slots only for a call that attached to
     /// another or conflicted, since it still spent its rate. A call whose admission may have run keeps what it
@@ -572,10 +590,24 @@ impl LocalQuotas {
         self.state().ledger.settle_waited_out(now);
         self.prune_slots_at_their_limit(backend, &demand).await;
         let call_id = call.call_id;
-        let reserved = self
+        let mut reserved = self
             .state()
             .ledger
             .reserve(&demand, call_id, now, call.deadline);
+        if let Err(refusal) = &reserved
+            && refuses_a_share_of_slots(&demand, refusal)
+            && names_a_dedup_record(backend, &call).await
+        {
+            let rates: Vec<LocalDemand> = demand
+                .iter()
+                .filter(|wanted| matches!(wanted.share, Share::Rate(_)))
+                .cloned()
+                .collect();
+            reserved = self
+                .state()
+                .ledger
+                .reserve(&rates, call_id, now, call.deadline);
+        }
         if let Err(Refusal { quota, retry_after }) = reserved {
             return Ok(Admission::Throttled { quota, retry_after });
         }
