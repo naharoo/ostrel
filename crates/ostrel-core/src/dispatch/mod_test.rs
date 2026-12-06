@@ -391,7 +391,6 @@ async fn a_call_no_group_can_take_at_or_after_its_deadline_is_left_to_the_deadli
 
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 const CLAIM_GRACE: Duration = Duration::from_secs(5);
-const JUST_INSIDE_THE_GRACE: Duration = Duration::from_micros(4_999_999);
 
 /// A call of `members` whose deadline is `remaining` away when it is dispatched, with `prepare` applied to it
 /// first.

@@ -479,6 +479,78 @@ fn a_first_attempt_has_no_session_to_avoid() {
     assert_eq!(avoided(&record), None);
 }
 
+fn branch_on(group: &str, current: u32, attempts: Vec<AttemptRecord>) -> BranchRecord {
+    BranchRecord {
+        branch: Branch::Group(group.parse().expect("the test group name is valid")),
+        state: CallState::Backoff,
+        current_attempt: AttemptNumber::try_from(current).expect("a test attempt is not zero"),
+        retries: 1,
+        redeliveries: 0,
+        pending_outcome: None,
+        outcome: None,
+        attempts,
+    }
+}
+
+fn two_branches_of_different_sessions(prefers_another: bool) -> CallRecord {
+    let mut policy = snapshot(Mode::Any, 0);
+    policy.dispatch = Dispatch::Broadcast.into();
+    policy.collect = Some(policy_snapshot::Collect {
+        policy: Policy::All.into(),
+        quorum: 0,
+    });
+    policy.retry = Some(policy_snapshot::Retry {
+        max_attempts: 5,
+        prefer_different_responder: prefers_another,
+        ..policy_snapshot::Retry::default()
+    });
+    let mut record = record(CallId::generate(), Some(policy));
+    record.state = CallState::Queued;
+    record.branches = vec![
+        branch_on("west", 2, vec![claimed_by(1, "west-1")]),
+        branch_on(
+            "east",
+            3,
+            vec![claimed_by(1, "east-1"), claimed_by(2, "east-2")],
+        ),
+    ];
+    record
+}
+
+fn avoided_by_branch(record: &CallRecord, group: &str) -> Option<String> {
+    let branch = Branch::Group(group.parse().expect("the test group name is valid"));
+    DispatchableCall::of_branch(CallId::generate(), record, &branch)
+        .expect("the branch is dispatchable")
+        .avoid_session()
+        .map(ToString::to_string)
+}
+
+#[test]
+fn a_branch_retry_avoids_the_session_of_that_branchs_last_attempt_and_no_other_branchs() {
+    let record = two_branches_of_different_sessions(true);
+
+    assert_eq!(
+        (
+            avoided_by_branch(&record, "east").as_deref(),
+            avoided_by_branch(&record, "west").as_deref()
+        ),
+        (Some("east-2"), Some("west-1"))
+    );
+}
+
+#[test]
+fn a_branch_retry_avoids_no_session_where_the_policy_does_not_prefer_another_responder() {
+    let record = two_branches_of_different_sessions(false);
+
+    assert_eq!(
+        (
+            avoided_by_branch(&record, "east"),
+            avoided_by_branch(&record, "west")
+        ),
+        (None, None)
+    );
+}
+
 fn wire_limits(default_limit: Option<u32>) -> policy_snapshot::GroupLimits {
     policy_snapshot::GroupLimits {
         default_limit,
