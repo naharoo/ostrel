@@ -16,6 +16,7 @@
 
 When a Session drops (node death, network, GoAway), the SDK reconnects to any node with `Hello.resume{previous_session_id, registrations[reg_id + definition], in_flight[attempt_ref]}`. The node:
 - re-binds each registration to the new session (`register` with the same `reg_id` is idempotent; the registration's `node_id`/`session_id` are updated);
+- refuses a registration whose `reg_id` names a live registration of another client, or that is defined with another group or other ops, as `RegisterFailed{PERMISSION_DENIED}` whose violation says why; the owner's registration is untouched, the other registrations of the resume are still re-bound, and the Session stays open ([ADR 0119](../adr/0119-an-advertised-zero-of-credits-never-ends-an-attempt-and-the-core-reads-no-group-room.md)) [SD];
 - calls `progress()` for the in-flight attempts with the new `session_id`/`node_id`, so fast-path cancel notifications reach the new node; attempts whose state is `GONE` are reported so the SDK can stop sending results for them;
 - streaming attempts are not resumed ([§16.7](16-streaming.md)): the SDK aborts them locally.
 Results for in-flight unary attempts are sent on the new Session as usual.
