@@ -14,6 +14,7 @@ pub mod issuer;
 pub mod metrics;
 pub mod node;
 pub mod node_config;
+pub mod node_records;
 pub mod ports;
 pub mod proxy;
 pub mod raw_client;
