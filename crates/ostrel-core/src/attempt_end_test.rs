@@ -521,3 +521,20 @@ async fn a_deadline_exceeded_that_is_not_an_attempt_timeout_is_not_retried_as_on
 
     assert_eq!(next, Next::Final);
 }
+
+#[tokio::test]
+async fn only_a_policy_that_allows_a_second_attempt_allows_retries() {
+    let mut allowed = Vec::new();
+    for max_attempts in [0, 1, 2] {
+        let fixture = CallFixture::running_with(LONG_TIMEOUT, |policy| {
+            retrying(max_attempts, &[RetryOn::ResponderFailed])(policy);
+        })
+        .await;
+        allowed.push(allows_retries(&fixture.record().await));
+    }
+    let without_a_rule =
+        CallFixture::running_with(LONG_TIMEOUT, |policy| policy.retry = None).await;
+
+    assert_eq!(allowed, [false, false, true]);
+    assert!(!allows_retries(&without_a_rule.record().await));
+}

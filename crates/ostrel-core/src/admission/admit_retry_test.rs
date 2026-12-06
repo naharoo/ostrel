@@ -852,7 +852,8 @@ async fn an_admission_never_proved_unexecuted_ends_ambiguous_at_the_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_conflict_for_a_call_that_claims_no_key_is_a_contradiction_and_is_never_retried_whatever_the_policy() {
+async fn a_conflict_for_a_call_that_claims_no_key_is_a_contradiction_and_is_never_retried_whatever_the_policy()
+ {
     let backend = FakeBackend::new(backend_clock());
     let held = CallId::generate();
     backend.script_admits([AdmitReply::Answer(Admission::Conflict {
