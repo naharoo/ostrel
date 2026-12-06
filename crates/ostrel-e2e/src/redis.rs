@@ -82,6 +82,12 @@ impl Redis {
         self.keys("*call:*").await
     }
 
+    /// The ids of the nodes the cluster holds a record of: a node's record goes when its lease has run out and a
+    /// sweep has passed.
+    pub async fn node_ids(&self) -> Result<Vec<String>, RedisUnavailable> {
+        Ok(crate::node_records::node_ids(&self.keys("*node:*").await?))
+    }
+
     /// The keys that match `pattern`, sorted.
     pub async fn keys(&self, pattern: &str) -> Result<Vec<String>, RedisUnavailable> {
         let mut scanned = self
