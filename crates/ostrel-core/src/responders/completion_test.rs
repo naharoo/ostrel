@@ -1118,7 +1118,7 @@ fn sent_with(fixture: &Fixture, attempt: &AttemptRef) -> Vec<Next> {
 }
 
 #[tokio::test]
-async fn the_result_of_the_retry_that_answers_first_is_completed_final_whatever_the_stopping_attempt_does()
+async fn a_response_of_the_retry_that_answers_first_is_completed_final_and_asks_the_backend_nothing_else()
  {
     let fixture = fixture_of(retrying_call(
         3,
@@ -1132,7 +1132,23 @@ async fn the_result_of_the_retry_that_answers_first_is_completed_final_whatever_
     let accepted = complete_second(&fixture, &second, ReportedResult::Response(Vec::new())).await;
 
     assert_eq!(accepted, Ok(()));
-    assert_eq!(sent_with(&fixture, &second), vec![Next::Final]);
+    let calls = fixture.backend.take_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter_map(|call| match call {
+                FakeCall::Complete { attempt, next, .. } => Some((attempt.clone(), next.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        vec![(second.clone(), Next::Final)]
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Resolve(_))),
+        "nothing is resolved for the stopping first attempt: {calls:?}"
+    );
 }
 
 #[tokio::test]
@@ -1190,7 +1206,8 @@ async fn a_failure_of_the_last_attempt_is_final_for_its_attempt_and_the_call_wai
 }
 
 #[tokio::test]
-async fn a_failure_of_the_stopping_attempt_is_final_for_its_attempt_while_the_retry_is_live() {
+async fn a_failure_of_an_attempt_that_is_no_longer_the_current_one_is_final_for_it_while_the_retry_is_live()
+ {
     let fixture = fixture_of(retrying_call(
         3,
         Delivery::AtLeastOnce,
