@@ -170,7 +170,9 @@ impl<'a> Reapers<'a> {
             .await;
             failed += usize::from(not_handled);
         }
-        if let Some(metrics) = &self.metrics {
+        if deferred == 0
+            && let Some(metrics) = &self.metrics
+        {
             metrics.reaper_pass_over(kind);
         }
         Ok(ReaperPass {

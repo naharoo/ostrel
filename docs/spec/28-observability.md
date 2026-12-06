@@ -51,7 +51,7 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 | `ostrel_backend_requests_seconds` | histogram | method, node |
 | `ostrel_backend_errors_total` | counter | method, kind, node |
 | `ostrel_reaper_claims_total` | counter | kind, node |
-| `ostrel_reaper_passes_total` | counter | kind, node (a pass whose claim the Backend answered, [ADR 0118](../adr/0118-the-passes-a-nodes-reapers-and-sweepers-make-are-counted.md)) |
+| `ostrel_reaper_passes_total` | counter | kind, node (a pass that handled, or failed and left, every entry it claimed, [ADR 0118](../adr/0118-the-passes-a-nodes-reapers-and-sweepers-make-are-counted.md)) |
 | `ostrel_sweeper_passes_total` | counter | kind, node (a sweep the Backend answered, [ADR 0118](../adr/0118-the-passes-a-nodes-reapers-and-sweepers-make-are-counted.md)) |
 | `ostrel_registry_invalid_ops` | gauge | node |
 | `ostrel_kms_requests_total` | counter | operation, outcome, node |
