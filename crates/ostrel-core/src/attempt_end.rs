@@ -7,7 +7,9 @@ use ostrel_proto::identifiers::{AttemptNumber, Branch, Ts};
 use ostrel_proto::ostrel::Delivery;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
-use crate::retry_decision::{ATTEMPT_TIMEOUT, BackoffDraw, RetryQuery, RetryRule, retry_at};
+use crate::retry_decision::{
+    ATTEMPT_TIMEOUT, BackoffDraw, PROGRESS_TIMEOUT, RetryQuery, RetryRule, retry_at,
+};
 
 /// Whether the call's policy snapshot allows a second attempt, so that reading Backend time to decide a retry
 /// can be left out of the end of every other call.
@@ -24,8 +26,9 @@ pub fn allows_retries(record: &CallRecord) -> bool {
 /// policy snapshot asks for one, else the end of the attempt.
 ///
 /// An attempt that outlived its timeout (`outcome` is `DEADLINE_EXCEEDED` with the detail code
-/// `ATTEMPT_TIMEOUT`) is not over: its handler may still be running, so it is told to stop and stays live, with
-/// the retry scheduled beside it or, where there is none, the timeout as the outcome its call waits with.
+/// `ATTEMPT_TIMEOUT`) or reported no progress within its interval (`RESPONDER_FAILED` with the detail code
+/// `PROGRESS_TIMEOUT`) is not over: its handler may still be running, so it is told to stop and stays live, with
+/// the retry scheduled beside it or, where there is none, that outcome as the one its call waits with.
 ///
 /// Only the current attempt of a branch that has no pending outcome, in a call with no cancel, is retried; any other attempt
 /// ends only itself, and a call whose snapshot holds no usable retry rule never retries.
@@ -37,7 +40,7 @@ pub fn next_after(
     now: Ts,
 ) -> Next {
     let retry_at = retry_time(record, branch, attempt, outcome, now);
-    match (is_attempt_timeout(outcome), retry_at) {
+    match (is_stopped_by_a_timer(outcome), retry_at) {
         (false, Some(at)) => Next::RetryAt(at),
         (false, None) => Next::Final,
         (true, Some(at)) => Next::StopAndRetryAt(at),
@@ -47,9 +50,16 @@ pub fn next_after(
     }
 }
 
-fn is_attempt_timeout(outcome: &Outcome) -> bool {
-    outcome.code == i32::from(OutcomeCode::DeadlineExceeded)
-        && outcome.detail_code == ATTEMPT_TIMEOUT
+/// Whether `outcome` is what a timer of the attempt decided when it stopped it, which its handler may still
+/// outrun with a result.
+pub(crate) fn is_stopped_by_a_timer(outcome: &Outcome) -> bool {
+    let timer = [
+        (OutcomeCode::DeadlineExceeded, ATTEMPT_TIMEOUT),
+        (OutcomeCode::ResponderFailed, PROGRESS_TIMEOUT),
+    ];
+    timer.iter().any(|(code, detail_code)| {
+        outcome.code == i32::from(*code) && outcome.detail_code == *detail_code
+    })
 }
 
 fn retry_time(
