@@ -1,12 +1,14 @@
 //! The limiter a node keeps for the quotas it enforces itself: each node holds its share of a quota, with no
 //! round trip to the Backend.
 //!
-//! A quota's share is its rate and burst divided by the nodes the Backend lists, the burst and the concurrency
-//! limit rounded up so that no node's share is nothing. The cluster as a whole is therefore held to at most
-//! the sum of the nodes' shares, which is the quota where it divides evenly, a little more where it does not,
-//! and more still while a node count that was read up to ten seconds ago is stale.
+//! A quota's share is its rate divided by the nodes the Backend lists, its burst divided by them and rounded
+//! down, and its concurrency limit divided by them and rounded up. No share is nothing: a burst smaller than
+//! the node count gives each node one. The cluster as a whole is therefore held to at most the quota's burst,
+//! except where the burst is smaller than the node count and every node admits one, and to at most the
+//! concurrency limit plus what rounding up adds, with more of either while a node count that was read up to ten
+//! seconds ago is stale.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -30,7 +32,7 @@ pub fn share(terms: &QuotaTerms, nodes: NonZeroU32) -> QuotaTerms {
             burst,
         } => QuotaTerms::Rate {
             rate_per_second: rate_per_second / f64::from(nodes.get()),
-            burst: burst.div_ceil(nodes.get()).max(1),
+            burst: (burst / nodes).max(1),
         },
         QuotaTerms::Concurrency { max_in_flight } => QuotaTerms::Concurrency {
             max_in_flight: max_in_flight.div_ceil(nodes.get()).max(1),
@@ -59,48 +61,107 @@ pub struct Refusal {
     pub retry_after: Duration,
 }
 
-/// What a call took, to give back what the Backend did not keep.
+/// One call's arrival at a rate key. The key's arrival time is the arrivals folded in order, so giving one back
+/// leaves the time the others alone make.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalReservation {
-    rates: Vec<RateTaken>,
-    slots: Vec<([u8; 32], CallId)>,
+struct RateArrival {
+    call_id: CallId,
+    at_micros: i64,
+    interval_micros: i64,
+    settled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RateTaken {
-    key_hash: [u8; 32],
-    before: Option<i64>,
-    after: i64,
+#[derive(Debug, Default)]
+struct RateKey {
+    settled_tat: Option<i64>,
+    arrivals: Vec<RateArrival>,
 }
 
-/// The arrival times of the rates and the holders of the slots of one node.
+impl RateKey {
+    fn tat(&self) -> Option<i64> {
+        self.arrivals.iter().fold(self.settled_tat, |tat, arrival| {
+            Some(
+                tat.map_or(arrival.at_micros, |tat| tat.max(arrival.at_micros))
+                    + arrival.interval_micros,
+            )
+        })
+    }
+
+    fn holds(&self, call_id: CallId) -> bool {
+        self.arrivals
+            .iter()
+            .any(|arrival| arrival.call_id == call_id)
+    }
+
+    fn fold_settled_prefix(&mut self) {
+        let settled = self
+            .arrivals
+            .iter()
+            .take_while(|arrival| arrival.settled)
+            .count();
+        if settled > 0 {
+            let folded = RateKey {
+                settled_tat: self.settled_tat,
+                arrivals: self.arrivals.drain(..settled).collect(),
+            };
+            self.settled_tat = folded.tat();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    settled: bool,
+}
+
+/// What a call whose admission is not over holds, and until when the node waits for its answer.
+#[derive(Debug)]
+struct Pending {
+    until: Ts,
+    rates: Vec<[u8; 32]>,
+    slots: Vec<[u8; 32]>,
+}
+
+/// The arrival times of the rates and the holders of the slots of one node. What a call took stays the call's
+/// until its admission is answered or its deadline has passed, so it can be given back exactly, a resend of the
+/// call takes nothing a second time, and no slot is pruned while its call may be about to exist.
 #[derive(Debug, Default)]
 pub struct LocalLedger {
-    rates: HashMap<[u8; 32], i64>,
-    slots: HashMap<[u8; 32], BTreeSet<CallId>>,
+    rates: HashMap<[u8; 32], RateKey>,
+    slots: HashMap<[u8; 32], BTreeMap<CallId, Slot>>,
+    pending: HashMap<CallId, Pending>,
 }
 
 impl LocalLedger {
     /// Takes what the call needs of every quota or, if one has nothing left, takes nothing and names the first
-    /// that refuses. A call that already holds a slot of a quota takes no second one.
+    /// that refuses. What the call already took, by an earlier try of the same call id, is not taken again.
     pub fn reserve(
         &mut self,
         demand: &[LocalDemand],
         call_id: CallId,
         now: Ts,
-    ) -> Result<LocalReservation, Refusal> {
-        let mut rates = Vec::new();
+        until: Ts,
+    ) -> Result<(), Refusal> {
+        self.settle_waited_out(now);
+        let mut arrivals = Vec::new();
         let mut slots = Vec::new();
         for wanted in demand {
             match wanted.share {
                 Share::Rate(terms) => {
-                    let before = self.rates.get(&wanted.key_hash).copied();
-                    match terms.decide(before, now) {
-                        RateDecision::Allowed { tat_micros } => rates.push(RateTaken {
-                            key_hash: wanted.key_hash,
-                            before,
-                            after: tat_micros,
-                        }),
+                    let key = self.rates.get(&wanted.key_hash);
+                    if key.is_some_and(|key| key.holds(call_id)) {
+                        continue;
+                    }
+                    match terms.decide(key.and_then(RateKey::tat), now) {
+                        RateDecision::Allowed { .. } => arrivals.push((
+                            wanted.key_hash,
+                            RateArrival {
+                                call_id,
+                                at_micros: now.unix_micros(),
+                                interval_micros: terms.interval_micros(),
+                                settled: false,
+                            },
+                        )),
                         RateDecision::Denied { retry_after } => {
                             return Err(Refusal {
                                 quota: wanted.name.clone(),
@@ -111,8 +172,8 @@ impl LocalLedger {
                 }
                 Share::Slots(limit) => {
                     let holders = self.slots.get(&wanted.key_hash);
-                    let held = holders.is_some_and(|holders| holders.contains(&call_id));
-                    let taken = holders.map_or(0, BTreeSet::len);
+                    let held = holders.is_some_and(|holders| holders.contains_key(&call_id));
+                    let taken = holders.map_or(0, BTreeMap::len);
                     if !held && taken >= usize::try_from(limit.get()).unwrap_or(usize::MAX) {
                         return Err(Refusal {
                             quota: wanted.name.clone(),
@@ -120,55 +181,150 @@ impl LocalLedger {
                         });
                     }
                     if !held {
-                        slots.push((wanted.key_hash, call_id));
+                        slots.push(wanted.key_hash);
                     }
                 }
             }
         }
-        for taken in &rates {
-            self.rates.insert(taken.key_hash, taken.after);
+        let entry = self.pending.entry(call_id).or_insert_with(|| Pending {
+            until,
+            rates: Vec::new(),
+            slots: Vec::new(),
+        });
+        entry.until = until;
+        for (key_hash, arrival) in arrivals {
+            entry.rates.push(key_hash);
+            self.rates
+                .entry(key_hash)
+                .or_default()
+                .arrivals
+                .push(arrival);
         }
-        for (key_hash, call_id) in &slots {
-            self.slots.entry(*key_hash).or_default().insert(*call_id);
+        for key_hash in slots {
+            entry.slots.push(key_hash);
+            self.slots
+                .entry(key_hash)
+                .or_default()
+                .insert(call_id, Slot { settled: false });
         }
-        Ok(LocalReservation { rates, slots })
+        Ok(())
     }
 
-    /// Gives back what the reservation took: the slots, and the arrival time of a rate that no other call has
-    /// moved since.
-    pub fn release(&mut self, reservation: &LocalReservation) {
-        for taken in &reservation.rates {
-            if self.rates.get(&taken.key_hash) == Some(&taken.after) {
-                match taken.before {
-                    Some(before) => self.rates.insert(taken.key_hash, before),
-                    None => self.rates.remove(&taken.key_hash),
-                };
+    /// Keeps what the call took: its admission was answered with a call.
+    pub fn settle(&mut self, call_id: CallId) {
+        if let Some(pending) = self.pending.remove(&call_id) {
+            self.settle_taken(call_id, &pending);
+        }
+    }
+
+    /// Gives back everything the call took, whatever other calls took since.
+    pub fn release(&mut self, call_id: CallId) {
+        if let Some(pending) = self.pending.remove(&call_id) {
+            for key_hash in &pending.rates {
+                if let Some(key) = self.rates.get_mut(key_hash) {
+                    key.arrivals.retain(|arrival| arrival.call_id != call_id);
+                    key.fold_settled_prefix();
+                }
             }
+            self.drop_taken_slots(call_id, &pending);
         }
-        self.release_slots(reservation);
     }
 
-    /// Gives back the slots of the reservation and keeps the rates it took.
-    pub fn release_slots(&mut self, reservation: &LocalReservation) {
-        for (key_hash, call_id) in &reservation.slots {
-            self.drop_slots(*key_hash, &[*call_id]);
+    /// Gives back the slots of the call and keeps the rate it took: it spent the rate and holds no call.
+    pub fn release_slots(&mut self, call_id: CallId) {
+        if let Some(pending) = self.pending.remove(&call_id) {
+            self.settle_rates(call_id, &pending);
+            self.drop_taken_slots(call_id, &pending);
         }
+    }
+
+    /// The theoretical arrival time of a rate key, none for a key nobody took.
+    pub fn rate_tat(&self, key_hash: [u8; 32]) -> Option<i64> {
+        self.rates.get(&key_hash).and_then(RateKey::tat)
     }
 
     /// The calls holding a slot of the key, in order.
     pub fn holders(&self, key_hash: [u8; 32]) -> Vec<CallId> {
         self.slots
             .get(&key_hash)
-            .map_or_else(Vec::new, |holders| holders.iter().copied().collect())
+            .map_or_else(Vec::new, |holders| holders.keys().copied().collect())
     }
 
+    /// The holders whose slot may be pruned, when every slot of the key is taken: the calls whose admission is
+    /// over. A holder whose admission is still in flight is not among them.
+    pub fn prunable_holders(&self, key_hash: [u8; 32], limit: NonZeroU32) -> Vec<CallId> {
+        let Some(holders) = self.slots.get(&key_hash) else {
+            return Vec::new();
+        };
+        if holders.len() < usize::try_from(limit.get()).unwrap_or(usize::MAX) {
+            return Vec::new();
+        }
+        holders
+            .iter()
+            .filter(|(_, slot)| slot.settled)
+            .map(|(call_id, _)| *call_id)
+            .collect()
+    }
+
+    /// Drops the slots of the calls, which must have been settled.
     pub fn drop_slots(&mut self, key_hash: [u8; 32], calls: &[CallId]) {
         if let Some(holders) = self.slots.get_mut(&key_hash) {
             for call in calls {
-                holders.remove(call);
+                if holders.get(call).is_some_and(|slot| slot.settled) {
+                    holders.remove(call);
+                }
             }
             if holders.is_empty() {
                 self.slots.remove(&key_hash);
+            }
+        }
+    }
+
+    fn settle_waited_out(&mut self, now: Ts) {
+        let waited_out: Vec<CallId> = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.until <= now)
+            .map(|(call_id, _)| *call_id)
+            .collect();
+        for call_id in waited_out {
+            self.settle(call_id);
+        }
+    }
+
+    fn settle_taken(&mut self, call_id: CallId, pending: &Pending) {
+        self.settle_rates(call_id, pending);
+        for key_hash in &pending.slots {
+            if let Some(slot) = self
+                .slots
+                .get_mut(key_hash)
+                .and_then(|holders| holders.get_mut(&call_id))
+            {
+                slot.settled = true;
+            }
+        }
+    }
+
+    fn settle_rates(&mut self, call_id: CallId, pending: &Pending) {
+        for key_hash in &pending.rates {
+            if let Some(key) = self.rates.get_mut(key_hash) {
+                for arrival in &mut key.arrivals {
+                    if arrival.call_id == call_id {
+                        arrival.settled = true;
+                    }
+                }
+                key.fold_settled_prefix();
+            }
+        }
+    }
+
+    fn drop_taken_slots(&mut self, call_id: CallId, pending: &Pending) {
+        for key_hash in &pending.slots {
+            if let Some(holders) = self.slots.get_mut(key_hash) {
+                holders.remove(&call_id);
+                if holders.is_empty() {
+                    self.slots.remove(key_hash);
+                }
             }
         }
     }
@@ -194,11 +350,11 @@ pub struct LocalQuotas {
 
 impl LocalQuotas {
     /// Admits `call` in the Backend once the node's own quotas have room for it. A call a local quota refuses
-    /// is answered as the Backend answers a throttled one and never reaches it. What the node took is given
-    /// back where the Backend did not keep the call: all of it for a call that was throttled or provably not
-    /// admitted, the slots only for a call that attached to another or conflicted, since it still spent its
-    /// rate. A call whose admission may have run keeps what it took, and the slot of a call that never
-    /// existed is pruned when its quota is next at its limit.
+    /// is answered as the Backend answers a throttled one and never reaches it, and a share the node cannot
+    /// enforce is `Invalid`. What the node took is given back where the Backend did not keep the call: all of
+    /// it for a call that was throttled or provably not admitted, the slots only for a call that attached to
+    /// another or conflicted, since it still spent its rate. A call whose admission may have run keeps what it
+    /// took, for its resend to find, until its deadline has passed.
     pub async fn admit(
         &self,
         backend: &dyn Backend,
@@ -215,8 +371,8 @@ impl LocalQuotas {
             .iter()
             .map(|quota| demand_of(quota, nodes))
             .collect::<Result<_, _>>()
-            .map_err(|source| BackendError::NotExecuted {
-                source: Box::new(source),
+            .map_err(|unenforceable| BackendError::Invalid {
+                detail: unenforceable.to_string(),
             })?;
         self.prune_slots_at_their_limit(backend, &demand).await;
         let now = clock
@@ -224,35 +380,38 @@ impl LocalQuotas {
             .map_err(|source| BackendError::NotExecuted {
                 source: Box::new(source),
             })?;
-        let reservation = match self.state().ledger.reserve(&demand, call.call_id, now) {
-            Ok(reservation) => reservation,
-            Err(Refusal { quota, retry_after }) => {
-                return Ok(Admission::Throttled { quota, retry_after });
-            }
-        };
+        let call_id = call.call_id;
+        let reserved = self
+            .state()
+            .ledger
+            .reserve(&demand, call_id, now, call.deadline);
+        if let Err(Refusal { quota, retry_after }) = reserved {
+            return Ok(Admission::Throttled { quota, retry_after });
+        }
         let answer = backend.admit(call).await;
         let mut state = self.state();
         match &answer {
-            Ok(Admission::Admitted { .. }) => {}
+            Ok(Admission::Admitted { .. }) => state.ledger.settle(call_id),
             Ok(Admission::Attached { .. } | Admission::Conflict { .. }) => {
-                state.ledger.release_slots(&reservation);
+                state.ledger.release_slots(call_id);
             }
-            Ok(Admission::Throttled { .. }) => state.ledger.release(&reservation),
-            Err(error) if error.proves_not_executed() => state.ledger.release(&reservation),
+            Ok(Admission::Throttled { .. }) => state.ledger.release(call_id),
+            Err(error) if error.proves_not_executed() => state.ledger.release(call_id),
             Err(_may_have_run) => {}
         }
         drop(state);
         answer
     }
 
-    /// The number of live nodes as this node last read it, read again once ten seconds have passed. A node
-    /// that cannot read it keeps the last count, and counts itself alone until it has read one.
+    /// The number of live nodes as this node last read it, read again once ten seconds have passed or when the
+    /// local clock went back before the reading. A node that cannot read it keeps the last count, and counts
+    /// itself alone until it has read one.
     async fn live_nodes(&self, backend: &dyn Backend, clock: &NodeClock) -> NonZeroU32 {
         let now = clock.local_now();
         let known = self.state().nodes;
+        let refresh = i64::try_from(NODE_COUNT_REFRESH.as_micros()).unwrap_or(i64::MAX);
         if let Some(known) = known
-            && now.unix_micros() - known.read_at.unix_micros()
-                < i64::try_from(NODE_COUNT_REFRESH.as_micros()).unwrap_or(i64::MAX)
+            && (0..refresh).contains(&(now.unix_micros() - known.read_at.unix_micros()))
         {
             return known.live;
         }
@@ -273,16 +432,13 @@ impl LocalQuotas {
     }
 
     /// Drops the slots of calls that ended or that the Backend no longer holds, for the quotas whose slots are
-    /// all taken. A call whose record cannot be read keeps its slot.
+    /// all taken. A call whose admission is in flight, or whose record cannot be read, keeps its slot.
     async fn prune_slots_at_their_limit(&self, backend: &dyn Backend, demand: &[LocalDemand]) {
         for wanted in demand {
             let Share::Slots(limit) = wanted.share else {
                 continue;
             };
-            let holders = self.state().ledger.holders(wanted.key_hash);
-            if holders.len() < usize::try_from(limit.get()).unwrap_or(usize::MAX) {
-                continue;
-            }
+            let holders = self.state().ledger.prunable_holders(wanted.key_hash, limit);
             let mut ended = Vec::new();
             for holder in holders {
                 match backend.call(&holder).await {

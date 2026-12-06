@@ -1,5 +1,5 @@
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ostrel_backend::types::{
@@ -45,6 +45,15 @@ fn slot_demand(name: &str, limit: u32) -> LocalDemand {
         key_hash: quota_key_hash(name, "acme"),
         share: Share::Slots(nodes(limit)),
     }
+}
+
+fn reserve(
+    ledger: &mut LocalLedger,
+    demand: &[LocalDemand],
+    call_id: CallId,
+    now: Ts,
+) -> Result<(), Refusal> {
+    ledger.reserve(demand, call_id, now, at(now.unix_micros() + 3_600 * SECOND))
 }
 
 fn refusal(quota: &str, retry_after: Duration) -> Refusal {
@@ -110,11 +119,7 @@ fn a_rate_admits_its_burst_at_once_and_refuses_the_next_with_the_time_to_wait() 
     let now = at(1_000 * SECOND);
 
     let results: Vec<_> = (0..4)
-        .map(|_call| {
-            ledger
-                .reserve(&demand, CallId::generate(), now)
-                .map(|_kept| ())
-        })
+        .map(|_call| reserve(&mut ledger, &demand, CallId::generate(), now))
         .collect();
 
     assert_eq!(
@@ -133,21 +138,15 @@ fn a_refused_call_consumes_nothing_and_is_admitted_exactly_when_its_wait_is_over
     let mut ledger = LocalLedger::default();
     let demand = [rate_demand("per-tenant", 10.0, 1)];
     let now = 1_000 * SECOND;
-    ledger
-        .reserve(&demand, CallId::generate(), at(now))
-        .unwrap();
+    reserve(&mut ledger, &demand, CallId::generate(), at(now)).unwrap();
 
     let refused_twice = [
-        ledger.reserve(&demand, CallId::generate(), at(now)),
-        ledger.reserve(&demand, CallId::generate(), at(now)),
+        reserve(&mut ledger, &demand, CallId::generate(), at(now)),
+        reserve(&mut ledger, &demand, CallId::generate(), at(now)),
     ]
-    .map(|result| result.map(|_kept| ()));
-    let one_microsecond_early = ledger
-        .reserve(&demand, CallId::generate(), at(now + 99_999))
-        .map(|_kept| ());
-    let on_time = ledger
-        .reserve(&demand, CallId::generate(), at(now + 100_000))
-        .map(|_kept| ());
+    .map(|result| result);
+    let one_microsecond_early = reserve(&mut ledger, &demand, CallId::generate(), at(now + 99_999));
+    let on_time = reserve(&mut ledger, &demand, CallId::generate(), at(now + 100_000));
 
     assert_eq!(
         refused_twice,
@@ -171,11 +170,9 @@ fn a_concurrency_quota_refuses_the_call_past_its_limit_with_no_time_to_wait_for(
     let first = CallId::generate();
     let second = CallId::generate();
 
-    ledger.reserve(&demand, first, now).unwrap();
-    ledger.reserve(&demand, second, now).unwrap();
-    let third = ledger
-        .reserve(&demand, CallId::generate(), now)
-        .map(|_kept| ());
+    reserve(&mut ledger, &demand, first, now).unwrap();
+    reserve(&mut ledger, &demand, second, now).unwrap();
+    let third = reserve(&mut ledger, &demand, CallId::generate(), now);
 
     assert_eq!(third, Err(refusal("per-client", Duration::ZERO)));
     assert_eq!(ledger.holders(quota_key_hash("per-client", "acme")), {
@@ -192,60 +189,221 @@ fn a_call_asking_for_a_slot_it_already_holds_takes_no_second_one() {
     let call = CallId::generate();
     let now = at(1_000 * SECOND);
 
-    ledger.reserve(&demand, call, now).unwrap();
+    reserve(&mut ledger, &demand, call, now).unwrap();
 
-    assert_eq!(ledger.reserve(&demand, call, now).map(|_kept| ()), Ok(()));
+    assert_eq!(reserve(&mut ledger, &demand, call, now), Ok(()));
 }
 
 #[test]
-fn releasing_a_reservation_frees_its_slots() {
+fn releasing_a_call_frees_its_slots() {
     let mut ledger = LocalLedger::default();
     let demand = [slot_demand("per-client", 1)];
     let now = at(1_000 * SECOND);
-    let kept = ledger.reserve(&demand, CallId::generate(), now).unwrap();
+    let call = CallId::generate();
+    reserve(&mut ledger, &demand, call, now).unwrap();
 
-    ledger.release(&kept);
+    ledger.release(call);
 
     assert_eq!(
-        ledger
-            .reserve(&demand, CallId::generate(), now)
-            .map(|_kept| ()),
+        reserve(&mut ledger, &demand, CallId::generate(), now),
         Ok(())
     );
 }
 
 #[test]
-fn releasing_the_last_reservation_of_a_rate_gives_back_the_call_it_took() {
+fn releasing_the_last_call_of_a_rate_gives_back_the_call_it_took() {
     let mut ledger = LocalLedger::default();
     let demand = [rate_demand("per-tenant", 10.0, 1)];
     let now = at(1_000 * SECOND);
-    let kept = ledger.reserve(&demand, CallId::generate(), now).unwrap();
+    let call = CallId::generate();
+    reserve(&mut ledger, &demand, call, now).unwrap();
 
-    ledger.release(&kept);
+    ledger.release(call);
 
+    assert_eq!(ledger.rate_tat(quota_key_hash("per-tenant", "acme")), None);
     assert_eq!(
-        ledger
-            .reserve(&demand, CallId::generate(), now)
-            .map(|_kept| ()),
+        reserve(&mut ledger, &demand, CallId::generate(), now),
         Ok(())
     );
 }
 
 #[test]
-fn releasing_a_reservation_another_call_has_built_on_gives_back_nothing_of_the_rate() {
+fn releasing_a_call_another_has_taken_rate_after_gives_back_exactly_its_own_interval() {
     let mut ledger = LocalLedger::default();
     let demand = [rate_demand("per-tenant", 10.0, 2)];
     let now = at(1_000 * SECOND);
-    let first = ledger.reserve(&demand, CallId::generate(), now).unwrap();
-    ledger.reserve(&demand, CallId::generate(), now).unwrap();
+    let first = CallId::generate();
+    reserve(&mut ledger, &demand, first, now).unwrap();
+    reserve(&mut ledger, &demand, CallId::generate(), now).unwrap();
 
-    ledger.release(&first);
+    ledger.release(first);
 
     assert_eq!(
-        ledger
-            .reserve(&demand, CallId::generate(), now)
-            .map(|_kept| ()),
-        Err(refusal("per-tenant", Duration::from_millis(100)))
+        ledger.rate_tat(quota_key_hash("per-tenant", "acme")),
+        Some(1_000 * SECOND + 100_000)
+    );
+    assert_eq!(
+        [
+            reserve(&mut ledger, &demand, CallId::generate(), now),
+            reserve(&mut ledger, &demand, CallId::generate(), now),
+        ],
+        [
+            Ok(()),
+            Err(refusal("per-tenant", Duration::from_millis(100)))
+        ]
+    );
+}
+
+#[test]
+fn releasing_a_call_after_a_quiet_spell_leaves_the_arrival_the_later_call_alone_makes() {
+    let mut ledger = LocalLedger::default();
+    let demand = [rate_demand("per-tenant", 10.0, 1)];
+    let first = CallId::generate();
+    reserve(&mut ledger, &demand, first, at(1_000 * SECOND)).unwrap();
+    reserve(&mut ledger, &demand, CallId::generate(), at(1_010 * SECOND)).unwrap();
+
+    ledger.release(first);
+
+    assert_eq!(
+        ledger.rate_tat(quota_key_hash("per-tenant", "acme")),
+        Some(1_010 * SECOND + 100_000)
+    );
+}
+
+#[test]
+fn a_call_that_asks_again_takes_neither_rate_nor_slot_a_second_time() {
+    let mut ledger = LocalLedger::default();
+    let demand = [
+        rate_demand("per-tenant", 10.0, 2),
+        slot_demand("per-client", 1),
+    ];
+    let now = at(1_000 * SECOND);
+    let call = CallId::generate();
+    reserve(&mut ledger, &demand, call, now).unwrap();
+
+    let again = reserve(&mut ledger, &demand, call, now);
+
+    assert_eq!(again, Ok(()));
+    assert_eq!(
+        ledger.rate_tat(quota_key_hash("per-tenant", "acme")),
+        Some(1_000 * SECOND + 100_000)
+    );
+    assert_eq!(
+        ledger.holders(quota_key_hash("per-client", "acme")),
+        vec![call]
+    );
+}
+
+#[test]
+fn releasing_a_call_the_ledger_does_not_know_changes_nothing() {
+    let mut ledger = LocalLedger::default();
+    let demand = [rate_demand("per-tenant", 10.0, 2)];
+    reserve(&mut ledger, &demand, CallId::generate(), at(1_000 * SECOND)).unwrap();
+
+    ledger.release(CallId::generate());
+
+    assert_eq!(
+        ledger.rate_tat(quota_key_hash("per-tenant", "acme")),
+        Some(1_000 * SECOND + 100_000)
+    );
+}
+
+#[test]
+fn a_settled_call_keeps_what_it_took_and_cannot_be_released() {
+    let mut ledger = LocalLedger::default();
+    let demand = [
+        rate_demand("per-tenant", 10.0, 2),
+        slot_demand("per-client", 1),
+    ];
+    let call = CallId::generate();
+    reserve(&mut ledger, &demand, call, at(1_000 * SECOND)).unwrap();
+    ledger.settle(call);
+
+    ledger.release(call);
+
+    assert_eq!(
+        ledger.rate_tat(quota_key_hash("per-tenant", "acme")),
+        Some(1_000 * SECOND + 100_000)
+    );
+    assert_eq!(
+        ledger.holders(quota_key_hash("per-client", "acme")),
+        vec![call]
+    );
+}
+
+#[test]
+fn releasing_only_the_slots_of_a_call_keeps_the_rate_it_spent() {
+    let mut ledger = LocalLedger::default();
+    let demand = [
+        rate_demand("per-tenant", 10.0, 2),
+        slot_demand("per-client", 1),
+    ];
+    let call = CallId::generate();
+    reserve(&mut ledger, &demand, call, at(1_000 * SECOND)).unwrap();
+
+    ledger.release_slots(call);
+    ledger.release(call);
+
+    assert_eq!(
+        ledger.rate_tat(quota_key_hash("per-tenant", "acme")),
+        Some(1_000 * SECOND + 100_000)
+    );
+    assert_eq!(ledger.holders(quota_key_hash("per-client", "acme")), vec![]);
+}
+
+#[test]
+fn a_slot_is_prunable_only_once_its_call_is_settled_and_every_slot_of_the_key_is_taken() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 2)];
+    let key = quota_key_hash("per-client", "acme");
+    let now = at(1_000 * SECOND);
+    let first = CallId::generate();
+    let second = CallId::generate();
+    reserve(&mut ledger, &demand, first, now).unwrap();
+    let below_the_limit = ledger.prunable_holders(key, nodes(2));
+    reserve(&mut ledger, &demand, second, now).unwrap();
+    let both_in_flight = ledger.prunable_holders(key, nodes(2));
+    ledger.settle(first);
+
+    assert_eq!(
+        (
+            below_the_limit,
+            both_in_flight,
+            ledger.prunable_holders(key, nodes(2))
+        ),
+        (vec![], vec![], vec![first])
+    );
+}
+
+#[test]
+fn a_slot_of_a_call_whose_deadline_has_passed_is_settled_by_the_next_reservation() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 2)];
+    let key = quota_key_hash("per-client", "acme");
+    let lost = CallId::generate();
+    ledger
+        .reserve(&demand, lost, at(1_000 * SECOND), at(1_030 * SECOND))
+        .unwrap();
+    ledger
+        .reserve(
+            &demand,
+            CallId::generate(),
+            at(1_029 * SECOND + 999_999),
+            at(1_100 * SECOND),
+        )
+        .unwrap();
+    let before = ledger.prunable_holders(key, nodes(2));
+    reserve(
+        &mut ledger,
+        &[slot_demand("other", 1)],
+        CallId::generate(),
+        at(1_030 * SECOND),
+    )
+    .unwrap();
+
+    assert_eq!(
+        (before, ledger.prunable_holders(key, nodes(2))),
+        (vec![], vec![lost])
     );
 }
 
@@ -258,18 +416,15 @@ fn a_call_one_quota_refuses_consumes_nothing_of_the_others() {
         slot_demand("per-client", 1),
     ];
     let now = at(1_000 * SECOND);
-    ledger.reserve(&held, CallId::generate(), now).unwrap();
+    reserve(&mut ledger, &held, CallId::generate(), now).unwrap();
 
-    let refused = ledger
-        .reserve(&both, CallId::generate(), now)
-        .map(|_kept| ());
-    let rate_alone = ledger
-        .reserve(
-            &[rate_demand("per-tenant", 10.0, 1)],
-            CallId::generate(),
-            now,
-        )
-        .map(|_kept| ());
+    let refused = reserve(&mut ledger, &both, CallId::generate(), now);
+    let rate_alone = reserve(
+        &mut ledger,
+        &[rate_demand("per-tenant", 10.0, 1)],
+        CallId::generate(),
+        now,
+    );
 
     assert_eq!(refused, Err(refusal("per-client", Duration::ZERO)));
     assert_eq!(rate_alone, Ok(()));
@@ -283,11 +438,9 @@ fn the_first_quota_of_the_call_that_refuses_is_the_one_named() {
         rate_demand("per-tenant", 10.0, 1),
     ];
     let now = at(1_000 * SECOND);
-    ledger.reserve(&both, CallId::generate(), now).unwrap();
+    reserve(&mut ledger, &both, CallId::generate(), now).unwrap();
 
-    let refused = ledger
-        .reserve(&both, CallId::generate(), now)
-        .map(|_kept| ());
+    let refused = reserve(&mut ledger, &both, CallId::generate(), now);
 
     assert_eq!(refused, Err(refusal("per-client", Duration::ZERO)));
 }
@@ -299,13 +452,28 @@ fn dropping_the_slots_of_calls_that_ended_frees_them() {
     let now = at(1_000 * SECOND);
     let ended = CallId::generate();
     let running = CallId::generate();
-    ledger.reserve(&demand, ended, now).unwrap();
-    ledger.reserve(&demand, running, now).unwrap();
+    reserve(&mut ledger, &demand, ended, now).unwrap();
+    reserve(&mut ledger, &demand, running, now).unwrap();
     let key = quota_key_hash("per-client", "acme");
+    ledger.settle(ended);
+    ledger.settle(running);
 
     ledger.drop_slots(key, &[ended]);
 
     assert_eq!(ledger.holders(key), vec![running]);
+}
+
+#[test]
+fn the_slot_of_a_call_whose_admission_is_in_flight_is_not_dropped() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 1)];
+    let in_flight = CallId::generate();
+    reserve(&mut ledger, &demand, in_flight, at(1_000 * SECOND)).unwrap();
+    let key = quota_key_hash("per-client", "acme");
+
+    ledger.drop_slots(key, &[in_flight]);
+
+    assert_eq!(ledger.holders(key), vec![in_flight]);
 }
 
 proptest! {
@@ -327,7 +495,7 @@ proptest! {
         let mut admitted = 0_i64;
         for gap in gaps {
             now += gap;
-            if ledger.reserve(&demand, CallId::generate(), at(now)).is_ok() {
+            if reserve(&mut ledger, &demand, CallId::generate(), at(now)).is_ok() {
                 admitted += 1;
             }
         }
@@ -346,15 +514,76 @@ proptest! {
         let mut ledger = LocalLedger::default();
         let now = 1_000 * SECOND;
         for _call in 0..calls {
-            let _outcome = ledger.reserve(&demand, CallId::generate(), at(now));
+            let _outcome = reserve(&mut ledger, &demand, CallId::generate(), at(now));
         }
 
-        if let Err(refused) = ledger.reserve(&demand, CallId::generate(), at(now)) {
+        if let Err(refused) = reserve(&mut ledger, &demand, CallId::generate(), at(now)) {
             let wait = i64::try_from(refused.retry_after.as_micros()).unwrap();
-            let early = ledger.reserve(&demand, CallId::generate(), at(now + wait - 1));
-            prop_assert_eq!(early.map(|_kept| ()), Err(refusal("limited", Duration::from_micros(1))));
-            prop_assert!(ledger.reserve(&demand, CallId::generate(), at(now + wait)).is_ok());
+            let early = reserve(&mut ledger, &demand, CallId::generate(), at(now + wait - 1));
+            prop_assert_eq!(early, Err(refusal("limited", Duration::from_micros(1))));
+            prop_assert!(reserve(&mut ledger, &demand, CallId::generate(), at(now + wait)).is_ok());
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RateStep {
+    Reserve { gap: i64 },
+    Release { which: usize },
+    Settle { which: usize },
+}
+
+fn rate_step() -> impl Strategy<Value = RateStep> {
+    prop_oneof![
+        (0_i64..2_000_000).prop_map(|gap| RateStep::Reserve { gap }),
+        (0_usize..64).prop_map(|which| RateStep::Release { which }),
+        (0_usize..64).prop_map(|which| RateStep::Settle { which }),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn whatever_the_order_of_reserves_releases_and_settles_the_arrival_time_is_that_of_the_calls_kept(
+        rate_per_second in 0.5_f64..50.0,
+        steps in proptest::collection::vec(rate_step(), 1..60),
+    ) {
+        let terms = rate_terms(rate_per_second, 10_000);
+        let demand = [LocalDemand {
+            name: "limited".to_owned(),
+            key_hash: quota_key_hash("limited", "acme"),
+            share: Share::Rate(terms),
+        }];
+        let mut ledger = LocalLedger::default();
+        let mut now = 1_000 * SECOND;
+        let mut live: Vec<(CallId, i64, bool)> = Vec::new();
+        for step in steps {
+            match step {
+                RateStep::Reserve { gap } => {
+                    now += gap;
+                    let call = CallId::generate();
+                    reserve(&mut ledger, &demand, call, at(now)).unwrap();
+                    live.push((call, now, false));
+                }
+                RateStep::Release { which } if !live.is_empty() => {
+                    let index = which % live.len();
+                    ledger.release(live[index].0);
+                    if !live[index].2 {
+                        live.remove(index);
+                    }
+                }
+                RateStep::Settle { which } if !live.is_empty() => {
+                    let index = which % live.len();
+                    ledger.settle(live[index].0);
+                    live[index].2 = true;
+                }
+                RateStep::Release { .. } | RateStep::Settle { .. } => {}
+            }
+        }
+
+        let expected = live.iter().fold(None, |tat: Option<i64>, (_, at, _)| {
+            Some(tat.map_or(*at, |tat| tat.max(*at)) + terms.interval_micros())
+        });
+        prop_assert_eq!(ledger.rate_tat(quota_key_hash("limited", "acme")), expected);
     }
 }
 
@@ -898,7 +1127,7 @@ async fn a_call_the_backend_throttles_gives_back_its_rate_though_another_call_to
 }
 
 #[derive(Debug)]
-struct SteppedClock(std::sync::Mutex<Ts>);
+struct SteppedClock(Mutex<Ts>);
 
 impl SteppedClock {
     fn set(&self, to: Ts) {
@@ -916,7 +1145,7 @@ impl Clock for SteppedClock {
 async fn a_node_count_read_in_the_future_of_the_local_clock_is_stale() {
     let backend = FakeBackend::new(backend_clock());
     join(&backend).await;
-    let stepped = Arc::new(SteppedClock(std::sync::Mutex::new(at(1_000 * SECOND))));
+    let stepped = Arc::new(SteppedClock(Mutex::new(at(1_000 * SECOND))));
     let clock = NodeClock::sync(Arc::clone(&stepped) as Arc<dyn Clock>, &backend)
         .await
         .unwrap();
