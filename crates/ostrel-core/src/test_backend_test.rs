@@ -9,11 +9,11 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallSelector, CallState, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec,
-    Event, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, Made, NewCall, Next,
-    NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration, Resolve, ResolveReason,
-    ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamItem,
-    StreamRef, SweepKind, Target, Transition, WrappedDek, quota_key_hash,
+    Channel, ClaimId, ClaimRequest, CollectRule, Completion, Cursor, DedupRecordState, DedupSpec,
+    DispatchSpec, Event, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, Made,
+    NewCall, Next, NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration, Resolve,
+    ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter,
+    StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{
@@ -3443,4 +3443,517 @@ async fn the_fake_settles_the_dedup_record_of_a_call_with_the_end_it_had() {
         "an OK completes its record"
     );
     assert_eq!(records[1], None, "a failure releases its key");
+}
+
+fn broadcast_call() -> NewCall {
+    let mut call = dispatchable_call();
+    if let Some(policy) = call.record.policy.as_mut() {
+        policy.dispatch = Dispatch::Broadcast.into();
+    }
+    call
+}
+
+fn eu() -> ostrel_proto::identifiers::GroupName {
+    "eu".parse().unwrap()
+}
+
+fn us() -> ostrel_proto::identifiers::GroupName {
+    "us".parse().unwrap()
+}
+
+fn broadcast_spec(queue_expires_at: Ts) -> DispatchSpec {
+    DispatchSpec {
+        target: Target::Broadcast {
+            groups: vec![eu(), us()],
+        },
+        collect: Some(CollectRule::All),
+        ..spec("eu", queue_expires_at)
+    }
+}
+
+fn branch_ref(
+    call_id: CallId,
+    group: &ostrel_proto::identifiers::GroupName,
+    attempt: u32,
+) -> AttemptRef {
+    AttemptRef {
+        call_id,
+        branch: Branch::Group(group.clone()),
+        attempt: AttemptNumber::try_from(attempt).unwrap(),
+    }
+}
+
+fn queue_entry(backend: &FakeBackend, attempt: &AttemptRef) -> Option<Ts> {
+    backend
+        .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(attempt.clone()))
+        .map(|(_, due_at)| due_at)
+}
+
+fn retry_entry(
+    backend: &FakeBackend,
+    call_id: CallId,
+    group: &ostrel_proto::identifiers::GroupName,
+) -> Option<Ts> {
+    backend
+        .expiry_entry(
+            ExpiryKind::RetryDue,
+            &ExpirySubject::Branch {
+                call_id,
+                branch: Branch::Group(group.clone()),
+            },
+        )
+        .map(|(_, due_at)| due_at)
+}
+
+async fn branch_of(
+    backend: &FakeBackend,
+    call_id: CallId,
+    group: &ostrel_proto::identifiers::GroupName,
+) -> ostrel_backend::types::BranchRecord {
+    let record = backend.call(&call_id).await.unwrap().unwrap();
+    record
+        .branches
+        .into_iter()
+        .find(|branch| branch.branch == Branch::Group(group.clone()))
+        .expect("the record has the branch")
+}
+
+/// A Broadcast to `eu` and `us` that is dispatched, with the queue of `eu` expired into a retry at `retry_at`.
+async fn broadcast_with_eu_backing_off(backend: &FakeBackend, retry_at: Ts) -> NewCall {
+    let call = broadcast_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .await
+        .unwrap();
+    let retried = backend
+        .resolve(Resolve {
+            reason: ResolveReason::QueueExpired {
+                outcome: no_responders(),
+            },
+            target: ResolveTarget::Attempt(branch_ref(call.call_id, &eu(), 1)),
+            next: Next::RetryAt(retry_at),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(retried, Transition::Applied(_)), "{retried:?}");
+    call
+}
+
+#[tokio::test]
+async fn the_fake_queues_a_broadcast_as_one_branch_per_group_each_with_its_own_queue_entry() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = broadcast_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    let applied = backend
+        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .await
+        .unwrap();
+
+    let Transition::Applied(moved) = applied else {
+        panic!("a Broadcast dispatch applies: {applied:?}");
+    };
+    assert_eq!(
+        (moved.call.left, moved.call.entered),
+        (CallState::Admitted, CallState::Queued)
+    );
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    assert_eq!(record.collect, Some(CollectRule::All));
+    assert_eq!(record.state, CallState::Queued);
+    let branches: Vec<_> = record
+        .branches
+        .iter()
+        .map(|branch| {
+            (
+                branch.branch.clone(),
+                branch.state,
+                branch.current_attempt,
+                branch.retries,
+            )
+        })
+        .collect();
+    assert_eq!(
+        branches,
+        vec![
+            (
+                Branch::Group(eu()),
+                CallState::Queued,
+                AttemptNumber::FIRST,
+                0
+            ),
+            (
+                Branch::Group(us()),
+                CallState::Queued,
+                AttemptNumber::FIRST,
+                0
+            ),
+        ]
+    );
+    assert_eq!(
+        queue_entry(&backend, &branch_ref(call.call_id, &eu(), 1)),
+        Some(call.deadline)
+    );
+    assert_eq!(
+        queue_entry(&backend, &branch_ref(call.call_id, &us(), 1)),
+        Some(call.deadline)
+    );
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id)),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_broadcast_dispatch_without_groups_without_a_collect_rule_or_with_a_group_twice()
+ {
+    let backend = FakeBackend::new(backend_clock());
+    let call = broadcast_call();
+    backend.admit(call.clone()).await.unwrap();
+    let refusals = [
+        DispatchSpec {
+            target: Target::Broadcast { groups: Vec::new() },
+            ..broadcast_spec(call.deadline)
+        },
+        DispatchSpec {
+            collect: None,
+            ..broadcast_spec(call.deadline)
+        },
+        DispatchSpec {
+            target: Target::Broadcast {
+                groups: vec![eu(), eu()],
+            },
+            ..broadcast_spec(call.deadline)
+        },
+    ];
+
+    for refusal in refusals {
+        let refused = backend.dispatch(&call.call_id, refusal.clone()).await;
+        assert!(
+            matches!(refused, Err(BackendError::Internal { .. })),
+            "{refusal:?} gave {refused:?}"
+        );
+    }
+
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+#[tokio::test]
+async fn the_fake_dispatches_a_broadcast_once_and_answers_stale_to_a_second_dispatch() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = broadcast_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .await
+        .unwrap();
+
+    let second = backend
+        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .await
+        .unwrap();
+
+    assert_eq!(second, Transition::Stale);
+}
+
+#[tokio::test]
+async fn the_fake_refuses_the_dispatch_to_the_group_of_a_branch_of_a_call_that_is_not_a_broadcast()
+{
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    let refused = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                target: Target::Group {
+                    branch: Branch::Group(eu()),
+                    group: eu(),
+                },
+                ..spec("eu", call.deadline)
+            },
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Internal { .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_backs_off_the_branch_whose_queued_attempt_expired_and_no_other() {
+    let backend = FakeBackend::new(backend_clock());
+    let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
+
+    let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+
+    let eu_branch = branch_of(&backend, call.call_id, &eu()).await;
+    assert_eq!(
+        (
+            eu_branch.state,
+            eu_branch.current_attempt,
+            eu_branch.retries
+        ),
+        (CallState::Backoff, AttemptNumber::try_from(2).unwrap(), 1)
+    );
+    let us_branch = branch_of(&backend, call.call_id, &us()).await;
+    assert_eq!(
+        (
+            us_branch.state,
+            us_branch.current_attempt,
+            us_branch.retries
+        ),
+        (CallState::Queued, AttemptNumber::FIRST, 0)
+    );
+    assert_eq!(retry_entry(&backend, call.call_id, &eu()), Some(retry_at));
+    assert_eq!(retry_entry(&backend, call.call_id, &us()), None);
+    assert_eq!(
+        queue_entry(&backend, &branch_ref(call.call_id, &eu(), 1)),
+        None
+    );
+    assert_eq!(
+        queue_entry(&backend, &branch_ref(call.call_id, &us(), 1)),
+        Some(call.deadline)
+    );
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Queued));
+}
+
+#[tokio::test]
+async fn the_fake_answers_stale_to_the_queue_expiry_of_a_branch_attempt_that_is_not_queued() {
+    let backend = FakeBackend::new(backend_clock());
+    let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
+    let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+
+    let again = backend
+        .resolve(Resolve {
+            reason: ResolveReason::QueueExpired {
+                outcome: no_responders(),
+            },
+            target: ResolveTarget::Attempt(branch_ref(call.call_id, &eu(), 1)),
+            next: Next::Final,
+        })
+        .await
+        .unwrap();
+    let unknown = backend
+        .resolve(Resolve {
+            reason: ResolveReason::QueueExpired {
+                outcome: no_responders(),
+            },
+            target: ResolveTarget::Attempt(branch_ref(call.call_id, &"ap".parse().unwrap(), 1)),
+            next: Next::Final,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!((again, unknown), (Transition::Stale, Transition::Stale));
+    assert_eq!(
+        branch_of(&backend, call.call_id, &eu()).await.retries,
+        1,
+        "the branch backed off once"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_dispatches_the_branch_that_backed_off_to_its_own_group_and_no_other_branch() {
+    let backend = FakeBackend::new(backend_clock());
+    let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
+    let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+    let expires_at = Ts::try_from(LOCAL_START_MICROS + 90_000_000).unwrap();
+
+    let applied = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                target: Target::Group {
+                    branch: Branch::Group(eu()),
+                    group: eu(),
+                },
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                collect: None,
+                ..spec("eu", expires_at)
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(applied, Transition::Applied(_)), "{applied:?}");
+    let eu_branch = branch_of(&backend, call.call_id, &eu()).await;
+    assert_eq!(
+        (eu_branch.state, eu_branch.current_attempt),
+        (CallState::Queued, AttemptNumber::try_from(2).unwrap())
+    );
+    assert_eq!(retry_entry(&backend, call.call_id, &eu()), None);
+    assert_eq!(
+        queue_entry(&backend, &branch_ref(call.call_id, &eu(), 2)),
+        Some(expires_at)
+    );
+    assert_eq!(
+        queue_entry(&backend, &branch_ref(call.call_id, &us(), 1)),
+        Some(call.deadline),
+        "the other branch keeps its queue entry"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_answers_stale_to_a_branch_dispatch_of_another_attempt_or_of_a_branch_not_in_backoff()
+ {
+    let backend = FakeBackend::new(backend_clock());
+    let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
+    let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+    let branch_dispatch =
+        |group: ostrel_proto::identifiers::GroupName, attempt: u32| DispatchSpec {
+            target: Target::Group {
+                branch: Branch::Group(group.clone()),
+                group,
+            },
+            attempt: AttemptNumber::try_from(attempt).unwrap(),
+            collect: None,
+            ..spec("eu", call.deadline)
+        };
+
+    let wrong_attempt = backend
+        .dispatch(&call.call_id, branch_dispatch(eu(), 3))
+        .await
+        .unwrap();
+    let queued_branch = backend
+        .dispatch(&call.call_id, branch_dispatch(us(), 1))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (wrong_attempt, queued_branch),
+        (Transition::Stale, Transition::Stale)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_branch_dispatch_to_a_group_other_than_the_branchs_own() {
+    let backend = FakeBackend::new(backend_clock());
+    let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
+    let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+
+    let refused = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                target: Target::Group {
+                    branch: Branch::Group(eu()),
+                    group: us(),
+                },
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                collect: None,
+                ..spec("eu", call.deadline)
+            },
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Internal { .. })),
+        "{refused:?}"
+    );
+}
+
+fn fail_branch(
+    call_id: CallId,
+    group: &ostrel_proto::identifiers::GroupName,
+    next: Next,
+) -> Resolve {
+    Resolve {
+        reason: ResolveReason::Fail {
+            outcome: no_responders(),
+        },
+        target: ResolveTarget::Branch {
+            call_id,
+            branch: Branch::Group(group.clone()),
+        },
+        next,
+    }
+}
+
+#[tokio::test]
+async fn the_fake_ends_the_branch_that_failed_before_any_claim_alone() {
+    let backend = FakeBackend::new(backend_clock());
+    let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
+    let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+
+    let ended = backend
+        .resolve(fail_branch(call.call_id, &eu(), Next::Final))
+        .await
+        .unwrap();
+
+    assert!(matches!(ended, Transition::Applied(_)), "{ended:?}");
+    let eu_branch = branch_of(&backend, call.call_id, &eu()).await;
+    assert_eq!(eu_branch.state, CallState::Completed);
+    assert_eq!(
+        eu_branch
+            .outcome
+            .map(|outcome| (outcome.code, outcome.attempts, outcome.executed)),
+        Some((OutcomeCode::NoResponders.into(), 2, Executed::No.into()))
+    );
+    assert_eq!(retry_entry(&backend, call.call_id, &eu()), None);
+    assert_eq!(
+        branch_of(&backend, call.call_id, &us()).await.state,
+        CallState::Queued
+    );
+}
+
+#[tokio::test]
+async fn the_fake_backs_a_branch_that_failed_before_any_claim_off_again_for_a_retry() {
+    let backend = FakeBackend::new(backend_clock());
+    let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
+    let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+    let later = Ts::try_from(LOCAL_START_MICROS + 120_000_000).unwrap();
+
+    let retried = backend
+        .resolve(fail_branch(call.call_id, &eu(), Next::RetryAt(later)))
+        .await
+        .unwrap();
+
+    assert!(matches!(retried, Transition::Applied(_)), "{retried:?}");
+    let eu_branch = branch_of(&backend, call.call_id, &eu()).await;
+    assert_eq!(
+        (
+            eu_branch.state,
+            eu_branch.current_attempt,
+            eu_branch.retries
+        ),
+        (CallState::Backoff, AttemptNumber::try_from(3).unwrap(), 2)
+    );
+    assert_eq!(retry_entry(&backend, call.call_id, &eu()), Some(later));
+}
+
+#[tokio::test]
+async fn the_fake_answers_stale_to_a_pre_claim_failure_of_a_branch_that_is_queued_or_unknown_or_ended()
+ {
+    let backend = FakeBackend::new(backend_clock());
+    let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
+    let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+
+    let queued = backend
+        .resolve(fail_branch(call.call_id, &us(), Next::Final))
+        .await
+        .unwrap();
+    let unknown = backend
+        .resolve(fail_branch(
+            call.call_id,
+            &"ap".parse().unwrap(),
+            Next::Final,
+        ))
+        .await
+        .unwrap();
+    backend
+        .resolve(fail_branch(call.call_id, &eu(), Next::Final))
+        .await
+        .unwrap();
+    let ended = backend
+        .resolve(fail_branch(call.call_id, &eu(), Next::Final))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (queued, unknown, ended),
+        (Transition::Stale, Transition::Stale, Transition::Stale)
+    );
 }
