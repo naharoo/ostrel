@@ -24,6 +24,11 @@ fn failed(code: OutcomeCode) -> Outcome {
     }
 }
 
+fn retries_failures(policy: &mut ostrel_proto::ostrel::internal::v1::PolicySnapshot) {
+    at_least_once(0)(policy);
+    retrying(3, &[RetryOn::ResponderFailed])(policy);
+}
+
 fn one_second_after(now: Ts) -> Ts {
     Ts::try_from(now.unix_micros() + 1_000_000).expect("the test instant is valid")
 }
@@ -50,39 +55,66 @@ async fn a_failure_the_policy_retries_is_retried_after_the_first_backoff() {
 
 #[tokio::test]
 async fn a_failure_the_policy_does_not_list_is_final() {
-    let fixture =
-        CallFixture::running_with(LONG_TIMEOUT, retrying(3, &[RetryOn::NoResponders])).await;
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, |policy| {
+        at_least_once(0)(policy);
+        retrying(3, &[RetryOn::NoResponders])(policy);
+    })
+    .await;
     let record = fixture.record().await;
+    let now = fixture.clock.now();
 
-    let next = next_after(
+    let listed = next_after(
+        &record,
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::NoResponders),
+        now,
+    );
+    let not_listed = next_after(
         &record,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
-        fixture.clock.now(),
+        now,
     );
 
-    assert_eq!(next, Next::Final);
+    assert_eq!(listed, Next::RetryAt(one_second_after(now)));
+    assert_eq!(not_listed, Next::Final);
 }
 
 #[tokio::test]
 async fn a_policy_that_allows_one_attempt_never_retries() {
-    let fixture =
-        CallFixture::running_with(LONG_TIMEOUT, retrying(1, &[RetryOn::ResponderFailed])).await;
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, |policy| {
+        at_least_once(0)(policy);
+        retrying(1, &[RetryOn::ResponderFailed])(policy);
+    })
+    .await;
     let record = fixture.record().await;
+    let two_attempts = CallFixture::running_with(LONG_TIMEOUT, |policy| {
+        at_least_once(0)(policy);
+        retrying(2, &[RetryOn::ResponderFailed])(policy);
+    })
+    .await;
+    let now = fixture.clock.now();
 
-    let next = next_after(
+    let one = next_after(
         &record,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
-        fixture.clock.now(),
+        now,
+    );
+    let two = next_after(
+        &two_attempts.record().await,
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        now,
     );
 
-    assert_eq!(next, Next::Final);
+    assert_eq!(one, Next::Final);
+    assert_eq!(two, Next::RetryAt(one_second_after(now)));
 }
 
 #[tokio::test]
 async fn a_call_with_no_retry_policy_is_final() {
-    let fixture = CallFixture::running(LONG_TIMEOUT).await;
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, at_least_once(0)).await;
     let record = fixture.record().await;
 
     let next = next_after(
@@ -97,8 +129,11 @@ async fn a_call_with_no_retry_policy_is_final() {
 
 #[tokio::test]
 async fn an_attempt_that_may_have_run_is_not_retried_for_an_at_most_once_call() {
-    let fixture =
-        CallFixture::running_with(LONG_TIMEOUT, retrying(3, &[RetryOn::ResponderLost])).await;
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, |policy| {
+        policy.delivery = ostrel_proto::ostrel::Delivery::AtMostOnce.into();
+        retrying(3, &[RetryOn::ResponderLost])(policy);
+    })
+    .await;
     let record = fixture.record().await;
 
     let next = next_after(
@@ -133,30 +168,67 @@ async fn an_attempt_that_may_have_run_is_retried_for_an_at_least_once_call() {
 
 #[tokio::test]
 async fn an_attempt_that_is_no_longer_the_current_one_is_never_retried() {
-    let fixture =
-        CallFixture::running_with(LONG_TIMEOUT, retrying(3, &[RetryOn::ResponderFailed])).await;
-    let mut record = fixture.record().await;
-    record.branches[0].current_attempt = AttemptNumber::try_from(2).expect("attempt 2 is a number");
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let current = fixture.record().await;
+    let mut moved_on = fixture.record().await;
+    moved_on.branches[0].current_attempt =
+        AttemptNumber::try_from(2).expect("attempt 2 is a number");
+    let now = fixture.clock.now();
 
-    let next = next_after(
-        &record,
+    let of_current = next_after(
+        &current,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
-        fixture.clock.now(),
+        now,
+    );
+    let of_stale = next_after(
+        &moved_on,
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        now,
     );
 
-    assert_eq!(next, Next::Final);
+    assert_eq!(of_current, Next::RetryAt(one_second_after(now)));
+    assert_eq!(of_stale, Next::Final);
 }
 
 #[tokio::test]
 async fn a_call_that_already_has_a_pending_outcome_is_not_retried() {
-    let fixture =
-        CallFixture::running_with(LONG_TIMEOUT, retrying(3, &[RetryOn::ResponderFailed])).await;
-    let mut record = fixture.record().await;
-    record.branches[0].pending_outcome = Some(failed(OutcomeCode::Cancelled));
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let without = fixture.record().await;
+    let mut with_pending = fixture.record().await;
+    with_pending.branches[0].pending_outcome = Some(failed(OutcomeCode::Cancelled));
+    let now = fixture.clock.now();
+
+    let free = next_after(
+        &without,
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        now,
+    );
+    let pending = next_after(
+        &with_pending,
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        now,
+    );
+
+    assert_eq!(free, Next::RetryAt(one_second_after(now)));
+    assert_eq!(pending, Next::Final);
+}
+
+#[tokio::test]
+async fn a_call_with_a_cancel_is_not_retried() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let mut cancelled = fixture.record().await;
+    cancelled.cancel = Some(ostrel_backend::types::CancelMark {
+        requested_at: fixture.clock.now(),
+        reason: "caller gave up".to_owned(),
+        by: "client-a".to_owned(),
+    });
 
     let next = next_after(
-        &record,
+        &cancelled,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         fixture.clock.now(),
@@ -167,24 +239,31 @@ async fn a_call_that_already_has_a_pending_outcome_is_not_retried() {
 
 #[tokio::test]
 async fn a_retry_that_could_not_finish_before_the_deadline_is_not_made() {
-    let fixture = CallFixture::running_with(
+    let short = CallFixture::running_with(
         CallSettings {
             timeout: Duration::from_secs(1),
             ..LONG_TIMEOUT
         },
-        retrying(3, &[RetryOn::ResponderFailed]),
+        retries_failures,
     )
     .await;
-    let record = fixture.record().await;
+    let long = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
 
-    let next = next_after(
-        &record,
+    let too_late = next_after(
+        &short.record().await,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
-        fixture.clock.now(),
+        short.clock.now(),
+    );
+    let in_time = next_after(
+        &long.record().await,
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        long.clock.now(),
     );
 
-    assert_eq!(next, Next::Final);
+    assert_eq!(too_late, Next::Final);
+    assert_eq!(in_time, Next::RetryAt(one_second_after(long.clock.now())));
 }
 
 #[tokio::test]
@@ -327,6 +406,7 @@ async fn an_attempt_timeout_whose_retry_could_not_finish_before_the_deadline_is_
     )
     .await;
     let record = fixture.record().await;
+    let roomy = CallFixture::running_with(LONG_TIMEOUT, retries_attempt_timeouts).await;
 
     let next = next_after(
         &record,
@@ -334,23 +414,61 @@ async fn an_attempt_timeout_whose_retry_could_not_finish_before_the_deadline_is_
         &attempt_timeout(),
         fixture.clock.now(),
     );
+    let with_room = next_after(
+        &roomy.record().await,
+        AttemptNumber::FIRST,
+        &attempt_timeout(),
+        roomy.clock.now(),
+    );
 
     assert_eq!(next, stops_with(attempt_timeout()));
+    assert_eq!(
+        with_room,
+        Next::StopAndRetryAt(one_second_after(roomy.clock.now()))
+    );
+}
+
+#[tokio::test]
+async fn the_attempt_timeout_of_the_policy_is_the_time_a_retry_must_leave_before_the_deadline() {
+    let leaves_a_tenth = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let leaves_the_whole_timeout = CallFixture::running_with(LONG_TIMEOUT, |policy| {
+        retries_failures(policy);
+        policy.attempt_timeout_ms = Some(120_000);
+    })
+    .await;
+
+    let tenth = next_after(
+        &leaves_a_tenth.record().await,
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        leaves_a_tenth.clock.now(),
+    );
+    let whole = next_after(
+        &leaves_the_whole_timeout.record().await,
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        leaves_the_whole_timeout.clock.now(),
+    );
+
+    assert_eq!(
+        tenth,
+        Next::RetryAt(one_second_after(leaves_a_tenth.clock.now()))
+    );
+    assert_eq!(whole, Next::Final);
 }
 
 #[tokio::test]
 async fn an_attempt_timeout_of_an_attempt_that_is_no_longer_the_current_one_is_never_retried() {
     let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_attempt_timeouts).await;
+    let current = fixture.record().await;
     let mut record = fixture.record().await;
     record.branches[0].current_attempt = AttemptNumber::try_from(2).expect("attempt 2 is a number");
+    let now = fixture.clock.now();
 
-    let next = next_after(
-        &record,
-        AttemptNumber::FIRST,
-        &attempt_timeout(),
-        fixture.clock.now(),
-    );
+    let of_current = next_after(&current, AttemptNumber::FIRST, &attempt_timeout(), now);
+    let next = next_after(&record, AttemptNumber::FIRST, &attempt_timeout(), now);
 
+    assert_eq!(of_current, Next::StopAndRetryAt(one_second_after(now)));
     assert_eq!(next, stops_with(attempt_timeout()));
 }
 
@@ -365,6 +483,14 @@ async fn an_attempt_timeout_of_a_call_that_has_a_pending_outcome_or_a_cancel_is_
         reason: "caller gave up".to_owned(),
         by: "client-a".to_owned(),
     });
+
+    let free = next_after(
+        &fixture.record().await,
+        AttemptNumber::FIRST,
+        &attempt_timeout(),
+        fixture.clock.now(),
+    );
+    assert_eq!(free, Next::StopAndRetryAt(one_second_after(fixture.clock.now())));
 
     for record in [pending, cancelled] {
         let next = next_after(
