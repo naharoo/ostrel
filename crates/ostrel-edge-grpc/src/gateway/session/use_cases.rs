@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::responders::{
-    AttemptState, BackendError, InstanceLabelsError, Invocation, LeaseState, RegisterError,
-    Registered, RegistrationError, RegistrationRequest, ReportedResult, ResponderInstance,
-    ResultRefused, ResumeRequest, Resumed, SessionRegistrations, SessionTerms, SessionToken,
-    Unauthenticated,
+    AttemptHeartbeat, AttemptState, BackendError, InstanceLabelsError, Invocation, LeaseState,
+    RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
+    ResponderInstance, ResultRefused, ResumeRequest, Resumed, SessionRegistrations, SessionTerms,
+    SessionToken, Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 
@@ -68,7 +68,7 @@ pub type StoppedAttempt = Arc<
 pub type RebindAttempts = Arc<
     dyn Fn(
             Session,
-            Vec<AttemptRef>,
+            Vec<AttemptHeartbeat>,
         ) -> Answered<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>
         + Send
         + Sync,

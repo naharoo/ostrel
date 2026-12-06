@@ -5,7 +5,7 @@ use std::fmt;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::cancellation::{CancelReason, CancelReasonError};
-use ostrel_core::responders::InstanceLabelsError;
+use ostrel_core::responders::{InstanceLabelsError, InvalidProgressReport};
 use ostrel_core::sdk_support::SdkError;
 use ostrel_proto::identifiers::{AttemptNumberError, CallId, GroupNameError, IdError};
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
@@ -44,6 +44,7 @@ pub enum ProtocolViolation {
     NotAnAttempt(AttemptRefError),
     NotARegistration(IdError),
     NoResult,
+    NotAProgressReport(InvalidProgressReport),
 }
 
 /// Why the attempt a Session frame names is not one.
@@ -103,6 +104,12 @@ impl fmt::Display for ProtocolViolation {
                 write!(f, "the frame names no registration: {error}")
             }
             Self::NoResult => f.write_str("the result frame carries no result"),
+            Self::NotAProgressReport(error) => {
+                write!(
+                    f,
+                    "the progress report of the heartbeat is not one: {error}"
+                )
+            }
         }
     }
 }

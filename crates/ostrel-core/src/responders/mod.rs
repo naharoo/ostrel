@@ -8,6 +8,7 @@
 pub mod completion;
 pub mod credits;
 pub mod detail;
+pub mod heartbeat;
 pub mod registration;
 pub mod responder_contract;
 pub mod result;
@@ -25,12 +26,14 @@ use ostrel_backend::Backend;
 use ostrel_backend::types::{AttemptProgress, Registration, expires_at};
 use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
+use ostrel_proto::ostrel::gateway::v1::Progress;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
 use tokio::sync::mpsc;
 
 pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
 pub use self::credits::{Granted, SessionRegistrations, UnknownRegistration};
+pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::registration::{
     AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
     accept_registration,
@@ -383,25 +386,44 @@ impl<'a> ResponderSessions<'a> {
         Ok(leases)
     }
 
-    /// Renews the attempt leases of the attempts a heartbeat or a resume reports, re-homing each to this
-    /// Session and node. An attempt reported `Gone` has ended and frees the capacity it held.
+    /// Renews the attempt leases of the attempts a resume reports, re-homing each to this Session and node.
     pub async fn rebind_attempts(
         &self,
         instance: &ResponderInstance,
         held: &mut SessionRegistrations,
         attempts: &[AttemptRef],
     ) -> Result<Vec<(AttemptRef, AttemptState)>, BackendError> {
-        if attempts.is_empty() {
+        let reported: Vec<AttemptHeartbeat> = attempts
+            .iter()
+            .map(|attempt| AttemptHeartbeat {
+                attempt: attempt.clone(),
+                progress: None,
+            })
+            .collect();
+        self.heartbeat_attempts(instance, held, &reported).await
+    }
+
+    /// Renews the attempt leases of the attempts a heartbeat reports, re-homing each to this Session and node
+    /// and handing the Backend the progress a handler reported, which alone re-arms an attempt's progress
+    /// expiry. An attempt reported `Gone` has ended and frees the capacity it held.
+    pub async fn heartbeat_attempts(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        reported: &[AttemptHeartbeat],
+    ) -> Result<Vec<(AttemptRef, AttemptState)>, BackendError> {
+        if reported.is_empty() {
             return Ok(Vec::new());
         }
-        let entries: Vec<AttemptProgress> = attempts
+        let attempts: Vec<&AttemptRef> = reported.iter().map(|entry| &entry.attempt).collect();
+        let entries: Vec<AttemptProgress> = reported
             .iter()
-            .map(|attempt| AttemptProgress {
-                attempt_ref: attempt.clone(),
+            .map(|entry| AttemptProgress {
+                attempt_ref: entry.attempt.clone(),
                 session_id: instance.session_id.clone(),
                 node_id: self.node_id,
                 lease_ttl: self.lease_ttl(),
-                progress: None,
+                progress: entry.progress.clone().map(Progress::from),
             })
             .collect();
         let states: Vec<(AttemptRef, AttemptState)> = self

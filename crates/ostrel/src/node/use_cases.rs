@@ -132,7 +132,7 @@ pub fn responder_use_cases(
         rebind: Arc::new(move |mut session: Session, attempts| {
             Box::pin(async move {
                 let rebound = sessions
-                    .rebind_attempts(&session.instance, &mut session.registrations, &attempts)
+                    .heartbeat_attempts(&session.instance, &mut session.registrations, &attempts)
                     .await;
                 (session, rebound)
             })

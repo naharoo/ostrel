@@ -24,8 +24,8 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::{CallMove, CancelReason, CancelResult, Made, Moved};
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation, LeaseState,
-    RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
+    AttemptHeartbeat, AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation,
+    LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
     ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
     SessionTerms, SessionToken, Unauthenticated,
 };
@@ -415,7 +415,7 @@ pub(crate) struct Asked {
     pub(crate) resumed: Vec<ResumeRequest>,
     pub(crate) deregistered: Vec<RegId>,
     pub(crate) renewed: usize,
-    pub(crate) rebound: Vec<Vec<AttemptRef>>,
+    pub(crate) rebound: Vec<Vec<AttemptHeartbeat>>,
     pub(crate) claimed: Vec<RegId>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
     pub(crate) stopped: Vec<AttemptRef>,

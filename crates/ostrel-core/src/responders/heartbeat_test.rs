@@ -49,10 +49,13 @@ fn a_percent_over_one_hundred_is_refused() {
 
 #[test]
 fn a_message_of_exactly_the_limit_is_valid() {
-    let report = ProgressReport::new(None, text_of(MAX_MESSAGE_CHARS))
-        .expect("the message is at the limit");
+    let report =
+        ProgressReport::new(None, text_of(MAX_MESSAGE_CHARS)).expect("the message is at the limit");
 
-    assert_eq!(Progress::from(report).message.chars().count(), MAX_MESSAGE_CHARS);
+    assert_eq!(
+        Progress::from(report).message.chars().count(),
+        MAX_MESSAGE_CHARS
+    );
 }
 
 #[test]
@@ -70,7 +73,10 @@ fn the_limit_counts_characters_not_bytes() {
     let report = ProgressReport::new(None, "é".repeat(MAX_MESSAGE_CHARS))
         .expect("two hundred and fifty-six characters are within the limit");
 
-    assert_eq!(Progress::from(report).message.chars().count(), MAX_MESSAGE_CHARS);
+    assert_eq!(
+        Progress::from(report).message.chars().count(),
+        MAX_MESSAGE_CHARS
+    );
 }
 
 #[test]

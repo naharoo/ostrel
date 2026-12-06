@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use ostrel_core::responders::{
-    AttemptHeartbeat as ReportedAttempt, AttemptState, ProgressReport, BackendError, Invocation, LeaseState, RegisterError, RegisterRefused,
-    RegistrationError, ReportedResult, ResultRefused, Unauthenticated, UnknownRegistration,
+    AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, Invocation, LeaseState,
+    ProgressReport, RegisterError, RegisterRefused, RegistrationError, ReportedResult,
+    ResultRefused, Unauthenticated, UnknownRegistration,
 };
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{

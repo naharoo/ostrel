@@ -2,7 +2,7 @@
 
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::responders::{
-    AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
+    AttemptHeartbeat, AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
     RegistrationRequest, ReportedResult, ResultAck, Unauthenticated,
 };
 use ostrel_core::stop_notices::StopInbox;
@@ -323,7 +323,7 @@ async fn claim(
 async fn heartbeat(
     service: &GatewayService,
     session: Session,
-    attempts: Vec<AttemptRef>,
+    attempts: Vec<AttemptHeartbeat>,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
     let (session, renewed) = (service.responders.renew)(session).await;

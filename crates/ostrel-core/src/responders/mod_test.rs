@@ -1298,7 +1298,7 @@ async fn a_heartbeat_never_carries_a_progress_report() {
     assert_eq!(reports.len(), 1);
     assert_eq!(
         reports[0].progress, None,
-        "progress reports are not carried yet"
+        "a heartbeat without a report carries none"
     );
     assert_eq!(reports[0].lease_ttl, LEASE_TTL);
 }
@@ -1339,7 +1339,10 @@ async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_atte
             .expect("the heartbeat is answered")
     });
 
-    assert_eq!(states, vec![(running.attempt.clone(), AttemptState::Running)]);
+    assert_eq!(
+        states,
+        vec![(running.attempt.clone(), AttemptState::Running)]
+    );
     let entries = progress_entries(&running.fixture);
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].attempt_ref, running.attempt);

@@ -158,8 +158,8 @@ fn heartbeat_reporting(percent: Option<u32>, message: String) -> Frame {
 
 #[test]
 fn a_heartbeat_whose_progress_percent_is_over_one_hundred_is_refused() {
-    let refusal = asked(heartbeat_reporting(Some(101), String::new()))
-        .expect_err("a percent is 0 to 100");
+    let refusal =
+        asked(heartbeat_reporting(Some(101), String::new())).expect_err("a percent is 0 to 100");
 
     assert_eq!(
         refused(&refusal.status()),
