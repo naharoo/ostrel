@@ -390,6 +390,8 @@ struct FakeState {
     claims: BTreeMap<(OpId, [u8; 32], [u8; 32]), DedupRecord>,
     /// The records a test set, which `call` answers instead of the admitted call's.
     records: BTreeMap<CallId, CallRecord>,
+    /// The calls whose record `call` no longer finds, as one a Backend purged after it listed it.
+    lost_records: BTreeSet<CallId>,
     registrations: BTreeMap<RegId, StoredRegistration>,
     /// The invocations each claim handed out, so a replay by claim id returns them again.
     claim_replays: BTreeMap<ClaimId, Vec<Invocation>>,
@@ -467,6 +469,19 @@ impl FakeBackend {
     /// version, or one whose record no longer reads, returns.
     pub(crate) fn set_record(&self, call_id: CallId, record: CallRecord) {
         self.state().records.insert(call_id, record);
+    }
+
+    /// A call `call_id` as it was admitted, to admit another like it under a new id.
+    pub(crate) fn admitted_call(&self, call_id: &CallId) -> Option<NewCall> {
+        self.state()
+            .admitted
+            .get(call_id)
+            .map(|stored| stored.call.clone())
+    }
+
+    /// From now `call` finds no record of the call, though the call is still listed.
+    pub(crate) fn lose_record(&self, call_id: CallId) {
+        self.state().lost_records.insert(call_id);
     }
 
     /// The methods received since the last call, in order.
@@ -2479,6 +2494,9 @@ impl Backend for FakeBackend {
         self.record(FakeCall::Call { call_id: *id });
         if failing(&mut self.state(), FailingMethod::Call) {
             return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if self.state().lost_records.contains(id) {
+            return Ok(None);
         }
         Ok(self.stored_record(id))
     }
