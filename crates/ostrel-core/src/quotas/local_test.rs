@@ -1810,3 +1810,138 @@ async fn an_admission_at_a_limit_reads_a_bounded_number_of_holders_and_the_next_
     assert_eq!(first_reads, PRUNE_READS);
     assert!(admitted(&second), "{second:?}");
 }
+
+fn rate_key_demand() -> ([LocalDemand; 1], [u8; 32]) {
+    (
+        [rate_demand("limited", 1_000.0, 1_000)],
+        quota_key_hash("limited", "acme"),
+    )
+}
+
+#[test]
+fn a_key_holds_a_bounded_number_of_entries_behind_one_arrival_that_stays_unsettled() {
+    let (demand, key) = rate_key_demand();
+    let mut ledger = LocalLedger::default();
+    let unsettled = CallId::generate();
+    reserve(&mut ledger, &demand, unsettled, at(1_000 * SECOND)).unwrap();
+    let mut kept = vec![1_000 * SECOND];
+
+    for arrival in 1..=300 {
+        let call = CallId::generate();
+        let now = 1_000 * SECOND + arrival * 1_000;
+        reserve(&mut ledger, &demand, call, at(now)).unwrap();
+        ledger.settle(call);
+        kept.push(now);
+    }
+
+    assert_eq!(ledger.rate_entries(key), 3);
+    let interval = rate_terms(1_000.0, 1_000).interval_micros();
+    let reference = Reference {
+        interval,
+        tolerance: 0,
+    };
+    assert_eq!(ledger.rate_tat(key), reference.tat(&kept));
+}
+
+#[test]
+fn giving_back_the_arrival_that_stayed_unsettled_leaves_the_time_the_settled_ones_make() {
+    let (demand, key) = rate_key_demand();
+    let mut ledger = LocalLedger::default();
+    let unsettled = CallId::generate();
+    reserve(&mut ledger, &demand, unsettled, at(1_000 * SECOND)).unwrap();
+    let mut kept = Vec::new();
+    for arrival in 1..=300 {
+        let call = CallId::generate();
+        let now = 1_000 * SECOND + arrival * 1_000;
+        reserve(&mut ledger, &demand, call, at(now)).unwrap();
+        ledger.settle(call);
+        kept.push(now);
+    }
+
+    ledger.release(unsettled);
+
+    assert_eq!(ledger.rate_entries(key), 1);
+    let reference = Reference {
+        interval: rate_terms(1_000.0, 1_000).interval_micros(),
+        tolerance: 0,
+    };
+    assert_eq!(ledger.rate_tat(key), reference.tat(&kept));
+}
+
+#[test]
+fn settling_the_arrival_that_stayed_unsettled_folds_the_key_to_one_entry() {
+    let (demand, key) = rate_key_demand();
+    let mut ledger = LocalLedger::default();
+    let unsettled = CallId::generate();
+    reserve(&mut ledger, &demand, unsettled, at(1_000 * SECOND)).unwrap();
+    for arrival in 1..=5 {
+        let call = CallId::generate();
+        reserve(&mut ledger, &demand, call, at(1_000 * SECOND + arrival)).unwrap();
+        ledger.settle(call);
+    }
+    assert_eq!(ledger.rate_entries(key), 3);
+
+    ledger.settle(unsettled);
+
+    assert_eq!(ledger.rate_entries(key), 1);
+}
+
+#[test]
+fn a_prune_cursor_goes_with_the_last_holder_of_its_key() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 2)];
+    let key = quota_key_hash("per-client", "acme");
+    let (first, second) = (CallId::generate(), CallId::generate());
+    reserve(&mut ledger, &demand, first, at(1_000 * SECOND)).unwrap();
+    reserve(&mut ledger, &demand, second, at(1_000 * SECOND)).unwrap();
+    ledger.set_prune_cursor(key, first);
+
+    ledger.release(first);
+    assert_eq!(
+        (ledger.prune_cursor(key), ledger.prune_cursor_count()),
+        (Some(first), 1),
+        "a holder remains"
+    );
+    ledger.release(second);
+
+    assert_eq!(
+        (ledger.prune_cursor(key), ledger.prune_cursor_count()),
+        (None, 0)
+    );
+}
+
+#[test]
+fn a_prune_cursor_goes_with_the_last_slot_a_sweep_or_a_prune_drops() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 1)];
+    let key = quota_key_hash("per-client", "acme");
+    let call = CallId::generate();
+    reserve(&mut ledger, &demand, call, at(1_000 * SECOND)).unwrap();
+    ledger.settle(call);
+    ledger.set_prune_cursor(key, call);
+
+    ledger.drop_slots(key, &[call]);
+
+    assert_eq!(ledger.prune_cursor_count(), 0);
+}
+
+#[tokio::test]
+async fn an_admission_that_finds_the_holders_of_its_key_ended_leaves_no_cursor_behind() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let Ok(Admission::Admitted { call_id, .. }) = admit(&node, &quotas).await else {
+        panic!("the first call is admitted");
+    };
+    let refused = admit(&node, &quotas).await;
+    assert_eq!(
+        throttle_of(&refused),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+    assert_eq!(node.quotas.state().ledger.prune_cursor_count(), 1);
+    node.backend.lose_record(call_id);
+
+    let next = admit(&node, &quotas).await;
+
+    assert!(admitted(&next), "{next:?}");
+    assert_eq!(node.quotas.state().ledger.prune_cursor_count(), 0);
+}
