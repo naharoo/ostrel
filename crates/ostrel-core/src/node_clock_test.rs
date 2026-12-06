@@ -230,3 +230,38 @@ mod forced_refresh_of_a_process {
         );
     }
 }
+
+#[cfg(feature = "test-clock")]
+mod forced_refresh_of_every_clock_of_a_process {
+    use super::*;
+    use crate::node_clock::forced_refresh;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_requested_refresh_reaches_every_node_clock_of_the_process_before_it_is_acknowledged()
+    {
+        let remote = backend_clock();
+        let backend = Arc::new(FakeBackend::new(Arc::clone(&remote)));
+        let first = Arc::new(NodeClock::sync(local_clock(), &*backend).await.unwrap());
+        let second = Arc::new(NodeClock::sync(local_clock(), &*backend).await.unwrap());
+        for clock in [&first, &second] {
+            let (clock, backend) = (Arc::clone(clock), Arc::clone(&backend));
+            tokio::spawn(async move {
+                clock.follow(&*backend, BACKEND_TIME_REFRESH_INTERVAL).await;
+            });
+        }
+        tokio::task::yield_now().await;
+        remote.advance(Duration::from_secs(60)).unwrap();
+
+        let requested = forced_refresh::request();
+        while forced_refresh::refreshed() < requested {
+            tokio::task::yield_now().await;
+        }
+
+        let moved = ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD) + 60_000_000);
+        assert_eq!(
+            (first.backend_now(), second.backend_now()),
+            (Ok(moved), Ok(moved)),
+            "both clocks read Backend time again by the time the request is acknowledged"
+        );
+    }
+}
