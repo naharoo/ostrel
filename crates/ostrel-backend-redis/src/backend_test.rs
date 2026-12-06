@@ -1187,6 +1187,58 @@ async fn the_calls_of_an_op_waiting_are_listed_from_their_index_and_one_written_
 }
 
 #[tokio::test]
+async fn listing_the_waiting_calls_of_an_op_forgets_the_index_entries_of_calls_that_are_gone() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let kept = waiting_call(&redis, &backend).await;
+    let lost = waiting_call(&redis, &backend).await;
+    let mut admin = redis.admin().await;
+    let _: i64 = admin
+        .del(format!("test:call:{}", lost.call_id))
+        .await
+        .unwrap();
+    for number in 0..250 {
+        for prefix in ["!ghost-", "~ghost-"] {
+            let _: i64 = admin
+                .zadd(WAITING_INDEX, format!("{prefix}{number:03}"), 0)
+                .await
+                .unwrap();
+        }
+    }
+    let filter = CallFilter {
+        op: Some(create()),
+        state: Some(StateFilter::Is(CallState::Waiting)),
+        ..CallFilter::default()
+    };
+
+    let listed = backend
+        .calls(
+            filter,
+            Page {
+                after: None,
+                limit: NonZeroU32::new(100).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        listed
+            .items
+            .iter()
+            .map(|summary| summary.call_id.to_string())
+            .collect::<Vec<_>>(),
+        [kept.call_id.to_string()],
+        "the call that is gone is not listed, and the ghosts around the live one do not hide it"
+    );
+    assert_eq!(
+        names_of(&scored(&redis, WAITING_INDEX).await),
+        [kept.call_id.to_string()],
+        "the listing removed every member whose call is gone"
+    );
+}
+
+#[tokio::test]
 async fn admit_stores_the_attempt_timers_of_the_policy_in_microseconds() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
