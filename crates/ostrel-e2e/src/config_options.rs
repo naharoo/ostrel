@@ -639,6 +639,7 @@ impl ConfigOptions {
             && self.op_timeout.is_none()
             && self.attempt_timeout.is_none()
             && self.max_cached_result_bytes.is_none()
+            && self.idempotency_scope.is_none()
             && self.retry.is_none()
             && self.wait_for_responder.is_none()
         {
@@ -660,9 +661,14 @@ impl ConfigOptions {
                 push_line(&mut yaml, 4, &format!("{name}: {bytes}"));
             }
         }
-        if let Some(bytes) = self.max_cached_result_bytes {
+        if self.max_cached_result_bytes.is_some() || self.idempotency_scope.is_some() {
             push_line(&mut yaml, 4, "idempotency:");
+        }
+        if let Some(bytes) = self.max_cached_result_bytes {
             push_line(&mut yaml, 6, &format!("max_cached_result_bytes: {bytes}"));
+        }
+        if let Some(scope) = &self.idempotency_scope {
+            push_line(&mut yaml, 6, &format!("scope: {}", yaml_string(scope)));
         }
         if let Some(wait) = self.wait_for_responder {
             push_line(
