@@ -2490,7 +2490,9 @@ impl Backend for FakeBackend {
                     }
                     return scripted(|source| BackendError::Ambiguous { source });
                 }
-                Some(AdmitReply::Invalid { detail }) => return Err(BackendError::Invalid { detail }),
+                Some(AdmitReply::Invalid { detail }) => {
+                    return Err(BackendError::Invalid { detail });
+                }
                 Some(AdmitReply::NoAnswer) => return future::pending().await,
                 Some(AdmitReply::Answer(admission)) => return Ok(admission),
                 Some(AdmitReply::After { delay, then }) => {

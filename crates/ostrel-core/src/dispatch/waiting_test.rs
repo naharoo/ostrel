@@ -164,7 +164,8 @@ async fn a_wait_that_a_group_ends_dispatches_the_call_and_removes_the_wait() {
 }
 
 #[tokio::test]
-async fn a_wait_whose_group_leaves_between_the_reapers_two_reads_is_dispatched_on_the_membership_the_reaper_read() {
+async fn a_wait_whose_group_leaves_between_the_reapers_two_reads_is_dispatched_on_the_membership_the_reaper_read()
+ {
     let (fixture, _) = patient(PATIENT).await;
     waiting(&fixture).await;
     let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");

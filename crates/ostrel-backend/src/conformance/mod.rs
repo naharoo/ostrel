@@ -227,11 +227,11 @@ pub use quotas::{
     f20_a_concurrency_slot_of_a_missing_or_terminal_call_is_pruned_and_never_released_by_time,
     f21_a_throttled_admit_writes_nothing_and_a_later_refusal_leaves_the_earlier_quotas_unconsumed,
     f23_a_dedup_attach_consumes_rate_and_not_concurrency,
-    f199_a_keyed_call_refused_by_a_full_concurrency_key_writes_no_call_no_record_and_no_answer,
     f146_a_rate_quota_follows_gcra_exactly_at_the_burst_and_the_steady_rate,
     f147_admit_rejects_quota_terms_it_cannot_enforce,
     f148_a_lost_answer_never_consumes_a_quota_twice,
     f149_sweep_deletes_the_rate_state_that_cannot_throttle_any_more,
+    f199_a_keyed_call_refused_by_a_full_concurrency_key_writes_no_call_no_record_and_no_answer,
 };
 pub use resolution::{
     f40_a_resolution_whose_target_has_moved_on_is_stale,

@@ -10,8 +10,8 @@ mod waiting;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Resolve, ResolveReason,
-    ResolveTarget, Target, Transition,
+    CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Resolve,
+    ResolveReason, ResolveTarget, Target, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::HousekeepingConfig;

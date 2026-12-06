@@ -552,9 +552,15 @@ proptest! {
 #[derive(Debug, Clone)]
 enum RateStep {
     /// A call arrives `gap` microseconds after the latest arrival, or before it when the gap is negative.
-    Reserve { gap: i64 },
-    Release { which: usize },
-    Settle { which: usize },
+    Reserve {
+        gap: i64,
+    },
+    Release {
+        which: usize,
+    },
+    Settle {
+        which: usize,
+    },
 }
 
 fn rate_step() -> impl Strategy<Value = RateStep> {
@@ -656,12 +662,18 @@ fn a_call_arriving_before_one_the_ledger_has_seen_is_decided_as_arriving_with_it
 }
 
 #[test]
-fn a_call_whose_admission_is_in_flight_when_its_deadline_passes_gives_back_what_it_took_when_it_is_throttled() {
+fn a_call_whose_admission_is_in_flight_when_its_deadline_passes_gives_back_what_it_took_when_it_is_throttled()
+ {
     let demand = [rate_demand("limited", 0.1, 100)];
     let mut ledger = LocalLedger::default();
     let first = CallId::generate();
     ledger
-        .reserve(&demand, first, at(1_000 * SECOND), at(1_000 * SECOND + SECOND / 2))
+        .reserve(
+            &demand,
+            first,
+            at(1_000 * SECOND),
+            at(1_000 * SECOND + SECOND / 2),
+        )
         .unwrap();
     reserve(&mut ledger, &demand, CallId::generate(), at(1_001 * SECOND)).unwrap();
 
@@ -698,7 +710,10 @@ fn a_rate_key_whose_arrival_time_has_passed_is_forgotten_and_one_still_ahead_is_
 
     let mut kept: Vec<_> = ledger.rates.keys().copied().collect();
     kept.sort_unstable();
-    let mut expected = vec![quota_key_hash("busy", "acme"), quota_key_hash("next", "acme")];
+    let mut expected = vec![
+        quota_key_hash("busy", "acme"),
+        quota_key_hash("next", "acme"),
+    ];
     expected.sort_unstable();
     assert_eq!(kept, expected);
 }
@@ -984,7 +999,8 @@ async fn a_slot_is_held_while_the_call_runs_and_the_call_past_the_limit_is_throt
 }
 
 #[tokio::test]
-async fn the_slots_of_calls_that_ended_are_forgotten_by_the_next_admission_after_the_node_count_refresh_whatever_their_limit() {
+async fn the_slots_of_calls_that_ended_are_forgotten_by_the_next_admission_after_the_node_count_refresh_whatever_their_limit()
+ {
     let node = node_of_a_cluster_of(1).await;
     let mut ended = Vec::new();
     for client in 0..30 {
@@ -995,7 +1011,11 @@ async fn the_slots_of_calls_that_ended_are_forgotten_by_the_next_admission_after
         ended.push(call_id);
     }
     let live = [local_slots("per-client", "client-live", 5)];
-    let Ok(Admission::Admitted { call_id: still_running, .. }) = admit(&node, &live).await else {
+    let Ok(Admission::Admitted {
+        call_id: still_running,
+        ..
+    }) = admit(&node, &live).await
+    else {
         panic!("the live client's call is admitted");
     };
     for call_id in &ended {
@@ -1016,7 +1036,8 @@ async fn the_slots_of_calls_that_ended_are_forgotten_by_the_next_admission_after
 }
 
 #[tokio::test]
-async fn an_admission_dropped_before_the_backend_answered_keeps_its_slot_only_until_its_deadline_has_passed() {
+async fn an_admission_dropped_before_the_backend_answered_keeps_its_slot_only_until_its_deadline_has_passed()
+ {
     let node = node_of_a_cluster_of(1).await;
     let quotas = [local_slots("per-client", "orders-app", 1)];
     let (gate, held) = held_admit(AdmitReply::Apply);
@@ -1152,7 +1173,10 @@ async fn a_call_the_backend_proves_it_never_admitted_gives_back_its_rate() {
     let next = admit(&node, &quotas).await;
 
     assert!(
-        matches!(failed, Err(LocalAdmitError::Backend(BackendError::NotExecuted { .. }))),
+        matches!(
+            failed,
+            Err(LocalAdmitError::Backend(BackendError::NotExecuted { .. }))
+        ),
         "{failed:?}"
     );
     assert!(admitted(&next), "{next:?}");
@@ -1169,7 +1193,10 @@ async fn a_call_whose_admission_may_have_run_keeps_its_rate() {
     let next = admit(&node, &quotas).await;
 
     assert!(
-        matches!(ambiguous, Err(LocalAdmitError::Backend(BackendError::Ambiguous { .. }))),
+        matches!(
+            ambiguous,
+            Err(LocalAdmitError::Backend(BackendError::Ambiguous { .. }))
+        ),
         "{ambiguous:?}"
     );
     assert_eq!(
@@ -1239,7 +1266,10 @@ async fn a_call_the_backend_proves_it_never_admitted_gives_back_what_the_local_q
     let next = admit(&node, &quotas).await;
 
     assert!(
-        matches!(failed, Err(LocalAdmitError::Backend(BackendError::NotExecuted { .. }))),
+        matches!(
+            failed,
+            Err(LocalAdmitError::Backend(BackendError::NotExecuted { .. }))
+        ),
         "{failed:?}"
     );
     assert!(admitted(&next), "{next:?}");
@@ -1256,7 +1286,10 @@ async fn a_call_whose_admission_may_have_run_keeps_its_slot() {
     let next = admit(&node, &quotas).await;
 
     assert!(
-        matches!(ambiguous, Err(LocalAdmitError::Backend(BackendError::Ambiguous { .. }))),
+        matches!(
+            ambiguous,
+            Err(LocalAdmitError::Backend(BackendError::Ambiguous { .. }))
+        ),
         "{ambiguous:?}"
     );
     assert_eq!(
@@ -1399,7 +1432,10 @@ async fn a_call_resent_after_an_answer_that_was_lost_takes_its_local_rate_once()
     let one_too_many = admit(&node, &quotas).await;
 
     assert!(
-        matches!(lost, Err(LocalAdmitError::Backend(BackendError::Ambiguous { .. }))),
+        matches!(
+            lost,
+            Err(LocalAdmitError::Backend(BackendError::Ambiguous { .. }))
+        ),
         "{lost:?}"
     );
     assert_eq!(

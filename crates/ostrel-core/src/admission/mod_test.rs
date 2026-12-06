@@ -164,7 +164,8 @@ async fn wait_ends_by_each_reading(fixture: &Fixture) -> (DispatchableCall, Disp
 }
 
 #[tokio::test]
-async fn the_node_and_the_reaper_end_a_wait_at_one_instant_whatever_fraction_of_a_millisecond_the_caller_asked() {
+async fn the_node_and_the_reaper_end_a_wait_at_one_instant_whatever_fraction_of_a_millisecond_the_caller_asked()
+ {
     let mut fixture = fixture().await;
     fixture.request.op = "acme.orders.v1.Orders/Patient".to_owned();
     fixture.request.options.timeout = Some(fractional(10, 500_000));
@@ -1414,11 +1415,14 @@ async fn a_call_of_an_op_that_reads_its_key_from_the_header_claims_the_key_the_c
 }
 
 #[tokio::test]
-async fn a_backend_that_finds_the_admission_invalid_ends_the_call_internal_and_shows_the_caller_nothing() {
+async fn a_backend_that_finds_the_admission_invalid_ends_the_call_internal_and_shows_the_caller_nothing()
+ {
     let fixture = fixture().await;
-    fixture.backend.script_admits([crate::test_backend::AdmitReply::Invalid {
-        detail: "the record of call 1 names revision 0".to_owned(),
-    }]);
+    fixture
+        .backend
+        .script_admits([crate::test_backend::AdmitReply::Invalid {
+            detail: "the record of call 1 names revision 0".to_owned(),
+        }]);
 
     let outcome = pipeline(&fixture)
         .admit(fixture.request.clone())
