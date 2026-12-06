@@ -115,7 +115,8 @@ pub enum AdmitFailure {
 
 /// Admits the call, retrying with the same `call_id` while the budget allows. A policy that retries `THROTTLED`
 /// waits out the quota's `retry_after`, and one that retries `UNAVAILABLE` keeps trying until the deadline;
-/// both wait at least the backoff floor between tries and stop before a wait would end past the deadline.
+/// both wait at least the backoff floor between tries and stop before a wait would leave a try less than
+/// [`ADMIT_TRY_FLOOR`] before the deadline.
 pub async fn admit_with_retries(
     backend: &dyn Backend,
     call: &NewCall,
@@ -164,7 +165,7 @@ where
             Ok(Ok(Admission::Throttled { quota, retry_after })) => {
                 let wait = backoff(&call.call_id, tries).max(retry_after);
                 let waited_out = until_deadline.saturating_sub(started.elapsed());
-                if !budget.retry_on.throttled || wait >= waited_out {
+                if !budget.retry_on.throttled || !leaves_time_for_a_try(wait, waited_out) {
                     return Err(AdmitFailure::Throttled { quota, retry_after });
                 }
                 tracing::debug!(
@@ -191,7 +192,7 @@ where
                     break;
                 }
                 let wait = backoff(&call.call_id, tries);
-                if wait >= until_deadline.saturating_sub(started.elapsed()) {
+                if !leaves_time_for_a_try(wait, until_deadline.saturating_sub(started.elapsed())) {
                     break;
                 }
                 wait
@@ -205,6 +206,11 @@ where
     } else {
         Err(AdmitFailure::Ambiguous)
     }
+}
+
+/// Whether a wait of `wait` leaves, of the `left` time, the least a try needs to be answered.
+fn leaves_time_for_a_try(wait: Duration, left: Duration) -> bool {
+    left.saturating_sub(wait) >= ADMIT_TRY_FLOOR
 }
 
 /// How long the node waits before the try after `tries` tries: bounded exponential backoff whose window
