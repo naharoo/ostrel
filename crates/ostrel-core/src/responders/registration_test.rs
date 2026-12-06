@@ -530,6 +530,21 @@ async fn an_op_the_responder_may_not_serve_refuses_the_whole_registration() {
     );
 }
 
+#[test]
+fn a_reg_id_another_client_holds_is_refused_as_a_permission_denied_that_says_why() {
+    let reg_id = RegId::generate();
+
+    let refused = RegisterRefused::RegIdTaken { reg_id };
+
+    assert_eq!(refused.reason(), RejectReason::PermissionDenied);
+    assert_eq!(
+        refused.violations(),
+        vec![format!(
+            "registration {reg_id} is live and belongs to another client or defines another group or other ops, and only its owner re-binds it as it was defined"
+        )]
+    );
+}
+
 #[tokio::test]
 async fn a_responder_the_cluster_default_denies_may_serve_nothing() {
     let fixture = fixture().await;

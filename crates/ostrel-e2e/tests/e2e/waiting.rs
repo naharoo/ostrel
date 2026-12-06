@@ -135,7 +135,7 @@ async fn ending<Out>(
     bounded("the call ending", GRACE, final_of(stream)).await?
 }
 
-async fn until_in(
+pub(crate) async fn until_in(
     cluster: &Cluster,
     node: usize,
     call_id: CallId,

@@ -708,6 +708,35 @@ fn the_wait_a_scenario_sets_is_the_op_policy_default_of_the_config() {
 }
 
 #[test]
+fn the_group_limit_a_scenario_sets_is_the_op_policy_default_of_the_config() {
+    let unset = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+    let options = ConfigOptions {
+        group_max_in_flight: Some(1),
+        ..ConfigOptions::default()
+    };
+
+    let set = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(unset.group_max_in_flight, None);
+    assert_eq!(set.group_max_in_flight, Some(1));
+}
+
+#[test]
+fn a_group_limit_of_zero_makes_no_cluster() {
+    let options = ConfigOptions {
+        group_max_in_flight: Some(0),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroGroupLimit)
+    );
+}
+
+#[test]
 fn a_cluster_with_no_retry_sets_none_of_its_policy_fields() {
     let policy = rendered(ConfigOptions::default(), Timing::default())
         .defaults

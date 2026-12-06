@@ -524,6 +524,182 @@ async fn a_resume_rebinds_the_registration_to_the_new_session_and_node() {
     assert_eq!(resumed_held.count(), 1);
 }
 
+/// A node where `orders-app` registered `CREATE` on `session-1`.
+async fn registered_by_the_owner() -> (Fixture, Registered) {
+    let owner = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&owner, |sessions| {
+        sessions
+            .register(&owner.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    (owner, registered)
+}
+
+/// A Session of another client than the one that owns the registration.
+fn stranger() -> ResponderInstance {
+    instance("session-2", "billing-app")
+}
+
+fn resume_of(reg_id: RegId, request: RegistrationRequest) -> ResumeRequest {
+    ResumeRequest {
+        registrations: vec![RegistrationRequest {
+            reg_id: Some(reg_id.to_string()),
+            ..request
+        }],
+        in_flight: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_resume_that_names_another_clients_registration_is_refused_and_the_owner_keeps_it() {
+    let (fixture, registered) = registered_by_the_owner().await;
+    let before = fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds it");
+    let mut held = SessionRegistrations::default();
+
+    let resumed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &stranger(),
+                &mut held,
+                resume_of(registered.reg_id, request(&[CREATE])),
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+
+    assert_eq!(
+        resumed.registrations,
+        vec![Err(RegisterRefused::RegIdTaken {
+            reg_id: registered.reg_id
+        })]
+    );
+    assert_eq!(held.count(), 0, "the stranger's Session holds nothing");
+    assert_eq!(
+        fixture.backend.registration(&registered.reg_id),
+        Some(before),
+        "the registration is as the owner left it"
+    );
+}
+
+#[tokio::test]
+async fn a_register_that_names_another_clients_reg_id_is_refused_the_same_way() {
+    let (fixture, registered) = registered_by_the_owner().await;
+    let mut held = SessionRegistrations::default();
+
+    let refused = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(
+                &stranger(),
+                &mut held,
+                RegistrationRequest {
+                    reg_id: Some(registered.reg_id.to_string()),
+                    ..request(&[CREATE])
+                },
+            )
+            .await
+            .expect_err("the reg_id belongs to another client")
+    });
+
+    assert!(
+        matches!(
+            &refused,
+            RegisterError::Refused(RegisterRefused::RegIdTaken { reg_id })
+                if *reg_id == registered.reg_id
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_foreign_registration_in_a_resume_does_not_keep_the_registrations_after_it_from_being_re_bound()
+ {
+    let (fixture, registered) = registered_by_the_owner().await;
+    let mut held = SessionRegistrations::default();
+
+    let resumed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &stranger(),
+                &mut held,
+                ResumeRequest {
+                    registrations: vec![
+                        RegistrationRequest {
+                            reg_id: Some(registered.reg_id.to_string()),
+                            ..request(&[CREATE])
+                        },
+                        request(&[LOOKUP]),
+                    ],
+                    in_flight: Vec::new(),
+                },
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+
+    assert_eq!(
+        resumed.registrations[0],
+        Err(RegisterRefused::RegIdTaken {
+            reg_id: registered.reg_id
+        })
+    );
+    assert!(resumed.registrations[1].is_ok());
+    assert_eq!(held.count(), 1);
+}
+
+#[tokio::test]
+async fn the_owner_still_re_binds_its_registration_after_a_foreign_resume_was_refused() {
+    let (fixture, registered) = registered_by_the_owner().await;
+    let mut stranger_held = SessionRegistrations::default();
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &stranger(),
+                &mut stranger_held,
+                resume_of(registered.reg_id, request(&[CREATE])),
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+    let owner_again = instance("session-3", "orders-app");
+    let mut held = SessionRegistrations::default();
+
+    let resumed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &owner_again,
+                &mut held,
+                resume_of(registered.reg_id, request(&[CREATE])),
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+
+    assert_eq!(
+        resumed.registrations.len(),
+        1,
+        "one answer for the one registration"
+    );
+    assert_eq!(
+        resumed.registrations[0]
+            .as_ref()
+            .expect("the owner's registration is re-bound")
+            .reg_id,
+        registered.reg_id
+    );
+    let (stored, _, _) = fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds it");
+    assert_eq!(stored.session_id, owner_again.session_id);
+    assert_eq!(stored.client_id, "orders-app");
+}
+
 #[tokio::test]
 async fn a_resume_refuses_one_registration_without_refusing_the_others() {
     let fixture = fixture().await;

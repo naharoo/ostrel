@@ -69,6 +69,8 @@ pub enum OptionsError {
     },
     #[error("the interval `{name}` is zero")]
     ZeroInterval { name: &'static str },
+    #[error("a group limit of zero lets no attempt run, which the Backend refuses as invalid")]
+    ZeroGroupLimit,
     #[error("a retry that allows no attempt makes no call at all")]
     RetryWithoutAttempts,
     #[error("a cluster that retries throttled calls names them in the retry it already has")]
@@ -385,6 +387,9 @@ pub struct ConfigOptions {
     /// How long a call waits for a responder where no group is usable, for every op that sets none. Unset
     /// leaves the config's own, which waits for nothing.
     pub wait_for_responder: Option<Duration>,
+    /// How many attempts of one op run at once in one group, for every op that sets none. Unset leaves the
+    /// config's own, which is no limit.
+    pub group_max_in_flight: Option<u32>,
     /// Whether every op that sets no `retry_on` retries a `THROTTLED` admission until its call's deadline.
     /// It cannot be set beside `retry`, which has its own `retry` block.
     pub retry_throttled: bool,
@@ -407,6 +412,7 @@ impl Default for ConfigOptions {
             idempotency_scope: None,
             retry: None,
             wait_for_responder: None,
+            group_max_in_flight: None,
             retry_throttled: false,
         }
     }
@@ -433,6 +439,9 @@ impl ConfigOptions {
             if bytes == Some(0) {
                 return Err(OptionsError::ZeroLimit { limit });
             }
+        }
+        if self.group_max_in_flight == Some(0) {
+            return Err(OptionsError::ZeroGroupLimit);
         }
         if self.op_timeout == Some(Duration::ZERO) {
             return Err(OptionsError::ZeroInterval { name: "op_timeout" });
@@ -651,6 +660,7 @@ impl ConfigOptions {
             && self.idempotency_scope.is_none()
             && self.retry.is_none()
             && self.wait_for_responder.is_none()
+            && self.group_max_in_flight.is_none()
             && !self.retry_throttled
         {
             return String::new();
@@ -686,6 +696,9 @@ impl ConfigOptions {
                 4,
                 &format!("wait_for_responder: {}ms", wait.as_millis()),
             );
+        }
+        if let Some(limit) = self.group_max_in_flight {
+            push_line(&mut yaml, 4, &format!("group_max_in_flight: {limit}"));
         }
         if let Some(retry) = &self.retry {
             retry.lines(&mut yaml);

@@ -1813,6 +1813,54 @@ async fn the_fake_refuses_a_live_registration_redefined_with_another_group_or_ot
 }
 
 #[tokio::test]
+async fn the_fake_refuses_another_clients_rebind_of_a_live_registration_and_changes_nothing() {
+    let backend = FakeBackend::new(backend_clock());
+    let reg_id = RegId::generate();
+    let owners = session_id();
+    let strangers = SessionId::try_from("session-2").unwrap();
+    backend
+        .register(registration(reg_id, &owners, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+    let before = backend.registration(&reg_id).unwrap();
+    let taken = Registration {
+        client_id: "billing-app".to_owned(),
+        ..registration(reg_id, &strangers, "eu", vec![create()], 8)
+    };
+
+    let refused = backend.register(taken).await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Conflict { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(backend.registration(&reg_id), Some(before));
+}
+
+#[tokio::test]
+async fn the_fake_gives_a_registration_whose_lease_has_ended_to_whichever_client_registers_it() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(clock.clone());
+    let reg_id = RegId::generate();
+    let owners = session_id();
+    let strangers = SessionId::try_from("session-2").unwrap();
+    backend
+        .register(registration(reg_id, &owners, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+    clock.advance(LEASE_TTL).unwrap();
+    let taken = Registration {
+        client_id: "billing-app".to_owned(),
+        ..registration(reg_id, &strangers, "eu", vec![create()], 8)
+    };
+
+    backend.register(taken.clone()).await.unwrap();
+
+    let (stored, _, _) = backend.registration(&reg_id).unwrap();
+    assert_eq!(stored, taken);
+}
+
+#[tokio::test]
 async fn the_fake_refuses_a_registration_without_ops_or_with_a_repeated_op() {
     let backend = FakeBackend::new(backend_clock());
     let session = session_id();

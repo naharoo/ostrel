@@ -9,6 +9,7 @@ mod auth;
 mod calls;
 mod cancel;
 mod cancel_reason;
+mod capacity;
 mod chaos;
 mod clock;
 mod cluster_deaths;

@@ -4,9 +4,9 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream, hello};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptRef, GrantInvocations, Register, RegisterFailed, Registered, RejectReason as WireReason,
-    Result as WireResult, SessionClientFrame, SessionServerFrame, Welcome, result as wire_result,
-    session_client_frame, session_server_frame,
+    AttemptRef, GrantInvocations, Heartbeat, Register, RegisterFailed, Registered,
+    RejectReason as WireReason, Result as WireResult, Resume, SessionClientFrame,
+    SessionServerFrame, Welcome, result as wire_result, session_client_frame, session_server_frame,
 };
 use ostrel_sdk::{CallHandle, Client};
 use ostrel_testkit::billing_contract::{self, Invoices, pb as billing};
@@ -46,6 +46,67 @@ pub(crate) async fn open_with_welcome(
         return Err(format!("the session was answered {answered:?}, not welcomed").into());
     };
     Ok((session, welcome))
+}
+
+/// Opens a Session that asks to resume `registrations` of the Session `previous_session_id`, and answers the
+/// Welcome. The answers to the registrations follow it.
+pub(crate) async fn open_resuming(
+    raw: &RawClient,
+    previous_session_id: &str,
+    registrations: Vec<Register>,
+) -> Result<(Session, Welcome), Box<dyn std::error::Error>> {
+    let mut session = raw.session();
+    let mut opening = hello();
+    if let Some(session_client_frame::Frame::Hello(hello)) = &mut opening.frame {
+        hello.resume = Some(Resume {
+            previous_session_id: previous_session_id.to_owned(),
+            registrations,
+            in_flight: Vec::new(),
+        });
+    }
+    session.send(opening).await?;
+    let answered = next_frame(&mut session).await?;
+    let session_server_frame::Frame::Welcome(welcome) = answered else {
+        return Err(format!("the session was answered {answered:?}, not welcomed").into());
+    };
+    Ok((session, welcome))
+}
+
+/// Sends a heartbeat that reports no attempt and answers the frames the node wrote before it acknowledged it:
+/// the node serves one Session's frames in order, so everything the frames before the heartbeat made it write
+/// is among them.
+pub(crate) async fn heartbeat_acked(
+    session: &mut Session,
+) -> Result<Vec<session_server_frame::Frame>, Box<dyn std::error::Error>> {
+    session
+        .send(frame(session_client_frame::Frame::Heartbeat(
+            Heartbeat::default(),
+        )))
+        .await?;
+    let mut before = Vec::new();
+    loop {
+        match session.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(session_server_frame::Frame::HeartbeatAck(_)) => return Ok(before),
+            Some(other) => before.push(other),
+            None => return Err("the session ended".into()),
+        }
+    }
+}
+
+pub(crate) async fn grant_credits(
+    session: &mut Session,
+    reg_id: &str,
+    n: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    session
+        .send(frame(session_client_frame::Frame::Grant(
+            GrantInvocations {
+                reg_id: reg_id.to_owned(),
+                n,
+            },
+        )))
+        .await?;
+    Ok(())
 }
 
 pub(crate) fn billing_registration(reg_ref: &str, group: &str) -> Register {
