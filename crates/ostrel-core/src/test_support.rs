@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
-use futures_core::Stream as _;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits, ClientIdentity};
 use ostrel_auth::client::{

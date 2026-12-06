@@ -51,7 +51,7 @@ use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
     AuthenticateSession, ClaimInvocations, CompleteAttempt, Deregister as DeregisterUseCase,
     NameInstance, RebindAttempts, Register as RegisterUseCase, RenewRegistrations,
-    RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session,
+    RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
 };
 use crate::gateway::use_cases::CallUseCases;
 use crate::oauth::test_support::{NOW, at, client_auth};

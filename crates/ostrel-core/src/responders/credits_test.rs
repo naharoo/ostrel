@@ -352,5 +352,8 @@ fn a_session_holds_an_attempt_from_its_claim_until_it_ends_and_never_one_it_did_
     assert!(held.holds_attempt(&claimed));
     assert!(!held.holds_attempt(&other));
     assert!(held.ended(&claimed));
-    assert!(!held.holds_attempt(&claimed), "an ended attempt is not held");
+    assert!(
+        !held.holds_attempt(&claimed),
+        "an ended attempt is not held"
+    );
 }

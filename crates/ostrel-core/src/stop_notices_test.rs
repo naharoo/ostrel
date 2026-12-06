@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use ostrel_backend::Backend as _;
 use ostrel_backend::types::{Channel, Event};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId};
 use tokio::task::JoinHandle;

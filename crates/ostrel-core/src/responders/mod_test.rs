@@ -1680,7 +1680,11 @@ async fn a_stop_of_an_attempt_the_session_holds_is_reported_with_the_backends_re
 
     let told = with_sessions!(&running.fixture, |sessions| {
         sessions
-            .stopped_attempt(&running.fixture.instance, &mut running.held, &notice.attempt)
+            .stopped_attempt(
+                &running.fixture.instance,
+                &mut running.held,
+                &notice.attempt,
+            )
             .await
             .expect("the attempt is read")
     });
@@ -1698,7 +1702,7 @@ async fn a_stop_of_an_attempt_the_session_holds_is_reported_with_the_backends_re
 
 #[tokio::test]
 async fn a_stop_of_an_attempt_another_session_holds_reads_nothing_and_tells_nothing() {
-    let mut running = running().await;
+    let running = running().await;
     cancel_the_call(&running).await;
     let mut elsewhere = SessionRegistrations::default();
     running.fixture.backend.take_calls();
@@ -1720,7 +1724,11 @@ async fn a_stop_notice_for_an_attempt_the_backend_finds_running_tells_nothing() 
 
     let told = with_sessions!(&running.fixture, |sessions| {
         sessions
-            .stopped_attempt(&running.fixture.instance, &mut running.held, &running.attempt)
+            .stopped_attempt(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+            )
             .await
             .expect("the attempt is read")
     });
@@ -1729,7 +1737,8 @@ async fn a_stop_notice_for_an_attempt_the_backend_finds_running_tells_nothing() 
 }
 
 #[tokio::test]
-async fn a_stop_of_an_attempt_that_already_ended_tells_the_session_it_is_gone_and_frees_its_capacity() {
+async fn a_stop_of_an_attempt_that_already_ended_tells_the_session_it_is_gone_and_frees_its_capacity()
+ {
     let mut running = running().await;
     let gone = AttemptRef {
         call_id: CallId::generate(),
@@ -1760,7 +1769,11 @@ async fn a_stop_the_backend_could_not_be_asked_about_is_reported_as_its_error() 
 
     let refused = with_sessions!(&running.fixture, |sessions| {
         sessions
-            .stopped_attempt(&running.fixture.instance, &mut running.held, &running.attempt)
+            .stopped_attempt(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+            )
             .await
             .expect_err("the Backend refused the read")
     });

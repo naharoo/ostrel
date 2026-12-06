@@ -38,6 +38,7 @@ use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
 use ostrel_core::sdk_support::SupportWindow;
+use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::Drain;
@@ -345,6 +346,18 @@ async fn run(
                 () = waking => {}
             }
         });
+        let stops = StopNotices::new();
+        if backend.capabilities().notifications {
+            let following = stops.clone();
+            let retry_after = config.housekeeping.poll_interval.as_duration();
+            let stop = ports.signal();
+            ports.run(async move {
+                tokio::select! {
+                    () = follow_stops(backend, node_id, &following, retry_after) => {}
+                    () = stop => {}
+                }
+            });
+        }
         let calls = use_cases::call_use_cases(use_cases::CallParts {
             admission,
             attachments,
@@ -369,6 +382,7 @@ async fn run(
                 node_id,
                 keepalive_interval: config.housekeeping.invoke_keepalive_interval.as_duration(),
                 claim_interval: config.housekeeping.poll_interval.as_duration(),
+                stops: stops.clone(),
             };
             let stop = ports.signal();
             ports.run(serving(

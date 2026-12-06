@@ -5,6 +5,7 @@ use ostrel_core::responders::{
     RegisterError, RegisterRefused, Registered, RegistrationError, RegistrationRequest,
     ReportedResult, ResultAck, Unauthenticated,
 };
+use ostrel_core::stop_notices::StopInbox;
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
@@ -96,6 +97,7 @@ async fn write(
 enum Woke {
     Drained,
     ClaimDue,
+    Stopped(AttemptRef),
     Asked(Option<Result<Box<wire::SessionClientFrame>, Status>>),
 }
 
@@ -114,6 +116,7 @@ async fn exchange(
     );
     claims.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut drain = service.drain.clone();
+    let mut stops = service.stops.listen();
     let mut draining_responder = false;
     loop {
         if let Err(unauthenticated) = session.instance.token.check(service.authentication.now()) {
@@ -122,10 +125,12 @@ async fn exchange(
         let woke = tokio::select! {
             () = drain.drained() => Woke::Drained,
             _ = claims.tick() => Woke::ClaimDue,
+            stopped = next_stop(&mut stops) => Woke::Stopped(stopped),
             frame = next_frame(&mut frames) => Woke::Asked(frame.map(|read| read.map(Box::new))),
         };
         let step = match woke {
             Woke::Drained => return sink.end_with(go_away()).await,
+            Woke::Stopped(attempt) => stopped(service, session, attempt, sink).await,
             Woke::ClaimDue if draining_responder => Step::Go(session),
             Woke::ClaimDue => claim_due(service, session, sink).await,
             Woke::Asked(None) => return,
@@ -156,6 +161,35 @@ async fn exchange(
         match step {
             Step::Go(next) => session = next,
             Step::Over => return,
+        }
+    }
+}
+
+/// The attempt of the next cancel the node's listener published. It stays pending once the node publishes
+/// none, which only a node that is shutting down does.
+async fn next_stop(stops: &mut StopInbox) -> AttemptRef {
+    match stops.next().await {
+        Some(notice) => notice.attempt,
+        None => std::future::pending().await,
+    }
+}
+
+/// Tells the responder of an attempt this Session holds that the node stopped it, in the frame a heartbeat is
+/// answered with, without waiting for the heartbeat. A cancel for an attempt another Session holds, or one the
+/// node could not read, sends nothing: the heartbeat answers it.
+async fn stopped(
+    service: &GatewayService,
+    session: Session,
+    attempt: AttemptRef,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    let (session, told) = (service.responders.stopped)(session, attempt).await;
+    match told {
+        Ok(Some(state)) => write(sink, vec![heartbeat_ack(&[], &[state])], session).await,
+        Ok(None) => Step::Go(session),
+        Err(error) => {
+            tracing::warn!(reason = %error, "the cancel of an attempt could not be read; its heartbeat answers it");
+            Step::Go(session)
         }
     }
 }

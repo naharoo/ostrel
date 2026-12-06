@@ -1,6 +1,5 @@
 //! A party waiting on a call is woken when the call changes, instead of at its next poll.
 
-use futures_core::Stream as _;
 use ostrel_backend::Backend;
 use ostrel_backend::types::{Channel, Event, EventStream};
 use ostrel_proto::identifiers::CallId;

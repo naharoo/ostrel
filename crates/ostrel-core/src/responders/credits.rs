@@ -123,6 +123,13 @@ impl SessionRegistrations {
         Ok(())
     }
 
+    /// Whether the Session claimed the attempt and has not seen it end.
+    pub fn holds_attempt(&self, attempt: &AttemptRef) -> bool {
+        self.held
+            .values()
+            .any(|held| held.in_flight.contains(attempt))
+    }
+
     /// Frees the capacity an ended attempt held, without returning its credit: a responder grants again as
     /// its handlers finish. Whether the Session was holding the attempt.
     pub fn ended(&mut self, attempt: &AttemptRef) -> bool {

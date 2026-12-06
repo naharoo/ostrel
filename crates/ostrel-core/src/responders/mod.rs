@@ -420,6 +420,26 @@ impl<'a> ResponderSessions<'a> {
         Ok(states)
     }
 
+    /// What a Session that holds `attempt` is told after the Backend stopped it: the stop it records, or that
+    /// the attempt ended. `None` when the Session does not hold the attempt, which is read nowhere, and when the
+    /// Backend finds it running, which a late notice of a stop that no longer stands says.
+    pub async fn stopped_attempt(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        attempt: &AttemptRef,
+    ) -> Result<Option<(AttemptRef, AttemptState)>, BackendError> {
+        if !held.holds_attempt(attempt) {
+            return Ok(None);
+        }
+        let states = self
+            .rebind_attempts(instance, held, std::slice::from_ref(attempt))
+            .await?;
+        Ok(states
+            .into_iter()
+            .find(|(_, state)| !matches!(state, AttemptState::Running)))
+    }
+
     /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each
     /// invocation claimed spends a credit and counts as in flight until its attempt ends.
     pub async fn claim(

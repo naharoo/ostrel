@@ -237,6 +237,7 @@ impl Node {
             node_id: NODE.parse()?,
             keepalive_interval: Duration::from_secs(30),
             claim_interval: Duration::from_secs(1),
+            stops: ostrel_core::stop_notices::StopNotices::new(),
         })
     }
 }
@@ -289,6 +290,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         deregister: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(())) })),
         renew: Arc::new(|session| Box::pin(async move { (session, Ok(Vec::new())) })),
         rebind: Arc::new(|session, _attempts| Box::pin(async move { (session, Ok(Vec::new())) })),
+        stopped: Arc::new(|session, _attempt| Box::pin(async move { (session, Ok(None)) })),
         claim: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(Vec::new())) })),
         complete: Arc::new(|session, _attempt, _reported| {
             Box::pin(async move { (session, Ok(())) })

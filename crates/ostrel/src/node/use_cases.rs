@@ -136,6 +136,14 @@ pub fn responder_use_cases(
                 (session, rebound)
             })
         }),
+        stopped: Arc::new(move |mut session: Session, attempt| {
+            Box::pin(async move {
+                let told = sessions
+                    .stopped_attempt(&session.instance, &mut session.registrations, &attempt)
+                    .await;
+                (session, told)
+            })
+        }),
         claim: Arc::new(move |mut session: Session, reg_id| {
             Box::pin(async move {
                 let claimed = sessions

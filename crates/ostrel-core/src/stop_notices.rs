@@ -46,7 +46,8 @@ impl StopNotices {
         }
     }
 
-    fn publish(&self, notice: StopNotice) {
+    /// Hands a notice to every inbox open now.
+    pub fn publish(&self, notice: StopNotice) {
         // No receiver means no Session is open on this node, which has nobody to tell.
         let _undelivered = self.sender.send(notice);
     }
