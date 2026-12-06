@@ -22,6 +22,7 @@ pub mod responders;
 pub mod retry_decision;
 pub mod sdk_support;
 pub mod stop_grace;
+pub mod stop_notices;
 pub mod subscriptions;
 pub mod supported_semantics;
 pub mod sweepers;

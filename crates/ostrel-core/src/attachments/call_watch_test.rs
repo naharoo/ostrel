@@ -1,0 +1,112 @@
+use std::time::Duration;
+
+use ostrel_backend::Backend as _;
+use ostrel_backend::types::{CallState, Channel, Event};
+use ostrel_proto::identifiers::CallId;
+
+use super::*;
+use crate::test_backend::{FailingMethod, FakeBackend};
+use crate::test_support::backend_clock;
+
+const BOUND: Duration = Duration::from_secs(60);
+
+fn changed(call_id: CallId) -> Event {
+    Event::CallChanged {
+        call_id,
+        state: CallState::Completed,
+    }
+}
+
+async fn is_pending(watch: &mut CallWatch) -> bool {
+    tokio::time::timeout(BOUND, watch.changed()).await.is_err()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_resolves_when_its_call_changes_and_not_before() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let mut watch = CallWatch::open(&backend, call_id).await;
+    assert!(is_pending(&mut watch).await, "nothing changed yet");
+
+    backend
+        .notify(Channel::Call(call_id), changed(call_id))
+        .await
+        .unwrap();
+
+    assert!(!is_pending(&mut watch).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_of_another_call_does_not_resolve_it() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call_id, other) = (CallId::generate(), CallId::generate());
+    let mut watch = CallWatch::open(&backend, call_id).await;
+    let _other_watch = CallWatch::open(&backend, other).await;
+
+    backend
+        .notify(Channel::Call(other), changed(other))
+        .await
+        .unwrap();
+
+    assert!(is_pending(&mut watch).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_change_resolves_it_once_whether_a_duplicate_or_out_of_order() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let mut watch = CallWatch::open(&backend, call_id).await;
+    for state in [CallState::Completed, CallState::Running, CallState::Completed] {
+        backend
+            .notify(Channel::Call(call_id), Event::CallChanged { call_id, state })
+            .await
+            .unwrap();
+    }
+
+    for _ in 0..3 {
+        assert!(!is_pending(&mut watch).await);
+    }
+    assert!(is_pending(&mut watch).await, "three changes, three wakes");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_the_backend_refused_never_resolves_and_leaves_the_call_to_its_poll() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.fail(FailingMethod::Subscribe, 1);
+    let call_id = CallId::generate();
+
+    let mut watch = CallWatch::open(&backend, call_id).await;
+
+    assert_eq!(backend.open_subscriptions(), 0);
+    assert!(is_pending(&mut watch).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_whose_subscription_ended_never_resolves_and_never_spins() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let mut watch = CallWatch::open(&backend, call_id).await;
+
+    backend.end_subscriptions();
+
+    assert!(is_pending(&mut watch).await);
+    assert!(is_pending(&mut watch).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_a_watch_closes_its_subscription_and_leaves_the_others() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let dropped = CallWatch::open(&backend, call_id).await;
+    let mut kept = CallWatch::open(&backend, call_id).await;
+    assert_eq!(backend.open_subscriptions(), 2);
+
+    drop(dropped);
+    backend
+        .notify(Channel::Call(call_id), changed(call_id))
+        .await
+        .unwrap();
+
+    assert_eq!(backend.open_subscriptions(), 1);
+    assert!(!is_pending(&mut kept).await);
+}

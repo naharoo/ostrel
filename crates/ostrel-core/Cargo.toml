@@ -14,6 +14,7 @@ test-clock = ["tokio/sync"]
 [dependencies]
 base64 = { workspace = true }
 bytes = { workspace = true }
+futures-core = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-config = { path = "../ostrel-config" }

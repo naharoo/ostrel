@@ -29,7 +29,7 @@ use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
 };
 use crate::test_support::{
-    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, orders_revision,
+    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, next_event, orders_revision,
 };
 
 fn call_id() -> CallId {
@@ -110,15 +110,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
         )
     );
     refuses!(backend, read(&stream, 0, 1));
-    refuses!(backend, subscribe(&[Channel::Contracts]));
-    refuses!(backend, unsubscribe(&[Channel::Contracts]));
-    refuses!(
-        backend,
-        notify(
-            Channel::Contracts,
-            Event::ContractsChanged { seq: Seq::ZERO }
-        )
-    );
     refuses!(backend, put_dek(WrappedDek::default()));
     refuses!(backend, dek(&DekId::generate()));
     refuses!(backend, append_audit(AuditEvent::default()));
@@ -4060,4 +4051,191 @@ async fn the_fake_answers_stale_to_a_pre_claim_failure_of_a_branch_that_is_queue
         (queued, unknown, ended),
         (Transition::Stale, Transition::Stale, Transition::Stale)
     );
+}
+
+fn contracts_changed(seq: u64) -> Event {
+    Event::ContractsChanged {
+        seq: Seq::try_from(seq).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_subscription_receives_what_is_published_on_its_channels_in_order_and_nothing_else() {
+    let backend = FakeBackend::new(backend_clock());
+    let mut events = backend
+        .subscribe(&[Channel::Contracts, Channel::Membership])
+        .await
+        .unwrap();
+    let membership = Event::MembershipChanged {
+        op: crate::test_support::op("acme.orders.v1.Orders/Create"),
+    };
+
+    backend
+        .notify(Channel::Contracts, contracts_changed(1))
+        .await
+        .unwrap();
+    backend
+        .notify(Channel::Node(NodeId::generate()), cancel_of(attempt_ref()))
+        .await
+        .unwrap();
+    backend
+        .notify(Channel::Membership, membership.clone())
+        .await
+        .unwrap();
+    backend
+        .notify(Channel::Contracts, contracts_changed(2))
+        .await
+        .unwrap();
+
+    assert_eq!(next_event(&mut events).await, Some(contracts_changed(1)));
+    assert_eq!(next_event(&mut events).await, Some(membership));
+    assert_eq!(next_event(&mut events).await, Some(contracts_changed(2)));
+}
+
+fn cancel_of(attempt: AttemptRef) -> Event {
+    Event::CancelAttempt {
+        attempt,
+        reason: "changed my mind".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn every_subscription_that_holds_a_channel_receives_its_events() {
+    let backend = FakeBackend::new(backend_clock());
+    let mut first = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+    let mut second = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    backend
+        .notify(Channel::Contracts, contracts_changed(7))
+        .await
+        .unwrap();
+
+    assert_eq!(next_event(&mut first).await, Some(contracts_changed(7)));
+    assert_eq!(next_event(&mut second).await, Some(contracts_changed(7)));
+}
+
+#[tokio::test]
+async fn a_subscription_receives_nothing_published_before_it_was_made() {
+    let backend = FakeBackend::new(backend_clock());
+    backend
+        .notify(Channel::Contracts, contracts_changed(1))
+        .await
+        .unwrap();
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    backend
+        .notify(Channel::Contracts, contracts_changed(2))
+        .await
+        .unwrap();
+
+    assert_eq!(next_event(&mut events).await, Some(contracts_changed(2)));
+}
+
+#[tokio::test]
+async fn an_unsubscribed_channel_is_no_longer_delivered_to_any_subscription() {
+    let backend = FakeBackend::new(backend_clock());
+    let mut events = backend
+        .subscribe(&[Channel::Contracts, Channel::Membership])
+        .await
+        .unwrap();
+
+    backend.unsubscribe(&[Channel::Contracts]).await.unwrap();
+    backend
+        .notify(Channel::Contracts, contracts_changed(1))
+        .await
+        .unwrap();
+    let membership = Event::MembershipChanged {
+        op: crate::test_support::op("acme.orders.v1.Orders/Create"),
+    };
+    backend
+        .notify(Channel::Membership, membership.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(next_event(&mut events).await, Some(membership));
+}
+
+#[tokio::test]
+async fn a_subscription_without_channels_and_an_unsubscribe_without_channels_are_invalid() {
+    let backend = FakeBackend::new(backend_clock());
+
+    let subscribed = backend.subscribe(&[]).await;
+    let unsubscribed = backend.unsubscribe(&[]).await;
+
+    assert!(
+        matches!(&subscribed, Err(BackendError::Invalid { detail }) if detail == "a subscription needs at least one channel"),
+        "{:?}",
+        subscribed.err()
+    );
+    assert!(
+        matches!(&unsubscribed, Err(BackendError::Invalid { detail }) if detail == "an unsubscribe needs at least one channel"),
+        "{unsubscribed:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_the_channel_does_not_carry_is_refused_and_delivered_to_no_one() {
+    let backend = FakeBackend::new(backend_clock());
+    let mut events = backend.subscribe(&[Channel::Membership]).await.unwrap();
+
+    let refused = backend
+        .notify(Channel::Membership, contracts_changed(1))
+        .await;
+
+    assert!(
+        matches!(&refused, Err(BackendError::Invalid { detail }) if detail.starts_with("channel membership does not carry ")),
+        "{refused:?}"
+    );
+    assert!(backend.published().is_empty());
+    let delivered =
+        tokio::time::timeout(Duration::from_secs(1), next_event(&mut events)).await;
+    assert!(delivered.is_err(), "nothing was delivered: {delivered:?}");
+}
+
+#[tokio::test]
+async fn a_dropped_stream_closes_its_subscription_and_ending_the_subscriptions_ends_every_stream() {
+    let backend = FakeBackend::new(backend_clock());
+    let dropped = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+    let mut kept = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    drop(dropped);
+    backend
+        .notify(Channel::Contracts, contracts_changed(1))
+        .await
+        .unwrap();
+    assert_eq!(backend.open_subscriptions(), 1);
+    assert_eq!(next_event(&mut kept).await, Some(contracts_changed(1)));
+
+    backend.end_subscriptions();
+
+    assert_eq!(next_event(&mut kept).await, None);
+    assert_eq!(backend.open_subscriptions(), 0);
+}
+
+#[tokio::test]
+async fn the_fake_fails_the_subscriptions_a_test_makes_fail_and_then_subscribes_again() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.fail(FailingMethod::Subscribe, 1);
+
+    let failed = backend.subscribe(&[Channel::Contracts]).await;
+    let subscribed = backend.subscribe(&[Channel::Contracts]).await;
+
+    assert!(matches!(failed, Err(BackendError::NotExecuted { .. })));
+    assert!(subscribed.is_ok());
+    assert_eq!(backend.open_subscriptions(), 1);
+}
+
+#[tokio::test]
+async fn a_transition_that_stops_an_attempt_reaches_the_subscription_of_the_node_holding_it() {
+    let backend = FakeBackend::new(backend_clock());
+    let node_id = NodeId::generate();
+    let mut events = backend.subscribe(&[Channel::Node(node_id)]).await.unwrap();
+    let attempt = attempt_ref();
+
+    backend
+        .notify(Channel::Node(node_id), cancel_of(attempt.clone()))
+        .await
+        .unwrap();
+
+    assert_eq!(next_event(&mut events).await, Some(cancel_of(attempt)));
 }

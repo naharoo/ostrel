@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
+use futures_core::Stream as _;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits, ClientIdentity};
 use ostrel_auth::client::{
@@ -935,4 +936,12 @@ pub(crate) fn backend_clock() -> Arc<ManualClock> {
 
 pub(crate) fn system_time(ts: Ts) -> SystemTime {
     crate::node_clock::system_time(ts)
+}
+
+/// The next event of a subscription, or `None` once the Backend ended it. A subscription with nothing to
+/// deliver stays pending, which tests bound with the clock.
+pub(crate) async fn next_event(
+    events: &mut ostrel_backend::types::EventStream,
+) -> Option<ostrel_backend::types::Event> {
+    std::future::poll_fn(|context| events.as_mut().poll_next(context)).await
 }
