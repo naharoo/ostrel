@@ -256,7 +256,8 @@ async fn run(
     let mut housekeeping = Housekeeping::new(switch, loops);
 
     let streams = Drain::new();
-    let mut ports = Switch::new();
+    readiness.satisfy(ReadinessCheck::TasksRunning);
+    let mut ports = Switch::watched_by(Arc::clone(&readiness));
     let mut ops = Switch::new();
 
     start.announce()?;

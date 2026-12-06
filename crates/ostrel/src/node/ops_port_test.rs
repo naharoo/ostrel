@@ -107,7 +107,7 @@ async fn readyz_lists_every_check_that_does_not_hold() {
     assert_eq!(answered.content_type, "application/json");
     assert_eq!(
         answered.body,
-        r#"{"failing":["backend_reachable","contracts_loaded","signing_keys_loaded","config_valid","not_draining"]}"#
+        r#"{"failing":["backend_reachable","contracts_loaded","signing_keys_loaded","config_valid","not_draining","tasks_running"]}"#
     );
 }
 

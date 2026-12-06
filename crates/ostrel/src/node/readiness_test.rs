@@ -107,6 +107,7 @@ fn every_check_is_named_for_the_condition_it_stands_for() {
             "signing_keys_loaded",
             "config_valid",
             "not_draining",
+            "tasks_running",
         ]
     );
 }
