@@ -38,9 +38,24 @@ impl Switch {
         }
     }
 
-    /// Runs `task` as part of the group.
-    pub fn run(&mut self, task: impl Future<Output = ()> + Send + 'static) {
-        drop(self.tasks.spawn(task));
+    /// Runs `task` as part of the group. A task that ends or panics before the switch is flipped is logged at
+    /// `error` with its `name` when it happens, not when the group is joined.
+    pub fn run(&mut self, name: &'static str, task: impl Future<Output = ()> + Send + 'static) {
+        let flipped = self.stop.subscribe();
+        drop(self.tasks.spawn(async move {
+            let mut running = AbortOnDrop(tokio::spawn(task));
+            match (&mut running.0).await {
+                Ok(()) if *flipped.borrow() => {}
+                Ok(()) => tracing::error!(
+                    task = name,
+                    "a task of this node ended while the node serves"
+                ),
+                Err(error) if error.is_panic() => {
+                    tracing::error!(task = name, "a task of this node panicked");
+                }
+                Err(_aborted) => {}
+            }
+        }));
     }
 
     /// Asks every task of the group to stop. They finish what they are doing; [`Switch::joined`] waits.
@@ -63,6 +78,15 @@ impl Switch {
         })
         .await
         .is_err()
+    }
+}
+
+/// A spawned task that stops with whoever waits for it.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

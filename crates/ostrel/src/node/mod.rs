@@ -262,17 +262,20 @@ async fn run(
     start.announce()?;
     let ops_listener = start.bind(Port::Ops, &config.ops.bind).await?;
     let stop = ops.signal();
-    ops.run(serving(
-        ops_listener,
-        ops_port::router(
-            Arc::clone(&readiness),
-            ops_port::Scrape {
-                metrics: Arc::clone(&metrics),
-                invalid_ops: Arc::new(|| latest.invalid_op_count()),
-            },
+    ops.run(
+        "the ops port",
+        serving(
+            ops_listener,
+            ops_port::router(
+                Arc::clone(&readiness),
+                ops_port::Scrape {
+                    metrics: Arc::clone(&metrics),
+                    invalid_ops: Arc::new(|| latest.invalid_op_count()),
+                },
+            ),
+            stop,
         ),
-        stop,
-    ));
+    );
 
     if let (Some(_client), Some(control_auth)) = (client.as_ref(), start.control(checked.control)) {
         let pipeline: &'static ContractPipeline = Box::leak(Box::new(ContractPipeline::new(
@@ -281,19 +284,22 @@ async fn run(
         )?));
         let control_listener = start.bind(Port::Control, &config.control.bind).await?;
         let stop = ports.signal();
-        ports.run(serving(
-            control_listener,
-            control_port::admin_api(
-                control_port::ContractParts {
-                    pipeline,
-                    backend,
-                    latest,
-                },
-                Arc::new(control_auth),
-                wall_clock(),
+        ports.run(
+            "the control port",
+            serving(
+                control_listener,
+                control_port::admin_api(
+                    control_port::ContractParts {
+                        pipeline,
+                        backend,
+                        latest,
+                    },
+                    Arc::new(control_auth),
+                    wall_clock(),
+                ),
+                stop,
             ),
-            stop,
-        ));
+        );
     } else {
         tracing::warn!(
             "the control port is not served: `auth.control` configures no control auth to protect it"
@@ -340,7 +346,7 @@ async fn run(
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let waking = ports.signal();
-        ports.run(async move {
+        ports.run("the wake loop", async move {
             tokio::select! {
                 () = sessions.serve_wakes(wake_queue) => {}
                 () = waking => {}
@@ -351,7 +357,7 @@ async fn run(
             let following = stops.clone();
             let retry_after = config.housekeeping.poll_interval.as_duration();
             let stop = ports.signal();
-            ports.run(async move {
+            ports.run("the stop notice follower", async move {
                 tokio::select! {
                     () = follow_stops(backend, node_id, &following, retry_after) => {}
                     () = stop => {}
@@ -385,11 +391,14 @@ async fn run(
                 stops: stops.clone(),
             };
             let stop = ports.signal();
-            ports.run(serving(
-                bound_listener,
-                data_listener(listener, service, client, config.auth.client.as_ref()),
-                stop,
-            ));
+            ports.run(
+                "a data listener",
+                serving(
+                    bound_listener,
+                    data_listener(listener, service, client, config.auth.client.as_ref()),
+                    stop,
+                ),
+            );
         }
     }
 
