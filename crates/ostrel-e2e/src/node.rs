@@ -78,7 +78,7 @@ impl Logs {
 
 /// A node process, killed when this value is dropped.
 pub struct Node {
-    child: Child,
+    child: Mutex<Child>,
     pub ports: Ports,
     pub logs: Logs,
     config_path: PathBuf,
@@ -137,7 +137,7 @@ impl Node {
             logs.collect_from(stderr);
         }
         let mut node = Self {
-            child,
+            child: Mutex::new(child),
             ports,
             logs,
             config_path,
@@ -151,7 +151,7 @@ impl Node {
         let within = GRACE * 3;
         let deadline = tokio::time::Instant::now() + within;
         loop {
-            if let Some(status) = self.child.try_wait().map_err(StartError::Spawn)? {
+            if let Some(status) = self.child().try_wait().map_err(StartError::Spawn)? {
                 return Err(StartError::Exited {
                     status,
                     output: self.logs.lines().join("\n"),
@@ -219,8 +219,9 @@ impl Node {
 
     /// Ends the node with `SIGKILL`: it gets no chance to drain, give up its lease or say anything.
     pub async fn kill(&mut self) -> std::io::Result<ExitStatus> {
-        self.child.kill().await?;
-        self.child.wait().await
+        let child = self.child();
+        child.kill().await?;
+        child.wait().await
     }
 
     /// Asks the node to drain, as an orchestrator does: `SIGTERM`.
@@ -235,8 +236,7 @@ impl Node {
 
     fn signal(&self, name: &str) -> std::io::Result<()> {
         let pid = self
-            .child
-            .id()
+            .pid()
             .ok_or_else(|| std::io::Error::other("the node has already exited"))?;
         let sent = std::process::Command::new("kill")
             .arg(format!("-{name}"))
@@ -249,21 +249,30 @@ impl Node {
 
     /// The exit of a node that was asked to drain, within `within`.
     pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, Stalled> {
-        let ended = bounded("the node exiting", within, self.child.wait()).await?;
+        let ended = bounded("the node exiting", within, self.child().wait()).await?;
         ended.map_err(|_unwaitable| Stalled {
             what: "the node exiting",
             within,
         })
     }
 
-    /// The process id of the node, until it has exited.
+    /// The process id of the node, until it has exited: a process that exited and was not yet waited for has
+    /// none either.
     pub fn pid(&self) -> Option<u32> {
-        self.child.id()
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        match child.try_wait() {
+            Ok(None) => child.id(),
+            Ok(Some(_)) | Err(_) => None,
+        }
     }
 
     /// Whether the node process is still running.
     pub fn is_running(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        matches!(self.child().try_wait(), Ok(None))
+    }
+
+    fn child(&mut self) -> &mut Child {
+        self.child.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

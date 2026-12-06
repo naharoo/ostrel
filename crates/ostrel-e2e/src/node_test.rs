@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::{Child, Command};
@@ -53,7 +54,7 @@ async fn logs_collect_from_two_streams_into_one_list() {
 
 fn node_around(child: Child) -> Node {
     Node {
-        child,
+        child: Mutex::new(child),
         ports: Ports::allocate().expect("ports are free"),
         logs: Logs::default(),
         config_path: PathBuf::new(),
