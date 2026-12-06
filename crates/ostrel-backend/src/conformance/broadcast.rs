@@ -10,6 +10,7 @@ use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 
+use super::cancellation::{of_attempt, timers};
 use super::dedup::{TERMS, concurrently, keyed_with, record};
 use super::events::next_event;
 use super::quotas::{admit_under, slots, throttled};
@@ -18,7 +19,7 @@ use super::retrying::{
     fail, number, of_unclaimed, queue_expired, timed_out,
 };
 use super::samples::{
-    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, op, registration,
+    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, op, registration,
     session,
 };
 use super::scenarios::{
@@ -32,7 +33,7 @@ use crate::types::{
     Admission, AttemptPhase, AttemptResult, BranchRecord, CallRecord, CallState, CancelResult,
     Channel, CollectRule, Completion, DecidedOutcome, DedupRecordState, DispatchSpec, Event,
     EventStream, ExpiryKind, ExpirySubject, Invocation, Made, NewCall, Next, Registration, Target,
-    Transition,
+    ResolveReason, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -2146,6 +2147,151 @@ pub async fn f224_a_broadcast_whose_deadline_comes_before_its_dispatch_ends_inco
             keyed.then_some(DedupRecordState::Completed { cached: true }),
             "a bare INCOMPLETE keeps the record of its key"
         );
+    }
+    Ok(())
+}
+
+/// A Broadcast to one group, collected by all, whose deadline is twenty seconds after the start and whose only
+/// branch a timer stopped at five seconds with `pending`: the clock stands at the timer's instant.
+async fn timed_out_branch<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    reason: ResolveReason,
+    pending: &Outcome,
+) -> Result<Fleet, ConformanceError> {
+    let backend = fixture.backend();
+    let mut call = broadcast_call(backend.now().await?);
+    call.deadline = later(conformance_start(), Duration::from_secs(20));
+    if let Some(policy) = call.record.policy.as_mut() {
+        policy.attempt_timeout_ms = Some(5_000);
+        policy.progress_interval_ms = Some(5_000);
+    }
+    let fleet = start_call(fixture, call, &["eu"], CollectRule::All).await?;
+    fleet.claim(backend, "eu", "first").await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), Duration::from_secs(5)))?;
+    backend
+        .resolve(of_attempt(
+            reason,
+            &fleet.attempt("eu", 1),
+            Next::Stop {
+                pending_outcome: pending.clone(),
+            },
+        ))
+        .await?;
+    Ok(fleet)
+}
+
+/// What the decided snapshot of the call lists for its only branch, and the code of the decided outcome.
+async fn decided_of_the_only_branch<B: Backend>(
+    backend: &FaultyBackend<B>,
+    fleet: &Fleet,
+) -> Result<(OutcomeCode, Vec<BranchResult>), ConformanceError> {
+    let record = fleet.record(backend).await?;
+    let decided = record.decided_outcome.ok_or(ConformanceError::Setup {
+        what: "the Broadcast is decided",
+    })?;
+    Ok((decided.outcome.code(), decided.branches))
+}
+
+pub async fn f228_the_deadline_makes_the_branch_of_a_broadcast_a_timer_stopped_deadline_exceeded<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (timer, reason, pending) in timers() {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let fleet = timed_out_branch(&fixture, reason, &pending).await?;
+        let id = fleet.call_id();
+        fixture.clock().set(fleet.call.deadline)?;
+
+        backend.resolve(deadline_of(id)).await?;
+
+        assert_eq!(
+            decided_of_the_only_branch(backend, &fleet).await?,
+            (
+                OutcomeCode::Incomplete,
+                vec![result_of(
+                    "eu",
+                    of_branch(id, OutcomeCode::DeadlineExceeded, Executed::Unknown, 1),
+                    ""
+                )]
+            ),
+            "the deadline replaces the pending outcome of {timer} on the branch, as it does a unicast call's"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f229_a_cancel_before_the_deadline_replaces_the_pending_outcome_a_timer_set_on_a_branch<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (timer, reason, pending) in timers() {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let fleet = timed_out_branch(&fixture, reason, &pending).await?;
+        let id = fleet.call_id();
+        fixture
+            .clock()
+            .set(earlier(fleet.call.deadline, Duration::from_micros(1)))?;
+
+        backend.cancel(by_id(id), cancel_request()).await?;
+
+        assert_eq!(
+            decided_of_the_only_branch(backend, &fleet).await?,
+            (
+                OutcomeCode::Cancelled,
+                vec![result_of(
+                    "eu",
+                    of_branch(id, OutcomeCode::Cancelled, Executed::Unknown, 1),
+                    ""
+                )]
+            ),
+            "a cancel one microsecond before the deadline replaces the pending outcome of {timer} on the branch"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f230_a_cancel_at_or_after_the_deadline_leaves_a_branch_a_timer_stopped_deadline_exceeded<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (timer, reason, pending) in timers() {
+        for after_the_deadline in [false, true] {
+            let fixture = ConformanceFixture::new(factory).await?;
+            let backend = fixture.backend();
+            let fleet = timed_out_branch(&fixture, reason.clone(), &pending).await?;
+            let id = fleet.call_id();
+            fixture.clock().set(fleet.call.deadline)?;
+            if after_the_deadline {
+                fixture.clock().advance(SECOND)?;
+            }
+
+            backend.cancel(by_id(id), cancel_request()).await?;
+
+            assert_eq!(
+                decided_of_the_only_branch(backend, &fleet).await?,
+                (
+                    OutcomeCode::Cancelled,
+                    vec![result_of(
+                        "eu",
+                        of_branch(id, OutcomeCode::DeadlineExceeded, Executed::Unknown, 1),
+                        ""
+                    )]
+                ),
+                "a cancel {} replaces nothing of the pending outcome of {timer} on the branch: the deadline's stands",
+                if after_the_deadline {
+                    "after the deadline"
+                } else {
+                    "at the deadline instant"
+                }
+            );
+        }
     }
     Ok(())
 }

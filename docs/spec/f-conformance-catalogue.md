@@ -64,3 +64,6 @@ F224 a Broadcast whose deadline comes before its dispatch ends `INCOMPLETE`, exe
 F225 the end of an attempt a timer stopped (an attempt timeout, a missed progress report) at the call deadline instant or after it, before the deadline was applied, completes the call `DEADLINE_EXCEEDED`, executed `UNKNOWN`, whatever ended the attempt (a cancel the responder acknowledged, the stop grace, a lost lease), as applying the deadline does
 F226 the same ends one microsecond before the deadline complete the call with the timer's outcome, and a result that wins after the deadline replaced the timer's outcome completes the call `OK`, executed `YES`
 F227 a cancel at the call deadline instant or after it, of a call with no pending outcome, ends it `CANCELLED`, executed `UNKNOWN`
+F228 at the deadline of a Broadcast the pending outcome a timer set on a branch becomes `DEADLINE_EXCEEDED`, executed `UNKNOWN`, in the branch results of the decided snapshot, as it does on a unicast call
+F229 a cancel one microsecond before the deadline replaces that pending outcome on the branch with `CANCELLED`, executed `UNKNOWN`
+F230 a cancel at the deadline instant or after it leaves the branch `DEADLINE_EXCEEDED`, executed `UNKNOWN`, and decides the Broadcast `CANCELLED`

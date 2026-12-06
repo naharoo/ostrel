@@ -37,7 +37,7 @@ fn by_id(call_id: CallId) -> CallSelector {
     CallSelector::CallId(call_id)
 }
 
-fn of_attempt(reason: ResolveReason, attempt: &AttemptRef, next: Next) -> Resolve {
+pub(super) fn of_attempt(reason: ResolveReason, attempt: &AttemptRef, next: Next) -> Resolve {
     Resolve {
         reason,
         target: ResolveTarget::Attempt(attempt.clone()),
@@ -653,7 +653,7 @@ async fn a_cancel_before_the_deadline_replaces_a_timeout<F: BackendFactory>(
 }
 
 /// The two timers whose pending outcome a cancel may replace, with the outcome each decides.
-fn timers() -> [(&'static str, ResolveReason, Outcome); 2] {
+pub(super) fn timers() -> [(&'static str, ResolveReason, Outcome); 2] {
     [
         (
             "an attempt timeout",
