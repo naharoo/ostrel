@@ -862,7 +862,7 @@ impl FakeBackend {
 
     /// `register` as the port specifies it: idempotent by reg id, and a re-registration re-binds the live
     /// registration to its new Session and node, takes the new capacity, labels and lease ttl and keeps the
-    /// credits it advertised. Its group and ops cannot change.
+    /// credits it advertised. Its owner, group and ops cannot change.
     fn apply_register(&self, registration: Registration) -> Result<RegId> {
         let now = self.clock.now();
         let mut state = self.state();
@@ -882,12 +882,13 @@ impl FakeBackend {
             .filter(|stored| stored.expires_at > now);
         let advertised_credits = match live {
             Some(stored)
-                if stored.registration.group != registration.group
+                if stored.registration.client_id != registration.client_id
+                    || stored.registration.group != registration.group
                     || stored.registration.ops != registration.ops =>
             {
                 return Err(BackendError::Conflict {
                     detail: format!(
-                        "registration {} is live with another group or other ops",
+                        "registration {} is live under another client, with another group or other ops",
                         registration.reg_id
                     ),
                 });

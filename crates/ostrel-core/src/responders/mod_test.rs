@@ -16,9 +16,9 @@ use crate::responders::registration::RegistrationRequest;
 use crate::responders::result::ReportedResult;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults, backend_clock,
-    cel_compiler, client_auth, config, local_clock, new_call, op, orders_revision,
-    synced_revisions, system_time,
+    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults,
+    authz_defaults_serving_every_client, backend_clock, cel_compiler, client_auth, config,
+    local_clock, new_call, op, orders_revision, synced_revisions, system_time,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -113,6 +113,16 @@ macro_rules! with_sessions {
     ($fixture:expr, |$sessions:ident| $body:block) => {{
         let cel = cel_compiler();
         let defaults = authz_defaults();
+        let $sessions = sessions($fixture, &cel, &defaults);
+        $body
+    }};
+}
+
+/// Like `with_sessions!`, for a cluster whose every client may serve.
+macro_rules! with_sessions_any_client_serves {
+    ($fixture:expr, |$sessions:ident| $body:block) => {{
+        let cel = cel_compiler();
+        let defaults = authz_defaults_serving_every_client();
         let $sessions = sessions($fixture, &cel, &defaults);
         $body
     }};
@@ -528,7 +538,7 @@ async fn a_resume_rebinds_the_registration_to_the_new_session_and_node() {
 async fn registered_by_the_owner() -> (Fixture, Registered) {
     let owner = fixture().await;
     let mut held = SessionRegistrations::default();
-    let registered = with_sessions!(&owner, |sessions| {
+    let registered = with_sessions_any_client_serves!(&owner, |sessions| {
         sessions
             .register(&owner.instance, &mut held, request(&[CREATE]))
             .await
@@ -561,7 +571,7 @@ async fn a_resume_that_names_another_clients_registration_is_refused_and_the_own
         .expect("the Backend holds it");
     let mut held = SessionRegistrations::default();
 
-    let resumed = with_sessions!(&fixture, |sessions| {
+    let resumed = with_sessions_any_client_serves!(&fixture, |sessions| {
         sessions
             .resume(
                 &stranger(),
@@ -591,7 +601,7 @@ async fn a_register_that_names_another_clients_reg_id_is_refused_the_same_way() 
     let (fixture, registered) = registered_by_the_owner().await;
     let mut held = SessionRegistrations::default();
 
-    let refused = with_sessions!(&fixture, |sessions| {
+    let refused = with_sessions_any_client_serves!(&fixture, |sessions| {
         sessions
             .register(
                 &stranger(),
@@ -622,7 +632,7 @@ async fn a_foreign_registration_in_a_resume_does_not_keep_the_registrations_afte
     let (fixture, registered) = registered_by_the_owner().await;
     let mut held = SessionRegistrations::default();
 
-    let resumed = with_sessions!(&fixture, |sessions| {
+    let resumed = with_sessions_any_client_serves!(&fixture, |sessions| {
         sessions
             .resume(
                 &stranger(),
@@ -656,7 +666,7 @@ async fn a_foreign_registration_in_a_resume_does_not_keep_the_registrations_afte
 async fn the_owner_still_re_binds_its_registration_after_a_foreign_resume_was_refused() {
     let (fixture, registered) = registered_by_the_owner().await;
     let mut stranger_held = SessionRegistrations::default();
-    with_sessions!(&fixture, |sessions| {
+    with_sessions_any_client_serves!(&fixture, |sessions| {
         sessions
             .resume(
                 &stranger(),
@@ -669,7 +679,7 @@ async fn the_owner_still_re_binds_its_registration_after_a_foreign_resume_was_re
     let owner_again = instance("session-3", "orders-app");
     let mut held = SessionRegistrations::default();
 
-    let resumed = with_sessions!(&fixture, |sessions| {
+    let resumed = with_sessions_any_client_serves!(&fixture, |sessions| {
         sessions
             .resume(
                 &owner_again,

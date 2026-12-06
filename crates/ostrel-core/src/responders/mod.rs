@@ -264,7 +264,14 @@ impl<'a> ResponderSessions<'a> {
                 lease_ttl: self.lease_ttl(),
             })
             .await
-            .map_err(RegisterError::Backend)?;
+            .map_err(|error| match error {
+                BackendError::Conflict { .. } => {
+                    RegisterError::Refused(RegisterRefused::RegIdTaken {
+                        reg_id: accepted.reg_id,
+                    })
+                }
+                other => RegisterError::Backend(other),
+            })?;
         held.hold(accepted.reg_id, accepted.capacity);
         self.ask_for_a_wake(&accepted.ops);
         Ok(Registered {

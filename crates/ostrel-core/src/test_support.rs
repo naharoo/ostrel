@@ -551,6 +551,13 @@ pub(crate) fn authz_defaults() -> AuthzDefaultRules {
         .expect("test authz defaults compile")
 }
 
+/// The authz defaults of the test cluster, except that every client may serve.
+pub(crate) fn authz_defaults_serving_every_client() -> AuthzDefaultRules {
+    let mut authz = config().auth.authz;
+    authz.default_serve = ostrel_config::CelExpression::new("true");
+    AuthzDefaultRules::compile(&cel_compiler(), &authz).expect("test authz defaults compile")
+}
+
 /// The settings of a test call that the lifecycle after its admission reads from its record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CallSettings {
