@@ -6,12 +6,13 @@
 //! The ops are `Orders/Move`, which no contract gives a retry or a key (the probe of `until_serving` calls
 //! `Invoices/Issue`, which a quota there would starve), and `Orders/Create`, which keys its calls by `order_id`.
 
-use std::time::Duration;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use ostrel_backend::types::SweepKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
-use ostrel_e2e::config_options::ConfigOptions;
-use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
+use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Call, Client, Completion, Executed, OutcomeCode};
@@ -22,6 +23,7 @@ use crate::support::{
 
 const MOVE: &str = "acme.orders.v1.Orders/Move";
 const CREATE: &str = "acme.orders.v1.Orders/Create";
+const OTHER_CLIENT: &str = "e2e-other";
 const CALL_TIMEOUT: Duration = Duration::from_mins(30);
 /// A rate so slow that what the real time of a scenario refills of it is nothing: a token takes this long.
 const TOKEN: Duration = Duration::from_secs(1000);
@@ -32,11 +34,14 @@ const EARLY: Duration = Duration::from_mins(15);
 const REST: Duration = Duration::from_secs(100);
 /// How far the clock goes to leave a quota's state with a minute before it could not throttle any more.
 const NEARLY: Duration = Duration::from_secs(940);
+/// How far the clock goes from there to pass the token, with a margin for the real time a scenario takes.
+const PAST_THE_TOKEN: Duration = Duration::from_secs(120);
 /// The interval of a node's share of the local quota: a rate of 0.01 a second between two nodes.
 const LOCAL_SHARE: Duration = Duration::from_secs(200);
-/// The nodes read the manual clock as an offset on their own time, which flows while a scenario runs, so a
-/// `retry_after` is the time to wait less what ran since; a scenario finishes its steps well within this.
-const SLACK: Duration = Duration::from_mins(1);
+/// When the scenario of this process began. The nodes read the manual clock as an offset on their own time,
+/// which flows while a scenario runs, so a `retry_after` is the time to wait less the real time that ran since
+/// its state was written, which is at most the time since the scenario began.
+static SCENARIO_BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn quotas_section(quotas: &str) -> String {
     format!("quotas:\n{quotas}")
@@ -57,6 +62,7 @@ fn slots_quota(name: &str, op: &str, max_in_flight: u32) -> String {
 }
 
 fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOptions {
+    LazyLock::force(&SCENARIO_BEGAN);
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
@@ -92,13 +98,15 @@ enum Wait {
 
 type Ended = (OutcomeCode, Executed, String, Wait);
 
-/// How the call ended, a throttle's `retry_after` being read against `whole`, the wait it was spent for.
+/// How the call ended, a throttle's `retry_after` being read against `whole`, the wait it was spent for: it is
+/// `Whole` when it falls short of `whole` by no more than the real time the scenario has run.
 async fn ended(
     client: &Client,
     call: Call,
     whole: Duration,
 ) -> Result<Ended, Box<dyn std::error::Error>> {
     let completion = bounded("the call ending", GRACE * 4, client.call(call)).await?;
+    let ran = SCENARIO_BEGAN.elapsed();
     Ok(match completion {
         Completion::Response(_) => ok(),
         other @ (Completion::Declared(_) | Completion::Failed(_)) => {
@@ -106,7 +114,7 @@ async fn ended(
             let wait = match failure.retry_after() {
                 None => Wait::None,
                 Some(wait) if wait.is_zero() => Wait::Zero,
-                Some(wait) if wait <= whole && wait + SLACK > whole => Wait::Whole,
+                Some(wait) if wait <= whole && whole - wait <= ran => Wait::Whole,
                 Some(wait) => Wait::Other(wait),
             };
             (
@@ -178,6 +186,45 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     assert_eq!(
         after_the_throttled, admitted_after_the_burst,
         "a throttled call writes nothing"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_clients_are_held_to_one_quota_by_their_own_keys_and_spend_none_of_each_others() -> Test
+{
+    let config = ConfigOptions {
+        clients: vec![
+            ConfigOptions::default().clients.remove(0),
+            ClientSpec::with_secret(OTHER_CLIENT, "other-secret")?,
+        ],
+        authz: Authz {
+            call: Authz::clients_only(&[CLIENT_ID, OTHER_CLIENT]),
+            ..Authz::default()
+        },
+        ..ConfigOptions::default()
+    };
+    let cluster = cluster_with(quota_options(
+        2,
+        &rate_quota("move-rate", MOVE, SLOW_RATE, 1, "exact"),
+        config,
+    ))
+    .await?;
+    let _responder = cluster.responder(0, "warehouse", 4)?;
+    let mine = cluster.client(0).await?;
+    let theirs = cluster.client_as(1, OTHER_CLIENT).await?;
+    cluster.until_serving(&mine).await?;
+
+    let answers = [
+        ended(&mine, moved("k0")?, WHOLE).await?,
+        ended(&mine, moved("k1")?, WHOLE).await?,
+        ended(&theirs, moved("k2")?, WHOLE).await?,
+        ended(&theirs, moved("k3")?, WHOLE).await?,
+    ];
+
+    assert_eq!(
+        answers,
+        [ok(), throttled(Wait::Whole), ok(), throttled(Wait::Whole)]
     );
     Ok(())
 }
@@ -439,7 +486,7 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
     cluster.advance_clock(NEARLY).await?;
     cluster.until_sweeps_passed(SweepKind::Quotas).await?;
     let still_throttling = cluster.redis.keys("*quota:rate:*").await?;
-    cluster.advance_clock(SLACK * 2).await?;
+    cluster.advance_clock(PAST_THE_TOKEN).await?;
     cluster.until_sweeps_passed(SweepKind::Quotas).await?;
     let spent = cluster.redis.keys("*quota:rate:*").await?;
 
