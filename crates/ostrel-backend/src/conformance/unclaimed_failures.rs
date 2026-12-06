@@ -224,7 +224,7 @@ pub async fn f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale<
                     call.call_id,
                     OutcomeCode::NoResponders,
                     Executed::No,
-                    1
+                    0
                 ))
             ),
             Vec::new()
@@ -261,7 +261,7 @@ pub async fn f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale<F: Back
     );
     assert_eq!(record_of(backend, &call.call_id).await?, before);
 
-    let admitted = self::admitted(backend).await?;
+    let admitted = admitted(backend).await?;
     let before = record_of(backend, &admitted.call_id).await?;
     assert_eq!(
         backend

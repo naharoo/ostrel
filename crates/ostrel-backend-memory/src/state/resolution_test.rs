@@ -2,7 +2,7 @@ use ostrel_backend::types::{
     AttemptMove, AttemptPhase, CallMove, CallState, Channel, Event, ExpiryKind, ExpirySubject,
     Made, Moved, NewCall,
 };
-use ostrel_proto::identifiers::{Branch, CallId};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::*;
@@ -640,7 +640,14 @@ fn a_failure_of_an_admitted_call_completes_it_and_publishes() {
         .unwrap();
 
     let failed = state.resolve(
-        &of_call(fail(OutcomeCode::NoResponders), call.call_id, Next::Final),
+        &Resolve {
+            reason: fail(OutcomeCode::NoResponders),
+            target: ResolveTarget::Unclaimed {
+                call_id: call.call_id,
+                attempt: AttemptNumber::FIRST,
+            },
+            next: Next::Final,
+        },
         ts(1),
     );
 

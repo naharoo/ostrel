@@ -2,7 +2,7 @@ use ostrel_backend::types::{
     CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Moved, NewCall, Next,
     StoredResult,
 };
-use ostrel_proto::identifiers::{AttemptRef, Branch, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 use super::call_effects::CallEffects;
@@ -152,7 +152,21 @@ impl Stored {
         }
     }
 
-    /// Fails the call, or its branch `branch` if it names one a Broadcast has.
+    pub(crate) fn fail_unclaimed(
+        &mut self,
+        attempt: AttemptNumber,
+        source: &Outcome,
+        next: &Next,
+        now: Ts,
+    ) -> Option<CallEffects> {
+        match self {
+            Self::Unicast(stored) => stored.fail_unclaimed(attempt, source, next, now),
+            Self::Broadcast(stored) => stored.fail_unclaimed(attempt, source, next, now),
+        }
+    }
+
+    /// Fails the running call as a whole (None for one with no live attempt), or its branch `branch` if it
+    /// names one a Broadcast has.
     pub(crate) fn fail(
         &mut self,
         branch: Option<&Branch>,
@@ -161,8 +175,12 @@ impl Stored {
         now: Ts,
     ) -> Option<CallEffects> {
         match (self, branch) {
-            (Self::Unicast(stored), None | Some(Branch::Unicast)) => stored.fail(source, next, now),
-            (Self::Broadcast(stored), None) => stored.fail(source, next, now),
+            (Self::Unicast(stored), None) => stored
+                .has_live_attempt()
+                .then(|| stored.fail(source, next, now))
+                .flatten(),
+            (Self::Unicast(stored), Some(Branch::Unicast)) => stored.fail(source, next, now),
+            (Self::Broadcast(_), None) => None,
             (Self::Broadcast(stored), Some(branch)) => {
                 stored.fail_branch(branch, source, next, now)
             }

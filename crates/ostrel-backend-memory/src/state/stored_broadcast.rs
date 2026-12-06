@@ -339,10 +339,17 @@ impl StoredBroadcast {
         }
     }
 
-    /// Fails the call before it was dispatched; a dispatched call fails branch by branch.
-    pub(crate) fn fail(&mut self, source: &Outcome, next: &Next, now: Ts) -> Option<CallEffects> {
+    /// Fails the call's unclaimed attempt before the call was dispatched; a dispatched call fails branch by
+    /// branch.
+    pub(crate) fn fail_unclaimed(
+        &mut self,
+        attempt: AttemptNumber,
+        source: &Outcome,
+        next: &Next,
+        now: Ts,
+    ) -> Option<CallEffects> {
         match &mut self.phase {
-            Phase::Head(head) => head.fail(source, next, now),
+            Phase::Head(head) => head.fail_unclaimed(attempt, source, next, now),
             Phase::Dispatched(_) => None,
         }
     }

@@ -8,10 +8,11 @@ use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::{self, idempotency::Source};
 
+use super::retrying::of_unclaimed;
 use super::samples::{
     RESULT_RETENTION, dispatch_to, earlier, first_page, group, later, new_call, op, unicast_attempt,
 };
-use super::scenarios::{GROUP, app_error, decided, ok_result, queue, record_of, run};
+use super::scenarios::{GROUP, app_error, decided, ok_result, record_of, run};
 use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
@@ -591,15 +592,16 @@ async fn end<F: BackendFactory>(
                 .await?;
         }
         Ending::Failed(code) => {
-            queue(backend, &call).await?;
+            backend.admit(call.clone()).await?;
             backend
-                .resolve(Resolve {
-                    reason: ResolveReason::Fail {
+                .resolve(of_unclaimed(
+                    ResolveReason::Fail {
                         outcome: decided(code, ""),
                     },
-                    target: ResolveTarget::Call(call.call_id),
-                    next: Next::Final,
-                })
+                    call.call_id,
+                    1,
+                    Next::Final,
+                ))
                 .await?;
         }
         Ending::Deadline => {

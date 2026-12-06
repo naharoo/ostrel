@@ -68,6 +68,22 @@ pub(super) fn of_call(reason: ResolveReason, call_id: CallId, next: Next) -> Res
     }
 }
 
+pub(super) fn of_unclaimed(
+    reason: ResolveReason,
+    call_id: CallId,
+    attempt: u32,
+    next: Next,
+) -> Resolve {
+    Resolve {
+        reason,
+        target: ResolveTarget::Unclaimed {
+            call_id,
+            attempt: number(attempt),
+        },
+        next,
+    }
+}
+
 pub(super) fn lost(attempt: &AttemptRef, next: Next) -> Resolve {
     of_attempt(ResolveReason::AttemptLost, attempt, next)
 }
@@ -626,9 +642,10 @@ pub async fn f84_a_pre_claim_no_responders_or_overloaded_with_a_retry_goes_to_ba
     backend.admit(call.clone()).await?;
     assert_eq!(
         backend
-            .resolve(of_call(
+            .resolve(of_unclaimed(
                 fail(OutcomeCode::NoResponders, ""),
                 call.call_id,
+                1,
                 Next::RetryAt(retry_at)
             ))
             .await?,
@@ -667,9 +684,10 @@ pub async fn f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call
     let second_retry = later(first_retry, BACKOFF);
     assert_eq!(
         backend
-            .resolve(of_call(
+            .resolve(of_unclaimed(
                 fail(OutcomeCode::NoResponders, ""),
                 call_id,
+                2,
                 Next::RetryAt(second_retry)
             ))
             .await?,
@@ -700,9 +718,10 @@ pub async fn f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call
 
     assert_eq!(
         backend
-            .resolve(of_call(
+            .resolve(of_unclaimed(
                 fail(OutcomeCode::Overloaded, ""),
                 call_id,
+                3,
                 Next::Final
             ))
             .await?,
@@ -728,9 +747,10 @@ pub async fn f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call
     );
     assert_eq!(
         backend
-            .resolve(of_call(
+            .resolve(of_unclaimed(
                 fail(OutcomeCode::Overloaded, ""),
                 call_id,
+                3,
                 Next::Final
             ))
             .await?,
