@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallMove, CallRecord, CallState, CallSummary, CancelMark, CancelResult, CollectRule,
-    Completion, DecidedOutcome, DedupTerms, Made, Moved, NewCall, Next, QueueGroup, RecordEffect,
-    StoredResult,
+    AttemptRecord, CallMove, CallRecord, CallState, CallSummary, CancelMark, CancelResult,
+    CollectRule, Completion, DecidedOutcome, DedupTerms, Made, Moved, NewCall, Next, QueueGroup,
+    RecordEffect, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
@@ -415,11 +415,12 @@ impl StoredBroadcast {
         &mut self,
         attempt_ref: &AttemptRef,
         renewal: &Renewal,
+        holds: &dyn Fn(&AttemptRecord) -> bool,
         now: Ts,
     ) -> Renewed {
         self.branch_mut(&attempt_ref.branch)
             .map_or(Renewed::Gone, |stored| {
-                stored.renew(attempt_ref, renewal, now)
+                stored.renew(attempt_ref, renewal, holds, now)
             })
     }
 

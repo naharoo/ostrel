@@ -15,6 +15,16 @@ for i = 1, count do
     reported = ARGV[base + 7] == '1', report = ARGV[base + 8]}
 end
 
+-- A Session holds an attempt while it is the attempt's Session or holds the live registration the attempt was
+-- claimed through; to any other Session the attempt is gone, and nothing changes.
+local function holds(record, session)
+  if record.session == session then
+    return true
+  end
+  local registration = redis.call('HMGET', keys.reg(record.reg_id), 'session', 'expires_at')
+  return registration[1] == session and tonumber(registration[2]) > now
+end
+
 -- Renews a live attempt whose lease has not ended and moves it to the entry's Session and node. Only a progress
 -- report re-arms the attempt's Progress entry, and only while the attempt is not stopping.
 local function renew(entry)
@@ -23,7 +33,7 @@ local function renew(entry)
     return {'gone'}
   end
   local attempt = live_attempt(claimed_attempts(call), entry.branch, entry.number)
-  if not attempt or tonumber(attempt.record.lease_expires_at) <= now then
+  if not attempt or tonumber(attempt.record.lease_expires_at) <= now or not holds(attempt.record, entry.session) then
     return {'gone'}
   end
   local record = attempt.record

@@ -1,6 +1,6 @@
 use ostrel_backend::types::{
-    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Moved, NewCall, Next,
-    StoredResult,
+    AttemptRecord, CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Moved,
+    NewCall, Next, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
@@ -241,11 +241,12 @@ impl Stored {
         &mut self,
         attempt_ref: &AttemptRef,
         renewal: &Renewal,
+        holds: &dyn Fn(&AttemptRecord) -> bool,
         now: Ts,
     ) -> Renewed {
         match self {
-            Self::Unicast(stored) => stored.renew(attempt_ref, renewal, now),
-            Self::Broadcast(stored) => stored.renew(attempt_ref, renewal, now),
+            Self::Unicast(stored) => stored.renew(attempt_ref, renewal, holds, now),
+            Self::Broadcast(stored) => stored.renew(attempt_ref, renewal, holds, now),
         }
     }
 

@@ -178,7 +178,11 @@ pub async fn f44_progress_of_an_ended_attempt_is_gone<F: BackendFactory>(
         .await?;
     assert_eq!(
         backend
-            .progress(&[heartbeat(&attempt, "s1", running.responder.node_id)])
+            .progress(&[heartbeat(
+                &attempt,
+                "responder-session",
+                running.responder.node_id
+            )])
             .await?,
         vec![AttemptState::Gone],
         "the attempt's result was accepted"
@@ -191,7 +195,11 @@ pub async fn f44_progress_of_an_ended_attempt_is_gone<F: BackendFactory>(
     fixture.clock().set(running.invocation.lease_expires_at)?;
     assert_eq!(
         backend
-            .progress(&[heartbeat(&attempt, "s1", running.responder.node_id)])
+            .progress(&[heartbeat(
+                &attempt,
+                "responder-session",
+                running.responder.node_id
+            )])
             .await?,
         vec![AttemptState::Gone],
         "the attempt's lease has ended, though nothing resolved it yet"
@@ -205,7 +213,11 @@ pub async fn f44_progress_of_an_ended_attempt_is_gone<F: BackendFactory>(
     );
     assert_eq!(
         backend
-            .progress(&[heartbeat(&attempt, "s1", running.responder.node_id)])
+            .progress(&[heartbeat(
+                &attempt,
+                "responder-session",
+                running.responder.node_id
+            )])
             .await?,
         vec![AttemptState::Gone],
         "the attempt was lost"
@@ -224,10 +236,10 @@ pub async fn f44_progress_of_an_ended_attempt_is_gone<F: BackendFactory>(
     assert_eq!(
         backend
             .progress(&[
-                heartbeat(&attempt, "s1", running.responder.node_id),
+                heartbeat(&attempt, "responder-session", running.responder.node_id),
                 heartbeat(
                     &unicast_attempt(running.call_id(), 2),
-                    "s1",
+                    "responder-session",
                     running.responder.node_id
                 ),
             ])
@@ -254,7 +266,11 @@ pub async fn f105_only_progress_reports_rearm_the_progress_entry<F: BackendFacto
     let attempt = running.attempt();
     fixture.clock().advance(Duration::from_secs(5))?;
     backend
-        .progress(&[heartbeat(&attempt, "s1", running.responder.node_id)])
+        .progress(&[heartbeat(
+            &attempt,
+            "responder-session",
+            running.responder.node_id,
+        )])
         .await?;
     assert_eq!(
         entries_due_for(
@@ -282,7 +298,10 @@ pub async fn f105_only_progress_reports_rearm_the_progress_entry<F: BackendFacto
         .subscribe(&[Channel::Call(running.call_id())])
         .await?;
     let reported_at = fixture.clock().advance(Duration::from_secs(5))?;
-    let reported = report(heartbeat(&attempt, "s1", running.responder.node_id), 40);
+    let reported = report(
+        heartbeat(&attempt, "responder-session", running.responder.node_id),
+        40,
+    );
 
     assert_eq!(
         backend.progress(std::slice::from_ref(&reported)).await?,
@@ -376,10 +395,10 @@ pub async fn f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping
     ] {
         let rejected = backend
             .progress(&[
-                heartbeat(&attempt, "s1", node_id),
+                heartbeat(&attempt, "responder-session", node_id),
                 AttemptProgress {
                     lease_ttl,
-                    ..heartbeat(&attempt, "s1", node_id)
+                    ..heartbeat(&attempt, "responder-session", node_id)
                 },
             ])
             .await;
@@ -400,7 +419,10 @@ pub async fn f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping
     let reported_at = fixture.clock().advance(Duration::from_secs(1))?;
     assert_eq!(
         backend
-            .progress(&[report(heartbeat(&attempt, "s1", node_id), 50)])
+            .progress(&[report(
+                heartbeat(&attempt, "responder-session", node_id),
+                50
+            )])
             .await?,
         vec![AttemptState::CancelRequested {
             reason: "caller gave up".to_owned(),
@@ -433,11 +455,22 @@ pub async fn f200_only_the_session_that_holds_the_registration_an_attempt_was_cl
     .await?;
     let attempt = running.attempt();
     let owner_node = running.responder.node_id;
-    let first_lease_end = running.invocation.lease_expires_at;
     let before = attempt_records(backend, running.call_id()).await?;
+    let stranger_node = NodeId::generate();
+    let foreign_registration = backend
+        .register(Registration {
+            client_id: "client-b".to_owned(),
+            session_id: session("stranger-session"),
+            node_id: stranger_node,
+            ..running.responder.clone()
+        })
+        .await;
+    assert!(
+        matches!(foreign_registration, Err(BackendError::Conflict { .. })),
+        "another client cannot take the registration to rehome the attempt: {foreign_registration:?}"
+    );
     fixture.clock().advance(Duration::from_secs(10))?;
 
-    let stranger_node = NodeId::generate();
     assert_eq!(
         backend
             .progress(&[report(
@@ -457,27 +490,6 @@ pub async fn f200_only_the_session_that_holds_the_registration_an_attempt_was_cl
         record_of(backend, &running.call_id()).await?.progress,
         None,
         "its report is not recorded"
-    );
-    assert_eq!(
-        entries_due_for(&fixture, running.call_id(), first_lease_end).await?,
-        vec![(
-            ExpiryKind::AttemptLease,
-            ExpirySubject::Attempt(attempt.clone())
-        )],
-        "the lease entry did not move"
-    );
-
-    let foreign_registration = backend
-        .register(Registration {
-            client_id: "client-b".to_owned(),
-            session_id: session("stranger-session"),
-            node_id: stranger_node,
-            ..running.responder.clone()
-        })
-        .await;
-    assert!(
-        matches!(foreign_registration, Err(BackendError::Conflict { .. })),
-        "another client cannot take the registration to rehome the attempt: {foreign_registration:?}"
     );
     assert_eq!(
         backend

@@ -649,6 +649,7 @@ fn missed_progress_is_due_a_progress_interval_after_the_latest_report() {
     stored.renew(
         &attempt_ref,
         &renewal(node_id, 600, Some(report())),
+        &|_| true,
         ts(150),
     );
 
@@ -1083,7 +1084,12 @@ fn renewing_a_live_attempt_moves_its_lease_session_and_node() {
     let claimed_attempt = only_attempt(&stored);
     let resumed_on = NodeId::generate();
 
-    let renewed = stored.renew(&first(&stored), &renewal(resumed_on, 400, None), ts(150));
+    let renewed = stored.renew(
+        &first(&stored),
+        &renewal(resumed_on, 400, None),
+        &|_| true,
+        ts(150),
+    );
 
     assert_eq!(
         renewed,
@@ -1112,6 +1118,7 @@ fn a_progress_report_is_recorded_and_rearms_the_progress_interval() {
     let renewed = stored.renew(
         &first(&stored),
         &renewal(node_id, 400, Some(report())),
+        &|_| true,
         ts(150),
     );
 
@@ -1130,7 +1137,12 @@ fn a_progress_report_is_recorded_and_rearms_the_progress_interval() {
 fn a_heartbeat_does_not_rearm_the_progress_interval() {
     let (mut stored, node_id) = running_with(timers(None, Some(1), 0));
 
-    let renewed = stored.renew(&first(&stored), &renewal(node_id, 400, None), ts(150));
+    let renewed = stored.renew(
+        &first(&stored),
+        &renewal(node_id, 400, None),
+        &|_| true,
+        ts(150),
+    );
 
     assert_eq!(
         renewed,
@@ -1149,6 +1161,7 @@ fn a_report_of_a_call_without_a_progress_interval_rearms_nothing() {
     let renewed = stored.renew(
         &first(&stored),
         &renewal(node_id, 400, Some(report())),
+        &|_| true,
         ts(150),
     );
 
@@ -1170,6 +1183,7 @@ fn a_stopping_attempt_is_asked_to_cancel_and_its_progress_is_not_rearmed() {
     let renewed = stored.renew(
         &first(&stored),
         &renewal(node_id, 400, Some(report())),
+        &|_| true,
         ts(150),
     );
 
@@ -1190,7 +1204,12 @@ fn an_attempt_whose_lease_ended_is_gone_and_not_renewed() {
     let (mut stored, node_id) = running();
     let before = stored.record();
 
-    let renewed = stored.renew(&first(&stored), &renewal(node_id, 400, None), ts(200));
+    let renewed = stored.renew(
+        &first(&stored),
+        &renewal(node_id, 400, None),
+        &|_| true,
+        ts(200),
+    );
 
     assert_eq!(renewed, Renewed::Gone);
     assert_eq!(stored.record(), before);
@@ -1205,13 +1224,19 @@ fn an_ended_or_unknown_attempt_is_gone() {
         stored.renew(
             &attempt(call_id(&stored), 2),
             &renewal(node_id, 400, None),
+            &|_| true,
             ts(150)
         ),
         Renewed::Gone
     );
     stored.complete_result(&attempt_ref, reported(ok()), &Next::Final, ts(150));
     assert_eq!(
-        stored.renew(&attempt_ref, &renewal(node_id, 400, None), ts(160)),
+        stored.renew(
+            &attempt_ref,
+            &renewal(node_id, 400, None),
+            &|_| true,
+            ts(160)
+        ),
         Renewed::Gone
     );
 }

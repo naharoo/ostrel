@@ -1100,17 +1100,19 @@ impl StoredCall {
     }
 
     /// Renews a live attempt's lease and moves it to the reporting Session and node, recording the progress
-    /// report it carries. An attempt whose lease has ended by Backend time is gone, though nothing ended it yet.
+    /// report it carries. An attempt whose lease has ended by Backend time, or that the reporting Session does
+    /// not hold (`holds` says which attempts it holds), is gone to that Session, though nothing ended it.
     pub(crate) fn renew(
         &mut self,
         attempt_ref: &AttemptRef,
         renewal: &Renewal,
+        holds: &dyn Fn(&AttemptRecord) -> bool,
         now: Ts,
     ) -> Renewed {
         let progress_interval = self.snapshot.progress_interval;
         let Some(attempt) = self
             .live_attempt_mut(attempt_ref)
-            .filter(|attempt| attempt.record.lease_expires_at > now)
+            .filter(|attempt| attempt.record.lease_expires_at > now && holds(&attempt.record))
         else {
             return Renewed::Gone;
         };

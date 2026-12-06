@@ -12,7 +12,7 @@ use crate::state::test_support::{
 fn heartbeat(attempt_ref: AttemptRef, lease_ttl: Duration) -> AttemptProgress {
     AttemptProgress {
         attempt_ref,
-        session_id: session("s9"),
+        session_id: session("s1"),
         node_id: NodeId::generate(),
         lease_ttl,
         progress: None,
