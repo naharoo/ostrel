@@ -287,29 +287,77 @@ fn an_attachment_takes_the_outcome_a_timer_decided_once_the_call_deadline_is_rea
 }
 
 #[test]
-fn an_attachment_takes_a_decided_outcome_that_only_resembles_a_timers() {
-    let resembling = [
-        stopped_by(OutcomeCode::DeadlineExceeded, ""),
+fn an_attachment_takes_the_outcome_of_a_call_deadline_at_once() {
+    let deadline = stopped_by(OutcomeCode::DeadlineExceeded, "");
+
+    let step = step(
+        &running(Some(deadline.clone())),
+        &of_the_caller(),
+        now(),
+        POLL_INTERVAL,
+    );
+
+    assert_eq!(
+        step,
+        Step::Decided {
+            outcome: deadline,
+            branches: Vec::new()
+        }
+    );
+}
+
+#[test]
+fn an_attachment_keeps_waiting_for_every_pending_outcome_but_a_cancel_and_the_call_deadline() {
+    let pending = [
+        stopped_by(OutcomeCode::NoResponders, ""),
+        stopped_by(OutcomeCode::Overloaded, ""),
+        stopped_by(OutcomeCode::ResponderFailed, ""),
+        stopped_by(OutcomeCode::ResponderLost, ""),
         stopped_by(OutcomeCode::ResponderFailed, "ATTEMPT_TIMEOUT"),
         stopped_by(OutcomeCode::DeadlineExceeded, "PROGRESS_TIMEOUT"),
     ];
 
-    let steps = resembling.clone().map(|outcome| {
-        step(
-            &running(Some(outcome)),
+    for outcome in pending {
+        let step = step(
+            &running(Some(outcome.clone())),
             &of_the_caller(),
             now(),
             POLL_INTERVAL,
-        )
-    });
+        );
+
+        assert_eq!(
+            step,
+            Step::Poll {
+                after: POLL_INTERVAL
+            },
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn an_attachment_takes_a_decided_broadcast_outcome_whatever_it_is() {
+    let decided = stopped_by(OutcomeCode::NoResponders, "");
+    let found = Found::InProgress {
+        op: op_id(),
+        progress: InProgress {
+            state: CallState::Completed,
+            deadline: call_deadline(),
+            timeout: CALL_TIMEOUT,
+            cancel_requested: false,
+            progress: None,
+            pending_outcome: Some(decided.clone()),
+            pending_branches: Vec::new(),
+        },
+    };
+
+    let step = step(&found, &of_the_caller(), now(), POLL_INTERVAL);
 
     assert_eq!(
-        steps.to_vec(),
-        resembling
-            .map(|outcome| Step::Decided {
-                outcome,
-                branches: Vec::new()
-            })
-            .to_vec()
+        step,
+        Step::Decided {
+            outcome: decided,
+            branches: Vec::new()
+        }
     );
 }
