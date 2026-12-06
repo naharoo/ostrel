@@ -76,6 +76,14 @@ pub fn heartbeat_ack(
     }))
 }
 
+/// The stop of an attempt, which the responder's handler is told at once.
+pub fn cancel_invocation(attempt: &AttemptRef, reason: &str) -> wire::SessionServerFrame {
+    frame(Frame::Cancel(wire::CancelInvocation {
+        r#ref: Some(wire_attempt(attempt)),
+        reason: reason.to_owned(),
+    }))
+}
+
 pub fn result_ack(attempt: &AttemptRef, ack: ResultAck) -> wire::SessionServerFrame {
     frame(Frame::ResultAck(wire::ResultAck {
         r#ref: Some(wire_attempt(attempt)),

@@ -890,7 +890,7 @@ fn stop_notice(attempt: &AttemptRef, reason: &str) -> ostrel_core::stop_notices:
 
 #[tokio::test(start_paused = true)]
 async fn the_cancel_of_an_attempt_a_session_holds_is_sent_as_a_cancel_invocation_without_waiting_for_a_heartbeat()
-{
+ {
     let node = FakeNode::new();
     let attempt = attempt_of(CallId::generate());
     node.will_stop(Ok(Some((

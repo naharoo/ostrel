@@ -2,8 +2,8 @@
 
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::responders::{
-    RegisterError, RegisterRefused, Registered, RegistrationError, RegistrationRequest,
-    ReportedResult, ResultAck, Unauthenticated,
+    AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
+    RegistrationRequest, ReportedResult, ResultAck, Unauthenticated,
 };
 use ostrel_core::stop_notices::StopInbox;
 use ostrel_proto::identifiers::{AttemptRef, RegId};
@@ -17,7 +17,8 @@ use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::session::Opened;
 use crate::gateway::session::asked::{Asked, asked_of};
 use crate::gateway::session::frames::{
-    go_away, heartbeat_ack, reauth_ok, register_failed, registered, result_ack, welcome,
+    cancel_invocation, go_away, heartbeat_ack, reauth_ok, register_failed, registered, result_ack,
+    welcome,
 };
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
@@ -174,9 +175,10 @@ async fn next_stop(stops: &mut StopInbox) -> AttemptRef {
     }
 }
 
-/// Tells the responder of an attempt this Session holds that the node stopped it, in the frame a heartbeat is
-/// answered with, without waiting for the heartbeat. A cancel for an attempt another Session holds, or one the
-/// node could not read, sends nothing: the heartbeat answers it.
+/// Tells the responder of an attempt this Session holds that the node stopped it, without waiting for the
+/// heartbeat: a `CancelInvocation` for a stop, and the state a heartbeat is answered with for an attempt that
+/// has ended. A cancel for an attempt another Session holds, or one the node could not read, sends nothing: the
+/// heartbeat answers it.
 async fn stopped(
     service: &GatewayService,
     session: Session,
@@ -185,7 +187,10 @@ async fn stopped(
 ) -> Step {
     let (session, told) = (service.responders.stopped)(session, attempt).await;
     match told {
-        Ok(Some(state)) => write(sink, vec![heartbeat_ack(&[], &[state])], session).await,
+        Ok(Some((attempt, AttemptState::CancelRequested { reason }))) => {
+            write(sink, vec![cancel_invocation(&attempt, &reason)], session).await
+        }
+        Ok(Some(ended)) => write(sink, vec![heartbeat_ack(&[], &[ended])], session).await,
         Ok(None) => Step::Go(session),
         Err(error) => {
             tracing::warn!(reason = %error, "the cancel of an attempt could not be read; its heartbeat answers it");
