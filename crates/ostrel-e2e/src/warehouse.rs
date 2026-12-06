@@ -44,6 +44,8 @@ pub enum Behaviour {
     AfterCancelledOnFirstAttempt(String),
     /// Answers once the named gate is released.
     Gate(String),
+    /// Panics with the marker once the named gate is released.
+    PanicAfterGate { gate: String, marker: String },
     /// Panics with the named marker.
     Panic(String),
     /// Panics with the named marker on the first attempt of a call, and answers on every other.
@@ -72,6 +74,7 @@ impl Behaviour {
                 format!("after-cancelled-first:{name}:{tag}")
             }
             Self::Gate(name) => format!("gate:{name}:{tag}"),
+            Self::PanicAfterGate { gate, marker } => format!("panic-gate:{gate}:{marker}:{tag}"),
             Self::Panic(marker) => format!("panic:{marker}:{tag}"),
             Self::PanicOnFirstAttempt(marker) => format!("panic-first:{marker}:{tag}"),
             Self::DeclaredError => format!("declared:{tag}"),
@@ -94,6 +97,14 @@ impl Behaviour {
                 Self::AfterCancelledOnFirstAttempt(name.to_owned())
             }
             (Some("gate"), Some(name)) => Self::Gate(name.to_owned()),
+            (Some("panic-gate"), Some(gate)) => Self::PanicAfterGate {
+                gate: gate.to_owned(),
+                marker: parts
+                    .next()
+                    .and_then(|rest| rest.split(':').next())
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
             (Some("panic"), Some(marker)) => Self::Panic(marker.to_owned()),
             (Some("panic-first"), Some(marker)) => Self::PanicOnFirstAttempt(marker.to_owned()),
             (Some("declared"), _) => Self::DeclaredError,
@@ -140,7 +151,7 @@ impl Behaviour {
     /// Whether a handler scripted this way panics on attempt number `attempt` of a call.
     pub fn panics_on_attempt(&self, attempt: u32) -> bool {
         match self {
-            Self::Panic(_marker) => true,
+            Self::Panic(_) | Self::PanicAfterGate { .. } => true,
             Self::PanicOnFirstAttempt(_marker) => attempt == 1,
             Self::Answer
             | Self::Sleep(_)
@@ -168,6 +179,7 @@ impl Behaviour {
             | Self::Hang
             | Self::Gate(_)
             | Self::Panic(_)
+            | Self::PanicAfterGate { .. }
             | Self::PanicOnFirstAttempt(_)
             | Self::DeclaredError
             | Self::UndeclaredError
@@ -214,6 +226,10 @@ impl Warehouse {
             }
             Behaviour::Gate(name) => self.gates.wait(&name).await,
             Behaviour::Panic(marker) => panic!("{marker}"),
+            Behaviour::PanicAfterGate { gate, marker } => {
+                self.gates.wait(&gate).await;
+                panic!("{marker}");
+            }
             Behaviour::Answer
             | Behaviour::PanicOnFirstAttempt(_)
             | Behaviour::DeclaredError
@@ -262,6 +278,7 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
         | Behaviour::AfterCancelledOnFirstAttempt(_)
         | Behaviour::Gate(_)
         | Behaviour::Panic(_)
+        | Behaviour::PanicAfterGate { .. }
         | Behaviour::PanicOnFirstAttempt(_) => Handled::Response(
             shipping::Label {
                 number: label_number(parcel_id),

@@ -14,6 +14,10 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
         Behaviour::AfterCancelledOnFirstAttempt("held".to_owned()),
         Behaviour::Panic("secret-marker".to_owned()),
         Behaviour::PanicOnFirstAttempt("first-marker".to_owned()),
+        Behaviour::PanicAfterGate {
+            gate: "held".to_owned(),
+            marker: "late-marker".to_owned(),
+        },
         Behaviour::DeclaredError,
         Behaviour::UndeclaredError,
         Behaviour::UndecodableReply,
