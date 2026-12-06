@@ -250,16 +250,25 @@ async fn a_conflict_is_not_retried_and_leaves_the_call_ambiguous() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_the_backend_rejects_as_invalid_is_not_retried_and_leaves_the_call_ambiguous() {
+async fn an_admission_the_backend_rejects_as_invalid_is_not_retried_whatever_the_policy_and_says_why() {
     let backend = FakeBackend::new(backend_clock());
     let mut call = new_call();
     call.record.revision = 0;
+    let everything = budget().retrying_on(AdmitRetryOn {
+        throttled: true,
+        unavailable: true,
+    });
 
-    let admitted = admit_with_retries(&backend, &call, budget(), WITHIN).await;
+    let admitted = admit_with_retries(&backend, &call, everything, WITHIN).await;
 
     assert_eq!(
         (admitted, backend.take_calls()),
-        (Err(AdmitFailure::Ambiguous), admits(&call, 1))
+        (
+            Err(AdmitFailure::Invalid {
+                detail: "UNPINNED".to_owned()
+            }),
+            admits(&call, 1)
+        )
     );
 }
 

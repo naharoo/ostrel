@@ -2288,6 +2288,52 @@ async fn a_local_throttle_of_an_op_that_retries_it_is_waited_out_by_the_admissio
     assert_eq!(admit_calls(&fixture), 2);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_local_share_the_node_cannot_enforce_ends_the_call_policy_invalid_and_is_never_retried() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    for _node in 0..1000 {
+        fixture
+            .backend
+            .node_heartbeat(
+                &ostrel_backend::types::NodeInfo {
+                    node_id: ostrel_proto::identifiers::NodeId::generate(),
+                    version: "test".to_owned(),
+                    started_at: fixture.clock.backend_now().unwrap(),
+                },
+                Duration::from_hours(1),
+            )
+            .await
+            .unwrap();
+    }
+    let mut quota = cluster_quota(
+        "local-rate",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Local,
+        1,
+    );
+    quota.ops = vec!["acme.orders.v1.Orders/Persistent".parse().unwrap()];
+    quota.rate_per_second = Some(0.00002);
+    fixture.backend.take_calls();
+
+    let outcome = pipeline_with(&fixture, &[quota])
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::PolicyInvalid,
+            "the share of quota `local-rate` cannot be enforced: a burst at this rate spans more than a year"
+        )
+    );
+    assert_eq!(admit_calls(&fixture), 0);
+}
+
 #[tokio::test]
 async fn a_quota_key_that_cannot_be_computed_rejects_the_call_before_the_backend_sees_it() {
     let fixture = fixture().await;
