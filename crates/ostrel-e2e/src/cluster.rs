@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use ostrel_backend::types::ExpiryKind;
 use ostrel_sdk::{
     Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
 };
@@ -23,6 +24,7 @@ use crate::node_config::{
 };
 use crate::ports::Ports;
 use crate::raw_client::{RawClient, RawError};
+use crate::reaper_passes::passes_of;
 use crate::redis::{Redis, RedisUnavailable, Server};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
@@ -171,9 +173,32 @@ impl Cluster {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         clock.advance(by)?;
         let reached = clock.offset()?;
-        for pid in self.nodes.iter().filter_map(Node::pid) {
+        for node in &self.nodes {
             until("a node reading the advanced clock", GRACE, || async move {
-                (clock.acknowledged(pid)? >= reached).then_some(())
+                match node.pid() {
+                    Some(pid) => (clock.acknowledged(pid)? >= reached).then_some(()),
+                    None => Some(()),
+                }
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Answers once every running node has finished two passes of the reaper of `kind` that began after this
+    /// call: the second began after the first ended, so whatever was due when this was called, a reaper has had
+    /// its chance to handle. The nodes must log at debug level.
+    pub async fn until_reapers_passed(&self, kind: ExpiryKind) -> Result<(), ClusterError> {
+        let name = format!("{kind:?}");
+        let wanted: Vec<usize> = self
+            .nodes
+            .iter()
+            .map(|node| passes_of(&node.logs.lines(), &name) + 2)
+            .collect();
+        for (node, wanted) in self.nodes.iter().zip(wanted) {
+            until("a node's reaper passing twice", GRACE, || async {
+                (node.pid().is_none() || passes_of(&node.logs.lines(), &name) >= wanted)
+                    .then_some(())
             })
             .await?;
         }
