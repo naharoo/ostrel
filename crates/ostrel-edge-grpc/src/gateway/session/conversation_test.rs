@@ -889,7 +889,7 @@ fn stop_notice(attempt: &AttemptRef, reason: &str) -> ostrel_core::stop_notices:
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_cancel_of_an_attempt_a_session_holds_is_sent_at_once_without_waiting_for_a_heartbeat()
+async fn the_cancel_of_an_attempt_a_session_holds_is_sent_as_a_cancel_invocation_without_waiting_for_a_heartbeat()
 {
     let node = FakeNode::new();
     let attempt = attempt_of(CallId::generate());
@@ -903,18 +903,14 @@ async fn the_cancel_of_an_attempt_a_session_holds_is_sent_at_once_without_waitin
 
     node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
 
-    let Some(Server::HeartbeatAck(ack)) = session.next_frame().await.frame else {
-        panic!("a heartbeat ack carrying the cancel");
+    let Some(Server::Cancel(cancel)) = session.next_frame().await.frame else {
+        panic!("a CancelInvocation");
     };
     assert_eq!(
-        ack,
-        HeartbeatAck {
-            registrations: Vec::new(),
-            attempts: vec![wire::AttemptState {
-                r#ref: Some(wire_attempt(&attempt)),
-                state: wire::attempt_state::State::CancelRequested.into(),
-                cancel_reason: "CANCEL".to_owned(),
-            }],
+        cancel,
+        wire::CancelInvocation {
+            r#ref: Some(wire_attempt(&attempt)),
+            reason: "CANCEL".to_owned(),
         }
     );
     assert_eq!(node.asked().stopped, vec![attempt]);
