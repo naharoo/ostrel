@@ -63,7 +63,7 @@ Each rule has a stable code (used in error responses). Rule codes in this sectio
 | `PREFERRED_NEEDS_GROUPS` | `PREFERRED` ⇒ `preferred` non-empty. |
 | `TARGET_ONLY_TARGETED` | `group_selection.target` ⇒ `mode: TARGETED`. |
 | `COLLECT_BROADCAST_ONLY` | non-`ALL` collect policy ⇒ `BROADCAST`. |
-| `QUORUM_VALUE` | `QUORUM` ⇒ `quorum ≥ 1`. (At runtime, quorum > snapshot size ⇒ `INCOMPLETE` once all branches finish.) |
+| `QUORUM_VALUE` | `QUORUM` ⇒ `quorum ≥ 1`. (At runtime, quorum > the groups with a live registration in the snapshot at dispatch ⇒ `INCOMPLETE` at dispatch with no branch, [§15.4](15-broadcast.md).) |
 | `RETRY_SAFETY` | `AT_MOST_ONCE` ⇒ `retry_on ⊆ {NO_RESPONDERS, THROTTLED, OVERLOADED, APP_ERROR_RETRYABLE, UNAVAILABLE}`. |
 | `RETRY_STREAMS` | streaming exchange patterns ⇒ `max_attempts == 1`. |
 | `RETRY_VALUES` | `max_attempts ≥ 1`; `backoff.initial > 0`; `multiplier ≥ 1.0`; `max ≥ initial`. |
