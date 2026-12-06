@@ -130,7 +130,7 @@ async fn create(
 async fn ending<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<Final, Box<dyn Error>> {
-    Ok(bounded("the call ending", GRACE, final_of(stream)).await??)
+    bounded("the call ending", GRACE, final_of(stream)).await?
 }
 
 async fn until_in(

@@ -549,13 +549,13 @@ async fn two_clients_that_send_the_same_key_hold_it_apart_and_both_run() -> Test
     Ok(())
 }
 
-fn two_clients_of_one_scope() -> ClusterOptions {
-    ClusterOptions {
+fn two_clients_of_one_scope() -> Result<ClusterOptions, Box<dyn std::error::Error>> {
+    Ok(ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
                 clients: vec![
                     ConfigOptions::default().clients.remove(0),
-                    ClientSpec::with_secret(OTHER_CLIENT, "other-secret").expect("a secret"),
+                    ClientSpec::with_secret(OTHER_CLIENT, "other-secret")?,
                 ],
                 authz: Authz {
                     call: Authz::clients_only(&[CLIENT_ID, OTHER_CLIENT]),
@@ -567,13 +567,13 @@ fn two_clients_of_one_scope() -> ClusterOptions {
             ..Extra::default()
         },
         ..options(2)
-    }
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_clients_that_share_a_dedup_scope_attach_to_one_call_conflict_on_it_and_read_its_result()
 -> Test {
-    let cluster = cluster_with(two_clients_of_one_scope()).await?;
+    let cluster = cluster_with(two_clients_of_one_scope()?).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let mine = cluster.client(0).await?;
     let theirs = cluster.client_as(1, OTHER_CLIENT).await?;
