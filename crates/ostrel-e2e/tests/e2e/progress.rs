@@ -395,3 +395,104 @@ async fn an_invocation_of_an_op_without_progress_or_an_attempt_timeout_names_nei
     );
     Ok(())
 }
+
+fn reporting_when_released() -> Behaviour {
+    Behaviour::ReportsProgress {
+        report: "report".to_owned(),
+        finish: "finish".to_owned(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_that_reports_progress_is_not_stopped_though_it_outlives_the_interval() -> Test
+{
+    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let mut responder = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = reporting_when_released().order_id("reporting");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster.advance_clock(UNDER_THE_INTERVAL).await?;
+    cluster.until_reapers_passed(ExpiryKind::Progress).await?;
+    responder.release("report").await?;
+    let reported = until("the report reaching the call", GRACE, || async {
+        recorded(&cluster, 0, call_id).await.ok()?.progress
+    })
+    .await?;
+    cluster.advance_clock(UNDER_THE_INTERVAL).await?;
+    cluster.until_reapers_passed(ExpiryKind::Progress).await?;
+    let running = recorded(&cluster, 0, call_id).await?;
+    responder.release("finish").await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    let status = recorded(&cluster, 0, call_id).await?;
+
+    assert_eq!(
+        (reported.percent, reported.message.as_str()),
+        (Some(50), "half way")
+    );
+    assert_eq!(running.state(), WireState::Running);
+    assert_eq!(
+        responder.count(&format!("cancelled {order}")),
+        0,
+        "the handler was never told to stop"
+    );
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
+    );
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_that_reports_no_progress_is_stopped_and_its_call_ends_progress_timeout() -> Test
+{
+    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let mut responder = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::AfterCancelled("never".to_owned()).order_id("silent");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster.advance_clock(PAST_THE_INTERVAL).await?;
+    cluster.until_reapers_passed(ExpiryKind::Progress).await?;
+    responder
+        .event(
+            "the handler told to stop",
+            &format!("cancelled {order}"),
+            GRACE,
+        )
+        .await?;
+    responder.kill().await?;
+    cluster
+        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .await?;
+    let status = until("the call ending", GRACE, || async {
+        let status = recorded(&cluster, 0, call_id).await.ok()?;
+        (status.state() == WireState::Completed).then_some(status)
+    })
+    .await?;
+
+    let ended = outcome_of(&status)?;
+    assert_eq!(
+        triple(ended),
+        (
+            WireCode::ResponderFailed,
+            WireExecuted::Unknown,
+            "PROGRESS_TIMEOUT"
+        )
+    );
+    assert_eq!(ended.attempts, 1);
+    Ok(())
+}

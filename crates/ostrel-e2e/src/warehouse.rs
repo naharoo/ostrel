@@ -46,6 +46,9 @@ pub enum Behaviour {
     Gate(String),
     /// Panics with the marker once the named gate is released.
     PanicAfterGate { gate: String, marker: String },
+    /// Reports its progress once the `report` gate is released, then answers once the `finish` gate is released,
+    /// or says `cancelled` and returns if the attempt is stopped first.
+    ReportsProgress { report: String, finish: String },
     /// Panics with the named marker.
     Panic(String),
     /// Panics with the named marker on the first attempt of a call, and answers on every other.
@@ -75,6 +78,9 @@ impl Behaviour {
             }
             Self::Gate(name) => format!("gate:{name}:{tag}"),
             Self::PanicAfterGate { gate, marker } => format!("panic-gate:{gate}:{marker}:{tag}"),
+            Self::ReportsProgress { report, finish } => {
+                format!("reports:{report}:{finish}:{tag}")
+            }
             Self::Panic(marker) => format!("panic:{marker}:{tag}"),
             Self::PanicOnFirstAttempt(marker) => format!("panic-first:{marker}:{tag}"),
             Self::DeclaredError => format!("declared:{tag}"),
@@ -100,6 +106,14 @@ impl Behaviour {
             (Some("panic-gate"), Some(gate)) => Self::PanicAfterGate {
                 gate: gate.to_owned(),
                 marker: parts
+                    .next()
+                    .and_then(|rest| rest.split(':').next())
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            (Some("reports"), Some(report)) => Self::ReportsProgress {
+                report: report.to_owned(),
+                finish: parts
                     .next()
                     .and_then(|rest| rest.split(':').next())
                     .unwrap_or_default()
@@ -159,6 +173,7 @@ impl Behaviour {
             | Self::AfterCancelled(_)
             | Self::AfterCancelledOnFirstAttempt(_)
             | Self::Gate(_)
+            | Self::ReportsProgress { .. }
             | Self::DeclaredError
             | Self::UndeclaredError
             | Self::UndecodableReply
@@ -178,6 +193,7 @@ impl Behaviour {
             | Self::Sleep(_)
             | Self::Hang
             | Self::Gate(_)
+            | Self::ReportsProgress { .. }
             | Self::Panic(_)
             | Self::PanicAfterGate { .. }
             | Self::PanicOnFirstAttempt(_)
@@ -225,6 +241,16 @@ impl Warehouse {
                 }
             }
             Behaviour::Gate(name) => self.gates.wait(&name).await,
+            Behaviour::ReportsProgress { report, finish } => {
+                self.gates.wait(&report).await;
+                if ctx.progress(Some(50), "half way").is_err() {
+                    (self.report)("progress refused", order_id);
+                }
+                tokio::select! {
+                    () = self.gates.wait(&finish) => {}
+                    _stopped = ctx.cancelled() => (self.report)("cancelled", order_id),
+                }
+            }
             Behaviour::Panic(marker) => panic!("{marker}"),
             Behaviour::PanicAfterGate { gate, marker } => {
                 self.gates.wait(&gate).await;
@@ -277,6 +303,7 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
         | Behaviour::AfterCancelled(_)
         | Behaviour::AfterCancelledOnFirstAttempt(_)
         | Behaviour::Gate(_)
+        | Behaviour::ReportsProgress { .. }
         | Behaviour::Panic(_)
         | Behaviour::PanicAfterGate { .. }
         | Behaviour::PanicOnFirstAttempt(_) => Handled::Response(

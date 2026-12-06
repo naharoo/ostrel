@@ -18,6 +18,10 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
             gate: "held".to_owned(),
             marker: "late-marker".to_owned(),
         },
+        Behaviour::ReportsProgress {
+            report: "report".to_owned(),
+            finish: "finish".to_owned(),
+        },
         Behaviour::DeclaredError,
         Behaviour::UndeclaredError,
         Behaviour::UndecodableReply,
