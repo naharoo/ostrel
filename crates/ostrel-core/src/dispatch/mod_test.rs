@@ -1027,6 +1027,120 @@ mod retries {
         );
     }
 
+    /// A call whose first attempt found no responder and waits in backoff for its retry, whose `RetryDue`
+    /// entry is due.
+    async fn waiting_for_its_retry(fixture: &CallFixture) -> ExpiryId {
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        fixture.backend.take_calls();
+        entry
+    }
+
+    #[tokio::test]
+    async fn a_retry_entry_of_a_call_that_is_no_longer_in_backoff_is_acknowledged_and_dispatches_nothing()
+     {
+        let fixture = CallFixture::admitted_with(LONG, retrying(3, &[RetryOn::NoResponders])).await;
+        let entry = waiting_for_its_retry(&fixture).await;
+        fixture.backend.set_members(&create(), eu(4));
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the first reaper dispatches the retry");
+        fixture.backend.take_calls();
+
+        let second = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the second reaper finds the call moved on");
+
+        assert_eq!(second, Dispatched::Stale);
+        assert_eq!(
+            fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call {
+                    call_id: fixture.call_id
+                },
+                FakeCall::AckExpired {
+                    kind: ExpiryKind::RetryDue,
+                    ids: vec![entry],
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_entry_of_a_call_in_another_state_than_backoff_dispatches_nothing_whatever_the_groups()
+     {
+        let fixture = CallFixture::admitted_with(LONG, retrying(3, &[RetryOn::NoResponders])).await;
+        let entry = waiting_for_its_retry(&fixture).await;
+        fixture.backend.set_members(&create(), eu(4));
+        let mut record = fixture.record().await;
+        record.state = CallState::Running;
+        fixture.backend.set_record(fixture.call_id, record);
+        let node = node(&fixture).await;
+        fixture.backend.take_calls();
+
+        let dispatched = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the entry is acknowledged");
+
+        assert_eq!(dispatched, Dispatched::Stale);
+        assert_eq!(
+            fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call {
+                    call_id: fixture.call_id
+                },
+                FakeCall::AckExpired {
+                    kind: ExpiryKind::RetryDue,
+                    ids: vec![entry],
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_entry_of_a_call_whose_record_is_gone_is_acknowledged() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(3, &[RetryOn::NoResponders])).await;
+        let entry = waiting_for_its_retry(&fixture).await;
+        fixture.backend.lose_record(fixture.call_id);
+        let node = node(&fixture).await;
+        fixture.backend.take_calls();
+
+        let dispatched = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the entry is acknowledged");
+
+        assert_eq!(dispatched, Dispatched::Stale);
+        assert_eq!(
+            fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call {
+                    call_id: fixture.call_id
+                },
+                FakeCall::AckExpired {
+                    kind: ExpiryKind::RetryDue,
+                    ids: vec![entry],
+                },
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn a_retry_that_finds_no_responder_again_goes_through_the_retry_decision_again() {
         let fixture = CallFixture::admitted_with(LONG, retrying(3, &[RetryOn::NoResponders])).await;
