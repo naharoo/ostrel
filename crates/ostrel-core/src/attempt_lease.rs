@@ -85,22 +85,16 @@ async fn continuation(backend: &dyn Backend, attempt: &AttemptRef) -> Result<Nex
     else {
         return Ok(Next::Final);
     };
-    let stopping = branch
-        .attempts
-        .iter()
-        .any(|made| made.attempt == attempt.attempt && made.stopping.is_some());
     let redeliverable = snapshot.delivery == i32::from(Delivery::AtLeastOnce)
         && branch.current_attempt == attempt.attempt
         && branch.pending_outcome.is_none()
-        && record.cancel.is_none()
-        && !stopping
         && branch.redeliveries < snapshot.max_redeliveries;
     if redeliverable && backend.now().await? < record.deadline {
         return Ok(Next::Redeliver {
             queue_expires_at: record.deadline,
         });
     }
-    if stopping || !allows_retries(&record) {
+    if !allows_retries(&record) {
         return Ok(Next::Final);
     }
     let now = backend.now().await?;
