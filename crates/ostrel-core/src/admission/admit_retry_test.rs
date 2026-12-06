@@ -18,9 +18,13 @@ const WITHIN: Duration = Duration::from_secs(6);
 /// The retry rule of an op that lists `retry_on`, tries until the deadline for all practical purposes, waits a
 /// hundred milliseconds without jitter and needs a hundred milliseconds to finish a try.
 fn following(retry_on: &[RetryOn]) -> AdmissionRetry {
+    following_at_most(retry_on, 10_000)
+}
+
+fn following_at_most(retry_on: &[RetryOn], max_attempts: u32) -> AdmissionRetry {
     AdmissionRetry::new(
         RetryRule {
-            max_attempts: 10_000,
+            max_attempts,
             initial: Duration::from_millis(100),
             multiplier: 1.0,
             max: Duration::from_millis(100),
@@ -924,4 +928,124 @@ fn the_backoff_grows_from_the_floor_to_the_cap() {
 
     assert!(longest(1) < longest(4));
     assert!(longest(10) > BACKOFF_CAP * 9 / 10);
+}
+
+fn throttled_every_time(times: usize) -> Vec<AdmitReply> {
+    vec![AdmitReply::Answer(throttled(Duration::ZERO)); times]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_that_allows_one_attempt_tries_a_throttled_admission_once() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.script_admits(throttled_every_time(5));
+    let call = new_call();
+    let started = Instant::now();
+
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(following_at_most(&[RetryOn::Throttled], 1))),
+        WITHIN,
+    )
+    .await;
+
+    assert_eq!(
+        (admitted, backend.take_calls(), started.elapsed()),
+        (
+            Err(throttled_failure(Duration::ZERO)),
+            admits(&call, 1),
+            Duration::ZERO
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_that_allows_two_attempts_tries_a_throttled_admission_twice() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.script_admits(throttled_every_time(5));
+    let call = new_call();
+    let started = Instant::now();
+
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(following_at_most(&[RetryOn::Throttled], 2))),
+        WITHIN,
+    )
+    .await;
+
+    assert_eq!(
+        (admitted, backend.take_calls(), started.elapsed()),
+        (
+            Err(throttled_failure(Duration::ZERO)),
+            admits(&call, 2),
+            Duration::from_millis(100)
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_that_allows_three_attempts_tries_a_throttled_admission_three_times() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.script_admits(throttled_every_time(5));
+    let call = new_call();
+    let started = Instant::now();
+
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(following_at_most(&[RetryOn::Throttled], 3))),
+        WITHIN,
+    )
+    .await;
+
+    assert_eq!(
+        (admitted, backend.take_calls(), started.elapsed()),
+        (
+            Err(throttled_failure(Duration::ZERO)),
+            admits(&call, 3),
+            Duration::from_millis(200)
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_throttled_admission_is_admitted_by_the_last_try_the_attempts_allow() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.script_admits(throttled_every_time(2));
+    let call = new_call();
+
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(following_at_most(&[RetryOn::Throttled], 3))),
+        WITHIN,
+    )
+    .await;
+
+    assert_eq!(
+        (admitted, backend.take_calls(), backend.admitted().len()),
+        (Ok(AdmitAnswer::New), admits(&call, 3), 1)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_that_retries_unavailable_with_five_attempts_tries_an_unavailable_backend_five_times()
+ {
+    let backend = FakeBackend::new(backend_clock());
+    backend.script_admits(vec![AdmitReply::NotExecuted; 8]);
+    let call = new_call();
+
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(following_at_most(&[RetryOn::Unavailable], 5))),
+        WITHIN,
+    )
+    .await;
+
+    assert_eq!(
+        (admitted, backend.take_calls()),
+        (Err(AdmitFailure::Unavailable), admits(&call, 5))
+    );
 }

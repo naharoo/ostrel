@@ -2854,3 +2854,40 @@ async fn a_caller_that_allows_one_attempt_is_told_unavailable_after_the_tries_a_
         "the three tries every Backend call gets are not retries of the call"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_call_admitted_after_a_throttle_keeps_every_attempt_the_caller_allowed() {
+    let mut fixture = fixture().await;
+    fixture.request.op = BOUNDED_THROTTLED.to_owned();
+    fixture.request.options.max_attempts = Some(2);
+    fixture.backend.script_admits([throttle(Duration::ZERO)]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap();
+
+    assert_eq!(admitted.effective_max_attempts, 2);
+    let sent: Vec<NewCall> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Admit(sent) => Some(sent),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 2, "one throttled try and the admitted one");
+    for call in &sent {
+        assert_eq!(
+            call.record
+                .policy
+                .as_ref()
+                .and_then(|policy| policy.retry.as_ref())
+                .map(|retry| retry.max_attempts),
+            Some(2),
+            "the record the Backend counts retries against is not reduced by the tries of the admission"
+        );
+    }
+}
