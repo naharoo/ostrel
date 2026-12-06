@@ -124,13 +124,13 @@ impl Dispatcher<'_> {
         let members = self.backend.members(call.op()).await?;
         let until = call.wait_until();
         if self.has_usable_group(&call, &members) {
-            return match self.dispatch_on(&call, &members).await? {
-                Dispatched::Stale => {
-                    self.keep_waiting_or_acknowledge(entry, call_id, until, now)
-                        .await
-                }
-                dispatched => Ok(dispatched),
-            };
+            let dispatched = self.dispatch_on(&call, &members).await?;
+            if dispatched == Dispatched::Stale {
+                return self
+                    .keep_waiting_or_acknowledge(entry, call_id, until, now)
+                    .await;
+            }
+            return Ok(dispatched);
         }
         if now < until {
             return self.wait_again(call_id, until, now).await;
@@ -159,10 +159,11 @@ impl Dispatcher<'_> {
         until: Ts,
         now: Ts,
     ) -> Result<Dispatched, DispatchError> {
-        match self.wait_again(call_id, until, now).await? {
-            Dispatched::Stale => self.acknowledge_wait(entry).await,
-            waiting => Ok(waiting),
+        let rescheduled = self.wait_again(call_id, until, now).await?;
+        if rescheduled == Dispatched::Stale {
+            return self.acknowledge_wait(entry).await;
         }
+        Ok(rescheduled)
     }
 
     async fn wait_again(
