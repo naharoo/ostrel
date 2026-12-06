@@ -109,7 +109,9 @@ impl<'a> Dispatcher<'a> {
             return self.no_group_usable(call).await;
         };
         let group = selected.group.clone();
-        let queue_expires_at = self.queue_expires_at(call)?;
+        let Some(queue_expires_at) = self.queue_expires_at(call, selected)? else {
+            return self.fail(call, PreClaimOutcome::Overloaded).await;
+        };
         let spec = DispatchSpec {
             target: Target::Group {
                 branch: Branch::Unicast,
@@ -232,15 +234,26 @@ impl<'a> Dispatcher<'a> {
 
     /// When an unclaimed invocation leaves its queue: a claim grace from now, and never before the call's wait
     /// for a responder is over. Advertised credits are approximate, and the grace is what keeps a stale zero
-    /// from ending the attempt `OVERLOADED`.
-    fn queue_expires_at(&self, call: &DispatchableCall) -> Result<Ts, DispatchError> {
+    /// from ending the attempt `OVERLOADED`. Where the group advertises none and the grace would reach the
+    /// call's deadline it cannot be given: the invocation leaves its queue when the wait is over, and none at
+    /// all when that is already past, which ends the attempt `OVERLOADED` at once rather than `DEADLINE_EXCEEDED`
+    /// at the deadline.
+    fn queue_expires_at(
+        &self,
+        call: &DispatchableCall,
+        selected: &GroupInfo,
+    ) -> Result<Option<Ts>, DispatchError> {
         let now = self.backend_now(call)?;
         let claimable_until = instant_after(now, self.claim_grace).ok_or(
             DispatchError::QueueExpiryUnrepresentable {
                 call_id: call.call_id(),
             },
         )?;
-        Ok(call.wait_until().max(claimable_until))
+        let grace_fits = claimable_until < call.deadline();
+        if selected.advertised_credits == 0 && !grace_fits && call.wait_until() < call.deadline() {
+            return Ok((call.wait_until() > now).then_some(call.wait_until()));
+        }
+        Ok(Some(call.wait_until().max(claimable_until)))
     }
 }
 

@@ -9,7 +9,7 @@ use ostrel_backend::types::{
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, TraceContext};
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
 
 use super::*;
 use crate::admission::caller::CallerAuth;
@@ -463,14 +463,21 @@ async fn a_call_with_no_wait_whose_deadline_is_inside_the_claim_grace_ends_overl
             fixture.backend.state_of(&fixture.admitted.call_id),
             Some(CallState::Completed)
         );
-        let outcome = fixture
-            .backend
-            .outcome_of(&fixture.admitted.call_id)
-            .expect("the call ended");
-        assert_eq!(
-            (outcome.code(), outcome.executed(), outcome.attempts),
-            (OutcomeCode::Overloaded, Executed::No, 1),
-            "{remaining:?} left"
+        assert!(
+            fixture
+                .backend
+                .take_calls()
+                .contains(&FakeCall::Resolve(Resolve {
+                    reason: ResolveReason::Fail {
+                        outcome: PreClaimOutcome::Overloaded.outcome(),
+                    },
+                    target: ResolveTarget::Unclaimed {
+                        call_id: fixture.admitted.call_id,
+                        attempt: AttemptNumber::FIRST,
+                    },
+                    next: Next::Final,
+                })),
+            "{remaining:?} left: the attempt ends with nothing to retry"
         );
     }
 }
@@ -1465,31 +1472,38 @@ mod retries {
                 Dispatched::Failed(PreClaimOutcome::Overloaded),
                 "{remaining:?} left"
             );
-            let outcome = fixture
-                .backend
-                .outcome_of(&fixture.call_id)
-                .expect("the call ended");
+            assert!(
+                fixture
+                    .backend
+                    .take_calls()
+                    .contains(&FakeCall::Resolve(Resolve {
+                        reason: ResolveReason::Fail {
+                            outcome: PreClaimOutcome::Overloaded.outcome(),
+                        },
+                        target: ResolveTarget::Unclaimed {
+                            call_id: fixture.call_id,
+                            attempt: AttemptNumber::try_from(2).expect("attempt 2 is a number"),
+                        },
+                        next: Next::Final,
+                    })),
+                "{remaining:?} left: the last attempt ends the call"
+            );
             assert_eq!(
-                (outcome.code(), outcome.executed(), outcome.attempts),
-                (OutcomeCode::Overloaded, Executed::No, 2),
-                "{remaining:?} left"
+                fixture.backend.state_of(&fixture.call_id),
+                Some(CallState::Completed)
             );
         }
     }
 
     #[tokio::test]
-    async fn a_retry_with_attempts_left_within_the_claim_grace_of_its_deadline_is_decided_by_the_retry_rule()
+    async fn a_retry_with_attempts_left_within_the_claim_grace_of_its_deadline_goes_through_the_retry_rule()
      {
         let (fixture, dispatched) = retry_dispatched_with_time_left(SHORT, 3, CLAIM_GRACE).await;
 
-        assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Overloaded));
-        let outcome = fixture
-            .backend
-            .outcome_of(&fixture.call_id)
-            .expect("the call ended: no headroom is left for another attempt");
+        assert_eq!(dispatched, Dispatched::Retried(PreClaimOutcome::Overloaded));
         assert_eq!(
-            (outcome.code(), outcome.executed(), outcome.attempts),
-            (OutcomeCode::Overloaded, Executed::No, 2)
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Backoff)
         );
     }
 
