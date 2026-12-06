@@ -14,6 +14,7 @@ use ostrel_testkit::example_contract::{
     OrdersTrackError, pb,
 };
 
+use ostrel_testkit::fanout_contract::{self, Notices, pb as fanout};
 use ostrel_testkit::shipping_contract::{self, Shipments, pb as shipping};
 use prost::Message as _;
 
@@ -237,6 +238,11 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
     }
 }
 
+/// The number of the receipt the warehouse issues for a notice.
+pub fn receipt_number(notice_id: &str) -> String {
+    format!("RCPT-{notice_id}")
+}
+
 /// The number of the invoice the warehouse issues for an order.
 pub fn invoice_number(order_id: &str) -> String {
     format!("INV-{order_id}")
@@ -261,6 +267,49 @@ impl Warehouse {
             shipping_contract::DESCRIPTOR_SET,
             shipping_contract::CONTENT_HASH,
             handlers,
+        )
+    }
+
+    /// The handlers of the fanout ops, which answer with a receipt for the notice they are given once the
+    /// behaviour its id scripts has run.
+    pub fn fanout_handlers(&self) -> Result<Handlers, HandlersError> {
+        let handlers = [
+            Notices::ANNOUNCE,
+            Notices::PROBE,
+            Notices::CONFIRM,
+            Notices::REPLICATE,
+        ]
+        .into_iter()
+        .map(|op| {
+            let warehouse = self.clone();
+            Handler::of(op, move |ctx, payload| {
+                let warehouse = warehouse.clone();
+                Box::pin(async move { warehouse.notify(ctx, payload).await })
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+        Handlers::new(
+            fanout_contract::DESCRIPTOR_SET,
+            fanout_contract::CONTENT_HASH,
+            handlers,
+        )
+    }
+
+    async fn notify(&self, ctx: Ctx, payload: Vec<u8>) -> Handled {
+        let notice = match fanout::Notice::decode(payload.as_slice()) {
+            Ok(notice) => notice,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!("the request is no notice: {source}"),
+                };
+            }
+        };
+        self.behave(&ctx, &notice.notice_id).await;
+        Handled::Response(
+            fanout::Receipt {
+                number: receipt_number(&notice.notice_id),
+            }
+            .encode_to_vec(),
         )
     }
 

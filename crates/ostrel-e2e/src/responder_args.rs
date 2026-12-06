@@ -25,6 +25,8 @@ pub struct ResponderArgs {
     pub drain_timeout_ms: u64,
     /// Whether the responder also serves the shipping contract, which only a cluster that pushed it accepts.
     pub shipping: bool,
+    /// Whether the responder also serves the fanout contract, which only a cluster that pushed it accepts.
+    pub fanout: bool,
     /// Where the responder asks for its tokens, when that is not the token endpoint its endpoint serves: a
     /// relay in front of the gateway does not serve one.
     pub token_endpoint: Option<String>,
@@ -39,6 +41,7 @@ impl ResponderArgs {
         let mut capacity = None;
         let mut drain_timeout_ms = None;
         let mut shipping = false;
+        let mut fanout = false;
         let mut token_endpoint = None;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
@@ -55,6 +58,7 @@ impl ResponderArgs {
                     drain_timeout_ms = Some(number("--drain-timeout-ms", &value)?);
                 }
                 "--shipping" => shipping = boolean("--shipping", &value)?,
+                "--fanout" => fanout = boolean("--fanout", &value)?,
                 "--token-endpoint" => token_endpoint = Some(value),
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
@@ -67,6 +71,7 @@ impl ResponderArgs {
             capacity: capacity.ok_or(ArgsError::Missing("--capacity"))?,
             drain_timeout_ms: drain_timeout_ms.unwrap_or(5_000),
             shipping,
+            fanout,
             token_endpoint,
         })
     }
@@ -88,6 +93,8 @@ impl ResponderArgs {
             self.drain_timeout_ms.to_string(),
             "--shipping".to_owned(),
             self.shipping.to_string(),
+            "--fanout".to_owned(),
+            self.fanout.to_string(),
         ];
         if let Some(token_endpoint) = &self.token_endpoint {
             args.extend(["--token-endpoint".to_owned(), token_endpoint.clone()]);

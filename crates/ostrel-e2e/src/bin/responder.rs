@@ -84,6 +84,15 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         serving
     };
+    let serving = if args.fanout {
+        serving
+            .and_serve(warehouse.fanout_handlers()?)
+            .group(&args.group)
+            .capacity(args.capacity)
+            .drain_timeout(drain_timeout)
+    } else {
+        serving
+    };
     serving
         .run_until(async move {
             terminated.recv().await;
