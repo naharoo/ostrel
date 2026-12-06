@@ -449,3 +449,68 @@ async fn a_task_a_switch_abandons_is_stopped_with_it() {
 
     assert_eq!(was_dropped.await, Ok(()));
 }
+
+fn a_ready_node() -> Arc<Readiness> {
+    let readiness = Arc::new(Readiness::starting());
+    for check in ReadinessCheck::ALL {
+        readiness.satisfy(check);
+    }
+    readiness.backend_answered(Instant::now());
+    readiness
+}
+
+#[tokio::test]
+async fn a_task_that_ends_while_the_node_serves_makes_the_node_not_ready() {
+    let readiness = a_ready_node();
+    let mut switch = Switch::watched_by(Arc::clone(&readiness));
+
+    switch.run("the wake loop", async {});
+    assert!(!switch.joined(Duration::MAX).await);
+
+    assert_eq!(
+        readiness.failing(Instant::now()),
+        [ReadinessCheck::TasksRunning]
+    );
+}
+
+#[tokio::test]
+async fn a_task_that_panics_makes_the_node_not_ready() {
+    let readiness = a_ready_node();
+    let mut switch = Switch::watched_by(Arc::clone(&readiness));
+
+    switch.run("the stop notice follower", async {
+        panic!("a stop notice that cannot be read");
+    });
+    assert!(!switch.joined(Duration::MAX).await);
+
+    assert_eq!(
+        readiness.failing(Instant::now()),
+        [ReadinessCheck::TasksRunning]
+    );
+}
+
+#[tokio::test]
+async fn a_task_that_ends_because_its_switch_was_flipped_leaves_the_node_ready() {
+    let readiness = a_ready_node();
+    let mut switch = Switch::watched_by(Arc::clone(&readiness));
+    let stop = switch.signal();
+    switch.run("the wake loop", stop);
+
+    switch.flip();
+    assert!(!switch.joined(Duration::MAX).await);
+
+    assert_eq!(readiness.failing(Instant::now()), []);
+}
+
+#[tokio::test]
+async fn tasks_that_are_still_running_leave_the_node_ready() {
+    let readiness = a_ready_node();
+    let mut switch = Switch::watched_by(Arc::clone(&readiness));
+    let stop = switch.signal();
+    switch.run("the wake loop", stop);
+    tokio::task::yield_now().await;
+
+    assert_eq!(readiness.failing(Instant::now()), []);
+    switch.flip();
+    assert!(!switch.joined(Duration::MAX).await);
+}

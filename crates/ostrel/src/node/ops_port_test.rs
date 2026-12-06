@@ -181,3 +181,14 @@ async fn a_scrape_samples_the_invalid_ops_of_the_registry_as_they_are_then() {
     assert_eq!(value(&first.body), Some("3".to_owned()));
     assert_eq!(value(&second.body), Some("1".to_owned()));
 }
+
+#[tokio::test]
+async fn readyz_names_the_tasks_check_when_a_task_the_node_needs_ended() {
+    let ended = ready();
+    ended.withdraw(ReadinessCheck::TasksRunning);
+
+    let answered = get(ended, READYZ_PATH).await;
+
+    assert_eq!(answered.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answered.body, r#"{"failing":["tasks_running"]}"#);
+}

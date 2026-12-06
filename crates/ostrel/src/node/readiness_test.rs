@@ -110,3 +110,27 @@ fn every_check_is_named_for_the_condition_it_stands_for() {
         ]
     );
 }
+
+#[test]
+fn a_task_that_ended_withdraws_the_check_that_says_the_nodes_tasks_run() {
+    let (readiness, now) = ready();
+
+    readiness.withdraw(ReadinessCheck::TasksRunning);
+
+    assert_eq!(readiness.failing(now), [ReadinessCheck::TasksRunning]);
+}
+
+#[test]
+fn a_node_that_has_not_started_its_tasks_is_not_ready() {
+    let (readiness, now) = ready();
+    let starting = Readiness::starting();
+    starting.backend_answered(now);
+    for check in ReadinessCheck::ALL {
+        if check != ReadinessCheck::TasksRunning {
+            starting.satisfy(check);
+        }
+    }
+
+    assert_eq!(starting.failing(now), [ReadinessCheck::TasksRunning]);
+    assert_eq!(readiness.failing(now), []);
+}
