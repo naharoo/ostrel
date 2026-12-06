@@ -21,6 +21,7 @@ pub mod raw_client;
 pub mod reaper_passes;
 pub mod redis;
 pub mod registered_groups;
+pub mod registration_credits;
 pub mod responder_args;
 pub mod responder_process;
 pub mod retry_wait;
