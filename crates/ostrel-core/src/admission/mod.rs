@@ -261,19 +261,7 @@ impl<'a> AdmissionPipeline<'a> {
         .await
         {
             Ok(answer) => answer,
-            Err(AdmitFailure::Unavailable) => return Err(AdmissionError::Unavailable),
-            Err(AdmitFailure::Throttled { quota, retry_after }) => {
-                return Err(AdmissionError::Throttled { quota, retry_after });
-            }
-            Err(AdmitFailure::Invalid { detail }) => {
-                return Err(Rejection::AdmissionInvalid(detail).into());
-            }
-            Err(AdmitFailure::Ambiguous) => {
-                return Err(AdmissionError::BackendAmbiguous { call_id });
-            }
-            Err(AdmitFailure::Contradicted(_)) => {
-                return Err(AdmissionError::BackendContradicted { call_id });
-            }
+            Err(failure) => return Err(refused_admission(failure, call_id)),
         };
         let (call_id, attached) = self.joined(answer, call_id).await?;
         Ok(AdmittedCall {
@@ -485,6 +473,19 @@ fn call_key(
 fn deadline(admitted_at: Ts, timeout: Duration) -> Result<Ts, AdmissionError> {
     let deadline = instant_after(admitted_at, timeout).ok_or(Rejection::DeadlineUnrepresentable)?;
     Ok(deadline)
+}
+
+/// How a call whose admission did not succeed ends.
+fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
+    match failure {
+        AdmitFailure::Unavailable => AdmissionError::Unavailable,
+        AdmitFailure::Throttled { quota, retry_after } => {
+            AdmissionError::Throttled { quota, retry_after }
+        }
+        AdmitFailure::Invalid { detail } => Rejection::AdmissionInvalid(detail).into(),
+        AdmitFailure::Ambiguous => AdmissionError::BackendAmbiguous { call_id },
+        AdmitFailure::Contradicted(_) => AdmissionError::BackendContradicted { call_id },
+    }
 }
 
 #[cfg(test)]

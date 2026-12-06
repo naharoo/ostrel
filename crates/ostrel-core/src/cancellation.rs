@@ -124,6 +124,9 @@ impl<'a> Cancellations<'a> {
     /// computed from the party, never named by it, so a party can only reach the keys of its own scope; a call
     /// is cancelled only when the op's cancel rule lets the party cancel it, exactly as by call id.
     ///
+    /// The cancel is sent for the call the rule was applied to, by its call id: if that call ended and its key
+    /// went to another call meanwhile, the answer is the finished call's, and the other call is untouched.
+    ///
     /// `NotFound` means no live call of the party's scope holds the key, which is also what a cancel sent again
     /// finds once the first one completed a call no responder had claimed: that call ended `CANCELLED` and its
     /// key was released, and the call id the first answer carried reads the outcome.
@@ -170,11 +173,7 @@ impl<'a> Cancellations<'a> {
         }
         self.backend
             .cancel(
-                CallSelector::IdempotencyKey {
-                    op: op.clone(),
-                    scope,
-                    key: key.as_str().to_owned(),
-                },
+                CallSelector::CallId(held.call_id),
                 CancelRequest {
                     reason: reason.as_str().to_owned(),
                     by: party.client.id.clone(),

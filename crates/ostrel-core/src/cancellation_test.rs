@@ -500,14 +500,6 @@ async fn cancel_by_key_as(
         .await
 }
 
-fn key_selector(scope: &str, key: &str) -> CallSelector {
-    CallSelector::IdempotencyKey {
-        op: op(CREATE),
-        scope: scope.to_owned(),
-        key: key.to_owned(),
-    }
-}
-
 fn cancel_by_key_request() -> CancelRequest {
     CancelRequest {
         reason: WENT_AWAY.to_owned(),
@@ -530,12 +522,20 @@ async fn cancelling_by_key_cancels_the_call_the_callers_own_scope_and_the_key_na
                 && *outcome == cancelled(call.call_id, Executed::No, 0)),
         "{result:?}"
     );
+    let calls = fixture.backend.take_calls();
     assert_eq!(
-        fixture.backend.take_calls().last(),
-        Some(&FakeCall::Cancel {
-            selector: key_selector(CALLING_SCOPE, KEY),
-            request: cancel_by_key_request(),
-        }),
+        (calls.first(), calls.last()),
+        (
+            Some(&FakeCall::DedupRecord {
+                op: op(CREATE),
+                scope: CALLING_SCOPE.to_owned(),
+                key: KEY.to_owned(),
+            }),
+            Some(&FakeCall::Cancel {
+                selector: CallSelector::CallId(call.call_id),
+                request: cancel_by_key_request(),
+            })
+        ),
         "the scope is the one the node computed for the party, never one the party named"
     );
 }
@@ -922,7 +922,7 @@ async fn a_client_of_the_same_scope_may_cancel_by_key_a_call_another_client_made
     assert_eq!(
         fixture.backend.take_calls().last(),
         Some(&FakeCall::Cancel {
-            selector: key_selector(CALLING_SCOPE, KEY),
+            selector: CallSelector::CallId(call.call_id),
             request: CancelRequest {
                 reason: WENT_AWAY.to_owned(),
                 by: "billing-app".to_owned(),
