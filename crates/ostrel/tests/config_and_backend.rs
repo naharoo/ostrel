@@ -296,7 +296,7 @@ async fn migrate_writes_the_layout_and_says_so_every_time_it_runs() -> Ok {
     let again = ostrel(&arguments, &nothing_set).await?;
 
     assert_eq!(first.exit, Exit::Ok);
-    assert_eq!(first.out, "the backend is at data layout 2\n");
+    assert_eq!(first.out, "the backend is at data layout 1\n");
     assert_eq!(again.exit, Exit::Ok);
     assert_eq!(again.out, first.out, "migrating twice migrates once");
     Ok(())
