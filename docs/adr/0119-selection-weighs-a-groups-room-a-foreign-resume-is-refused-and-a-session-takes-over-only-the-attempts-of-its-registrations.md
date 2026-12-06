@@ -21,7 +21,7 @@ Two other rows were left for this part: a resume naming another client's registr
 
 ## Consequences
 
-- A group that advertises credit but sits at its limit is queued, as the claim may find room before the deadline; an advertised zero ends an attempt whose wait is over `OVERLOADED` at once, as [§11.5](../spec/11-call-lifecycle.md) says, selecting among the groups of the call as before.
+- A group that advertises credit but sits at its limit is queued, as the claim may find room before the deadline; an advertised zero ends the attempt of a call that asked for no wait, and every retry, `OVERLOADED` at once, while a call that asked to wait is queued for the claim grace even when its wait is over, as [§11.5](../spec/11-call-lifecycle.md) says, selecting among the groups of the call as before.
 - Selection reads a group's room approximately: two calls dispatched at once may both pick the last group with room, and one waits in its queue until an attempt of the group ends or its queue expiry; the claim holds the limit exactly.
 - `GroupInfo` gains `running_attempts`, and both adapters fill it (the memory Backend from its group places, the Redis `members` script from the group sets).
 - The check names a registration, not a client: past a registration's lease another client may register the same `reg_id` and then hold the attempts claimed through it. The row in `docs/DEFERRED.md` about registration ids says so.

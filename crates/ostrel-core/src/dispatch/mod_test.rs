@@ -564,7 +564,7 @@ async fn a_group_advertising_no_credit_is_queued_for_the_claim_grace_when_the_wa
         Duration::from_micros(1_999_999),
         wait,
         wait + ONE_MICROSECOND,
-        Duration::from_secs(30),
+        Duration::from_secs(10),
     ] {
         let (fixture, dispatched) = Box::pin(dispatched_after(
             vec![group("eu", 2, 0)],

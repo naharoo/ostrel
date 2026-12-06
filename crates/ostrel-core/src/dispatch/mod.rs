@@ -257,14 +257,16 @@ impl<'a> Dispatcher<'a> {
 
     /// When an unclaimed invocation leaves its queue: never before the call's wait for a responder is over, and
     /// otherwise a claim grace from now, because advertised credits are approximate. A group that advertises
-    /// none ends the attempt `OVERLOADED` at once when the wait is over, and none is returned.
+    /// none ends the attempt `OVERLOADED` at once, and none is returned, when the attempt may not wait: a call
+    /// that asked for no wait, and every retry. A call that asked to wait is queued for the grace even when its
+    /// wait is over.
     fn queue_expires_at(
         &self,
         call: &DispatchableCall,
         selected: &GroupInfo,
     ) -> Result<Option<Ts>, DispatchError> {
         let now = self.backend_now(call)?;
-        if selected.advertised_credits == 0 && call.wait_until() <= now {
+        if selected.advertised_credits == 0 && !call.waits() {
             return Ok(None);
         }
         let claimable_until = instant_after(now, self.claim_grace).ok_or(
