@@ -62,14 +62,10 @@ pub(crate) fn is_stopped_by_a_timer(outcome: &Outcome) -> bool {
     })
 }
 
-/// Whether a party that reads a unicast call whose attempt is stopping is answered `outcome` at once: only the
-/// outcome of a cancel and the one of the call deadline are. Every other pending outcome, a timer's or the end
-/// of another attempt's, may still be outrun by the stopping attempt's own result, so its parties wait for the
-/// call to end.
-pub(crate) fn is_answered_while_stopping(outcome: &Outcome) -> bool {
-    outcome.code == i32::from(OutcomeCode::Cancelled)
-        || (outcome.code == i32::from(OutcomeCode::DeadlineExceeded)
-            && outcome.detail_code.is_empty())
+/// Whether `outcome` is the one the call deadline decided for a unicast call, which a party whose own deadline
+/// is not after the call's is answered at once while the call's attempt stops.
+pub(crate) fn is_the_call_deadlines(outcome: &Outcome) -> bool {
+    outcome.code == i32::from(OutcomeCode::DeadlineExceeded) && outcome.detail_code.is_empty()
 }
 
 fn retry_time(

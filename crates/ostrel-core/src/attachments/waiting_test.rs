@@ -431,7 +431,7 @@ fn a_party_whose_deadline_is_the_calls_is_answered_the_deadline_where_a_timer_or
             steps,
             [
                 Step::Poll {
-                    after: POLL_INTERVAL
+                    after: Duration::from_micros(1)
                 },
                 Step::GaveUp,
                 Step::GaveUp

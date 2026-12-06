@@ -198,7 +198,7 @@ async fn a_party_that_attached_with_a_deadline_after_the_calls_keeps_waiting_and
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
     cluster
-        .advance_clock(CALL_TIMEOUT - Duration::from_secs(10))
+        .advance_clock(FIVE_SECONDS_BEFORE_THE_DEADLINE)
         .await?;
     let attacher = cluster.client(2).await?;
     let Attachment::Running(joined) = attacher
@@ -212,7 +212,7 @@ async fn a_party_that_attached_with_a_deadline_after_the_calls_keeps_waiting_and
         return Err("the call that was still running had ended".into());
     };
 
-    cluster.advance_clock(Duration::from_secs(11)).await?;
+    cluster.advance_clock(Duration::from_secs(6)).await?;
     let callers_ending =
         bounded("the call deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
     cluster.advance_clock(Duration::from_mins(1)).await?;
