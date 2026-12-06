@@ -111,6 +111,12 @@ const TABLE: [(&str, &str, &[&str], bool); 23] = [
         &["kind", "node"],
         true,
     ),
+    (
+        "ostrel_sweeper_passes_total",
+        "counter",
+        &["kind", "node"],
+        true,
+    ),
     ("ostrel_registry_invalid_ops", "gauge", &["node"], true),
     (
         "ostrel_kms_requests_total",
@@ -307,6 +313,7 @@ fn measured() -> (Metrics, NodeId) {
     metrics.attempt_ended(&ended(OutcomeCode::Ok));
     metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
     metrics.reaper_pass_began(ExpiryKind::Dispatch);
+    metrics.sweeper_pass_began(SweepKind::Quotas);
     metrics.backend_request(
         "admit",
         Duration::from_millis(3),
@@ -750,4 +757,58 @@ fn the_build_info_gauge_is_one_for_this_nodes_version_and_protocol() {
         ),
         Some(1.0)
     );
+}
+
+#[test]
+fn every_pass_of_a_sweeper_is_counted_as_it_begins_under_the_name_of_its_kind() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.sweeper_pass_began(SweepKind::Quotas);
+    metrics.sweeper_pass_began(SweepKind::Quotas);
+    metrics.sweeper_pass_began(SweepKind::Dedup);
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        [
+            read.value(
+                "ostrel_sweeper_passes_total",
+                &[("kind", "quotas"), ("node", &node)]
+            ),
+            read.value(
+                "ostrel_sweeper_passes_total",
+                &[("kind", "dedup"), ("node", &node)]
+            ),
+            read.value(
+                "ostrel_sweeper_passes_total",
+                &[("kind", "calls"), ("node", &node)]
+            ),
+        ],
+        [Some(2.0), Some(1.0), None]
+    );
+}
+
+#[test]
+fn every_sweep_kind_is_labelled_in_snake_case() {
+    let expected = [
+        (SweepKind::Calls, "calls"),
+        (SweepKind::Results, "results"),
+        (SweepKind::Dedup, "dedup"),
+        (SweepKind::Streams, "streams"),
+        (SweepKind::Registrations, "registrations"),
+        (SweepKind::Nodes, "nodes"),
+        (SweepKind::Revisions, "revisions"),
+        (SweepKind::Deks, "deks"),
+        (SweepKind::Audit, "audit"),
+        (SweepKind::Quotas, "quotas"),
+    ];
+    assert_eq!(expected.len(), SweepKind::ALL.len());
+
+    let labels: Vec<&str> = expected
+        .iter()
+        .map(|(kind, _)| sweep_kind_label(*kind))
+        .collect();
+
+    assert_eq!(labels, expected.map(|(_, label)| label));
 }

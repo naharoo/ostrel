@@ -1,45 +1,4 @@
-use serde_json::json;
-
 use super::*;
-
-fn line(message: &str, pass: &str) -> String {
-    json!({
-        "ts": "2026-01-01T00:00:00Z",
-        "level": "DEBUG",
-        "target": "ostrel_core::reapers",
-        "msg": message,
-        "pass": pass,
-    })
-    .to_string()
-}
-
-fn sweep_line(deleted: usize) -> String {
-    line(
-        "a sweep deleted what nothing reads any more",
-        &format!("SweepPass {{ deleted: {deleted}, failed: [] }}"),
-    )
-}
-
-#[test]
-fn every_pass_of_the_sweepers_is_counted_whether_it_deleted_something_or_not() {
-    let lines = [sweep_line(0), sweep_line(4), sweep_line(0)];
-
-    assert_eq!(sweep_passes(&lines), 3);
-}
-
-#[test]
-fn a_reaper_pass_is_not_a_sweep_pass() {
-    let lines = [
-        line(
-            "a reaper handled what was due",
-            "ReaperPass { kind: RetryDue, claimed: 1, failed: 0 }",
-        ),
-        sweep_line(0),
-    ];
-
-    assert_eq!(sweep_passes(&lines), 1);
-    assert_eq!(sweep_passes(&[]), 0);
-}
 
 fn metrics_text(kind: &str, passes: usize) -> String {
     format!(
@@ -70,4 +29,19 @@ fn a_kind_whose_name_ends_a_longer_one_does_not_count_the_longer() {
     let text = metrics_text("attempt_timeout", 5);
 
     assert_eq!(passes_begun(&text, "timeout"), 0);
+}
+
+#[test]
+fn the_sweeps_a_node_began_are_read_from_its_counter_of_the_kind_and_not_from_a_reaper_s() {
+    let text = format!(
+        "# TYPE ostrel_sweeper_passes_total counter\n\
+         ostrel_sweeper_passes_total{{kind=\"quotas\",node=\"n_1\"}} 6\n\
+         ostrel_sweeper_passes_total{{kind=\"dedup\",node=\"n_1\"}} 2\n{}",
+        metrics_text("quotas", 9),
+    );
+
+    assert_eq!(sweeps_begun(&text, "quotas"), 6);
+    assert_eq!(sweeps_begun(&text, "dedup"), 2);
+    assert_eq!(sweeps_begun(&text, "calls"), 0);
+    assert_eq!(passes_begun(&text, "quotas"), 9);
 }

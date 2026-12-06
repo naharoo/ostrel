@@ -5,7 +5,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::conformance::{FaultyBackend, call_every_method, conformance_start};
 use ostrel_backend::types::{
-    ClaimId, ClaimRequest, DispatchSpec, Registration, ResolveReason, Target,
+    ClaimId, ClaimRequest, DispatchSpec, Registration, ResolveReason, SweepKind, Target,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
@@ -626,6 +626,32 @@ async fn a_pass_is_counted_as_it_begins_whether_it_found_something_due_or_not() 
     assert_eq!(
         world.total("ostrel_reaper_passes_total", &[("kind", "queue")]),
         Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn a_sweep_is_counted_as_it_begins_under_the_name_of_its_kind() {
+    let world = world().await;
+    for _pass in 0..2 {
+        world
+            .metered
+            .sweep(SweepKind::Quotas, 10)
+            .await
+            .expect("the sweep runs");
+    }
+    world
+        .metered
+        .sweep(SweepKind::Dedup, 10)
+        .await
+        .expect("the sweep runs");
+
+    assert_eq!(
+        [
+            world.total("ostrel_sweeper_passes_total", &[("kind", "quotas")]),
+            world.total("ostrel_sweeper_passes_total", &[("kind", "dedup")]),
+            world.total("ostrel_sweeper_passes_total", &[("kind", "calls")]),
+        ],
+        [Some(2.0), Some(1.0), None]
     );
 }
 
