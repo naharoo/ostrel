@@ -23,7 +23,7 @@ use crate::test_support::{
     CREATE, CallSettings, ORDERS_CONTRACT, at_least_once, backend_clock, config, local_clock,
     new_call, op, orders_revision, retrying, synced_revisions,
 };
-use ostrel_backend::types::ExpiryId;
+use ostrel_backend::types::{CallState, ExpiryId};
 
 const CLAIM_GRACE_MICROS: i64 = 5_000_000;
 
@@ -311,9 +311,46 @@ async fn a_broadcast_whose_record_names_no_usable_collect_rule_is_not_dispatchab
     }
 }
 
+fn retry_at_after(base: i64, seconds: i64) -> Ts {
+    Ts::try_from(base + seconds * 1_000_000).expect("the test instant is valid")
+}
+
 #[tokio::test]
-async fn a_broadcast_with_no_group_and_no_wait_ends_no_responders_and_never_retries() {
+async fn a_broadcast_with_no_group_and_no_wait_goes_to_backoff_where_the_policy_retries_no_responders()
+ {
     let fixture = admitted(retrying_no_responders).await;
+    fixture.members(vec![member("eu", 0)]);
+    let admitted_at = fixture.admitted_at().await;
+
+    let dispatched = fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast is dispatched");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Retried(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        fixture.resolves(),
+        vec![Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders()
+            },
+            target: ResolveTarget::Unclaimed {
+                call_id: fixture.call_id,
+                attempt: AttemptNumber::FIRST
+            },
+            next: Next::RetryAt(retry_at_after(admitted_at, 1)),
+        }]
+    );
+    assert_eq!(fixture.record().await.state, CallState::Backoff);
+}
+
+#[tokio::test]
+async fn a_broadcast_with_no_group_ends_no_responders_where_the_policy_does_not_retry_it() {
+    let fixture = admitted(|policy| retrying(3, &[RetryOn::Overloaded])(policy)).await;
     fixture.members(vec![member("eu", 0)]);
 
     let dispatched = fixture
@@ -339,6 +376,144 @@ async fn a_broadcast_with_no_group_and_no_wait_ends_no_responders_and_never_retr
             next: Next::Final,
         }]
     );
+}
+
+/// A Broadcast whose first dispatch found no group and backed off, with `members` registered since.
+async fn backed_off_with(
+    tweak: impl FnOnce(&mut PolicySnapshot),
+    members: Vec<GroupInfo>,
+) -> (Fixture, ExpiryId) {
+    let fixture = admitted(tweak).await;
+    fixture.members(Vec::new());
+    fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast backs off");
+    let entry = fixture
+        .backend
+        .expiry_entry(
+            ExpiryKind::RetryDue,
+            &ExpirySubject::Branch {
+                call_id: fixture.call_id,
+                branch: Branch::Unicast,
+            },
+        )
+        .expect("a backed off Broadcast has a RetryDue entry")
+        .0;
+    fixture.members(members);
+    fixture
+        .time
+        .advance(Duration::from_secs(1))
+        .expect("the test instant is valid");
+    fixture.backend.take_calls();
+    (fixture, entry)
+}
+
+#[tokio::test]
+async fn the_retry_of_a_broadcast_that_found_no_group_takes_the_snapshot_again_and_reaches_a_group_that_registered_since()
+ {
+    let (fixture, entry) = backed_off_with(retrying_no_responders, vec![member("eu", 1)]).await;
+
+    let dispatched = fixture
+        .dispatcher()
+        .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+        .await
+        .expect("the retry is dispatched");
+
+    let queue_expires_at = retry_at_after(fixture.admitted_at().await, 1 + 5);
+    assert_eq!(
+        dispatched,
+        Dispatched::Broadcast {
+            groups: vec![name("eu")],
+            queue_expires_at,
+        }
+    );
+    assert_eq!(
+        fixture.dispatches(),
+        vec![DispatchSpec {
+            target: Target::Broadcast {
+                groups: vec![name("eu")]
+            },
+            attempt: AttemptNumber::try_from(2).expect("attempt 2 is a number"),
+            queue_expires_at,
+            avoid_session: None,
+            collect: Some(CollectRule::All),
+        }]
+    );
+    assert_eq!(fixture.record().await.state, CallState::Queued);
+}
+
+#[tokio::test]
+async fn the_retry_of_a_broadcast_never_waits_again_and_goes_through_the_retry_rule() {
+    let (fixture, entry) = backed_off_with(
+        |policy| {
+            retrying_no_responders(policy);
+            policy.wait_for_responder_ms = 10_000;
+        },
+        Vec::new(),
+    )
+    .await;
+    let now = fixture.admitted_at().await + 1_000_000;
+
+    let dispatched = fixture
+        .dispatcher()
+        .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+        .await
+        .expect("the retry is dispatched");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Retried(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        fixture.resolves(),
+        vec![Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders()
+            },
+            target: ResolveTarget::Unclaimed {
+                call_id: fixture.call_id,
+                attempt: AttemptNumber::try_from(2).expect("attempt 2 is a number"),
+            },
+            next: Next::RetryAt(retry_at_after(now, 2)),
+        }],
+        "the second retry waits two seconds, and the wait for a responder is not given again"
+    );
+}
+
+#[tokio::test]
+async fn the_last_retry_of_a_broadcast_that_finds_no_group_ends_no_responders() {
+    let (fixture, entry) = backed_off_with(
+        |policy| retrying(2, &[RetryOn::NoResponders])(policy),
+        Vec::new(),
+    )
+    .await;
+
+    let dispatched = fixture
+        .dispatcher()
+        .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+        .await
+        .expect("the retry is dispatched");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        fixture.resolves(),
+        vec![Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders()
+            },
+            target: ResolveTarget::Unclaimed {
+                call_id: fixture.call_id,
+                attempt: AttemptNumber::try_from(2).expect("attempt 2 is a number"),
+            },
+            next: Next::Final,
+        }]
+    );
+    assert_eq!(fixture.record().await.state, CallState::Completed);
 }
 
 fn retrying_no_responders(policy: &mut PolicySnapshot) {
@@ -419,7 +594,8 @@ async fn a_waiting_broadcast_is_dispatched_once_a_group_registers() {
 }
 
 #[tokio::test]
-async fn a_broadcast_whose_wait_is_over_with_no_group_ends_no_responders_and_never_retries() {
+async fn a_broadcast_whose_wait_is_over_with_no_group_goes_to_backoff_where_the_policy_retries_no_responders()
+ {
     let fixture = admitted(|policy| {
         retrying_no_responders(policy);
         policy.wait_for_responder_ms = 10_000;
@@ -450,14 +626,14 @@ async fn a_broadcast_whose_wait_is_over_with_no_group_ends_no_responders_and_nev
 
     assert_eq!(
         dispatched,
-        Dispatched::Failed(PreClaimOutcome::NoResponders)
+        Dispatched::Retried(PreClaimOutcome::NoResponders)
     );
     assert_eq!(
         fixture.resolves(),
         vec![Resolve {
             reason: ResolveReason::WaitExpired,
             target: ResolveTarget::Call(fixture.call_id),
-            next: Next::Final,
+            next: Next::RetryAt(retry_at_after(fixture.admitted_at().await + 10_000_000, 1)),
         }]
     );
 }
