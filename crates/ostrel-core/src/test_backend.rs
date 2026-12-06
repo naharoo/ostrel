@@ -29,12 +29,12 @@ use ostrel_backend::types::{
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Completion, ContractChange, ContractChanges, DedupRecord,
-    DedupRecordState, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind,
+    DedupRecordState, DedupTerms, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind,
     ExpirySubject, GroupInfo, Invocation, LeaseState, Made, Moved, NewCall, Next, NodeInfo, Page,
-    Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve,
-    ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
-    SessionId, StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target,
-    Transition, WrappedDek, dedup_hash, expires_at,
+    Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    Seq, SessionId, StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
@@ -972,7 +972,9 @@ impl FakeBackend {
         if !reported.wins && attempt.record.attempt != stored.current_attempt {
             return Ok(end_alone(&mut state, attempt_ref, result, now));
         }
-        if let (Next::RetryAt(retry_at), false) = (next, reported.wins) {
+        if let (Next::RetryAt(retry_at), false, true) =
+            (next, reported.wins, stored.pending_outcome.is_none())
+        {
             let moved = back_off(&mut state, attempt_ref.call_id, *retry_at);
             let completion = Completion::Accepted {
                 is_final: false,
@@ -1135,16 +1137,19 @@ impl FakeBackend {
         if matches!(resolve.reason, ResolveReason::WaitExpired) {
             return self.expire_wait(state, resolve, now);
         }
-        if let (
-            Next::Redeliver { queue_expires_at },
-            ResolveReason::AttemptLost,
-            ResolveTarget::Attempt(attempt),
-        ) = (&resolve.next, &resolve.reason, &resolve.target)
+        if let (ResolveReason::AttemptLost, ResolveTarget::Attempt(attempt)) =
+            (&resolve.reason, &resolve.target)
         {
-            return Ok(redeliver_lost_attempt(
+            if matches!(resolve.next, Next::Stop { .. } | Next::StopAndRetryAt(_)) {
+                drop(state);
+                return self.refused(
+                    "resolve of a lost attempt lease with a continuation that stops the attempt",
+                );
+            }
+            return Ok(resolve_attempt_lost(
                 &mut state,
                 attempt,
-                *queue_expires_at,
+                &resolve.next,
                 now,
             ));
         }
@@ -1181,9 +1186,6 @@ impl FakeBackend {
             }
             (ResolveReason::StopGraceExpired, ResolveTarget::Attempt(attempt)) => {
                 return Ok(resolve_stop_grace(&mut state, attempt, now));
-            }
-            (ResolveReason::AttemptLost, ResolveTarget::Attempt(attempt)) => {
-                return Ok(resolve_attempt_lost(&mut state, attempt, now));
             }
             _ => {
                 drop(state);
@@ -1450,38 +1452,84 @@ fn resolve_stop_grace(state: &mut FakeState, attempt: &AttemptRef, now: Ts) -> T
     Transition::Applied(ended)
 }
 
-/// `resolve(AttemptLost)`: a live attempt whose lease has run out ends without a result, and its call
-/// completes with `RESPONDER_LOST` — or with the outcome it already had pending while the attempt was
-/// stopping, which is the completion rule the end of any attempt applies. Only from the instant the Backend's
-/// own clock has reached the lease.
-fn resolve_attempt_lost(state: &mut FakeState, attempt: &AttemptRef, now: Ts) -> Transition {
+/// `resolve(AttemptLost)`: a live attempt whose lease has run out ends without a result. What that does to
+/// its call follows the completion rule of the end of any attempt: a pending outcome becomes final, an attempt
+/// that is no longer the current one ends only itself, and the current attempt's end follows the continuation:
+/// `RESPONDER_LOST`, a wait in `BACKOFF` for the retry, or the next attempt queued again at once in the group
+/// the attempt was claimed from. Only from the instant the Backend's own clock has reached the lease.
+fn resolve_attempt_lost(
+    state: &mut FakeState,
+    attempt: &AttemptRef,
+    next: &Next,
+    now: Ts,
+) -> Transition {
     let call_id = attempt.call_id;
     if attempt.branch != Branch::Unicast {
         return Transition::Stale;
     }
-    let ended = state.admitted.get_mut(&call_id).and_then(|stored| {
-        let decisive = stored
-            .pending_outcome
-            .clone()
-            .unwrap_or_else(|| stored.decided(OutcomeCode::ResponderLost));
-        let of_attempt = as_attempt_outcome(&decisive);
-        stored
-            .live_attempt()
-            .filter(|live| live.record.attempt == attempt.attempt)
-            .filter(|live| now >= live.record.lease_expires_at)
-            .map(|live| live.end(of_attempt, now))?;
-        stored.complete(decisive, &Bytes::new(), now);
-        Some(moved(
-            CallState::Running,
-            CallState::Completed,
-            stored.outcome.clone(),
-        ))
-    });
-    let Some(ended) = ended else {
+    let Some(stored) = state.admitted.get_mut(&call_id) else {
         return Transition::Stale;
     };
-    forget_completed(state, call_id, attempt.clone());
-    Transition::Applied(ended)
+    let left = stored.state;
+    let current = stored.current_attempt == attempt.attempt;
+    let pending = stored.pending_outcome.clone();
+    let decisive = pending
+        .clone()
+        .unwrap_or_else(|| stored.decided(OutcomeCode::ResponderLost));
+    let of_attempt = as_attempt_outcome(&decisive);
+    let Some(group) = stored
+        .live_attempt()
+        .filter(|live| live.record.attempt == attempt.attempt)
+        .filter(|live| now >= live.record.lease_expires_at)
+        .map(|live| {
+            live.end(of_attempt, now);
+            live.record.group.clone()
+        })
+    else {
+        return Transition::Stale;
+    };
+    if pending.is_some() || (current && matches!(next, Next::Final)) {
+        stored.complete(decisive, &Bytes::new(), now);
+        let ended = moved(left, CallState::Completed, stored.outcome.clone());
+        forget_completed(state, call_id, attempt.clone());
+        return Transition::Applied(ended);
+    }
+    if !current {
+        for kind in [
+            ExpiryKind::AttemptLease,
+            ExpiryKind::AttemptTimeout,
+            ExpiryKind::StopGrace,
+        ] {
+            state
+                .expiry
+                .remove(&(kind, ExpirySubject::Attempt(attempt.clone())));
+        }
+        return Transition::Applied(moved(left, left, None));
+    }
+    match next {
+        Next::RetryAt(retry_at) => Transition::Applied(back_off(state, call_id, *retry_at)),
+        Next::Redeliver { queue_expires_at } => {
+            let following = AttemptNumber::try_from(stored.current_attempt.get() + 1)
+                .expect("the number after an attempt is not zero");
+            stored.redeliveries += 1;
+            stored.current_attempt = following;
+            stored.state = CallState::Queued;
+            stored.attempt = None;
+            stored.queued_in = Some((group, *queue_expires_at));
+            state.expiry.remove(&(
+                ExpiryKind::AttemptLease,
+                ExpirySubject::Attempt(attempt.clone()),
+            ));
+            schedule_attempt_entry(
+                &mut state.expiry,
+                ExpiryKind::Queue,
+                attempt_ref(call_id, following),
+                *queue_expires_at,
+            );
+            Transition::Applied(moved(left, CallState::Queued, None))
+        }
+        Next::Final | Next::Stop { .. } | Next::StopAndRetryAt(_) => Transition::Stale,
+    }
 }
 
 fn retry_due_key(call_id: CallId) -> (ExpiryKind, ExpirySubject) {
@@ -1494,8 +1542,8 @@ fn retry_due_key(call_id: CallId) -> (ExpiryKind, ExpirySubject) {
     )
 }
 
-/// `resolve` with `RetryAt`: an attempt that never ran, or whose lease ran out, ends and its call waits in
-/// `BACKOFF` for the retry.
+/// `resolve` with `RetryAt` of a call that has claimed no attempt, or of its queued invocation that expired: the
+/// call waits in `BACKOFF` for the retry.
 fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts) -> Transition {
     let (call_id, applicable) = match (&resolve.reason, &resolve.target) {
         (ResolveReason::Fail { .. }, ResolveTarget::Call(call_id)) => (
@@ -1503,10 +1551,7 @@ fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts
             state.admitted.get(call_id).is_some_and(|stored| {
                 matches!(
                     stored.state,
-                    CallState::Admitted
-                        | CallState::Waiting
-                        | CallState::Queued
-                        | CallState::Backoff
+                    CallState::Admitted | CallState::Waiting | CallState::Backoff
                 )
             }),
         ),
@@ -1517,22 +1562,6 @@ fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts
                     && stored.current_attempt == attempt.attempt
                     && now < stored.call.deadline
             }),
-        ),
-        (ResolveReason::AttemptLost, ResolveTarget::Attempt(attempt)) => (
-            attempt.call_id,
-            state
-                .admitted
-                .get_mut(&attempt.call_id)
-                .and_then(|stored| {
-                    let code = stored.decided(OutcomeCode::ResponderLost);
-                    stored
-                        .live_attempt()
-                        .filter(|live| live.record.attempt == attempt.attempt)
-                        .filter(|live| live.record.stopping.is_none())
-                        .filter(|live| now >= live.record.lease_expires_at)
-                        .map(|live| live.end(as_attempt_outcome(&code), now))
-                })
-                .is_some(),
         ),
         _ => return Transition::Stale,
     };
@@ -1569,55 +1598,6 @@ fn back_off(state: &mut FakeState, call_id: CallId, retry_at: Ts) -> Moved {
     let id = ExpiryId::try_from(format!("{call_id}|")).expect("a call id is never empty");
     state.expiry.insert(retry_due_key(call_id), (id, retry_at));
     moved(left, CallState::Backoff, None)
-}
-
-/// `resolve(AttemptLost)` with `Redeliver`: the running attempt whose lease has run out ends
-/// `RESPONDER_LOST`, and its call is queued again, at once, in the group the attempt was claimed from, as the
-/// next attempt. An attempt that is stopping is never redelivered.
-fn redeliver_lost_attempt(
-    state: &mut FakeState,
-    attempt: &AttemptRef,
-    queue_expires_at: Ts,
-    now: Ts,
-) -> Transition {
-    let call_id = attempt.call_id;
-    if attempt.branch != Branch::Unicast {
-        return Transition::Stale;
-    }
-    let Some(stored) = state.admitted.get_mut(&call_id) else {
-        return Transition::Stale;
-    };
-    let of_attempt = as_attempt_outcome(&stored.decided(OutcomeCode::ResponderLost));
-    let Some(group) = stored
-        .live_attempt()
-        .filter(|live| live.record.attempt == attempt.attempt)
-        .filter(|live| live.record.stopping.is_none())
-        .filter(|live| now >= live.record.lease_expires_at)
-        .map(|live| {
-            live.end(of_attempt, now);
-            live.record.group.clone()
-        })
-    else {
-        return Transition::Stale;
-    };
-    let next = AttemptNumber::try_from(stored.current_attempt.get() + 1)
-        .expect("the number after an attempt is not zero");
-    stored.redeliveries += 1;
-    stored.current_attempt = next;
-    stored.state = CallState::Queued;
-    stored.attempt = None;
-    stored.queued_in = Some((group, queue_expires_at));
-    state.expiry.remove(&(
-        ExpiryKind::AttemptLease,
-        ExpirySubject::Attempt(attempt.clone()),
-    ));
-    schedule_attempt_entry(
-        &mut state.expiry,
-        ExpiryKind::Queue,
-        attempt_ref(call_id, next),
-        queue_expires_at,
-    );
-    Transition::Applied(moved(CallState::Running, CallState::Queued, None))
 }
 
 /// `cancel` of a unicast call selected by its call id.
@@ -2030,6 +2010,49 @@ fn forget_call_entries(state: &mut FakeState, call_id: CallId, attempt: AttemptR
         retry_due_key(call_id),
     ] {
         state.expiry.remove(&entry);
+    }
+    settle_dedup_record(state, call_id);
+}
+
+/// What the end of a call does to the Dedup Record it owns: an outcome the record keeps completes it, any
+/// other releases the key. The fake keeps no window of its own, so a completed record expires at completion.
+fn settle_dedup_record(state: &mut FakeState, call_id: CallId) {
+    let Some(stored) = state.admitted.get(&call_id) else {
+        return;
+    };
+    let (Some(spec), Some(outcome), Some(completed_at)) = (
+        stored.call.dedup.as_ref(),
+        stored.outcome.as_ref(),
+        stored.completed_at,
+    ) else {
+        return;
+    };
+    let key = (stored.call.op.clone(), spec.scope_hash, spec.key_hash);
+    let size = stored.result.as_ref().map_or(0, |result| {
+        u64::try_from(result.payload.len()).unwrap_or(u64::MAX)
+    });
+    let terms = DedupTerms {
+        window: Duration::ZERO,
+        max_cached_result_bytes: u64::MAX,
+    };
+    let effect = RecordEffect::of(outcome, size, &terms);
+    let owned = state
+        .claims
+        .get(&key)
+        .is_some_and(|record| record.call_id == call_id);
+    if !owned {
+        return;
+    }
+    match effect {
+        RecordEffect::Release => {
+            state.claims.remove(&key);
+        }
+        RecordEffect::Complete { cached } => {
+            if let Some(record) = state.claims.get_mut(&key) {
+                record.state = DedupRecordState::Completed { cached };
+                record.expires_at = Some(completed_at.max(record.admitted_at));
+            }
+        }
     }
 }
 

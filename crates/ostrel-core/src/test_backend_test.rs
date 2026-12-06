@@ -9,10 +9,11 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallSelector, CallState, CancelRequest, CancelResult, Capabilities, Channel,
-    ClaimId, ClaimRequest, Completion, DedupRecordState, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject,
-    GroupInfo, Invocation, LeaseState, Made, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal,
-    Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq,
-    SessionId, StateFilter, StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
+    ClaimId, ClaimRequest, Completion, DedupRecordState, DedupSpec, DispatchSpec, Event,
+    ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, Made, NewCall, Next, NodeInfo,
+    Page, RegFilter, RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget,
+    RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamItem, StreamRef, SweepKind,
+    Target, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{
@@ -2835,7 +2836,10 @@ async fn the_fake_ends_alone_the_lost_lease_of_an_attempt_that_is_no_longer_the_
         .await
         .unwrap();
 
-    assert!(matches!(transition, Transition::Applied(_)), "{transition:?}");
+    assert!(
+        matches!(transition, Transition::Applied(_)),
+        "{transition:?}"
+    );
     assert_eq!(
         backend.state_of(&call.call_id),
         Some(CallState::Backoff),
@@ -2844,7 +2848,13 @@ async fn the_fake_ends_alone_the_lost_lease_of_an_attempt_that_is_no_longer_the_
     let record = backend.call(&call.call_id).await.unwrap().unwrap();
     assert_eq!(record.branches[0].redeliveries, 0);
     assert_eq!(record.branches[0].current_attempt.get(), 2);
-    assert!(backend.attempt_of(&call.call_id).unwrap().ended_at.is_some());
+    assert!(
+        backend
+            .attempt_of(&call.call_id)
+            .unwrap()
+            .ended_at
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -2880,12 +2890,7 @@ async fn the_fake_settles_the_dedup_record_of_a_call_with_the_end_it_had() {
             .unwrap();
         let claim_id = format!("claim-{key}");
         let invocations = backend
-            .claim_invocations(claim(
-                registration.reg_id.clone(),
-                &session,
-                &claim_id,
-                1,
-            ))
+            .claim_invocations(claim(registration.reg_id.clone(), &session, &claim_id, 1))
             .await
             .unwrap();
         let attempt = invocations.first().unwrap().attempt_ref.clone();
