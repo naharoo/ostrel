@@ -4,7 +4,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptResult, BranchRecord, CallRecord, CallState, CancelReason, DecidedOutcome, ExpiryKind,
-    Next, Resolve, ResolveReason, ResolveTarget, TtlError,
+    Next, Resolve, ResolveReason, ResolveTarget, Transition, TtlError,
 };
 use ostrel_backend::{BackendError, Clock, ManualClock};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
@@ -867,6 +867,81 @@ async fn a_party_whose_deadline_is_after_the_calls_gives_up_at_its_own_deadline_
         }
     );
     assert_eq!(after, answered(gave_up(node.call_id())));
+}
+
+#[tokio::test]
+async fn a_cancel_through_the_node_answers_at_once_a_party_that_waited_on_a_pending_outcome_nobody_cancelled()
+ {
+    let node = Node::of(
+        CallFixture::running_with(CallSettings::default(), |policy| {
+            policy.progress_interval_ms = Some(1_000);
+        })
+        .await,
+    )
+    .await;
+    node.advance(Duration::from_secs(2));
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    let pending = Outcome {
+        code: OutcomeCode::ResponderFailed.into(),
+        executed: Executed::Unknown.into(),
+        attempts: 1,
+        call_id: node.call_id().to_string(),
+        detail_code: "PROGRESS_TIMEOUT".to_owned(),
+        ..Outcome::default()
+    };
+    let stopped = node
+        .fixture
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::ProgressMissed,
+            target: ResolveTarget::Attempt(node.fixture.attempt.clone()),
+            next: Next::Stop {
+                pending_outcome: Outcome {
+                    code: OutcomeCode::ResponderFailed.into(),
+                    detail_code: "PROGRESS_TIMEOUT".to_owned(),
+                    ..Outcome::default()
+                },
+            },
+        })
+        .await
+        .expect("the Backend stops the attempt");
+    let waiting_before = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the call is in progress");
+
+    Cancellations::new(
+        &node.fixture.backend,
+        CallAuthz::new(&node.fixture.latest, &node.cel, &node.defaults),
+    )
+    .cancel(
+        &calling_client(),
+        node.call_id(),
+        &CancelReason::try_from("the caller went away").expect("the test reason is short enough"),
+    )
+    .await
+    .expect("the cancel is recorded");
+    let after = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the call's outcome is decided");
+
+    assert!(matches!(stopped, Transition::Applied(_)), "{stopped:?}");
+    assert_eq!(
+        waiting_before,
+        Waiting::Poll {
+            after: POLL_INTERVAL
+        },
+        "nobody has cancelled, and the party waits for the stopping attempt"
+    );
+    assert_eq!(after, answered(pending));
+    assert_eq!(
+        node.fixture.backend.state_of(&node.call_id()),
+        Some(CallState::Running),
+        "the attempt is still stopping"
+    );
 }
 
 #[tokio::test]
