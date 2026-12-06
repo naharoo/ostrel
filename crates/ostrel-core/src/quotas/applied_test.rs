@@ -96,6 +96,7 @@ fn a_quota_is_held_under_the_key_its_expression_computes_for_the_call() {
         vec![
             AppliedQuota {
                 name: "per-tenant".to_owned(),
+                owner: None,
                 key: "acme".to_owned(),
                 terms: QuotaTerms::Rate {
                     rate_per_second: 4.0,
@@ -105,6 +106,7 @@ fn a_quota_is_held_under_the_key_its_expression_computes_for_the_call() {
             },
             AppliedQuota {
                 name: "per-client".to_owned(),
+                owner: None,
                 key: "orders-app".to_owned(),
                 terms: QuotaTerms::Rate {
                     rate_per_second: 4.0,

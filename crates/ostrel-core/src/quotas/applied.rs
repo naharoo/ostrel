@@ -2,6 +2,7 @@
 
 use ostrel_auth::cel::{CelEnvironment, RequestSchema, Variables};
 use ostrel_backend::types::{QuotaCheck, quota_key_hash};
+use ostrel_proto::identifiers::OpId;
 use ostrel_registry::op_policy::{PolicyField, SourceLayer};
 use prost_reflect::ReflectMessage as _;
 
@@ -13,9 +14,18 @@ use crate::quotas::definition::{Enforcement, QuotaDefinition, QuotaSource, Quota
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppliedQuota {
     pub name: String,
+    /// The op whose own quota this is; none for a cluster quota, which its ops share.
+    pub owner: Option<OpId>,
     pub key: String,
     pub terms: QuotaTerms,
     pub enforcement: Enforcement,
+}
+
+impl AppliedQuota {
+    /// What the Backend and the local ledger hold the quota's state under.
+    pub fn key_hash(&self) -> [u8; 32] {
+        quota_key_hash(&self.name, &self.key)
+    }
 }
 
 /// Computes the key of each quota for the call. A quota whose key is empty does not apply to the call, which
@@ -57,6 +67,7 @@ pub fn resolve_quotas(
         if !key.is_empty() {
             applied.push(AppliedQuota {
                 name: definition.name.clone(),
+                owner: None,
                 key,
                 terms: definition.terms,
                 enforcement: definition.enforcement,
@@ -72,7 +83,7 @@ pub fn exact_checks(applied: &[AppliedQuota]) -> Vec<QuotaCheck> {
         .iter()
         .filter(|quota| quota.enforcement == Enforcement::Exact)
         .map(|quota| {
-            let key_hash = quota_key_hash(&quota.name, &quota.key);
+            let key_hash = quota.key_hash();
             match quota.terms {
                 QuotaTerms::Rate {
                     rate_per_second,

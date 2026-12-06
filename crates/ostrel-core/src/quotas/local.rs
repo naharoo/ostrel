@@ -13,7 +13,7 @@ use std::num::NonZeroU32;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ostrel_backend::types::{Admission, NewCall, RateDecision, RateTerms, quota_key_hash};
+use ostrel_backend::types::{Admission, NewCall, RateDecision, RateTerms};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::{CallId, Ts};
 
@@ -464,7 +464,7 @@ struct ShareUnenforceable {
 }
 
 fn demand_of(quota: &AppliedQuota, nodes: NonZeroU32) -> Result<LocalDemand, ShareUnenforceable> {
-    let key_hash = quota_key_hash(&quota.name, &quota.key);
+    let key_hash = quota.key_hash();
     let share = match share(&quota.terms, nodes) {
         QuotaTerms::Rate {
             rate_per_second,

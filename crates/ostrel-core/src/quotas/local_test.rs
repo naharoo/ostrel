@@ -628,6 +628,7 @@ async fn join(backend: &FakeBackend) {
 fn local_rate(name: &str, key: &str, rate_per_second: f64, burst: u32) -> AppliedQuota {
     AppliedQuota {
         name: name.to_owned(),
+        owner: None,
         key: key.to_owned(),
         terms: QuotaTerms::Rate {
             rate_per_second,
@@ -640,6 +641,7 @@ fn local_rate(name: &str, key: &str, rate_per_second: f64, burst: u32) -> Applie
 fn local_slots(name: &str, key: &str, max_in_flight: u32) -> AppliedQuota {
     AppliedQuota {
         name: name.to_owned(),
+        owner: None,
         key: key.to_owned(),
         terms: QuotaTerms::Concurrency { max_in_flight },
         enforcement: Enforcement::Local,
