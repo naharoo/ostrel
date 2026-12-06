@@ -381,6 +381,7 @@ fn a_record_without_a_unicast_branch_is_refused() {
 
 fn claimed_by(attempt: u32, session: &str) -> AttemptRecord {
     AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: AttemptNumber::try_from(attempt).expect("a test attempt number is not zero"),
         group: "eu".parse().expect("the test group name is valid"),
         reg_id: RegId::generate(),

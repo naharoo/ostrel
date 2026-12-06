@@ -27,6 +27,7 @@ fn group() -> GroupName {
 
 fn attempt_record(ended: Option<OutcomeCode>) -> AttemptRecord {
     AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: AttemptNumber::FIRST,
         group: group(),
         reg_id: RegId::generate(),

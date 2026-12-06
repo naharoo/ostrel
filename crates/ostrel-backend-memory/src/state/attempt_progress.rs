@@ -8,7 +8,8 @@ use super::time::{TtlError, expires_at};
 
 impl State {
     /// Renews the attempts of a heartbeat, one state per entry in order. A Session holds an attempt while it is
-    /// the attempt's Session or holds the registration the attempt was claimed through. A lease ttl that cannot become a lease
+    /// the attempt's Session or holds a registration of the attempt's owning client under the `reg_id` the attempt was
+    /// claimed through. A lease ttl that cannot become a lease
     /// end rejects the whole heartbeat before anything is renewed.
     pub(crate) fn progress(
         &mut self,
@@ -39,7 +40,7 @@ impl State {
             record.session_id == entry.session_id
                 || membership
                     .held(&record.reg_id, &entry.session_id, now)
-                    .is_some()
+                    .is_some_and(|registration| registration.client_id == record.client_id)
         };
         let renewed = self
             .calls

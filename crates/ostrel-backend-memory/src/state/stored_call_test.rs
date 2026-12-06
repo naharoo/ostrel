@@ -38,6 +38,7 @@ fn queued() -> StoredCall {
 /// A call whose first attempt was claimed at 100 on `node_id`, leased until 200.
 fn claimed(node_id: NodeId) -> AttemptRecord {
     AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: AttemptNumber::FIRST,
         group: group("default"),
         reg_id: RegId::generate(),
@@ -219,6 +220,7 @@ fn an_ok_completes_the_call_and_ends_its_attempt() {
     assert_eq!(
         only_attempt(&stored),
         AttemptRecord {
+            client_id: "client-a".to_owned(),
             outcome: Some(of(OutcomeCode::Ok, Executed::Yes)),
             ended_at: Some(ts(150)),
             ..claimed_attempt
@@ -1102,6 +1104,7 @@ fn renewing_a_live_attempt_moves_its_lease_session_and_node() {
     assert_eq!(
         only_attempt(&stored),
         AttemptRecord {
+            client_id: "client-a".to_owned(),
             session_id: session("s9"),
             node_id: resumed_on,
             lease_expires_at: ts(400),
@@ -1939,6 +1942,7 @@ fn retried_and_running() -> (StoredCall, NodeId, NodeId) {
         ts(QUEUE_EXPIRES_AT),
     );
     stored.start(AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: number(2),
         claimed_at: ts(61_000),
         lease_expires_at: ts(900_000),

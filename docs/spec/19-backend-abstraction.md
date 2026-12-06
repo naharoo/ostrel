@@ -146,7 +146,7 @@ pub trait Backend: Send + Sync + 'static {
         // Transition::Applied(Moved)
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
         // renews attempt leases, records progress, re-homes session/node; returns RUNNING|CANCEL_REQUESTED{reason}|GONE
-        // a Session renews or re-homes only an attempt it holds: its own, or one claimed through a registration it holds; to any other Session the attempt is GONE and nothing changes
+        // a Session renews or re-homes only an attempt it holds: its own, or one claimed through a live registration it holds that belongs to the client the attempt was claimed for; to any other Session the attempt is GONE and nothing changes
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
         // CancelRequest{reason, by}. No live attempt → queued invocations deleted, COMPLETED(CANCELLED,
         // executed per §12.5); live attempts → cancel flag, every running attempt marked stopping with

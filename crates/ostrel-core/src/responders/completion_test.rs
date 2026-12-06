@@ -1170,6 +1170,7 @@ async fn after_a_timeout_and_a_retry(fixture: &Fixture, retries: u32) -> Attempt
         since: first.claimed_at,
     });
     let second = AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: second_number,
         stopping: None,
         ..first.clone()

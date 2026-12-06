@@ -74,6 +74,7 @@ fn attempt_row_with(stopping: Value, outcome: Value, ended_at: Value) -> Value {
         stopping,
         outcome,
         ended_at,
+        text("client-a"),
     ])
 }
 
@@ -276,6 +277,7 @@ fn reads_the_claimed_attempts_of_a_branch() {
     .unwrap();
 
     let attempt = AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: AttemptNumber::FIRST,
         group: "default".parse().unwrap(),
         reg_id: REG.parse().unwrap(),

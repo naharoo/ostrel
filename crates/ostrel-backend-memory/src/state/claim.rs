@@ -129,6 +129,7 @@ impl State {
             attempt: attempt_ref.attempt,
             group: claimer.registration.group.clone(),
             reg_id: claimer.registration.reg_id,
+            client_id: claimer.registration.client_id.clone(),
             session_id: claimer.request.session_id.clone(),
             node_id: claimer.request.node_id,
             labels: claimer.registration.labels.clone(),

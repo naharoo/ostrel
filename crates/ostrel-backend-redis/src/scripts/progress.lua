@@ -16,13 +16,17 @@ for i = 1, count do
 end
 
 -- A Session holds an attempt while it is the attempt's Session or holds the live registration the attempt was
--- claimed through; to any other Session the attempt is gone, and nothing changes.
+-- claimed through, and that registration belongs to the client the attempt was claimed for; to any other Session
+-- the attempt is gone, and nothing changes. An attempt that records no client is held by its own Session only.
 local function holds(record, session)
   if record.session == session then
     return true
   end
-  local registration = redis.call('HMGET', keys.reg(record.reg_id), 'session', 'expires_at')
-  return registration[1] == session and tonumber(registration[2]) > now
+  if not record.client or record.client == '' then
+    return false
+  end
+  local registration = redis.call('HMGET', keys.reg(record.reg_id), 'session', 'expires_at', 'client')
+  return registration[1] == session and tonumber(registration[2]) > now and registration[3] == record.client
 end
 
 -- Renews a live attempt whose lease has not ended and moves it to the entry's Session and node. Only a progress

@@ -35,6 +35,7 @@ fn queued(calls: &mut CallsState, deadline: Ts) -> NewCall {
 
 fn assignment(number: u32, claimed_at: Ts) -> AttemptRecord {
     AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: AttemptNumber::try_from(number).unwrap(),
         group: group("default"),
         reg_id: RegId::generate(),

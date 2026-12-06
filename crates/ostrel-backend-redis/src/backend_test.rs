@@ -4,9 +4,9 @@ use std::num::NonZeroU32;
 use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
-    Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState, CallSummary, CancelRequest,
-    CancelResult, Capabilities, Made, NewCall, Page, Paged, ResolveReason, ResolveTarget,
-    StateFilter,
+    Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState,
+    CallSummary, CancelRequest, CancelResult, Capabilities, Made, NewCall, Page, Paged,
+    ResolveReason, ResolveTarget, StateFilter,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
@@ -2576,7 +2576,10 @@ async fn an_attempt_stored_without_an_owning_client_is_held_by_its_own_session_o
     let key = format!("test:call:{}", call.call_id);
     let json = hash_field(&redis, &key, "att::1").await.unwrap();
     let mut record: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(record["client"], "client-a", "a claim records the owning client");
+    assert_eq!(
+        record["client"], "client-a",
+        "a claim records the owning client"
+    );
     record.as_object_mut().unwrap().remove("client");
     let _: () = redis
         .admin()

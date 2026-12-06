@@ -207,7 +207,7 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
 }
 
 /// Reads `attempt, group, reg_id, session, node, [label, value, …], claimed_at, lease_expires_at, [stopping],
-/// [outcome], [ended_at]`.
+/// [outcome], [ended_at], client`.
 fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let attempt = row.attempt_number()?;
     let group = row.parse()?;
@@ -226,11 +226,13 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let stopping = stopping_mark(row.nested()?)?;
     let outcome = read_outcome(row.nested()?)?;
     let ended_at = optional_ts(row.nested()?)?;
+    let client_id = row.text()?;
     row.finish()?;
     Ok(AttemptRecord {
         attempt,
         group,
         reg_id,
+        client_id,
         session_id,
         node_id,
         labels,

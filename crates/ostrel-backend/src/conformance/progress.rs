@@ -642,7 +642,7 @@ pub async fn f221_a_client_that_registers_the_deregistered_reg_id_of_another_doe
     )
     .await?;
     let attempt = running.attempt();
-        fixture.clock().advance(Duration::from_secs(10))?;
+    fixture.clock().advance(Duration::from_secs(10))?;
     backend.deregister(&running.responder.reg_id).await?;
     let before = attempt_records(backend, running.call_id()).await?;
     let stranger_node = NodeId::generate();
