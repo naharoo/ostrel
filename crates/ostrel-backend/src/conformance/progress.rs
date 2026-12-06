@@ -597,3 +597,46 @@ async fn resume_registration<B: Backend>(
         .await?;
     Ok(())
 }
+
+pub async fn f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_after_its_claim<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let interval = Duration::from_secs(10);
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        call_with_timers(
+            backend,
+            &op("acme.orders.v1.Orders/Create"),
+            None,
+            Some(10_000),
+        )
+        .await?,
+    )
+    .await?;
+    let attempt = running.attempt();
+
+    fixture.clock().set(later(conformance_start(), interval))?;
+    let claimed = backend
+        .claim_expired(ExpiryKind::Progress, 10, super::scenarios::CLAIM_TTL)
+        .await?;
+    assert_eq!(claimed.len(), 1, "the silent attempt's entry is claimed");
+
+    let reported_at = fixture.clock().advance(Duration::from_secs(1))?;
+    backend
+        .progress(&[report(claimed_on(&attempt, running.responder.node_id), 40)])
+        .await?;
+    backend
+        .ack_expired(ExpiryKind::Progress, &[claimed[0].id().clone()])
+        .await?;
+
+    assert_eq!(
+        entries_due_for(&fixture, running.call_id(), later(reported_at, interval)).await?,
+        vec![(ExpiryKind::Progress, ExpirySubject::Attempt(attempt))],
+        "the acknowledgement did not remove the entry the report moved: it is due a progress interval after the report"
+    );
+    Ok(())
+}

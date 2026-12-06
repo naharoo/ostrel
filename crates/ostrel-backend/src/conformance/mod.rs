@@ -220,6 +220,7 @@ pub use notifications::{
     f204_a_dropped_subscription_leaves_the_other_subscriptions_of_its_channels_delivering,
 };
 pub use progress::{
+    f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_after_its_claim,
     f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
     f44_progress_of_an_ended_attempt_is_gone, f105_only_progress_reports_rearm_the_progress_entry,
     f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
@@ -274,6 +275,9 @@ pub use invocation_fields::{
     f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
 };
 pub use retrying::{
+    f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim,
+    f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due,
+    f212_a_dispatch_at_or_after_the_deadline_is_stale,
     f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_second,
     f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_one_reaper_dispatches_the_next,
     f38_a_redelivery_returns_the_call_to_the_queue_of_its_group_as_the_next_attempt,
@@ -532,6 +536,10 @@ macro_rules! run_conformance {
             f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
             f207_an_invocation_of_a_call_without_them_carries_none_of_them,
             f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
+            f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_after_its_claim,
+            f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim,
+            f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due,
+            f212_a_dispatch_at_or_after_the_deadline_is_stale,
             f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
             f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
             f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,

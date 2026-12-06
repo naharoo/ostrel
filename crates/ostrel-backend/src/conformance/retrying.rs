@@ -1188,3 +1188,217 @@ pub async fn f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_sec
     );
     Ok(())
 }
+
+pub async fn f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(&fixture, new_call(&create(), conformance_start())).await?;
+    let call_id = running.call_id();
+    let first_retry = later(conformance_start(), BACKOFF);
+    let second_retry = later(first_retry, BACKOFF);
+
+    backend
+        .complete(
+            &running.attempt(),
+            super::scenarios::app_error(true),
+            Next::RetryAt(first_retry),
+        )
+        .await?;
+    fixture.clock().set(first_retry)?;
+    let claimed = backend
+        .claim_expired(ExpiryKind::RetryDue, 10, CLAIM_TTL)
+        .await?;
+    assert_eq!(claimed.len(), 1, "the first retry is due and claimed");
+
+    assert!(matches!(
+        backend
+            .dispatch(&call_id, dispatch_attempt(2, running.call.deadline))
+            .await?,
+        Transition::Applied(_)
+    ));
+    claim_one(
+        backend,
+        &running.responder,
+        "claim-of-the-second-attempt",
+        ATTEMPT_LEASE_TTL,
+    )
+    .await?
+    .ok_or(ConformanceError::Setup {
+        what: "the responder claims the second attempt",
+    })?;
+    assert!(matches!(
+        backend
+            .resolve(of_attempt(
+                fail(OutcomeCode::ResponderFailed, ""),
+                &unicast_attempt(call_id, 2),
+                Next::RetryAt(second_retry),
+            ))
+            .await?,
+        Transition::Applied(_)
+    ));
+
+    backend
+        .ack_expired(ExpiryKind::RetryDue, &[claimed[0].id().clone()])
+        .await?;
+
+    assert_eq!(
+        entries_due_for(&fixture, call_id, second_retry).await?,
+        vec![(
+            ExpiryKind::RetryDue,
+            ExpirySubject::Branch {
+                call_id,
+                branch: ostrel_proto::identifiers::Branch::Unicast,
+            }
+        )],
+        "the acknowledgement did not remove the entry the second backoff created: it is due at the second retry"
+    );
+    Ok(())
+}
+
+pub async fn f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for broadcast in [false, true] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let call = if broadcast {
+            super::broadcast::broadcast_call(conformance_start())
+        } else {
+            new_call(&create(), conformance_start())
+        };
+        backend.admit(call.clone()).await?;
+        let retry_at = later(conformance_start(), BACKOFF);
+        assert!(matches!(
+            backend
+                .resolve(of_unclaimed(
+                    fail(OutcomeCode::NoResponders, ""),
+                    call.call_id,
+                    1,
+                    Next::RetryAt(retry_at)
+                ))
+                .await?,
+            Transition::Applied(_)
+        ));
+        let spec = || DispatchSpec {
+            attempt: number(2),
+            ..if broadcast {
+                super::broadcast::broadcast_to(
+                    &["eu", "us"],
+                    Some(crate::types::CollectRule::All),
+                    call.deadline,
+                )
+            } else {
+                dispatch_to(&group(GROUP), call.deadline)
+            }
+        };
+
+        fixture.clock().set(earlier(retry_at, ONE_MICROSECOND))?;
+        let before = record_of(backend, &call.call_id).await?;
+        assert_eq!(
+            backend.dispatch(&call.call_id, spec()).await?,
+            Transition::Stale,
+            "a dispatch a microsecond before the retry is due is stale (Broadcast: {broadcast})"
+        );
+        assert_eq!(record_of(backend, &call.call_id).await?, before);
+
+        fixture.clock().set(retry_at)?;
+        assert!(
+            matches!(
+                backend.dispatch(&call.call_id, spec()).await?,
+                Transition::Applied(_)
+            ),
+            "a dispatch at the retry time applies (Broadcast: {broadcast})"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f212_a_dispatch_at_or_after_the_deadline_is_stale<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for broadcast in [false, true] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let call = if broadcast {
+            super::broadcast::broadcast_call(conformance_start())
+        } else {
+            new_call(&create(), conformance_start())
+        };
+        backend.admit(call.clone()).await?;
+        let queue_until = later(call.deadline, Duration::from_secs(3600));
+        let spec = || {
+            if broadcast {
+                super::broadcast::broadcast_to(
+                    &["eu", "us"],
+                    Some(crate::types::CollectRule::All),
+                    queue_until,
+                )
+            } else {
+                dispatch_to(&group(GROUP), queue_until)
+            }
+        };
+        let before = record_of(backend, &call.call_id).await?;
+        for at in [call.deadline, later(call.deadline, ONE_MICROSECOND)] {
+            fixture.clock().set(at)?;
+            assert_eq!(
+                backend.dispatch(&call.call_id, spec()).await?,
+                Transition::Stale,
+                "an admitted call is not dispatched at or past its deadline (Broadcast: {broadcast})"
+            );
+            assert_eq!(record_of(backend, &call.call_id).await?, before);
+        }
+    }
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = new_call(&create(), conformance_start());
+    backend.admit(call.clone()).await?;
+    fixture
+        .clock()
+        .set(earlier(call.deadline, ONE_MICROSECOND))?;
+    assert!(
+        matches!(
+            backend
+                .dispatch(
+                    &call.call_id,
+                    dispatch_to(&group(GROUP), later(call.deadline, Duration::from_secs(3600)))
+                )
+                .await?,
+            Transition::Applied(_)
+        ),
+        "a microsecond before the deadline the call is dispatched"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = new_call(&create(), conformance_start());
+    backend.admit(call.clone()).await?;
+    let retry_at = later(conformance_start(), BACKOFF);
+    backend
+        .resolve(of_unclaimed(
+            fail(OutcomeCode::NoResponders, ""),
+            call.call_id,
+            1,
+            Next::RetryAt(retry_at),
+        ))
+        .await?;
+    fixture.clock().set(call.deadline)?;
+    assert_eq!(
+        backend
+            .dispatch(
+                &call.call_id,
+                DispatchSpec {
+                    attempt: number(2),
+                    ..dispatch_to(&group(GROUP), later(call.deadline, Duration::from_secs(3600)))
+                }
+            )
+            .await?,
+        Transition::Stale,
+        "a retry whose time is long due is not dispatched at the deadline"
+    );
+    Ok(())
+}
