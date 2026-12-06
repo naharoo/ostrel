@@ -20,17 +20,23 @@ pub fn allows_retries(record: &CallRecord) -> bool {
         .is_some_and(|retry| retry.max_attempts > 1)
 }
 
-/// The continuation of the attempt `attempt` of the call, which ended with `outcome` at `now`: a retry when the
+/// The continuation of the attempt `attempt` of the branch `branch` of the call, which ended with `outcome` at `now`: a retry when the
 /// policy snapshot asks for one, else the end of the attempt.
 ///
 /// An attempt that outlived its timeout (`outcome` is `DEADLINE_EXCEEDED` with the detail code
 /// `ATTEMPT_TIMEOUT`) is not over: its handler may still be running, so it is told to stop and stays live, with
 /// the retry scheduled beside it or, where there is none, the timeout as the outcome its call waits with.
 ///
-/// Only the current attempt of a call that has no pending outcome and no cancel is retried; any other attempt
+/// Only the current attempt of a branch that has no pending outcome, in a call with no cancel, is retried; any other attempt
 /// ends only itself, and a call whose snapshot holds no usable retry rule never retries.
-pub fn next_after(record: &CallRecord, attempt: AttemptNumber, outcome: &Outcome, now: Ts) -> Next {
-    let retry_at = retry_time(record, attempt, outcome, now);
+pub fn next_after(
+    record: &CallRecord,
+    branch: &Branch,
+    attempt: AttemptNumber,
+    outcome: &Outcome,
+    now: Ts,
+) -> Next {
+    let retry_at = retry_time(record, branch, attempt, outcome, now);
     match (is_attempt_timeout(outcome), retry_at) {
         (false, Some(at)) => Next::RetryAt(at),
         (false, None) => Next::Final,
@@ -48,6 +54,7 @@ fn is_attempt_timeout(outcome: &Outcome) -> bool {
 
 fn retry_time(
     record: &CallRecord,
+    wanted: &Branch,
     attempt: AttemptNumber,
     outcome: &Outcome,
     now: Ts,
@@ -58,7 +65,7 @@ fn retry_time(
     let branch = record
         .branches
         .iter()
-        .find(|branch| branch.branch == Branch::Unicast)?;
+        .find(|branch| branch.branch == *wanted)?;
     if branch.current_attempt != attempt
         || branch.pending_outcome.is_some()
         || record.cancel.is_some()

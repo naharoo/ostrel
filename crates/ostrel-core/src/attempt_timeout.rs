@@ -43,7 +43,13 @@ pub async fn stop_timed_out_attempt(
         detail_code: ATTEMPT_TIMEOUT.to_owned(),
         ..Outcome::default()
     };
-    let next = next_after(&record, attempt.attempt, &timed_out, backend.now().await?);
+    let next = next_after(
+        &record,
+        &attempt.branch,
+        attempt.attempt,
+        &timed_out,
+        backend.now().await?,
+    );
     let retried = matches!(next, Next::StopAndRetryAt(_));
     let stop = Resolve {
         reason: ResolveReason::AttemptTimedOut,

@@ -76,6 +76,7 @@ pub async fn expire_unclaimed(
     let next = if allows_retries(&record) {
         next_after(
             &record,
+            &attempt.branch,
             attempt.attempt,
             &outcome.outcome(),
             backend.now().await?,

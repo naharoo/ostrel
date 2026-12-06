@@ -1362,3 +1362,82 @@ async fn a_failure_of_an_attempt_that_is_no_longer_the_current_one_is_final_for_
 
     assert_eq!(sent_with(&fixture, &fixture.attempt), vec![Next::Final]);
 }
+
+mod holding_a_branchs_attempt {
+    use super::*;
+
+    async fn record_with_two_branches(fixture: &Fixture) -> CallRecord {
+        let mut record = fixture
+            .backend
+            .call(&fixture.call_id)
+            .await
+            .expect("the record is read")
+            .expect("the call exists");
+        let claimed = record.branches[0].clone();
+        record.branches = ["east", "west"]
+            .into_iter()
+            .map(|name| BranchRecord {
+                branch: Branch::Group(name.parse().expect("the test group name is valid")),
+                attempts: if name == "east" {
+                    claimed.attempts.clone()
+                } else {
+                    Vec::new()
+                },
+                ..claimed.clone()
+            })
+            .collect();
+        record
+    }
+
+    fn of_branch(fixture: &Fixture, name: &str) -> AttemptRef {
+        AttemptRef {
+            call_id: fixture.call_id,
+            branch: Branch::Group(name.parse().expect("the test group name is valid")),
+            attempt: AttemptNumber::FIRST,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_holds_the_attempt_of_the_branch_it_claimed() {
+        let fixture = fixture().await;
+        let record = record_with_two_branches(&fixture).await;
+
+        assert!(holds_attempt(
+            &record,
+            &fixture.session,
+            &of_branch(&fixture, "east")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_session_does_not_hold_the_attempt_of_a_branch_it_never_claimed() {
+        let fixture = fixture().await;
+        let record = record_with_two_branches(&fixture).await;
+
+        assert!(!holds_attempt(
+            &record,
+            &fixture.session,
+            &of_branch(&fixture, "west")
+        ));
+    }
+
+    #[tokio::test]
+    async fn another_session_does_not_hold_the_attempt_of_a_branch() {
+        let fixture = fixture().await;
+        let record = record_with_two_branches(&fixture).await;
+
+        assert!(!holds_attempt(
+            &record,
+            &session("session-2"),
+            &of_branch(&fixture, "east")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_unicast_attempt_is_not_held_in_a_record_of_group_branches() {
+        let fixture = fixture().await;
+        let record = record_with_two_branches(&fixture).await;
+
+        assert!(!holds_attempt(&record, &fixture.session, &fixture.attempt));
+    }
+}

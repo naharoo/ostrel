@@ -178,6 +178,7 @@ impl<'a> Dispatcher<'a> {
             };
             next_after(
                 &record,
+                &Branch::Unicast,
                 call.attempt(),
                 &outcome.outcome(),
                 self.backend.now().await?,

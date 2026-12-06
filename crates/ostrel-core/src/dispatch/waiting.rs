@@ -7,7 +7,7 @@ use ostrel_backend::types::{
     CallFilter, CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, Next, Page, Resolve,
     ResolveReason, ResolveTarget, StateFilter, Target, Transition,
 };
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_proto::identifiers::{Branch, CallId, OpId, Ts};
 use ostrel_proto::ostrel::Delivery;
 
 use super::group_selection::GroupSelection;
@@ -63,7 +63,7 @@ impl Dispatcher<'_> {
         let queue_expires_at = call.wait_until();
         let target = match call.selection() {
             GroupSelection::Targeted(group) => Target::Group {
-                branch: ostrel_proto::identifiers::Branch::Unicast,
+                branch: Branch::Unicast,
                 group: group.clone(),
             },
             GroupSelection::Any => Target::Unassigned {
@@ -154,7 +154,13 @@ impl Dispatcher<'_> {
     ) -> Result<Dispatched, DispatchError> {
         let outcome = PreClaimOutcome::NoResponders;
         let next = if call.retries_allowed() {
-            next_after(record, call.attempt(), &outcome.outcome(), now)
+            next_after(
+                record,
+                &Branch::Unicast,
+                call.attempt(),
+                &outcome.outcome(),
+                now,
+            )
         } else {
             Next::Final
         };

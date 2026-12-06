@@ -6,7 +6,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, OpId, OpIdError};
+use ostrel_proto::identifiers::{AttemptRef, CallId, OpId, OpIdError};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_registry::latest_revisions::{LatestRevisions, OpValidity};
 use ostrel_registry::schema_validation::PayloadSchema;
@@ -167,6 +167,7 @@ pub async fn complete_attempt(
     let next = match retryable_outcome(&result).filter(|_| allows_retries(&record)) {
         Some(outcome) => next_after(
             &record,
+            &attempt.branch,
             attempt.attempt,
             &outcome,
             backend.now().await.map_err(ResultRefused::Backend)?,
@@ -252,13 +253,10 @@ async fn contract_of(
 /// Whether the record has the attempt being completed and this Session claimed it. An attempt that already
 /// ended is still the Session's: the Backend decides whether a result for it replays the one it accepted.
 fn holds_attempt(record: &CallRecord, session: &SessionId, attempt: &AttemptRef) -> bool {
-    if attempt.branch != Branch::Unicast {
-        return false;
-    }
     record
         .branches
         .iter()
-        .find(|branch| branch.branch == Branch::Unicast)
+        .find(|branch| branch.branch == attempt.branch)
         .and_then(|branch: &BranchRecord| {
             branch
                 .attempts

@@ -102,7 +102,13 @@ async fn continuation(backend: &dyn Backend, attempt: &AttemptRef) -> Result<Nex
         code: OutcomeCode::ResponderLost.into(),
         ..Outcome::default()
     };
-    Ok(next_after(&record, attempt.attempt, &lost, now))
+    Ok(next_after(
+        &record,
+        &attempt.branch,
+        attempt.attempt,
+        &lost,
+        now,
+    ))
 }
 
 /// Whether the attempt has not ended, which is what tells a lease a heartbeat renewed from one whose attempt
