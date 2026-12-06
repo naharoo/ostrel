@@ -9,7 +9,7 @@ const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
 /// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
-const TABLE: [(&str, &str, &[&str], bool); 22] = [
+const TABLE: [(&str, &str, &[&str], bool); 23] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -101,6 +101,12 @@ const TABLE: [(&str, &str, &[&str], bool); 22] = [
     ),
     (
         "ostrel_reaper_claims_total",
+        "counter",
+        &["kind", "node"],
+        true,
+    ),
+    (
+        "ostrel_reaper_passes_total",
         "counter",
         &["kind", "node"],
         true,
@@ -530,6 +536,40 @@ fn a_deprecated_call_is_counted_by_op() {
             &[("op", OP), ("node", &node.to_string())]
         ),
         Some(2.0)
+    );
+}
+
+#[test]
+fn every_pass_of_a_reaper_is_counted_as_it_begins_under_the_name_of_its_kind() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.reaper_pass_began(ExpiryKind::RetryDue);
+    metrics.reaper_pass_began(ExpiryKind::RetryDue);
+    metrics.reaper_pass_began(ExpiryKind::Wait);
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_reaper_passes_total",
+            &[("kind", "retry_due"), ("node", &node)]
+        ),
+        Some(2.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_reaper_passes_total",
+            &[("kind", "wait"), ("node", &node)]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_reaper_passes_total",
+            &[("kind", "queue"), ("node", &node)]
+        ),
+        None
     );
 }
 

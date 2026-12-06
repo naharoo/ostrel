@@ -604,6 +604,32 @@ async fn the_entries_a_reaper_claimed_are_counted_by_their_kind() {
 }
 
 #[tokio::test]
+async fn a_pass_is_counted_as_it_begins_whether_it_found_something_due_or_not() {
+    let world = world().await;
+    for _pass in 0..2 {
+        world
+            .metered
+            .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+            .await
+            .expect("the entries are claimed");
+    }
+    world
+        .metered
+        .claim_expired(ExpiryKind::Queue, 10, Duration::from_secs(30))
+        .await
+        .expect("the entries are claimed");
+
+    assert_eq!(
+        world.total("ostrel_reaper_passes_total", &[("kind", "dispatch")]),
+        Some(2.0)
+    );
+    assert_eq!(
+        world.total("ostrel_reaper_passes_total", &[("kind", "queue")]),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
 async fn a_pass_that_found_nothing_due_counts_nothing() {
     let world = world().await;
 

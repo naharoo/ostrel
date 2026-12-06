@@ -23,6 +23,11 @@ pub fn passes_of(lines: &[String], kind: &str) -> usize {
         .count()
 }
 
+/// How many passes of the reaper of `kind` the node whose `/metrics` answered `text` has begun.
+pub fn passes_begun(_text: &str, _kind: &str) -> usize {
+    0
+}
+
 /// How many passes the sweepers of the node that wrote `lines` have finished.
 pub fn sweep_passes(lines: &[String]) -> usize {
     lines

@@ -243,6 +243,8 @@ impl Metrics {
             .inc();
     }
 
+    pub fn reaper_pass_began(&self, _kind: ExpiryKind) {}
+
     /// `entries` due entries of `kind` were claimed by one pass; a pass that claimed none adds nothing.
     #[expect(
         clippy::expect_used,
