@@ -23,7 +23,7 @@ pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
 use crate::attempt_end::next_after;
-use crate::node_clock::{NodeClock, instant_after, instant_before};
+use crate::node_clock::{NodeClock, instant_after};
 
 /// What the dispatch of a call's attempt did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,8 +96,7 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// Enqueues the invocation of the call's attempt in the group that was selected, or ends the attempt with
-    /// the pre-claim outcome of a membership that cannot take it. A group that advertises no credit is still
-    /// selected: only the queue expiry ends an invocation nobody claims.
+    /// the pre-claim outcome of a membership that cannot take it.
     pub async fn dispatch(&self, call: &DispatchableCall) -> Result<Dispatched, DispatchError> {
         let members = self.backend.members(call.op()).await?;
         self.dispatch_on(call, &members).await
@@ -257,27 +256,23 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// When an unclaimed invocation leaves its queue: never before the call's wait for a responder is over, and
-    /// otherwise a claim grace from now. Advertised credits are approximate, so a group that advertises none is
-    /// given the grace too, shortened so that the invocation leaves its queue a headroom before the deadline:
-    /// the call waits for a credit for most of its time and still ends `OVERLOADED`, not `DEADLINE_EXCEEDED`. When even the shortened grace is not after now and the wait is over, the attempt
-    /// ends `OVERLOADED` at once and none is returned.
+    /// otherwise a claim grace from now, because advertised credits are approximate. A group that advertises
+    /// none ends the attempt `OVERLOADED` at once when the wait is over, and none is returned.
     fn queue_expires_at(
         &self,
         call: &DispatchableCall,
         selected: &GroupInfo,
     ) -> Result<Option<Ts>, DispatchError> {
         let now = self.backend_now(call)?;
+        if selected.advertised_credits == 0 && call.wait_until() <= now {
+            return Ok(None);
+        }
         let claimable_until = instant_after(now, self.claim_grace).ok_or(
             DispatchError::QueueExpiryUnrepresentable {
                 call_id: call.call_id(),
             },
         )?;
-        if selected.advertised_credits > 0 {
-            return Ok(Some(call.wait_until().max(claimable_until)));
-        }
-        let last_useful = instant_before(call.deadline(), call.queue_headroom()).unwrap_or(now);
-        let expires_at = call.wait_until().max(claimable_until.min(last_useful));
-        Ok((expires_at > now).then_some(expires_at))
+        Ok(Some(call.wait_until().max(claimable_until)))
     }
 }
 

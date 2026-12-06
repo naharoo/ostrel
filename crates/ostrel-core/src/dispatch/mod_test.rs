@@ -1471,24 +1471,25 @@ mod retries {
         let due = Ts::try_from(fixture.clock.now().unix_micros() + 2_000_000)
             .expect("the test instant is valid");
         assert_eq!(dispatched, Dispatched::Retried(PreClaimOutcome::Overloaded));
-        assert_eq!(
-            fixture.backend.take_calls(),
-            vec![
-                FakeCall::Call {
-                    call_id: fixture.call_id
+        let calls = fixture.backend.take_calls();
+        assert!(
+            calls.contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::Fail {
+                    outcome: PreClaimOutcome::Overloaded.outcome(),
                 },
-                FakeCall::Members { op: create() },
-                FakeCall::Resolve(Resolve {
-                    reason: ResolveReason::Fail {
-                        outcome: PreClaimOutcome::Overloaded.outcome(),
-                    },
-                    target: ResolveTarget::Unclaimed {
-                        call_id: fixture.call_id,
-                        attempt: second_attempt(),
-                    },
-                    next: Next::RetryAt(due),
-                }),
-            ]
+                target: ResolveTarget::Unclaimed {
+                    call_id: fixture.call_id,
+                    attempt: second_attempt(),
+                },
+                next: Next::RetryAt(due),
+            })),
+            "{calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .all(|call| !matches!(call, FakeCall::Dispatch { .. })),
+            "nothing is queued: {calls:?}"
         );
         assert_eq!(
             fixture.backend.state_of(&fixture.call_id),

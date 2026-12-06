@@ -233,15 +233,6 @@ pub fn instant_after(from: Ts, after: Duration) -> Option<Ts> {
         .and_then(|micros| Ts::try_from(micros).ok())
 }
 
-/// The instant `before` `from`, counting whole microseconds; `None` when that is before the earliest instant
-/// Backend time holds.
-pub fn instant_before(from: Ts, before: Duration) -> Option<Ts> {
-    i64::try_from(before.as_micros())
-        .ok()
-        .and_then(|micros| from.unix_micros().checked_sub(micros))
-        .and_then(|micros| Ts::try_from(micros).ok())
-}
-
 /// The offset between Backend time and the node's local time, in microseconds. Both instants are not
 /// before the Unix epoch, so their difference always fits.
 fn offset(backend_now: Ts, local_now: Ts) -> i64 {

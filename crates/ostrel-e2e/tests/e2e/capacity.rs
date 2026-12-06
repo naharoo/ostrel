@@ -134,7 +134,10 @@ async fn a_call_whose_group_advertises_no_credit_ends_overloaded_at_once_where_i
         triple(outcome),
         (WireCode::Overloaded, WireExecuted::No, "")
     );
-    assert_eq!(outcome.attempts, 1);
+    assert_eq!(
+        outcome.attempts, 0,
+        "no attempt was queued, as for NO_RESPONDERS at dispatch"
+    );
     Ok(())
 }
 
@@ -294,6 +297,7 @@ async fn a_call_whose_group_is_at_its_limit_ends_overloaded_after_the_claim_grac
     let cluster = cluster_of(capacity(Some(1))?).await?;
     let (mut session, reg_id, _welcome) = registered_without_credit(&cluster, "raw", 2).await?;
     grant_credits(&mut session, &reg_id, 2).await?;
+    heartbeat_acked(&mut session).await?;
     let caller = cluster.client(0).await?;
     let running = accepted(&caller, issue_call("running", LONGEST_CALL)?).await?;
     let held = invocation(&mut session).await?;
@@ -341,6 +345,7 @@ async fn a_resume_that_names_another_clients_registration_is_refused_and_the_own
     };
     let answer = Answer::Refused(refused);
     grant_credits(&mut owner, &reg_id, 1).await?;
+    heartbeat_acked(&mut owner).await?;
     let caller = cluster.client(0).await?;
     let handle = accepted(&caller, issue_call("still-owned", LONGEST_CALL)?).await?;
     let attempt = invocation(&mut owner).await?;
@@ -372,6 +377,7 @@ async fn running_on_owner(
 ) -> Result<(Session, Welcome, AttemptRef, CallHandle, CallId), Box<dyn Error>> {
     let (mut owner, reg_id, welcome) = registered_without_credit(cluster, "raw", 1).await?;
     grant_credits(&mut owner, &reg_id, 1).await?;
+    heartbeat_acked(&mut owner).await?;
     let caller = cluster.client(0).await?;
     let handle = accepted(&caller, issue_call(order, LONGEST_CALL)?).await?;
     let attempt = invocation(&mut owner).await?;
