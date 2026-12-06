@@ -715,7 +715,11 @@ pub async fn f137_a_registration_records_its_owning_client_and_only_that_client_
         })
         .await;
     assert!(
-        matches!(taken, Err(BackendError::Conflict { .. })),
+        matches!(
+            &taken,
+            Err(BackendError::Conflict { detail })
+                if *detail == format!("registration {} belongs to another client", resumed.reg_id)
+        ),
         "another client cannot take over a live registration by naming its reg_id: {taken:?}"
     );
     let listed = backend
@@ -731,15 +735,20 @@ pub async fn f137_a_registration_records_its_owning_client_and_only_that_client_
         "the refused takeover changed nothing"
     );
 
+    let anonymous_id = RegId::generate();
     let anonymous = backend
         .register(Registration {
-            reg_id: RegId::generate(),
+            reg_id: anonymous_id,
             client_id: String::new(),
             ..resumed
         })
         .await;
     assert!(
-        matches!(anonymous, Err(BackendError::Invalid { .. })),
+        matches!(
+            &anonymous,
+            Err(BackendError::Invalid { detail })
+                if *detail == format!("registration {anonymous_id} has no owning client")
+        ),
         "a registration without an owning client is invalid: {anonymous:?}"
     );
     assert_eq!(
