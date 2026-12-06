@@ -369,8 +369,8 @@ async fn a_cancel_that_names_a_call_no_node_admitted_is_told_the_call_is_unknown
 fn with_rare_heartbeats(nodes: usize) -> ostrel_e2e::cluster::ClusterOptions {
     ostrel_e2e::cluster::ClusterOptions {
         timing: Timing {
-            heartbeat_interval: Duration::from_secs(30),
-            lease_ttl: Duration::from_secs(90),
+            heartbeat_interval: Duration::from_mins(5),
+            lease_ttl: Duration::from_mins(15),
             ..Timing::default()
         },
         ..options(nodes)

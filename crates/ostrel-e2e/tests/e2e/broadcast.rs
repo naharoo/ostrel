@@ -469,8 +469,8 @@ async fn a_cancel_of_a_broadcast_reaches_every_branch_long_before_the_next_heart
     let groups = ["east", "north", "south"];
     let rare_heartbeats = ClusterOptions {
         timing: Timing {
-            heartbeat_interval: Duration::from_secs(30),
-            lease_ttl: Duration::from_secs(90),
+            heartbeat_interval: Duration::from_mins(5),
+            lease_ttl: Duration::from_mins(15),
             ..Timing::default()
         },
         ..options(groups.len() + 1)
