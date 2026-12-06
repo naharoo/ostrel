@@ -987,3 +987,22 @@ async fn a_cancel_the_node_could_not_read_the_attempt_for_sends_nothing_and_the_
         Some(Server::HeartbeatAck(_))
     ));
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_stop_arm_waits_for_ever_once_the_node_publishes_no_more_and_gives_the_notices_it_had()
+{
+    let notices = ostrel_core::stop_notices::StopNotices::new();
+    let mut inbox = notices.listen();
+    let attempt = attempt_of(CallId::generate());
+    notices.publish(stop_notice(&attempt, "CANCEL"));
+    drop(notices);
+
+    let before_the_end = next_stop(&mut inbox).await;
+    let after_the_end = tokio::time::timeout(Duration::from_hours(24), next_stop(&mut inbox)).await;
+
+    assert_eq!(before_the_end, attempt);
+    assert!(
+        after_the_end.is_err(),
+        "an ended publisher leaves the arm pending, not ready with nothing: {after_the_end:?}"
+    );
+}
