@@ -292,6 +292,38 @@ async fn consecutive_failures_to_open_a_session_wait_longer_each_time() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_session_whose_connection_was_cancelled_while_it_opened_is_opened_again_after_the_first_backoff_window()
+ {
+    let node = FakeNode::new();
+    node.refuses(Status::cancelled("operation was canceled"));
+    let started = Instant::now();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+
+    tokio::time::timeout(Duration::from_secs(5), node.session())
+        .await
+        .expect("a responder whose connection was cancelled opens a session again");
+
+    assert_eq!(started.elapsed(), Duration::from_millis(100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_connection_was_cancelled_while_it_was_open_is_reconnected_after_the_first_backoff_window()
+ {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    let broke = Instant::now();
+
+    first.fail(Status::cancelled("operation was canceled")).await;
+
+    tokio::time::timeout(Duration::from_secs(5), node.session())
+        .await
+        .expect("a responder whose session was cancelled reconnects");
+    assert_eq!(broke.elapsed(), Duration::from_millis(100));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_wait_starts_over_once_a_session_was_registered() {
     let node = FakeNode::new();
     node.refuses(Status::unavailable("the node is down"));

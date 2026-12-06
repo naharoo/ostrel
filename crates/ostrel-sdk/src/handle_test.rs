@@ -280,6 +280,25 @@ async fn a_re_attach_the_gateway_refuses_for_a_transient_reason_is_tried_again()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_re_attach_whose_connection_was_cancelled_is_tried_again() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![
+        Answer::Refused(Code::Cancelled, "operation was canceled"),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"the response"),
+        ]),
+    ]);
+    let gateway = gateway(&fake, no_wait(), tokens());
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    assert_eq!(
+        handle.result().await,
+        Completion::Response(b"the response".to_vec())
+    );
+    assert_eq!(fake.attachments().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_re_attach_the_gateway_refuses_for_good_reaches_the_caller() {
     let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Refused(
         Code::PermissionDenied,
