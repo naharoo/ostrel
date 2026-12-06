@@ -9,7 +9,7 @@ An attempt timeout or a missed progress report stops the attempt of a running ca
 
 ## Decision
 
-For a running unicast call whose pending outcome is a timer's (the one that yields to a cancel):
+For a running unicast call, and for each branch of a Broadcast with its own pending outcome and the Broadcast's deadline, whose pending outcome is a timer's (the one that yields to a cancel):
 
 1. **The call deadline ends the yielding.** When the call deadline is applied, the pending outcome becomes `DEADLINE_EXCEEDED` (executed `UNKNOWN`), the outcome the party of the call deadline is told. Nothing replaces it afterwards.
 2. **A cancel before the deadline replaces the timer's outcome**, as before: `CANCELLED` is the pending outcome from then on.
@@ -17,7 +17,7 @@ For a running unicast call whose pending outcome is a timer's (the one that yiel
 4. **The end of the stopping attempt at or after the deadline applies the same rule.** When an attempt a timer stopped ends at the call deadline instant or after it, by the cancel the responder acknowledged, by the stop grace or by a lost lease, before the deadline reaper ran, the pending outcome becomes `DEADLINE_EXCEEDED` before the call completes with it, so the call ends with the answer the party of the call deadline was told. A winning `OK` or declared error of the attempt still wins ([ADR 0122](0122-a-party-is-answered-the-pending-outcome-of-a-stopping-call-once-and-a-winning-result-of-the-stopping-attempt-is-the-outcome-of-the-call.md) item 3): it is read before the pending outcome.
 5. **Other pending outcomes are unchanged.** A pending outcome that does not yield (a cancel's, the end of another attempt) stays whatever stands first. A cancel at or after the deadline of a call with no pending outcome yet is the first stop and decides `CANCELLED`.
 
-Both Backends do this inside the `cancel`, the deadline and the attempt-end transitions (conformance F218, F219, F225, F226, F227).
+Both Backends do this inside the `cancel`, the deadline and the attempt-end transitions (conformance F218, F219, F225, F226, F227 for a unicast call, F228, F229, F230 for a branch).
 
 ## Consequences
 

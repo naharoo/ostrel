@@ -659,6 +659,18 @@ local function end_yielding_at_deadline(call, attempts, now)
   end
 end
 
+-- What a cancel offers as the pending outcome of a call or branch with a live attempt: a pending outcome a timer set
+-- yields to it, unless the call deadline has come, which makes it the `DEADLINE_EXCEEDED` the deadline decides.
+local function cancel_stopper(call, cancelled, now)
+  if call.pending and call.pending.yields_to_cancel then
+    call.pending = nil
+    if now >= call.deadline then
+      return {code = 'DEADLINE_EXCEEDED'}
+    end
+  end
+  return cancelled
+end
+
 -- Marks the live attempt stopping for `reason`, or gives it the later reason if it is stopping already, and tells its
 -- node to cancel it.
 local function stop_one(call, attempt, reason, now)

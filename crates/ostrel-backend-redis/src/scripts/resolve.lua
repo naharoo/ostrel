@@ -57,6 +57,9 @@ if kind == 'deadline' then
         local view_before = observe(view, view_attempts)
         local ended = {code = 'DEADLINE_EXCEEDED'}
         if has_live(view_attempts) then
+          if view.pending and view.pending.yields_to_cancel then
+            view.pending = nil
+          end
           offer_pending(view, view_attempts, ended, false)
           stop_live_attempts(view, view_attempts, reason, now)
         else
