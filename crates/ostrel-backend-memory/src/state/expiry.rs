@@ -34,16 +34,24 @@ impl ExpiryIndex {
     }
 
     fn set_due(&mut self, entry: Expired, due_at: Ts) {
-        self.arm(entry, due_at, false);
-    }
-
-    fn arm(&mut self, entry: Expired, due_at: Ts, claimed: bool) {
-        let id = entry.id().clone();
-        let scheduled = Scheduled {
+        self.insert(Scheduled {
             due_at,
             entry,
-            claimed,
-        };
+            claimed: false,
+        });
+    }
+
+    fn hide_until(&mut self, entry: Expired, hidden_until: Ts) {
+        self.insert(Scheduled {
+            due_at: hidden_until,
+            entry,
+            claimed: true,
+        });
+    }
+
+    fn insert(&mut self, scheduled: Scheduled) {
+        let id = scheduled.entry.id().clone();
+        let due_at = scheduled.due_at;
         if let Some(previous) = self.entries.insert(id.clone(), scheduled) {
             self.by_due.remove(&(previous.due_at, id.clone()));
         }
@@ -117,7 +125,7 @@ impl ExpiryState {
             .map(|scheduled| scheduled.entry.clone())
             .collect();
         for entry in &due {
-            index.arm(entry.clone(), hidden_until, true);
+            index.hide_until(entry.clone(), hidden_until);
         }
         due
     }

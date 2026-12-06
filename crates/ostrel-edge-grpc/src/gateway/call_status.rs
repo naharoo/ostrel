@@ -20,7 +20,11 @@ pub fn call_status(
 ) -> Result<CallStatus, Status> {
     match lookup {
         Ok(CallLookup::InProgress { op, progress }) => {
-            Ok(in_progress(call_id, &op, progress, include_result))
+            let mut status = in_progress(call_id, &op, progress);
+            if !include_result {
+                status.branches.clear();
+            }
+            Ok(status)
         }
         Ok(CallLookup::Finished {
             op,
@@ -37,12 +41,7 @@ pub fn call_status(
     }
 }
 
-fn in_progress(
-    call_id: CallId,
-    op: &OpId,
-    progress: InProgress,
-    include_result: bool,
-) -> CallStatus {
+fn in_progress(call_id: CallId, op: &OpId, progress: InProgress) -> CallStatus {
     CallStatus {
         call_id: call_id.to_string(),
         op: op.to_string(),
@@ -51,11 +50,7 @@ fn in_progress(
         deadline: Some(timestamp(progress.deadline)),
         progress: progress.progress,
         outcome: progress.pending_outcome,
-        branches: if include_result {
-            progress.pending_branches
-        } else {
-            Vec::new()
-        },
+        branches: progress.pending_branches,
         ..CallStatus::default()
     }
 }
