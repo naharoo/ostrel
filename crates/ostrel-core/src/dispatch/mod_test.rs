@@ -1216,4 +1216,41 @@ mod retries {
             AttemptNumber::try_from(3).expect("attempt 3 is a number")
         );
     }
+
+    #[tokio::test]
+    async fn a_retry_whose_record_no_node_can_dispatch_keeps_its_entry_for_the_deadline() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        let (entry, due_at) = node.retry_entry().expect("a retry waits");
+        let mut record = fixture.record().await;
+        record.init.op_id = "Orders".to_owned();
+        fixture.backend.set_record(fixture.call_id, record);
+        fixture.backend.take_calls();
+
+        let refused = node.dispatcher().retry_due(&entry, fixture.call_id).await;
+
+        assert!(
+            matches!(
+                refused,
+                Err(DispatchError::NotDispatchable(
+                    NotDispatchable::OpNotAnOpId { .. }
+                ))
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            !fixture
+                .backend
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, FakeCall::AckExpired { .. })),
+            "the entry is not acknowledged: a reaper claims it again, and the deadline ends the call"
+        );
+        assert_eq!(node.retry_entry(), Some((entry, due_at)));
+    }
 }
