@@ -102,7 +102,10 @@ impl<'a> Dispatcher<'a> {
         call: &DispatchableCall,
         members: &[GroupInfo],
     ) -> Result<Dispatched, DispatchError> {
-        let Some(selected) = call.selection().select(members, &self.draw) else {
+        let Some(selected) = call
+            .selection()
+            .select(members, call.group_limits(), &self.draw)
+        else {
             return self.no_group_usable(call).await;
         };
         let group = selected.group.clone();

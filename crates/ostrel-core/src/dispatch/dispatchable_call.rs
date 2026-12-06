@@ -1,6 +1,9 @@
 //! A call as the dispatch needs it, whichever way the dispatch was reached.
 
-use ostrel_backend::types::{CallRecord, CallState, SessionId, UnsupportedFeature, pinned_group};
+use ostrel_backend::types::{
+    CallRecord, CallState, GroupLimits, GroupLimitsError, SessionId, UnsupportedFeature,
+    pinned_group,
+};
 use ostrel_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupNameError, OpId, OpIdError, Ts,
 };
@@ -18,6 +21,7 @@ pub struct DispatchableCall {
     call_id: CallId,
     op: OpId,
     selection: GroupSelection,
+    group_limits: GroupLimits,
     attempt: AttemptNumber,
     wait_until: Ts,
     deadline: Ts,
@@ -60,6 +64,13 @@ pub enum NotDispatchable {
         call_id: CallId,
         error: GroupSelectionError,
     },
+    #[error(
+        "the policy snapshot of call {call_id} has group limits that cannot be enforced: {error}"
+    )]
+    GroupLimits {
+        call_id: CallId,
+        error: GroupLimitsError,
+    },
     #[error("the record of call {call_id} has no unicast branch")]
     NoUnicastBranch { call_id: CallId },
 }
@@ -77,6 +88,7 @@ impl DispatchableCall {
             call_id: call.call_id,
             op: call.op.clone(),
             selection: call.selection.clone(),
+            group_limits: call.group_limits.clone(),
             attempt: AttemptNumber::FIRST,
             wait_until,
             deadline: call.deadline,
@@ -125,6 +137,8 @@ impl DispatchableCall {
             pinned,
         )
         .map_err(|error| NotDispatchable::GroupSelection { call_id, error })?;
+        let group_limits = GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
+            .map_err(|error| NotDispatchable::GroupLimits { call_id, error })?;
         let branch = record
             .branches
             .iter()
@@ -149,6 +163,7 @@ impl DispatchableCall {
             call_id,
             op,
             selection,
+            group_limits,
             attempt: branch.current_attempt,
             wait_until: if first_attempt {
                 record
@@ -182,6 +197,11 @@ impl DispatchableCall {
 
     pub fn selection(&self) -> &GroupSelection {
         &self.selection
+    }
+
+    /// How many attempts of the call's op each group may run at once, which selection weighs.
+    pub fn group_limits(&self) -> &GroupLimits {
+        &self.group_limits
     }
 
     pub fn attempt(&self) -> AttemptNumber {

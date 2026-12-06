@@ -17,7 +17,7 @@ use ostrel_config::{
 };
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
-use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
+use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, CallState, Waiting};
 use ostrel_core::cancellation::{CallMove, CancelReason, CancelResult, Made, Moved};
 use ostrel_core::dispatch::GroupSelection;
@@ -195,6 +195,7 @@ pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
         attached: false,
         deprecated: false,
         selection: GroupSelection::Any,
+        group_limits: GroupLimits::default(),
     }
 }
 

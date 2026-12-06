@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
+pub use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::{DedupRecordState, DedupSpec, NewCall};
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
@@ -94,6 +95,8 @@ pub struct AdmittedCall {
     pub deprecated: bool,
     /// How the group of the call is chosen, with the group a TARGETED op pinned it to.
     pub selection: GroupSelection,
+    /// How many attempts of the op each group may run at once, which group selection weighs.
+    pub group_limits: GroupLimits,
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -232,6 +235,8 @@ impl<'a> AdmissionPipeline<'a> {
         let quotas = applicable_quotas(&op.id, &policy, &self.cluster_quotas)
             .map_err(Rejection::QuotaDefinition)?;
         let quotas = resolve_quotas(&quotas, &context, self.cel)?;
+        let group_limits = GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
+            .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
         let call_id = CallId::generate();
         let mut new_call = self.new_call(
             &request,
@@ -276,6 +281,7 @@ impl<'a> AdmissionPipeline<'a> {
             attached,
             deprecated: op.deprecated,
             selection,
+            group_limits,
         })
     }
 

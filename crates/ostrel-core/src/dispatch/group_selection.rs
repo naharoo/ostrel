@@ -2,7 +2,7 @@
 
 use std::num::NonZeroUsize;
 
-use ostrel_backend::types::GroupInfo;
+use ostrel_backend::types::{GroupInfo, GroupLimits};
 use ostrel_proto::identifiers::{GroupName, GroupNameError};
 use ostrel_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
@@ -84,9 +84,15 @@ impl GroupSelection {
         }
     }
 
-    /// The groups the selection admits, in the order it prefers them: those with a live registration and
-    /// advertised credits, or every group with a live registration when none advertises credits.
-    pub fn candidates<'m>(&self, members: &'m [GroupInfo]) -> Vec<&'m GroupInfo> {
+    /// The groups the selection admits, in the order it prefers them: those with a live registration, advertised
+    /// credits and room under the call's `group_max_in_flight`, or every group with a live registration when
+    /// none has all three. The running count is approximate, so a group it reports full may have room by now:
+    /// the claim stays the exact check.
+    pub fn candidates<'m>(
+        &self,
+        members: &'m [GroupInfo],
+        limits: &GroupLimits,
+    ) -> Vec<&'m GroupInfo> {
         let live: Vec<&GroupInfo> = match self {
             Self::Any => members.iter().filter(|info| is_live(info)).collect(),
             Self::Preferred(order) => order
@@ -99,25 +105,22 @@ impl GroupSelection {
                 .into_iter()
                 .collect(),
         };
-        let with_credits: Vec<&GroupInfo> = live
+        let usable: Vec<&GroupInfo> = live
             .iter()
             .copied()
-            .filter(|info| info.advertised_credits > 0)
+            .filter(|info| info.advertised_credits > 0 && has_room(info, limits))
             .collect();
-        if with_credits.is_empty() {
-            live
-        } else {
-            with_credits
-        }
+        if usable.is_empty() { live } else { usable }
     }
 
     /// The group the call goes to: for `ANY` the candidate the draw names, otherwise the first candidate.
     pub fn select<'m>(
         &self,
         members: &'m [GroupInfo],
+        limits: &GroupLimits,
         draw: &GroupDraw<'_>,
     ) -> Option<&'m GroupInfo> {
-        let candidates = self.candidates(members);
+        let candidates = self.candidates(members, limits);
         let bound = NonZeroUsize::new(candidates.len())?;
         let index = match self {
             Self::Any => (draw.below)(bound) % bound,
@@ -125,6 +128,12 @@ impl GroupSelection {
         };
         candidates.get(index).copied()
     }
+}
+
+fn has_room(info: &GroupInfo, limits: &GroupLimits) -> bool {
+    limits
+        .limit_of(&info.group)
+        .is_none_or(|limit| info.running_attempts < u64::from(limit.get()))
 }
 
 fn is_live(info: &GroupInfo) -> bool {

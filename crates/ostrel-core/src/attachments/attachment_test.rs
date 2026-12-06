@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::TtlError;
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -74,6 +75,7 @@ fn the_attachment_of_the_caller_a_call_was_admitted_for_has_the_calls_own_deadli
         attached: false,
         deprecated: false,
         selection: GroupSelection::Any,
+        group_limits: GroupLimits::default(),
     };
 
     let attachment = Attachment::of_caller(&admitted);

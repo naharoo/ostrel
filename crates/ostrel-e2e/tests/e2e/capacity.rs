@@ -357,7 +357,7 @@ async fn a_heartbeat_by_another_clients_session_reporting_a_running_attempt_is_a
     let (mut owner, _welcome, attempt, handle, _call_id) =
         running_on_owner(&cluster, "foreign-heartbeat").await?;
     let stranger = cluster.raw_client_as(0, OTHER_CLIENT).await?;
-    let mut stranger_session = crate::session::open(&stranger).await?;
+    let mut stranger_session = open(&stranger).await?;
 
     let states = heartbeat_reporting(&mut stranger_session, std::slice::from_ref(&attempt)).await?;
 

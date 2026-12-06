@@ -243,7 +243,7 @@ fn any_selects_nothing_without_a_live_registration() {
     let lost = [group("eu", 0, 9)];
 
     assert_eq!(
-        GroupSelection::Any.candidates(&none),
+        GroupSelection::Any.candidates(&none, &GroupLimits::default()),
         Vec::<&GroupInfo>::new()
     );
     assert_eq!(selected(&GroupSelection::Any, &none, 0), None);
@@ -340,7 +340,11 @@ fn targeted_selects_its_group_even_without_credits() {
     let members = [group("tenant-acme", 1, 0)];
 
     let draw = |_bound: NonZeroUsize| 0;
-    let group = targeted("tenant-acme").select(&members, &GroupDraw { below: &draw });
+    let group = targeted("tenant-acme").select(
+        &members,
+        &GroupLimits::default(),
+        &GroupDraw { below: &draw },
+    );
 
     assert_eq!(group, Some(&group_info(&members, "tenant-acme")));
 }

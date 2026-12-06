@@ -531,7 +531,7 @@ async fn a_preferred_call_whose_first_group_is_at_its_limit_goes_to_the_next_gro
     fixture.admitted.group_limits = at_most(2);
     fixture.backend.set_members(
         &fixture.admitted.op,
-        vec![running("us", 4, 2), running("eu", 4, 0)],
+        vec![running("eu", 4, 2), running("us", 4, 0)],
     );
 
     let dispatched = dispatcher(&fixture, first())
@@ -542,7 +542,7 @@ async fn a_preferred_call_whose_first_group_is_at_its_limit_goes_to_the_next_gro
     assert!(
         matches!(
             &dispatched,
-            Dispatched::Queued { group, .. } if group.as_str() == "eu"
+            Dispatched::Queued { group, .. } if group.as_str() == "us"
         ),
         "{dispatched:?}"
     );
@@ -565,7 +565,7 @@ async fn a_preferred_call_whose_groups_are_all_at_their_limit_is_queued_in_the_f
     assert!(
         matches!(
             &dispatched,
-            Dispatched::Queued { group, .. } if group.as_str() == "us"
+            Dispatched::Queued { group, .. } if group.as_str() == "eu"
         ),
         "{dispatched:?}"
     );

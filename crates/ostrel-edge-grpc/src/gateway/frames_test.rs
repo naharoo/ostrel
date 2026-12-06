@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_core::admission::AdmittedCall;
+use ostrel_core::admission::{AdmittedCall, GroupLimits};
 use ostrel_core::attachments::Attachment;
 use ostrel_core::dispatch::GroupSelection;
 use ostrel_proto::identifiers::{CallId, Ts};
@@ -21,6 +21,7 @@ fn admitted() -> AdmittedCall {
         attached: false,
         deprecated: true,
         selection: GroupSelection::Any,
+        group_limits: GroupLimits::default(),
     }
 }
 

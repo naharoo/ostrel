@@ -25,7 +25,7 @@ use ostrel_config::{
 };
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
-use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
+use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{CallLookup, CallRefused, Finished, Waiting};
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::GroupSelection;
@@ -309,6 +309,7 @@ fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
         attached: false,
         deprecated: false,
         selection: GroupSelection::Any,
+        group_limits: GroupLimits::default(),
     })
 }
 
