@@ -1135,6 +1135,7 @@ fn throttling_alerts(nodes: usize) -> ClusterOptions {
             options: ConfigOptions {
                 manual_clock: true,
                 op_timeout: Some(CALL_TIMEOUT),
+                retry_throttled: true,
                 ..ConfigOptions::default()
             },
             sections: vec![format!(
