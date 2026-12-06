@@ -1055,4 +1055,50 @@ mod retries {
             FakeCall::Dispatch { spec, .. } if spec.avoid_session.as_ref() == Some(&fixture.session)
         )));
     }
+
+    #[tokio::test]
+    async fn a_retry_that_does_not_prefer_another_responder_avoids_no_session()
+    {
+        let fixture = CallFixture::running_with(LONG, |policy| {
+            at_least_once(0)(policy);
+            retrying(2, &[RetryOn::ResponderLost])(policy);
+            if let Some(retry) = policy.retry.as_mut() {
+                retry.prefer_different_responder = false;
+            }
+        })
+        .await;
+        fixture.backend.set_members(&create(), eu(4));
+        fixture
+            .clock
+            .advance(Duration::from_secs(31))
+            .expect("the test clock stays in range");
+        let (lease, _) = fixture
+            .attempt_entry(ExpiryKind::AttemptLease)
+            .expect("a claimed attempt has a lease");
+        crate::attempt_lease::lease_lost(&fixture.backend, &lease, &fixture.attempt)
+            .await
+            .expect("the lost lease ends the attempt");
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let node = node(&fixture).await;
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        fixture.backend.take_calls();
+
+        node.dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the retry is dispatched");
+
+        let calls = fixture.backend.take_calls();
+        assert!(calls.iter().any(|call| matches!(
+            call,
+            FakeCall::Dispatch { spec, .. } if spec.avoid_session.is_none()
+        )));
+        assert!(!calls.iter().any(|call| matches!(
+            call,
+            FakeCall::Dispatch { spec, .. } if spec.avoid_session.is_some()
+        )));
+    }
 }
