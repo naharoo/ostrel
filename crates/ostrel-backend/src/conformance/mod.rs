@@ -291,6 +291,7 @@ pub use unclaimed_failures::{
     f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
     f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
     f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended,
+    f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state,
 };
 
 use crate::{BackendError, BoxError, ManualClockError};
@@ -513,6 +514,7 @@ macro_rules! run_conformance {
             f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
             f196_a_duplicate_of_a_call_in_backoff_or_waiting_for_a_responder_attaches_and_starts_nothing,
             f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended,
+            f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

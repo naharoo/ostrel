@@ -1354,7 +1354,8 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
 }
 
 #[tokio::test]
-async fn a_registration_that_finds_the_wake_queue_full_is_answered_and_the_request_is_logged_and_dropped() {
+async fn a_registration_that_finds_the_wake_queue_full_is_answered_and_the_request_is_logged_and_dropped()
+ {
     let fixture = fixture().await;
     fixture.backend.take_calls();
     let log = LogBuffer::default();
@@ -1374,7 +1375,11 @@ async fn a_registration_that_finds_the_wake_queue_full_is_answered_and_the_reque
                 .await
                 .expect("the registration is accepted");
         }
-        assert_eq!(log.text(), "", "nothing was dropped while the queue had room");
+        assert_eq!(
+            log.text(),
+            "",
+            "nothing was dropped while the queue had room"
+        );
         let mut held = SessionRegistrations::default();
 
         let beyond = sessions
@@ -1384,7 +1389,8 @@ async fn a_registration_that_finds_the_wake_queue_full_is_answered_and_the_reque
 
         assert_eq!(beyond.ops, vec![op(LOOKUP)]);
         assert!(
-            log.text().contains("were not asked to be dispatched; their reaper does"),
+            log.text()
+                .contains("were not asked to be dispatched; their reaper does"),
             "{}",
             log.text()
         );
@@ -1444,6 +1450,10 @@ async fn the_wake_loop_goes_on_serving_requests_after_the_first() {
                 () = tokio::task::yield_now() => listed.extend(listings(&fixture)),
             }
         }
-        assert_eq!(listed[2], waiting_for(CREATE), "a request that comes later is served too");
+        assert_eq!(
+            listed[2],
+            waiting_for(CREATE),
+            "a request that comes later is served too"
+        );
     });
 }

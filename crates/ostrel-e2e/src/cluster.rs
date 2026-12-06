@@ -202,8 +202,9 @@ impl Cluster {
             let Some(wanted) = wanted else { continue };
             until("a node's reaper passing twice", GRACE, || async {
                 match node.metrics().await {
-                    Ok(text) => (node.pid().is_none() || passes_begun(&text, label) >= wanted)
-                        .then_some(()),
+                    Ok(text) => {
+                        (node.pid().is_none() || passes_begun(&text, label) >= wanted).then_some(())
+                    }
                     Err(_unreachable) => node.pid().is_none().then_some(()),
                 }
             })

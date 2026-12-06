@@ -873,8 +873,7 @@ async fn a_wait_that_ends_under_a_policy_with_one_attempt_ends_the_call_no_respo
 async fn a_node_clock_ahead_of_the_backend_does_not_end_the_wait_of_a_call_it_wakes() {
     let local = local_clock();
     let backend_time = backend_clock();
-    let fixture =
-        fixture_with_clocks(PATIENT, Arc::clone(&local), Arc::clone(&backend_time)).await;
+    let fixture = fixture_with_clocks(PATIENT, Arc::clone(&local), Arc::clone(&backend_time)).await;
     let until = wait_until(&fixture);
     waiting(&fixture).await;
     local.advance(WAIT + Duration::from_secs(1)).unwrap();
@@ -898,8 +897,7 @@ async fn a_wake_that_finds_no_usable_group_after_the_wait_ended_by_the_nodes_rea
  {
     let local = local_clock();
     let backend_time = backend_clock();
-    let fixture =
-        fixture_with_clocks(PATIENT, Arc::clone(&local), Arc::clone(&backend_time)).await;
+    let fixture = fixture_with_clocks(PATIENT, Arc::clone(&local), Arc::clone(&backend_time)).await;
     let until = wait_until(&fixture);
     waiting(&fixture).await;
     backend_time.advance(WAIT).unwrap();

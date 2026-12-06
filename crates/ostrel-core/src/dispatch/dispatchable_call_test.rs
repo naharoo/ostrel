@@ -243,11 +243,12 @@ fn a_record_that_waits_for_a_responder_waits_until_the_end_of_its_wait() {
 }
 
 #[test]
-fn a_wait_is_counted_from_the_instant_the_deadline_is_counted_from_whenever_the_backend_admitted_the_call() {
+fn a_wait_is_counted_from_the_instant_the_deadline_is_counted_from_whenever_the_backend_admitted_the_call()
+ {
     let call_id = CallId::generate();
     let mut stored = record(call_id, Some(snapshot(Mode::Any, 1_000)));
-    stored.admitted_at = Ts::try_from(admitted_at().unix_micros() + 400_000)
-        .expect("the test instant is valid");
+    stored.admitted_at =
+        Ts::try_from(admitted_at().unix_micros() + 400_000).expect("the test instant is valid");
 
     let call =
         DispatchableCall::of_record(call_id, &stored).expect("a record that waits is dispatchable");
@@ -274,8 +275,8 @@ fn a_wait_longer_than_the_timeout_ends_at_the_deadline() {
 fn the_end_of_the_wait_a_waiting_record_keeps_is_the_end_of_its_wait() {
     let call_id = CallId::generate();
     let mut stored = record(call_id, Some(snapshot(Mode::Any, 1_000)));
-    let kept = Ts::try_from(admitted_at().unix_micros() + 3_000_000)
-        .expect("the test instant is valid");
+    let kept =
+        Ts::try_from(admitted_at().unix_micros() + 3_000_000).expect("the test instant is valid");
     stored.state = CallState::Waiting;
     stored.branches[0].state = CallState::Waiting;
     stored.wait_until = Some(kept);

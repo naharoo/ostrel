@@ -979,6 +979,33 @@ mod retries {
     }
 
     #[tokio::test]
+    async fn a_pre_claim_failure_of_a_call_whose_record_is_gone_by_the_time_it_is_decided_is_stale()
+    {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        let call = node.call().await;
+        fixture.backend.lose_record(fixture.call_id);
+        fixture.backend.take_calls();
+
+        let dispatched = node
+            .dispatcher()
+            .dispatch(&call)
+            .await
+            .expect("a call that is gone is not an error");
+
+        assert_eq!(dispatched, Dispatched::Stale);
+        assert!(
+            fixture
+                .backend
+                .take_calls()
+                .iter()
+                .all(|call| !matches!(call, FakeCall::Resolve(_))),
+            "nothing is sent for a call that is gone"
+        );
+    }
+
+    #[tokio::test]
     async fn a_retry_that_is_due_dispatches_the_next_attempt_and_only_once() {
         let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
         fixture.backend.set_members(&create(), Vec::new());

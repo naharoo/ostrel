@@ -3,13 +3,13 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::faulty_backend::FaultyBackend;
 use super::retrying::{
     ONE_MICROSECOND, applied, branch_of, call_moved, claimed_of, create, fail, number, of_call,
-    register_responder, retry_due_of, standing,
+    register_responder, retry_due_of, run_leased, standing,
 };
 use super::samples::{dispatch_to, earlier, group, later, new_call};
 use super::scenarios::{GROUP, call_outcome, record_of};
@@ -278,7 +278,9 @@ pub async fn f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale<F: Back
     Ok(())
 }
 
-pub async fn f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended<F: BackendFactory>(
+pub async fn f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended<
+    F: BackendFactory,
+>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
     let wait_until = later(conformance_start(), Duration::from_secs(10));
@@ -357,5 +359,128 @@ pub async fn f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended<
         ),
         "a failure once the wait has ended ends the call"
     );
+    Ok(())
+}
+
+pub async fn f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run_leased(&fixture, new_call(&create(), conformance_start()), A_WHILE).await?;
+    let before = record_of(backend, &running.call.call_id).await?;
+    for next in [
+        Next::Final,
+        Next::RetryAt(later(conformance_start(), BACKOFF)),
+    ] {
+        assert_eq!(
+            backend
+                .resolve(unclaimed_failure(
+                    running.call.call_id,
+                    1,
+                    OutcomeCode::NoResponders,
+                    next
+                ))
+                .await?,
+            Transition::Stale,
+            "attempt 1 of a running call was claimed, so it is no unclaimed attempt"
+        );
+    }
+    assert_eq!(
+        record_of(backend, &running.call.call_id).await?,
+        before,
+        "the running call is untouched"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted(backend).await?;
+    backend
+        .resolve(unclaimed_failure(
+            call.call_id,
+            1,
+            OutcomeCode::NoResponders,
+            Next::Final,
+        ))
+        .await?;
+    let before = record_of(backend, &call.call_id).await?;
+    for next in [
+        Next::Final,
+        Next::RetryAt(later(conformance_start(), BACKOFF)),
+    ] {
+        assert_eq!(
+            backend
+                .resolve(unclaimed_failure(
+                    call.call_id,
+                    1,
+                    OutcomeCode::NoResponders,
+                    next
+                ))
+                .await?,
+            Transition::Stale,
+            "a completed call is not failed again"
+        );
+    }
+    assert_eq!(
+        record_of(backend, &call.call_id).await?,
+        before,
+        "the completed call is untouched"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted(backend).await?;
+    let retry_at = later(conformance_start(), BACKOFF);
+    backend
+        .resolve(unclaimed_failure(
+            call.call_id,
+            1,
+            OutcomeCode::NoResponders,
+            Next::RetryAt(retry_at),
+        ))
+        .await?;
+    fixture.clock().set(call.deadline)?;
+    let before = record_of(backend, &call.call_id).await?;
+    for next in [Next::Final, Next::RetryAt(later(call.deadline, BACKOFF))] {
+        assert_eq!(
+            backend
+                .resolve(unclaimed_failure(
+                    call.call_id,
+                    2,
+                    OutcomeCode::NoResponders,
+                    next
+                ))
+                .await?,
+            Transition::Stale,
+            "a failure of the attempt a call backs off for, at its deadline, is left to the deadline handling"
+        );
+    }
+    assert_eq!(
+        record_of(backend, &call.call_id).await?,
+        before,
+        "the backing off call is untouched"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted(backend).await?;
+    let before = record_of(backend, &call.call_id).await?;
+    assert_eq!(
+        backend
+            .resolve(Resolve {
+                reason: fail(OutcomeCode::NoResponders, ""),
+                target: ResolveTarget::Branch {
+                    call_id: call.call_id,
+                    branch: Branch::Unicast,
+                },
+                next: Next::Final,
+            })
+            .await?,
+        Transition::Stale,
+        "a failure of the unicast branch of a call with no live attempt is stale"
+    );
+    assert_eq!(record_of(backend, &call.call_id).await?, before);
     Ok(())
 }
