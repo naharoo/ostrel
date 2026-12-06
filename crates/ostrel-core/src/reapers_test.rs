@@ -1204,3 +1204,49 @@ async fn a_pass_whose_handler_failed_is_counted_since_it_handled_what_it_could()
     assert_eq!((pass.claimed, pass.failed), (1, 1));
     assert_eq!(passes_over(&metrics, "dispatch"), Some(1.0));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_that_deferred_an_entry_is_not_counted_and_the_pass_that_handles_it_is() {
+    let node = Node::admitted(OUTLIVES_THE_LEASE).await;
+    let other = new_call(
+        OUTLIVES_THE_LEASE,
+        Ts::try_from(node.fixture.backend.now_micros()).expect("the test instant is valid"),
+    );
+    node.fixture
+        .backend
+        .admit(other)
+        .await
+        .expect("the second call is admitted");
+    node.advance(DISPATCH_GRACE);
+    let gate = node.fixture.backend.hold_next_call_read();
+    let metrics = counting();
+    let reapers = node.reapers().measured_by(Arc::clone(&metrics));
+
+    let (deferring, ()) = tokio::join!(
+        async {
+            reapers
+                .pass(ExpiryKind::Dispatch)
+                .await
+                .expect("the reaper claims the due watchdogs")
+        },
+        async {
+            gate.entered().await;
+            tokio::time::advance(HANDLING_WINDOW).await;
+            gate.release();
+        }
+    );
+    let counted_after_deferring = passes_over(&metrics, "dispatch");
+    node.advance(CLAIM_TTL);
+    let handling = reapers
+        .pass(ExpiryKind::Dispatch)
+        .await
+        .expect("the reaper claims the deferred entry again");
+
+    assert_eq!((deferring.claimed, deferring.deferred), (2, 1));
+    assert_eq!(
+        counted_after_deferring, None,
+        "an entry the pass never handled leaves a negative check of what the pass did nothing to"
+    );
+    assert_eq!((handling.claimed, handling.deferred), (1, 0));
+    assert_eq!(passes_over(&metrics, "dispatch"), Some(1.0));
+}
