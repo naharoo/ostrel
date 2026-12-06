@@ -22,13 +22,20 @@ pub struct AppliedQuota {
 }
 
 impl AppliedQuota {
-    /// What the Backend and the local ledger hold the quota's state under: the name and the key, the name of an
-    /// op's own quota led by its op, so ops that name their quotas alike never share a counter.
+    /// What the Backend and the local ledger hold the quota's state under. The name handed to the hash is a
+    /// domain tag (`o` for an op's own quota, `c` for a cluster quota) and the length-prefixed parts, so no name or
+    /// key, whatever bytes it holds, makes one quota's name another's, and ops that name their quotas alike never
+    /// share a counter.
     pub fn key_hash(&self) -> [u8; 32] {
-        match &self.owner {
-            Some(op) => quota_key_hash(&format!("{op}\0{}", self.name), &self.key),
-            None => quota_key_hash(&self.name, &self.key),
-        }
+        let name = &self.name;
+        let hashed_name = match &self.owner {
+            Some(op) => {
+                let op = op.to_string();
+                format!("o{}:{op}{}:{name}", op.len(), name.len())
+            }
+            None => format!("c{}:{name}", name.len()),
+        };
+        quota_key_hash(&hashed_name, &self.key)
     }
 }
 
