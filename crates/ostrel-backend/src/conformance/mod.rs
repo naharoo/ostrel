@@ -90,6 +90,8 @@ pub use cancellation::{
     f89_an_ignored_cancel_ends_at_the_stop_grace_when_configured_and_never_otherwise,
     f102_the_first_pending_outcome_wins_except_that_a_cancel_replaces_a_timeout,
     f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_running_call,
+    f218_a_cancel_at_or_after_the_call_deadline_leaves_deadline_exceeded_where_a_timer_had_stopped_the_attempt,
+    f219_a_cancel_before_the_call_deadline_replaces_a_timers_pending_outcome_and_the_deadline_then_keeps_it,
 };
 pub use claim::{
     f26_claim_returns_at_most_max_invocations_oldest_first,
@@ -434,6 +436,8 @@ macro_rules! run_conformance {
             f122_a_failure_the_core_decides_completes_the_call_or_ends_the_attempt,
             f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
             f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_running_call,
+            f218_a_cancel_at_or_after_the_call_deadline_leaves_deadline_exceeded_where_a_timer_had_stopped_the_attempt,
+            f219_a_cancel_before_the_call_deadline_replaces_a_timers_pending_outcome_and_the_deadline_then_keeps_it,
             f125_a_declared_error_is_returned_readable_and_a_malformed_one_is_refused,
             f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcome,
             f127_a_completed_call_keeps_its_result_for_its_result_retention,
