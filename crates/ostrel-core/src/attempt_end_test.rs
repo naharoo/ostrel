@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::Next;
 use ostrel_proto::identifiers::{AttemptNumber, Ts};
-use ostrel_proto::ostrel::RetryOn;
+use ostrel_proto::ostrel::{Delivery, RetryOn};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use ostrel_backend::Clock as _;
@@ -130,7 +130,7 @@ async fn a_call_with_no_retry_policy_is_final() {
 #[tokio::test]
 async fn an_attempt_that_may_have_run_is_not_retried_for_an_at_most_once_call() {
     let fixture = CallFixture::running_with(LONG_TIMEOUT, |policy| {
-        policy.delivery = ostrel_proto::ostrel::Delivery::AtMostOnce.into();
+        policy.delivery = Delivery::AtMostOnce.into();
         retrying(3, &[RetryOn::ResponderLost])(policy);
     })
     .await;

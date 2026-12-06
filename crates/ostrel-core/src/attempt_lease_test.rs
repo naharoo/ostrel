@@ -12,6 +12,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_backend::Clock as _;
 
 use super::*;
+use crate::attempt_timeout::{TimedOutAttempt, stop_timed_out_attempt};
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{CallFixture, CallSettings, at_least_once, retrying};
@@ -39,6 +40,16 @@ fn lost(attempt: &AttemptRef) -> Resolve {
 fn responder_lost(call_id: CallId) -> Outcome {
     Outcome {
         code: OutcomeCode::ResponderLost.into(),
+        executed: Executed::Unknown.into(),
+        attempts: 1,
+        call_id: call_id.to_string(),
+        ..Outcome::default()
+    }
+}
+
+fn deadline_exceeded(call_id: CallId) -> Outcome {
+    Outcome {
+        code: OutcomeCode::DeadlineExceeded.into(),
         executed: Executed::Unknown.into(),
         attempts: 1,
         call_id: call_id.to_string(),
@@ -104,11 +115,8 @@ async fn a_lost_lease_completes_a_stopping_attempt_with_the_outcome_its_call_had
 
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(
-        fixture
-            .backend
-            .outcome_of(&fixture.call_id)
-            .map(|outcome| outcome.code()),
-        Some(OutcomeCode::DeadlineExceeded),
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(deadline_exceeded(fixture.call_id)),
         "no retry decision is made for an attempt that was already stopping"
     );
 }
@@ -451,11 +459,8 @@ async fn an_attempt_that_was_stopping_is_not_redelivered() {
     assert_eq!(ended, AttemptLeaseEnded::Ended);
     assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
     assert_eq!(
-        fixture
-            .backend
-            .outcome_of(&fixture.call_id)
-            .map(|outcome| outcome.code()),
-        Some(OutcomeCode::DeadlineExceeded)
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(deadline_exceeded(fixture.call_id))
     );
 }
 
@@ -553,32 +558,146 @@ async fn an_at_most_once_attempt_lost_is_never_retried_even_when_the_policy_list
 }
 
 #[tokio::test]
-async fn the_lost_lease_of_an_attempt_that_is_not_the_current_one_ends_only_itself() {
+async fn the_lost_lease_of_an_attempt_a_redelivery_replaced_ends_nothing_and_asks_for_no_second_one() {
     let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
         at_least_once(3)(policy);
         retrying(3, &[RetryOn::ResponderLost])(policy);
     })
     .await;
-    let mut record = fixture.record().await;
-    record.branches[0].current_attempt = AttemptNumber::try_from(2).expect("attempt 2 is a number");
-    fixture.backend.set_record(fixture.call_id, record);
     fixture
         .clock
         .advance(PAST_THE_LEASE)
         .expect("the test clock stays in range");
-    let (entry, _) = fixture
-        .attempt_entry(ExpiryKind::AttemptLease)
-        .expect("a claimed attempt has a lease");
-
-    lease_lost(&fixture.backend, &entry, &fixture.attempt)
+    let entry = lease_of(&fixture, 1);
+    let first = lease_lost(&fixture.backend, &entry, &fixture.attempt)
         .await
-        .expect("the lost lease ends the attempt");
+        .expect("the lost lease is redelivered");
+    assert_eq!(first, AttemptLeaseEnded::Redelivered);
+    fixture.backend.take_calls();
 
+    let again = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the replayed entry is handled");
+
+    assert_eq!(again, AttemptLeaseEnded::Gone);
+    assert_eq!(resolved(&fixture), vec![lost(&fixture.attempt)]);
+    let record = fixture.record().await;
+    assert_eq!(
+        (
+            record.branches[0].current_attempt,
+            record.branches[0].redeliveries,
+            record.branches[0].retries,
+        ),
+        (fixture.attempt_number(2).attempt, 1, 0),
+        "the call stays with the redelivery it already made"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+/// The attempt timed out and its call waits in backoff for the retry, the handler still running; the lease
+/// then runs out.
+async fn stopped_for_retry_with_its_lease_lost(
+    policy: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+) -> (CallFixture, ExpiryId) {
+    let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, |snapshot| {
+        snapshot.attempt_timeout_ms = Some(20_000);
+        retrying(3, &[RetryOn::AttemptTimeout, RetryOn::ResponderLost])(snapshot);
+        policy(snapshot);
+    })
+    .await;
+    fixture
+        .clock
+        .advance(Duration::from_secs(21))
+        .expect("the test clock stays in range");
+    let (timeout, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptTimeout)
+        .expect("a claimed attempt of a call with an attempt timeout has an entry");
+    let stopped = stop_timed_out_attempt(&fixture.backend, &timeout, &fixture.attempt)
+        .await
+        .expect("the attempt timed out");
+    assert_eq!(stopped, TimedOutAttempt::StoppedForRetry);
+    fixture
+        .clock
+        .advance(Duration::from_secs(10))
+        .expect("the test clock stays in range");
+    let entry = lease_of(&fixture, 1);
+    fixture.backend.take_calls();
+    (fixture, entry)
+}
+
+async fn assert_ended_alone_with_its_retry_kept(fixture: &CallFixture, entry: &ExpiryId) {
+    let retry_at = retry_entry(fixture).map(|(_, due_at)| due_at);
+    assert!(retry_at.is_some(), "the retry is scheduled");
+
+    let ended = lease_lost(&fixture.backend, entry, &fixture.attempt)
+        .await
+        .expect("the lost lease is handled");
+
+    assert_eq!(ended, AttemptLeaseEnded::Ended);
+    assert_eq!(resolved(fixture), vec![lost(&fixture.attempt)]);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Backoff)
+    );
+    assert_eq!(retry_entry(fixture).map(|(_, due_at)| due_at), retry_at);
     assert!(
         fixture
             .backend
-            .take_calls()
-            .contains(&FakeCall::Resolve(lost(&fixture.attempt))),
-        "no redelivery and no retry is asked for an attempt another one replaced"
+            .attempt_of(&fixture.call_id)
+            .is_some_and(|attempt| attempt.ended_at.is_some()),
+        "the stopping attempt ended"
     );
+    let record = fixture.record().await;
+    assert_eq!(
+        (record.branches[0].retries, record.branches[0].redeliveries),
+        (1, 0),
+        "the lost lease costs neither a second retry nor a redelivery"
+    );
+}
+
+#[tokio::test]
+async fn the_lost_lease_of_a_stopping_attempt_whose_retry_is_scheduled_is_not_a_second_retry() {
+    let (fixture, entry) = stopped_for_retry_with_its_lease_lost(at_least_once(0)).await;
+
+    assert_ended_alone_with_its_retry_kept(&fixture, &entry).await;
+}
+
+#[tokio::test]
+async fn the_lost_lease_of_a_stopping_attempt_whose_retry_is_scheduled_is_not_redelivered() {
+    let (fixture, entry) = stopped_for_retry_with_its_lease_lost(at_least_once(2)).await;
+
+    assert_ended_alone_with_its_retry_kept(&fixture, &entry).await;
+}
+
+#[tokio::test]
+async fn an_attempt_is_redelivered_until_the_instant_before_the_deadline_and_not_at_it() {
+    let before = CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(2)).await;
+    let at = CallFixture::running_with(OUTLIVES_THE_LEASE, at_least_once(2)).await;
+    for (fixture, micros_left) in [(&before, 1), (&at, 0)] {
+        let left = fixture.deadline.unix_micros() - fixture.clock.now().unix_micros() - micros_left;
+        fixture
+            .clock
+            .advance(Duration::from_micros(
+                u64::try_from(left).expect("the deadline is ahead"),
+            ))
+            .expect("the test clock stays in range");
+    }
+
+    let early = lease_lost(&before.backend, &lease_of(&before, 1), &before.attempt)
+        .await
+        .expect("the lost lease is handled");
+    let on_time = lease_lost(&at.backend, &lease_of(&at, 1), &at.attempt)
+        .await
+        .expect("the lost lease is handled");
+
+    assert_eq!(early, AttemptLeaseEnded::Redelivered);
+    assert_eq!(on_time, AttemptLeaseEnded::Ended);
+    assert_eq!(
+        resolved(&before),
+        vec![redeliver(&before.attempt, before.deadline)]
+    );
+    assert_eq!(resolved(&at), vec![lost(&at.attempt)]);
 }
