@@ -69,3 +69,26 @@ fn a_line_that_is_not_the_message_of_a_pass_is_not_counted() {
 
     assert_eq!(passes_of(&lines, "RetryDue"), 0);
 }
+
+fn sweep_line(deleted: usize) -> String {
+    line(
+        "a sweep deleted what nothing reads any more",
+        &format!("SweepPass {{ deleted: {deleted}, failed: [] }}"),
+    )
+}
+
+#[test]
+fn every_pass_of_the_sweepers_is_counted_whether_it_deleted_something_or_not() {
+    let lines = [sweep_line(0), sweep_line(4), sweep_line(0)];
+
+    assert_eq!(sweep_passes(&lines), 3);
+}
+
+#[test]
+fn a_reaper_pass_is_not_a_sweep_pass_and_a_sweep_pass_is_not_a_reaper_pass() {
+    let lines = [pass_line("RetryDue", 1), sweep_line(0)];
+
+    assert_eq!(sweep_passes(&lines), 1);
+    assert_eq!(passes_of(&lines, "RetryDue"), 1);
+    assert_eq!(sweep_passes(&[]), 0);
+}

@@ -912,3 +912,34 @@ fn an_attempt_timeout_that_is_no_time_at_all_is_refused() {
         })
     );
 }
+
+#[test]
+fn a_cluster_that_retries_throttled_calls_names_it_in_the_op_policy_default() {
+    let unset = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+    let options = ConfigOptions {
+        retry_throttled: true,
+        ..ConfigOptions::default()
+    };
+
+    let set = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(unset.retry.retry_on, Vec::new());
+    assert_eq!(set.retry.retry_on, vec![ostrel_proto::ostrel::RetryOn::Throttled]);
+    assert_eq!(set.retry.max_attempts, None);
+}
+
+#[test]
+fn a_cluster_cannot_retry_throttled_calls_beside_a_retry_of_its_own() {
+    let options = ConfigOptions {
+        retry: Some(retrying()),
+        retry_throttled: true,
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::RetryThrottledBesideARetry)
+    );
+}
