@@ -7,7 +7,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
-use ostrel_proto::identifiers::{AttemptNumber, Branch, NodeId};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, NodeId};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
 
 use super::*;
@@ -410,6 +410,103 @@ async fn a_call_whose_groups_advertise_no_credits_ends_its_attempt_overloaded() 
                 OutcomeCode::Overloaded
             )),
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_call_whose_groups_advertise_no_credits_is_queued_for_a_claim_grace_and_not_ended() {
+    let fixture = fixture(CREATE).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 2, 0)]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    let queue_expires_at =
+        Ts::try_from(fixture.admitted.admitted_at.unix_micros() + CLAIM_GRACE_MICROS)
+            .expect("the test instant is valid");
+    assert_eq!(
+        dispatched,
+        Dispatched::Queued {
+            group: "eu".parse().expect("the test group name is valid"),
+            queue_expires_at,
+        }
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Members {
+                op: fixture.admitted.op.clone()
+            },
+            FakeCall::Dispatch {
+                call_id: fixture.admitted.call_id,
+                spec: DispatchSpec {
+                    target: Target::Group {
+                        branch: Branch::Unicast,
+                        group: "eu".parse().expect("the test group name is valid"),
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at,
+                    avoid_session: None,
+                    collect: None,
+                },
+            },
+        ]
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_group_that_advertises_no_credits_is_still_the_one_a_preferred_call_goes_to() {
+    let fixture = fixture(ORDERED).await;
+    fixture.backend.set_members(
+        &fixture.admitted.op,
+        vec![group("us", 1, 0), group("eu", 1, 0)],
+    );
+    let last = GroupDraw { below: &|_bound| 1 };
+
+    let dispatched = dispatcher(&fixture, last)
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    assert!(
+        matches!(
+            &dispatched,
+            Dispatched::Queued { group, .. } if group.as_str() == "eu"
+        ),
+        "{dispatched:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_targeted_call_whose_group_advertises_no_credits_is_queued_in_that_group() {
+    let fixture = fixture(PINNED).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("tenant-acme", 1, 0)]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    assert!(
+        matches!(
+            &dispatched,
+            Dispatched::Queued { group, .. } if group.as_str() == "tenant-acme"
+        ),
+        "{dispatched:?}"
     );
 }
 
@@ -1103,6 +1200,117 @@ mod retries {
                 },
                 ..resolution(fixture.call_id, OutcomeCode::Overloaded)
             }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_dispatched_while_the_group_advertises_no_credit_is_queued_for_a_claim_grace() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture.backend.set_members(&create(), eu(0));
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        fixture.backend.take_calls();
+
+        let dispatched = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the retry is dispatched");
+
+        let queue_expires_at = Ts::try_from(fixture.clock.now().unix_micros() + CLAIM_GRACE_MICROS)
+            .expect("the test instant is valid");
+        assert_eq!(
+            dispatched,
+            Dispatched::Queued {
+                group: "eu".parse().expect("the group name is valid"),
+                queue_expires_at,
+            }
+        );
+        assert_eq!(
+            fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call {
+                    call_id: fixture.call_id
+                },
+                FakeCall::Members { op: create() },
+                FakeCall::Dispatch {
+                    call_id: fixture.call_id,
+                    spec: DispatchSpec {
+                        target: Target::Group {
+                            branch: Branch::Unicast,
+                            group: "eu".parse().expect("the group name is valid"),
+                        },
+                        attempt: AttemptNumber::try_from(2).expect("attempt 2 is a number"),
+                        queue_expires_at,
+                        avoid_session: None,
+                        collect: None,
+                    },
+                },
+            ]
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Queued)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_whose_invocation_nobody_claims_ends_overloaded_and_goes_through_the_retry_rule_again()
+     {
+        let fixture = CallFixture::admitted_with(
+            LONG,
+            retrying(3, &[RetryOn::NoResponders, RetryOn::Overloaded]),
+        )
+        .await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture.backend.set_members(&create(), eu(0));
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        node.dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the retry is dispatched");
+        fixture
+            .clock
+            .advance(Duration::from_micros(
+                u64::try_from(CLAIM_GRACE_MICROS).expect("the grace is not negative"),
+            ))
+            .expect("the test clock stays in range");
+        let retry = AttemptRef {
+            call_id: fixture.call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::try_from(2).expect("attempt 2 is a number"),
+        };
+        let (queued, _) = fixture
+            .backend
+            .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(retry.clone()))
+            .expect("the dispatched retry has a Queue entry");
+
+        let expiry = expire_unclaimed(&fixture.backend, &queued, &retry)
+            .await
+            .expect("the expiry is handled");
+
+        assert_eq!(expiry, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Backoff)
         );
     }
 
