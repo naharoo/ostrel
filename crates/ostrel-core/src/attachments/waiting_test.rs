@@ -226,3 +226,90 @@ fn an_attachment_takes_the_outcome_and_the_branches_a_broadcast_already_decided(
         }
     );
 }
+
+fn stopped_by(code: OutcomeCode, detail_code: &str) -> Outcome {
+    Outcome {
+        code: code.into(),
+        executed: Executed::Unknown.into(),
+        detail_code: detail_code.to_owned(),
+        ..Outcome::default()
+    }
+}
+
+#[test]
+fn an_attachment_keeps_waiting_for_the_attempt_a_timer_stopped() {
+    let timers = [
+        stopped_by(OutcomeCode::DeadlineExceeded, "ATTEMPT_TIMEOUT"),
+        stopped_by(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT"),
+    ];
+
+    let steps = timers.map(|timer| {
+        step(
+            &running(Some(timer)),
+            &of_the_caller(),
+            now(),
+            POLL_INTERVAL,
+        )
+    });
+
+    assert_eq!(
+        steps,
+        [
+            Step::Poll {
+                after: POLL_INTERVAL
+            },
+            Step::Poll {
+                after: POLL_INTERVAL
+            },
+        ],
+        "the handler may still answer, and its answer is the outcome of the call"
+    );
+}
+
+#[test]
+fn an_attachment_takes_the_outcome_a_timer_decided_once_the_call_deadline_is_reached() {
+    let timer = stopped_by(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT");
+
+    let step = step(
+        &running(Some(timer.clone())),
+        &of_the_caller(),
+        call_deadline(),
+        POLL_INTERVAL,
+    );
+
+    assert_eq!(
+        step,
+        Step::Decided {
+            outcome: timer,
+            branches: Vec::new()
+        }
+    );
+}
+
+#[test]
+fn an_attachment_takes_a_decided_outcome_that_only_resembles_a_timers() {
+    let resembling = [
+        stopped_by(OutcomeCode::DeadlineExceeded, ""),
+        stopped_by(OutcomeCode::ResponderFailed, "ATTEMPT_TIMEOUT"),
+        stopped_by(OutcomeCode::DeadlineExceeded, "PROGRESS_TIMEOUT"),
+    ];
+
+    let steps = resembling.clone().map(|outcome| {
+        step(
+            &running(Some(outcome)),
+            &of_the_caller(),
+            now(),
+            POLL_INTERVAL,
+        )
+    });
+
+    assert_eq!(
+        steps.to_vec(),
+        resembling
+            .map(|outcome| Step::Decided {
+                outcome,
+                branches: Vec::new()
+            })
+            .to_vec()
+    );
+}
