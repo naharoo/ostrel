@@ -16,15 +16,15 @@ pub fn parse_credits(stdout: &str) -> Option<u64> {
     stdout.trim().parse().ok()
 }
 
-/// Whether at least one registration advertises a credit.
-pub fn advertise_credit(credits: &[u64]) -> bool {
-    credits.iter().any(|credit| *credit > 0)
-}
-
 /// How many registrations advertise a credit.
 pub fn count_advertising(credits: &[u64]) -> usize {
-    let _ = credits;
-    0
+    credits.iter().filter(|credit| **credit > 0).count()
+}
+
+/// Whether `registrations` registrations are listed and at least one of them advertises a credit: a responder that
+/// is still running its attempt advertises none, and it must not hold back the wait for the one that serves.
+pub fn served(credits: &[u64], registrations: usize) -> bool {
+    credits.len() >= registrations && count_advertising(credits) >= 1
 }
 
 #[cfg(test)]

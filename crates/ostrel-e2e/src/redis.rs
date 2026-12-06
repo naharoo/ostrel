@@ -1,5 +1,6 @@
 //! The Redis server of a test cluster, in a container that goes when the value does.
 
+use crate::registration_credits::{parse_credits, registration_key};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage};
@@ -127,6 +128,49 @@ impl Redis {
             entries.extend(String::from_utf8_lossy(&stdout).lines().map(str::to_owned));
         }
         Ok(crate::registered_groups::group_names(&entries))
+    }
+
+    /// The credits each registration that serves `op` advertises, which the cluster has not yet seen expire: what
+    /// its responder held at the last heartbeat, which `members` then reports.
+    pub async fn advertised_credits(&self, op: &str) -> Result<Vec<u64>, RedisUnavailable> {
+        let mut credits = Vec::new();
+        for members_key in self.keys(&format!("*members:{op}")).await? {
+            for entry in self.zset_entries(&members_key).await? {
+                let Some(key) = registration_key(&members_key, op, &entry) else {
+                    continue;
+                };
+                let mut read = self
+                    .container
+                    .exec(ExecCommand::new([
+                        self.server.cli(),
+                        "HGET",
+                        key.as_str(),
+                        "advertised_credits",
+                    ]))
+                    .await?;
+                let stdout = read.stdout_to_vec().await?;
+                credits.extend(parse_credits(&String::from_utf8_lossy(&stdout)));
+            }
+        }
+        Ok(credits)
+    }
+
+    async fn zset_entries(&self, key: &str) -> Result<Vec<String>, RedisUnavailable> {
+        let mut listed = self
+            .container
+            .exec(ExecCommand::new([
+                self.server.cli(),
+                "ZRANGE",
+                key,
+                "0",
+                "-1",
+            ]))
+            .await?;
+        let stdout = listed.stdout_to_vec().await?;
+        Ok(String::from_utf8_lossy(&stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Makes every command hang, as a server that is alive but unreachable behind a partition does.

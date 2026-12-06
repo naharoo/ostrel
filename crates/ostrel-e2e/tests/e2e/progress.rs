@@ -23,6 +23,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_client_frame, session_server_frame,
 };
 use ostrel_sdk::{CallHandle, Completion};
+use ostrel_testkit::example_contract::Orders;
 
 use crate::session::{
     Answer, Session, billing_registration, frame, grant_credits, heartbeat_reporting,
@@ -247,6 +248,7 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
         (status.state() == WireState::Backoff).then_some(status)
     })
     .await?;
+    cluster.until_credits_advertised(Orders::CREATE, 2).await?;
     let started_while_waiting = serving.count(&started);
     cluster.advance_clock(FIRST_BACKOFF).await?;
     serving.event("the retry starting", &started, GRACE).await?;

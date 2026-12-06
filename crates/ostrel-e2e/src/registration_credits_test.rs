@@ -65,19 +65,6 @@ fn something_that_is_not_a_number_has_no_credits() {
 }
 
 #[test]
-fn a_credit_advertised_by_any_registration_counts() {
-    assert!(advertise_credit(&[0, 1]));
-    assert!(advertise_credit(&[4]));
-}
-
-#[test]
-fn no_registration_and_registrations_without_credit_advertise_none() {
-    assert!(!advertise_credit(&[]));
-    assert!(!advertise_credit(&[0]));
-    assert!(!advertise_credit(&[0, 0]));
-}
-
-#[test]
 fn the_registrations_that_advertise_a_credit_are_counted() {
     assert_eq!(count_advertising(&[1, 0, 3]), 2);
     assert_eq!(count_advertising(&[1, 1]), 2);
@@ -87,4 +74,24 @@ fn the_registrations_that_advertise_a_credit_are_counted() {
 fn registrations_without_credit_and_no_registration_count_none() {
     assert_eq!(count_advertising(&[0, 0]), 0);
     assert_eq!(count_advertising(&[]), 0);
+}
+
+#[test]
+fn the_wait_is_over_once_the_registrations_are_listed_and_one_advertises_a_credit() {
+    assert!(served(&[0, 1], 2));
+    assert!(served(&[1], 1));
+    assert!(served(&[2, 0, 1], 2));
+}
+
+#[test]
+fn the_wait_goes_on_while_a_registration_is_not_listed_or_none_advertises_a_credit() {
+    assert!(
+        !served(&[1], 2),
+        "the second registration is not listed yet"
+    );
+    assert!(
+        !served(&[0, 0], 2),
+        "both are listed and neither advertises"
+    );
+    assert!(!served(&[], 1));
 }

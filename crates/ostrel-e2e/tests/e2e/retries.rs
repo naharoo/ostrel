@@ -274,6 +274,7 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
+    cluster.until_credits_advertised(Orders::CREATE, 1).await?;
 
     cluster.advance_clock(FIRST_BACKOFF).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;

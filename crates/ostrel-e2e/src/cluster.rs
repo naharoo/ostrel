@@ -26,6 +26,7 @@ use crate::ports::Ports;
 use crate::raw_client::{RawClient, RawError};
 use crate::reaper_passes::{passes_over, sweeps_over};
 use crate::redis::{Redis, RedisUnavailable, Server};
+use crate::registration_credits::served;
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
@@ -525,7 +526,8 @@ impl Cluster {
     }
 
     /// Waits until a responder serves the orders contract, which a call of an op nobody serves cannot tell
-    /// from a responder that has not registered yet: it asks the cheapest op until it is answered.
+    /// from a responder that has not registered yet: it asks the cheapest op until it is answered, and then
+    /// until the Backend lists a credit for the op again, as [`Cluster::until_credits_advertised`] says.
     pub async fn until_serving(&self, client: &Client) -> Result<(), ClusterError> {
         let probe = billing::IssueRequest {
             order_id: "probe".to_owned(),
@@ -556,6 +558,37 @@ impl Cluster {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             ClusterError::Io(std::io::Error::other(format!(
                 "{stalled}; the last probe ended {last}"
+            )))
+        })?;
+        self.until_credits_advertised(Invoices::ISSUE, 1).await
+    }
+
+    /// Waits until `registrations` registrations serving `op` are listed in the Backend and one of them advertises
+    /// a credit. A responder that served a call advertises the credits it held at its last heartbeat, which is
+    /// zero when that heartbeat followed its claim and not yet the grant that gives the credit back, and a
+    /// dispatch of a call that asked for no wait ends `OVERLOADED` against that zero. No caller can tell the two states apart, so a
+    /// scenario that depends on a responder of one credit waits here after the call that used it and before the
+    /// next dispatch, and one that starts another responder waits until it is listed too.
+    pub async fn until_credits_advertised(
+        &self,
+        op: &str,
+        registrations: usize,
+    ) -> Result<(), ClusterError> {
+        let seen = std::sync::Mutex::new(String::new());
+        let advertised = until("registrations advertising a credit", GRACE, || async {
+            let credits = self.redis.advertised_credits(op).await;
+            *seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = format!("{credits:?}");
+            served(&credits.ok()?, registrations).then_some(())
+        })
+        .await;
+        advertised.map_err(|stalled| {
+            let seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ClusterError::Io(std::io::Error::other(format!(
+                "{stalled}; the Backend lists the credits {seen} for {op}, and {registrations} registrations were to be listed, one advertising a credit"
             )))
         })
     }

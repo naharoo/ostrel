@@ -21,6 +21,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
 };
 use ostrel_sdk::Completion;
+use ostrel_testkit::example_contract::Orders;
 
 use ostrel_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_request};
 
@@ -141,6 +142,7 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
         (status.state() == WireState::Backoff).then_some(status)
     })
     .await?;
+    cluster.until_credits_advertised(Orders::CREATE, 2).await?;
     let started_while_waiting = serving.count(&started);
     cluster.advance_clock(FIRST_BACKOFF).await?;
     serving.event("the retry starting", &started, GRACE).await?;
