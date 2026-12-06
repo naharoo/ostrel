@@ -34,8 +34,8 @@ pub enum KeyError {
 }
 
 impl IdempotencyKey {
-    /// The key `text` writes. A character prints unless it is a control character, so a space and a letter of
-    /// any script do.
+    /// The key `text` writes. A character prints unless it is a control character, a line or paragraph
+    /// separator or a bidirectional control, so a space and a letter of any script do.
     pub fn parse(text: &str) -> Result<Self, KeyError> {
         if text.is_empty() {
             return Err(KeyError::Empty);
@@ -43,7 +43,7 @@ impl IdempotencyKey {
         if text.len() > MAX_KEY_BYTES {
             return Err(KeyError::TooLong { bytes: text.len() });
         }
-        if text.chars().any(char::is_control) {
+        if text.chars().any(does_not_print) {
             return Err(KeyError::NotPrintable);
         }
         Ok(Self(text.to_owned()))
@@ -52,6 +52,14 @@ impl IdempotencyKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+fn does_not_print(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// The key a call claims, or none when it claims none.
