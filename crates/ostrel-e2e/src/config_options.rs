@@ -340,11 +340,7 @@ impl RetrySpec {
         push_line(yaml, 4, "retry:");
         push_line(yaml, 6, &format!("max_attempts: {}", self.max_attempts));
         push_line(yaml, 6, "backoff:");
-        push_line(
-            yaml,
-            8,
-            &format!("initial: {}ms", self.initial.as_millis()),
-        );
+        push_line(yaml, 8, &format!("initial: {}ms", self.initial.as_millis()));
         push_line(yaml, 8, &format!("multiplier: {}.0", self.multiplier));
         push_line(yaml, 8, &format!("max: {}ms", self.max.as_millis()));
         push_line(yaml, 8, &format!("jitter: {}", self.jitter.as_str_name()));

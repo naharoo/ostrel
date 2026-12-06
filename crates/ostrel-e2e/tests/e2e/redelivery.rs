@@ -1,19 +1,21 @@
 //! An at-least-once call survives the responder that held its attempt: the attempt whose lease ends is
 //! redelivered at once to the group. Executions are counted by what the handlers recorded.
 
+use std::time::Duration;
+
 use ostrel_e2e::node_config::Timing;
+use ostrel_e2e::wait::until;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::Behaviour;
+use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
 use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
 use ostrel_sdk::Completion;
 use ostrel_testkit::example_contract::pb;
-use ostrel_e2e::wait::until;
-use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
 use prost::Message as _;
 
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
-    options, outcome_of, recorded, retrying, retry_policy, triple,
+    options, outcome_of, recorded, retry_policy, retrying, triple,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -83,27 +85,31 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("exhausted");
     let started = format!("started {order}");
-    let handle = accepted(&caller, create_call(&order, LONGEST_CALL / 2)?).await?;
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL / 12 * 11)?).await?;
     let call_id = handle.call_id();
-    first.event("the first attempt starting", &started, GRACE).await?;
+    first
+        .event("the first attempt starting", &started, GRACE)
+        .await?;
 
     first.kill().await?;
-    cluster.advance_clock(LEASE_TTL + Duration::from_secs(1)).await?;
+    cluster
+        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .await?;
     let mut second = cluster.responder(1, "warehouse", 1)?;
     second
         .event("the redelivered attempt starting", &started, GRACE)
         .await?;
     second.kill().await?;
-    cluster.advance_clock(LEASE_TTL + Duration::from_secs(1)).await?;
+    cluster
+        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .await?;
     until_backing_off(&cluster, call_id).await?;
     let mut third = cluster.responder(2, "warehouse", 1)?;
     cluster.until_serving(&caller).await?;
     let waiting = recorded(&cluster, 0, call_id).await?;
     let started_while_waiting = third.count(&started);
     cluster.advance_clock(FIRST_BACKOFF).await?;
-    third
-        .event("the retry starting", &started, GRACE)
-        .await?;
+    third.event("the retry starting", &started, GRACE).await?;
     third.release("held").await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 

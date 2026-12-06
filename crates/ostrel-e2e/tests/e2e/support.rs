@@ -348,21 +348,22 @@ pub(crate) async fn per_node(
 }
 
 /// The first backoff of the retries of a [`retrying`] cluster: with equal jitter, the first retry waits at
-/// least half of it and less than all of it.
-pub(crate) const FIRST_BACKOFF: Duration = Duration::from_secs(10);
+/// least half of it and at most all of it. The nodes read the manual clock as an offset on their own time, which
+/// flows while a scenario runs, so a backoff is minutes: the seconds a scenario takes cannot cross its bounds.
+pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
-pub(crate) const LEASE_TTL: Duration = Duration::from_hours(3);
+pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
 /// The longest call of a [`retrying`] cluster.
-pub(crate) const LONGEST_CALL: Duration = Duration::from_hours(100);
+pub(crate) const LONGEST_CALL: Duration = Duration::from_hours(1);
 
-/// The retry the nodes of a [`retrying`] cluster apply: four attempts, a backoff of ten seconds doubling up to
-/// a minute with equal jitter, one redelivery, and a retry that prefers another responder.
+/// The retry the nodes of a [`retrying`] cluster apply: four attempts, a backoff of ten minutes doubling up to
+/// half an hour with equal jitter, one redelivery, and a retry that prefers another responder.
 pub(crate) fn retry_policy() -> RetrySpec {
     RetrySpec {
         max_attempts: 4,
         initial: FIRST_BACKOFF,
         multiplier: 2,
-        max: Duration::from_mins(1),
+        max: Duration::from_mins(30),
         jitter: Jitter::Equal,
         max_redeliveries: Some(1),
         prefer_different_responder: Some(true),

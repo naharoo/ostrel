@@ -689,7 +689,7 @@ fn a_retry_names_no_retry_on_so_that_the_ops_of_a_probe_are_never_retried() {
 
     let policy = rendered(options, Timing::default()).defaults.op_policy;
 
-    assert!(policy.retry.retry_on.is_empty());
+    assert_eq!(policy.retry.retry_on, Vec::new());
 }
 
 #[test]
