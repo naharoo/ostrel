@@ -379,6 +379,27 @@ async fn a_registration_for_an_op_dispatches_the_calls_waiting_for_it() {
 }
 
 #[tokio::test]
+async fn a_registration_for_an_op_does_not_dispatch_a_waiting_call_at_its_deadline() {
+    let (fixture, backend_time) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
+    backend_time.set(fixture.admitted.deadline).unwrap();
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the waiting calls are read");
+
+    assert_eq!(dispatched, vec![Dispatched::Stale]);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+}
+
+#[tokio::test]
 async fn a_registration_for_an_op_with_no_waiting_call_dispatches_nothing() {
     let (fixture, _) = patient(PATIENT).await;
     fixture

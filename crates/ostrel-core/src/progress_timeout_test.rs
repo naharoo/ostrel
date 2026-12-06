@@ -284,6 +284,42 @@ async fn an_attempt_that_reported_progress_since_its_entry_was_claimed_is_not_st
 }
 
 #[tokio::test]
+async fn a_report_that_re_armed_the_entry_after_its_claim_leaves_the_entry_to_come_due_again() {
+    let fixture = CallFixture::running_with(LONG_CALL, retries_the_silence).await;
+    past_the_interval(&fixture);
+    let claimed = fixture
+        .backend
+        .claim_expired(ExpiryKind::Progress, 10, Duration::from_secs(30))
+        .await
+        .expect("the entry is claimed");
+    let entry = claimed[0].id().clone();
+    fixture
+        .backend
+        .progress(&[heartbeat(&fixture, Some(Progress::default()))])
+        .await
+        .expect("the report is answered");
+    let reported_at = fixture.backend.expiry_entry(
+        ExpiryKind::Progress,
+        &ExpirySubject::Attempt(fixture.attempt.clone()),
+    );
+
+    let ended = stop_silent_attempt(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the report outran the reaper");
+
+    assert_eq!(ended, SilentAttempt::Stale);
+    assert_eq!(
+        fixture.backend.expiry_entry(
+            ExpiryKind::Progress,
+            &ExpirySubject::Attempt(fixture.attempt.clone())
+        ),
+        reported_at,
+        "the entry the report moved is still there, due a progress interval after the report"
+    );
+    assert!(reported_at.is_some());
+}
+
+#[tokio::test]
 async fn an_attempt_one_microsecond_before_its_progress_is_due_is_not_stopped_and_at_the_instant_it_is()
  {
     let fixture = CallFixture::running_with(LONG_CALL, retries_the_silence).await;

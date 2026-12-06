@@ -389,6 +389,38 @@ async fn a_call_no_group_can_take_at_or_after_its_deadline_is_left_to_the_deadli
     }
 }
 
+#[tokio::test]
+async fn the_watchdog_leaves_a_call_at_or_past_its_deadline_to_the_deadline_handling() {
+    for past_deadline in [Duration::ZERO, Duration::from_secs(1)] {
+        let local = local_clock();
+        let backend_time = backend_clock();
+        let fixture =
+            fixture_with_clocks(CREATE, Arc::clone(&local), Arc::clone(&backend_time)).await;
+        fixture
+            .backend
+            .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+        let entry = expired(&fixture);
+        let passed = micros_between(fixture.admitted.admitted_at, fixture.admitted.deadline)
+            + past_deadline;
+        local.advance(passed).expect("the test clock stays in range");
+        backend_time
+            .advance(passed)
+            .expect("the test clock stays in range");
+
+        let dispatched = dispatcher(&fixture, first())
+            .dispatch_due(&entry, fixture.admitted.call_id)
+            .await
+            .expect("the deadline decides");
+
+        assert_eq!(dispatched, Dispatched::Stale, "{past_deadline:?} past it");
+        assert_eq!(
+            fixture.backend.state_of(&fixture.admitted.call_id),
+            Some(CallState::Admitted),
+            "{past_deadline:?} past it"
+        );
+    }
+}
+
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 const CLAIM_GRACE: Duration = Duration::from_secs(5);
 
@@ -1425,6 +1457,32 @@ mod retries {
                 .all(|call| !matches!(call, FakeCall::Resolve(_))),
             "nothing is sent for a call that is gone"
         );
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_is_not_due_yet_is_not_dispatched_and_keeps_its_entry() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture.backend.set_members(&create(), eu(4));
+        let (entry, due_at) = node.retry_entry().expect("a retry waits");
+
+        let dispatched = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .await
+            .expect("the retry is left for its time");
+
+        assert_eq!(dispatched, Dispatched::Stale);
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Backoff)
+        );
+        assert_eq!(node.retry_entry(), Some((entry, due_at)));
     }
 
     #[tokio::test]
