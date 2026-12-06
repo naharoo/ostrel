@@ -37,6 +37,7 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         attach: Arc::new(move |party, call_id, timeout| {
             Box::pin(async move { attachments.attach(&party, call_id, timeout).await })
         }),
+        watch: Arc::new(move |call_id| Box::pin(async move { attachments.watch(call_id).await })),
         poll: Arc::new(move |attachment| {
             Box::pin(async move { attachments.poll(&attachment).await })
         }),

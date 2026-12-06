@@ -38,6 +38,7 @@ pub(crate) async fn serve<F>(
     );
     keepalives.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut drain = service.drain.clone();
+    let mut watch = (service.calls.watch)(attachment.call_id()).await;
     loop {
         let after = match read(service, &attachment, sink).await {
             Read::Answered => return,
@@ -45,6 +46,7 @@ pub(crate) async fn serve<F>(
         };
         tokio::select! {
             () = sleep(after) => {}
+            () = watch.changed() => {}
             () = drain.drained() => return sink.end_with(moved()).await,
             _ = keepalives.tick() => {
                 if sink.send(keepalive()).await.is_err() {

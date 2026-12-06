@@ -364,7 +364,7 @@ async fn a_party_is_answered_as_soon_as_its_call_changes_and_not_at_the_next_pol
         ..Outcome::default()
     };
     let poll_interval = Duration::from_secs(3600);
-    let node = FakeNode::new();
+    let node = FakeNode::keeping_alive_every(Duration::from_secs(86_400));
     node.will_poll(Ok(Waiting::Poll {
         after: poll_interval,
     }))
@@ -397,7 +397,7 @@ async fn a_party_whose_call_never_announces_a_change_is_read_at_the_poll_interva
         ..Outcome::default()
     };
     let poll_interval = Duration::from_secs(3600);
-    let node = FakeNode::new();
+    let node = FakeNode::keeping_alive_every(Duration::from_secs(86_400));
     node.will_poll(Ok(Waiting::Poll {
         after: poll_interval,
     }))

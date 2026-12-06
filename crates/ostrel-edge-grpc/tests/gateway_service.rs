@@ -207,6 +207,9 @@ impl Node {
                 attach: Arc::new(|_party, call_id, _timeout| {
                     Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
                 }),
+                watch: Arc::new(|call_id| {
+                    Box::pin(async move { ostrel_core::attachments::CallWatch::unwatched(call_id) })
+                }),
                 poll: Arc::new(move |_attachment| {
                     let answer = poll.clone();
                     Box::pin(async move {

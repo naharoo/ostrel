@@ -8,7 +8,9 @@ use std::time::Duration;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::AdmissionError;
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
-use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, Waiting};
+use ostrel_core::attachments::{
+    Attached, Attachment, CallLookup, CallRefused, CallWatch, Waiting,
+};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_proto::identifiers::CallId;
 
@@ -20,6 +22,8 @@ pub type Admit =
 pub type AttachToCall = Arc<
     dyn Fn(Caller, CallId, Option<Duration>) -> Answer<Result<Attached, CallRefused>> + Send + Sync,
 >;
+/// A watch of the call a party waits on, opened before its first read.
+pub type WatchCall = Arc<dyn Fn(CallId) -> Answer<CallWatch> + Send + Sync>;
 pub type PollAttachment =
     Arc<dyn Fn(Attachment) -> Answer<Result<Waiting, CallRefused>> + Send + Sync>;
 pub type LookUpCall =
@@ -35,6 +39,7 @@ pub type RequestCancel = Arc<
 pub struct CallUseCases {
     pub admit: Admit,
     pub attach: AttachToCall,
+    pub watch: WatchCall,
     pub poll: PollAttachment,
     pub look_up: LookUpCall,
     pub cancel: RequestCancel,

@@ -26,6 +26,22 @@ impl CallWatch {
         Self { call_id, events }
     }
 
+    /// A watch fed by `events`, which carry whatever a node learns of calls.
+    pub fn from_events(call_id: CallId, events: EventStream) -> Self {
+        Self {
+            call_id,
+            events: Some(events),
+        }
+    }
+
+    /// A watch that never resolves, for a party that is read at its poll interval alone.
+    pub fn unwatched(call_id: CallId) -> Self {
+        Self {
+            call_id,
+            events: None,
+        }
+    }
+
     /// Resolves each time the call changed, and stays pending while nothing did or once the subscription
     /// has ended.
     pub async fn changed(&mut self) {

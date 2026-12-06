@@ -82,6 +82,12 @@ impl<'a> Attachments<'a> {
         }
     }
 
+    /// A watch of the call, to open before the first read of it: it resolves each time the Backend announces a
+    /// change of the call, so the party reads it at once instead of at its next poll.
+    pub async fn watch(&self, call_id: CallId) -> CallWatch {
+        CallWatch::open(self.backend, call_id).await
+    }
+
     /// Attaches a party to the call: it gets the outcome at once if the call has finished, else an attachment
     /// with a deadline of its own, `timeout` tightened to the call's own.
     pub async fn attach(
