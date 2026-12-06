@@ -41,6 +41,10 @@ Rules:
 | **Structural validation** | The checks of a parsed cluster config that span fields or sections (required-if rules, uniqueness, cross-references, value ranges), run without I/O; each broken rule is a **violation** reported at its config key, all of them together. |
 | **Config duration** | A whole number of milliseconds written in the Ostrel duration grammar (`250ms`, `30s`, `1h30m`, `7d`), as in config keys, contract options and the duration headers (`ConfigDuration`). |
 | **Op glob** | A pattern over OpIds in config (`groups.overrides[].ops`, `quotas[].ops`) in which `*` matches any run of characters, including `.` and `/`, e.g. `acme.orders.v1.*`. |
+| **Quota** | A limit on the calls of an op that share a key the quota's CEL expression computes for the call: a **rate** (GCRA) or a **concurrency** limit of calls in flight. The cluster's `quotas` that match the op and the op's own all apply; a call that any one refuses is `THROTTLED`. A quota whose key is empty for the call does not apply to it. |
+| **Exact quota** | A quota the Backend enforces atomically inside `admit` (`mode: exact`, the default). |
+| **Local quota** | A quota each node enforces for its **share** with no Backend round trip (`mode: local`): approximate, and held only by the node's memory. |
+| **Share** | What one node of a cluster of N live nodes may admit of a local quota: its rate divided by N, its burst and its concurrency limit divided by N and rounded up, so a share is never nothing. |
 
 ## Participants
 

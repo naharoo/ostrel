@@ -30,7 +30,7 @@ quotas:
 ## 26.3 Modes
 
 - `exact` (default): enforced atomically in the backend inside `admit`.
-- `local`: each node enforces `limit / N` locally (N = live node count from `nodes()`, refreshed every 10 s; rate and burst divided, concurrency divided and rounded up) with no backend round trip. Approximate; opt-in for hot ops. Local concurrency slots are reserved before `admit` and released immediately if `admit` returns `Attached`/`Conflict`/`Throttled`, so dedup attaches never hold them.
+- `local`: each node enforces `limit / N` locally (N = live node count from `nodes()`, read when an admission needs it and never more than 10 s old, one while none has been read; rate divided, burst and concurrency divided and rounded up so that a share is never nothing [SD]) with no backend round trip. A node's memory holds the state, so a restart forgets it, and the cluster is held to at most the sum of its nodes' shares. Approximate; opt-in for hot ops. Local concurrency slots are reserved before `admit` and released immediately if `admit` returns `Attached`/`Conflict`/`Throttled`, so dedup attaches never hold them. A local slot counts while its call exists and is not terminal, which a node learns by reading the call when the quota is at its limit, and never by time.
 
 ## 26.4 Responder capacity and group concurrency
 
