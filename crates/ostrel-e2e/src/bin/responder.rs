@@ -54,6 +54,7 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     let gates = Gates::default();
     let warehouse = Warehouse {
+        group: args.group.clone(),
         gates: gates.clone(),
         report: Arc::new(|event, order_id| say(&format!("{event} {order_id}"))),
     };

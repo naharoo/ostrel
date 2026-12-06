@@ -82,6 +82,47 @@ pub(crate) async fn cluster_serving_shipping_with(
     Ok(cluster)
 }
 
+/// A cluster started as `options` say, with the fanout contract pushed too, on every node.
+pub(crate) async fn cluster_serving_fanout_with(
+    options: ClusterOptions,
+) -> Result<Cluster, Box<dyn Error>> {
+    let cluster = cluster_with(options).await?;
+    let pushed = cluster
+        .push_everywhere(
+            0,
+            ostrel_testkit::fanout_contract::PACKAGE,
+            ostrel_testkit::fanout_contract::DESCRIPTOR_SET,
+        )
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    Ok(cluster)
+}
+
+/// Waits until the Backend lists every one of `groups` among the members of `op`, which a Broadcast reads once
+/// when it is dispatched and cannot tell from a group that serves nothing.
+pub(crate) async fn until_groups_serve(
+    cluster: &Cluster,
+    op: &str,
+    groups: &[&str],
+) -> Result<(), Box<dyn Error>> {
+    let mut wanted: Vec<String> = groups.iter().map(|group| (*group).to_owned()).collect();
+    wanted.sort();
+    let seen = std::sync::Mutex::new(String::new());
+    let waited = ostrel_e2e::wait::until("the groups registering", GRACE, || async {
+        let listed = cluster.redis.registered_groups(op).await;
+        if let Ok(mut last) = seen.lock() {
+            *last = format!("{listed:?}");
+        }
+        (listed.ok()? == wanted).then_some(())
+    })
+    .await;
+    if let Err(stalled) = waited {
+        let last = seen.lock().map(|last| last.clone()).unwrap_or_default();
+        return Err(format!("{stalled}; the Backend lists {last}, and {wanted:?} was wanted").into());
+    }
+    Ok(())
+}
+
 /// An `Orders/Move` call that behaves as `behaviour` says.
 pub(crate) fn move_call(
     behaviour: &Behaviour,

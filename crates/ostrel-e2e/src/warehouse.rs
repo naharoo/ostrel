@@ -105,6 +105,37 @@ impl Behaviour {
     }
 }
 
+const BY_GROUP: &str = "by-group";
+
+impl Behaviour {
+    /// The id that scripts each of `scripts` for the group it names, tagged so that its start can be told from
+    /// another's: a Broadcast reaches every group with the one id, and a group the id does not name answers.
+    /// Neither `;` nor `=` may appear in a group or the tag.
+    pub fn by_group(tag: &str, scripts: &[(&str, &Behaviour)]) -> String {
+        let segments: Vec<String> = scripts
+            .iter()
+            .map(|(group, behaviour)| format!("{group}={}", behaviour.order_id(tag)))
+            .collect();
+        format!("{BY_GROUP};{}", segments.join(";"))
+    }
+
+    /// The behaviour `order_id` scripts for a responder of `group`: what [`Behaviour::by_group`] scripted for
+    /// it, or what [`Behaviour::of`] reads from an id that names no group.
+    pub fn of_group(order_id: &str, group: &str) -> Self {
+        let Some(segments) = order_id
+            .strip_prefix(BY_GROUP)
+            .and_then(|rest| rest.strip_prefix(';'))
+        else {
+            return Self::of(order_id);
+        };
+        segments
+            .split(';')
+            .filter_map(|segment| segment.split_once('='))
+            .find_map(|(named, script)| (named == group).then(|| Self::of(script)))
+            .unwrap_or(Self::Answer)
+    }
+}
+
 impl Behaviour {
     /// Whether a handler scripted this way panics on attempt number `attempt` of a call.
     pub fn panics_on_attempt(&self, attempt: u32) -> bool {
@@ -153,6 +184,8 @@ pub type Report = Arc<dyn Fn(&str, &str) + Send + Sync>;
 /// it from the `order_id` that also scripts what the handler does, so a duplicate repeats the same script.
 #[derive(Clone)]
 pub struct Warehouse {
+    /// The group the responder serves in, which the id of a Broadcast may script a behaviour for.
+    pub group: String,
     pub gates: Gates,
     pub report: Report,
 }
@@ -164,7 +197,7 @@ impl Warehouse {
     )]
     async fn behave(&self, ctx: &Ctx, order_id: &str) {
         (self.report)("started", order_id);
-        let behaviour = Behaviour::of(order_id);
+        let behaviour = Behaviour::of_group(order_id, &self.group);
         if let Behaviour::PanicOnFirstAttempt(marker) = &behaviour
             && behaviour.panics_on_attempt(ctx.attempt().get())
         {

@@ -160,3 +160,34 @@ fn the_gate_of_a_wait_for_the_cancel_of_the_first_attempt_is_kept_whole() {
         Behaviour::AfterCancelledOnFirstAttempt("a".to_owned())
     );
 }
+
+#[test]
+fn an_id_that_scripts_groups_scripts_each_for_the_group_it_names() {
+    let id = Behaviour::by_group(
+        "t-1",
+        &[
+            ("north", &Behaviour::Hang),
+            ("south", &Behaviour::Panic("boom".to_owned())),
+        ],
+    );
+
+    assert_eq!(
+        [
+            Behaviour::of_group(&id, "north"),
+            Behaviour::of_group(&id, "south"),
+            Behaviour::of_group(&id, "east"),
+        ],
+        [
+            Behaviour::Hang,
+            Behaviour::Panic("boom".to_owned()),
+            Behaviour::Answer
+        ]
+    );
+}
+
+#[test]
+fn an_id_that_names_no_group_scripts_every_group_alike() {
+    let id = Behaviour::Hang.order_id("t-1");
+
+    assert_eq!(Behaviour::of_group(&id, "north"), Behaviour::Hang);
+}

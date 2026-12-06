@@ -1,5 +1,5 @@
 // A fourth example contract whose ops are Broadcasts, one for each collect policy and one that delivers at
-// least once. The generator refuses a Broadcast, since the caller runtime cannot make one, so the testkit
+// least once under the key of its notice, the only one that retries. The generator refuses a Broadcast, since the caller runtime cannot make one, so the testkit
 // compiles its messages only and its scenarios call it with raw frames and serve it with handlers written by
 // hand.
 
@@ -21,7 +21,6 @@ service Notices {
   rpc Announce(Notice) returns (Receipt) {
     option (ostrel.op) = {
       dispatch: BROADCAST
-      retry: {retry_on: [RESPONDER_FAILED, RESPONDER_LOST]}
     };
   }
 
@@ -29,7 +28,6 @@ service Notices {
     option (ostrel.op) = {
       dispatch: BROADCAST
       collect: {policy: FIRST_OK}
-      retry: {retry_on: [RESPONDER_FAILED, RESPONDER_LOST]}
     };
   }
 
@@ -37,7 +35,6 @@ service Notices {
     option (ostrel.op) = {
       dispatch: BROADCAST
       collect: {policy: QUORUM, quorum: 2}
-      retry: {retry_on: [RESPONDER_FAILED, RESPONDER_LOST]}
     };
   }
 
@@ -45,6 +42,7 @@ service Notices {
     option (ostrel.op) = {
       dispatch: BROADCAST
       delivery: AT_LEAST_ONCE
+      idempotency: {key_field: "notice_id"}
       retry: {retry_on: [RESPONDER_FAILED, RESPONDER_LOST]}
     };
   }

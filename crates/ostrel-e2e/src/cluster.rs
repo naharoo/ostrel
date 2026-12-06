@@ -455,12 +455,8 @@ impl Cluster {
         group: &str,
         capacity: u32,
     ) -> Result<ResponderProcess, ClusterError> {
-        let mut args = Self::responder_args(
-            &self.node(node).data_endpoint(),
-            group,
-            capacity,
-            false,
-        );
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
         args.fanout = true;
         Ok(ResponderProcess::start(&self.responder_binary, &args)?)
     }

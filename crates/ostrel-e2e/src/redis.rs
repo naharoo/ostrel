@@ -108,6 +108,27 @@ impl Redis {
         Ok(keys)
     }
 
+    /// The names of the groups with a registration that serves `op`, which the cluster has not yet seen
+    /// expire.
+    pub async fn registered_groups(&self, op: &str) -> Result<Vec<String>, RedisUnavailable> {
+        let mut entries = Vec::new();
+        for key in self.keys(&format!("*members:{op}")).await? {
+            let mut listed = self
+                .container
+                .exec(ExecCommand::new([
+                    self.server.cli(),
+                    "ZRANGE",
+                    key.as_str(),
+                    "0",
+                    "-1",
+                ]))
+                .await?;
+            let stdout = listed.stdout_to_vec().await?;
+            entries.extend(String::from_utf8_lossy(&stdout).lines().map(str::to_owned));
+        }
+        Ok(crate::registered_groups::group_names(&entries))
+    }
+
     /// Makes every command hang, as a server that is alive but unreachable behind a partition does.
     pub async fn pause(&self) -> Result<(), RedisUnavailable> {
         self.container.pause().await?;
