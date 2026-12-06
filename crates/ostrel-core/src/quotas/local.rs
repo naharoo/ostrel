@@ -8,6 +8,7 @@
 //! concurrency limit plus what rounding up adds, with more of either while a node count that was read up to ten
 //! seconds ago is stale.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -313,15 +314,19 @@ impl LocalLedger {
     }
 
     /// Takes the slots of the call that it does not hold yet, though a share is full: the call was let through
-    /// on its record's word and the Backend admitted it, so it runs and counts like any other.
+    /// on its record's word and the Backend may have admitted it, so it counts like any call whose admission is
+    /// under way, settled or given back with the rest of what the call took.
     pub fn hold_slots_beyond_the_share(&mut self, demand: &[LocalDemand], call_id: CallId) {
         for wanted in demand {
-            if matches!(wanted.share, Share::Slots(_)) {
-                self.slots
-                    .entry(wanted.key_hash)
-                    .or_default()
-                    .entry(call_id)
-                    .or_insert(Slot { settled: true });
+            if !matches!(wanted.share, Share::Slots(_)) {
+                continue;
+            }
+            let holders = self.slots.entry(wanted.key_hash).or_default();
+            if let Entry::Vacant(vacant) = holders.entry(call_id) {
+                vacant.insert(Slot { settled: false });
+                if let Some(pending) = self.pending.get_mut(&call_id) {
+                    pending.slots.push(wanted.key_hash);
+                }
             }
         }
     }
@@ -645,7 +650,11 @@ impl LocalQuotas {
             }
             Ok(Admission::Throttled { .. }) => state.ledger.release(call_id),
             Err(error) if error.proves_not_executed() => state.ledger.release(call_id),
-            Err(_may_have_run) => {}
+            Err(_may_have_run) => {
+                if let_through {
+                    state.ledger.hold_slots_beyond_the_share(&demand, call_id);
+                }
+            }
         }
         drop(state);
         drop(flight);
