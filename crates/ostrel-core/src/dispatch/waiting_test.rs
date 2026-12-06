@@ -520,7 +520,7 @@ async fn a_registration_and_the_wait_reaper_dispatch_a_waiting_call_once_whichev
             )
         };
 
-        let queued = if the_wake_first { 1 } else { 0 };
+        let queued = usize::from(the_wake_first);
         assert_eq!(woken, queued, "the wake first: {the_wake_first}");
         assert_eq!(
             matches!(reaped, Dispatched::Queued { .. }),
@@ -616,9 +616,12 @@ fn resolutions(fixture: &Fixture) -> Vec<Resolve> {
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Resolve(resolve) => Some(resolve),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Resolve(resolve) = call {
+                Some(resolve)
+            } else {
+                None
+            }
         })
         .collect()
 }

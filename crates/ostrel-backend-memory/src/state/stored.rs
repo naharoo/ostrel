@@ -179,11 +179,10 @@ impl Stored {
                 .has_live_attempt()
                 .then(|| stored.fail(source, next, now))
                 .flatten(),
-            (Self::Broadcast(_), None) => None,
             (Self::Broadcast(stored), Some(branch)) => {
                 stored.fail_branch(branch, source, next, now)
             }
-            (Self::Unicast(_), Some(Branch::Group(_))) => None,
+            (Self::Broadcast(_), None) | (Self::Unicast(_), Some(Branch::Group(_))) => None,
         }
     }
 

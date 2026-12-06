@@ -464,13 +464,18 @@ pub async fn f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_
         )
         .await?;
 
+    let (first_hundred, last) = waiting
+        .split_at_checked(100)
+        .ok_or(ConformanceError::Setup {
+            what: "a hundred and one waiting calls",
+        })?;
     let filter = of_op(create(), Some(StateFilter::Is(CallState::Waiting)));
     let first = backend
         .calls(filter.clone(), first_page(limit(100)))
         .await?;
     assert_eq!(
         ids(&first.items),
-        waiting[..100],
+        first_hundred,
         "the first page holds the first hundred waiting calls of the op by call id"
     );
     let after = first.next.ok_or(ConformanceError::Setup {
@@ -487,7 +492,7 @@ pub async fn f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_
         .await?;
     assert_eq!(
         (ids(&second.items), second.next),
-        (waiting[100..].to_vec(), None),
+        (last.to_vec(), None),
         "the second page holds the last one: no call that left WAITING, no admitted call, and no other op's"
     );
     assert_eq!(

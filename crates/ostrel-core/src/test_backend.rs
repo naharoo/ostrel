@@ -1160,31 +1160,19 @@ impl FakeBackend {
         if matches!(resolve.reason, ResolveReason::WaitExpired) {
             return self.expire_wait(state, resolve, now);
         }
-        if let ResolveReason::Fail { .. } = &resolve.reason {
-            let ResolveTarget::Unclaimed { call_id, attempt } = &resolve.target else {
-                drop(state);
-                return self.refused("a pre-claim failure that names no attempt");
-            };
-            let applies = state.admitted.get(call_id).is_some_and(|stored| {
-                matches!(
-                    stored.state,
-                    CallState::Admitted | CallState::Waiting | CallState::Backoff
-                ) && stored.current_attempt == *attempt
-                    && now < stored.call.deadline
-            });
-            if !applies {
-                return Ok(Transition::Stale);
-            }
+        if let Some(why) = refusal_of(resolve) {
+            drop(state);
+            return self.refused(why);
+        }
+        if let (ResolveReason::Fail { .. }, ResolveTarget::Unclaimed { call_id, attempt }) =
+            (&resolve.reason, &resolve.target)
+            && !unclaimed_attempt_is_failable(&state, call_id, *attempt, now)
+        {
+            return Ok(Transition::Stale);
         }
         if let (ResolveReason::AttemptLost, ResolveTarget::Attempt(attempt)) =
             (&resolve.reason, &resolve.target)
         {
-            if matches!(resolve.next, Next::Stop { .. } | Next::StopAndRetryAt(_)) {
-                drop(state);
-                return self.refused(
-                    "resolve of a lost attempt lease with a continuation that stops the attempt",
-                );
-            }
             return Ok(resolve_attempt_lost(
                 &mut state,
                 attempt,
@@ -1195,12 +1183,6 @@ impl FakeBackend {
         if let (ResolveReason::AttemptTimedOut, ResolveTarget::Attempt(attempt)) =
             (&resolve.reason, &resolve.target)
         {
-            if !matches!(resolve.next, Next::Stop { .. } | Next::StopAndRetryAt(_)) {
-                drop(state);
-                return self.refused(
-                    "resolve of an attempt timeout with a continuation that ends the attempt",
-                );
-            }
             return Ok(resolve_attempt_timeout(
                 &mut state,
                 attempt,
@@ -1571,6 +1553,41 @@ fn resolve_attempt_lost(
         }
         Next::Final | Next::Stop { .. } | Next::StopAndRetryAt(_) => Transition::Stale,
     }
+}
+
+/// Why the fake refuses a resolution it cannot model, if it does.
+fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
+    let stops = matches!(resolve.next, Next::Stop { .. } | Next::StopAndRetryAt(_));
+    let of_an_attempt = matches!(resolve.target, ResolveTarget::Attempt(_));
+    if matches!(resolve.reason, ResolveReason::AttemptLost) && of_an_attempt && stops {
+        return Some("resolve of a lost attempt lease with a continuation that stops the attempt");
+    }
+    if matches!(resolve.reason, ResolveReason::AttemptTimedOut) && of_an_attempt && !stops {
+        return Some("resolve of an attempt timeout with a continuation that ends the attempt");
+    }
+    if matches!(resolve.reason, ResolveReason::Fail { .. })
+        && !matches!(resolve.target, ResolveTarget::Unclaimed { .. })
+    {
+        return Some("a pre-claim failure that names no attempt");
+    }
+    None
+}
+
+/// Whether a failure of `attempt` applies to the call: it is the current one of a call that has claimed nothing
+/// and is not queued, and Backend time is before the deadline.
+fn unclaimed_attempt_is_failable(
+    state: &FakeState,
+    call_id: &CallId,
+    attempt: AttemptNumber,
+    now: Ts,
+) -> bool {
+    state.admitted.get(call_id).is_some_and(|stored| {
+        matches!(
+            stored.state,
+            CallState::Admitted | CallState::Waiting | CallState::Backoff
+        ) && stored.current_attempt == attempt
+            && now < stored.call.deadline
+    })
 }
 
 fn retry_due_key(call_id: CallId) -> (ExpiryKind, ExpirySubject) {

@@ -354,39 +354,26 @@ impl Reason {
                 final_only()?;
                 Ok(Resolution::Deadline(call_id))
             }
-            (Self::Fail(outcome), Target::Call(call_id)) => {
-                let continuation = continuation(takes_final_or_retry, FINAL_OR_RETRY)?;
-                Ok(Resolution::FailCall(
-                    call_id,
-                    DecidedOutcome::parse(&outcome)?,
-                    continuation,
-                ))
-            }
-            (Self::Fail(outcome), Target::Unclaimed(call_id, attempt)) => {
-                let continuation = continuation(takes_final_or_retry, FINAL_OR_RETRY)?;
-                Ok(Resolution::FailUnclaimed(
-                    call_id,
-                    attempt,
-                    DecidedOutcome::parse(&outcome)?,
-                    continuation,
-                ))
-            }
-            (Self::Fail(outcome), Target::Branch(call_id, branch)) => {
-                let continuation = continuation(takes_final_or_retry, FINAL_OR_RETRY)?;
-                Ok(Resolution::FailBranch(
-                    call_id,
-                    branch,
-                    DecidedOutcome::parse(&outcome)?,
-                    continuation,
-                ))
-            }
-            (Self::Fail(outcome), Target::Attempt(attempt)) => {
-                let continuation = continuation(ends_attempt, ENDING)?;
-                Ok(Resolution::FailAttempt(
-                    attempt,
-                    DecidedOutcome::parse(&outcome)?,
-                    continuation,
-                ))
+            (Self::Fail(outcome), target) => {
+                let continuation = match target {
+                    Target::Attempt(_) => continuation(ends_attempt, ENDING)?,
+                    Target::Call(_) | Target::Unclaimed(..) | Target::Branch(..) => {
+                        continuation(takes_final_or_retry, FINAL_OR_RETRY)?
+                    }
+                };
+                let outcome = DecidedOutcome::parse(&outcome)?;
+                Ok(match target {
+                    Target::Call(call_id) => Resolution::FailCall(call_id, outcome, continuation),
+                    Target::Unclaimed(call_id, attempt) => {
+                        Resolution::FailUnclaimed(call_id, attempt, outcome, continuation)
+                    }
+                    Target::Branch(call_id, branch) => {
+                        Resolution::FailBranch(call_id, branch, outcome, continuation)
+                    }
+                    Target::Attempt(attempt) => {
+                        Resolution::FailAttempt(attempt, outcome, continuation)
+                    }
+                })
             }
             (Self::AttemptLost, Target::Attempt(attempt)) => Ok(Resolution::AttemptLost(
                 attempt,

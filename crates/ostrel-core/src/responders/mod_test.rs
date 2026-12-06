@@ -234,9 +234,12 @@ fn listings(fixture: &Fixture) -> Vec<CallFilter> {
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Calls(filter) => Some(filter),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Calls(filter) = call {
+                Some(filter)
+            } else {
+                None
+            }
         })
         .collect()
 }
