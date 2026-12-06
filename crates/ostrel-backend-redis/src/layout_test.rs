@@ -3,6 +3,13 @@ use ostrel_backend::BackendError;
 use super::*;
 use crate::error::RedisBackendError;
 
+fn internal_source(error: &BackendError) -> &RedisBackendError {
+    let BackendError::Internal { source } = error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    source.downcast_ref::<RedisBackendError>().unwrap()
+}
+
 #[test]
 fn a_stored_layout_is_a_positive_decimal_number() {
     assert_eq!(parse_layout("1").unwrap(), 1);
