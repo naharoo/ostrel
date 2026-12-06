@@ -17,8 +17,8 @@ const WITHIN: Duration = Duration::from_secs(6);
 
 /// The retry rule of an op that lists `retry_on`, tries until the deadline for all practical purposes, waits a
 /// hundred milliseconds without jitter and needs a hundred milliseconds to finish a try.
-fn following(retry_on: &[RetryOn]) -> Option<AdmissionRetry> {
-    Some(AdmissionRetry::new(
+fn following(retry_on: &[RetryOn]) -> AdmissionRetry {
+    AdmissionRetry::new(
         RetryRule {
             max_attempts: 10_000,
             initial: Duration::from_millis(100),
@@ -30,7 +30,7 @@ fn following(retry_on: &[RetryOn]) -> Option<AdmissionRetry> {
         },
         Duration::from_secs(1),
         None,
-    ))
+    )
 }
 
 fn budget() -> AdmitRetryBudget {
@@ -274,7 +274,7 @@ async fn an_admission_the_backend_rejects_as_invalid_is_not_retried_whatever_the
     let backend = FakeBackend::new(backend_clock());
     let mut call = new_call();
     call.record.revision = 0;
-    let everything = budget().following(eligible());
+    let everything = budget().following(Some(eligible()));
 
     let admitted = admit_with_retries(&backend, &call, everything, WITHIN).await;
 
@@ -349,7 +349,7 @@ fn the_backoff_of_a_call_is_the_same_every_time() {
     assert_eq!(backoff(&call_id, 2), backoff(&call_id, 2));
 }
 
-fn eligible() -> Option<AdmissionRetry> {
+fn eligible() -> AdmissionRetry {
     following(&[RetryOn::Throttled, RetryOn::Unavailable])
 }
 
@@ -393,8 +393,13 @@ async fn a_throttle_is_retried_with_the_same_call_after_its_retry_after() {
     let call = new_call();
     let started = Instant::now();
 
-    let admitted =
-        admit_with_retries(&backend, &call, budget().following(eligible()), WITHIN).await;
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(eligible())),
+        WITHIN,
+    )
+    .await;
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
@@ -414,8 +419,13 @@ async fn a_throttle_whose_retry_after_is_below_the_ops_backoff_waits_the_ops_bac
     let call = new_call();
     let started = Instant::now();
 
-    let admitted =
-        admit_with_retries(&backend, &call, budget().following(eligible()), WITHIN).await;
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(eligible())),
+        WITHIN,
+    )
+    .await;
 
     assert_eq!(admitted, Ok(AdmitAnswer::New));
     assert_eq!(
@@ -435,7 +445,7 @@ async fn a_retry_after_that_ends_exactly_at_the_deadline_is_returned_at_once() {
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(eligible()),
+        budget().following(Some(eligible())),
         Duration::from_secs(5),
     )
     .await;
@@ -472,7 +482,7 @@ async fn a_retry_after_that_leaves_exactly_the_time_a_try_needs_is_waited_out_an
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(eligible()),
+        budget().following(Some(eligible())),
         Duration::from_secs(5),
     )
     .await;
@@ -503,7 +513,7 @@ async fn a_retry_after_that_leaves_less_than_the_time_a_try_needs_ends_the_call_
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(eligible()),
+        budget().following(Some(eligible())),
         Duration::from_secs(5),
     )
     .await;
@@ -531,7 +541,7 @@ async fn a_backoff_that_leaves_less_than_the_time_a_try_needs_ends_an_unavailabl
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(following(&[RetryOn::Unavailable])),
+        budget().following(Some(following(&[RetryOn::Unavailable]))),
         until_deadline,
     )
     .await;
@@ -559,7 +569,7 @@ async fn a_try_sent_after_throttles_that_does_not_answer_in_the_time_left_is_amb
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(eligible()),
+        budget().following(Some(eligible())),
         Duration::from_secs(5),
     )
     .await;
@@ -606,7 +616,7 @@ async fn a_throttle_after_an_ambiguous_try_is_retried_by_a_policy_that_retries_i
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(following(&[RetryOn::Throttled])),
+        budget().following(Some(following(&[RetryOn::Throttled]))),
         WITHIN,
     )
     .await;
@@ -620,7 +630,7 @@ async fn a_throttle_after_an_ambiguous_try_is_retried_by_a_policy_that_retries_i
 #[tokio::test(start_paused = true)]
 async fn a_throttle_is_not_a_failed_try_of_the_three_a_policy_that_does_not_retry_unavailable_has()
 {
-    let throttled_only = budget().following(following(&[RetryOn::Throttled]));
+    let throttled_only = budget().following(Some(following(&[RetryOn::Throttled])));
     let backend = FakeBackend::new(backend_clock());
     backend.script_admits([
         AdmitReply::Answer(throttled(Duration::ZERO)),
@@ -661,8 +671,13 @@ async fn a_throttle_without_a_retry_after_still_waits_the_backoff_floor_between_
     let call = new_call();
     let started = Instant::now();
 
-    let admitted =
-        admit_with_retries(&backend, &call, budget().following(eligible()), WITHIN).await;
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(eligible())),
+        WITHIN,
+    )
+    .await;
 
     assert_eq!(
         (admitted, backend.take_calls().len()),
@@ -689,7 +704,7 @@ async fn a_throttle_that_lasts_to_the_deadline_ends_the_call_with_its_last_retry
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(eligible()),
+        budget().following(Some(eligible())),
         until_deadline,
     )
     .await;
@@ -714,7 +729,7 @@ async fn a_retry_after_that_ends_past_the_deadline_is_returned_at_once() {
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(eligible()),
+        budget().following(Some(eligible())),
         Duration::from_secs(5),
     )
     .await;
@@ -738,7 +753,7 @@ async fn a_policy_that_retries_only_unavailable_returns_a_throttle_at_once() {
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(following(&[RetryOn::Unavailable])),
+        budget().following(Some(following(&[RetryOn::Unavailable]))),
         WITHIN,
     )
     .await;
@@ -758,8 +773,13 @@ async fn a_policy_that_retries_unavailable_tries_until_the_deadline_and_not_thre
     backend.script_admits(vec![AdmitReply::NotExecuted; 5]);
     let call = new_call();
 
-    let admitted =
-        admit_with_retries(&backend, &call, budget().following(eligible()), WITHIN).await;
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(eligible())),
+        WITHIN,
+    )
+    .await;
 
     assert_eq!(
         (admitted, backend.take_calls(), backend.admitted().len()),
@@ -779,7 +799,7 @@ async fn a_backend_that_stays_unavailable_ends_the_call_unavailable_at_the_deadl
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(eligible()),
+        budget().following(Some(eligible())),
         until_deadline,
     )
     .await;
@@ -804,8 +824,13 @@ async fn an_ambiguous_admission_is_replayed_until_the_backend_answers_and_makes_
     ]);
     let call = new_call();
 
-    let admitted =
-        admit_with_retries(&backend, &call, budget().following(eligible()), WITHIN).await;
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(eligible())),
+        WITHIN,
+    )
+    .await;
 
     assert_eq!(
         (
@@ -828,7 +853,7 @@ async fn an_admission_never_proved_unexecuted_ends_ambiguous_at_the_deadline() {
     let admitted = admit_with_retries(
         &backend,
         &call,
-        budget().following(eligible()),
+        budget().following(Some(eligible())),
         until_deadline,
     )
     .await;
@@ -852,8 +877,13 @@ async fn a_conflict_for_a_call_that_claims_no_key_is_a_contradiction_and_is_neve
     })]);
     let call = new_call();
 
-    let admitted =
-        admit_with_retries(&backend, &call, budget().following(eligible()), WITHIN).await;
+    let admitted = admit_with_retries(
+        &backend,
+        &call,
+        budget().following(Some(eligible())),
+        WITHIN,
+    )
+    .await;
 
     assert_eq!(
         admitted,
