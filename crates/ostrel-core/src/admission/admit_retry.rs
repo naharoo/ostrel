@@ -19,6 +19,9 @@ pub const BACKOFF_FLOOR: Duration = Duration::from_millis(50);
 /// The longest a retry waits, whatever the number of tries made.
 pub const BACKOFF_CAP: Duration = Duration::from_secs(2);
 
+/// The least time a try needs to be answered. A wait that would leave less before the deadline is not taken.
+pub const ADMIT_TRY_FLOOR: Duration = Duration::from_millis(100);
+
 /// How many times a call may be admitted when its policy does not retry `UNAVAILABLE`.
 pub const ADMIT_TRIES: NonZeroU32 = match NonZeroU32::new(3) {
     Some(tries) => tries,

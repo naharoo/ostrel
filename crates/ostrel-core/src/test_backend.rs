@@ -173,6 +173,11 @@ pub(crate) enum AdmitReply {
     Answer(Admission),
     /// Admits as it does with nothing scripted.
     Apply,
+    /// Takes `delay` (on the runtime's clock) to answer as `then` says.
+    After {
+        delay: Duration,
+        then: Box<AdmitReply>,
+    },
     /// Holds the admission inside the Backend, after it was recorded, until the gate is released, then answers
     /// as `then` says.
     Held {
@@ -2474,6 +2479,10 @@ impl Backend for FakeBackend {
                 }
                 Some(AdmitReply::NoAnswer) => return future::pending().await,
                 Some(AdmitReply::Answer(admission)) => return Ok(admission),
+                Some(AdmitReply::After { delay, then }) => {
+                    tokio::time::sleep(delay).await;
+                    reply = Some(*then);
+                }
                 Some(AdmitReply::Held { gate, then }) => {
                     gate.entered.notify_one();
                     gate.release.notified().await;

@@ -397,6 +397,21 @@ async fn a_held_read_of_a_call_answers_what_it_read_before_the_hold() {
     assert_eq!(after.state, CallState::Completed);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_delayed_admission_answers_after_its_delay_on_the_runtime_clock() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.script_admits([AdmitReply::After {
+        delay: Duration::from_millis(80),
+        then: Box::new(AdmitReply::Apply),
+    }]);
+    let started = tokio::time::Instant::now();
+
+    let answer = backend.admit(admitted_call()).await.unwrap();
+
+    assert!(matches!(answer, Admission::Admitted { made: Made::New, .. }));
+    assert_eq!(started.elapsed(), Duration::from_millis(80));
+}
+
 #[tokio::test]
 async fn the_fake_refuses_a_call_id_another_call_was_admitted_for() {
     let backend = FakeBackend::new(backend_clock());
