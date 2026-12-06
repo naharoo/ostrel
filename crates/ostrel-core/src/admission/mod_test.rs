@@ -601,7 +601,11 @@ async fn a_throttled_admission_of_an_op_that_retries_it_is_admitted_after_the_re
 
     assert_eq!(fixture.backend.admitted().len(), 1);
     assert_eq!(fixture.backend.admitted()[0].0.call_id, admitted.call_id);
-    assert!(started.elapsed() >= Duration::from_secs(5));
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(5),
+        "each wait is the retry_after, the backoff being the shorter"
+    );
 }
 
 #[tokio::test(start_paused = true)]
