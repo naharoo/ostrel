@@ -17,6 +17,7 @@ pub mod node_config;
 pub mod ports;
 pub mod proxy;
 pub mod raw_client;
+pub mod reaper_passes;
 pub mod redis;
 pub mod responder_args;
 pub mod responder_process;

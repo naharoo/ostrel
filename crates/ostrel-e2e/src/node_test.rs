@@ -1,4 +1,7 @@
+use std::path::PathBuf;
+
 use tokio::io::AsyncWriteExt as _;
+use tokio::process::{Child, Command};
 
 use super::*;
 use crate::wait::until;
@@ -46,6 +49,46 @@ async fn logs_collect_from_two_streams_into_one_list() {
 
     lines.sort();
     assert_eq!(lines, ["from err", "from out"]);
+}
+
+fn node_around(child: Child) -> Node {
+    Node {
+        child,
+        ports: Ports::allocate().expect("ports are free"),
+        logs: Logs::default(),
+        config_path: PathBuf::new(),
+        http: reqwest::Client::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_running_node_has_the_pid_of_its_process() {
+    let child = Command::new("sleep")
+        .arg("30")
+        .kill_on_drop(true)
+        .spawn()
+        .expect("sleep starts");
+    let expected = child.id();
+    let node = node_around(child);
+
+    assert_eq!(node.pid(), expected);
+    assert!(expected.is_some());
+}
+
+#[tokio::test]
+async fn a_node_that_exited_has_no_pid_although_nobody_waited_for_its_exit() {
+    let child = Command::new("true")
+        .kill_on_drop(true)
+        .spawn()
+        .expect("true starts");
+    let node = node_around(child);
+
+    let gone = until("the node having no pid", Duration::from_secs(5), || async {
+        node.pid().is_none().then_some(())
+    })
+    .await;
+
+    assert_eq!(gone, Ok(()));
 }
 
 #[tokio::test]
