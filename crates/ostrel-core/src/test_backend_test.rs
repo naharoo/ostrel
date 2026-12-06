@@ -2162,7 +2162,13 @@ async fn the_fake_renews_an_attempt_lease_and_rehomes_the_attempt() {
 async fn the_fake_reports_a_stopping_attempt_as_cancel_requested_and_an_ended_one_as_gone() {
     let backend = FakeBackend::new(backend_clock());
     let (call, attempt) = running(&backend).await;
-    backend.stop_attempt(&call.call_id, "CANCELLED");
+    backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            cancel_request_by_caller(),
+        )
+        .await
+        .unwrap();
     let heartbeat = |attempt: AttemptRef| AttemptProgress {
         attempt_ref: attempt,
         session_id: session_id(),
@@ -2187,7 +2193,7 @@ async fn the_fake_reports_a_stopping_attempt_as_cancel_requested_and_an_ended_on
     assert_eq!(
         stopping,
         vec![AttemptState::CancelRequested {
-            reason: "CANCELLED".to_owned()
+            reason: "CALLER".to_owned()
         }]
     );
     assert_eq!(ended, vec![AttemptState::Gone, AttemptState::Gone]);

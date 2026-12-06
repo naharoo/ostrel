@@ -3,8 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    ClaimId, ClaimRequest, Completion, DispatchSpec, ExpiryKind, ExpirySubject, NewCall,
-    Registration, Target,
+    CallSelector, CancelRequest, ClaimId, ClaimRequest, Completion, DispatchSpec, ExpiryKind,
+    ExpirySubject, NewCall, Registration, Resolve, ResolveReason, ResolveTarget, Target,
+    Transition,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, RegId, Ts};
 use ostrel_proto::ostrel::Dispatch;
@@ -13,7 +14,7 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 
-use ostrel_backend::BackendError;
+use ostrel_backend::{BackendError, ManualClock};
 
 use super::*;
 use crate::responders::result::{INVALID_RESPONSE, UNDECLARED_ERROR};
@@ -31,6 +32,7 @@ const LEASE_TTL: Duration = Duration::from_secs(30);
 
 /// A node whose responder claimed the attempt of one call of `Create`.
 struct Fixture {
+    clock: Arc<ManualClock>,
     backend: FakeBackend,
     latest: Arc<LatestRevisions>,
     session: SessionId,
@@ -78,7 +80,8 @@ async fn fixture() -> Fixture {
 }
 
 async fn fixture_of(call: NewCall) -> Fixture {
-    let backend = FakeBackend::new(backend_clock());
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
     backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
     let reg_id = RegId::generate();
@@ -137,6 +140,7 @@ async fn fixture_of(call: NewCall) -> Fixture {
         .clone();
     backend.take_calls();
     Fixture {
+        clock,
         backend,
         latest,
         session,
@@ -322,10 +326,24 @@ async fn a_handler_failure_reaches_the_caller_sanitized() {
     assert_eq!(outcome.executed, i32::from(Executed::Unknown));
 }
 
+async fn cancel_by_caller(fixture: &Fixture) {
+    fixture
+        .backend
+        .cancel(
+            CallSelector::CallId(fixture.call_id),
+            CancelRequest {
+                reason: "CALLER".to_owned(),
+                by: "orders-app".to_owned(),
+            },
+        )
+        .await
+        .expect("the running call is asked to stop");
+}
+
 #[tokio::test]
 async fn an_acknowledged_cancel_ends_a_stopping_attempt_cancelled() {
     let fixture = fixture().await;
-    fixture.backend.stop_attempt(&fixture.call_id, "CANCELLED");
+    cancel_by_caller(&fixture).await;
 
     complete(&fixture, ReportedResult::Cancelled)
         .await
@@ -430,6 +448,64 @@ async fn a_cancel_nobody_asked_for_is_never_retried_by_an_at_most_once_call() {
     assert_eq!(outcome.detail_code, "UNREQUESTED_CANCEL");
 }
 
+fn call_with_an_attempt_timeout(retry_on: &[RetryOn]) -> NewCall {
+    let mut call = retrying_call(2, Delivery::AtLeastOnce, retry_on);
+    call.record
+        .policy
+        .as_mut()
+        .expect("the test call has a policy")
+        .attempt_timeout_ms = Some(10_000);
+    call
+}
+
+async fn timed_out_with(fixture: &Fixture, next: Next) {
+    fixture.clock.advance(Duration::from_secs(11)).unwrap();
+    let applied = fixture
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptTimedOut,
+            target: ResolveTarget::Attempt(fixture.attempt.clone()),
+            next,
+        })
+        .await
+        .expect("the timeout is resolved");
+    assert!(matches!(applied, Transition::Applied(_)), "{applied:?}");
+}
+
+async fn acknowledged_cancel_is_final_with(fixture: &Fixture, outcome: OutcomeCode) {
+    complete(fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    assert!(
+        fixture.backend.take_calls().iter().any(|call| matches!(
+            call,
+            FakeCall::Complete {
+                next: Next::Final,
+                ..
+            }
+        )),
+        "the acknowledgement is sent with a final continuation"
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .outcome_of(&fixture.call_id)
+            .map(|call| (call.code, call.executed)),
+        Some((i32::from(outcome), i32::from(Executed::Unknown))),
+        "the call ends with the outcome that was pending"
+    );
+    assert_eq!(
+        outcome_of(fixture).map(|attempt| attempt.code),
+        Some(i32::from(OutcomeCode::Cancelled)),
+        "and the attempt with the cancel it acknowledged"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Completed)
+    );
+}
+
 #[tokio::test]
 async fn the_acknowledgement_of_a_cancel_that_was_asked_for_is_final_whatever_the_policy() {
     let fixture = fixture_of(retrying_call(
@@ -438,25 +514,79 @@ async fn the_acknowledgement_of_a_cancel_that_was_asked_for_is_final_whatever_th
         &[RetryOn::ResponderFailed],
     ))
     .await;
-    fixture.backend.stop_attempt(&fixture.call_id, "CANCELLED");
+    cancel_by_caller(&fixture).await;
+
+    acknowledged_cancel_is_final_with(&fixture, OutcomeCode::Cancelled).await;
+}
+
+#[tokio::test]
+async fn the_acknowledgement_of_a_stop_the_deadline_asked_for_is_final_whatever_the_policy() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    fixture.clock.advance(Duration::from_secs(3_600)).unwrap();
+    let applied = fixture
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::Deadline,
+            target: ResolveTarget::Call(fixture.call_id),
+            next: Next::Final,
+        })
+        .await
+        .expect("the deadline is resolved");
+    assert!(matches!(applied, Transition::Applied(_)), "{applied:?}");
+
+    acknowledged_cancel_is_final_with(&fixture, OutcomeCode::DeadlineExceeded).await;
+}
+
+#[tokio::test]
+async fn the_acknowledgement_of_the_stop_of_a_timed_out_attempt_that_is_not_retried_is_final() {
+    let fixture = fixture_of(call_with_an_attempt_timeout(&[RetryOn::ResponderFailed])).await;
+    timed_out_with(
+        &fixture,
+        Next::Stop {
+            pending_outcome: Outcome {
+                code: OutcomeCode::DeadlineExceeded.into(),
+                ..Outcome::default()
+            },
+        },
+    )
+    .await;
+
+    acknowledged_cancel_is_final_with(&fixture, OutcomeCode::DeadlineExceeded).await;
+}
+
+#[tokio::test]
+async fn the_acknowledgement_of_the_stop_of_a_timed_out_attempt_that_is_retried_is_final_and_the_retry_stays()
+ {
+    let fixture = fixture_of(call_with_an_attempt_timeout(&[RetryOn::AttemptTimeout])).await;
+    let retry_at =
+        Ts::try_from(fixture.backend.now_micros() + 12_000_000).expect("the test instant is valid");
+    timed_out_with(&fixture, Next::StopAndRetryAt(retry_at)).await;
 
     complete(&fixture, ReportedResult::Cancelled)
         .await
         .expect("the result is recorded");
 
-    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
-        call,
-        FakeCall::Complete {
-            next: Next::Final,
-            ..
-        }
-    )));
-    let outcome = outcome_of(&fixture).expect("the call ended");
-    assert_eq!(outcome.code, i32::from(OutcomeCode::Cancelled));
+    assert!(
+        fixture.backend.take_calls().iter().any(|call| matches!(
+            call,
+            FakeCall::Complete {
+                next: Next::Final,
+                ..
+            }
+        )),
+        "the acknowledgement is sent with a final continuation"
+    );
     assert_eq!(
         fixture.backend.state_of(&fixture.call_id),
-        Some(CallState::Completed)
+        Some(CallState::Backoff),
+        "the retry the timeout scheduled is still scheduled"
     );
+    assert_eq!(fixture.backend.outcome_of(&fixture.call_id), None);
 }
 
 #[tokio::test]
@@ -925,7 +1055,7 @@ async fn a_contract_the_node_no_longer_holds_asks_the_responder_to_deliver_the_r
 #[tokio::test]
 async fn a_cancel_acknowledgement_needs_no_schema() {
     let fixture = fixture().await;
-    fixture.backend.stop_attempt(&fixture.call_id, "CANCELLED");
+    cancel_by_caller(&fixture).await;
     let latest = Arc::new(LatestRevisions::new(crate::test_support::rules()));
 
     let accepted = complete_attempt(
