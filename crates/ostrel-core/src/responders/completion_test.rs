@@ -20,7 +20,8 @@ use super::*;
 use crate::responders::result::{INVALID_RESPONSE, UNDECLARED_ERROR};
 use crate::test_backend::{CompleteReply, FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    LOCAL_START_MICROS, SERVED_CONTRACT, backend_clock, orders_revision, synced_revisions,
+    BroadcastFixture, CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, UNTOUCHED_BRANCH,
+    backend_clock, orders_revision, synced_revisions,
 };
 use ostrel_backend::types::CallState;
 use ostrel_proto::ostrel::{Delivery, Jitter, RetryOn};
@@ -1430,4 +1431,112 @@ mod holding_a_branchs_attempt {
 
         assert!(!holds_attempt(&record, &fixture.session, &fixture.attempt));
     }
+}
+
+fn retries_a_failure_of_two_attempts(policy: &mut PolicySnapshot) {
+    policy.delivery = Delivery::AtLeastOnce.into();
+    policy.retry = Some(policy_snapshot::Retry {
+        max_attempts: 2,
+        backoff: Some(policy_snapshot::Backoff {
+            initial_ms: 1000,
+            multiplier: 2.0,
+            max_ms: 30_000,
+            jitter: Jitter::None.into(),
+        }),
+        retry_on: vec![i32::from(RetryOn::ResponderFailed)],
+        prefer_different_responder: false,
+    });
+}
+
+fn a_failure() -> ReportedResult {
+    ReportedResult::Failure {
+        detail: "the handler threw".to_owned(),
+        detail_code: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_failure_reported_for_one_branch_is_retried_for_that_branch_alone() {
+    let fleet =
+        BroadcastFixture::running(CallSettings::default(), retries_a_failure_of_two_attempts).await;
+    let attempt = fleet.attempt("eu", 1);
+    let retry_at =
+        Ts::try_from(fleet.backend.now_micros() + 1_000_000).expect("the test instant is valid");
+
+    let accepted = complete_attempt(
+        &fleet.backend,
+        &fleet.latest,
+        &BroadcastFixture::session("eu"),
+        &attempt,
+        a_failure(),
+    )
+    .await;
+
+    assert_eq!(accepted, Ok(()));
+    assert!(
+        fleet.backend.take_calls().iter().any(|call| matches!(
+            call,
+            FakeCall::Complete { attempt: sent, next, .. }
+                if *sent == attempt && *next == Next::RetryAt(retry_at)
+        )),
+        "the continuation names the branch"
+    );
+    assert_eq!(
+        fleet.standing("eu").await,
+        (CallState::Backoff, 2, 1, 0, false)
+    );
+    assert_eq!(fleet.standing("us").await, UNTOUCHED_BRANCH);
+}
+
+#[tokio::test]
+async fn a_failure_reported_for_one_branch_that_the_policy_does_not_retry_ends_that_branch_alone() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    let attempt = fleet.attempt("us", 1);
+
+    let accepted = complete_attempt(
+        &fleet.backend,
+        &fleet.latest,
+        &BroadcastFixture::session("us"),
+        &attempt,
+        a_failure(),
+    )
+    .await;
+
+    assert_eq!(accepted, Ok(()));
+    assert!(fleet.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete { attempt: sent, next, .. }
+            if *sent == attempt && *next == Next::Final
+    )));
+    let us = fleet.branch("us").await;
+    assert_eq!(
+        (
+            us.state,
+            us.outcome.map(|outcome| (outcome.code, outcome.attempts))
+        ),
+        (
+            CallState::Completed,
+            Some((i32::from(OutcomeCode::ResponderFailed), 1))
+        )
+    );
+    assert_eq!(fleet.standing("eu").await, UNTOUCHED_BRANCH);
+    assert_eq!(fleet.record().await.state, CallState::Running);
+}
+
+#[tokio::test]
+async fn a_result_reported_by_the_session_of_another_branch_is_refused_and_changes_nothing() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+
+    let refused = complete_attempt(
+        &fleet.backend,
+        &fleet.latest,
+        &BroadcastFixture::session("us"),
+        &fleet.attempt("eu", 1),
+        a_failure(),
+    )
+    .await;
+
+    assert_eq!(refused, Err(ResultRefused::UnknownAttempt));
+    assert_eq!(fleet.standing("eu").await, UNTOUCHED_BRANCH);
+    assert_eq!(fleet.standing("us").await, UNTOUCHED_BRANCH);
 }

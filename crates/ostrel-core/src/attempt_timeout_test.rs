@@ -21,8 +21,8 @@ use crate::responders::completion::{ResultRefused, complete_attempt};
 use crate::responders::result::ReportedResult;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
-    CallFixture, CallSettings, at_least_once, authz_defaults, calling_client, cel_compiler,
-    retrying,
+    BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH, at_least_once, authz_defaults,
+    calling_client, cel_compiler, retrying,
 };
 
 const LONG_CALL: CallSettings = CallSettings {
@@ -579,4 +579,98 @@ async fn a_stopping_attempt_that_answers_ok_after_the_deadline_still_wins_the_ca
         fixture.backend.outcome_of(&fixture.call_id),
         Some(ended_with(&fixture, OutcomeCode::Ok, Executed::Yes, "", ""))
     );
+}
+
+#[tokio::test]
+async fn the_timeout_of_one_branch_attempt_stops_it_and_backs_that_branch_off_alone() {
+    let fleet = BroadcastFixture::running(LONG_CALL, retries_the_timeout).await;
+    fleet
+        .clock
+        .advance(PAST_THE_ATTEMPT_TIMEOUT)
+        .expect("the test clock stays in range");
+    let retry_at = Ts::try_from(fleet.clock.now().unix_micros() + 1_000_000)
+        .expect("the test instant is valid");
+    let attempt = fleet.attempt("eu", 1);
+    let (entry, _) = fleet
+        .entry_of(ExpiryKind::AttemptTimeout, &attempt)
+        .expect("a claimed attempt has a timeout");
+
+    let stopped = stop_timed_out_attempt(&fleet.backend, &entry, &attempt)
+        .await
+        .expect("the timeout stops the attempt");
+
+    assert_eq!(stopped, TimedOutAttempt::StoppedForRetry);
+    assert!(
+        fleet
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::AttemptTimedOut,
+                target: ResolveTarget::Attempt(attempt.clone()),
+                next: Next::StopAndRetryAt(retry_at),
+            })),
+        "the continuation names the branch"
+    );
+    let eu = fleet.branch("eu").await;
+    assert_eq!(
+        (eu.state, eu.current_attempt.get(), eu.retries),
+        (CallState::Backoff, 2, 1)
+    );
+    assert_eq!(
+        eu.attempts
+            .iter()
+            .map(|made| (
+                made.ended_at,
+                made.stopping
+                    .as_ref()
+                    .map(|stopping| stopping.reason.clone())
+            ))
+            .collect::<Vec<_>>(),
+        vec![(None, Some("ATTEMPT_TIMEOUT".to_owned()))],
+        "the attempt stays live while it stops"
+    );
+    assert_eq!(fleet.standing("us").await, UNTOUCHED_BRANCH);
+}
+
+#[tokio::test]
+async fn the_timeout_of_one_branch_attempt_that_nothing_retries_leaves_the_timeout_pending_on_that_branch()
+ {
+    let fleet = BroadcastFixture::running(LONG_CALL, times_out_after_twenty_seconds).await;
+    fleet
+        .clock
+        .advance(PAST_THE_ATTEMPT_TIMEOUT)
+        .expect("the test clock stays in range");
+    let attempt = fleet.attempt("us", 1);
+    let (entry, _) = fleet
+        .entry_of(ExpiryKind::AttemptTimeout, &attempt)
+        .expect("a claimed attempt has a timeout");
+
+    let stopped = stop_timed_out_attempt(&fleet.backend, &entry, &attempt)
+        .await
+        .expect("the timeout stops the attempt");
+
+    assert_eq!(stopped, TimedOutAttempt::Stopped);
+    assert!(
+        fleet
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::AttemptTimedOut,
+                target: ResolveTarget::Attempt(attempt.clone()),
+                next: Next::Stop {
+                    pending_outcome: timed_out(),
+                },
+            }))
+    );
+    let us = fleet.branch("us").await;
+    assert_eq!(
+        us.pending_outcome
+            .map(|pending| (pending.code, pending.detail_code)),
+        Some((
+            i32::from(OutcomeCode::DeadlineExceeded),
+            "ATTEMPT_TIMEOUT".to_owned()
+        ))
+    );
+    assert_eq!(us.state, CallState::Running);
+    assert_eq!(fleet.standing("eu").await, UNTOUCHED_BRANCH);
 }

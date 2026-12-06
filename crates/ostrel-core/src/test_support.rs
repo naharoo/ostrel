@@ -14,8 +14,9 @@ use ostrel_auth::client::{
 };
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_backend::types::{
-    CallRecord, ClaimId, ClaimRequest, DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, NewCall,
-    Registration, Revision, RevisionMeta, RevisionNumber, SessionId, Target,
+    BranchRecord, CallRecord, CallState, ClaimId, ClaimRequest, CollectRule, DispatchSpec,
+    ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision, RevisionMeta,
+    RevisionNumber, SessionId, Target,
 };
 use ostrel_backend::{Backend as _, Clock as _, ManualClock};
 use ostrel_config::{
@@ -834,6 +835,168 @@ impl CallFixture {
             .await
             .expect("the test call is queued");
     }
+}
+
+/// A Broadcast of `Create` to `eu` and `us`, collected `ALL`, whose branches a Session of each group claimed.
+pub(crate) struct BroadcastFixture {
+    pub(crate) backend: FakeBackend,
+    pub(crate) latest: Arc<LatestRevisions>,
+    pub(crate) clock: Arc<ManualClock>,
+    pub(crate) call_id: CallId,
+    pub(crate) deadline: Ts,
+}
+
+impl BroadcastFixture {
+    /// Both branches running, for a call whose policy snapshot `tweak` changed before it was admitted.
+    pub(crate) async fn running(
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        let clock = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&clock));
+        backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+        let latest = synced_revisions(&backend).await;
+        let mut call = new_call(settings, clock.now());
+        if let Some(policy) = call.record.policy.as_mut() {
+            policy.dispatch = Dispatch::Broadcast.into();
+            tweak(policy);
+        }
+        let call_id = call.call_id;
+        let deadline = call.deadline;
+        backend
+            .admit(call)
+            .await
+            .expect("the test call is admitted");
+        backend
+            .dispatch(
+                &call_id,
+                DispatchSpec {
+                    target: Target::Broadcast {
+                        groups: vec![group_named("eu"), group_named("us")],
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at: deadline,
+                    avoid_session: None,
+                    collect: Some(CollectRule::All),
+                },
+            )
+            .await
+            .expect("the test Broadcast is queued");
+        for name in ["eu", "us"] {
+            let session = Self::session(name);
+            let reg_id = RegId::generate();
+            backend
+                .register(Registration {
+                    reg_id,
+                    client_id: "orders-app".to_owned(),
+                    session_id: session.clone(),
+                    node_id: NodeId::generate(),
+                    group: group_named(name),
+                    ops: vec![op(CREATE)],
+                    capacity: 1,
+                    labels: BTreeMap::new(),
+                    lease_ttl: Duration::from_secs(600),
+                })
+                .await
+                .expect("the test registration is accepted");
+            let claimed = backend
+                .claim_invocations(ClaimRequest {
+                    claim_id: ClaimId::try_from(format!("claim-{name}"))
+                        .expect("the test claim id is not empty"),
+                    reg_id,
+                    session_id: session,
+                    node_id: NodeId::generate(),
+                    max: 1,
+                    lease_ttl: Duration::from_secs(30),
+                })
+                .await
+                .expect("the test claim is answered");
+            assert_eq!(
+                claimed.len(),
+                1,
+                "the Session of {name} claims its own branch"
+            );
+        }
+        backend.take_calls();
+        Self {
+            backend,
+            latest,
+            clock,
+            call_id,
+            deadline,
+        }
+    }
+
+    /// The Session of the group's responder.
+    pub(crate) fn session(group: &str) -> SessionId {
+        SessionId::try_from(format!("session-{group}")).expect("the test session id is not empty")
+    }
+
+    /// The attempt `number` of the branch of `group`.
+    pub(crate) fn attempt(&self, group: &str, number: u32) -> AttemptRef {
+        AttemptRef {
+            call_id: self.call_id,
+            branch: Branch::Group(group_named(group)),
+            attempt: AttemptNumber::try_from(number).expect("a test attempt number is not zero"),
+        }
+    }
+
+    /// The call's record, as every node reads it.
+    pub(crate) async fn record(&self) -> CallRecord {
+        self.backend
+            .call(&self.call_id)
+            .await
+            .expect("the fake Backend answers the record")
+            .expect("the test call has a record")
+    }
+
+    /// The branch of `group`, as the Backend records it.
+    pub(crate) async fn branch(&self, group: &str) -> BranchRecord {
+        self.record()
+            .await
+            .branches
+            .into_iter()
+            .find(|branch| branch.branch == Branch::Group(group_named(group)))
+            .expect("the record has the branch")
+    }
+
+    /// What of the branch of `group` a continuation that touches another branch would change: its state, its
+    /// current attempt, its retries and redeliveries, and whether its attempts are live and not stopping.
+    pub(crate) async fn standing(&self, group: &str) -> (CallState, u32, u32, u32, bool) {
+        let branch = self.branch(group).await;
+        (
+            branch.state,
+            branch.current_attempt.get(),
+            branch.retries,
+            branch.redeliveries,
+            branch
+                .attempts
+                .iter()
+                .all(|made| made.ended_at.is_none() && made.stopping.is_none()),
+        )
+    }
+
+    /// The attempt-lease entry of the attempt, while the expiry index holds one.
+    pub(crate) fn lease_entry(&self, attempt: &AttemptRef) -> Option<(ExpiryId, Ts)> {
+        self.entry_of(ExpiryKind::AttemptLease, attempt)
+    }
+
+    pub(crate) fn entry_of(
+        &self,
+        kind: ExpiryKind,
+        attempt: &AttemptRef,
+    ) -> Option<(ExpiryId, Ts)> {
+        self.backend
+            .expiry_entry(kind, &ExpirySubject::Attempt(attempt.clone()))
+    }
+}
+
+/// What the branch that was not touched looks like: running its first attempt, never retried or redelivered.
+pub(crate) const UNTOUCHED_BRANCH: (CallState, u32, u32, u32, bool) =
+    (CallState::Running, 1, 0, 0, true);
+
+pub(crate) fn group_named(name: &str) -> GroupName {
+    name.parse().expect("the test group name is valid")
 }
 
 /// The policy of an `AT_LEAST_ONCE` op that allows `max_redeliveries` redeliveries.

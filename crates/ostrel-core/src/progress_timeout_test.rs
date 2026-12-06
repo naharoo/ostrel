@@ -15,7 +15,9 @@ use super::*;
 use crate::responders::completion::complete_attempt;
 use crate::responders::result::ReportedResult;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
-use crate::test_support::{CallFixture, CallSettings, at_least_once, retrying};
+use crate::test_support::{
+    BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH, at_least_once, retrying,
+};
 
 const LONG_CALL: CallSettings = CallSettings {
     timeout: Duration::from_secs(120),
@@ -490,4 +492,94 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
         Some(CallState::Completed)
     );
     assert_eq!(retry_entry(&fixture), None, "the retry is superseded");
+}
+
+#[tokio::test]
+async fn the_silence_of_one_branch_attempt_stops_it_and_backs_that_branch_off_alone() {
+    let fleet = BroadcastFixture::running(LONG_CALL, retries_the_silence).await;
+    fleet
+        .clock
+        .advance(PROGRESS_INTERVAL)
+        .expect("the test clock stays in range");
+    let retry_at = Ts::try_from(fleet.clock.now().unix_micros() + 1_000_000)
+        .expect("the test instant is valid");
+    let attempt = fleet.attempt("eu", 1);
+    let (entry, _) = fleet
+        .entry_of(ExpiryKind::Progress, &attempt)
+        .expect("a claimed attempt of a call that asks for progress has an entry");
+
+    let stopped = stop_silent_attempt(&fleet.backend, &entry, &attempt)
+        .await
+        .expect("the silence stops the attempt");
+
+    assert_eq!(stopped, SilentAttempt::StoppedForRetry);
+    assert!(
+        fleet
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::ProgressMissed,
+                target: ResolveTarget::Attempt(attempt.clone()),
+                next: Next::StopAndRetryAt(retry_at),
+            })),
+        "the continuation names the branch"
+    );
+    let eu = fleet.branch("eu").await;
+    assert_eq!(
+        (eu.state, eu.current_attempt.get(), eu.retries),
+        (CallState::Backoff, 2, 1)
+    );
+    assert_eq!(
+        eu.attempts
+            .iter()
+            .map(|made| made
+                .stopping
+                .as_ref()
+                .map(|stopping| stopping.reason.clone()))
+            .collect::<Vec<_>>(),
+        vec![Some("PROGRESS_TIMEOUT".to_owned())]
+    );
+    assert_eq!(fleet.standing("us").await, UNTOUCHED_BRANCH);
+}
+
+#[tokio::test]
+async fn the_silence_of_one_branch_attempt_that_nothing_retries_leaves_it_pending_on_that_branch() {
+    let fleet = BroadcastFixture::running(LONG_CALL, asks_for_progress_every_ten_seconds).await;
+    fleet
+        .clock
+        .advance(PROGRESS_INTERVAL)
+        .expect("the test clock stays in range");
+    let attempt = fleet.attempt("us", 1);
+    let (entry, _) = fleet
+        .entry_of(ExpiryKind::Progress, &attempt)
+        .expect("a claimed attempt of a call that asks for progress has an entry");
+
+    let stopped = stop_silent_attempt(&fleet.backend, &entry, &attempt)
+        .await
+        .expect("the silence stops the attempt");
+
+    assert_eq!(stopped, SilentAttempt::Stopped);
+    assert!(
+        fleet
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::ProgressMissed,
+                target: ResolveTarget::Attempt(attempt.clone()),
+                next: Next::Stop {
+                    pending_outcome: silent(),
+                },
+            }))
+    );
+    let us = fleet.branch("us").await;
+    assert_eq!(
+        us.pending_outcome
+            .map(|pending| (pending.code, pending.detail_code)),
+        Some((
+            i32::from(OutcomeCode::ResponderFailed),
+            "PROGRESS_TIMEOUT".to_owned()
+        ))
+    );
+    assert_eq!(us.state, CallState::Running);
+    assert_eq!(fleet.standing("eu").await, UNTOUCHED_BRANCH);
 }

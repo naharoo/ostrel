@@ -15,7 +15,9 @@ use super::*;
 use crate::attempt_timeout::{TimedOutAttempt, stop_timed_out_attempt};
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
-use crate::test_support::{CallFixture, CallSettings, at_least_once, retrying};
+use crate::test_support::{
+    BroadcastFixture, CallFixture, CallSettings, UNTOUCHED_BRANCH, at_least_once, retrying,
+};
 use ostrel_proto::ostrel::RetryOn;
 
 /// A call whose timeout outlives the lease of the attempt the fixture's responder claimed, so only the lease
@@ -790,4 +792,144 @@ async fn the_lost_lease_of_an_attempt_stopping_for_its_timeout_is_not_redelivere
         },
     )
     .await;
+}
+
+fn retry_entry_of_branch(fleet: &BroadcastFixture, group: &str) -> Option<Ts> {
+    fleet
+        .backend
+        .expiry_entry(
+            ExpiryKind::RetryDue,
+            &ExpirySubject::Branch {
+                call_id: fleet.call_id,
+                branch: Branch::Group(group.parse().expect("the test group name is valid")),
+            },
+        )
+        .map(|(_, due_at)| due_at)
+}
+
+#[tokio::test]
+async fn a_lost_lease_of_one_branch_redelivers_that_branch_and_touches_no_other() {
+    let fleet = BroadcastFixture::running(OUTLIVES_THE_LEASE, at_least_once(1)).await;
+    fleet
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let attempt = fleet.attempt("eu", 1);
+    let (entry, _) = fleet
+        .lease_entry(&attempt)
+        .expect("a claimed attempt has a lease");
+
+    let ended = lease_lost(&fleet.backend, &entry, &attempt)
+        .await
+        .expect("the lost lease ends the attempt");
+
+    assert_eq!(ended, AttemptLeaseEnded::Redelivered);
+    assert!(
+        fleet
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(attempt.clone()),
+                next: Next::Redeliver {
+                    queue_expires_at: fleet.deadline,
+                },
+            })),
+        "the continuation names the branch"
+    );
+    assert_eq!(
+        fleet.standing("eu").await,
+        (CallState::Queued, 2, 0, 1, true),
+        "the branch is queued again as its next attempt"
+    );
+    assert_eq!(fleet.standing("us").await, UNTOUCHED_BRANCH);
+}
+
+#[tokio::test]
+async fn a_lost_lease_of_one_branch_with_no_redelivery_left_retries_that_branch_alone() {
+    let fleet = BroadcastFixture::running(OUTLIVES_THE_LEASE, |policy| {
+        at_least_once(0)(policy);
+        retrying(2, &[RetryOn::ResponderLost])(policy);
+    })
+    .await;
+    fleet
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let retry_at = Ts::try_from(fleet.clock.now().unix_micros() + 1_000_000)
+        .expect("the test instant is valid");
+    let attempt = fleet.attempt("us", 1);
+    let (entry, _) = fleet
+        .lease_entry(&attempt)
+        .expect("a claimed attempt has a lease");
+
+    let ended = lease_lost(&fleet.backend, &entry, &attempt)
+        .await
+        .expect("the lost lease ends the attempt");
+
+    assert_eq!(ended, AttemptLeaseEnded::Retried);
+    assert!(
+        fleet
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(attempt.clone()),
+                next: Next::RetryAt(retry_at),
+            })),
+        "the continuation names the branch"
+    );
+    assert_eq!(
+        fleet.standing("us").await,
+        (CallState::Backoff, 2, 1, 0, false)
+    );
+    assert_eq!(retry_entry_of_branch(&fleet, "us"), Some(retry_at));
+    assert_eq!(retry_entry_of_branch(&fleet, "eu"), None);
+    assert_eq!(fleet.standing("eu").await, UNTOUCHED_BRANCH);
+}
+
+#[tokio::test]
+async fn a_lost_lease_of_one_branch_that_nothing_retries_ends_that_branch_alone() {
+    let fleet = BroadcastFixture::running(OUTLIVES_THE_LEASE, |_policy| {}).await;
+    fleet
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let attempt = fleet.attempt("eu", 1);
+    let (entry, _) = fleet
+        .lease_entry(&attempt)
+        .expect("a claimed attempt has a lease");
+
+    let ended = lease_lost(&fleet.backend, &entry, &attempt)
+        .await
+        .expect("the lost lease ends the attempt");
+
+    assert_eq!(ended, AttemptLeaseEnded::Ended);
+    assert!(
+        fleet
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(attempt.clone()),
+                next: Next::Final,
+            }))
+    );
+    let eu = fleet.branch("eu").await;
+    assert_eq!(
+        (
+            eu.state,
+            eu.outcome.map(|outcome| (outcome.code, outcome.attempts))
+        ),
+        (
+            CallState::Completed,
+            Some((i32::from(OutcomeCode::ResponderLost), 1))
+        )
+    );
+    assert_eq!(fleet.standing("us").await, UNTOUCHED_BRANCH);
+    assert_eq!(
+        fleet.record().await.state,
+        CallState::Running,
+        "the Backend decides the Broadcast from its collect rule, not core from one branch's end"
+    );
 }
