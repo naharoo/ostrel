@@ -38,6 +38,9 @@ pub enum Behaviour {
     /// Says `cancelled` once the call is cancelled, and answers once the named gate is released, so that
     /// a scenario decides when the answer of a call that was cancelled arrives.
     AfterCancelled(String),
+    /// Says `cancelled` once the first attempt of a call is cancelled or stopped, and answers once the named gate
+    /// is released; every other attempt answers at once.
+    AfterCancelledOnFirstAttempt(String),
     /// Answers once the named gate is released.
     Gate(String),
     /// Panics with the named marker.
@@ -64,6 +67,9 @@ impl Behaviour {
             Self::Sleep(duration) => format!("sleep:{}:{tag}", duration.as_millis()),
             Self::Hang => format!("hang:{tag}"),
             Self::AfterCancelled(name) => format!("after-cancelled:{name}:{tag}"),
+            Self::AfterCancelledOnFirstAttempt(name) => {
+                format!("after-cancelled-first:{name}:{tag}")
+            }
             Self::Gate(name) => format!("gate:{name}:{tag}"),
             Self::Panic(marker) => format!("panic:{marker}:{tag}"),
             Self::PanicOnFirstAttempt(marker) => format!("panic-first:{marker}:{tag}"),
@@ -83,6 +89,9 @@ impl Behaviour {
             }),
             (Some("hang"), _) => Self::Hang,
             (Some("after-cancelled"), Some(name)) => Self::AfterCancelled(name.to_owned()),
+            (Some("after-cancelled-first"), Some(name)) => {
+                Self::AfterCancelledOnFirstAttempt(name.to_owned())
+            }
             (Some("gate"), Some(name)) => Self::Gate(name.to_owned()),
             (Some("panic"), Some(marker)) => Self::Panic(marker.to_owned()),
             (Some("panic-first"), Some(marker)) => Self::PanicOnFirstAttempt(marker.to_owned()),
@@ -105,7 +114,29 @@ impl Behaviour {
             | Self::Sleep(_)
             | Self::Hang
             | Self::AfterCancelled(_)
+            | Self::AfterCancelledOnFirstAttempt(_)
             | Self::Gate(_)
+            | Self::DeclaredError
+            | Self::UndeclaredError
+            | Self::UndecodableReply
+            | Self::Fail => false,
+        }
+    }
+}
+
+impl Behaviour {
+    /// Whether a handler scripted this way waits for the cancel of attempt number `attempt` of a call before it
+    /// answers.
+    pub fn waits_for_cancel_on_attempt(&self, attempt: u32) -> bool {
+        match self {
+            Self::AfterCancelled(_name) => true,
+            Self::AfterCancelledOnFirstAttempt(_name) => attempt == 1,
+            Self::Answer
+            | Self::Sleep(_)
+            | Self::Hang
+            | Self::Gate(_)
+            | Self::Panic(_)
+            | Self::PanicOnFirstAttempt(_)
             | Self::DeclaredError
             | Self::UndeclaredError
             | Self::UndecodableReply
@@ -138,14 +169,14 @@ impl Warehouse {
         {
             panic!("{marker}");
         }
+        let waits_for_cancel = behaviour.waits_for_cancel_on_attempt(ctx.attempt().get());
         match behaviour {
             Behaviour::Sleep(duration) => tokio::time::sleep(duration).await,
             Behaviour::Hang => std::future::pending().await,
-            Behaviour::AfterCancelled(name) => {
-                let stopped = ctx.cancelled().await;
-                (self.report)("cancelled", order_id);
-                (self.report)("stopped", &format!("{order_id}: {stopped}"));
-                self.gates.wait(&name).await;
+            Behaviour::AfterCancelled(name) | Behaviour::AfterCancelledOnFirstAttempt(name) => {
+                if waits_for_cancel {
+                    self.wait_for_the_cancel(ctx, order_id, &name).await;
+                }
             }
             Behaviour::Gate(name) => self.gates.wait(&name).await,
             Behaviour::Panic(marker) => panic!("{marker}"),
@@ -157,6 +188,13 @@ impl Warehouse {
             | Behaviour::Fail => {}
         }
         (self.report)("finished", order_id);
+    }
+
+    async fn wait_for_the_cancel(&self, ctx: &Ctx, order_id: &str, gate: &str) {
+        let stopped = ctx.cancelled().await;
+        (self.report)("cancelled", order_id);
+        (self.report)("stopped", &format!("{order_id}: {stopped}"));
+        self.gates.wait(gate).await;
     }
 }
 
@@ -187,6 +225,7 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
         | Behaviour::Sleep(_)
         | Behaviour::Hang
         | Behaviour::AfterCancelled(_)
+        | Behaviour::AfterCancelledOnFirstAttempt(_)
         | Behaviour::Gate(_)
         | Behaviour::Panic(_)
         | Behaviour::PanicOnFirstAttempt(_) => Handled::Response(
