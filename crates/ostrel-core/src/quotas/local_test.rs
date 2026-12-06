@@ -611,11 +611,12 @@ async fn node_of_a_cluster_of(live_nodes: u32) -> Node {
     }
 }
 
-async fn join(backend: &FakeBackend) {
+async fn join(backend: &FakeBackend) -> NodeId {
+    let node_id = NodeId::generate();
     backend
         .node_heartbeat(
             &NodeInfo {
-                node_id: NodeId::generate(),
+                node_id,
                 version: "test".to_owned(),
                 started_at: backend_clock().now(),
             },
@@ -623,6 +624,7 @@ async fn join(backend: &FakeBackend) {
         )
         .await
         .unwrap();
+    node_id
 }
 
 fn local_rate(name: &str, key: &str, rate_per_second: f64, burst: u32) -> AppliedQuota {
@@ -747,6 +749,57 @@ async fn the_node_count_is_read_once_and_again_only_after_ten_seconds() {
     let on_time = reads(&node);
 
     assert_eq!((first_two, just_before, on_time), (1, 0, 1));
+}
+
+#[tokio::test]
+async fn a_node_count_that_rises_shrinks_the_share_a_ledger_that_is_already_full_keeps_its_holders()
+{
+    let node = node_of_a_cluster_of(2).await;
+    let quotas = [local_slots("per-client", "orders-app", 4)];
+    let first = admit(&node, &quotas).await;
+    let second = admit(&node, &quotas).await;
+    join(&node.backend).await;
+    join(&node.backend).await;
+    node.local.advance(NODE_COUNT_REFRESH).unwrap();
+
+    let third = admit(&node, &quotas).await;
+    let holders = node
+        .backend
+        .admitted()
+        .iter()
+        .filter(|(call, _)| matches!(first, Ok(Admission::Admitted { call_id, .. }) if call_id == call.call_id)
+            || matches!(second, Ok(Admission::Admitted { call_id, .. }) if call_id == call.call_id))
+        .count();
+
+    assert_eq!(
+        throttle_of(&third),
+        Some(throttled("per-client", Duration::ZERO)),
+        "a share of one is taken by the two calls that were admitted under a share of two"
+    );
+    assert_eq!(holders, 2, "the calls already admitted are not cancelled");
+}
+
+#[tokio::test]
+async fn a_node_count_that_falls_widens_the_share_and_admits_where_it_throttled() {
+    let node = node_of_a_cluster_of(1).await;
+    let mut others = Vec::new();
+    for _node in 0..3 {
+        others.push(join(&node.backend).await);
+    }
+    let quotas = [local_slots("per-client", "orders-app", 4)];
+    let first = admit(&node, &quotas).await;
+    let refused = admit(&node, &quotas).await;
+    for other in &others {
+        node.backend.node_leave(other).await.unwrap();
+    }
+    node.local.advance(NODE_COUNT_REFRESH).unwrap();
+
+    let after = admit(&node, &quotas).await;
+
+    assert_eq!(
+        (admitted(&first), throttle_of(&refused), admitted(&after)),
+        (true, Some(throttled("per-client", Duration::ZERO)), true)
+    );
 }
 
 #[tokio::test]
