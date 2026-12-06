@@ -1177,7 +1177,10 @@ impl FakeBackend {
             return self.refused("resolve with a continuation other than Final or RetryAt");
         }
         let (outcome, queued_attempt) = match (&resolve.reason, &resolve.target) {
-            (ResolveReason::Fail { outcome }, ResolveTarget::Call(_)) => (outcome, None),
+            (
+                ResolveReason::Fail { outcome },
+                ResolveTarget::Call(_) | ResolveTarget::Unclaimed { .. },
+            ) => (outcome, None),
             (ResolveReason::QueueExpired { outcome }, ResolveTarget::Attempt(attempt)) => {
                 (outcome, Some(attempt))
             }
@@ -1196,7 +1199,9 @@ impl FakeBackend {
         };
         let call_id = match &resolve.target {
             ResolveTarget::Attempt(attempt) => attempt.call_id,
-            ResolveTarget::Call(call_id) | ResolveTarget::Branch { call_id, .. } => *call_id,
+            ResolveTarget::Call(call_id)
+            | ResolveTarget::Branch { call_id, .. }
+            | ResolveTarget::Unclaimed { call_id, .. } => *call_id,
         };
         let Some(stored) = state
             .admitted
@@ -1546,7 +1551,10 @@ fn retry_due_key(call_id: CallId) -> (ExpiryKind, ExpirySubject) {
 /// call waits in `BACKOFF` for the retry.
 fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts) -> Transition {
     let (call_id, applicable) = match (&resolve.reason, &resolve.target) {
-        (ResolveReason::Fail { .. }, ResolveTarget::Call(call_id)) => (
+        (
+            ResolveReason::Fail { .. },
+            ResolveTarget::Call(call_id) | ResolveTarget::Unclaimed { call_id, .. },
+        ) => (
             *call_id,
             state.admitted.get(call_id).is_some_and(|stored| {
                 matches!(

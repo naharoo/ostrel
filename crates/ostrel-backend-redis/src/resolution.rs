@@ -121,6 +121,7 @@ impl Resolving {
             ResolveTarget::Branch { call_id, branch } => Target::Branch(*call_id, branch.clone()),
             ResolveTarget::Attempt(attempt_ref) => Target::Attempt(attempt_ref.clone()),
             ResolveTarget::Call(call_id) => Target::Call(*call_id),
+            ResolveTarget::Unclaimed { call_id, .. } => Target::Unclaimed(*call_id),
         };
         reason.resolution(target, &resolve.next).map(Self)
     }
@@ -281,6 +282,7 @@ enum Target {
     Attempt(AttemptRef),
     Branch(CallId, Branch),
     Call(CallId),
+    Unclaimed(CallId),
 }
 
 impl Reason {
@@ -345,7 +347,7 @@ impl Reason {
                 final_only()?;
                 Ok(Resolution::Deadline(call_id))
             }
-            (Self::Fail(outcome), Target::Call(call_id)) => {
+            (Self::Fail(outcome), Target::Call(call_id) | Target::Unclaimed(call_id)) => {
                 let continuation = continuation(takes_final_or_retry, FINAL_OR_RETRY)?;
                 Ok(Resolution::FailCall(
                     call_id,
@@ -396,16 +398,17 @@ impl Reason {
                 call_id,
                 continuation(takes_final_or_retry, FINAL_OR_RETRY)?,
             )),
-            (Self::Deadline | Self::WaitExpired, Target::Attempt(_) | Target::Branch(..)) => {
-                Err(wrong_target(A_CALL))
-            }
+            (
+                Self::Deadline | Self::WaitExpired,
+                Target::Attempt(_) | Target::Branch(..) | Target::Unclaimed(_),
+            ) => Err(wrong_target(A_CALL)),
             (
                 Self::AttemptLost
                 | Self::StopGraceExpired
                 | Self::AttemptTimedOut
                 | Self::ProgressMissed
                 | Self::QueueExpired(_),
-                Target::Call(_) | Target::Branch(..),
+                Target::Call(_) | Target::Branch(..) | Target::Unclaimed(_),
             ) => Err(wrong_target(AN_ATTEMPT)),
         }
     }

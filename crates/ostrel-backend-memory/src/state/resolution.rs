@@ -114,7 +114,9 @@ impl State {
 fn call_of(target: &ResolveTarget) -> CallId {
     match target {
         ResolveTarget::Attempt(attempt_ref) => attempt_ref.call_id,
-        ResolveTarget::Branch { call_id, .. } | ResolveTarget::Call(call_id) => *call_id,
+        ResolveTarget::Branch { call_id, .. }
+        | ResolveTarget::Call(call_id)
+        | ResolveTarget::Unclaimed { call_id, .. } => *call_id,
     }
 }
 
@@ -127,6 +129,7 @@ fn parse(resolve: &Resolve) -> Result<Resolution, ResolveError> {
         ResolveTarget::Branch { call_id, branch } => Target::Branch(*call_id, branch.clone()),
         ResolveTarget::Attempt(attempt_ref) => Target::Attempt(attempt_ref.clone()),
         ResolveTarget::Call(call_id) => Target::Call(*call_id),
+        ResolveTarget::Unclaimed { call_id, .. } => Target::Unclaimed(*call_id),
     };
     reason.resolution(target, &resolve.next)
 }
@@ -147,6 +150,7 @@ enum Target {
     Attempt(AttemptRef),
     Branch(CallId, Branch),
     Call(CallId),
+    Unclaimed(CallId),
 }
 
 fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
@@ -193,7 +197,7 @@ impl Reason {
             (Self::Fail(outcome), target) => {
                 let outcome = decided(&outcome)?;
                 Ok(match target {
-                    Target::Call(call_id) => {
+                    Target::Call(call_id) | Target::Unclaimed(call_id) => {
                         final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
                         Resolution::FailCall(call_id, outcome, next.clone())
                     }
@@ -253,16 +257,17 @@ impl Reason {
                 final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
                 Ok(Resolution::ExpireWait(call_id, next.clone()))
             }
-            (Self::Deadline | Self::WaitExpired, Target::Attempt(_) | Target::Branch(..)) => {
-                Err(wrong_target(A_CALL))
-            }
+            (
+                Self::Deadline | Self::WaitExpired,
+                Target::Attempt(_) | Target::Branch(..) | Target::Unclaimed(_),
+            ) => Err(wrong_target(A_CALL)),
             (
                 Self::AttemptLost
                 | Self::StopGraceExpired
                 | Self::AttemptTimedOut
                 | Self::ProgressMissed
                 | Self::QueueExpired(_),
-                Target::Call(_) | Target::Branch(..),
+                Target::Call(_) | Target::Branch(..) | Target::Unclaimed(_),
             ) => Err(wrong_target(AN_ATTEMPT)),
         }
     }

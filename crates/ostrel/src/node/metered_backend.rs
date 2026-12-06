@@ -99,7 +99,9 @@ impl MeteredBackend {
                 ResolveTarget::Attempt(attempt) => {
                     self.measure_end_of(&attempt.call_id, Some(attempt)).await;
                 }
-                ResolveTarget::Branch { call_id, .. } | ResolveTarget::Call(call_id) => {
+                ResolveTarget::Branch { call_id, .. }
+                | ResolveTarget::Call(call_id)
+                | ResolveTarget::Unclaimed { call_id, .. } => {
                     self.measure_end_of(call_id, None).await;
                 }
             }

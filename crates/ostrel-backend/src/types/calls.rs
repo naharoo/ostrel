@@ -365,8 +365,17 @@ pub enum ResolveReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveTarget {
     Attempt(AttemptRef),
-    Branch { call_id: CallId, branch: Branch },
+    Branch {
+        call_id: CallId,
+        branch: Branch,
+    },
     Call(CallId),
+    /// The attempt of a call that no responder has claimed, as the failing party read it to be the call's
+    /// current one.
+    Unclaimed {
+        call_id: CallId,
+        attempt: AttemptNumber,
+    },
 }
 
 /// A heartbeat entry for one in-flight attempt, re-homing it to the reporting Session and node.
