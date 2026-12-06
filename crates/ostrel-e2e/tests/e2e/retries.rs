@@ -188,7 +188,7 @@ async fn a_calls_failure_whose_retry_could_not_finish_before_the_deadline_is_fin
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_calls_failure_whose_retry_can_finish_before_the_deadline_waits_in_backoff_where_the_same_call_with_less_time_ended_at_once()
+async fn a_calls_failure_whose_retry_can_finish_before_the_deadline_waits_in_backoff_with_no_outcome()
 -> Test {
     let cluster = cluster_with(retrying(1, retry_policy())).await?;
     let call = raw_create(
