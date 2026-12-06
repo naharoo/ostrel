@@ -281,6 +281,21 @@ fn equal_jitter_spans_half_the_base_to_the_base() {
 }
 
 #[test]
+fn equal_jitter_of_an_odd_number_of_microseconds_spans_the_half_rounded_down_to_the_whole() {
+    let mut equal = rule(&[]);
+    equal.jitter = Jitter::Equal;
+    equal.initial = Duration::from_micros(1_000_001);
+    assert_eq!(
+        backoff_delay(&equal, 1, None, &SHORTEST),
+        Duration::from_micros(500_000)
+    );
+    assert_eq!(
+        backoff_delay(&equal, 1, None, &LONGEST),
+        Duration::from_micros(1_000_001)
+    );
+}
+
+#[test]
 fn a_draw_at_the_bound_wraps_inside_the_jitter() {
     let mut full = rule(&[]);
     full.jitter = Jitter::Full;
@@ -321,6 +336,54 @@ fn a_throttled_outcome_retries_no_earlier_than_its_retry_after() {
     assert_eq!(case.decide(&SHORTEST), Some(at(107)));
 }
 
+fn throttled_after(seconds: i64, nanos: i32) -> Outcome {
+    let mut throttled = outcome(OutcomeCode::Throttled);
+    throttled.retry_after = Some(prost_types::Duration { seconds, nanos });
+    throttled
+}
+
+#[test]
+fn the_nanoseconds_of_a_retry_after_count_in_its_floor() {
+    let case = Case::of(throttled_after(0, 500_000_000), &[RetryOn::Throttled]);
+    assert_eq!(
+        case.decide(&SHORTEST),
+        Some(Ts::try_from(101_000_000).expect("an instant")),
+        "the backoff of 1 s is above the floor of 0.5 s"
+    );
+    let mut quick = Case::of(throttled_after(1, 500_000_000), &[RetryOn::Throttled]);
+    quick.rule.initial = Duration::from_millis(100);
+    assert_eq!(
+        quick.decide(&SHORTEST),
+        Some(Ts::try_from(101_500_000).expect("an instant")),
+        "1.5 s is the floor, 0.1 s the backoff"
+    );
+}
+
+#[test]
+fn negative_nanoseconds_of_a_retry_after_make_it_no_floor() {
+    let mut case = Case::of(throttled_after(7, -1), &[RetryOn::Throttled]);
+    case.rule.initial = Duration::from_millis(100);
+    assert_eq!(
+        case.decide(&SHORTEST),
+        Some(Ts::try_from(100_100_000).expect("an instant"))
+    );
+}
+
+#[test]
+fn a_retry_after_that_alone_pushes_the_retry_past_the_headroom_makes_the_outcome_final() {
+    let mut fits = Case::of(throttled_after(54, 0), &[RetryOn::Throttled]);
+    fits.deadline = at(160);
+    let mut late = Case::of(throttled_after(55, 0), &[RetryOn::Throttled]);
+    late.deadline = at(160);
+
+    assert_eq!(
+        fits.decide(&SHORTEST),
+        Some(at(154)),
+        "154 s + 6 s of headroom reaches the deadline"
+    );
+    assert_eq!(late.decide(&SHORTEST), None, "155 s + 6 s passes it");
+}
+
 #[test]
 fn a_negative_retry_after_is_no_floor() {
     let mut throttled = outcome(OutcomeCode::Throttled);
@@ -350,7 +413,7 @@ fn without_an_attempt_timeout_a_retry_leaves_a_tenth_of_the_timeout_before_the_d
 #[test]
 fn the_headroom_is_at_least_a_hundred_milliseconds() {
     let mut case = Case::of(outcome(OutcomeCode::NoResponders), &[RetryOn::NoResponders]);
-    case.timeout = Duration::from_secs(1);
+    case.timeout = Duration::from_millis(500);
     case.rule.initial = SECOND;
     case.deadline = Ts::try_from(101_100_000).expect("an instant");
     assert_eq!(
@@ -373,9 +436,17 @@ fn with_an_attempt_timeout_the_retry_must_finish_within_the_deadline() {
 }
 
 #[test]
-fn a_retry_at_an_instant_beyond_backend_time_is_final() {
+fn a_retry_whose_instant_overflows_is_final() {
     let mut case = Case::of(outcome(OutcomeCode::NoResponders), &[RetryOn::NoResponders]);
     case.now = Ts::try_from(i64::MAX - 1).expect("an instant");
+    case.deadline = Ts::try_from(i64::MAX).expect("an instant");
+    assert_eq!(case.decide(&SHORTEST), None);
+}
+
+#[test]
+fn a_retry_whose_headroom_overflows_is_final() {
+    let mut case = Case::of(outcome(OutcomeCode::NoResponders), &[RetryOn::NoResponders]);
+    case.now = Ts::try_from(i64::MAX - 1_000_000).expect("an instant");
     case.deadline = Ts::try_from(i64::MAX).expect("an instant");
     assert_eq!(case.decide(&SHORTEST), None);
 }
@@ -456,6 +527,19 @@ fn a_snapshot_with_an_unknown_retry_on_is_refused() {
 }
 
 #[test]
+fn a_snapshot_with_a_multiplier_of_exactly_one_is_a_constant_backoff() {
+    let mut retry = snapshot_retry();
+    retry.backoff.as_mut().expect("a backoff").multiplier = 1.0;
+
+    let mut rule = RetryRule::of_snapshot(&retry).expect("a multiplier of one is allowed");
+    rule.jitter = Jitter::None;
+
+    assert_eq!(rule.multiplier.to_bits(), 1.0_f64.to_bits());
+    assert_eq!(backoff_delay(&rule, 1, None, &SHORTEST), rule.initial);
+    assert_eq!(backoff_delay(&rule, 4, None, &SHORTEST), rule.initial);
+}
+
+#[test]
 fn a_snapshot_with_a_multiplier_below_one_is_refused() {
     for multiplier in [0.5, f64::NAN, f64::INFINITY, -2.0] {
         let mut retry = snapshot_retry();
@@ -474,38 +558,32 @@ fn jitters() -> impl Strategy<Value = Jitter> {
 
 proptest! {
     #[test]
-    fn a_delay_without_a_floor_stays_between_the_jitter_bounds_and_the_maximum(
+    fn a_delay_without_a_floor_stays_between_the_jitter_bounds_of_the_backoff_the_rule_states(
         jitter in jitters(),
         initial_ms in 1_u64..5_000,
-        multiplier in 1.0_f64..4.0,
+        doublings in 0_u32..12,
         max_ms in 1_u64..60_000,
-        retry in 1_u32..40,
         drawn in any::<u64>(),
     ) {
         let rule = RetryRule {
             max_attempts: 50,
             initial: Duration::from_millis(initial_ms),
-            multiplier,
+            multiplier: 2.0,
             max: Duration::from_millis(max_ms),
             jitter,
             retry_on: Vec::new(),
             prefer_different_responder: false,
         };
         let below = move |bound: NonZeroU64| drawn % bound;
-        let delay = backoff_delay(&rule, retry, None, &BackoffDraw { below: &below });
-        let base = backoff_delay(
-            &RetryRule { jitter: Jitter::None, ..rule.clone() },
-            retry,
-            None,
-            &SHORTEST,
-        );
-        prop_assert!(base <= rule.max);
+        let delay = backoff_delay(&rule, doublings + 1, None, &BackoffDraw { below: &below });
+        let base_us = (initial_ms * 1000 * (1_u64 << doublings)).min(max_ms * 1000);
         let (lowest, highest) = match jitter {
-            Jitter::Full => (Duration::ZERO, base),
-            Jitter::Equal => (base / 2, base),
-            Jitter::None | Jitter::Unspecified => (base, base),
+            Jitter::Full => (0, base_us),
+            Jitter::Equal => (base_us / 2, base_us),
+            Jitter::None | Jitter::Unspecified => (base_us, base_us),
         };
-        prop_assert!(lowest <= delay && delay <= highest, "{lowest:?} <= {delay:?} <= {highest:?}");
+        let delay_us = u64::try_from(delay.as_micros()).expect("small");
+        prop_assert!(lowest <= delay_us && delay_us <= highest, "{lowest} <= {delay_us} <= {highest}");
     }
 
     #[test]
@@ -524,28 +602,46 @@ proptest! {
     }
 
     #[test]
-    fn a_retry_is_never_scheduled_past_what_the_deadline_leaves_it(
-        initial_ms in 1_u64..30_000,
-        timeout_s in 1_u64..600,
+    fn a_retry_is_scheduled_exactly_when_its_backoff_and_the_headroom_fit_before_the_deadline(
+        initial_ms in 1_u64..6_000,
+        retries in 0_u32..7,
+        retry_after_ms in proptest::option::of(0_u64..30_000),
+        timeout_ms in 1_u64..600_000,
         now_s in 0_i64..1_000,
-        left_s in 0_i64..700,
+        left_ms in 0_i64..700_000,
         attempt_timeout_s in proptest::option::of(1_u64..300),
-        drawn in any::<u64>(),
     ) {
-        let mut case = Case::of(outcome(OutcomeCode::NoResponders), &[RetryOn::NoResponders]);
+        let outcome = retry_after_ms.map_or_else(
+            || outcome(OutcomeCode::NoResponders),
+            |ms| {
+                let mut throttled = outcome(OutcomeCode::Throttled);
+                throttled.retry_after = Some(prost_types::Duration {
+                    seconds: i64::try_from(ms / 1000).expect("small"),
+                    nanos: i32::try_from(ms % 1000 * 1_000_000).expect("small"),
+                });
+                throttled
+            },
+        );
+        let retry_on = if retry_after_ms.is_some() { RetryOn::Throttled } else { RetryOn::NoResponders };
+        let mut case = Case::of(outcome, &[retry_on]);
         case.rule.initial = Duration::from_millis(initial_ms);
-        case.timeout = Duration::from_secs(timeout_s);
+        case.retries = retries;
+        case.timeout = Duration::from_millis(timeout_ms);
         case.now = at(now_s);
-        case.deadline = at(now_s + left_s);
+        case.deadline = Ts::try_from(now_s * 1_000_000 + left_ms * 1000).expect("an instant");
         case.attempt_timeout = attempt_timeout_s.map(Duration::from_secs);
-        let below = move |bound: NonZeroU64| drawn % bound;
-        if let Some(retry_at) = case.decide(&BackoffDraw { below: &below }) {
-            prop_assert!(retry_at >= case.now);
-            let needed = case.attempt_timeout.unwrap_or_else(|| {
-                (case.timeout / 10).max(Duration::from_millis(100))
-            });
-            let latest = i64::try_from(needed.as_micros()).expect("small");
-            prop_assert!(retry_at.unix_micros() + latest <= case.deadline.unix_micros());
-        }
+
+        let backoff_us = (initial_ms * 1000 * (1_u64 << retries)).min(10_000_000);
+        let delay_us = backoff_us.max(retry_after_ms.map_or(0, |ms| ms * 1000));
+        let headroom_us = case.attempt_timeout.map_or_else(
+            || (timeout_ms * 100).max(100_000),
+            |attempt_timeout| attempt_timeout.as_secs() * 1_000_000,
+        );
+        let retry_at = now_s * 1_000_000 + i64::try_from(delay_us).expect("small");
+        let fits = retry_at + i64::try_from(headroom_us).expect("small") <= case.deadline.unix_micros();
+        let expected = (retries + 1 < case.rule.max_attempts && fits)
+            .then(|| Ts::try_from(retry_at).expect("an instant"));
+
+        prop_assert_eq!(case.decide(&SHORTEST), expected);
     }
 }
