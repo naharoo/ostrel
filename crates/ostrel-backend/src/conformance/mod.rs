@@ -225,6 +225,9 @@ pub use progress::{
     f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
     f200_only_the_session_that_holds_the_registration_an_attempt_was_claimed_through_may_renew_or_rehome_it,
     f202_a_session_whose_registration_lease_lapsed_no_longer_holds_an_attempt_claimed_through_it,
+    f220_a_client_that_registers_the_lapsed_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it,
+    f221_a_client_that_registers_the_deregistered_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it,
+    f222_the_client_that_owns_a_lapsed_reg_id_registers_it_again_and_holds_its_attempts,
     f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_after_its_claim,
 };
 pub use quotas::{
@@ -383,6 +386,9 @@ macro_rules! run_conformance {
             f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
             f200_only_the_session_that_holds_the_registration_an_attempt_was_claimed_through_may_renew_or_rehome_it,
             f202_a_session_whose_registration_lease_lapsed_no_longer_holds_an_attempt_claimed_through_it,
+            f220_a_client_that_registers_the_lapsed_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it,
+            f221_a_client_that_registers_the_deregistered_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it,
+            f222_the_client_that_owns_a_lapsed_reg_id_registers_it_again_and_holds_its_attempts,
             f44_progress_of_an_ended_attempt_is_gone,
             f45_cancelling_an_unclaimed_call_completes_it_cancelled_without_executing,
             f46_cancelling_a_running_call_stops_its_attempt_and_tells_the_attempts_node,

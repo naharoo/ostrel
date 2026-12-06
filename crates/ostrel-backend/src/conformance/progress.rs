@@ -561,6 +561,171 @@ pub async fn f202_a_session_whose_registration_lease_lapsed_no_longer_holds_an_a
     Ok(())
 }
 
+/// A registration of the responder's `reg_id` by another client, on its own Session and node.
+fn foreign_registration(responder: &Registration, stranger_node: NodeId) -> Registration {
+    Registration {
+        client_id: "client-b".to_owned(),
+        session_id: session("stranger-session"),
+        node_id: stranger_node,
+        ..responder.clone()
+    }
+}
+
+pub async fn f220_a_client_that_registers_the_lapsed_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        new_call(&op("acme.orders.v1.Orders/Create"), conformance_start()),
+    )
+    .await?;
+    let attempt = running.attempt();
+    let owner_node = running.responder.node_id;
+    fixture.clock().advance(Duration::from_secs(20))?;
+    assert_eq!(
+        backend
+            .progress(&[claimed_on(&attempt, owner_node)])
+            .await?,
+        vec![AttemptState::Running]
+    );
+    let renewed = attempt_records(backend, running.call_id()).await?;
+    fixture.clock().advance(Duration::from_secs(15))?;
+    let stranger_node = NodeId::generate();
+    backend
+        .register(foreign_registration(&running.responder, stranger_node))
+        .await?;
+
+    assert_eq!(
+        backend
+            .progress(&[report(
+                heartbeat(&attempt, "stranger-session", stranger_node),
+                50
+            )])
+            .await?,
+        vec![AttemptState::Gone],
+        "another client that registered the lapsed reg_id is told it does not hold the attempt"
+    );
+    assert_eq!(
+        attempt_records(backend, running.call_id()).await?,
+        renewed,
+        "the attempt keeps its Session, node and lease"
+    );
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?.progress,
+        None,
+        "its report is not recorded"
+    );
+    assert_eq!(
+        backend
+            .progress(&[claimed_on(&attempt, owner_node)])
+            .await?,
+        vec![AttemptState::Running],
+        "the attempt's own Session still holds it"
+    );
+    Ok(())
+}
+
+pub async fn f221_a_client_that_registers_the_deregistered_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        new_call(&op("acme.orders.v1.Orders/Create"), conformance_start()),
+    )
+    .await?;
+    let attempt = running.attempt();
+        fixture.clock().advance(Duration::from_secs(10))?;
+    backend.deregister(&running.responder.reg_id).await?;
+    let before = attempt_records(backend, running.call_id()).await?;
+    let stranger_node = NodeId::generate();
+    backend
+        .register(foreign_registration(&running.responder, stranger_node))
+        .await?;
+
+    assert_eq!(
+        backend
+            .progress(&[report(
+                heartbeat(&attempt, "stranger-session", stranger_node),
+                50
+            )])
+            .await?,
+        vec![AttemptState::Gone],
+        "another client that registered a deregistered reg_id is told it does not hold the attempt"
+    );
+    assert_eq!(
+        attempt_records(backend, running.call_id()).await?,
+        before,
+        "the attempt keeps its Session, node and lease"
+    );
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?.progress,
+        None,
+        "its report is not recorded"
+    );
+
+    backend.deregister(&running.responder.reg_id).await?;
+    let resumed_on = NodeId::generate();
+    resume_registration(backend, &running.responder, "resumed-session", resumed_on).await?;
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&attempt, "resumed-session", resumed_on)])
+            .await?,
+        vec![AttemptState::Running],
+        "the owning client, registering its reg_id again, rehomes the attempt"
+    );
+    Ok(())
+}
+
+pub async fn f222_the_client_that_owns_a_lapsed_reg_id_registers_it_again_and_holds_its_attempts<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        new_call(&op("acme.orders.v1.Orders/Create"), conformance_start()),
+    )
+    .await?;
+    let attempt = running.attempt();
+    let owner_node = running.responder.node_id;
+    fixture.clock().advance(Duration::from_secs(20))?;
+    assert_eq!(
+        backend
+            .progress(&[claimed_on(&attempt, owner_node)])
+            .await?,
+        vec![AttemptState::Running]
+    );
+    fixture.clock().advance(Duration::from_secs(15))?;
+    let resumed_on = NodeId::generate();
+    resume_registration(backend, &running.responder, "resumed-session", resumed_on).await?;
+
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&attempt, "resumed-session", resumed_on)])
+            .await?,
+        vec![AttemptState::Running],
+        "the owning client registering its lapsed reg_id again rehomes the attempt"
+    );
+    assert_eq!(
+        backend
+            .progress(&[claimed_on(&attempt, owner_node)])
+            .await?,
+        vec![AttemptState::Gone],
+        "the Session it left no longer holds the attempt"
+    );
+    Ok(())
+}
+
 async fn attempt_records<B: Backend>(
     backend: &FaultyBackend<B>,
     call_id: CallId,

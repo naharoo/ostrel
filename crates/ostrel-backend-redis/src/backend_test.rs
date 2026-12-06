@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
-    Admission, AppErrorBlob, CallFilter, CallSelector, CallState, CallSummary, CancelRequest,
+    Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState, CallSummary, CancelRequest,
     CancelResult, Capabilities, Made, NewCall, Page, Paged, ResolveReason, ResolveTarget,
     StateFilter,
 };
@@ -2551,6 +2551,77 @@ async fn age_attempt_record(redis: &TestRedis, call: &NewCall, attempt: u32) {
         .hset(&key, &field, record.to_string())
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn an_attempt_stored_without_an_owning_client_is_held_by_its_own_session_only() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    backend.admit(call.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    let attempt_ref = backend
+        .claim_invocations(claim_of(&r, "claim-of-the-call", 1))
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .attempt_ref;
+    let key = format!("test:call:{}", call.call_id);
+    let json = hash_field(&redis, &key, "att::1").await.unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(record["client"], "client-a", "a claim records the owning client");
+    record.as_object_mut().unwrap().remove("client");
+    let _: () = redis
+        .admin()
+        .await
+        .hset(&key, "att::1", record.to_string())
+        .await
+        .unwrap();
+    let heartbeat = |session: &str, node_id| AttemptProgress {
+        attempt_ref: attempt_ref.clone(),
+        session_id: SessionId::try_from(session).unwrap(),
+        node_id,
+        lease_ttl: Duration::from_secs(30),
+        progress: None,
+    };
+
+    let owner = backend
+        .progress(&[heartbeat("s1", r.node_id)])
+        .await
+        .unwrap();
+    backend.deregister(&r.reg_id).await.unwrap();
+    let resumed_on = NodeId::generate();
+    backend
+        .register(Registration {
+            session_id: SessionId::try_from("resumed").unwrap(),
+            node_id: resumed_on,
+            ..r.clone()
+        })
+        .await
+        .unwrap();
+    let resumed = backend
+        .progress(&[heartbeat("resumed", resumed_on)])
+        .await
+        .unwrap();
+    let own_session_again = backend
+        .progress(&[heartbeat("s1", r.node_id)])
+        .await
+        .unwrap();
+
+    assert_eq!(owner, vec![AttemptState::Running]);
+    assert_eq!(
+        resumed,
+        vec![AttemptState::Gone],
+        "no registration rehomes an attempt that records no owner"
+    );
+    assert_eq!(own_session_again, vec![AttemptState::Running]);
 }
 
 #[tokio::test]
