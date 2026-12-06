@@ -2461,3 +2461,177 @@ async fn the_fake_reads_the_record_a_claimed_key_names_and_none_for_any_other() 
     assert_eq!(other_scope, None);
     assert_eq!(other_key, None);
 }
+
+/// A call whose policy gives its attempts twenty seconds, which a responder of group `eu` claimed.
+async fn running_with_an_attempt_timeout(backend: &FakeBackend) -> (NewCall, AttemptRef) {
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let mut call = dispatchable_call();
+    call.record.policy.as_mut().unwrap().attempt_timeout_ms = Some(20_000);
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+    let invocations = backend
+        .claim_invocations(claim(registration.reg_id, &session, "c-1", 4))
+        .await
+        .unwrap();
+    let attempt = invocations.first().unwrap().attempt_ref.clone();
+    (call, attempt)
+}
+
+fn attempt_timed_out(attempt: &AttemptRef, next: Next) -> Resolve {
+    Resolve {
+        reason: ResolveReason::AttemptTimedOut,
+        target: ResolveTarget::Attempt(attempt.clone()),
+        next,
+    }
+}
+
+fn attempt_timeout_outcome() -> Outcome {
+    Outcome {
+        code: OutcomeCode::DeadlineExceeded.into(),
+        detail_code: "ATTEMPT_TIMEOUT".to_owned(),
+        ..Outcome::default()
+    }
+}
+
+#[tokio::test]
+async fn the_fake_gives_a_claimed_attempt_an_attempt_timeout_entry_and_a_call_without_one_none() {
+    let backend = FakeBackend::new(backend_clock());
+    let (_call, attempt) = running_with_an_attempt_timeout(&backend).await;
+
+    let entry = backend.expiry_entry(
+        ExpiryKind::AttemptTimeout,
+        &ExpirySubject::Attempt(attempt.clone()),
+    );
+    let plain_backend = FakeBackend::new(backend_clock());
+    let (_plain, plain_attempt) = running(&plain_backend).await;
+
+    assert_eq!(
+        entry.map(|(_, due_at)| due_at.unix_micros()),
+        Some(backend_now().unix_micros() + 20_000_000)
+    );
+    assert_eq!(
+        plain_backend.expiry_entry(
+            ExpiryKind::AttemptTimeout,
+            &ExpirySubject::Attempt(plain_attempt)
+        ),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_fake_stops_an_attempt_that_timed_out_and_leaves_it_live_with_the_timeout_pending() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, attempt) = running_with_an_attempt_timeout(&backend).await;
+    clock.advance(Duration::from_secs(20)).unwrap();
+
+    let transition = backend
+        .resolve(attempt_timed_out(
+            &attempt,
+            Next::Stop {
+                pending_outcome: attempt_timeout_outcome(),
+            },
+        ))
+        .await
+        .unwrap();
+
+    assert!(matches!(transition, Transition::Applied(_)));
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
+    assert_eq!(
+        backend.pending_outcome_of(&call.call_id),
+        Some(Outcome {
+            executed: Executed::Unknown.into(),
+            attempts: 1,
+            call_id: call.call_id.to_string(),
+            ..attempt_timeout_outcome()
+        })
+    );
+    let stopped = backend.attempt_of(&call.call_id).unwrap();
+    assert_eq!(stopped.ended_at, None);
+    assert_eq!(
+        stopped.stopping.map(|stopping| stopping.reason),
+        Some("ATTEMPT_TIMEOUT".to_owned())
+    );
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::AttemptTimeout, &ExpirySubject::Attempt(attempt)),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_fake_leaves_an_attempt_whose_timeout_is_not_due_alone() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running_with_an_attempt_timeout(&backend).await;
+
+    let transition = backend
+        .resolve(attempt_timed_out(
+            &attempt,
+            Next::Stop {
+                pending_outcome: attempt_timeout_outcome(),
+            },
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(transition, Transition::Stale);
+    assert_eq!(backend.pending_outcome_of(&call.call_id), None);
+}
+
+#[tokio::test]
+async fn the_fake_refuses_an_attempt_timeout_that_ends_the_attempt() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_call, attempt) = running_with_an_attempt_timeout(&backend).await;
+    clock.advance(Duration::from_secs(20)).unwrap();
+
+    for next in [
+        Next::Final,
+        Next::RetryAt(backend_now()),
+        Next::Redeliver {
+            queue_expires_at: backend_now(),
+        },
+    ] {
+        let refused = backend
+            .resolve(attempt_timed_out(&attempt, next.clone()))
+            .await;
+
+        assert!(
+            matches!(refused, Err(BackendError::Internal { .. })),
+            "{next:?}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_fake_moves_a_timed_out_attempt_aside_for_its_retry_and_keeps_it_live() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, attempt) = running_with_an_attempt_timeout(&backend).await;
+    clock.advance(Duration::from_secs(20)).unwrap();
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 30_000_000).unwrap();
+
+    let transition = backend
+        .resolve(attempt_timed_out(&attempt, Next::StopAndRetryAt(retry_at)))
+        .await
+        .unwrap();
+
+    assert!(matches!(transition, Transition::Applied(_)));
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Backoff));
+    let stopped = backend.attempt_of(&call.call_id).unwrap();
+    assert_eq!(stopped.ended_at, None, "the handler may still be running");
+    assert!(stopped.stopping.is_some());
+    assert_eq!(
+        backend.expiry_entry(
+            ExpiryKind::AttemptLease,
+            &ExpirySubject::Attempt(attempt)
+        )
+        .map(|_entry| ()),
+        Some(()),
+        "a stopping attempt still holds its lease"
+    );
+}

@@ -362,6 +362,35 @@ async fn the_stop_grace_reaper_gives_up_on_an_attempt_that_kept_running() {
 }
 
 #[tokio::test]
+async fn the_attempt_timeout_reaper_stops_an_attempt_that_outlived_its_timeout() {
+    let node = Node::of(
+        CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+            policy.attempt_timeout_ms = Some(20_000);
+        })
+        .await,
+    )
+    .await;
+    node.advance(Duration::from_secs(21));
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::AttemptTimeout)
+        .await
+        .expect("the reaper claims the due attempt timeout");
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    assert_eq!(node.state(), Some(CallState::Running));
+    assert_eq!(
+        node.fixture
+            .backend
+            .pending_outcome_of(&node.call_id())
+            .map(|outcome| (outcome.code(), outcome.detail_code)),
+        Some((OutcomeCode::DeadlineExceeded, "ATTEMPT_TIMEOUT".to_owned()))
+    );
+    assert_eq!(node.fixture.attempt_entry(ExpiryKind::AttemptTimeout), None);
+}
+
+#[tokio::test]
 async fn the_node_lease_reaper_gives_up_the_lease_of_a_node_that_stopped_heartbeating() {
     let node = Node::admitted(CallSettings::default()).await;
     let dead = NodeInfo {

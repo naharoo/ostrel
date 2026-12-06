@@ -920,3 +920,171 @@ async fn a_call_whose_op_is_invalid_asks_the_responder_to_deliver_the_result_aga
         }
     );
 }
+
+/// The call of `fixture` as it is once its first attempt timed out and a retry dispatched the second, which a
+/// responder of the same Session claimed: the first is stopping and no longer current, the second is live.
+/// `retries` is how many retries the call has scheduled.
+async fn after_a_timeout_and_a_retry(fixture: &Fixture, retries: u32) -> AttemptRef {
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers")
+        .expect("the call exists");
+    let second_number = AttemptNumber::try_from(2).expect("attempt 2 is a number");
+    let branch = &mut record.branches[0];
+    let mut first = branch.attempts[0].clone();
+    first.stopping = Some(ostrel_backend::types::StoppingMark {
+        reason: "ATTEMPT_TIMEOUT".to_owned(),
+        since: first.claimed_at,
+    });
+    let second = ostrel_backend::types::AttemptRecord {
+        attempt: second_number,
+        stopping: None,
+        ..first.clone()
+    };
+    branch.attempts = vec![first, second];
+    branch.current_attempt = second_number;
+    branch.retries = retries;
+    fixture.backend.set_record(fixture.call_id, record);
+    AttemptRef {
+        attempt: second_number,
+        ..fixture.attempt.clone()
+    }
+}
+
+fn accepted_final(fixture: &Fixture) -> CompleteReply {
+    CompleteReply::Answer(Box::new(Completion::Accepted {
+        is_final: true,
+        moved: ostrel_backend::types::Moved {
+            made: ostrel_backend::types::Made::New,
+            call: ostrel_backend::types::CallMove {
+                left: CallState::Running,
+                entered: CallState::Completed,
+                outcome: Some(Outcome {
+                    call_id: fixture.call_id.to_string(),
+                    ..Outcome::default()
+                }),
+            },
+            attempts: Vec::new(),
+        },
+    }))
+}
+
+async fn complete_second(
+    fixture: &Fixture,
+    second: &AttemptRef,
+    reported: ReportedResult,
+) -> Result<(), ResultRefused> {
+    complete_attempt(&fixture.backend, &fixture.latest, &fixture.session, second, reported).await
+}
+
+fn sent_with(fixture: &Fixture, attempt: &AttemptRef) -> Vec<Next> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Complete {
+                attempt: sent_for,
+                next,
+                ..
+            } if sent_for == *attempt => Some(next),
+            _other => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_result_of_the_retry_that_answers_first_is_completed_final_whatever_the_stopping_attempt_does()
+ {
+    let fixture = fixture_of(retrying_call(
+        3,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    let second = after_a_timeout_and_a_retry(&fixture, 1).await;
+    fixture.backend.script_completes([accepted_final(&fixture)]);
+
+    let accepted = complete_second(&fixture, &second, ReportedResult::Response(Vec::new())).await;
+
+    assert_eq!(accepted, Ok(()));
+    assert_eq!(sent_with(&fixture, &second), vec![Next::Final]);
+}
+
+#[tokio::test]
+async fn a_failure_of_the_retry_with_attempts_left_is_retried_again_while_the_first_attempt_stops() {
+    let fixture = fixture_of(retrying_call(
+        3,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    let second = after_a_timeout_and_a_retry(&fixture, 1).await;
+    let retry_at = Ts::try_from(fixture.backend.now_micros() + 2_000_000)
+        .expect("the test instant is valid");
+    fixture.backend.script_completes([accepted_final(&fixture)]);
+
+    complete_second(
+        &fixture,
+        &second,
+        ReportedResult::Failure {
+            detail: "boom".to_owned(),
+            detail_code: "BOOM".to_owned(),
+        },
+    )
+    .await
+    .expect("the failure is recorded");
+
+    assert_eq!(sent_with(&fixture, &second), vec![Next::RetryAt(retry_at)]);
+}
+
+#[tokio::test]
+async fn a_failure_of_the_last_attempt_is_final_for_its_attempt_and_the_call_waits_for_the_stopping_one() {
+    let fixture = fixture_of(retrying_call(
+        3,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    let second = after_a_timeout_and_a_retry(&fixture, 2).await;
+    fixture.backend.script_completes([accepted_final(&fixture)]);
+
+    complete_second(
+        &fixture,
+        &second,
+        ReportedResult::Failure {
+            detail: "boom".to_owned(),
+            detail_code: "BOOM".to_owned(),
+        },
+    )
+    .await
+    .expect("the failure is recorded");
+
+    assert_eq!(sent_with(&fixture, &second), vec![Next::Final]);
+}
+
+#[tokio::test]
+async fn a_failure_of_the_stopping_attempt_is_final_for_its_attempt_while_the_retry_is_live() {
+    let fixture = fixture_of(retrying_call(
+        3,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    after_a_timeout_and_a_retry(&fixture, 1).await;
+    fixture.backend.script_completes([accepted_final(&fixture)]);
+
+    complete(
+        &fixture,
+        ReportedResult::Failure {
+            detail: "boom".to_owned(),
+            detail_code: "BOOM".to_owned(),
+        },
+    )
+    .await
+    .expect("the failure is recorded");
+
+    assert_eq!(sent_with(&fixture, &fixture.attempt), vec![Next::Final]);
+}
