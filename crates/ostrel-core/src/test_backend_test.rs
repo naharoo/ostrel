@@ -2890,7 +2890,7 @@ async fn the_fake_settles_the_dedup_record_of_a_call_with_the_end_it_had() {
             .unwrap();
         let claim_id = format!("claim-{key}");
         let invocations = backend
-            .claim_invocations(claim(registration.reg_id.clone(), &session, &claim_id, 1))
+            .claim_invocations(claim(registration.reg_id, &session, &claim_id, 1))
             .await
             .unwrap();
         let attempt = invocations.first().unwrap().attempt_ref.clone();
