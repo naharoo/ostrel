@@ -1414,6 +1414,31 @@ async fn a_call_of_an_op_that_reads_its_key_from_the_header_claims_the_key_the_c
 }
 
 #[tokio::test]
+async fn a_backend_that_finds_the_admission_invalid_ends_the_call_internal_and_shows_the_caller_nothing() {
+    let fixture = fixture().await;
+    fixture.backend.script_admits([crate::test_backend::AdmitReply::Invalid {
+        detail: "the record of call 1 names revision 0".to_owned(),
+    }]);
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Internal.into(),
+            executed: Executed::No.into(),
+            detail: "internal error".to_owned(),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(admit_calls(&fixture), 1);
+}
+
+#[tokio::test]
 async fn a_call_of_a_header_op_that_sends_no_key_claims_nothing_and_runs_as_any_call_does() {
     let fixture = keyed_fixture("Stamp", stamped()).await;
     fixture

@@ -167,6 +167,8 @@ pub(crate) enum AdmitReply {
     NotExecuted,
     /// Fails as a lost reply; `executed` says whether the call was admitted before the reply was lost.
     Ambiguous { executed: bool },
+    /// Fails as invalid, as a Backend that finds the record contradicting itself: nothing is admitted.
+    Invalid { detail: String },
     /// Never answers: nothing is admitted.
     NoAnswer,
     /// Answers with this admission instead of admitting.
@@ -2488,6 +2490,7 @@ impl Backend for FakeBackend {
                     }
                     return scripted(|source| BackendError::Ambiguous { source });
                 }
+                Some(AdmitReply::Invalid { detail }) => return Err(BackendError::Invalid { detail }),
                 Some(AdmitReply::NoAnswer) => return future::pending().await,
                 Some(AdmitReply::Answer(admission)) => return Ok(admission),
                 Some(AdmitReply::After { delay, then }) => {
