@@ -21,11 +21,13 @@ use ostrel_proto::ostrel::gateway::v1::{
     InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
 };
 use ostrel_testkit::example_contract::{Orders, pb};
+use ostrel_testkit::shipping_contract::{Shipments, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
-    LEASE_TTL, LONGEST_CALL, Test, accepted_call_id, accepted_frame, cancel_frame, cluster_with,
-    final_of, options, outcome_of, recorded, triple, watching_reapers, written,
+    LEASE_TTL, LONGEST_CALL, Test, accepted_call_id, accepted_frame, cancel_frame,
+    cluster_serving_shipping_with, cluster_with, final_of, options, outcome_of, recorded, triple,
+    watching_reapers, written,
 };
 
 /// How long a call waits for a responder, in a cluster of this module.
@@ -154,6 +156,40 @@ async fn a_responder_that_registers_while_an_at_most_once_call_waits_is_given_th
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
     let _responder = cluster.responder(1, "warehouse", 1)?;
+    let ended = ending(&mut call.stream).await?;
+
+    assert_eq!(
+        triple(ended.outcome.as_ref().ok_or("no outcome")?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    Ok(())
+}
+
+/// The registration of a second responder on a node whose wake loop already served the first one's request
+/// dispatches the call that waits for an op only the second serves: the first registered before the call was
+/// made, and the recheck is out of reach, so nothing but the second wake can have dispatched it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_registration_on_a_node_dispatches_the_call_waiting_for_an_op_only_it_serves()
+-> Test {
+    let cluster = cluster_serving_shipping_with(waiting_rechecking_every(1, Some(WAIT))).await?;
+    let _first = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let header = CallHeader {
+        timeout: Some(prost_types::Duration::try_from(LONGEST_CALL)?),
+        type_name: "acme.shipping.v1.Parcel".to_owned(),
+        ..call_header(
+            Shipments::DISPATCH,
+            shipping::Parcel {
+                parcel_id: "p-wake".to_owned(),
+            }
+            .encode_to_vec(),
+        )
+    };
+    let mut call = raw_call(&cluster, 0, header).await?;
+    until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
+
+    let _second = cluster.shipping_responder(0, "warehouse", 1)?;
     let ended = ending(&mut call.stream).await?;
 
     assert_eq!(
