@@ -4251,6 +4251,29 @@ async fn every_subscription_that_holds_a_channel_receives_its_events() {
 }
 
 #[tokio::test]
+async fn a_subscriber_that_falls_behind_loses_the_oldest_events_as_every_adapter_does() {
+    let backend = FakeBackend::new(backend_clock());
+    let mut events = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+    let overflow = u64::try_from(ostrel_backend::types::INBOX_CAPACITY).unwrap() + 2;
+
+    for seq in 1..=overflow {
+        backend
+            .notify(Channel::Contracts, contracts_changed(seq))
+            .await
+            .unwrap();
+    }
+
+    let mut kept = Vec::new();
+    while kept.len() < ostrel_backend::types::INBOX_CAPACITY {
+        kept.push(next_event(&mut events).await.unwrap());
+    }
+    assert_eq!(kept.first(), Some(&contracts_changed(3)));
+    assert_eq!(kept.last(), Some(&contracts_changed(overflow)));
+    let more = tokio::time::timeout(Duration::from_millis(10), next_event(&mut events)).await;
+    assert!(more.is_err(), "the two oldest events are gone: {more:?}");
+}
+
+#[tokio::test]
 async fn a_subscription_receives_nothing_published_before_it_was_made() {
     let backend = FakeBackend::new(backend_clock());
     backend

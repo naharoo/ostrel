@@ -2030,3 +2030,66 @@ async fn a_stop_of_an_attempt_another_session_took_over_tells_nothing() {
         other.session_id
     );
 }
+
+#[tokio::test]
+async fn a_stop_notice_lost_in_a_gap_changes_only_latency_because_the_heartbeat_still_says_cancel_requested() {
+    let mut running = running().await;
+    let mut notices = running
+        .fixture
+        .backend
+        .subscribe(&[ostrel_backend::types::Channel::Node(running.fixture.node_id)])
+        .await
+        .expect("the fake subscribes");
+    let overflow = ostrel_backend::types::INBOX_CAPACITY + 1;
+    cancel_the_call(&running).await;
+    for _ in 0..overflow {
+        running
+            .fixture
+            .backend
+            .notify(
+                ostrel_backend::types::Channel::Node(running.fixture.node_id),
+                ostrel_backend::types::Event::CancelAttempt {
+                    attempt: AttemptRef {
+                        call_id: CallId::generate(),
+                        branch: Branch::Unicast,
+                        attempt: AttemptNumber::FIRST,
+                    },
+                    reason: "another call".to_owned(),
+                },
+            )
+            .await
+            .expect("the fake publishes");
+    }
+    let mut delivered = Vec::new();
+    while delivered.len() < ostrel_backend::types::INBOX_CAPACITY {
+        delivered.push(crate::test_support::next_event(&mut notices).await);
+    }
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &running.fixture.instance,
+                &mut running.held,
+                std::slice::from_ref(&running.attempt),
+            )
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    assert!(
+        delivered.iter().all(|event| !matches!(
+            event,
+            Some(ostrel_backend::types::Event::CancelAttempt { attempt, .. }) if *attempt == running.attempt
+        )),
+        "the notice of the cancel fell out of the bounded inbox"
+    );
+    assert_eq!(
+        states,
+        vec![(
+            running.attempt.clone(),
+            AttemptState::CancelRequested {
+                reason: "changed my mind".to_owned()
+            }
+        )]
+    );
+}
