@@ -114,3 +114,72 @@ async fn a_node_binary_that_does_not_exist_cannot_be_started() {
         started.err()
     );
 }
+
+/// Answers every request on `port` with 200, as another node's ops port does once it is ready.
+async fn foreign_ready_server(port: u16) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .expect("the port is free");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _peer)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = [0_u8; 1024];
+                drop(tokio::io::AsyncReadExt::read(&mut stream, &mut request).await);
+                drop(
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                        .await,
+                );
+            });
+        }
+    });
+}
+
+fn running_node() -> Node {
+    node_around(
+        Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("sleep starts"),
+    )
+}
+
+#[tokio::test]
+async fn a_node_is_not_ready_when_another_process_answers_readyz_on_its_ops_port_and_it_has_not_said_it_is() {
+    let node = running_node();
+    foreign_ready_server(node.ports.ops).await;
+
+    assert_eq!(node.ready_status().await, Some(200));
+    assert!(!node.is_ready().await);
+}
+
+#[tokio::test]
+async fn a_node_that_said_it_is_ready_is_not_ready_while_its_ops_port_does_not_answer() {
+    let node = running_node();
+    node.logs
+        .push(r#"{"level":"INFO","msg":"this node is ready"}"#.to_owned());
+
+    assert_eq!(node.ready_status().await, None);
+    assert!(!node.is_ready().await);
+}
+
+#[tokio::test]
+async fn a_node_is_ready_once_it_said_so_and_its_ops_port_answers_readyz_with_200() {
+    let node = running_node();
+    foreign_ready_server(node.ports.ops).await;
+    node.logs
+        .push(r#"{"level":"INFO","msg":"this node is ready"}"#.to_owned());
+
+    assert!(node.is_ready().await);
+}
+
+#[tokio::test]
+async fn a_node_that_logged_other_lines_has_not_said_it_is_ready() {
+    let node = running_node();
+    foreign_ready_server(node.ports.ops).await;
+    node.logs
+        .push(r#"{"level":"INFO","msg":"this node is draining"}"#.to_owned());
+
+    assert!(!node.is_ready().await);
+}

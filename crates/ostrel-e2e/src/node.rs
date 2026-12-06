@@ -157,7 +157,7 @@ impl Node {
                     output: self.logs.lines().join("\n"),
                 });
             }
-            if self.ready_status().await == Some(200) {
+            if self.is_ready().await {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
@@ -168,6 +168,10 @@ impl Node {
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
+    }
+
+    async fn is_ready(&self) -> bool {
+        self.ready_status().await == Some(200)
     }
 
     pub fn config_path(&self) -> &Path {
