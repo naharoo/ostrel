@@ -26,18 +26,18 @@ use crate::session::{
     next_frame, open, open_resuming, open_resuming_attempts, refusal, register, result_frame,
 };
 use crate::support::{
-    LEASE_TTL, LONGEST_CALL, Test, accepted, invoice_of, issue_call, options, outcome_of, recorded,
-    retry_policy, triple, watching_reapers,
+    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, invoice_of, issue_call, options,
+    outcome_of, recorded, retry_policy, triple, watching_reapers,
 };
 use crate::waiting::until_in;
 
 const CLAIM_GRACE: Duration = Duration::from_mins(5);
+/// How long a call waits for a responder in a cluster of `waiting_for_a_credit`: longer than the claim grace.
+const WAIT: Duration = Duration::from_mins(10);
 const UNDER_THE_GRACE: Duration = Duration::from_mins(4);
 const PAST_THE_GRACE: Duration = Duration::from_mins(2);
-/// The call of `UNDER_THE_GRACE`, whose op may retry, is queued until a headroom of 24 s before its deadline, long past 170 s and
-/// before 210 s; the exact instant is pinned by the dispatch's own tests.
-const BEFORE_THE_HEADROOM: Duration = Duration::from_secs(170);
-const INTO_THE_HEADROOM: Duration = Duration::from_secs(40);
+const UNDER_THE_WAIT: Duration = Duration::from_mins(9);
+const PAST_THE_WAIT: Duration = Duration::from_mins(2);
 const PAST_THE_LEASE: Duration = Duration::from_mins(16);
 const OTHER_CLIENT: &str = "e2e-other";
 
@@ -111,22 +111,24 @@ async fn invocation(session: &mut Session) -> Result<AttemptRef, Box<dyn Error>>
         .ok_or_else(|| "the invocation has no attempt reference".into())
 }
 
+/// A cluster whose calls wait for a responder, so that a call to a group without credit is queued.
+fn waiting_for_a_credit() -> Result<ClusterOptions, Box<dyn Error>> {
+    let mut options = capacity(None)?;
+    options.extra.options.wait_for_responder = Some(WAIT);
+    Ok(options)
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_whose_group_advertises_no_credit_ends_overloaded_after_the_claim_grace_and_not_before()
+async fn a_call_whose_group_advertises_no_credit_ends_overloaded_at_once_where_it_waits_for_nothing()
 -> Test {
     let cluster = cluster_of(capacity(None)?).await?;
     let (_session, _reg_id, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
     let caller = cluster.client(0).await?;
-    let (_handle, call_id) = call_of(&cluster, &caller, "no-credit").await?;
 
-    cluster.advance_clock(UNDER_THE_GRACE).await?;
-    cluster.until_reapers_passed(ExpiryKind::Queue).await?;
-    let before = recorded(&cluster, 0, call_id).await?;
-    cluster.advance_clock(PAST_THE_GRACE).await?;
-    until_in(&cluster, 0, call_id, WireState::Completed).await?;
-    let ended = recorded(&cluster, 0, call_id).await?;
+    let handle = accepted(&caller, issue_call("no-credit", LONGEST_CALL)?).await?;
+    until_in(&cluster, 0, handle.call_id(), WireState::Completed).await?;
 
-    assert_eq!((before.state(), before.outcome), (WireState::Queued, None));
+    let ended = recorded(&cluster, 0, handle.call_id()).await?;
     let outcome = outcome_of(&ended)?;
     assert_eq!(
         triple(outcome),
@@ -137,19 +139,21 @@ async fn a_call_whose_group_advertises_no_credit_ends_overloaded_after_the_claim
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_credit_that_frees_up_before_the_claim_grace_ends_is_claimed_by_the_call_that_waited_for_it()
+async fn a_credit_that_frees_up_while_the_call_waits_for_a_responder_is_claimed_by_the_call_that_waited_for_it()
 -> Test {
-    let cluster = cluster_of(capacity(None)?).await?;
+    let cluster = cluster_of(waiting_for_a_credit()?).await?;
     let (mut session, reg_id, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
     let caller = cluster.client(0).await?;
-    let (handle, _call_id) = call_of(&cluster, &caller, "freed-up").await?;
-    cluster.advance_clock(UNDER_THE_GRACE).await?;
+    let (handle, call_id) = call_of(&cluster, &caller, "freed-up").await?;
+    cluster.advance_clock(UNDER_THE_WAIT).await?;
     cluster.until_reapers_passed(ExpiryKind::Queue).await?;
+    let before = recorded(&cluster, 0, call_id).await?;
 
     grant_credits(&mut session, &reg_id, 1).await?;
     let attempt = invocation(&mut session).await?;
     session.send(result_frame(&attempt, "INV-freed-up")).await?;
 
+    assert_eq!((before.state(), before.outcome), (WireState::Queued, None));
     assert_eq!(
         invoice_of(bounded("the result", GRACE, handle.result()).await?)?,
         "INV-freed-up"
@@ -158,24 +162,20 @@ async fn a_credit_that_frees_up_before_the_claim_grace_ends_is_claimed_by_the_ca
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_whose_timeout_is_inside_the_claim_grace_waits_for_a_credit_until_a_headroom_before_its_deadline_and_ends_overloaded()
+async fn a_call_that_waited_for_a_credit_ends_overloaded_once_its_wait_is_over_and_not_at_the_claim_grace()
 -> Test {
-    let mut retrying_options = capacity(None)?;
-    retrying_options.extra.options.retry = Some(retry_policy());
-    let cluster = cluster_of(retrying_options).await?;
+    let cluster = cluster_of(waiting_for_a_credit()?).await?;
     let (_session, _reg_id, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
     let caller = cluster.client(0).await?;
+    let (_handle, call_id) = call_of(&cluster, &caller, "no-credit-comes").await?;
 
-    let handle = accepted(&caller, issue_call("short", UNDER_THE_GRACE)?).await?;
-    let call_id = handle.call_id();
-    until_in(&cluster, 0, call_id, WireState::Queued).await?;
-    cluster.advance_clock(BEFORE_THE_HEADROOM).await?;
+    cluster.advance_clock(UNDER_THE_WAIT).await?;
     cluster.until_reapers_passed(ExpiryKind::Queue).await?;
     let before = recorded(&cluster, 0, call_id).await?;
-    cluster.advance_clock(INTO_THE_HEADROOM).await?;
+    cluster.advance_clock(PAST_THE_WAIT).await?;
     until_in(&cluster, 0, call_id, WireState::Completed).await?;
-
     let ended = recorded(&cluster, 0, call_id).await?;
+
     assert_eq!((before.state(), before.outcome), (WireState::Queued, None));
     let outcome = outcome_of(&ended)?;
     assert_eq!(
@@ -183,6 +183,42 @@ async fn a_call_whose_timeout_is_inside_the_claim_grace_waits_for_a_credit_until
         (WireCode::Overloaded, WireExecuted::No, "")
     );
     assert_eq!(outcome.attempts, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_after_overloaded_reaches_the_group_that_has_credit_by_then() -> Test {
+    let mut retrying_options = capacity(None)?;
+    retrying_options.extra.options.retry = Some(retry_policy());
+    let cluster = cluster_of(retrying_options).await?;
+    let (_idle, _idle_reg, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
+    let (mut other, other_reg, _welcome) = registered_without_credit(&cluster, "other", 1).await?;
+    let caller = cluster.client(0).await?;
+
+    let handle = accepted(&caller, issue_call("second-group", LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    until_in(&cluster, 0, call_id, WireState::Backoff).await?;
+    let backing_off = recorded(&cluster, 0, call_id).await?;
+    grant_credits(&mut other, &other_reg, 1).await?;
+    heartbeat_acked(&mut other).await?;
+    cluster.advance_clock(FIRST_BACKOFF).await?;
+    let attempt = invocation(&mut other).await?;
+    other
+        .send(result_frame(&attempt, "INV-second-group"))
+        .await?;
+
+    assert_eq!(
+        (backing_off.state(), backing_off.outcome),
+        (WireState::Backoff, None)
+    );
+    assert_eq!(
+        invoice_of(bounded("the result", GRACE, handle.result()).await?)?,
+        "INV-second-group"
+    );
+    let ended = recorded(&cluster, 0, call_id).await?;
+    let outcome = outcome_of(&ended)?;
+    assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(outcome.attempts, 2);
     Ok(())
 }
 

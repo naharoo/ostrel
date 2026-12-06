@@ -231,12 +231,39 @@ async fn a_broadcast_goes_to_every_group_with_a_live_registration_in_one_dispatc
 }
 
 #[tokio::test]
-async fn a_broadcast_that_cannot_retry_to_groups_advertising_no_credit_is_queued_the_minimum_headroom_before_its_deadline_at_the_latest()
- {
-    for (timeout, queued_for) in [
-        (Duration::from_secs(4), Duration::from_millis(3_900)),
-        (Duration::from_secs(60), Duration::from_secs(5)),
-        (Duration::from_millis(500), Duration::from_millis(400)),
+async fn a_broadcast_is_queued_the_claim_grace_whatever_credit_its_groups_advertise() {
+    for (timeout, groups) in [
+        (
+            Duration::from_secs(4),
+            vec![GroupInfo {
+                advertised_credits: 0,
+                ..member("eu", 2)
+            }],
+        ),
+        (
+            Duration::from_millis(500),
+            vec![GroupInfo {
+                advertised_credits: 0,
+                ..member("eu", 2)
+            }],
+        ),
+        (
+            Duration::from_secs(60),
+            vec![GroupInfo {
+                advertised_credits: 0,
+                ..member("eu", 2)
+            }],
+        ),
+        (
+            Duration::from_millis(500),
+            vec![
+                GroupInfo {
+                    advertised_credits: 0,
+                    ..member("eu", 2)
+                },
+                member("us", 1),
+            ],
+        ),
     ] {
         let fixture = admitted_with(
             CallSettings {
@@ -246,10 +273,11 @@ async fn a_broadcast_that_cannot_retry_to_groups_advertising_no_credit_is_queued
             |_policy| {},
         )
         .await;
-        fixture.members(vec![GroupInfo {
-            advertised_credits: 0,
-            ..member("eu", 2)
-        }]);
+        let names: Vec<GroupName> = groups
+            .iter()
+            .map(|info| name(info.group.as_str()))
+            .collect();
+        fixture.members(groups);
 
         let dispatched = fixture
             .dispatcher()
@@ -257,14 +285,12 @@ async fn a_broadcast_that_cannot_retry_to_groups_advertising_no_credit_is_queued
             .await
             .expect("the Broadcast is dispatched");
 
-        let queue_expires_at = Ts::try_from(
-            fixture.admitted_at().await + i64::try_from(queued_for.as_micros()).expect("fits"),
-        )
-        .expect("valid");
+        let queue_expires_at =
+            Ts::try_from(fixture.admitted_at().await + CLAIM_GRACE_MICROS).expect("valid");
         assert_eq!(
             dispatched,
             Dispatched::Broadcast {
-                groups: vec![name("eu")],
+                groups: names,
                 queue_expires_at,
             },
             "{timeout:?} timeout"

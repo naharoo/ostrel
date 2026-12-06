@@ -16,8 +16,9 @@ message Invoice {
 }
 
 service Invoices {
-  // Retried at admission when the Backend cannot be reached or a quota refuses the call.
+  // Retried at admission when the Backend cannot be reached or a quota refuses the call, and when no
+  // responder of the group it was sent to has a credit.
   rpc Issue(IssueRequest) returns (Invoice) {
-    option (ostrel.op) = {retry: {retry_on: [UNAVAILABLE, THROTTLED]}};
+    option (ostrel.op) = {retry: {retry_on: [UNAVAILABLE, THROTTLED, OVERLOADED]}};
   }
 }
