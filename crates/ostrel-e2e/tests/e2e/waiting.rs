@@ -164,6 +164,11 @@ async fn an_at_most_once_call_no_responder_registers_for_ends_no_responders_at_t
         triple(ended.outcome.as_ref().ok_or("no outcome")?),
         (WireCode::NoResponders, WireExecuted::No, "")
     );
+    assert_eq!(
+        ended.outcome.as_ref().map(|outcome| outcome.attempts),
+        Some(0),
+        "an at-most-once call that waited was never dispatched, so no attempt is counted"
+    );
     Ok(())
 }
 
@@ -241,6 +246,11 @@ async fn an_at_least_once_call_no_responder_claims_ends_no_responders_at_the_end
     assert_eq!(
         triple(ended.outcome.as_ref().ok_or("no outcome")?),
         (WireCode::NoResponders, WireExecuted::No, "")
+    );
+    assert_eq!(
+        ended.outcome.as_ref().map(|outcome| outcome.attempts),
+        Some(1),
+        "an at-least-once call that waited was queued as its first attempt, which is counted"
     );
     Ok(())
 }
