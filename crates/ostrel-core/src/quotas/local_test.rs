@@ -887,6 +887,96 @@ async fn a_call_the_backend_attaches_to_another_holds_no_slot_and_still_spent_it
 }
 
 #[tokio::test]
+async fn a_call_the_backend_finds_in_conflict_holds_no_slot_and_still_spent_its_rate() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [
+        local_rate("per-tenant", "acme", 10.0, 2),
+        local_slots("per-client", "orders-app", 1),
+    ];
+    node.backend
+        .script_admits([AdmitReply::Answer(Admission::Conflict {
+            call_id: CallId::generate(),
+            made: Made::New,
+        })]);
+
+    let conflicting = admit(&node, &quotas).await;
+    let next = admit(&node, &quotas).await;
+    let after_that = admit(&node, &quotas).await;
+
+    assert!(matches!(conflicting, Ok(Admission::Conflict { .. })));
+    assert!(admitted(&next), "the slot the conflict never held is free");
+    assert_eq!(
+        throttle_of(&after_that),
+        Some(throttled("per-tenant", Duration::from_millis(100))),
+        "the conflict and the next call spent the burst of two"
+    );
+}
+
+#[tokio::test]
+async fn a_call_the_backend_proves_it_never_admitted_gives_back_its_rate() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_rate("per-tenant", "acme", 10.0, 1)];
+    node.backend.script_admits([AdmitReply::NotExecuted]);
+
+    let failed = admit(&node, &quotas).await;
+    let next = admit(&node, &quotas).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert!(admitted(&next), "{next:?}");
+}
+
+#[tokio::test]
+async fn a_call_whose_admission_may_have_run_keeps_its_rate() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_rate("per-tenant", "acme", 10.0, 1)];
+    node.backend
+        .script_admits([AdmitReply::Ambiguous { executed: true }]);
+
+    let ambiguous = admit(&node, &quotas).await;
+    let next = admit(&node, &quotas).await;
+
+    assert!(
+        matches!(ambiguous, Err(BackendError::Ambiguous { .. })),
+        "{ambiguous:?}"
+    );
+    assert_eq!(
+        throttle_of(&next),
+        Some(throttled("per-tenant", Duration::from_millis(100)))
+    );
+}
+
+#[tokio::test]
+async fn the_records_of_the_holders_are_read_only_when_every_slot_of_the_quota_is_taken() {
+    let node = node_of_a_cluster_of(2).await;
+    let quotas = [local_slots("per-client", "orders-app", 4)];
+    let reads = |node: &Node| {
+        node.backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Call { .. }))
+            .count()
+    };
+    admit(&node, &quotas).await.unwrap();
+    let below_the_limit = reads(&node);
+    admit(&node, &quotas).await.unwrap();
+    let at_the_limit_of_two = reads(&node);
+    let refused = admit(&node, &quotas).await;
+    let with_every_slot_taken = reads(&node);
+
+    assert_eq!(
+        (below_the_limit, at_the_limit_of_two, with_every_slot_taken),
+        (0, 0, 2)
+    );
+    assert_eq!(
+        throttle_of(&refused),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+}
+
+#[tokio::test]
 async fn a_call_the_backend_throttles_gives_back_what_the_local_quotas_took() {
     let node = node_of_a_cluster_of(1).await;
     let quotas = [
