@@ -104,7 +104,6 @@ fn sessions<'a>(
         defaults,
         &responders(),
         &caps(),
-        &cluster.quotas,
         fixture.node_id,
     )
 }

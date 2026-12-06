@@ -101,7 +101,6 @@ fn accept_with(
     caps: &CapsConfig,
     responders: &RespondersConfig,
 ) -> Result<AcceptedRegistration, RegisterRefused> {
-    let cluster = config();
     let cel = cel_compiler();
     let policy = cluster_policy();
     accept_registration(
@@ -115,7 +114,6 @@ fn accept_with(
             authz_defaults: &crate::test_support::authz_defaults(),
             responders,
             caps,
-            cluster_quotas: &cluster.quotas,
         },
         SystemTime::UNIX_EPOCH,
     )

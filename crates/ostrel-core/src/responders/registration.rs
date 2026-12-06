@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::{CelCompiler, ClientIdentity};
-use ostrel_config::{CapsConfig, QuotaConfig, RespondersConfig};
+use ostrel_config::{CapsConfig, RespondersConfig};
 use ostrel_proto::identifiers::{
     ContractPackage, GroupName, GroupNameError, IdError, OpId, OpIdError, RegId,
 };
@@ -55,7 +55,6 @@ pub struct RegistrationRules<'a> {
     pub authz_defaults: &'a AuthzDefaultRules,
     pub responders: &'a RespondersConfig,
     pub caps: &'a CapsConfig,
-    pub cluster_quotas: &'a [QuotaConfig],
 }
 
 /// Why a registration was refused. The responder is told the reason and the violations, and never which
@@ -209,7 +208,7 @@ pub fn accept_registration(
             .ok_or_else(|| RegisterRefused::UnknownContract {
                 package: package.clone(),
             })?;
-    let policies = servable_ops(&revision, &ops, rules.cluster_quotas)?;
+    let policies = servable_ops(&revision, &ops)?;
     for (op, policy) in &policies {
         authorize_serve(
             policy,
@@ -307,7 +306,6 @@ fn room_for(
 fn servable_ops(
     revision: &LoadedRevision,
     ops: &[OpId],
-    cluster_quotas: &[QuotaConfig],
 ) -> Result<BTreeMap<OpId, EffectiveOpPolicy>, RegisterRefused> {
     let mut policies = BTreeMap::new();
     for op in ops {
@@ -316,12 +314,12 @@ fn servable_ops(
         let OpValidity::Valid(valid) = loaded.validity() else {
             return Err(RegisterRefused::OpInvalid { op: op.clone() });
         };
-        check_supported_semantics(op, valid.policy(), pattern, cluster_quotas).map_err(
-            |feature| RegisterRefused::NotYetSupported {
+        check_supported_semantics(valid.policy(), pattern).map_err(|feature| {
+            RegisterRefused::NotYetSupported {
                 op: op.clone(),
                 feature,
-            },
-        )?;
+            }
+        })?;
         policies.insert(op.clone(), valid.policy().clone());
     }
     Ok(policies)

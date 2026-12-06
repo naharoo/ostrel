@@ -1,4 +1,4 @@
-use ostrel_config::{CelExpression, ConfigDuration, QuotaConfig, QuotaKind, QuotaMode};
+use ostrel_config::ConfigDuration;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::{Delivery, Dispatch, Quota, quota};
 use ostrel_registry::op_policy::{
@@ -6,9 +6,6 @@ use ostrel_registry::op_policy::{
 };
 
 use super::*;
-use crate::test_support::op;
-
-const CREATE: &str = "acme.orders.v1.Orders/Create";
 
 fn op_layer<T>(value: T) -> Sourced<T> {
     Sourced::new(value, SourceLayer::Op)
@@ -18,20 +15,7 @@ fn check(
     policy: &EffectiveOpPolicy,
     exchange_pattern: ExchangePattern,
 ) -> Result<(), UnsupportedFeature> {
-    check_supported_semantics(&op(CREATE), policy, exchange_pattern, &[])
-}
-
-fn cluster_quota(ops: &str) -> QuotaConfig {
-    QuotaConfig {
-        name: "per-tenant".to_owned(),
-        ops: vec![ops.parse().unwrap()],
-        kind: QuotaKind::Rate,
-        key: CelExpression::new("tenant"),
-        rate_per_second: Some(10.0),
-        burst: Some(10),
-        max_in_flight: None,
-        mode: QuotaMode::default(),
-    }
+    check_supported_semantics(policy, exchange_pattern)
 }
 
 #[test]
@@ -78,16 +62,6 @@ fn each_policy_feature_beyond_the_core_loop_is_not_supported_yet() {
     let checked = [
         with(|policy| policy.dispatch = op_layer(Dispatch::Broadcast)),
         with(|policy| policy.progress_interval = op_layer(Some(ConfigDuration::from_secs(5)))),
-        with(|policy| {
-            policy.quotas = op_layer(vec![Quota {
-                name: "per-client".to_owned(),
-                kind: quota::Kind::Concurrency.into(),
-                key: "client.id".to_owned(),
-                max_in_flight: Some(2),
-                mode: quota::Mode::Exact.into(),
-                ..Quota::default()
-            }]);
-        }),
         with(|policy| policy.encrypt_payloads = op_layer(true)),
     ];
 
@@ -96,7 +70,6 @@ fn each_policy_feature_beyond_the_core_loop_is_not_supported_yet() {
         [
             Err(UnsupportedFeature::BroadcastDispatch),
             Err(UnsupportedFeature::ProgressRequirement),
-            Err(UnsupportedFeature::Quotas),
             Err(UnsupportedFeature::PayloadEncryption),
         ]
     );
@@ -108,35 +81,6 @@ fn an_op_that_waits_for_a_responder_is_supported() {
     policy.wait_for_responder = op_layer(ConfigDuration::from_millis(1));
 
     assert_eq!(check(&policy, ExchangePattern::RequestResponse), Ok(()));
-}
-
-#[test]
-fn a_cluster_quota_matching_the_op_is_not_supported_yet() {
-    assert_eq!(
-        check_supported_semantics(
-            &op(CREATE),
-            &builtin_policy(),
-            ExchangePattern::RequestResponse,
-            &[
-                cluster_quota("acme.billing.*"),
-                cluster_quota("acme.orders.*")
-            ],
-        ),
-        Err(UnsupportedFeature::Quotas)
-    );
-}
-
-#[test]
-fn a_cluster_quota_of_other_ops_does_not_apply() {
-    assert_eq!(
-        check_supported_semantics(
-            &op(CREATE),
-            &builtin_policy(),
-            ExchangePattern::RequestResponse,
-            &[cluster_quota("acme.billing.*")],
-        ),
-        Ok(())
-    );
 }
 
 #[test]
@@ -158,7 +102,6 @@ fn each_unsupported_feature_is_named_for_the_caller() {
         UnsupportedFeature::ExchangePattern(ExchangePattern::Channel),
         UnsupportedFeature::BroadcastDispatch,
         UnsupportedFeature::ProgressRequirement,
-        UnsupportedFeature::Quotas,
         UnsupportedFeature::PayloadEncryption,
     ]
     .map(|feature| feature.to_string());
@@ -169,7 +112,6 @@ fn each_unsupported_feature_is_named_for_the_caller() {
             "the CHANNEL exchange pattern is not supported yet",
             "BROADCAST dispatch is not supported yet",
             "progress requirements are not supported yet",
-            "quotas are not supported yet",
             "payload encryption is not supported yet",
         ]
         .map(str::to_owned)
@@ -222,7 +164,7 @@ fn an_op_with_quotas_of_its_own_or_of_the_cluster_is_supported() {
     }]);
 
     assert_eq!(
-        check_supported_semantics(&op(CREATE), &policy, ExchangePattern::RequestResponse),
+        check_supported_semantics(&policy, ExchangePattern::RequestResponse),
         Ok(())
     );
 }

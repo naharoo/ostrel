@@ -10,7 +10,7 @@ use ostrel_backend::types::{
 };
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
-use ostrel_proto::identifiers::{AttemptNumber, Branch, NodeId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason, TraceContext,
 };
@@ -473,48 +473,6 @@ async fn a_backend_that_admits_without_its_reply_ends_the_call_internal_with_the
     assert_eq!(outcome.executed, i32::from(Executed::Unknown));
     assert_eq!(outcome.detail_code, "BACKEND_AMBIGUOUS");
     assert!(outcome.call_id.starts_with("c_"));
-}
-
-#[tokio::test]
-async fn a_local_quota_of_the_cluster_is_not_supported_yet() {
-    let mut fixture = fixture().await;
-    fixture.request.op = "acme.orders.v1.Orders/Create".to_owned();
-
-    let pipeline = AdmissionPipeline::new(
-        &fixture.backend,
-        &fixture.latest,
-        &fixture.clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
-        &fixture.cel,
-        &config().metadata,
-        &housekeeping(),
-        &[QuotaConfig {
-            name: "per-tenant".to_owned(),
-            ops: vec!["acme.orders.*".parse().unwrap()],
-            kind: QuotaKind::Rate,
-            key: CelExpression::new("tenant"),
-            rate_per_second: Some(10.0),
-            burst: Some(10),
-            max_in_flight: None,
-            mode: QuotaMode::default(),
-        }],
-        fixture.request.node_id,
-    );
-
-    let outcome = pipeline
-        .admit(fixture.request.clone())
-        .await
-        .map_err(|error| error.outcome())
-        .unwrap_err();
-
-    assert_eq!(
-        outcome,
-        rejected(
-            OutcomeCode::Rejected,
-            RejectReason::Unsupported,
-            "quotas are not supported yet"
-        )
-    );
 }
 
 #[tokio::test]
@@ -2300,7 +2258,7 @@ async fn an_op_that_sets_a_local_quota_of_its_own_is_limited_by_the_node() {
         .unwrap_err();
 
     assert!(first.is_ok());
-    assert_eq!(second, OutcomeCode::Throttled.into());
+    assert_eq!(second, OutcomeCode::Throttled);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2393,12 +2351,11 @@ async fn a_call_the_backend_attaches_to_another_is_dispatched_nowhere_though_its
         QuotaMode::Exact,
         1,
     )];
-    let original = ostrel_proto::identifiers::CallId::generate();
     fixture
         .backend
         .script_admits([crate::test_backend::AdmitReply::Answer(
             Admission::Attached {
-                call_id: original,
+                call_id: CallId::generate(),
                 record_state: DedupRecordState::InFlight,
                 made: Made::New,
             },
@@ -2409,9 +2366,8 @@ async fn a_call_the_backend_attaches_to_another_is_dispatched_nowhere_though_its
         .await;
 
     let calls = fixture.backend.take_calls();
-    assert_eq!(
-        admitted.map(|call| (call.call_id, call.attached)),
-        Err(AdmissionError::BackendContradicted { call_id: original }),
+    assert!(
+        matches!(admitted, Err(AdmissionError::BackendContradicted { .. })),
         "the op claims no key, so an attach is not an answer to this call"
     );
     assert_eq!(

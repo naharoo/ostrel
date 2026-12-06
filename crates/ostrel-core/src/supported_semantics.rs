@@ -2,8 +2,6 @@
 
 use std::fmt;
 
-use ostrel_config::QuotaConfig;
-use ostrel_proto::identifiers::OpId;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_registry::op_policy::EffectiveOpPolicy;
 
@@ -14,7 +12,6 @@ pub enum UnsupportedFeature {
     BroadcastDispatch,
     /// The op's policy sets a `progress_interval`, so its attempts are expected to report progress.
     ProgressRequirement,
-    Quotas,
     PayloadEncryption,
 }
 
@@ -30,18 +27,15 @@ impl fmt::Display for UnsupportedFeature {
             }
             Self::BroadcastDispatch => f.write_str("BROADCAST dispatch is not supported yet"),
             Self::ProgressRequirement => f.write_str("progress requirements are not supported yet"),
-            Self::Quotas => f.write_str("quotas are not supported yet"),
             Self::PayloadEncryption => f.write_str("payload encryption is not supported yet"),
         }
     }
 }
 
-/// Whether the op's policy and the cluster's quotas stay inside what the core loop supports.
+/// Whether the op's policy stays inside what the core loop supports.
 pub fn check_supported_semantics(
-    op: &OpId,
     policy: &EffectiveOpPolicy,
     exchange_pattern: ExchangePattern,
-    cluster_quotas: &[QuotaConfig],
 ) -> Result<(), UnsupportedFeature> {
     if exchange_pattern != ExchangePattern::RequestResponse {
         return Err(UnsupportedFeature::ExchangePattern(exchange_pattern));
@@ -51,15 +45,6 @@ pub fn check_supported_semantics(
     }
     if policy.progress_interval.value.is_some() {
         return Err(UnsupportedFeature::ProgressRequirement);
-    }
-    if !policy.quotas.value.is_empty() {
-        return Err(UnsupportedFeature::Quotas);
-    }
-    if cluster_quotas
-        .iter()
-        .any(|quota| quota.ops.iter().any(|glob| glob.matches(&op.to_string())))
-    {
-        return Err(UnsupportedFeature::Quotas);
     }
     if policy.encrypt_payloads.value {
         return Err(UnsupportedFeature::PayloadEncryption);

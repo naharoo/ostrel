@@ -72,7 +72,7 @@ async fn ended(client: &Client, call: Call) -> Result<Ended, Box<dyn std::error:
     let completion = bounded("the call ending", GRACE * 4, client.call(call)).await?;
     Ok(match completion {
         Completion::Response(_) => (OutcomeCode::Ok, Executed::Yes, String::new(), None),
-        other => {
+        other @ (Completion::Declared(_) | Completion::Failed(_)) => {
             let failure = failed(other)?;
             (
                 failure.code(),
@@ -417,7 +417,7 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
     let spent = cluster.redis.keys("*quota:rate:*").await?;
 
     assert_eq!(held, still_throttling);
-    assert!(!held.is_empty());
+    assert_ne!(held, Vec::<String>::new());
     assert_eq!(spent, Vec::<String>::new());
     Ok(())
 }

@@ -1,12 +1,13 @@
 //! The admission of a call in the Backend, with the retries the call's budget allows.
 
 use std::collections::hash_map::DefaultHasher;
+use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_backend::Backend;
 use ostrel_backend::types::{Admission, DedupRecordState, NewCall};
+use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::RetryOn;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
@@ -118,6 +119,21 @@ pub async fn admit_with_retries(
     budget: AdmitRetryBudget,
     until_deadline: Duration,
 ) -> Result<AdmitAnswer, AdmitFailure> {
+    admit_through(|call| backend.admit(call), call, budget, until_deadline).await
+}
+
+/// [`admit_with_retries`] for an admission that is more than one Backend call: `attempt` is run for every
+/// try, and answers as `Backend::admit` does.
+pub async fn admit_through<F, Attempt>(
+    attempt: F,
+    call: &NewCall,
+    budget: AdmitRetryBudget,
+    until_deadline: Duration,
+) -> Result<AdmitAnswer, AdmitFailure>
+where
+    F: Fn(NewCall) -> Attempt,
+    Attempt: Future<Output = Result<Admission, BackendError>>,
+{
     let window = budget.within.min(until_deadline);
     let started = Instant::now();
     let mut tries = 0_u32;
@@ -126,7 +142,7 @@ pub async fn admit_with_retries(
     loop {
         let remaining = window.saturating_sub(started.elapsed());
         tries = tries.saturating_add(1);
-        let delay = match tokio::time::timeout(remaining, backend.admit(call.clone())).await {
+        let delay = match tokio::time::timeout(remaining, attempt(call.clone())).await {
             Ok(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
                 return Ok(AdmitAnswer::New);
             }
@@ -149,6 +165,12 @@ pub async fn admit_with_retries(
                 if !budget.retry_on.throttled || wait >= waited_out {
                     return Err(AdmitFailure::Throttled { quota, retry_after });
                 }
+                tracing::debug!(
+                    call_id = %call.call_id,
+                    %quota,
+                    ?wait,
+                    "the admission was throttled; it is tried again"
+                );
                 wait
             }
             Ok(Ok(admission)) => return Err(AdmitFailure::Contradicted(admission)),

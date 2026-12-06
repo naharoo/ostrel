@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    Admission, CallState, DedupRecordState, Made, NodeInfo, QuotaCheck, RateTerms, quota_key_hash,
+    Admission, CallState, DedupRecordState, Made, NewCall, NodeInfo, QuotaCheck, RateTerms,
+    quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{CallId, NodeId, Ts};
@@ -408,7 +409,7 @@ fn local_slots(name: &str, key: &str, max_in_flight: u32) -> AppliedQuota {
     }
 }
 
-fn a_call(node: &Node) -> ostrel_backend::types::NewCall {
+fn a_call(node: &Node) -> NewCall {
     new_call(CallSettings::default(), node.clock.backend_now().unwrap())
 }
 
@@ -422,11 +423,15 @@ fn admitted(admission: &Result<Admission, BackendError>) -> bool {
     matches!(admission, Ok(Admission::Admitted { .. }))
 }
 
-fn throttled(quota: &str, retry_after: Duration) -> Result<Admission, BackendError> {
-    Ok(Admission::Throttled {
-        quota: quota.to_owned(),
-        retry_after,
-    })
+fn throttled(quota: &str, retry_after: Duration) -> (String, Duration) {
+    (quota.to_owned(), retry_after)
+}
+
+fn throttle_of(answer: &Result<Admission, BackendError>) -> Option<(String, Duration)> {
+    match answer {
+        Ok(Admission::Throttled { quota, retry_after }) => Some((quota.clone(), *retry_after)),
+        _ => None,
+    }
 }
 
 #[tokio::test]
@@ -443,8 +448,8 @@ async fn a_node_of_two_admits_half_the_burst_of_a_local_rate_and_throttles_the_n
 
     assert_eq!((admitted(&answers[0]), admitted(&answers[1])), (true, true));
     assert_eq!(
-        answers[2],
-        throttled("per-tenant", Duration::from_millis(200))
+        throttle_of(&answers[2]),
+        Some(throttled("per-tenant", Duration::from_millis(200)))
     );
     assert_eq!(
         node.backend.admitted().len(),
@@ -525,7 +530,7 @@ async fn a_node_count_that_cannot_be_read_keeps_the_last_one_read() {
 #[tokio::test]
 async fn a_node_count_that_cannot_be_read_at_first_counts_as_one_node() {
     let node = node_of_a_cluster_of(3).await;
-    node.backend.fail(FailingMethod::Nodes, 1);
+    node.backend.fail(FailingMethod::Nodes, 4);
     let quotas = [local_rate("per-tenant", "acme", 10.0, 3)];
 
     let answers = [
@@ -565,8 +570,8 @@ async fn a_slot_is_held_while_the_call_runs_and_the_call_past_the_limit_is_throt
     let second = admit(&node, &quotas).await;
 
     assert_eq!(
-        (admitted(&first), second),
-        (true, throttled("per-client", Duration::ZERO))
+        (admitted(&first), throttle_of(&second)),
+        (true, Some(throttled("per-client", Duration::ZERO)))
     );
 }
 
@@ -609,15 +614,18 @@ async fn a_slot_whose_call_cannot_be_read_is_kept() {
 
     let next = admit(&node, &quotas).await;
 
-    assert_eq!(next, throttled("per-client", Duration::ZERO));
+    assert_eq!(
+        throttle_of(&next),
+        Some(throttled("per-client", Duration::ZERO))
+    );
 }
 
 #[tokio::test]
 async fn a_call_the_backend_attaches_to_another_holds_no_slot_and_still_spent_its_rate() {
     let node = node_of_a_cluster_of(1).await;
     let quotas = [
-        local_slots("per-client", "orders-app", 1),
         local_rate("per-tenant", "acme", 10.0, 2),
+        local_slots("per-client", "orders-app", 1),
     ];
     node.backend
         .script_admits([AdmitReply::Answer(Admission::Attached {
@@ -633,8 +641,8 @@ async fn a_call_the_backend_attaches_to_another_holds_no_slot_and_still_spent_it
     assert!(matches!(attached, Ok(Admission::Attached { .. })));
     assert!(admitted(&next), "the slot the attach never held is free");
     assert_eq!(
-        after_that,
-        throttled("per-tenant", Duration::from_millis(100)),
+        throttle_of(&after_that),
+        Some(throttled("per-tenant", Duration::from_millis(100))),
         "the attach and the next call spent the burst of two"
     );
 }
@@ -656,8 +664,8 @@ async fn a_call_the_backend_throttles_gives_back_what_the_local_quotas_took() {
     let next = admit(&node, &quotas).await;
 
     assert_eq!(
-        throttled_by_the_backend,
-        throttled("exact-rate", Duration::from_secs(3))
+        throttle_of(&throttled_by_the_backend),
+        Some(throttled("exact-rate", Duration::from_secs(3)))
     );
     assert!(admitted(&next), "{next:?}");
 }
@@ -692,7 +700,10 @@ async fn a_call_whose_admission_may_have_run_keeps_its_slot() {
         matches!(ambiguous, Err(BackendError::Ambiguous { .. })),
         "{ambiguous:?}"
     );
-    assert_eq!(next, throttled("per-client", Duration::ZERO));
+    assert_eq!(
+        throttle_of(&next),
+        Some(throttled("per-client", Duration::ZERO))
+    );
 }
 
 #[tokio::test]
@@ -734,7 +745,7 @@ async fn what_core_sends_the_backend_is_the_call_as_it_was_given() {
         key_hash: quota_key_hash("exact-slots", "orders-app"),
         max_in_flight: 4,
     };
-    let call = ostrel_backend::types::NewCall {
+    let call = NewCall {
         quotas: vec![sent.clone()],
         ..call
     };

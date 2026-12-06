@@ -137,7 +137,6 @@ fn a_call_nobody_identified_is_held_to_no_quota_keyed_by_who_calls() {
         &[
             rate("per-tenant", "tenant"),
             rate("per-client", "client.id"),
-            rate("per-user", "user.subject"),
         ],
         &caller("", ""),
     )
@@ -287,4 +286,30 @@ fn the_quotas_of_a_call_enforced_locally_are_the_local_ones() {
         .collect();
 
     assert_eq!(local, ["local-rate"]);
+}
+
+#[test]
+fn a_key_that_reads_the_subject_of_a_user_nobody_identified_rejects_the_call() {
+    let who = caller("orders-app", "acme");
+    let compiled: CompiledExpression<String> = cel_compiler()
+        .compile_config_expression(
+            CelEnvironment::QuotaKey(RequestSchema::Unavailable),
+            "user.subject",
+        )
+        .unwrap();
+    let error = compiled
+        .evaluate(&Variables::Call {
+            client: &who.client,
+            user: &who.user,
+            tenant: &who.tenant,
+            request: &create_order(),
+            op: &op("acme.orders.v1.Orders/Create"),
+            now: SystemTime::UNIX_EPOCH,
+        })
+        .unwrap_err();
+
+    assert_eq!(
+        resolve(&[rate("per-user", "user.subject")], &who),
+        Err(Rejection::QuotaKeyUnresolved(error))
+    );
 }

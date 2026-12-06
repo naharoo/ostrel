@@ -19,6 +19,7 @@ use crate::admission::custom_metadata::MetadataViolation;
 use crate::admission::idempotency_key::KeyError;
 use crate::attachments::result_expired_outcome;
 use crate::policy_snapshot::UnrepresentableDuration;
+use crate::quotas::definition::QuotaDefinitionError;
 use crate::supported_semantics::UnsupportedFeature;
 
 /// What a caller whose SDK this release of Ostrel no longer serves is told. Which SDK it was reaches the
@@ -68,6 +69,9 @@ pub enum Rejection {
         requested: GroupName,
     },
     ScopeUnresolved(EvaluationError),
+    /// A quota that applies to the call cannot be enforced as written.
+    QuotaDefinition(QuotaDefinitionError),
+    QuotaKeyUnresolved(EvaluationError),
     DeadlineUnrepresentable,
 }
 
@@ -83,7 +87,8 @@ impl Rejection {
             Self::SdkUnsupported => RejectReason::SdkUnsupported,
             Self::OpInvalid
             | Self::ExpressionUncompilable { .. }
-            | Self::PolicyUnrepresentable(_) => RejectReason::PolicyInvalid,
+            | Self::PolicyUnrepresentable(_)
+            | Self::QuotaDefinition(_) => RejectReason::PolicyInvalid,
             Self::ListenerUnsupported { .. } | Self::NotYetSupported(_) => {
                 RejectReason::Unsupported
             }
@@ -104,6 +109,7 @@ impl Rejection {
             | Self::TargetNotAGroup(_)
             | Self::TargetGroupMismatch { .. }
             | Self::ScopeUnresolved(_)
+            | Self::QuotaKeyUnresolved(_)
             | Self::DeadlineUnrepresentable => RejectReason::InvalidArgument,
             Self::PermissionDenied(_) => RejectReason::PermissionDenied,
         }
@@ -152,6 +158,8 @@ impl Rejection {
             | Self::TargetUnresolved(_)
             | Self::TargetGroupMismatch { .. }
             | Self::ScopeUnresolved(_)
+            | Self::QuotaDefinition(_)
+            | Self::QuotaKeyUnresolved(_)
             | Self::DeadlineUnrepresentable => self.to_string(),
         }
     }
@@ -216,6 +224,10 @@ impl fmt::Display for Rejection {
                 write!(f, "target_group {requested} is not the op's target group")
             }
             Self::ScopeUnresolved(_) => f.write_str("the call's dedup scope could not be resolved"),
+            Self::QuotaDefinition(error) => write!(f, "{error}"),
+            Self::QuotaKeyUnresolved(_) => {
+                f.write_str("a quota's key could not be computed for the call")
+            }
             Self::DeadlineUnrepresentable => f.write_str("the call's deadline is out of range"),
         }
     }

@@ -333,7 +333,6 @@ async fn run(
                 authz_defaults,
                 &config.responders,
                 &config.caps,
-                &config.quotas,
                 node_id,
             )
             .waking_waiting_calls(&config.housekeeping, wake_requests),

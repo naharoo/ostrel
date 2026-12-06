@@ -74,6 +74,7 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
             SweepKind::Registrations,
             SweepKind::Nodes,
             SweepKind::Dedup,
+            SweepKind::Quotas,
         ]
     );
     assert_eq!(
@@ -86,9 +87,8 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
             SweepKind::Revisions,
             SweepKind::Deks,
             SweepKind::Audit,
-            SweepKind::Quotas,
         ],
-        "stream channels, DEKs, audit events and quota keys arrive with the milestones that create them, \
+        "stream channels, DEKs and audit events arrive with the milestones that create them, \
          and no sweep is given the retention revisions would be measured against"
     );
 }
@@ -316,6 +316,7 @@ async fn a_pass_sweeps_the_dedup_records_and_answers_after_the_calls_and_their_l
             (SweepKind::Registrations, batch),
             (SweepKind::Nodes, batch),
             (SweepKind::Dedup, batch),
+            (SweepKind::Quotas, batch),
         ]
     );
 }

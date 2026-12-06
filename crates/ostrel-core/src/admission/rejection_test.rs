@@ -15,6 +15,7 @@ use super::*;
 use crate::admission::custom_metadata::MetadataViolation;
 use crate::admission::idempotency_key::KeyError;
 use crate::policy_snapshot::UnrepresentableDuration;
+use crate::quotas::definition::QuotaDefinitionError;
 use crate::supported_semantics::UnsupportedFeature;
 
 fn missing_value() -> EvaluationError {
@@ -81,7 +82,7 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
             RejectReason::Unsupported,
         ),
         (
-            Rejection::NotYetSupported(UnsupportedFeature::Quotas),
+            Rejection::NotYetSupported(UnsupportedFeature::ProgressRequirement),
             RejectReason::Unsupported,
         ),
         (Rejection::PayloadMissing, RejectReason::InvalidArgument),
@@ -142,6 +143,16 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
         (
             Rejection::ScopeUnresolved(missing_value()),
             RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::QuotaKeyUnresolved(missing_value()),
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::QuotaDefinition(QuotaDefinitionError::NamedTwice {
+                quota: "per-sku".to_owned(),
+            }),
+            RejectReason::PolicyInvalid,
         ),
         (
             Rejection::DeadlineUnrepresentable,
@@ -223,6 +234,7 @@ fn expression_failures_never_reveal_identity_values() {
         Rejection::TenantUnresolved(TenantUnresolved(missing_value())),
         Rejection::TargetUnresolved(missing_value()),
         Rejection::ScopeUnresolved(missing_value()),
+        Rejection::QuotaKeyUnresolved(missing_value()),
     ]
     .map(|rejection| AdmissionError::from(rejection).outcome().detail);
 
@@ -232,6 +244,7 @@ fn expression_failures_never_reveal_identity_values() {
             "the caller's tenant could not be resolved",
             "the op's target group could not be resolved",
             "the call's dedup scope could not be resolved",
+            "a quota's key could not be computed for the call",
         ]
         .map(str::to_owned)
     );
@@ -403,8 +416,8 @@ fn every_rejection_tells_the_caller_what_it_is() {
             "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
         ),
         (
-            Rejection::NotYetSupported(UnsupportedFeature::Quotas),
-            "quotas are not supported yet",
+            Rejection::NotYetSupported(UnsupportedFeature::ProgressRequirement),
+            "progress requirements are not supported yet",
         ),
         (Rejection::PayloadMissing, "the call has no request payload"),
         (
@@ -465,6 +478,16 @@ fn every_rejection_tells_the_caller_what_it_is() {
             "the call's dedup scope could not be resolved",
         ),
         (
+            Rejection::QuotaKeyUnresolved(missing_value()),
+            "a quota's key could not be computed for the call",
+        ),
+        (
+            Rejection::QuotaDefinition(QuotaDefinitionError::LimitNotPositive {
+                quota: "slots".to_owned(),
+            }),
+            "quota `slots` is a concurrency quota and allows no call in flight",
+        ),
+        (
             Rejection::DeadlineUnrepresentable,
             "the call's deadline is out of range",
         ),
@@ -507,7 +530,7 @@ fn a_rejection_names_itself_in_the_log() {
             exchange_pattern: ExchangePattern::StreamRequest,
             dispatch: Dispatch::Unicast,
         },
-        Rejection::NotYetSupported(UnsupportedFeature::Quotas),
+        Rejection::NotYetSupported(UnsupportedFeature::ProgressRequirement),
         Rejection::PayloadMissing,
         Rejection::Payload(PayloadError::TooLarge {
             size: 11,
@@ -527,6 +550,10 @@ fn a_rejection_names_itself_in_the_log() {
             requested: "tenant-acme".parse().unwrap(),
         },
         Rejection::ScopeUnresolved(missing_value()),
+        Rejection::QuotaDefinition(QuotaDefinitionError::LimitNotPositive {
+            quota: "slots".to_owned(),
+        }),
+        Rejection::QuotaKeyUnresolved(missing_value()),
         Rejection::DeadlineUnrepresentable,
     ];
 
@@ -546,7 +573,7 @@ fn a_rejection_names_itself_in_the_log() {
         "the op's authz.call does not compile under the current configuration",
         "the op's result_retention is out of range",
         "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
-        "quotas are not supported yet",
+        "progress requirements are not supported yet",
         "the call has no request payload",
         "payload is 11 bytes, over the limit of 10 bytes",
         "a metadata key is empty",
@@ -561,6 +588,8 @@ fn a_rejection_names_itself_in_the_log() {
         "the op's target group is not a group name: group name is empty",
         "target_group tenant-acme is not the op's target group",
         "the call's dedup scope could not be resolved",
+        "quota `slots` is a concurrency quota and allows no call in flight",
+        "a quota's key could not be computed for the call",
         "the call's deadline is out of range",
     ]
     .into_iter()

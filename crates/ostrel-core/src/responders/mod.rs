@@ -23,7 +23,7 @@ use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 use ostrel_backend::types::{AttemptProgress, Registration, expires_at};
-use ostrel_config::{CapsConfig, HousekeepingConfig, QuotaConfig, RespondersConfig};
+use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
@@ -155,7 +155,6 @@ pub struct ResponderSessions<'a> {
     authz_defaults: &'a AuthzDefaultRules,
     responders: RespondersConfig,
     caps: CapsConfig,
-    cluster_quotas: Vec<QuotaConfig>,
     node_id: NodeId,
     waking: Option<Waking>,
 }
@@ -179,7 +178,6 @@ impl<'a> ResponderSessions<'a> {
         authz_defaults: &'a AuthzDefaultRules,
         responders: &RespondersConfig,
         caps: &CapsConfig,
-        cluster_quotas: &[QuotaConfig],
         node_id: NodeId,
     ) -> Self {
         Self {
@@ -191,7 +189,6 @@ impl<'a> ResponderSessions<'a> {
             authz_defaults,
             responders: responders.clone(),
             caps: caps.clone(),
-            cluster_quotas: cluster_quotas.to_vec(),
             node_id,
             waking: None,
         }
@@ -482,7 +479,6 @@ impl<'a> ResponderSessions<'a> {
             authz_defaults: self.authz_defaults,
             responders: &self.responders,
             caps: &self.caps,
-            cluster_quotas: &self.cluster_quotas,
         }
     }
 

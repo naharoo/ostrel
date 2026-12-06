@@ -618,12 +618,10 @@ impl FakeBackend {
         })
     }
 
-    /// `admit` as the conformance suite specifies it for calls without quotas. A call that claims a key is
+    /// `admit` as the conformance suite specifies it for calls whose quotas this fake does not enforce: it keeps them
+    /// on the call it stores, which a test reads back, and a test scripts a throttle. A call that claims a key is
     /// admitted and holds the key; the fake answers no attach or conflict of its own, which a test scripts.
     fn apply_admit(&self, call: NewCall) -> Result<Admission> {
-        if !call.quotas.is_empty() {
-            return self.refused("admit with quotas");
-        }
         if let Some(detail) = invalid_new_call(&call) {
             return Err(BackendError::Invalid { detail });
         }

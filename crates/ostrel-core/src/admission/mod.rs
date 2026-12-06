@@ -33,7 +33,7 @@ use prost_reflect::DynamicMessage;
 use tokio::time::Instant;
 
 use crate::admission::admit_retry::{
-    ADMIT_TRIES, AdmitAnswer, AdmitFailure, AdmitRetryBudget, AdmitRetryOn,
+    ADMIT_TRIES, AdmitAnswer, AdmitFailure, AdmitRetryBudget, AdmitRetryOn, admit_through,
 };
 use crate::admission::caller::{Caller, CallerAuth, identify_caller};
 use crate::admission::caller_options::{
@@ -53,6 +53,9 @@ use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection};
 use crate::metrics::Metrics;
 use crate::node_clock::{NodeClock, instant_after, system_time};
 use crate::policy_snapshot::policy_snapshot;
+use crate::quotas::applied::{exact_checks, resolve_quotas};
+use crate::quotas::definition::applicable_quotas;
+use crate::quotas::local::LocalQuotas;
 use crate::supported_semantics::check_supported_semantics;
 
 /// A call as the edge hands it to the core.
@@ -103,6 +106,7 @@ pub struct AdmissionPipeline<'a> {
     metadata: MetadataConfig,
     housekeeping: HousekeepingConfig,
     cluster_quotas: Vec<QuotaConfig>,
+    local_quotas: LocalQuotas,
     node_id: NodeId,
     metrics: Option<Arc<Metrics>>,
 }
@@ -132,6 +136,7 @@ impl<'a> AdmissionPipeline<'a> {
             metadata: metadata.clone(),
             housekeeping: housekeeping.clone(),
             cluster_quotas: cluster_quotas.to_vec(),
+            local_quotas: LocalQuotas::default(),
             node_id,
             metrics: None,
         }
@@ -199,13 +204,7 @@ impl<'a> AdmissionPipeline<'a> {
         )?;
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
         check_listener_support(&op, &request.listener)?;
-        check_supported_semantics(
-            &op.id,
-            &op.policy,
-            op.exchange_pattern,
-            &self.cluster_quotas,
-        )
-        .map_err(Rejection::from)?;
+        check_supported_semantics(&op.policy, op.exchange_pattern).map_err(Rejection::from)?;
         let payload = validate_request(
             &op.request_schema,
             request.type_name.as_deref(),
@@ -230,8 +229,11 @@ impl<'a> AdmissionPipeline<'a> {
         let scope = resolve_scope(&policy, &caller, &op.id, self.cel)?;
         let claim = Claim::of(key, &scope, &payload)?;
         let selection = self.selection(&policy, &context, &tightened)?;
+        let quotas = applicable_quotas(&op.id, &policy, &self.cluster_quotas)
+            .map_err(Rejection::QuotaDefinition)?;
+        let quotas = resolve_quotas(&quotas, &context, self.cel)?;
         let call_id = CallId::generate();
-        let new_call = self.new_call(
+        let mut new_call = self.new_call(
             &request,
             &op,
             &caller,
@@ -243,25 +245,33 @@ impl<'a> AdmissionPipeline<'a> {
             &selection,
             claim.as_ref(),
         );
+        new_call.quotas = exact_checks(&quotas);
         let until_deadline = self.time_left_until(deadline)?;
         let budget = AdmitRetryBudget::new(ADMIT_TRIES, until_deadline)
             .retrying_on(AdmitRetryOn::of_snapshot(snapshot.retry.as_ref()));
-        let answer =
-            match admit_retry::admit_with_retries(self.backend, &new_call, budget, until_deadline)
-                .await
-            {
-                Ok(answer) => answer,
-                Err(AdmitFailure::Unavailable) => return Err(AdmissionError::Unavailable),
-                Err(AdmitFailure::Throttled { quota, retry_after }) => {
-                    return Err(AdmissionError::Throttled { quota, retry_after });
-                }
-                Err(AdmitFailure::Ambiguous) => {
-                    return Err(AdmissionError::BackendAmbiguous { call_id });
-                }
-                Err(AdmitFailure::Contradicted(_)) => {
-                    return Err(AdmissionError::BackendContradicted { call_id });
-                }
-            };
+        let answer = match admit_through(
+            |call| {
+                self.local_quotas
+                    .admit(self.backend, self.clock, &quotas, call)
+            },
+            &new_call,
+            budget,
+            until_deadline,
+        )
+        .await
+        {
+            Ok(answer) => answer,
+            Err(AdmitFailure::Unavailable) => return Err(AdmissionError::Unavailable),
+            Err(AdmitFailure::Throttled { quota, retry_after }) => {
+                return Err(AdmissionError::Throttled { quota, retry_after });
+            }
+            Err(AdmitFailure::Ambiguous) => {
+                return Err(AdmissionError::BackendAmbiguous { call_id });
+            }
+            Err(AdmitFailure::Contradicted(_)) => {
+                return Err(AdmissionError::BackendContradicted { call_id });
+            }
+        };
         let (call_id, attached) = self.joined(answer, call_id).await?;
         Ok(AdmittedCall {
             call_id,
