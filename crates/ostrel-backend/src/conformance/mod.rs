@@ -182,6 +182,7 @@ pub use group_concurrency::{
     f169_an_attempt_whose_lease_has_passed_does_not_count_and_a_renewed_lease_does,
     f170_a_time_beyond_the_backend_time_range_is_invalid_and_writes_nothing,
     f171_the_next_attempt_ending_without_winning_while_an_older_one_stops_keeps_every_place_truthful,
+    f201_members_reports_how_many_attempts_of_the_op_run_in_each_group,
 };
 pub use membership::{
     f10_register_is_idempotent_by_reg_id,
@@ -476,6 +477,7 @@ macro_rules! run_conformance {
             f101_a_non_winning_end_of_the_next_attempt_waits_for_the_stopping_one_which_can_still_win,
             f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
             f28_group_max_in_flight_is_enforced_exactly_across_parallel_claimers,
+            f201_members_reports_how_many_attempts_of_the_op_run_in_each_group,
             f30_the_unassigned_queue_is_claimable_by_any_group_once,
             f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of_an_attempt,
             f91_two_ops_of_one_registration_are_limited_each_by_its_own_limit,

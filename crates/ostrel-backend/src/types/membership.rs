@@ -42,6 +42,9 @@ pub struct GroupInfo {
     pub live_registrations: u32,
     /// The sum of the last credits its live registrations advertised; approximate by design.
     pub advertised_credits: u64,
+    /// How many attempts of the op run in the group now (those a `group_max_in_flight` counts); approximate by
+    /// design, as the claim is the exact check.
+    pub running_attempts: u64,
 }
 
 /// Narrows a registrations listing; an absent field matches everything.

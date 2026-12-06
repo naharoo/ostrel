@@ -297,6 +297,7 @@ async fn the_registrations_of_a_lost_node_are_left_to_their_own_leases() {
             group: group(),
             live_registrations: 1,
             advertised_credits: 1,
+            running_attempts: 0,
         }]
     );
     assert_eq!(

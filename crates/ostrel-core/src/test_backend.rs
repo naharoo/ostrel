@@ -1899,6 +1899,7 @@ fn derived_members(state: &FakeState, op: &OpId, now: Ts) -> Vec<GroupInfo> {
             group: group.clone(),
             live_registrations: 0,
             advertised_credits: 0,
+            running_attempts: 0,
         });
         info.live_registrations += 1;
         info.advertised_credits += u64::from(stored.advertised_credits);

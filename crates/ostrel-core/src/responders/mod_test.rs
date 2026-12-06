@@ -1060,6 +1060,7 @@ async fn the_credits_a_renewal_reports_are_the_ones_the_membership_returns() {
             group: "eu".parse().unwrap(),
             live_registrations: 1,
             advertised_credits: 3,
+            running_attempts: 0,
         }]
     );
 }

@@ -630,6 +630,7 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
         group: name.parse().unwrap(),
         live_registrations,
         advertised_credits,
+        running_attempts: 0,
     }
 }
 

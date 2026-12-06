@@ -42,6 +42,7 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
         group: name.parse().expect("the test group name is valid"),
         live_registrations,
         advertised_credits,
+        running_attempts: 0,
     }
 }
 

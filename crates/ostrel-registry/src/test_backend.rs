@@ -99,6 +99,7 @@ impl FakeBackend {
                 group: group.parse::<GroupName>().unwrap(),
                 live_registrations: 1,
                 advertised_credits: 1,
+                running_attempts: 0,
             });
     }
 

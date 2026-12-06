@@ -373,11 +373,13 @@ fn members_sum_the_credits_of_each_groups_live_registrations_by_group_name() {
                 group: "blue".parse().unwrap(),
                 live_registrations: 2,
                 advertised_credits: 7,
+                running_attempts: 0,
             },
             GroupInfo {
                 group: "green".parse().unwrap(),
                 live_registrations: 1,
                 advertised_credits: 5,
+                running_attempts: 0,
             },
         ]
     );

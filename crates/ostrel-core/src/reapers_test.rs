@@ -966,6 +966,7 @@ async fn the_retry_reaper_dispatches_the_attempt_a_due_retry_waited_for() {
             group: "eu".parse().expect("the test group name is valid"),
             live_registrations: 1,
             advertised_credits: 4,
+            running_attempts: 0,
         }],
     );
     node.advance(Duration::from_secs(1));

@@ -175,6 +175,7 @@ pub(crate) fn group_members(reply: Value) -> Result<Vec<GroupInfo>> {
             group,
             live_registrations: 0,
             advertised_credits: 0,
+            running_attempts: 0,
         });
         info.live_registrations += 1;
         info.advertised_credits += u64::from(advertised_credits);

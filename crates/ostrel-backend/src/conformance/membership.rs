@@ -53,6 +53,7 @@ pub async fn f10_register_is_idempotent_by_reg_id<F: BackendFactory>(
             group: default,
             live_registrations: 1,
             advertised_credits: u64::from(CAPACITY),
+            running_attempts: 0,
         }],
         "one registration however often it is registered; it advertises its capacity until it renews"
     );
@@ -185,6 +186,7 @@ pub async fn f12_renew_extends_the_lease_of_live_registrations<F: BackendFactory
             group: group("default"),
             live_registrations: 2,
             advertised_credits: 2,
+            running_attempts: 0,
         }],
         "renewed registrations outlive their first lease"
     );
@@ -227,6 +229,7 @@ pub async fn f13_an_expired_registration_is_absent_from_members_without_a_sweep<
             group: group("default"),
             live_registrations: 1,
             advertised_credits: u64::from(CAPACITY),
+            running_attempts: 0,
         }],
         "a registration whose lease ends now is no member"
     );
@@ -289,6 +292,7 @@ pub async fn f14_deregister_removes_the_registration<F: BackendFactory>(
             group: group("default"),
             live_registrations: 1,
             advertised_credits: u64::from(CAPACITY),
+            running_attempts: 0,
         }],
         "a deregistered registration is no member"
     );
@@ -404,11 +408,13 @@ pub async fn f16_advertised_credits_are_reflected_in_members_and_registrations<
                 group: group("blue"),
                 live_registrations: 2,
                 advertised_credits: 7,
+                running_attempts: 0,
             },
             GroupInfo {
                 group: group("green"),
                 live_registrations: 1,
                 advertised_credits: 5,
+                running_attempts: 0,
             },
         ],
         "each group sums its registrations' last advertised credits, groups in name order"
