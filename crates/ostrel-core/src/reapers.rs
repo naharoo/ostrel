@@ -1,6 +1,7 @@
 //! The reapers of one node: the loops that claim due expiry entries and make the transition each calls for.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{Expired, ExpiryKind, ExpirySubject};
@@ -16,6 +17,7 @@ use crate::dispatch::{
     DispatchError, Dispatched, Dispatcher, QueueExpiry, QueueExpiryError, expire_unclaimed,
 };
 use crate::jitter::{IntervalJitter, jittered};
+use crate::metrics::Metrics;
 use crate::node_lease::node_lost;
 use crate::stop_grace::{StopGraceEnded, give_up_stopping};
 
@@ -69,6 +71,7 @@ pub struct Reapers<'a> {
     batch: u32,
     interval: Duration,
     jitter: IntervalJitter<'a>,
+    metrics: Option<Arc<Metrics>>,
 }
 
 impl<'a> Reapers<'a> {
@@ -97,7 +100,15 @@ impl<'a> Reapers<'a> {
             batch: housekeeping.reaper_batch,
             interval: housekeeping.reaper_interval.as_duration(),
             jitter,
+            metrics: None,
         }
+    }
+
+    /// Counts every pass in `metrics` once it is over.
+    #[must_use]
+    pub fn measured_by(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = Some(metrics);
+        self
     }
 
     /// Runs a pass of `kind` every jittered reaper interval until `stop` resolves.
@@ -141,6 +152,9 @@ impl<'a> Reapers<'a> {
             .instrument(call_span(entry.subject()))
             .await;
             failed += usize::from(not_handled);
+        }
+        if let Some(metrics) = &self.metrics {
+            metrics.reaper_pass_over(kind);
         }
         Ok(ReaperPass {
             kind,

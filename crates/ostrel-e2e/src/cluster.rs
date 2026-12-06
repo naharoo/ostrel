@@ -24,7 +24,7 @@ use crate::node_config::{
 };
 use crate::ports::Ports;
 use crate::raw_client::{RawClient, RawError};
-use crate::reaper_passes::{passes_begun, sweeps_begun};
+use crate::reaper_passes::{passes_over, sweeps_over};
 use crate::redis::{Redis, RedisUnavailable, Server};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
@@ -185,16 +185,17 @@ impl Cluster {
         Ok(())
     }
 
-    /// Answers once every running node has begun two more passes of the reaper of `kind` than its counter read
-    /// when this was called: a node's reaper of one kind runs one pass at a time, so the first of the two began
-    /// after this call and the second began only once it had ended, and whatever was due when this was called, a
-    /// reaper has had its chance to handle. The counter is read from the node at the call, not from its log.
+    /// Answers once every running node has two more passes of the reaper of `kind` over than its counter read
+    /// when this was called: a node's reaper of one kind runs one pass at a time, so the first of the two may
+    /// have claimed before this call, and the second claimed only once the first was over, after it, and is over
+    /// itself, its claimed entries handled. Whatever was due when this was called, a reaper has had its chance to
+    /// handle and has handled. The counter is read from the node at the call, not from its log.
     pub async fn until_reapers_passed(&self, kind: ExpiryKind) -> Result<(), ClusterError> {
         let label = ostrel_core::metrics::expiry_kind_label(kind);
         let mut wanted = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
             wanted.push(match node.pid() {
-                Some(_) => Some(passes_begun(&node.metrics().await?, label) + 2),
+                Some(_) => Some(passes_over(&node.metrics().await?, label) + 2),
                 None => None,
             });
         }
@@ -203,7 +204,7 @@ impl Cluster {
             until("a node's reaper passing twice", GRACE, || async {
                 match node.metrics().await {
                     Ok(text) => {
-                        (node.pid().is_none() || passes_begun(&text, label) >= wanted).then_some(())
+                        (node.pid().is_none() || passes_over(&text, label) >= wanted).then_some(())
                     }
                     Err(_unreachable) => node.pid().is_none().then_some(()),
                 }
@@ -221,7 +222,7 @@ impl Cluster {
         let mut wanted = Vec::with_capacity(self.nodes.len());
         for node in &self.nodes {
             wanted.push(match node.pid() {
-                Some(_) => Some(sweeps_begun(&node.metrics().await?, label) + 2),
+                Some(_) => Some(sweeps_over(&node.metrics().await?, label) + 2),
                 None => None,
             });
         }
@@ -230,7 +231,7 @@ impl Cluster {
             until("a node's sweeper passing twice", GRACE, || async {
                 match node.metrics().await {
                     Ok(text) => {
-                        (node.pid().is_none() || sweeps_begun(&text, label) >= wanted).then_some(())
+                        (node.pid().is_none() || sweeps_over(&text, label) >= wanted).then_some(())
                     }
                     Err(_unreachable) => node.pid().is_none().then_some(()),
                 }

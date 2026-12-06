@@ -135,7 +135,6 @@ impl MeteredBackend {
                 self.inner.claim_expired(kind, batch, claim_ttl),
             )
             .await?;
-        self.metrics.reaper_pass_began(kind);
         self.metrics.reaper_claimed(kind, claimed.len());
         Ok(claimed)
     }

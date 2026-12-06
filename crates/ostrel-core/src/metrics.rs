@@ -187,7 +187,7 @@ impl Metrics {
         );
         registry.register(
             "ostrel_reaper_passes",
-            "Passes of the reapers of this node whose claim the Backend answered",
+            "Passes of the reapers of this node that are over: the claim was answered and the entries it claimed were handled",
             reaper_passes.clone(),
         );
         registry.register(
@@ -259,8 +259,9 @@ impl Metrics {
             .inc();
     }
 
-    /// A pass of the reaper of `kind` had its claim answered, whether or not anything is due.
-    pub fn reaper_pass_began(&self, kind: ExpiryKind) {
+    /// A pass of the reaper of `kind` is over: its claim was answered and every entry it claimed was handled or
+    /// left for its claim ttl, whether or not anything was due.
+    pub fn reaper_pass_over(&self, kind: ExpiryKind) {
         self.reaper_passes
             .get_or_create(&KindLabels {
                 kind: expiry_kind_label(kind),

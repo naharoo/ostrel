@@ -604,7 +604,7 @@ async fn the_entries_a_reaper_claimed_are_counted_by_their_kind() {
 }
 
 #[tokio::test]
-async fn a_pass_whose_claim_failed_is_not_counted_and_the_next_one_that_is_answered_is() {
+async fn a_claim_the_backend_answered_or_refused_counts_no_reaper_pass() {
     let world = world().await;
     world.faulty.faults().make_unavailable(1);
 
@@ -612,7 +612,6 @@ async fn a_pass_whose_claim_failed_is_not_counted_and_the_next_one_that_is_answe
         .metered
         .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
         .await;
-    let before = world.total("ostrel_reaper_passes_total", &[("kind", "dispatch")]);
     world
         .metered
         .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
@@ -620,10 +619,10 @@ async fn a_pass_whose_claim_failed_is_not_counted_and_the_next_one_that_is_answe
         .expect("the entries are claimed");
 
     assert!(failed.is_err(), "{failed:?}");
-    assert_eq!(before, None);
     assert_eq!(
         world.total("ostrel_reaper_passes_total", &[("kind", "dispatch")]),
-        Some(1.0)
+        None,
+        "the reaper counts a pass once its entries are handled, which the claim does not know"
     );
 }
 
@@ -638,32 +637,6 @@ async fn a_sweep_that_failed_is_not_counted() {
     assert_eq!(
         world.total("ostrel_sweeper_passes_total", &[("kind", "quotas")]),
         None
-    );
-}
-
-#[tokio::test]
-async fn a_pass_is_counted_once_its_claim_is_answered_whether_it_found_something_due_or_not() {
-    let world = world().await;
-    for _pass in 0..2 {
-        world
-            .metered
-            .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
-            .await
-            .expect("the entries are claimed");
-    }
-    world
-        .metered
-        .claim_expired(ExpiryKind::Queue, 10, Duration::from_secs(30))
-        .await
-        .expect("the entries are claimed");
-
-    assert_eq!(
-        world.total("ostrel_reaper_passes_total", &[("kind", "dispatch")]),
-        Some(2.0)
-    );
-    assert_eq!(
-        world.total("ostrel_reaper_passes_total", &[("kind", "queue")]),
-        Some(1.0)
     );
 }
 

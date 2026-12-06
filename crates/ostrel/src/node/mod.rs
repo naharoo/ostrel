@@ -249,6 +249,7 @@ async fn run(
         node_id,
         kind: opened.kind,
         stop: switch.stopper(),
+        metrics: Arc::clone(&metrics),
     });
     tokio::pin!(loops);
     let mut housekeeping = Housekeeping::new(switch, loops);
@@ -408,6 +409,7 @@ struct Loops<'a> {
     node_id: NodeId,
     kind: BackendKind,
     stop: Stopper,
+    metrics: Arc<Metrics>,
 }
 
 /// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
@@ -427,13 +429,15 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         node_id,
         kind,
         stop,
+        metrics,
     } = loops;
     let reapers = Reapers::new(
         backend,
         Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
-    );
+    )
+    .measured_by(metrics);
     let sweepers = Sweepers::new(backend, &config.housekeeping, IntervalJitter::UNIFORM);
     let [
         node_lease,

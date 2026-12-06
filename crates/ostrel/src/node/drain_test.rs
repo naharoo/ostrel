@@ -7,6 +7,7 @@ use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{BackendKind, ClusterConfig, SecretSource};
+use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::node_lease::{LEASE_TTL, NodeLease};
 use ostrel_edge_grpc::gateway::drain::Drain;
@@ -122,6 +123,14 @@ impl Node {
             node_id: self.id,
             kind: BackendKind::Memory,
             stop: self.housekeeping.stopper(),
+            metrics: Arc::new(Metrics::new(
+                self.id,
+                false,
+                &BuildInfo {
+                    version: "test",
+                    protocol: "ostrel.gateway.v1",
+                },
+            )),
         });
         tokio::pin!(loops);
         let mut housekeeping = Housekeeping::new(self.housekeeping, loops.as_mut());

@@ -312,7 +312,7 @@ fn measured() -> (Metrics, NodeId) {
     metrics.call_finished(&finished(OutcomeCode::Ok));
     metrics.attempt_ended(&ended(OutcomeCode::Ok));
     metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
-    metrics.reaper_pass_began(ExpiryKind::Dispatch);
+    metrics.reaper_pass_over(ExpiryKind::Dispatch);
     metrics.sweeper_pass_began(SweepKind::Quotas);
     metrics.backend_request(
         "admit",
@@ -548,12 +548,12 @@ fn a_deprecated_call_is_counted_by_op() {
 }
 
 #[test]
-fn every_pass_of_a_reaper_is_counted_as_it_begins_under_the_name_of_its_kind() {
+fn every_pass_of_a_reaper_is_counted_as_it_is_over_under_the_name_of_its_kind() {
     let node = node();
     let metrics = metrics_of(node);
-    metrics.reaper_pass_began(ExpiryKind::RetryDue);
-    metrics.reaper_pass_began(ExpiryKind::RetryDue);
-    metrics.reaper_pass_began(ExpiryKind::Wait);
+    metrics.reaper_pass_over(ExpiryKind::RetryDue);
+    metrics.reaper_pass_over(ExpiryKind::RetryDue);
+    metrics.reaper_pass_over(ExpiryKind::Wait);
 
     let read = exposed(&metrics.render());
 
