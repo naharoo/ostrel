@@ -624,7 +624,7 @@ end
 -- Returns the outcome.
 local function complete_call(call, attempts, source, won, now, payload, result_size)
   local outcome = complete_branch(call, attempts, source, won, now, payload, result_size)
-  finish_call(call, outcome, won, now, payload, result_size)
+  finish_call(call, outcome, won or outcome.code == 'INCOMPLETE', now, payload, result_size)
   return outcome
 end
 

@@ -12,6 +12,8 @@ pub enum PreClaimOutcome {
     NoResponders,
     /// A group has live registrations, but none of them took the invocation.
     Overloaded,
+    /// A Broadcast whose quorum the live groups cannot reach: the call ends before any branch exists.
+    Incomplete,
 }
 
 impl PreClaimOutcome {
@@ -37,6 +39,7 @@ impl PreClaimOutcome {
         let code = match self {
             Self::NoResponders => OutcomeCode::NoResponders,
             Self::Overloaded => OutcomeCode::Overloaded,
+            Self::Incomplete => OutcomeCode::Incomplete,
         };
         Outcome {
             code: code.into(),

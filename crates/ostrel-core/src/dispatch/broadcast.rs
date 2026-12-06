@@ -3,13 +3,14 @@
 use ostrel_backend::types::{CollectRule, DispatchSpec, GroupInfo, Target, Transition};
 use ostrel_proto::identifiers::GroupName;
 
-use super::{DispatchError, DispatchableCall, Dispatched, Dispatcher};
+use super::{DispatchError, DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome};
 use crate::node_clock::instant_after;
 
 impl Dispatcher<'_> {
     /// Sends the one dispatch that makes a branch of every group of the membership `members`, read once by the
     /// caller, so that a group that registers later is not added. Where no group has a live registration the
-    /// call waits or ends like any call that finds none. Every invocation leaves its queue at the same instant:
+    /// call waits or ends like any call that finds none, and where a quorum is above the groups that have one
+    /// the call ends `INCOMPLETE` at once, since no branch could make it count. Every invocation leaves its queue at the same instant:
     /// a claim grace from now, and never before the call's wait for a responder is over.
     pub(super) async fn dispatch_broadcast(
         &self,
@@ -24,6 +25,11 @@ impl Dispatcher<'_> {
             .collect();
         if groups.is_empty() {
             return self.no_group_usable(call).await;
+        }
+        if let CollectRule::Quorum(votes) = rule
+            && usize::try_from(votes.get()).map_or(true, |votes| votes > groups.len())
+        {
+            return self.fail(call, PreClaimOutcome::Incomplete).await;
         }
         let now = self.backend_now(call)?;
         let claimable_until = instant_after(now, self.claim_grace).ok_or(

@@ -1169,6 +1169,16 @@ async fn dispatch_quorum_of(
     (fixture, dispatched)
 }
 
+/// What the dispatch sent the Backend that changes a call: dispatches and resolutions, not reads.
+fn writes(fixture: &Fixture) -> Vec<FakeCall> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Dispatch { .. } | FakeCall::Resolve(_)))
+        .collect()
+}
+
 fn incomplete_at_once(fixture: &Fixture) -> Resolve {
     Resolve {
         reason: ResolveReason::Fail {
@@ -1188,7 +1198,7 @@ async fn a_quorum_the_snapshot_cannot_reach_ends_incomplete_at_once_and_dispatch
 
     assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Incomplete));
     assert_eq!(
-        fixture.backend.take_calls(),
+        writes(&fixture),
         vec![FakeCall::Resolve(incomplete_at_once(&fixture))],
         "only the failure of the call is sent: nothing is dispatched"
     );
@@ -1234,7 +1244,7 @@ async fn a_group_with_no_live_registration_does_not_count_towards_a_quorum() {
 
     assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Incomplete));
     assert_eq!(
-        fixture.backend.take_calls(),
+        writes(&fixture),
         vec![FakeCall::Resolve(incomplete_at_once(&fixture))]
     );
 }
@@ -1268,7 +1278,7 @@ async fn with_no_live_group_a_quorum_follows_the_rule_for_a_call_that_finds_none
         "no group at all is the no-responders rule, not the unreachable quorum"
     );
     assert_eq!(
-        fixture.backend.take_calls(),
+        writes(&fixture),
         vec![FakeCall::Resolve(Resolve {
             reason: ResolveReason::Fail {
                 outcome: no_responders()
@@ -1292,7 +1302,7 @@ async fn a_quorum_the_snapshot_cannot_reach_is_not_retried_though_the_policy_ret
 
     assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Incomplete));
     assert_eq!(
-        fixture.backend.take_calls(),
+        writes(&fixture),
         vec![FakeCall::Resolve(incomplete_at_once(&fixture))]
     );
     assert_eq!(fixture.record().await.state, CallState::Completed);
