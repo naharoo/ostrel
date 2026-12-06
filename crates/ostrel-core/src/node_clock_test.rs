@@ -301,7 +301,40 @@ mod forced_refresh_that_cannot_read_backend_time {
         assert_eq!(
             backend.take_calls(),
             vec![FakeCall::Now, FakeCall::Now],
-            "the failed read is followed by another one at once"
+            "the failed read is followed by another one"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_forced_refresh_that_fails_is_tried_again_only_after_a_delay_each_time() {
+        const FAILURES: u32 = 3;
+        let remote = backend_clock();
+        let backend = Arc::new(FakeBackend::new(Arc::clone(&remote)));
+        let clock = Arc::new(NodeClock::sync(local_clock(), &*backend).await.unwrap());
+        {
+            let (clock, backend) = (Arc::clone(&clock), Arc::clone(&backend));
+            tokio::spawn(async move {
+                clock.follow(&*backend, BACKOFF_FOREVER).await;
+            });
+        }
+        tokio::task::yield_now().await;
+        backend.fail(FailingMethod::Now, FAILURES);
+        backend.take_calls();
+        let started = tokio::time::Instant::now();
+
+        let requested = forced_refresh::request();
+        while forced_refresh::refreshed() < requested {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(
+            started.elapsed(),
+            Duration::from_secs(1) * FAILURES,
+            "each failed read is followed by a second's wait"
+        );
+        assert_eq!(
+            backend.take_calls(),
+            vec![FakeCall::Now; usize::try_from(FAILURES + 1).unwrap()]
         );
     }
 
