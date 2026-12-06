@@ -25,7 +25,14 @@ use crate::stop_grace::{StopGraceEnded, give_up_stopping};
 /// How long a claimed entry stays hidden from every other reaper while the node that claimed it handles it.
 /// It bounds how long an entry waits when the node handling it dies, so it is kept well above the time any
 /// handler needs and well below the shortest call deadline an operator would set.
+///
+/// A pass handles its entries one after another, so it stops starting new ones once half of the hold has passed
+/// since its claim, by the node's monotonic clock: the entry in hand finishes well inside the hold, and the
+/// rest come due again for the next pass of any node rather than being handled by two at once.
 pub const CLAIM_TTL: Duration = Duration::from_secs(30);
+
+/// How long after its claim a pass still starts handling an entry.
+pub const HANDLING_WINDOW: Duration = Duration::from_secs(CLAIM_TTL.as_secs() / 2);
 
 /// What a reaper's handler made of one due entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,11 +63,13 @@ pub enum ReaperError {
     Backend(#[from] BackendError),
 }
 
-/// What one pass of one reaper did. Every entry it claimed was handled, except the `failed` ones.
+/// What one pass of one reaper did. Every entry it claimed was handled, except the `failed` ones and the
+/// `deferred` ones, which the claim hold brings back for another pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReaperPass {
     pub kind: ExpiryKind,
     pub claimed: usize,
+    pub deferred: usize,
     pub failed: usize,
 }
 
@@ -142,8 +151,14 @@ impl<'a> Reapers<'a> {
             .backend
             .claim_expired(kind, self.batch, CLAIM_TTL)
             .await?;
+        let claimed_at = tokio::time::Instant::now();
         let mut failed = 0;
+        let mut deferred = 0;
         for entry in &due {
+            if claimed_at.elapsed() >= HANDLING_WINDOW {
+                deferred += 1;
+                continue;
+            }
             let not_handled = async {
                 if let Err(error) = self.handle(entry).await {
                     tracing::warn!(%error, ?entry, "a due entry was not handled; it comes due again");
@@ -161,6 +176,7 @@ impl<'a> Reapers<'a> {
         Ok(ReaperPass {
             kind,
             claimed: due.len(),
+            deferred,
             failed,
         })
     }

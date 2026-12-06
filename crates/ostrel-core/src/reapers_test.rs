@@ -232,8 +232,8 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
 
 #[tokio::test(start_paused = true)]
 async fn a_pass_leaves_the_entries_it_has_no_time_left_to_handle_to_be_claimed_again() {
-    let node = Node::admitted(CallSettings::default()).await;
-    let other = new_call(CallSettings::default(), Ts::try_from(node.fixture.backend.now_micros()).expect("the test instant is valid"));
+    let node = Node::admitted(OUTLIVES_THE_LEASE).await;
+    let other = new_call(OUTLIVES_THE_LEASE, Ts::try_from(node.fixture.backend.now_micros()).expect("the test instant is valid"));
     let other_id = other.call_id;
     node.fixture
         .backend
@@ -775,6 +775,7 @@ async fn a_pass_counts_the_entry_it_could_not_handle_and_handles_the_rest() {
         ReaperPass {
             kind: ExpiryKind::CallDeadline,
             claimed: 2,
+            deferred: 0,
             failed: 1,
         },
         "one entry's transition failed; the other was handled"
