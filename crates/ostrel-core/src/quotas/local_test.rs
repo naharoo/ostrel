@@ -2112,7 +2112,40 @@ async fn a_duplicate_is_throttled_by_the_rate_that_is_spent_though_the_share_is_
         throttle_of(&answer),
         Some(throttled("per-tenant", Duration::from_millis(100)))
     );
-    assert_eq!(admits_sent(&node), 0);
+    let calls = node.backend.take_calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::DedupRecord { .. } | FakeCall::Admit(_))),
+        "a call a rate refused costs no round trip: {calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_a_rate_refuses_reads_no_record_though_the_share_has_room() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [
+        local_rate("per-tenant", "acme", 10.0, 1),
+        local_slots("per-client", "orders-app", 5),
+    ];
+    admit_call(&node, &quotas, an_idempotent_call(&node, "order-42"))
+        .await
+        .unwrap();
+    node.backend.take_calls();
+
+    let answer = admit_call(&node, &quotas, an_idempotent_call(&node, "order-42")).await;
+
+    assert_eq!(
+        throttle_of(&answer),
+        Some(throttled("per-tenant", Duration::from_millis(100)))
+    );
+    let calls = node.backend.take_calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::DedupRecord { .. } | FakeCall::Admit(_))),
+        "{calls:?}"
+    );
 }
 
 #[tokio::test]
