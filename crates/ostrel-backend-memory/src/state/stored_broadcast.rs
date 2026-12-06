@@ -272,6 +272,7 @@ impl StoredBroadcast {
                     self.admitted.clone(),
                     self.snapshot.clone(),
                     Branch::Group(group.clone()),
+                    attempt.get() - 1,
                     base.admitted_at,
                 );
                 invocations.push(branch.queue(

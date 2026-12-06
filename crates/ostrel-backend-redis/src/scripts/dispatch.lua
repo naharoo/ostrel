@@ -43,7 +43,7 @@ if mode == 'broadcast' then
   for _, name in ipairs(names) do
     local view = {id = call_id, key = call.key, op = call.op, branch = name, dispatched = true,
       current_attempt = attempt, begun = 0}
-    redis.call('HSET', call.key, branch_field(name, 'retries'), '0', branch_field(name, 'redeliveries'), '0')
+    redis.call('HSET', call.key, branch_field(name, 'retries'), string.format('%d', attempt - 1), branch_field(name, 'redeliveries'), '0')
     enqueue_invocation(view, name, attempt, queue_expires_at, now, avoid, nil)
   end
   redis.call('HSET', call.key, 'state', 'QUEUED')
