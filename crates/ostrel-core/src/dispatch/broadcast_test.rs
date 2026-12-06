@@ -8,7 +8,7 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, Clock};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::collect::Policy;
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{PolicySnapshot, policy_snapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch, RetryOn};
 
@@ -49,6 +49,7 @@ fn collect(policy: Policy, quorum: u32) -> policy_snapshot::Collect {
 
 struct Fixture {
     time: Arc<ostrel_backend::ManualClock>,
+    local: Arc<ostrel_backend::ManualClock>,
     backend: FakeBackend,
     clock: NodeClock,
     call_id: CallId,
@@ -64,7 +65,8 @@ async fn admitted_with(settings: CallSettings, tweak: impl FnOnce(&mut PolicySna
     let backend = FakeBackend::new(Arc::clone(&backend_time));
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
     synced_revisions(&backend).await;
-    let clock = NodeClock::sync(local_clock() as Arc<dyn Clock>, &backend)
+    let local = local_clock();
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
         .await
         .expect("the fake Backend answers its time");
     let mut call = new_call(settings, backend_time.now());
@@ -81,6 +83,7 @@ async fn admitted_with(settings: CallSettings, tweak: impl FnOnce(&mut PolicySna
     backend.take_calls();
     Fixture {
         time: backend_time,
+        local,
         backend,
         clock,
         call_id,
@@ -1306,4 +1309,170 @@ async fn a_quorum_the_snapshot_cannot_reach_is_not_retried_though_the_policy_ret
         vec![FakeCall::Resolve(incomplete_at_once(&fixture))]
     );
     assert_eq!(fixture.record().await.state, CallState::Completed);
+}
+
+const WAITING_QUORUM_WAIT_MICROS: i64 = 10_000_000;
+
+fn live_groups(count: usize) -> Vec<GroupInfo> {
+    ["eu", "us", "ap", "sa"]
+        .iter()
+        .take(count)
+        .map(|group| member(group, 1))
+        .collect()
+}
+
+/// A Broadcast under `QUORUM(votes)` that found no group and waits, with its `Wait` entry.
+async fn waiting_quorum(votes: u32) -> (Fixture, ExpiryId) {
+    let fixture = admitted(|policy| {
+        policy.collect = Some(collect(Policy::Quorum, votes));
+        policy.wait_for_responder_ms = 10_000;
+    })
+    .await;
+    fixture.members(Vec::new());
+    let waiting = fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast waits");
+    assert!(matches!(waiting, Dispatched::Waiting { .. }), "{waiting:?}");
+    let entry = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(fixture.call_id))
+        .expect("a waiting call has a Wait entry")
+        .0;
+    fixture.backend.take_calls();
+    (fixture, entry)
+}
+
+async fn ended_incomplete_with_no_attempt(fixture: &Fixture) {
+    let record = fixture.record().await;
+    assert_eq!(
+        (
+            record.state,
+            record
+                .outcome
+                .map(|outcome| (outcome.code(), outcome.executed(), outcome.attempts))
+        ),
+        (
+            CallState::Completed,
+            Some((OutcomeCode::Incomplete, Executed::No, 0))
+        )
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(fixture.call_id)),
+        None,
+        "the ended call has no Wait entry"
+    );
+}
+
+#[tokio::test]
+async fn a_wait_the_reaper_finds_a_quorum_the_live_groups_cannot_reach_for_ends_incomplete_at_once() {
+    for (votes, live) in [(2, 1), (3, 1), (3, 2)] {
+        let (fixture, entry) = waiting_quorum(votes).await;
+        fixture.members(live_groups(live));
+
+        let dispatched = fixture
+            .dispatcher()
+            .wait_due(&entry, fixture.call_id)
+            .await
+            .expect("the wait is handled");
+
+        assert_eq!(
+            dispatched,
+            Dispatched::Failed(PreClaimOutcome::Incomplete),
+            "a quorum of {votes} and {live} live groups"
+        );
+        assert_eq!(
+            writes(&fixture),
+            vec![FakeCall::Resolve(incomplete_at_once(&fixture))],
+            "only the failure is sent: nothing is dispatched and the wait is not rescheduled"
+        );
+        ended_incomplete_with_no_attempt(&fixture).await;
+    }
+}
+
+#[tokio::test]
+async fn a_wake_that_finds_a_quorum_the_live_groups_cannot_reach_for_ends_the_waiting_call_incomplete_at_once()
+ {
+    for (votes, live) in [(2, 1), (3, 1), (3, 2)] {
+        let (fixture, _entry) = waiting_quorum(votes).await;
+        fixture.members(live_groups(live));
+
+        let woken = fixture
+            .dispatcher()
+            .dispatch_waiting(&op(CREATE))
+            .await
+            .expect("the wake goes on");
+
+        assert_eq!(
+            woken,
+            vec![Dispatched::Failed(PreClaimOutcome::Incomplete)],
+            "a quorum of {votes} and {live} live groups"
+        );
+        ended_incomplete_with_no_attempt(&fixture).await;
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_quorum_with_no_live_group_keeps_waiting() {
+    let (fixture, entry) = waiting_quorum(3).await;
+    let until = Ts::try_from(fixture.admitted_at().await + WAITING_QUORUM_WAIT_MICROS)
+        .expect("a valid instant");
+
+    let dispatched = fixture
+        .dispatcher()
+        .wait_due(&entry, fixture.call_id)
+        .await
+        .expect("the wait is handled");
+
+    assert_eq!(dispatched, Dispatched::Waiting { until });
+    assert_eq!(fixture.record().await.state, CallState::Waiting);
+    assert!(
+        fixture
+            .backend
+            .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(fixture.call_id))
+            .is_some(),
+        "the wait is still scheduled"
+    );
+}
+
+#[tokio::test]
+async fn a_failure_the_backend_answers_stale_leaves_the_waiting_call_rescheduled() {
+    let (fixture, entry) = waiting_quorum(3).await;
+    fixture.members(live_groups(1));
+    fixture.local.advance(Duration::from_secs(31)).unwrap();
+    let until = Ts::try_from(fixture.admitted_at().await + WAITING_QUORUM_WAIT_MICROS)
+        .expect("a valid instant");
+    let now = Ts::try_from(fixture.time.now().unix_micros()).expect("a valid instant");
+    let recheck_at = until.min(
+        Ts::try_from(
+            now.unix_micros()
+                + i64::try_from(config().housekeeping.wait_recheck_interval.as_duration().as_micros())
+                    .expect("a small duration"),
+        )
+        .expect("a valid instant"),
+    );
+
+    let dispatched = fixture
+        .dispatcher()
+        .wait_due(&entry, fixture.call_id)
+        .await
+        .expect("the wait is handled");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Waiting { until },
+        "the node's clock is past the deadline and the Backend's is not: nothing ends"
+    );
+    assert_eq!(
+        fixture.backend.take_calls().last(),
+        Some(&FakeCall::Wait {
+            call_id: fixture.call_id,
+            until,
+            recheck_at: Some(recheck_at),
+        })
+    );
+    assert_eq!(fixture.record().await.state, CallState::Waiting);
 }
