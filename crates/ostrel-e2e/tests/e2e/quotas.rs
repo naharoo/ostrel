@@ -26,6 +26,11 @@ const CALL_TIMEOUT: Duration = Duration::from_mins(30);
 const TOKEN: Duration = Duration::from_secs(1000);
 const SLOW_RATE: f64 = 0.001;
 const WHOLE: Duration = TOKEN;
+/// How far the clock goes to leave a throttled call a hundred seconds to wait, and what is left of the token.
+const EARLY: Duration = Duration::from_mins(15);
+const REST: Duration = Duration::from_secs(100);
+/// How far the clock goes to leave a quota's state with a minute before it could not throttle any more.
+const NEARLY: Duration = Duration::from_secs(940);
 /// The interval of a node's share of the local quota: a rate of 0.01 a second between two nodes.
 const LOCAL_SHARE: Duration = Duration::from_secs(200);
 /// The nodes read the manual clock as an offset on their own time, which flows while a scenario runs, so a
@@ -191,10 +196,9 @@ async fn a_retry_after_that_is_honoured_is_admitted_and_before_it_is_over_the_ca
     let first = ended(&caller, moved("h0")?, WHOLE).await?;
     let spent = ended(&caller, moved("h1")?, WHOLE).await?;
 
-    let early = Duration::from_secs(900);
-    cluster.advance_clock(early).await?;
-    let before_it_is_over = ended(&caller, moved("h2")?, TOKEN - early).await?;
-    cluster.advance_clock(TOKEN - early).await?;
+    cluster.advance_clock(EARLY).await?;
+    let before_it_is_over = ended(&caller, moved("h2")?, REST).await?;
+    cluster.advance_clock(REST).await?;
     let when_it_is_over = ended(&caller, moved("h3")?, WHOLE).await?;
 
     assert_eq!(first, ok());
@@ -431,7 +435,7 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
     ended(&caller, moved("s0")?, WHOLE).await?;
     let held = cluster.redis.keys("*quota:rate:*").await?;
 
-    cluster.advance_clock(TOKEN - SLACK).await?;
+    cluster.advance_clock(NEARLY).await?;
     cluster.until_sweeps_passed().await?;
     let still_throttling = cluster.redis.keys("*quota:rate:*").await?;
     cluster.advance_clock(SLACK * 2).await?;
