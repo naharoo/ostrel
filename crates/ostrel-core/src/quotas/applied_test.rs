@@ -258,13 +258,13 @@ fn only_the_exact_quotas_go_to_the_backend_each_under_the_hash_of_its_name_and_k
         vec![
             QuotaCheck::Rate {
                 name: "exact-rate".to_owned(),
-                key_hash: quota_key_hash("exact-rate", "acme"),
+                key_hash: quota_key_hash("c10:exact-rate", "acme"),
                 rate_per_second: 4.0,
                 burst: 8,
             },
             QuotaCheck::Concurrency {
                 name: "exact-slots".to_owned(),
-                key_hash: quota_key_hash("acme.orders.v1.Orders/Create\0exact-slots", "orders-app"),
+                key_hash: quota_key_hash("o28:acme.orders.v1.Orders/Create11:exact-slots", "orders-app"),
                 max_in_flight: 3,
             },
         ]
@@ -363,7 +363,83 @@ fn an_ops_own_quota_is_counted_under_its_op_and_a_cluster_quota_is_shared_by_its
     );
     assert_eq!(
         shared_create,
-        vec![quota_key_hash("per-sku", "orders-app")],
-        "a cluster quota is counted under its name and key as before"
+        vec![quota_key_hash("c7:per-sku", "orders-app")],
+        "a cluster quota is counted under a cluster domain, its name and its key"
     );
+}
+
+mod hash_domains {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const OPS: [&str; 2] = [
+        "acme.orders.v1.Orders/Create",
+        "acme.orders.v1.Orders/Reporting",
+    ];
+
+    fn piece() -> impl Strategy<Value = String> {
+        proptest::collection::vec(prop_oneof![Just('a'), Just('o'), Just('c'), Just('1'), Just(':'), Just('\0')], 0..5)
+            .prop_map(|chars| chars.into_iter().collect())
+    }
+
+    /// A name or key, or one that spells out how the other domain writes an op's name.
+    fn text() -> impl Strategy<Value = String> {
+        prop_oneof![
+            piece(),
+            (0..OPS.len(), piece()).prop_map(|(op, rest)| format!("{}\0{rest}", OPS[op])),
+            (0..OPS.len(), piece()).prop_map(|(op, rest)| format!("o{}:{}{rest}", OPS[op].len(), OPS[op])),
+        ]
+    }
+
+    fn quota() -> impl Strategy<Value = (Option<usize>, String, String)> {
+        (proptest::option::of(0..OPS.len()), text(), text())
+    }
+
+    fn applied((owner, name, key): &(Option<usize>, String, String)) -> AppliedQuota {
+        AppliedQuota {
+            name: name.clone(),
+            owner: owner.map(|index| op(OPS[index])),
+            key: key.clone(),
+            terms: QuotaTerms::Rate {
+                rate_per_second: 4.0,
+                burst: 8,
+            },
+            enforcement: Enforcement::Exact,
+        }
+    }
+
+    /// The quota that spells the same bytes the other domain would: an op's own quota as a cluster quota named
+    /// after its op, and the other way round.
+    fn lookalike((owner, name, key): &(Option<usize>, String, String)) -> (Option<usize>, String, String) {
+        match owner {
+            Some(index) => (None, format!("{}\0{name}", OPS[*index]), key.clone()),
+            None => OPS
+                .iter()
+                .position(|op| name.starts_with(&format!("{op}\0")))
+                .map_or_else(
+                    || (None, name.clone(), format!("{key}\0")),
+                    |index| (Some(index), name[OPS[index].len() + 1..].to_owned(), key.clone()),
+                ),
+        }
+    }
+
+    fn pair() -> impl Strategy<Value = ((Option<usize>, String, String), (Option<usize>, String, String))> {
+        prop_oneof![
+            (quota(), quota()),
+            quota().prop_map(|a| {
+                let b = lookalike(&a);
+                (a, b)
+            }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(20_000))]
+
+        #[test]
+        fn distinct_owners_names_and_keys_never_share_a_counter((a, b) in pair()) {
+            prop_assert_eq!(a == b, applied(&a).key_hash() == applied(&b).key_hash());
+        }
+    }
 }

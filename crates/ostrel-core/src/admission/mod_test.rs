@@ -2156,7 +2156,7 @@ async fn an_op_with_quotas_is_served_and_its_quotas_go_to_the_backend_keyed_by_t
             ostrel_backend::types::QuotaCheck::Rate {
                 name: "per-sku".to_owned(),
                 key_hash: ostrel_backend::types::quota_key_hash(
-                    "acme.orders.v1.Orders/Metered\0per-sku",
+                    "o29:acme.orders.v1.Orders/Metered7:per-sku",
                     "A-1"
                 ),
                 rate_per_second: 2.0,

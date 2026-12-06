@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6615b5ce43f3ac3707ba98f698c41dcd53fdfdb06c8b2f0f4c24a61f48a9d06e # shrinks to (a, b) = ((Some(0), "", ""), (None, "acme.orders.v1.Orders/Create\0", ""))
