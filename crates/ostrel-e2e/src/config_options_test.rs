@@ -975,3 +975,59 @@ fn a_cluster_cannot_retry_throttled_calls_beside_a_retry_of_its_own() {
         Err(OptionsError::RetryThrottledBesideARetry)
     );
 }
+
+#[test]
+fn the_progress_interval_a_scenario_sets_is_the_op_policy_default_progress_interval() {
+    let options = ConfigOptions {
+        progress_interval: Some(Duration::from_mins(1)),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(
+        policy.progress_interval,
+        Some(ConfigDuration::from_secs(60))
+    );
+}
+
+#[test]
+fn no_progress_interval_leaves_the_policy_default_of_the_config() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.progress_interval, None);
+}
+
+#[test]
+fn a_progress_interval_beside_an_attempt_timeout_keeps_both() {
+    let options = ConfigOptions {
+        progress_interval: Some(Duration::from_mins(1)),
+        attempt_timeout: Some(Duration::from_mins(2)),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(
+        policy.progress_interval,
+        Some(ConfigDuration::from_secs(60))
+    );
+    assert_eq!(policy.attempt_timeout, Some(ConfigDuration::from_secs(120)));
+}
+
+#[test]
+fn a_progress_interval_that_is_no_time_at_all_is_refused() {
+    let options = ConfigOptions {
+        progress_interval: Some(Duration::ZERO),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroInterval {
+            name: "progress_interval"
+        })
+    );
+}
