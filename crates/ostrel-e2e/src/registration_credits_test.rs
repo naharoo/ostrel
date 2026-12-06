@@ -48,50 +48,117 @@ fn a_key_of_another_set_names_no_registration() {
 
 #[test]
 fn credits_are_read_from_what_hget_printed() {
-    assert_eq!(parse_credits("3\n"), Some(3));
-    assert_eq!(parse_credits("0\n"), Some(0));
-    assert_eq!(parse_credits("12"), Some(12));
+    assert_eq!(parse_number("3\n"), Some(3));
+    assert_eq!(parse_number("0\n"), Some(0));
+    assert_eq!(parse_number("12"), Some(12));
 }
 
 #[test]
 fn a_registration_that_is_gone_prints_nothing_and_has_no_credits() {
-    assert_eq!(parse_credits(""), None);
-    assert_eq!(parse_credits("\n"), None);
+    assert_eq!(parse_number(""), None);
+    assert_eq!(parse_number("\n"), None);
 }
 
 #[test]
 fn something_that_is_not_a_number_has_no_credits() {
-    assert_eq!(parse_credits("(nil)\n"), None);
+    assert_eq!(parse_number("(nil)\n"), None);
+}
+
+fn live(credits: u64) -> Registration {
+    Registration {
+        credits,
+        expires_at: 2_000,
+    }
+}
+
+fn lapsed(credits: u64) -> Registration {
+    Registration {
+        credits,
+        expires_at: 1_000,
+    }
+}
+
+#[test]
+fn a_registration_is_live_until_the_instant_its_lease_ends() {
+    assert!(live(0).is_live_at(1_999));
+    assert!(!live(0).is_live_at(2_000), "the lease ends at its instant");
+    assert!(!live(0).is_live_at(2_001));
 }
 
 #[test]
 fn the_registrations_that_advertise_a_credit_are_counted() {
-    assert_eq!(count_advertising(&[1, 0, 3]), 2);
-    assert_eq!(count_advertising(&[1, 1]), 2);
+    assert_eq!(count_advertising(&[live(1), live(0), live(3)], 1_500), 2);
+    assert_eq!(count_advertising(&[live(1), live(1)], 1_500), 2);
 }
 
 #[test]
 fn registrations_without_credit_and_no_registration_count_none() {
-    assert_eq!(count_advertising(&[0, 0]), 0);
-    assert_eq!(count_advertising(&[]), 0);
+    assert_eq!(count_advertising(&[live(0), live(0)], 1_500), 0);
+    assert_eq!(count_advertising(&[], 1_500), 0);
+}
+
+#[test]
+fn a_lapsed_registration_advertises_nothing() {
+    assert_eq!(count_advertising(&[lapsed(5), live(0)], 1_500), 0);
+    assert_eq!(count_advertising(&[lapsed(5), live(2)], 1_500), 1);
 }
 
 #[test]
 fn the_wait_is_over_once_the_registrations_are_listed_and_one_advertises_a_credit() {
-    assert!(served(&[0, 1], 2));
-    assert!(served(&[1], 1));
-    assert!(served(&[2, 0, 1], 2));
+    assert!(served(&[live(0), live(1)], 2, 1_500));
+    assert!(served(&[live(1)], 1, 1_500));
+    assert!(served(&[live(2), live(0), live(1)], 2, 1_500));
 }
 
 #[test]
 fn the_wait_goes_on_while_a_registration_is_not_listed_or_none_advertises_a_credit() {
     assert!(
-        !served(&[1], 2),
+        !served(&[live(1)], 2, 1_500),
         "the second registration is not listed yet"
     );
     assert!(
-        !served(&[0, 0], 2),
+        !served(&[live(0), live(0)], 2, 1_500),
         "both are listed and neither advertises"
     );
-    assert!(!served(&[], 1));
+    assert!(!served(&[], 1, 1_500));
+}
+
+#[test]
+fn a_lapsed_registration_is_not_one_of_the_listed() {
+    assert!(
+        !served(&[lapsed(1), live(1)], 2, 1_500),
+        "only one registration is live"
+    );
+    assert!(
+        !served(&[lapsed(1), live(0)], 1, 1_500),
+        "the only credit is advertised by a lapsed registration"
+    );
+    assert!(served(&[lapsed(0), live(1)], 1, 1_500));
+}
+
+#[test]
+fn the_leases_are_renewed_once_every_listed_registration_ends_at_or_after_the_floor() {
+    let ending = |expires_at| Registration {
+        credits: 0,
+        expires_at,
+    };
+    assert!(renewed(&[ending(5_000), ending(5_001)], 5_000, 2));
+    assert!(!renewed(&[ending(5_000), ending(4_999)], 5_000, 2));
+    assert!(!renewed(&[ending(5_000)], 5_000, 2), "one is not listed");
+    assert!(!renewed(&[], 5_000, 1));
+    assert!(renewed(&[], 5_000, 0));
+}
+
+#[test]
+fn the_time_of_redis_is_read_from_its_seconds_and_microseconds() {
+    assert_eq!(parse_time("1780000000\n123456\n"), Some(1_780_000_000_123_456));
+    assert_eq!(parse_time("5\n7"), Some(5_000_007));
+}
+
+#[test]
+fn something_that_is_not_the_time_of_redis_is_refused() {
+    assert_eq!(parse_time(""), None);
+    assert_eq!(parse_time("5\n"), None);
+    assert_eq!(parse_time("five\n7\n"), None);
+    assert_eq!(parse_time("5\n1000000\n"), None, "a second holds under a million microseconds");
 }
