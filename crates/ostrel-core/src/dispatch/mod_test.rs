@@ -1103,4 +1103,111 @@ mod retries {
             FakeCall::Dispatch { spec, .. } if spec.avoid_session.is_some()
         )));
     }
+
+    /// Two parties that dispatch the same attempt of a call, the second one deciding on what it read before the
+    /// first one acted.
+    #[tokio::test]
+    async fn a_failer_that_read_the_call_before_another_retried_it_leaves_the_retry_alone() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(3, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        let read_before = node.call().await;
+        node.dispatcher()
+            .dispatch(&read_before)
+            .await
+            .expect("the first party retries the call");
+        let waiting = node.retry_entry();
+        fixture.backend.take_calls();
+
+        let dispatched = node
+            .dispatcher()
+            .dispatch(&read_before)
+            .await
+            .expect("the second party finds the call moved on");
+
+        assert_eq!(dispatched, Dispatched::Stale);
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Backoff),
+            "the call still waits for its retry"
+        );
+        assert_eq!(node.retry_entry(), waiting);
+        let record = fixture.record().await;
+        assert_eq!(record.branches[0].retries, 1, "one retry was made, not two");
+        assert_eq!(
+            record.branches[0].current_attempt,
+            AttemptNumber::try_from(2).expect("attempt 2 is a number")
+        );
+        assert!(
+            !fixture
+                .backend
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, FakeCall::Resolve(_))),
+            "a party that read an attempt that is not the current one sends nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failer_that_read_the_call_before_it_was_queued_does_not_end_it() {
+        let fixture = CallFixture::admitted_with(LONG, |_policy| {}).await;
+        let node = node(&fixture).await;
+        let read_before = node.call().await;
+        fixture.backend.set_members(&create(), eu(4));
+        node.dispatcher()
+            .dispatch(&read_before)
+            .await
+            .expect("the first party queues the call");
+        fixture.backend.set_members(&create(), Vec::new());
+
+        let dispatched = node
+            .dispatcher()
+            .dispatch(&read_before)
+            .await
+            .expect("the second party finds the call moved on");
+
+        assert_eq!(dispatched, Dispatched::Stale);
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Queued)
+        );
+    }
+
+    #[tokio::test]
+    async fn two_reapers_of_one_retry_that_find_no_group_make_one_retry() {
+        let fixture = CallFixture::admitted_with(LONG, retrying(4, &[RetryOn::NoResponders])).await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        let read_before = node.call().await;
+        node.dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the first reaper retries again");
+
+        let dispatched = node
+            .dispatcher()
+            .dispatch(&read_before)
+            .await
+            .expect("the second reaper finds the call moved on");
+
+        assert_eq!(dispatched, Dispatched::Stale);
+        let record = fixture.record().await;
+        assert_eq!(
+            record.branches[0].retries, 2,
+            "two retries, one per attempt"
+        );
+        assert_eq!(
+            record.branches[0].current_attempt,
+            AttemptNumber::try_from(3).expect("attempt 3 is a number")
+        );
+    }
 }
