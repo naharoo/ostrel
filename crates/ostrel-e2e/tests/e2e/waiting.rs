@@ -8,23 +8,24 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
-use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallHeader, CallState as WireState, Executed as WireExecuted, InvokeClientFrame,
+    CallHeader, CallState as WireState, Executed as WireExecuted, Final, InvokeClientFrame,
     InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
 };
 use ostrel_testkit::example_contract::{Orders, pb};
 use prost::Message as _;
 
 use crate::support::{
-    LEASE_TTL, LONGEST_CALL, Test, accepted_call_id, cluster_with, final_of, options, outcome_of,
-    recorded, triple,
+    LEASE_TTL, LONGEST_CALL, Test, accepted_call_id, accepted_frame, cancel_frame, cluster_with,
+    final_of, options, outcome_of, recorded, triple, watching_reapers, written,
 };
 
 /// How long a call waits for a responder, in a cluster of this module.
@@ -35,6 +36,12 @@ const UNDER_THE_WAIT: Duration = Duration::from_mins(9);
 const PAST_THE_WAIT: Duration = Duration::from_mins(2);
 
 fn waiting(nodes: usize) -> ClusterOptions {
+    waiting_rechecking_every(nodes, None)
+}
+
+/// A cluster of this module whose `Wait` entries come due at the end of the wait, or at the recheck interval
+/// where one is given and is shorter.
+fn waiting_rechecking_every(nodes: usize, recheck: Option<Duration>) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
@@ -47,6 +54,7 @@ fn waiting(nodes: usize) -> ClusterOptions {
         },
         timing: Timing {
             lease_ttl: LEASE_TTL,
+            wait_recheck_interval: recheck,
             ..Timing::default()
         },
         ..options(nodes)
@@ -117,6 +125,14 @@ async fn create(
     raw_call(cluster, node, header).await
 }
 
+/// The `Final` frame of `stream`, which must come within [`GRACE`]: a call that waits for the real end of its
+/// wait is minutes away from it.
+async fn ending<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<Final, Box<dyn Error>> {
+    Ok(bounded("the call ending", GRACE, final_of(stream)).await??)
+}
+
 async fn until_in(
     cluster: &Cluster,
     node: usize,
@@ -131,14 +147,14 @@ async fn until_in(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_responder_that_registers_while_an_at_most_once_call_waits_is_given_the_call_and_it_ends_ok()
+async fn a_responder_that_registers_while_an_at_most_once_call_waits_is_given_the_call_by_its_registration_and_not_by_a_recheck()
 -> Test {
-    let cluster = cluster_with(waiting(2)).await?;
+    let cluster = cluster_with(waiting_rechecking_every(2, Some(WAIT))).await?;
     let mut call = move_order(&cluster, 0, "moved-1", LONGEST_CALL).await?;
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
     let _responder = cluster.responder(1, "warehouse", 1)?;
-    let ended = final_of(&mut call.stream).await?;
+    let ended = ending(&mut call.stream).await?;
 
     assert_eq!(
         triple(ended.outcome.as_ref().ok_or("no outcome")?),
@@ -150,14 +166,15 @@ async fn a_responder_that_registers_while_an_at_most_once_call_waits_is_given_th
 #[tokio::test(flavor = "multi_thread")]
 async fn an_at_most_once_call_no_responder_registers_for_ends_no_responders_at_the_end_of_its_wait_and_not_before()
 -> Test {
-    let cluster = cluster_with(waiting(1)).await?;
+    let cluster = cluster_with(watching_reapers(waiting(1))).await?;
     let mut call = move_order(&cluster, 0, "moved-2", LONGEST_CALL).await?;
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
     cluster.advance_clock(UNDER_THE_WAIT).await?;
+    cluster.until_reapers_passed(ExpiryKind::Wait).await?;
     let before = recorded(&cluster, 0, call.call_id).await?.state();
     cluster.advance_clock(PAST_THE_WAIT).await?;
-    let ended = final_of(&mut call.stream).await?;
+    let ended = ending(&mut call.stream).await?;
 
     assert_eq!(before, WireState::Waiting);
     assert_eq!(
@@ -223,7 +240,7 @@ async fn an_at_least_once_call_waits_queued_and_is_claimed_by_a_responder_that_r
     until_in(&cluster, 0, call.call_id, WireState::Queued).await?;
 
     let _responder = cluster.responder(1, "warehouse", 1)?;
-    let ended = final_of(&mut call.stream).await?;
+    let ended = ending(&mut call.stream).await?;
 
     assert_eq!(
         triple(ended.outcome.as_ref().ok_or("no outcome")?),
@@ -241,7 +258,7 @@ async fn an_at_least_once_call_no_responder_claims_ends_no_responders_at_the_end
     until_in(&cluster, 0, call.call_id, WireState::Queued).await?;
 
     cluster.advance_clock(WAIT + PAST_THE_WAIT).await?;
-    let ended = final_of(&mut call.stream).await?;
+    let ended = ending(&mut call.stream).await?;
 
     assert_eq!(
         triple(ended.outcome.as_ref().ok_or("no outcome")?),
@@ -262,11 +279,118 @@ async fn the_deadline_outranks_the_wait_of_a_call() -> Test {
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
     cluster.advance_clock(Duration::from_mins(6)).await?;
-    let ended = final_of(&mut call.stream).await?;
+    let ended = ending(&mut call.stream).await?;
 
     assert_eq!(
         triple(ended.outcome.as_ref().ok_or("no outcome")?),
         (WireCode::DeadlineExceeded, WireExecuted::No, "")
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_of_an_at_most_once_call_that_waits_ends_it_cancelled_nothing_executed_and_the_end_of_its_wait_changes_nothing()
+-> Test {
+    let cluster = cluster_with(watching_reapers(waiting(1))).await?;
+    let mut call = move_order(&cluster, 0, "moved-6", LONGEST_CALL).await?;
+    until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
+
+    call.stream.send(cancel_frame("changed my mind")).await?;
+    let ended = ending(&mut call.stream).await?;
+    cluster.advance_clock(WAIT + PAST_THE_WAIT).await?;
+    cluster.until_reapers_passed(ExpiryKind::Wait).await?;
+
+    let outcome = ended.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(triple(outcome), (WireCode::Cancelled, WireExecuted::No, ""));
+    assert_eq!(outcome.attempts, 0, "the call never left the wait");
+    let status = recorded(&cluster, 0, call.call_id).await?;
+    assert_eq!(status.state(), WireState::Completed);
+    let kept = outcome_of(&status)?;
+    assert_eq!(triple(kept), (WireCode::Cancelled, WireExecuted::No, ""));
+    assert_eq!(kept.attempts, 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_of_an_at_least_once_call_that_waits_queued_ends_it_cancelled_nothing_executed_and_the_end_of_its_wait_changes_nothing()
+-> Test {
+    let cluster = cluster_with(watching_reapers(waiting(1))).await?;
+    let order = Behaviour::Answer.order_id("queued-cancelled");
+    let mut call = create(&cluster, 0, &order, LONGEST_CALL).await?;
+    until_in(&cluster, 0, call.call_id, WireState::Queued).await?;
+
+    call.stream.send(cancel_frame("changed my mind")).await?;
+    let ended = ending(&mut call.stream).await?;
+    cluster.advance_clock(WAIT + PAST_THE_WAIT).await?;
+    cluster.until_reapers_passed(ExpiryKind::Queue).await?;
+
+    let outcome = ended.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(triple(outcome), (WireCode::Cancelled, WireExecuted::No, ""));
+    let status = recorded(&cluster, 0, call.call_id).await?;
+    assert_eq!(status.state(), WireState::Completed);
+    let kept = outcome_of(&status)?;
+    assert_eq!(triple(kept), (WireCode::Cancelled, WireExecuted::No, ""));
+    assert_eq!(
+        (outcome.attempts, kept.attempts),
+        (1, 1),
+        "the queued call was counted as its first attempt"
+    );
+    Ok(())
+}
+
+/// An `Orders/Reserve` of `reservation_id`, delivered at most once and idempotent on the reservation id.
+fn reserve_header(reservation_id: &str, timeout: Duration) -> Result<CallHeader, Box<dyn Error>> {
+    let request = pb::ReserveRequest {
+        reservation_id: Some(reservation_id.to_owned()),
+        sku: "A-1".to_owned(),
+    };
+    Ok(CallHeader {
+        timeout: Some(prost_types::Duration::try_from(timeout)?),
+        type_name: "acme.orders.v1.ReserveRequest".to_owned(),
+        ..call_header(Orders::RESERVE, request.encode_to_vec())
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_of_an_at_most_once_call_that_waits_attaches_and_one_registration_serves_both()
+-> Test {
+    let cluster = cluster_with(waiting_rechecking_every(2, Some(WAIT))).await?;
+    let first = raw_call(&cluster, 0, reserve_header("r-1", LONGEST_CALL)?).await?;
+    until_in(&cluster, 0, first.call_id, WireState::Waiting).await?;
+    let calls_before = written(&cluster).await?.call_keys;
+    let client = cluster.raw_client(1).await?;
+    let mut second = client.invoke();
+
+    second
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Header(reserve_header(
+                "r-1",
+                LONGEST_CALL,
+            )?)),
+        })
+        .await?;
+    let duplicate = accepted_frame(&mut second).await?;
+    let calls_after = written(&cluster).await?.call_keys;
+    let still_waiting = recorded(&cluster, 0, first.call_id).await?.state();
+    let _responder = cluster.responder(1, "warehouse", 1)?;
+    let mut first = first;
+    let first_final = ending(&mut first.stream).await?;
+    let second_final = ending(&mut second).await?;
+
+    assert!(duplicate.attached);
+    assert_eq!(duplicate.call_id, first.call_id.to_string());
+    assert_eq!(calls_after, calls_before, "the duplicate wrote no call");
+    assert_eq!(still_waiting, WireState::Waiting);
+    for done in [&first_final, &second_final] {
+        let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+        assert_eq!(
+            (triple(outcome), outcome.attempts, outcome.call_id.as_str()),
+            (
+                (WireCode::Ok, WireExecuted::Yes, ""),
+                1,
+                duplicate.call_id.as_str()
+            )
+        );
+    }
     Ok(())
 }
