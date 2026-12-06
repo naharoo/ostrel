@@ -1834,7 +1834,7 @@ fn a_key_holds_a_bounded_number_of_entries_behind_one_arrival_that_stays_unsettl
         kept.push(now);
     }
 
-    assert_eq!(ledger.rate_entries(key), 3);
+    assert_eq!(ledger.rate_entries(key), 2);
     let interval = rate_terms(1_000.0, 1_000).interval_micros();
     let reference = Reference {
         interval,
@@ -1879,7 +1879,7 @@ fn settling_the_arrival_that_stayed_unsettled_folds_the_key_to_one_entry() {
         reserve(&mut ledger, &demand, call, at(1_000 * SECOND + arrival)).unwrap();
         ledger.settle(call);
     }
-    assert_eq!(ledger.rate_entries(key), 3);
+    assert_eq!(ledger.rate_entries(key), 2);
 
     ledger.settle(unsettled);
 

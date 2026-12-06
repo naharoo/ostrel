@@ -61,50 +61,119 @@ pub struct Refusal {
     pub retry_after: Duration,
 }
 
-/// One call's arrival at a rate key. The key's arrival time is the arrivals folded in order, so giving one back
-/// leaves the time the others alone make.
+/// One call's arrival at a rate key, still awaiting the answer that settles or gives it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RateArrival {
     call_id: CallId,
     at_micros: i64,
     interval_micros: i64,
-    settled: bool,
 }
 
+/// What a run of settled arrivals does to a key's arrival time `t`: `max(t + carry, floor)`. Arrivals fold in
+/// order, and the fold of two such runs is again such a run, so settled arrivals take one entry between the
+/// unsettled ones, wherever they sit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SettledRun {
+    carry: i64,
+    floor: i64,
+}
+
+impl SettledRun {
+    fn of(arrival: &RateArrival) -> Self {
+        Self {
+            carry: arrival.interval_micros,
+            floor: arrival.at_micros.saturating_add(arrival.interval_micros),
+        }
+    }
+
+    fn then(self, next: Self) -> Self {
+        Self {
+            carry: self.carry.saturating_add(next.carry),
+            floor: self.floor.saturating_add(next.carry).max(next.floor),
+        }
+    }
+
+    fn apply(self, tat: Option<i64>) -> i64 {
+        tat.map_or(self.floor, |tat| {
+            tat.saturating_add(self.carry).max(self.floor)
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RateEntry {
+    Settled(SettledRun),
+    Unsettled(RateArrival),
+}
+
+/// The arrivals of a rate key in time order, the settled ones folded into runs: the key holds one entry per
+/// unsettled arrival and at most one more between each, however long an arrival stays unsettled.
 #[derive(Debug, Default)]
 struct RateKey {
-    settled_tat: Option<i64>,
-    arrivals: Vec<RateArrival>,
+    entries: Vec<RateEntry>,
 }
 
 impl RateKey {
     fn tat(&self) -> Option<i64> {
-        self.arrivals.iter().fold(self.settled_tat, |tat, arrival| {
-            Some(
-                tat.map_or(arrival.at_micros, |tat| tat.max(arrival.at_micros))
-                    + arrival.interval_micros,
-            )
+        self.entries.iter().fold(None, |tat, entry| {
+            Some(match entry {
+                RateEntry::Settled(run) => run.apply(tat),
+                RateEntry::Unsettled(arrival) => SettledRun::of(arrival).apply(tat),
+            })
         })
     }
 
     fn holds(&self, call_id: CallId) -> bool {
-        self.arrivals
-            .iter()
-            .any(|arrival| arrival.call_id == call_id)
+        self.entries.iter().any(
+            |entry| matches!(entry, RateEntry::Unsettled(arrival) if arrival.call_id == call_id),
+        )
     }
 
-    fn fold_settled_prefix(&mut self) {
-        let settled = self
-            .arrivals
-            .iter()
-            .take_while(|arrival| arrival.settled)
-            .count();
-        if settled > 0 {
-            let folded = RateKey {
-                settled_tat: self.settled_tat,
-                arrivals: self.arrivals.drain(..settled).collect(),
-            };
-            self.settled_tat = folded.tat();
+    fn position(&self, call_id: CallId) -> Option<usize> {
+        self.entries.iter().position(
+            |entry| matches!(entry, RateEntry::Unsettled(arrival) if arrival.call_id == call_id),
+        )
+    }
+
+    fn settle(&mut self, call_id: CallId) {
+        let Some(index) = self.position(call_id) else {
+            return;
+        };
+        if let RateEntry::Unsettled(arrival) = &self.entries[index] {
+            self.entries[index] = RateEntry::Settled(SettledRun::of(arrival));
+        }
+        self.merge_runs();
+    }
+
+    fn give_back(&mut self, call_id: CallId) {
+        if let Some(index) = self.position(call_id) {
+            self.entries.remove(index);
+            self.merge_runs();
+        }
+    }
+
+    fn merge_runs(&mut self) {
+        let mut merged: Vec<RateEntry> = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.drain(..) {
+            match (merged.last_mut(), entry) {
+                (Some(RateEntry::Settled(before)), RateEntry::Settled(run)) => {
+                    *before = before.then(run);
+                }
+                (_, entry) => merged.push(entry),
+            }
+        }
+        self.entries = merged;
+    }
+
+    fn entries(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn is_passed(&self, now: i64) -> bool {
+        match self.entries.as_slice() {
+            [] => true,
+            [RateEntry::Settled(run)] => run.floor <= now,
+            _ => false,
         }
     }
 }
@@ -133,6 +202,9 @@ pub struct LocalLedger {
     rates: HashMap<[u8; 32], RateKey>,
     slots: HashMap<[u8; 32], BTreeMap<CallId, Slot>>,
     pending: HashMap<CallId, Pending>,
+    /// The last holder a prune of each key read, where the next prune of the key goes on. A cursor lives as
+    /// long as its key has holders.
+    prune_cursors: HashMap<[u8; 32], CallId>,
     /// The latest arrival the ledger has seen. A call that arrives earlier is decided as arriving then, so
     /// arrivals are in time order whatever order the node's tasks reach the ledger in, and a key whose arrival
     /// time has passed can be forgotten.
@@ -169,7 +241,6 @@ impl LocalLedger {
                                 call_id,
                                 at_micros: now.unix_micros(),
                                 interval_micros: terms.interval_micros(),
-                                settled: false,
                             },
                         )),
                         RateDecision::Denied { retry_after } => {
@@ -209,8 +280,8 @@ impl LocalLedger {
             self.rates
                 .entry(key_hash)
                 .or_default()
-                .arrivals
-                .push(arrival);
+                .entries
+                .push(RateEntry::Unsettled(arrival));
         }
         for key_hash in slots {
             entry.slots.push(key_hash);
@@ -242,8 +313,7 @@ impl LocalLedger {
         if let Some(pending) = self.pending.remove(&call_id) {
             for key_hash in &pending.rates {
                 if let Some(key) = self.rates.get_mut(key_hash) {
-                    key.arrivals.retain(|arrival| arrival.call_id != call_id);
-                    key.fold_settled_prefix();
+                    key.give_back(call_id);
                 }
             }
             self.drop_taken_slots(call_id, &pending);
@@ -256,6 +326,33 @@ impl LocalLedger {
             self.settle_rates(call_id, &pending);
             self.drop_taken_slots(call_id, &pending);
         }
+    }
+
+    /// How many entries a rate key holds.
+    #[cfg(test)]
+    pub(crate) fn rate_entries(&self, key_hash: [u8; 32]) -> usize {
+        self.rates.get(&key_hash).map_or(0, RateKey::entries)
+    }
+
+    /// Where the next prune of the key goes on, if a prune of it stopped short.
+    pub fn prune_cursor(&self, key_hash: [u8; 32]) -> Option<CallId> {
+        self.prune_cursors.get(&key_hash).copied()
+    }
+
+    /// Records the last holder a prune of the key read, unless the key has no holders.
+    pub fn set_prune_cursor(&mut self, key_hash: [u8; 32], last: CallId) {
+        if self.slots.contains_key(&key_hash) {
+            self.prune_cursors.insert(key_hash, last);
+        }
+    }
+
+    pub fn clear_prune_cursor(&mut self, key_hash: [u8; 32]) {
+        self.prune_cursors.remove(&key_hash);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prune_cursor_count(&self) -> usize {
+        self.prune_cursors.len()
     }
 
     /// The theoretical arrival time of a rate key, none for a key nobody took.
@@ -305,6 +402,7 @@ impl LocalLedger {
             }
             if holders.is_empty() {
                 self.slots.remove(&key_hash);
+                self.prune_cursors.remove(&key_hash);
             }
         }
     }
@@ -321,13 +419,11 @@ impl LocalLedger {
         }
     }
 
-    /// Forgets the rate keys nobody holds an arrival at and whose arrival time is not after `now`: a key with no
-    /// state decides as one whose time has passed.
+    /// Forgets the rate keys nobody holds an unsettled arrival at and whose arrival time is not after `now`: a
+    /// key with no state decides as one whose time has passed.
     fn forget_rates_passed(&mut self, now: Ts) {
         let now = now.unix_micros();
-        self.rates.retain(|_, key| {
-            !key.arrivals.is_empty() || key.settled_tat.is_some_and(|tat| tat > now)
-        });
+        self.rates.retain(|_, key| !key.is_passed(now));
     }
 
     /// Up to `reads` of the slots whose call's admission is over, which a sweep may find ended, in order from
@@ -362,12 +458,7 @@ impl LocalLedger {
     fn settle_rates(&mut self, call_id: CallId, pending: &Pending) {
         for key_hash in &pending.rates {
             if let Some(key) = self.rates.get_mut(key_hash) {
-                for arrival in &mut key.arrivals {
-                    if arrival.call_id == call_id {
-                        arrival.settled = true;
-                    }
-                }
-                key.fold_settled_prefix();
+                key.settle(call_id);
             }
         }
     }
@@ -378,6 +469,7 @@ impl LocalLedger {
                 holders.remove(&call_id);
                 if holders.is_empty() {
                     self.slots.remove(key_hash);
+                    self.prune_cursors.remove(key_hash);
                 }
             }
         }
@@ -407,8 +499,6 @@ struct LocalState {
     sweep_reads_left: usize,
     /// The last slot a sweep read, where the next sweep goes on.
     sweep_cursor: Option<Holder>,
-    /// The last holder a prune of each key read, where the next prune of the key goes on.
-    prune_cursors: HashMap<[u8; 32], CallId>,
 }
 
 /// How long a node keeps the slot of an ended call that no admission at its limit has pruned.
@@ -565,7 +655,7 @@ impl LocalQuotas {
                 state.ledger.prunable_holders(
                     wanted.key_hash,
                     limit,
-                    state.prune_cursors.get(&wanted.key_hash).copied(),
+                    state.ledger.prune_cursor(wanted.key_hash),
                     PRUNE_READS,
                 )
             };
@@ -579,12 +669,8 @@ impl LocalQuotas {
             }
             let mut state = self.state();
             match holders.last() {
-                Some(last) => {
-                    state.prune_cursors.insert(wanted.key_hash, *last);
-                }
-                None => {
-                    state.prune_cursors.remove(&wanted.key_hash);
-                }
+                Some(last) => state.ledger.set_prune_cursor(wanted.key_hash, *last),
+                None => state.ledger.clear_prune_cursor(wanted.key_hash),
             }
             state.ledger.drop_slots(wanted.key_hash, &ended);
         }
