@@ -1,6 +1,6 @@
 # 0099. What the call scenarios pin where the spec says two things
 
-- Status: Accepted
+- Status: Amended by [0122](0122-a-party-is-answered-the-pending-outcome-of-a-stopping-call-once-and-a-winning-result-of-the-stopping-attempt-is-the-outcome-of-the-call.md)
 - Date: 2026-12-05
 
 ## Context
