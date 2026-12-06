@@ -2435,11 +2435,14 @@ struct NamedBranch {
     group: GroupName,
     /// The attempt of a queued invocation that expired; `None` for a failure of a branch in backoff.
     queued_attempt: Option<AttemptNumber>,
+    /// The attempt a failure before any claim names, which is the one the branch backs off for.
+    failed_attempt: Option<AttemptNumber>,
     outcome: Outcome,
 }
 
 fn branch_ended_unclaimed(state: &FakeState, resolve: &Resolve) -> Option<NamedBranch> {
-    let (call_id, group, queued_attempt, outcome) = match (&resolve.reason, &resolve.target) {
+    let (call_id, group, queued_attempt, failed_attempt, outcome) = match (&resolve.reason, &resolve.target)
+    {
         (
             ResolveReason::QueueExpired { outcome },
             ResolveTarget::Attempt(AttemptRef {
@@ -2447,15 +2450,15 @@ fn branch_ended_unclaimed(state: &FakeState, resolve: &Resolve) -> Option<NamedB
                 branch: Branch::Group(group),
                 attempt,
             }),
-        ) => (*call_id, group.clone(), Some(*attempt), outcome.clone()),
+        ) => (*call_id, group.clone(), Some(*attempt), None, outcome.clone()),
         (
             ResolveReason::Fail { outcome },
             ResolveTarget::Branch {
                 call_id,
                 branch: Branch::Group(group),
-                ..
+                attempt,
             },
-        ) => (*call_id, group.clone(), None, outcome.clone()),
+        ) => (*call_id, group.clone(), None, Some(*attempt), outcome.clone()),
         _ => return None,
     };
     state
@@ -2466,6 +2469,7 @@ fn branch_ended_unclaimed(state: &FakeState, resolve: &Resolve) -> Option<NamedB
             call_id,
             group,
             queued_attempt,
+            failed_attempt,
             outcome,
         })
 }
@@ -2487,7 +2491,10 @@ fn resolve_branch(state: &mut FakeState, named: &NamedBranch, next: &Next, now: 
     let applicable = branch.outcome.is_none()
         && match named.queued_attempt {
             Some(attempt) => branch.state == CallState::Queued && branch.current_attempt == attempt,
-            None => branch.state == CallState::Backoff,
+            None => {
+                branch.state == CallState::Backoff
+                    && Some(branch.current_attempt) == named.failed_attempt
+            }
         };
     if !applicable {
         return Transition::Stale;

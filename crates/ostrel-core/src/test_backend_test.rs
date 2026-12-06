@@ -4145,7 +4145,7 @@ fn fail_branch(
         target: ResolveTarget::Branch {
             call_id,
             branch: Branch::Group(group.clone()),
-            attempt: AttemptNumber::FIRST,
+            attempt: AttemptNumber::try_from(2).unwrap(),
         },
         next,
     }
@@ -5070,4 +5070,39 @@ async fn the_fake_leaves_an_entry_moved_after_its_claim_when_it_is_acknowledged(
             .map(|(_, due)| due.unix_micros()),
         Some(due_at.unix_micros() + 5)
     );
+}
+
+#[tokio::test]
+async fn the_fake_answers_stale_to_the_failure_of_a_branch_that_names_another_attempt_or_a_branch_not_in_backoff()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
+    let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+    let named = |group: &ostrel_proto::identifiers::GroupName, attempt: u32| Resolve {
+        reason: ResolveReason::Fail {
+            outcome: no_responders(),
+        },
+        target: ResolveTarget::Branch {
+            call_id: call.call_id,
+            branch: Branch::Group(group.clone()),
+            attempt: AttemptNumber::try_from(attempt).unwrap(),
+        },
+        next: Next::Final,
+    };
+
+    assert_eq!(
+        backend.resolve(named(&eu(), 1)).await.unwrap(),
+        Transition::Stale,
+        "the branch backs off for its second attempt"
+    );
+    assert_eq!(
+        backend.resolve(named(&us(), 1)).await.unwrap(),
+        Transition::Stale,
+        "the other branch is queued"
+    );
+    assert!(matches!(
+        backend.resolve(named(&eu(), 2)).await.unwrap(),
+        Transition::Applied(_)
+    ));
 }
