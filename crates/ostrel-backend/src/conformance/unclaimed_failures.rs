@@ -6,6 +6,7 @@ use std::time::Duration;
 use ostrel_proto::identifiers::{Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
+use super::broadcast::{broadcast_call, broadcast_to};
 use super::faulty_backend::FaultyBackend;
 use super::retrying::{
     ONE_MICROSECOND, applied, branch_of, call_moved, claimed_of, create, fail, number, of_call,
@@ -15,7 +16,10 @@ use super::samples::{dispatch_to, earlier, group, later, new_call};
 use super::scenarios::{GROUP, call_outcome, record_of};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::Backend;
-use crate::types::{CallState, ExpiryKind, NewCall, Next, Resolve, ResolveTarget, Transition};
+use crate::types::{
+    CallState, CollectRule, DispatchSpec, ExpiryKind, NewCall, Next, Resolve, ResolveTarget,
+    Transition,
+};
 
 const BACKOFF: Duration = Duration::from_secs(2);
 const A_WHILE: Duration = Duration::from_secs(3600);
@@ -471,5 +475,91 @@ pub async fn f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_o
         "a failure of the unicast branch of a call with no live attempt is stale"
     );
     assert_eq!(record_of(backend, &call.call_id).await?, before);
+    Ok(())
+}
+
+pub async fn f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatches_it_again<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = broadcast_call(conformance_start());
+    backend.admit(call.clone()).await?;
+    let id = call.call_id;
+    let first_retry = later(conformance_start(), BACKOFF);
+    let second_retry = later(first_retry, BACKOFF);
+
+    assert_eq!(
+        backend
+            .resolve(unclaimed_failure(
+                id,
+                1,
+                OutcomeCode::NoResponders,
+                Next::RetryAt(first_retry)
+            ))
+            .await?,
+        applied(
+            call_moved(CallState::Admitted, CallState::Backoff, None),
+            Vec::new()
+        ),
+        "a Broadcast no group could take backs off like a unicast call"
+    );
+    assert_eq!(
+        standing(&branch_of(backend, &id).await?),
+        (CallState::Backoff, 2, 1, 0, None, None),
+        "its own attempt and retries are counted, for the retry rule to read"
+    );
+    assert_eq!(
+        backend
+            .resolve(unclaimed_failure(
+                id,
+                1,
+                OutcomeCode::NoResponders,
+                Next::RetryAt(second_retry)
+            ))
+            .await?,
+        Transition::Stale,
+        "the same failure decided by a party that read the call before is stale"
+    );
+
+    fixture.clock().set(first_retry)?;
+    assert_eq!(
+        claimed_of(backend, ExpiryKind::RetryDue).await?,
+        retry_due_of(id),
+        "its retry is due as the failure set it"
+    );
+    let Transition::Applied(moved) = backend
+        .dispatch(
+            &id,
+            DispatchSpec {
+                attempt: number(2),
+                ..broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline)
+            },
+        )
+        .await?
+    else {
+        return Err(ConformanceError::Setup {
+            what: "the retry dispatches the Broadcast",
+        });
+    };
+    assert_eq!(
+        moved.call,
+        call_moved(CallState::Backoff, CallState::Queued, None)
+    );
+    assert_eq!(
+        record_of(backend, &id)
+            .await?
+            .branches
+            .iter()
+            .map(|branch| (branch.branch.clone(), branch.current_attempt.get()))
+            .collect::<Vec<_>>(),
+        vec![
+            (Branch::Group(group("eu")), 2),
+            (Branch::Group(group("us")), 2)
+        ],
+        "the retry is the second attempt of every branch"
+    );
     Ok(())
 }

@@ -44,7 +44,7 @@ fn alerts() -> OpId {
 }
 
 /// A new call of [`alerts`] whose policy dispatches to every group.
-fn broadcast_call(at: Ts) -> NewCall {
+pub(super) fn broadcast_call(at: Ts) -> NewCall {
     let mut call = new_call(&alerts(), at);
     if let Some(policy) = call.record.policy.as_mut() {
         policy.dispatch = Dispatch::Broadcast.into();
@@ -81,7 +81,11 @@ fn branch_of_group(name: &str) -> Branch {
     Branch::Group(group(name))
 }
 
-fn broadcast_to(names: &[&str], rule: Option<CollectRule>, queue_expires_at: Ts) -> DispatchSpec {
+pub(super) fn broadcast_to(
+    names: &[&str],
+    rule: Option<CollectRule>,
+    queue_expires_at: Ts,
+) -> DispatchSpec {
     DispatchSpec {
         target: Target::Broadcast {
             groups: names.iter().map(|name| group(name)).collect(),
