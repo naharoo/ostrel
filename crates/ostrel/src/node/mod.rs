@@ -36,7 +36,7 @@ use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
-use ostrel_core::responders::ResponderSessions;
+use ostrel_core::responders::{ResponderSessions, wake_channel};
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::sweepers::Sweepers;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
@@ -322,6 +322,7 @@ async fn run(
         let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
             Cancellations::new(backend, CallAuthz::new(latest, cel, authz_defaults)),
         ));
+        let (wake_requests, _wake_queue) = wake_channel();
         let sessions: &'static ResponderSessions<'static> = Box::leak(Box::new(
             ResponderSessions::new(
                 backend,
@@ -335,7 +336,7 @@ async fn run(
                 &config.quotas,
                 node_id,
             )
-            .waking_waiting_calls(&config.housekeeping),
+            .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let calls = use_cases::call_use_cases(use_cases::CallParts {
             admission,

@@ -27,6 +27,7 @@ use ostrel_config::{CapsConfig, HousekeepingConfig, QuotaConfig, RespondersConfi
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
+use tokio::sync::mpsc;
 
 pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
 pub use self::credits::{Granted, SessionRegistrations, UnknownRegistration};
@@ -125,6 +126,24 @@ pub struct Resumed {
     pub attempts: Vec<(AttemptRef, AttemptState)>,
 }
 
+/// How many registrations' wake requests wait for the loop that serves them before further ones are left to the
+/// `Wait` reaper.
+const WAKE_QUEUE_LEN: usize = 64;
+
+/// What a registration asks the wake loop of its node: to dispatch the calls waiting for these ops.
+#[derive(Debug, Clone)]
+pub struct WakeRequests(mpsc::Sender<Vec<OpId>>);
+
+/// The wake requests of the registrations a node accepted, which one loop serves beside the Sessions.
+#[derive(Debug)]
+pub struct WakeQueue(mpsc::Receiver<Vec<OpId>>);
+
+/// The two ends of a node's wake requests.
+pub fn wake_channel() -> (WakeRequests, WakeQueue) {
+    let (requests, queue) = mpsc::channel(WAKE_QUEUE_LEN);
+    (WakeRequests(requests), WakeQueue(queue))
+}
+
 /// The responder use cases of one node. It keeps no Session state: every use case takes the Session's
 /// instance and the registrations it holds.
 pub struct ResponderSessions<'a> {
@@ -138,7 +157,12 @@ pub struct ResponderSessions<'a> {
     caps: CapsConfig,
     cluster_quotas: Vec<QuotaConfig>,
     node_id: NodeId,
-    waking: Option<HousekeepingConfig>,
+    waking: Option<Waking>,
+}
+
+struct Waking {
+    housekeeping: HousekeepingConfig,
+    requests: WakeRequests,
 }
 
 impl<'a> ResponderSessions<'a> {
@@ -176,9 +200,33 @@ impl<'a> ResponderSessions<'a> {
     /// A registration this node accepts dispatches the calls waiting for the responders of its ops at once,
     /// where otherwise their `Wait` reaper does within a recheck interval.
     #[must_use]
-    pub fn waking_waiting_calls(mut self, housekeeping: &HousekeepingConfig) -> Self {
-        self.waking = Some(housekeeping.clone());
+    pub fn waking_waiting_calls(
+        mut self,
+        housekeeping: &HousekeepingConfig,
+        requests: WakeRequests,
+    ) -> Self {
+        self.waking = Some(Waking {
+            housekeeping: housekeeping.clone(),
+            requests,
+        });
         self
+    }
+
+    /// Serves the wake requests that wait in `queue` now, and answers how many it served.
+    pub async fn serve_queued_wakes(&self, queue: &mut WakeQueue) -> usize {
+        let mut served = 0;
+        while let Ok(ops) = queue.0.try_recv() {
+            self.wake_waiting_calls(&ops).await;
+            served += 1;
+        }
+        served
+    }
+
+    /// Serves the wake requests of `queue` one after the other, for as long as a registration can ask.
+    pub async fn serve_wakes(&self, mut queue: WakeQueue) {
+        while let Some(ops) = queue.0.recv().await {
+            self.wake_waiting_calls(&ops).await;
+        }
     }
 
     /// The leases and heartbeat cadence the node expects of every Session it opens.
@@ -233,11 +281,15 @@ impl<'a> ResponderSessions<'a> {
 
     /// Dispatches the calls waiting for `ops`. A call it fails to dispatch stays waiting for the `Wait` reaper.
     async fn wake_waiting_calls(&self, ops: &[OpId]) {
-        let Some(housekeeping) = &self.waking else {
+        let Some(waking) = &self.waking else {
             return;
         };
-        let dispatcher =
-            Dispatcher::new(self.backend, self.clock, housekeeping, GroupDraw::UNIFORM);
+        let dispatcher = Dispatcher::new(
+            self.backend,
+            self.clock,
+            &waking.housekeeping,
+            GroupDraw::UNIFORM,
+        );
         for op in ops {
             if let Err(error) = dispatcher.dispatch_waiting(op).await {
                 tracing::warn!(%op, %error, "the calls waiting for a registered op were not dispatched; their reaper does");

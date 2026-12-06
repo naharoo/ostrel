@@ -5,7 +5,7 @@ use ostrel_backend::types::{
     AttemptProgress, CallFilter, CallState, ExpiryKind, ExpirySubject, GroupInfo, LeaseState,
     RegRenewal, StateFilter,
 };
-use ostrel_backend::{Clock, ManualClock};
+use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
@@ -16,8 +16,9 @@ use crate::responders::registration::RegistrationRequest;
 use crate::responders::result::ReportedResult;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults, backend_clock, cel_compiler,
-    client_auth, config, local_clock, op, orders_revision, synced_revisions, system_time,
+    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults, backend_clock,
+    cel_compiler, client_auth, config, local_clock, new_call, op, orders_revision,
+    synced_revisions, system_time,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -198,7 +199,7 @@ async fn a_registration_looks_for_the_calls_waiting_for_each_of_its_ops_once_the
 
     with_sessions!(&fixture, |sessions| {
         sessions
-            .waking_waiting_calls(&config().housekeeping)
+            .waking_waiting_calls(&config().housekeeping, wake_channel().0)
             .register(&fixture.instance, &mut held, request(&[CREATE, LOOKUP]))
             .await
             .expect("the registration is accepted")
@@ -223,6 +224,114 @@ async fn a_registration_looks_for_the_calls_waiting_for_each_of_its_ops_once_the
             .cloned()
             .collect::<Vec<_>>(),
         vec![waiting(CREATE), waiting(LOOKUP)]
+    );
+}
+
+fn listings(fixture: &Fixture) -> Vec<CallFilter> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Calls(filter) => Some(filter),
+            _ => None,
+        })
+        .collect()
+}
+
+fn waiting_for(op: &str) -> CallFilter {
+    CallFilter {
+        op: Some(op.parse().expect("the test op is valid")),
+        state: Some(StateFilter::Is(CallState::Waiting)),
+        ..CallFilter::default()
+    }
+}
+
+#[tokio::test]
+async fn a_registration_is_answered_before_the_calls_waiting_for_its_ops_are_looked_for() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE, LOOKUP]))
+            .await
+            .expect("the registration is accepted");
+
+        assert_eq!(
+            listings(&fixture),
+            Vec::new(),
+            "the registration looked for no waiting call"
+        );
+        assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+        assert_eq!(
+            listings(&fixture),
+            vec![waiting_for(CREATE), waiting_for(LOOKUP)],
+            "the loop that serves the request looks for the calls of each op, in order"
+        );
+    });
+}
+
+#[tokio::test]
+async fn a_wake_goes_on_to_the_next_op_when_the_listing_of_one_fails() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE, LOOKUP]))
+            .await
+            .expect("the registration is accepted");
+        fixture.backend.fail(FailingMethod::Calls, 1);
+        fixture.backend.take_calls();
+
+        assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+
+        assert_eq!(
+            listings(&fixture),
+            vec![waiting_for(CREATE), waiting_for(LOOKUP)],
+            "the failed listing of the first op does not stop the second's"
+        );
+    });
+}
+
+#[tokio::test]
+async fn a_registration_dispatches_the_call_waiting_for_its_op() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let call = new_call(CallSettings::default(), backend_now(&fixture));
+    fixture
+        .backend
+        .admit(call.clone())
+        .await
+        .expect("the call is admitted");
+    fixture
+        .backend
+        .wait(&call.call_id, call.deadline, None)
+        .await
+        .expect("the call waits");
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted");
+        assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+    });
+
+    assert_eq!(
+        fixture.backend.state_of(&call.call_id),
+        Some(CallState::Queued),
+        "the registration of a responder for its op queued the waiting call"
     );
 }
 
