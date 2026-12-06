@@ -136,12 +136,15 @@ impl RateKey {
     }
 
     fn settle(&mut self, call_id: CallId) {
-        let Some(index) = self.position(call_id) else {
+        let Some(entry) = self.entries.iter_mut().find(
+            |entry| matches!(entry, RateEntry::Unsettled(arrival) if arrival.call_id == call_id),
+        ) else {
             return;
         };
-        if let RateEntry::Unsettled(arrival) = &self.entries[index] {
-            self.entries[index] = RateEntry::Settled(SettledRun::of(arrival));
-        }
+        let RateEntry::Unsettled(arrival) = &*entry else {
+            return;
+        };
+        *entry = RateEntry::Settled(SettledRun::of(arrival));
         self.merge_runs();
     }
 
@@ -165,6 +168,7 @@ impl RateKey {
         self.entries = merged;
     }
 
+    #[cfg(test)]
     fn entries(&self) -> usize {
         self.entries.len()
     }

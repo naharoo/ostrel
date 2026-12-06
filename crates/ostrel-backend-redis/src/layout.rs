@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-
 use ostrel_backend::{BackendError, LAYOUT_VERSION};
 
 use crate::error::RedisBackendError;
@@ -33,15 +31,14 @@ pub(crate) fn migration_outcome(previous: Option<u32>, to: u32) -> Result<(), Ba
     let Some(previous) = previous else {
         return Ok(());
     };
-    match previous.cmp(&to) {
-        Ordering::Equal => Ok(()),
-        Ordering::Greater => Err(BackendError::Conflict {
+    if previous > to {
+        return Err(BackendError::Conflict {
             detail: format!(
                 "the backend layout {previous} is newer than layout {to}; a migration never downgrades"
             ),
-        }),
-        Ordering::Less => Ok(()),
+        });
     }
+    Ok(())
 }
 
 #[cfg(test)]
