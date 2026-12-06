@@ -11,9 +11,9 @@ use ostrel_backend::types::{
     CallFilter, CallSelector, CallState, CallSummary, CancelRequest, CancelResult, Capabilities,
     Channel, ClaimId, ClaimRequest, Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec,
     Event, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, Made, NewCall, Next,
-    NodeInfo, Page, Paged, RegFilter, RegRenewal, Registration, Resolve, ResolveReason,
+    NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration, Resolve, ResolveReason,
     ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamItem,
-    StreamRef, SweepKind, Target, Transition, WrappedDek,
+    StreamRef, SweepKind, Target, Transition, WrappedDek, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{
@@ -416,6 +416,78 @@ async fn a_delayed_admission_answers_after_its_delay_on_the_runtime_clock() {
         }
     ));
     assert_eq!(started.elapsed(), Duration::from_millis(80));
+}
+
+#[tokio::test]
+async fn the_fake_admits_calls_that_carry_quotas_and_keeps_them_without_enforcing_them() {
+    let backend = FakeBackend::new(backend_clock());
+    let quotas = vec![
+        QuotaCheck::Concurrency {
+            name: "per-client".to_owned(),
+            key_hash: quota_key_hash("per-client", "orders-app"),
+            max_in_flight: 1,
+        },
+        QuotaCheck::Rate {
+            name: "per-tenant".to_owned(),
+            key_hash: quota_key_hash("per-tenant", "acme"),
+            rate_per_second: 1.0,
+            burst: 1,
+        },
+    ];
+    let first = NewCall {
+        quotas: quotas.clone(),
+        ..admitted_call()
+    };
+    let second = NewCall {
+        quotas: quotas.clone(),
+        ..admitted_call()
+    };
+
+    let answers = [
+        backend.admit(first.clone()).await.unwrap(),
+        backend.admit(second.clone()).await.unwrap(),
+    ];
+
+    assert_eq!(
+        answers,
+        [
+            Admission::Admitted {
+                call_id: first.call_id,
+                made: Made::New
+            },
+            Admission::Admitted {
+                call_id: second.call_id,
+                made: Made::New
+            },
+        ]
+    );
+    assert_eq!(
+        backend
+            .admitted()
+            .iter()
+            .map(|(call, _)| call.quotas.clone())
+            .collect::<Vec<_>>(),
+        vec![quotas.clone(), quotas]
+    );
+}
+
+#[tokio::test]
+async fn the_fake_fails_the_node_reads_a_test_makes_fail_and_then_lists_the_nodes_again() {
+    let backend = FakeBackend::new(backend_clock());
+    backend
+        .node_heartbeat(&node_info(), Duration::from_hours(1))
+        .await
+        .unwrap();
+    backend.fail(FailingMethod::Nodes, 1);
+
+    let failed = backend.nodes().await;
+    let listed = backend.nodes().await.unwrap();
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(listed.len(), 1);
 }
 
 #[tokio::test]
