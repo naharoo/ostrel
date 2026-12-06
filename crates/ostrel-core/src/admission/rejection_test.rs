@@ -289,12 +289,12 @@ fn an_uncompilable_expression_names_the_policy_field() {
 fn a_feature_not_supported_yet_is_named() {
     assert_eq!(
         AdmissionError::from(Rejection::NotYetSupported(
-            UnsupportedFeature::BroadcastDispatch
+            UnsupportedFeature::ProgressRequirement
         ))
         .outcome(),
         rejected(
             RejectReason::Unsupported,
-            "BROADCAST dispatch is not supported yet"
+            "progress requirements are not supported yet"
         )
     );
 }

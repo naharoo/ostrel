@@ -1,6 +1,6 @@
 use ostrel_config::ConfigDuration;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::{Delivery, Dispatch, Quota, quota};
+use ostrel_proto::ostrel::{Delivery, Dispatch, Quota, collect, quota};
 use ostrel_registry::op_policy::{
     EffectiveOpPolicy, IdempotencyKeySource, SourceLayer, Sourced, builtin_policy,
 };
@@ -60,7 +60,6 @@ fn each_policy_feature_beyond_the_core_loop_is_not_supported_yet() {
     };
 
     let checked = [
-        with(|policy| policy.dispatch = op_layer(Dispatch::Broadcast)),
         with(|policy| policy.progress_interval = op_layer(Some(ConfigDuration::from_secs(5)))),
         with(|policy| policy.encrypt_payloads = op_layer(true)),
     ];
@@ -68,10 +67,28 @@ fn each_policy_feature_beyond_the_core_loop_is_not_supported_yet() {
     assert_eq!(
         checked,
         [
-            Err(UnsupportedFeature::BroadcastDispatch),
             Err(UnsupportedFeature::ProgressRequirement),
             Err(UnsupportedFeature::PayloadEncryption),
         ]
+    );
+}
+
+#[test]
+fn an_op_that_broadcasts_is_supported_under_each_collect_policy() {
+    let with = |policy: collect::Policy| {
+        let mut op = builtin_policy();
+        op.dispatch = op_layer(Dispatch::Broadcast);
+        op.collect.policy = op_layer(policy);
+        check(&op, ExchangePattern::RequestResponse)
+    };
+
+    assert_eq!(
+        [
+            with(collect::Policy::All),
+            with(collect::Policy::FirstOk),
+            with(collect::Policy::Quorum)
+        ],
+        [Ok(()), Ok(()), Ok(())]
     );
 }
 
@@ -86,7 +103,7 @@ fn an_op_that_waits_for_a_responder_is_supported() {
 #[test]
 fn the_exchange_pattern_is_checked_before_the_policy() {
     let mut policy = builtin_policy();
-    policy.dispatch = op_layer(Dispatch::Broadcast);
+    policy.encrypt_payloads = op_layer(true);
 
     assert_eq!(
         check(&policy, ExchangePattern::Channel),
@@ -100,7 +117,6 @@ fn the_exchange_pattern_is_checked_before_the_policy() {
 fn each_unsupported_feature_is_named_for_the_caller() {
     let names = [
         UnsupportedFeature::ExchangePattern(ExchangePattern::Channel),
-        UnsupportedFeature::BroadcastDispatch,
         UnsupportedFeature::ProgressRequirement,
         UnsupportedFeature::PayloadEncryption,
     ]
@@ -110,7 +126,6 @@ fn each_unsupported_feature_is_named_for_the_caller() {
         names,
         [
             "the CHANNEL exchange pattern is not supported yet",
-            "BROADCAST dispatch is not supported yet",
             "progress requirements are not supported yet",
             "payload encryption is not supported yet",
         ]
