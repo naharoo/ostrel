@@ -1743,6 +1743,117 @@ async fn another_request_under_the_same_key_is_an_idempotency_conflict_naming_th
     nothing_else_was_done(&fixture);
 }
 
+/// A request for the op `SharedOpen`, whose keys are the cluster's, from `client_id` with the key `stamp-1`.
+async fn shared_request(client_id: &str) -> (Fixture, AdmissionRequest) {
+    let mut fixture = keyed_fixture("SharedOpen", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let request = AdmissionRequest {
+        client_token: Some(access_token(client_id, system_time(start()))),
+        ..fixture.request.clone()
+    };
+    (fixture, request)
+}
+
+#[tokio::test]
+async fn two_clients_of_one_scope_claim_the_same_key_and_the_second_attaches_to_the_first_call() {
+    let (fixture, first_request) = shared_request("orders-app").await;
+    let second_request = AdmissionRequest {
+        client_token: Some(access_token("billing-app", system_time(start()))),
+        ..first_request.clone()
+    };
+    let first = pipeline(&fixture).admit(first_request).await.unwrap();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first.call_id,
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        },
+    );
+
+    let second = pipeline(&fixture).admit(second_request).await.unwrap();
+
+    assert!(!first.attached);
+    assert!(second.attached);
+    assert_eq!(second.call_id, first.call_id);
+    let offered: Vec<NewCall> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Admit(call) => Some(call),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offered.len(), 2, "both were offered to the Backend");
+    let claims: Vec<_> = offered
+        .iter()
+        .map(|call| {
+            call.dedup.as_ref().map(|spec| {
+                (
+                    spec.scope_hash,
+                    spec.key_hash,
+                    spec.request_hash,
+                    call.record.client_id.clone(),
+                )
+            })
+        })
+        .collect();
+    let scope = ostrel_backend::types::dedup_hash("shared");
+    let key = ostrel_backend::types::dedup_hash("stamp-1");
+    let hash = offered[0]
+        .dedup
+        .as_ref()
+        .map(|spec| spec.request_hash)
+        .unwrap();
+    assert_eq!(
+        claims,
+        vec![
+            Some((scope, key, hash, "orders-app".to_owned())),
+            Some((scope, key, hash, "billing-app".to_owned())),
+        ],
+        "the two clients name one key in one scope for one request"
+    );
+}
+
+#[tokio::test]
+async fn a_second_client_of_the_scope_with_another_request_conflicts_and_is_told_the_first_call() {
+    let (fixture, first_request) = shared_request("orders-app").await;
+    let first = pipeline(&fixture)
+        .admit(first_request.clone())
+        .await
+        .unwrap();
+    let mut other = keyed_message("Stamped");
+    other.set_field_by_name("sku", Value::String("B-2".to_owned()));
+    let second_request = AdmissionRequest {
+        client_token: Some(access_token("billing-app", system_time(start()))),
+        payload: Some(prost::Message::encode_to_vec(&other)),
+        ..first_request
+    };
+    script_admission(
+        &fixture,
+        Admission::Conflict {
+            call_id: first.call_id,
+            made: Made::New,
+        },
+    );
+
+    let error = pipeline(&fixture).admit(second_request).await.unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::IdempotencyConflict {
+            call_id: first.call_id
+        }
+    );
+    let stored = fixture.backend.admitted();
+    let hashes: Vec<_> = stored
+        .iter()
+        .filter_map(|(call, _)| call.dedup.as_ref().map(|spec| spec.request_hash))
+        .collect();
+    assert_eq!(hashes.len(), 1, "the conflicting call was not written");
+}
+
 /// The record of the call `first`, finished with `outcome`, as the Backend keeps it.
 async fn finished_call(fixture: &Fixture, first: CallId, outcome: Outcome) {
     let stored = pipeline(fixture)

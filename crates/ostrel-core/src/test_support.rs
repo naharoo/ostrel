@@ -194,6 +194,11 @@ service Keyed {
   rpc Shared(Stamped) returns (Order) {
     option (ostrel.op) = { idempotency: { key_header: true, scope: "'shared'" } };
   }
+  rpc SharedOpen(Stamped) returns (Order) {
+    option (ostrel.op) = {
+      idempotency: { key_header: true, scope: "'shared'" }, authz: { call: "true" }
+    };
+  }
   rpc Anonymous(Stamped) returns (Order) {
     option (ostrel.op) = { idempotency: { key_header: true, scope: "''" } };
   }

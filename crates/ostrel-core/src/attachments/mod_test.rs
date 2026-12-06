@@ -251,6 +251,37 @@ async fn attaching_to_a_finished_call_delivers_its_outcome_and_response() {
 }
 
 #[tokio::test]
+async fn a_client_of_the_scope_of_a_call_reads_the_result_another_client_made_it_produce() {
+    let node = Node::running().await;
+    node.fixture
+        .backend
+        .complete(
+            &node.fixture.attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"the order"),
+            },
+            Next::Final,
+        )
+        .await
+        .expect("the responder's result completes the call");
+    let colleague = caller("billing-app", "acme");
+
+    let attached = node
+        .attachments()
+        .attach(&colleague, node.call_id(), None)
+        .await
+        .expect("a client of the same scope may attach");
+
+    assert_eq!(
+        attached,
+        Attached::Finished(Finished {
+            outcome: ok(node.call_id()),
+            response: Bytes::from_static(b"the order"),
+        })
+    );
+}
+
+#[tokio::test]
 async fn attaching_to_a_finished_call_that_keeps_no_result_reports_result_expired() {
     let node = Node::running().await;
     let completed = Outcome {
