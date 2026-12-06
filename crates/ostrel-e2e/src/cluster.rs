@@ -24,7 +24,7 @@ use crate::node_config::{
 };
 use crate::ports::Ports;
 use crate::raw_client::{RawClient, RawError};
-use crate::reaper_passes::{passes_of, sweep_passes};
+use crate::reaper_passes::{passes_begun, sweep_passes};
 use crate::redis::{Redis, RedisUnavailable, Server};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
@@ -185,20 +185,27 @@ impl Cluster {
         Ok(())
     }
 
-    /// Answers once every running node has finished two passes of the reaper of `kind` that began after this
-    /// call: the second began after the first ended, so whatever was due when this was called, a reaper has had
-    /// its chance to handle. The nodes must log at debug level.
+    /// Answers once every running node has begun two more passes of the reaper of `kind` than its counter read
+    /// when this was called: a node's reaper of one kind runs one pass at a time, so the first of the two began
+    /// after this call and the second began only once it had ended, and whatever was due when this was called, a
+    /// reaper has had its chance to handle. The counter is read from the node at the call, not from its log.
     pub async fn until_reapers_passed(&self, kind: ExpiryKind) -> Result<(), ClusterError> {
-        let name = format!("{kind:?}");
-        let wanted: Vec<usize> = self
-            .nodes
-            .iter()
-            .map(|node| passes_of(&node.logs.lines(), &name) + 2)
-            .collect();
+        let label = ostrel_core::metrics::expiry_kind_label(kind);
+        let mut wanted = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            wanted.push(match node.pid() {
+                Some(_) => Some(passes_begun(&node.metrics().await?, label) + 2),
+                None => None,
+            });
+        }
         for (node, wanted) in self.nodes.iter().zip(wanted) {
+            let Some(wanted) = wanted else { continue };
             until("a node's reaper passing twice", GRACE, || async {
-                (node.pid().is_none() || passes_of(&node.logs.lines(), &name) >= wanted)
-                    .then_some(())
+                match node.metrics().await {
+                    Ok(text) => (node.pid().is_none() || passes_begun(&text, label) >= wanted)
+                        .then_some(()),
+                    Err(_unreachable) => node.pid().is_none().then_some(()),
+                }
             })
             .await?;
         }

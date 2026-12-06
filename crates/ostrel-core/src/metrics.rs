@@ -113,6 +113,7 @@ pub struct Metrics {
     call_duration: HistogramFamily<CallOutcomeLabels>,
     attempts: Family<AttemptLabels, Counter>,
     reaper_claims: Family<KindLabels, Counter>,
+    reaper_passes: Family<KindLabels, Counter>,
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
@@ -136,6 +137,7 @@ impl Metrics {
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
         let backend_errors = Family::default();
         let reaper_claims = Family::default();
+        let reaper_passes = Family::default();
         let registry_invalid_ops = Gauge::default();
         let build_info = Family::<BuildLabels, Gauge>::default();
         build_info
@@ -182,6 +184,11 @@ impl Metrics {
             reaper_claims.clone(),
         );
         registry.register(
+            "ostrel_reaper_passes",
+            "Passes of the reapers of this node, counted as each begins",
+            reaper_passes.clone(),
+        );
+        registry.register(
             "ostrel_registry_invalid_ops",
             "Ops of the latest revisions that are invalid",
             registry_invalid_ops.clone(),
@@ -200,6 +207,7 @@ impl Metrics {
             call_duration,
             attempts,
             reaper_claims,
+            reaper_passes,
             backend_requests,
             backend_errors,
             registry_invalid_ops,
@@ -243,7 +251,14 @@ impl Metrics {
             .inc();
     }
 
-    pub fn reaper_pass_began(&self, _kind: ExpiryKind) {}
+    /// A pass of the reaper of `kind` began, whether or not anything is due.
+    pub fn reaper_pass_began(&self, kind: ExpiryKind) {
+        self.reaper_passes
+            .get_or_create(&KindLabels {
+                kind: expiry_kind_label(kind),
+            })
+            .inc();
+    }
 
     /// `entries` due entries of `kind` were claimed by one pass; a pass that claimed none adds nothing.
     #[expect(
@@ -301,7 +316,7 @@ impl Metrics {
     }
 }
 
-fn expiry_kind_label(kind: ExpiryKind) -> &'static str {
+pub fn expiry_kind_label(kind: ExpiryKind) -> &'static str {
     match kind {
         ExpiryKind::NodeLease => "node_lease",
         ExpiryKind::Dispatch => "dispatch",

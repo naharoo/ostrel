@@ -129,6 +129,7 @@ impl MeteredBackend {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
+        self.metrics.reaper_pass_began(kind);
         let claimed = self
             .measured(
                 "claim_expired",

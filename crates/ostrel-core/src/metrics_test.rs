@@ -306,6 +306,7 @@ fn measured() -> (Metrics, NodeId) {
     metrics.call_finished(&finished(OutcomeCode::Ok));
     metrics.attempt_ended(&ended(OutcomeCode::Ok));
     metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
+    metrics.reaper_pass_began(ExpiryKind::Dispatch);
     metrics.backend_request(
         "admit",
         Duration::from_millis(3),
