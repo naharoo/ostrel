@@ -78,9 +78,12 @@ impl Listening {
         self.backend
             .take_calls()
             .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::Subscribe(channels) => Some(channels),
-                _ => None,
+            .filter_map(|call| {
+                if let FakeCall::Subscribe(channels) = call {
+                    Some(channels)
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -183,7 +186,7 @@ async fn a_subscription_that_ends_is_made_again_after_the_retry_delay() {
 
     listening.backend.end_subscriptions();
     tokio::task::yield_now().await;
-    tokio::time::advance(RETRY_AFTER - Duration::from_millis(1)).await;
+    tokio::time::advance(RETRY_AFTER.saturating_sub(Duration::from_millis(1))).await;
     tokio::task::yield_now().await;
     assert_eq!(
         listening.backend.open_subscriptions(),

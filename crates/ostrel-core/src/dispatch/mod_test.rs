@@ -349,10 +349,10 @@ async fn dispatched_without_a_group_after(
 
 #[tokio::test]
 async fn a_call_no_group_can_take_is_failed_until_the_instant_before_its_deadline() {
-    let (fixture, dispatched) = dispatched_without_a_group_after(|admitted| {
+    let (fixture, dispatched) = Box::pin(dispatched_without_a_group_after(|admitted| {
         micros_between(admitted.admitted_at, admitted.deadline)
             .saturating_sub(Duration::from_micros(1))
-    })
+    }))
     .await;
 
     assert_eq!(

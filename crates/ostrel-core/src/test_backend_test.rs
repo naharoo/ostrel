@@ -4055,7 +4055,7 @@ async fn the_fake_answers_stale_to_a_pre_claim_failure_of_a_branch_that_is_queue
 
 fn contracts_changed(seq: u64) -> Event {
     Event::ContractsChanged {
-        seq: Seq::try_from(seq).unwrap(),
+        seq: Seq::from(seq),
     }
 }
 
@@ -4186,7 +4186,7 @@ async fn an_event_the_channel_does_not_carry_is_refused_and_delivered_to_no_one(
         matches!(&refused, Err(BackendError::Invalid { detail }) if detail.starts_with("channel membership does not carry ")),
         "{refused:?}"
     );
-    assert!(backend.published().is_empty());
+    assert_eq!(backend.published(), Vec::new());
     let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&mut events)).await;
     assert!(delivered.is_err(), "nothing was delivered: {delivered:?}");
 }

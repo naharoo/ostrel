@@ -363,8 +363,8 @@ async fn a_party_is_answered_as_soon_as_its_call_changes_and_not_at_the_next_pol
         executed: Executed::Unknown.into(),
         ..Outcome::default()
     };
-    let poll_interval = Duration::from_secs(3600);
-    let node = FakeNode::keeping_alive_every(Duration::from_secs(86_400));
+    let poll_interval = Duration::from_hours(1);
+    let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
     node.will_poll(Ok(Waiting::Poll {
         after: poll_interval,
     }))
@@ -374,7 +374,7 @@ async fn a_party_is_answered_as_soon_as_its_call_changes_and_not_at_the_next_pol
         branches: Vec::new(),
     })));
     let changes = node.will_watch(call_id);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     let mut call = serve_call(&node, call_id);
     changes.changed(call_id);
@@ -396,8 +396,8 @@ async fn a_party_whose_call_never_announces_a_change_is_read_at_the_poll_interva
         executed: Executed::Yes.into(),
         ..Outcome::default()
     };
-    let poll_interval = Duration::from_secs(3600);
-    let node = FakeNode::keeping_alive_every(Duration::from_secs(86_400));
+    let poll_interval = Duration::from_hours(1);
+    let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
     node.will_poll(Ok(Waiting::Poll {
         after: poll_interval,
     }))
@@ -407,7 +407,7 @@ async fn a_party_whose_call_never_announces_a_change_is_read_at_the_poll_interva
         branches: Vec::new(),
     })));
     let _unused = node.will_watch(call_id);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     let mut call = serve_call(&node, call_id);
 
