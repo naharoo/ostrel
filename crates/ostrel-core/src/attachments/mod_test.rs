@@ -3,14 +3,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptResult, CallRecord, CallState, CancelReason, ExpiryKind, Next, Resolve, ResolveReason,
+    AttemptResult, BranchRecord, CallRecord, CallState, DecidedOutcome, CancelReason, ExpiryKind, Next, Resolve, ResolveReason,
     ResolveTarget, TtlError, UnsupportedFeature,
 };
 use ostrel_backend::{BackendError, Clock, ManualClock};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
-use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::identifiers::{Branch, CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
 use super::*;
 use ostrel_auth::authz::AuthzDefaultRules;
@@ -315,8 +315,7 @@ async fn attaching_to_a_finished_call_that_keeps_no_result_reports_result_expire
     );
 }
 
-#[tokio::test]
-async fn a_lookup_of_a_broadcast_call_is_refused_by_the_name_of_what_it_needs() {
+async fn node_of_a_broadcast(decided: Option<DecidedOutcome>) -> Node {
     let node = Node::running().await;
     let mut record = node.fixture.record().await;
     record
@@ -325,20 +324,71 @@ async fn a_lookup_of_a_broadcast_call_is_refused_by_the_name_of_what_it_needs() 
         .as_mut()
         .expect("the test record has a policy snapshot")
         .dispatch = Dispatch::Broadcast.into();
+    record.branches = ["east", "north"]
+        .map(|group| BranchRecord {
+            branch: Branch::Group(group.parse().expect("a group name")),
+            ..record.branches[0].clone()
+        })
+        .to_vec();
+    record.decided_outcome = decided;
     node.fixture.backend.set_record(node.call_id(), record);
+    node
+}
 
-    let refused = node
+fn east_decided() -> DecidedOutcome {
+    DecidedOutcome {
+        outcome: ok(CallId::generate()),
+        branches: vec![BranchResult {
+            group: "east".to_owned(),
+            outcome: Some(ok(CallId::generate())),
+            payload: b"east".to_vec(),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn a_lookup_of_a_broadcast_in_progress_reports_its_state_with_nothing_decided() {
+    let node = node_of_a_broadcast(None).await;
+
+    let found = node
         .attachments()
         .look_up(&calling_client(), node.call_id())
         .await
-        .expect_err("the core loop waits on unicast calls only");
+        .expect("a Broadcast is looked up like a unicast call");
+
+    let CallLookup::InProgress { progress, .. } = found else {
+        panic!("the Broadcast has not finished: {found:?}");
+    };
+    assert_eq!(
+        (
+            progress.state,
+            progress.pending_outcome,
+            progress.pending_branches
+        ),
+        (CallState::Running, None, Vec::new())
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_to_a_broadcast_whose_outcome_is_decided_gets_it_with_the_branches_before_the_call_completes()
+ {
+    let decided = east_decided();
+    let node = node_of_a_broadcast(Some(decided.clone())).await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+
+    let waiting = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("a decided Broadcast answers an attachment");
 
     assert_eq!(
-        refused,
-        CallRefused::NotYetSupported {
-            call_id: node.call_id(),
-            feature: UnsupportedFeature::Broadcast,
-        }
+        waiting,
+        Waiting::Answered(Finished {
+            outcome: decided.outcome,
+            response: Bytes::new(),
+            branches: decided.branches,
+        })
     );
 }
 

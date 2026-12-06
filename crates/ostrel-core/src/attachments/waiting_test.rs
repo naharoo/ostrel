@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::CallState;
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::attachments::attachment::Attachment;
@@ -186,5 +186,36 @@ fn an_attachment_takes_a_decided_outcome_before_making_the_deadline_transition()
         step,
         Step::Decided(cancelled()),
         "the first outcome decided for the call is the one every party gets"
+    );
+}
+
+#[test]
+fn an_attachment_takes_the_outcome_and_the_branches_a_broadcast_already_decided() {
+    let branches = vec![BranchResult {
+        group: "east".to_owned(),
+        outcome: Some(cancelled()),
+        payload: b"east".to_vec(),
+    }];
+    let found = Found::InProgress {
+        op: op_id(),
+        progress: InProgress {
+            state: CallState::Running,
+            deadline: call_deadline(),
+            timeout: CALL_TIMEOUT,
+            cancel_requested: false,
+            progress: None,
+            pending_outcome: Some(cancelled()),
+            pending_branches: branches.clone(),
+        },
+    };
+
+    let step = step(&found, &of_the_caller(), now(), POLL_INTERVAL);
+
+    assert_eq!(
+        step,
+        Step::Decided {
+            outcome: cancelled(),
+            branches
+        }
     );
 }

@@ -4,7 +4,9 @@ use ostrel_core::attachments::{
     CallLookup, CallRefused, CallState, Finished, InProgress, TtlError, UnsupportedFeature,
 };
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{CallState as WireState, Executed, OutcomeCode, Progress};
+use ostrel_proto::ostrel::gateway::v1::{
+    BranchResult, CallState as WireState, Executed, OutcomeCode, Progress,
+};
 use tonic::Code;
 
 use super::*;
@@ -293,4 +295,79 @@ fn a_node_whose_clock_left_the_backends_range_answers_internal() {
 
     assert_eq!(refusal.code(), Code::Internal);
     assert_eq!(refusal.message(), "internal error");
+}
+
+fn east_branch() -> BranchResult {
+    BranchResult {
+        group: "east".to_owned(),
+        outcome: Some(completed()),
+        payload: b"east".to_vec(),
+    }
+}
+
+#[test]
+fn a_broadcast_decided_while_its_branches_stop_reports_its_outcome_and_branches_as_completed() {
+    let status = call_status(
+        CallId::generate(),
+        Ok(CallLookup::InProgress {
+            op: op(),
+            progress: InProgress {
+                state: CallState::Completed,
+                pending_outcome: Some(completed()),
+                pending_branches: vec![east_branch()],
+                ..in_progress()
+            },
+        }),
+        true,
+    )
+    .expect("a decided Broadcast has a status");
+
+    assert_eq!(
+        (status.state, status.outcome, status.branches),
+        (
+            i32::from(WireState::Completed),
+            Some(completed()),
+            vec![east_branch()]
+        )
+    );
+}
+
+#[test]
+fn a_completed_broadcast_reports_its_branches_with_its_result() {
+    let status = call_status(
+        CallId::generate(),
+        Ok(CallLookup::Finished {
+            op: op(),
+            finished: Finished {
+                outcome: completed(),
+                response: Vec::new().into(),
+                branches: vec![east_branch()],
+            },
+            cancel_requested: false,
+        }),
+        true,
+    )
+    .expect("a completed Broadcast has a status");
+
+    assert_eq!(status.branches, vec![east_branch()]);
+}
+
+#[test]
+fn a_completed_broadcast_reports_no_branches_when_the_result_is_not_asked_for() {
+    let status = call_status(
+        CallId::generate(),
+        Ok(CallLookup::Finished {
+            op: op(),
+            finished: Finished {
+                outcome: completed(),
+                response: Vec::new().into(),
+                branches: vec![east_branch()],
+            },
+            cancel_requested: false,
+        }),
+        false,
+    )
+    .expect("a completed Broadcast has a status");
+
+    assert_eq!(status.branches, Vec::<BranchResult>::new());
 }

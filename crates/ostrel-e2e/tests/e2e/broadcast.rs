@@ -116,7 +116,11 @@ async fn an_all_broadcast_whose_every_branch_answers_ends_ok_with_one_branch_per
     let done: Final = final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
-    assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Ok, WireExecuted::Yes, ""),
+        "{outcome:?}"
+    );
     assert_eq!(outcome.attempts, 3);
     assert_eq!(
         branches_of(&done.branches)?,
