@@ -108,7 +108,7 @@ pub(crate) async fn until_groups_serve(
     let mut wanted: Vec<String> = groups.iter().map(|group| (*group).to_owned()).collect();
     wanted.sort();
     let seen = std::sync::Mutex::new(String::new());
-    let waited = ostrel_e2e::wait::until("the groups registering", GRACE, || async {
+    let registered = ostrel_e2e::wait::until("the groups registering", GRACE, || async {
         let listed = cluster.redis.registered_groups(op).await;
         if let Ok(mut last) = seen.lock() {
             *last = format!("{listed:?}");
@@ -116,8 +116,10 @@ pub(crate) async fn until_groups_serve(
         (listed.ok()? == wanted).then_some(())
     })
     .await;
-    if let Err(stalled) = waited {
-        let last = seen.lock().map(|last| last.clone()).unwrap_or_default();
+    if let Err(stalled) = registered {
+        let last = seen
+            .lock()
+            .map_or_else(|_poisoned| String::new(), |last| last.clone());
         return Err(
             format!("{stalled}; the Backend lists {last}, and {wanted:?} was wanted").into(),
         );

@@ -28,6 +28,10 @@ use crate::node_clock::NodeClock;
 
 /// What a party that asked to wait on a call got.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value per attach of one call, which an outcome is the size of"
+)]
 pub enum Attached {
     /// The call had already finished: its outcome, with the response it kept.
     Finished(Finished),

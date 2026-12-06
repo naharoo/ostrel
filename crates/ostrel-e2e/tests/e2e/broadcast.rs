@@ -72,9 +72,7 @@ async fn raw_notice(
 
 /// The group, the code, what was executed, the detail code and the attempts of each branch, in the order of the
 /// dispatch.
-fn branches_of(
-    branches: &[BranchResult],
-) -> Result<Vec<(String, WireCode, WireExecuted, String, u32)>, Box<dyn Error>> {
+fn branches_of(branches: &[BranchResult]) -> Result<Vec<Seen>, Box<dyn Error>> {
     branches
         .iter()
         .map(|branch| {
