@@ -501,6 +501,49 @@ async fn a_dedup_attach_is_not_throttled_by_concurrency_where_another_call_is() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_dedup_attach_is_not_throttled_by_a_full_local_share_where_another_call_is() -> Test {
+    let cluster = cluster_with(quota_options(
+        2,
+        &local_slots_quota("create-slots", CREATE, 2),
+        ConfigOptions::default(),
+    ))
+    .await?;
+    let mut responder = cluster.responder(0, "warehouse", 4)?;
+    let first = cluster.client(0).await?;
+    cluster.until_serving(&first).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("keyed");
+    let original = accepted(&first, create_call(&order, CALL_TIMEOUT)?).await?;
+    responder
+        .event("the call starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    let duplicate = accepted(&first, create_call(&order, CALL_TIMEOUT)?).await?;
+    let (original_id, duplicate_id) = (original.call_id(), duplicate.call_id());
+    let other = ended(
+        &first,
+        create_call(&Behaviour::Answer.order_id("other"), CALL_TIMEOUT)?,
+        WHOLE,
+    )
+    .await?;
+    responder.release("held").await?;
+    let first_result = bounded("the original ending", GRACE, original.result()).await?;
+    let second_result = bounded("the duplicate ending", GRACE, duplicate.result()).await?;
+
+    assert_eq!(duplicate_id, original_id);
+    assert_eq!(other, throttled(Wait::Zero));
+    assert!(
+        matches!(first_result, Completion::Response(_)),
+        "{first_result:?}"
+    );
+    assert!(
+        matches!(second_result, Completion::Response(_)),
+        "{second_result:?}"
+    );
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_dedup_attach_spends_the_rate_of_its_key_and_the_next_new_call_is_throttled() -> Test {
     let cluster = cluster_with(quota_options(
         1,

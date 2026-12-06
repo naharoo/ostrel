@@ -2004,7 +2004,7 @@ async fn a_duplicate_of_a_running_call_is_attached_with_the_share_full_and_takes
         calls.iter().any(|call| matches!(
             call,
             FakeCall::DedupRecord { op, scope, key }
-                if op.to_string() == "acme.orders.v1.Orders/Create" && scope == "orders-app" && key == "order-42"
+                if op.to_string() == "acme.orders.v1.Orders/Create" && scope == "tenant:acme" && key == "order-42"
         )),
         "the node asks for the record of the key: {calls:?}"
     );
