@@ -37,7 +37,11 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
-    let backend = FakeBackend::new(backend_clock());
+    fixture_on(backend_clock()).await
+}
+
+async fn fixture_on(backend_time: Arc<ManualClock>) -> Fixture {
+    let backend = FakeBackend::new(backend_time);
     backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
     let clock = NodeClock::sync(local_clock() as Arc<dyn Clock>, &backend)
@@ -754,7 +758,10 @@ struct Running {
 }
 
 async fn running() -> Running {
-    let fixture = fixture().await;
+    running_on(fixture().await).await
+}
+
+async fn running_on(fixture: Fixture) -> Running {
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1783,4 +1790,243 @@ async fn a_stop_the_backend_could_not_be_asked_about_is_reported_as_its_error() 
         "{refused:?}"
     );
     assert!(running.held.holds_attempt(&running.attempt));
+}
+
+#[tokio::test]
+async fn a_resumed_attempt_is_told_its_stop_at_once() {
+    let running = running().await;
+    let reconnected = instance("session-2", "orders-app");
+    let mut resumed_held = SessionRegistrations::default();
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .resume(
+                &reconnected,
+                &mut resumed_held,
+                ResumeRequest {
+                    registrations: Vec::new(),
+                    in_flight: vec![running.attempt.clone()],
+                },
+            )
+            .await
+            .expect("the resume is carried out");
+    });
+    cancel_the_call(&running).await;
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&reconnected, &mut resumed_held, &running.attempt)
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(
+        told,
+        Some((
+            running.attempt.clone(),
+            AttemptState::CancelRequested {
+                reason: "changed my mind".to_owned()
+            }
+        ))
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_a_heartbeat_reports_running_is_held_by_the_session_that_reports_it() {
+    let running = running().await;
+    let reconnected = instance("session-2", "orders-app");
+    let mut reporting = SessionRegistrations::default();
+
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &reconnected,
+                &mut reporting,
+                std::slice::from_ref(&running.attempt),
+            )
+            .await
+            .expect("the heartbeat is answered");
+    });
+
+    assert!(reporting.holds_attempt(&running.attempt));
+}
+
+#[tokio::test]
+async fn an_attempt_a_resume_reports_gone_is_not_held() {
+    let running = running().await;
+    let reconnected = instance("session-2", "orders-app");
+    let mut resumed_held = SessionRegistrations::default();
+    let gone = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .resume(
+                &reconnected,
+                &mut resumed_held,
+                ResumeRequest {
+                    registrations: Vec::new(),
+                    in_flight: vec![gone.clone()],
+                },
+            )
+            .await
+            .expect("the resume is carried out");
+    });
+    running.fixture.backend.take_calls();
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&reconnected, &mut resumed_held, &gone)
+            .await
+            .expect("an attempt that is not held is ignored")
+    });
+
+    assert!(!resumed_held.holds_attempt(&gone));
+    assert_eq!(told, None);
+    assert_eq!(running.fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_resumed_session_is_never_told_the_stop_of_an_attempt_it_did_not_resume() {
+    let running = running().await;
+    let reconnected = instance("session-2", "orders-app");
+    let mut resumed_held = SessionRegistrations::default();
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .resume(
+                &reconnected,
+                &mut resumed_held,
+                ResumeRequest {
+                    registrations: Vec::new(),
+                    in_flight: Vec::new(),
+                },
+            )
+            .await
+            .expect("the resume is carried out");
+    });
+    cancel_the_call(&running).await;
+    running.fixture.backend.take_calls();
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&reconnected, &mut resumed_held, &running.attempt)
+            .await
+            .expect("an attempt that is not held is ignored")
+    });
+
+    assert_eq!(told, None);
+    assert_eq!(running.fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_attempt_rebound_and_claimed_by_the_same_session_ends_once() {
+    let mut running = running().await;
+
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &running.fixture.instance,
+                &mut running.held,
+                std::slice::from_ref(&running.attempt),
+            )
+            .await
+            .expect("the heartbeat is answered");
+    });
+
+    assert!(running.held.ended(&running.attempt));
+    assert!(!running.held.holds_attempt(&running.attempt));
+}
+
+#[tokio::test]
+async fn delivering_a_stop_notice_renews_no_lease_and_reports_no_heartbeat() {
+    let backend_time = backend_clock();
+    let mut running = running_on(fixture_on(Arc::clone(&backend_time)).await).await;
+    cancel_the_call(&running).await;
+    let lease_before = running
+        .fixture
+        .backend
+        .attempt_of(&running.call_id)
+        .expect("the attempt is claimed")
+        .lease_expires_at;
+    backend_time
+        .advance(Duration::from_secs(5))
+        .expect("the test clock stays in range");
+    running.fixture.backend.take_calls();
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+            )
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(
+        told,
+        Some((
+            running.attempt.clone(),
+            AttemptState::CancelRequested {
+                reason: "changed my mind".to_owned()
+            }
+        ))
+    );
+    let record = running
+        .fixture
+        .backend
+        .attempt_of(&running.call_id)
+        .expect("the attempt is claimed");
+    assert_eq!(record.lease_expires_at, lease_before);
+    assert!(
+        !running
+            .fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Progress(_))),
+        "a notice reports nothing to the Backend"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_of_an_attempt_another_session_took_over_tells_nothing() {
+    let mut running = running().await;
+    let other = instance("session-2", "orders-app");
+    let mut taking_over = SessionRegistrations::default();
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &other,
+                &mut taking_over,
+                std::slice::from_ref(&running.attempt),
+            )
+            .await
+            .expect("the heartbeat is answered");
+    });
+    cancel_the_call(&running).await;
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+            )
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(told, None);
+    assert_eq!(
+        running
+            .fixture
+            .backend
+            .attempt_of(&running.call_id)
+            .expect("the attempt is claimed")
+            .session_id,
+        other.session_id
+    );
 }
