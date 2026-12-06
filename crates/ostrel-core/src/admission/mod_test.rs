@@ -590,7 +590,7 @@ async fn a_throttled_admission_of_an_op_that_retries_it_is_admitted_after_the_re
         throttle(Duration::from_secs(3)),
         throttle(Duration::from_secs(2)),
     ]);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     let admitted = pipeline(&fixture)
         .admit(fixture.request.clone())

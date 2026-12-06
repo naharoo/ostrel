@@ -73,6 +73,7 @@ impl AdmitRetryBudget {
         }
     }
 
+    #[must_use]
     pub fn retrying_on(self, retry_on: AdmitRetryOn) -> Self {
         Self { retry_on, ..self }
     }
