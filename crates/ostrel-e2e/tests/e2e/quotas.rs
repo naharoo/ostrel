@@ -131,8 +131,10 @@ async fn ended(
     ended_with(client, call, whole, false).await
 }
 
-/// As [`ended`] for a call made at the same time as others from other nodes: each reads its node's clock before
-/// the Backend applies it, in an order of its own, so the wait may also exceed `whole` by the real time that ran.
+/// As [`ended`] for a call made at the same time as others from other nodes. Under the manual clock the
+/// Redis scripts are given the time of the node that sends the call (the `test-clock` seam; a product's scripts
+/// read Redis `TIME`, one time for every node), and each node reads its clock before the Backend applies the
+/// call, in an order of its own, so the wait may also exceed `whole` by the real time that ran.
 async fn ended_among_others(
     client: &Client,
     call: Call,
