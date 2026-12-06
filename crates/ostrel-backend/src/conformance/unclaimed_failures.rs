@@ -277,3 +277,85 @@ pub async fn f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale<F: Back
     assert_eq!(record_of(backend, &admitted.call_id).await?, before);
     Ok(())
 }
+
+pub async fn f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let wait_until = later(conformance_start(), Duration::from_secs(10));
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted(backend).await?;
+    backend.wait(&call.call_id, wait_until, None).await?;
+    let before = record_of(backend, &call.call_id).await?;
+
+    for at in [conformance_start(), earlier(wait_until, ONE_MICROSECOND)] {
+        fixture.clock().set(at)?;
+        for next in [Next::Final, Next::RetryAt(later(wait_until, BACKOFF))] {
+            assert_eq!(
+                backend
+                    .resolve(unclaimed_failure(
+                        call.call_id,
+                        1,
+                        OutcomeCode::NoResponders,
+                        next
+                    ))
+                    .await?,
+                Transition::Stale,
+                "a failure at {at:?} of a call that waits until {wait_until:?} would end its wait early"
+            );
+        }
+        assert_eq!(
+            record_of(backend, &call.call_id).await?,
+            before,
+            "the call still waits"
+        );
+    }
+
+    fixture.clock().set(wait_until)?;
+    assert_eq!(
+        backend
+            .resolve(unclaimed_failure(
+                call.call_id,
+                1,
+                OutcomeCode::NoResponders,
+                Next::RetryAt(later(wait_until, BACKOFF))
+            ))
+            .await?,
+        applied(
+            call_moved(CallState::Waiting, CallState::Backoff, None),
+            Vec::new()
+        ),
+        "a failure once the wait has ended applies"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted(backend).await?;
+    backend.wait(&call.call_id, wait_until, None).await?;
+    fixture.clock().set(wait_until)?;
+    assert_eq!(
+        backend
+            .resolve(unclaimed_failure(
+                call.call_id,
+                1,
+                OutcomeCode::NoResponders,
+                Next::Final
+            ))
+            .await?,
+        applied(
+            call_moved(
+                CallState::Waiting,
+                CallState::Completed,
+                Some(call_outcome(
+                    call.call_id,
+                    OutcomeCode::NoResponders,
+                    Executed::No,
+                    0
+                ))
+            ),
+            Vec::new()
+        ),
+        "a failure once the wait has ended ends the call"
+    );
+    Ok(())
+}
