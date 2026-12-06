@@ -117,9 +117,9 @@ struct Slot {
 /// What a call whose admission is not over holds, and until when the node waits for its answer.
 #[derive(Debug)]
 struct Pending {
-    /// Whether an admission of the call is awaiting the Backend's answer: what it holds is then never settled
-    /// by its deadline passing, so the answer, when it comes, finds what to give back.
-    in_flight: bool,
+    /// How many admissions of the call are awaiting the Backend's answer: what it holds is never settled by its
+    /// deadline passing while any is, so the answer, when it comes, finds what to give back.
+    in_flight: u32,
     until: Ts,
     rates: Vec<[u8; 32]>,
     slots: Vec<[u8; 32]>,
@@ -197,13 +197,13 @@ impl LocalLedger {
             }
         }
         let entry = self.pending.entry(call_id).or_insert_with(|| Pending {
-            in_flight: true,
+            in_flight: 0,
             until,
             rates: Vec::new(),
             slots: Vec::new(),
         });
         entry.until = until;
-        entry.in_flight = true;
+        entry.in_flight += 1;
         for (key_hash, arrival) in arrivals {
             entry.rates.push(key_hash);
             self.rates
@@ -222,11 +222,11 @@ impl LocalLedger {
         Ok(())
     }
 
-    /// The admission of the call is no longer awaiting an answer, which may still come as it ran: what the call
-    /// took is kept for its resend until its deadline has passed.
+    /// One admission of the call is no longer awaiting an answer, which may still come as it ran: what the call
+    /// took is kept for its resend until its deadline has passed and no other admission of it is in flight.
     pub fn end_flight(&mut self, call_id: CallId) {
         if let Some(pending) = self.pending.get_mut(&call_id) {
-            pending.in_flight = false;
+            pending.in_flight = pending.in_flight.saturating_sub(1);
         }
     }
 
@@ -270,20 +270,28 @@ impl LocalLedger {
             .map_or_else(Vec::new, |holders| holders.keys().copied().collect())
     }
 
-    /// The holders whose slot may be pruned, when every slot of the key is taken: the calls whose admission is
-    /// over. A holder whose admission is still in flight is not among them.
-    pub fn prunable_holders(&self, key_hash: [u8; 32], limit: NonZeroU32) -> Vec<CallId> {
+    /// Up to `reads` of the holders whose slot may be pruned, in order from the one after `after` and wrapping
+    /// to the start, when every slot of the key is taken: the calls whose admission is over. A holder whose
+    /// admission is still in flight is not among them.
+    pub fn prunable_holders(
+        &self,
+        key_hash: [u8; 32],
+        limit: NonZeroU32,
+        after: Option<CallId>,
+        reads: usize,
+    ) -> Vec<CallId> {
         let Some(holders) = self.slots.get(&key_hash) else {
             return Vec::new();
         };
         if holders.len() < usize::try_from(limit.get()).unwrap_or(usize::MAX) {
             return Vec::new();
         }
-        holders
+        let settled: Vec<CallId> = holders
             .iter()
             .filter(|(_, slot)| slot.settled)
             .map(|(call_id, _)| *call_id)
-            .collect()
+            .collect();
+        from_after(settled, after.as_ref(), reads)
     }
 
     /// Drops the slots of the calls, which must have been settled.
@@ -304,7 +312,7 @@ impl LocalLedger {
         let waited_out: Vec<CallId> = self
             .pending
             .iter()
-            .filter(|(_, pending)| !pending.in_flight && pending.until <= now)
+            .filter(|(_, pending)| pending.in_flight == 0 && pending.until <= now)
             .map(|(call_id, _)| *call_id)
             .collect();
         for call_id in waited_out {
@@ -321,9 +329,11 @@ impl LocalLedger {
         });
     }
 
-    /// Every slot whose call's admission is over, which a sweep may find ended.
-    pub fn settled_holders(&self) -> Vec<([u8; 32], CallId)> {
-        self.slots
+    /// Up to `reads` of the slots whose call's admission is over, which a sweep may find ended, in order from
+    /// the one after `after` and wrapping to the start, each at most once.
+    pub fn settled_holders(&self, after: Option<&Holder>, reads: usize) -> Vec<Holder> {
+        let settled: Vec<Holder> = self
+            .slots
             .iter()
             .flat_map(|(key_hash, holders)| {
                 holders
@@ -331,7 +341,8 @@ impl LocalLedger {
                     .filter(|(_, slot)| slot.settled)
                     .map(|(call_id, _)| (*key_hash, *call_id))
             })
-            .collect()
+            .collect();
+        from_after(settled, after, reads)
     }
 
     fn settle_taken(&mut self, call_id: CallId, pending: &Pending) {
@@ -372,12 +383,29 @@ impl LocalLedger {
     }
 }
 
+/// A slot's quota key and the call that holds it.
+type Holder = ([u8; 32], CallId);
+
+/// Up to `reads` of `items`, sorted, starting after `after` (or at the start) and wrapping around once.
+fn from_after<T: Ord + Clone>(mut items: Vec<T>, after: Option<&T>, reads: usize) -> Vec<T> {
+    items.sort_unstable();
+    let start = after.map_or(0, |after| items.partition_point(|item| item <= after));
+    let start = start.min(items.len());
+    items.rotate_left(start);
+    items.truncate(reads);
+    items
+}
+
 #[derive(Debug, Default)]
 struct LocalState {
     ledger: LocalLedger,
     nodes: Option<NodeCount>,
     /// When the node last swept the slots of ended calls, by its local clock.
     swept_at: Option<Ts>,
+    /// The last slot a sweep read, where the next sweep goes on.
+    sweep_cursor: Option<Holder>,
+    /// The last holder a prune of each key read, where the next prune of the key goes on.
+    prune_cursors: HashMap<[u8; 32], CallId>,
 }
 
 /// How long a node keeps the slot of an ended call that no admission at its limit has pruned.
@@ -385,6 +413,11 @@ pub const SLOT_SWEEP_INTERVAL: Duration = NODE_COUNT_REFRESH;
 
 /// The most records one sweep of ended slots reads.
 const SLOT_SWEEP_READS: usize = 1_024;
+
+/// The most records an admission at a limit reads of one quota's holders before it decides: the next admission
+/// goes on after them, so a slot of an ended call behind running ones is found within a bounded number of
+/// admissions and a call throttled before then is a call the quota had room for, never one it should refuse.
+const PRUNE_READS: usize = 16;
 
 /// While an admission awaits the Backend: if the admission is dropped before it is answered, what the call took
 /// stays for its resend until the deadline has passed.
@@ -440,7 +473,6 @@ impl LocalQuotas {
             })
         })?;
         self.state().ledger.settle_waited_out(now);
-        self.sweep_ended_slots(backend, clock).await;
         self.prune_slots_at_their_limit(backend, &demand).await;
         let call_id = call.call_id;
         let reserved = self
@@ -454,7 +486,7 @@ impl LocalQuotas {
             quotas: self,
             call_id,
         };
-        let answer = backend.admit(call).await;
+        let answer = self.admit_beside_the_sweep(backend, clock, call).await;
         let mut state = self.state();
         match &answer {
             Ok(Admission::Admitted { .. }) => state.ledger.settle(call_id),
@@ -468,6 +500,26 @@ impl LocalQuotas {
         drop(state);
         drop(flight);
         Ok(answer?)
+    }
+
+    /// The Backend's answer to the admission, while the sweep of ended slots reads beside it: the sweep never
+    /// delays the answer, and what it read before the answer came is kept.
+    async fn admit_beside_the_sweep(
+        &self,
+        backend: &dyn Backend,
+        clock: &NodeClock,
+        call: NewCall,
+    ) -> Result<Admission, BackendError> {
+        let mut admission = std::pin::pin!(backend.admit(call));
+        let mut sweep = std::pin::pin!(self.sweep_ended_slots(backend, clock));
+        let mut sweeping = true;
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut sweep, if sweeping => sweeping = false,
+                answer = &mut admission => return answer,
+            }
+        }
     }
 
     /// The number of live nodes as this node last read it, read again once ten seconds have passed or when the
@@ -505,22 +557,42 @@ impl LocalQuotas {
             let Share::Slots(limit) = wanted.share else {
                 continue;
             };
-            let holders = self.state().ledger.prunable_holders(wanted.key_hash, limit);
+            let holders = {
+                let state = self.state();
+                state.ledger.prunable_holders(
+                    wanted.key_hash,
+                    limit,
+                    state.prune_cursors.get(&wanted.key_hash).copied(),
+                    PRUNE_READS,
+                )
+            };
             let mut ended = Vec::new();
-            for holder in holders {
-                match backend.call(&holder).await {
+            for holder in &holders {
+                match backend.call(holder).await {
                     Ok(Some(record)) if !record.state.is_terminal() => {}
-                    Ok(Some(_) | None) => ended.push(holder),
+                    Ok(Some(_) | None) => ended.push(*holder),
                     Err(_unreadable) => {}
                 }
             }
-            self.state().ledger.drop_slots(wanted.key_hash, &ended);
+            let mut state = self.state();
+            match holders.last() {
+                Some(last) => {
+                    state.prune_cursors.insert(wanted.key_hash, *last);
+                }
+                None => {
+                    state.prune_cursors.remove(&wanted.key_hash);
+                }
+            }
+            state.ledger.drop_slots(wanted.key_hash, &ended);
         }
     }
 
     /// Forgets the slots of the calls that ended, once per [`SLOT_SWEEP_INTERVAL`], whatever their key's limit:
     /// the keys come from the calls, so a key under its limit would keep the slots of ended calls for good. A
-    /// record that cannot be read leaves its slot for the next sweep.
+    /// sweep reads [`SLOT_SWEEP_READS`] slots at most and the next goes on after the last one read, so every
+    /// slot is read within a bounded number of sweeps; a slot is dropped as soon as its call is found ended, so
+    /// a sweep that is dropped keeps what it did. A record that cannot be read leaves its slot for a later
+    /// sweep.
     async fn sweep_ended_slots(&self, backend: &dyn Backend, clock: &NodeClock) {
         let now = clock.local_now();
         let holders = {
@@ -532,19 +604,19 @@ impl LocalQuotas {
                 return;
             }
             state.swept_at = Some(now);
-            state.ledger.settled_holders()
+            state
+                .ledger
+                .settled_holders(state.sweep_cursor.as_ref(), SLOT_SWEEP_READS)
         };
-        let mut ended: BTreeMap<[u8; 32], Vec<CallId>> = BTreeMap::new();
-        for (key_hash, holder) in holders.into_iter().take(SLOT_SWEEP_READS) {
-            match backend.call(&holder).await {
+        for (key_hash, holder) in holders {
+            let read = backend.call(&holder).await;
+            let mut state = self.state();
+            state.sweep_cursor = Some((key_hash, holder));
+            match read {
                 Ok(Some(record)) if !record.state.is_terminal() => {}
-                Ok(Some(_) | None) => ended.entry(key_hash).or_default().push(holder),
+                Ok(Some(_) | None) => state.ledger.drop_slots(key_hash, &[holder]),
                 Err(_unreadable) => {}
             }
-        }
-        let mut state = self.state();
-        for (key_hash, calls) in ended {
-            state.ledger.drop_slots(key_hash, &calls);
         }
     }
 

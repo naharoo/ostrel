@@ -798,10 +798,10 @@ fn two_admissions_of_one_call_are_both_in_flight_until_each_has_ended() {
         .reserve(&demand, call, at(1_001 * SECOND), at(1_030 * SECOND))
         .unwrap();
     ledger.end_flight(call);
-    let after_the_other_it_ends = |ledger: &mut LocalLedger| {
+    let after_the_other_it_ends = |ledger: &mut LocalLedger, other: &str| {
         reserve(
             ledger,
-            &[slot_demand("other", 1)],
+            &[slot_demand(other, 1)],
             CallId::generate(),
             at(1_031 * SECOND),
         )
@@ -809,9 +809,9 @@ fn two_admissions_of_one_call_are_both_in_flight_until_each_has_ended() {
         ledger.prunable_holders(key, nodes(1), None, usize::MAX)
     };
 
-    let one_still_in_flight = after_the_other_it_ends(&mut ledger);
+    let one_still_in_flight = after_the_other_it_ends(&mut ledger, "first");
     ledger.end_flight(call);
-    let none_in_flight = after_the_other_it_ends(&mut ledger);
+    let none_in_flight = after_the_other_it_ends(&mut ledger, "second");
 
     assert_eq!(
         (one_still_in_flight, none_in_flight),
