@@ -229,3 +229,52 @@ async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_w
     assert_eq!(outcome.attempts, 1);
     Ok(())
 }
+
+/// The heartbeats of a Session are the only other way a handler learns of a deadline, and this cluster's come
+/// far less often than a scenario waits.
+fn on_a_manual_clock_with_rare_heartbeats(nodes: usize) -> ClusterOptions {
+    ClusterOptions {
+        timing: Timing {
+            heartbeat_interval: Duration::from_mins(5),
+            lease_ttl: Duration::from_hours(3),
+            ..Timing::default()
+        },
+        ..on_a_manual_clock(nodes, Duration::from_hours(3))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_deadline_reaches_the_handler_on_another_node_long_before_its_next_heartbeat() -> Test {
+    let cluster = cluster_with(on_a_manual_clock_with_rare_heartbeats(3)).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::AfterCancelled("never".to_owned()).order_id("deadline-fast-path");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster
+        .advance_clock(CALL_TIMEOUT + Duration::from_secs(1))
+        .await?;
+
+    responder
+        .event(
+            "the handler told to stop",
+            &format!("cancelled {order}"),
+            GRACE + CLOCK_REFRESH,
+        )
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    let status = recorded(&cluster, 2, call_id).await?;
+    assert_eq!(outcome_of(&status)?.attempts, 1);
+    responder.release("never").await?;
+    Ok(())
+}
