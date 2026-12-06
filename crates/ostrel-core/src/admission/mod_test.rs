@@ -2431,45 +2431,116 @@ async fn a_quota_the_cluster_and_the_op_both_name_makes_the_policy_invalid_and_w
 }
 
 #[tokio::test]
-async fn a_call_the_backend_attaches_to_another_is_dispatched_nowhere_though_its_quotas_were_sent()
-{
-    let fixture = fixture().await;
-    let quotas = [cluster_quota(
-        "per-client",
-        QuotaKind::Concurrency,
-        "client.id",
-        QuotaMode::Exact,
-        1,
-    )];
-    fixture
-        .backend
-        .script_admits([crate::test_backend::AdmitReply::Answer(
-            Admission::Attached {
-                call_id: CallId::generate(),
-                record_state: DedupRecordState::InFlight,
-                made: Made::New,
-            },
-        )]);
+async fn a_call_refused_before_its_quotas_are_checked_takes_no_local_rate_and_sends_no_quota() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Create".to_owned();
+    let quotas = [
+        cluster_quota(
+            "local-rate",
+            QuotaKind::Rate,
+            "client.id",
+            QuotaMode::Local,
+            1,
+        ),
+        cluster_quota(
+            "exact-rate",
+            QuotaKind::Rate,
+            "client.id",
+            QuotaMode::Exact,
+            5,
+        ),
+    ];
+    let pipeline = pipeline_with(&fixture, &quotas);
+    let valid = fixture.request.clone();
+    let without_payload = AdmissionRequest {
+        payload: None,
+        ..valid.clone()
+    };
+    fixture.backend.take_calls();
 
-    let admitted = pipeline_with(&fixture, &quotas)
-        .admit(fixture.request.clone())
-        .await;
+    let refused = pipeline.admit(without_payload).await;
+    let refused_calls = fixture.backend.take_calls();
+    let admitted = pipeline.admit(valid).await;
 
-    let calls = fixture.backend.take_calls();
-    assert!(
-        matches!(admitted, Err(AdmissionError::BackendContradicted { .. })),
-        "the op claims no key, so an attach is not an answer to this call"
-    );
     assert_eq!(
-        calls
-            .iter()
-            .filter(|call| matches!(call, FakeCall::Admit(sent) if sent.quotas.len() == 1))
-            .count(),
-        1
+        refused.map_err(|error| error.outcome()).unwrap_err(),
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the call has no request payload"
+        )
     );
+    assert!(
+        !refused_calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Admit(_))),
+        "no quota was sent for a call that never reached them"
+    );
+    assert!(
+        admitted.is_ok(),
+        "the local burst of one was not spent by the refused call: {admitted:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_holds_no_local_slot()
+{
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let on_stamp = |mut quota: QuotaConfig| {
+        quota.ops = vec![keyed_op("Stamp").parse().unwrap()];
+        quota
+    };
+    let quotas = [
+        on_stamp(cluster_quota(
+            "per-tenant",
+            QuotaKind::Rate,
+            "client.id",
+            QuotaMode::Exact,
+            5,
+        )),
+        on_stamp(cluster_quota(
+            "per-client",
+            QuotaKind::Concurrency,
+            "client.id",
+            QuotaMode::Local,
+            1,
+        )),
+    ];
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: original(),
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+    let pipeline = pipeline_with(&fixture, &quotas);
+
+    let attached = pipeline.admit(fixture.request.clone()).await.unwrap();
+    let next = pipeline.admit(fixture.request.clone()).await.unwrap();
+
+    assert_eq!((attached.attached, next.attached), (true, false));
+    let calls = fixture.backend.take_calls();
     assert!(
         !calls
             .iter()
-            .any(|call| matches!(call, FakeCall::Dispatch { .. }))
+            .any(|call| matches!(call, FakeCall::Call { .. })),
+        "the attach held no slot, so the next call found the quota below its limit and read no record"
     );
+    let sent: Vec<_> = calls
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Admit(sent) => Some(sent.quotas),
+            _ => None,
+        })
+        .collect();
+    let rate = ostrel_backend::types::QuotaCheck::Rate {
+        name: "per-tenant".to_owned(),
+        key_hash: ostrel_backend::types::quota_key_hash("per-tenant", "orders-app"),
+        rate_per_second: 10.0,
+        burst: 5,
+    };
+    assert_eq!(sent, vec![vec![rate.clone()], vec![rate]]);
 }
