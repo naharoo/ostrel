@@ -510,6 +510,57 @@ pub async fn f200_only_the_session_that_holds_the_registration_an_attempt_was_cl
     Ok(())
 }
 
+pub async fn f202_a_session_whose_registration_lease_lapsed_no_longer_holds_an_attempt_claimed_through_it<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        new_call(&op("acme.orders.v1.Orders/Create"), conformance_start()),
+    )
+    .await?;
+    let attempt = running.attempt();
+    let owner_node = running.responder.node_id;
+    let resumed_on = NodeId::generate();
+    fixture.clock().advance(Duration::from_secs(10))?;
+    resume_registration(backend, &running.responder, "resumed-session", resumed_on).await?;
+    fixture.clock().advance(Duration::from_secs(10))?;
+    assert_eq!(
+        backend
+            .progress(&[claimed_on(&attempt, owner_node)])
+            .await?,
+        vec![AttemptState::Running],
+        "the attempt's own Session renews it, 20 s in, whatever became of its registration"
+    );
+    let renewed = attempt_records(backend, running.call_id()).await?;
+    fixture.clock().advance(Duration::from_secs(25))?;
+
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&attempt, "resumed-session", resumed_on)])
+            .await?,
+        vec![AttemptState::Gone],
+        "the Session of a registration whose lease has lapsed holds no attempt claimed through it, \
+         though the attempt's lease is still live"
+    );
+    assert_eq!(
+        attempt_records(backend, running.call_id()).await?,
+        renewed,
+        "the attempt keeps its Session, node and lease"
+    );
+    assert_eq!(
+        backend
+            .progress(&[claimed_on(&attempt, owner_node)])
+            .await?,
+        vec![AttemptState::Running],
+        "the attempt's own Session still holds it"
+    );
+    Ok(())
+}
+
 async fn attempt_records<B: Backend>(
     backend: &FaultyBackend<B>,
     call_id: CallId,
