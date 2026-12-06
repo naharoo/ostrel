@@ -1,7 +1,11 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{BranchRecord, CallState};
-use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupNameError, OpIdError};
+use std::collections::BTreeMap;
+
+use ostrel_backend::types::{AttemptRecord, BranchRecord, CallState, SessionId};
+use ostrel_proto::identifiers::{
+    AttemptNumber, Branch, CallId, GroupNameError, NodeId, OpIdError, RegId,
+};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
@@ -321,4 +325,105 @@ fn a_record_without_a_unicast_branch_is_refused() {
     let refused = DispatchableCall::of_record(call_id, &stored);
 
     assert_eq!(refused, Err(NotDispatchable::NoUnicastBranch { call_id }));
+}
+
+fn claimed_by(attempt: u32, session: &str) -> AttemptRecord {
+    AttemptRecord {
+        attempt: AttemptNumber::try_from(attempt).expect("a test attempt number is not zero"),
+        group: "eu".parse().expect("the test group name is valid"),
+        reg_id: RegId::generate(),
+        session_id: SessionId::try_from(session).expect("the test session id is not empty"),
+        node_id: NodeId::generate(),
+        labels: BTreeMap::new(),
+        claimed_at: admitted_at(),
+        lease_expires_at: deadline(),
+        stopping: None,
+        outcome: None,
+        ended_at: None,
+    }
+}
+
+fn retried_record(
+    call_id: CallId,
+    prefers_another: bool,
+    current: u32,
+    attempts: Vec<AttemptRecord>,
+) -> CallRecord {
+    let mut policy = snapshot(Mode::Any, 0);
+    policy.retry = Some(policy_snapshot::Retry {
+        max_attempts: 5,
+        prefer_different_responder: prefers_another,
+        ..policy_snapshot::Retry::default()
+    });
+    let mut record = record(call_id, Some(policy));
+    record.branches[0].current_attempt =
+        AttemptNumber::try_from(current).expect("a test attempt number is not zero");
+    record.branches[0].attempts = attempts;
+    record
+}
+
+fn avoided(record: &CallRecord) -> Option<String> {
+    DispatchableCall::of_record(CallId::generate(), record)
+        .expect("the record is dispatchable")
+        .avoid_session()
+        .map(ToString::to_string)
+}
+
+#[test]
+fn a_retry_avoids_the_session_of_the_latest_earlier_attempt_not_of_an_older_one() {
+    let record = retried_record(
+        CallId::generate(),
+        true,
+        3,
+        vec![claimed_by(1, "session-a"), claimed_by(2, "session-b")],
+    );
+
+    assert_eq!(avoided(&record).as_deref(), Some("session-b"));
+}
+
+#[test]
+fn the_latest_earlier_attempt_is_avoided_whatever_order_the_record_lists_the_attempts_in() {
+    let record = retried_record(
+        CallId::generate(),
+        true,
+        3,
+        vec![claimed_by(2, "session-b"), claimed_by(1, "session-a")],
+    );
+
+    assert_eq!(avoided(&record).as_deref(), Some("session-b"));
+}
+
+#[test]
+fn the_attempt_being_dispatched_is_not_one_the_retry_avoids() {
+    let record = retried_record(
+        CallId::generate(),
+        true,
+        3,
+        vec![
+            claimed_by(1, "session-a"),
+            claimed_by(2, "session-b"),
+            claimed_by(3, "session-c"),
+        ],
+    );
+
+    assert_eq!(avoided(&record).as_deref(), Some("session-b"));
+}
+
+#[test]
+fn a_retry_that_does_not_prefer_another_responder_avoids_no_session() {
+    let record = retried_record(
+        CallId::generate(),
+        false,
+        3,
+        vec![claimed_by(1, "session-a"), claimed_by(2, "session-b")],
+    );
+
+    assert_eq!(avoided(&record), None);
+}
+
+#[test]
+fn a_first_attempt_has_no_session_to_avoid() {
+    let record = retried_record(CallId::generate(), true, 1, Vec::new());
+
+    assert_eq!(avoided(&record), None);
 }
