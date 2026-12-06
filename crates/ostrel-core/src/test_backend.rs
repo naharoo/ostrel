@@ -1053,7 +1053,7 @@ impl FakeBackend {
                 group,
             } => Some(group.clone()),
             Target::Unassigned { .. } => None,
-            _ => {
+            Target::Group { .. } | Target::Broadcast { .. } => {
                 drop(state);
                 return self.refused("dispatch to a Broadcast or to the group of a branch");
             }

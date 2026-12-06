@@ -88,7 +88,6 @@ async fn move_order(
 ) -> Result<RawCall, Box<dyn Error>> {
     let request = pb::CancelOrderRequest {
         order_id: Behaviour::Answer.order_id(order_id),
-        ..pb::CancelOrderRequest::default()
     };
     let header = CallHeader {
         timeout: Some(prost_types::Duration::try_from(timeout)?),

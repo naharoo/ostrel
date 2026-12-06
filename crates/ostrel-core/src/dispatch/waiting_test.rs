@@ -182,7 +182,7 @@ async fn a_wait_that_is_over_ends_the_call_no_responders_and_not_before() {
     waiting(&fixture).await;
     let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
     backend_time
-        .advance(WAIT - Duration::from_micros(1))
+        .advance(WAIT.saturating_sub(Duration::from_micros(1)))
         .unwrap();
     let before = dispatcher(&fixture, first())
         .wait_due(&entry, fixture.admitted.call_id)
