@@ -20,7 +20,7 @@ use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, CallState, Waiting};
 use ostrel_core::cancellation::{CallMove, CancelReason, CancelResult, Made, Moved};
-use ostrel_core::dispatch::GroupSelection;
+use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation, LeaseState,
     RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
@@ -184,6 +184,7 @@ pub(crate) fn deadline() -> Ts {
 /// A call the admission admitted, with the policy of the fixtures.
 pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
     AdmittedCall {
+        plan: DispatchPlan::Unicast,
         call_id,
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
         revision: 3,

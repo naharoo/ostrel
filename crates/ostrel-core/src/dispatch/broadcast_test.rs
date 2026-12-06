@@ -40,11 +40,11 @@ fn member(group: &str, live_registrations: u32) -> GroupInfo {
     }
 }
 
-fn collect(policy: Policy, quorum: u32) -> Option<policy_snapshot::Collect> {
-    Some(policy_snapshot::Collect {
+fn collect(policy: Policy, quorum: u32) -> policy_snapshot::Collect {
+    policy_snapshot::Collect {
         policy: policy.into(),
         quorum,
-    })
+    }
 }
 
 struct Fixture {
@@ -66,7 +66,7 @@ async fn admitted(tweak: impl FnOnce(&mut PolicySnapshot)) -> Fixture {
     let mut call = new_call(CallSettings::default(), backend_time.now());
     if let Some(policy) = call.record.policy.as_mut() {
         policy.dispatch = Dispatch::Broadcast.into();
-        policy.collect = collect(Policy::All, 0);
+        policy.collect = Some(collect(Policy::All, 0));
         tweak(policy);
     }
     let call_id = call.call_id;
@@ -118,9 +118,12 @@ impl Fixture {
         self.backend
             .take_calls()
             .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::Dispatch { spec, .. } => Some(spec),
-                _ => None,
+            .filter_map(|call| {
+                if let FakeCall::Dispatch { spec, .. } = call {
+                    Some(spec)
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -129,9 +132,12 @@ impl Fixture {
         self.backend
             .take_calls()
             .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::Resolve(resolve) => Some(resolve),
-                _ => None,
+            .filter_map(|call| {
+                if let FakeCall::Resolve(resolve) = call {
+                    Some(resolve)
+                } else {
+                    None
+                }
             })
             .collect()
     }
@@ -240,9 +246,12 @@ async fn the_membership_of_a_broadcast_is_read_once_so_a_group_that_registers_la
     assert_eq!(reads, 1);
     let sent: Vec<_> = calls
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Dispatch { spec, .. } => Some(spec.target),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Dispatch { spec, .. } = call {
+                Some(spec.target)
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(
@@ -264,7 +273,7 @@ async fn each_collect_policy_is_passed_to_the_backend_as_its_rule() {
             CollectRule::Quorum(std::num::NonZeroU32::new(2).expect("two")),
         ),
     ] {
-        let fixture = admitted(|snapshot| snapshot.collect = collect(policy, quorum)).await;
+        let fixture = admitted(|snapshot| snapshot.collect = Some(collect(policy, quorum))).await;
         fixture.members(vec![member("eu", 1), member("us", 1)]);
 
         fixture
@@ -286,8 +295,8 @@ async fn each_collect_policy_is_passed_to_the_backend_as_its_rule() {
 async fn a_broadcast_whose_record_names_no_usable_collect_rule_is_not_dispatchable() {
     for broken in [
         None,
-        collect(Policy::Unspecified, 0),
-        collect(Policy::Quorum, 0),
+        Some(collect(Policy::Unspecified, 0)),
+        Some(collect(Policy::Quorum, 0)),
     ] {
         let fixture = admitted(|snapshot| snapshot.collect = broken).await;
 
@@ -564,7 +573,7 @@ async fn the_retry_entry_of_a_branch_that_does_not_back_off_is_stale_and_acknowl
         .expect("the retry is handled");
 
     assert_eq!(dispatched, Dispatched::Stale);
-    assert!(fixture.dispatches().is_empty());
+    assert_eq!(fixture.dispatches(), Vec::new());
 }
 
 #[tokio::test]

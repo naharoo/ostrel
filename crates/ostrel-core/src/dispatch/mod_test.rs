@@ -249,6 +249,7 @@ async fn the_queue_expiry_never_falls_before_the_wait_of_the_call_ends() {
         .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
     let admitted_at = fixture.admitted.admitted_at;
     let admitted_later = AdmittedCall {
+        plan: DispatchPlan::Unicast,
         effective_wait_for_responder: Duration::from_secs(60),
         effective_timeout: Duration::from_secs(3_600),
         deadline: Ts::try_from(admitted_at.unix_micros() + 3_600_000_000)
@@ -425,11 +426,11 @@ async fn dispatched_with_time_left(
 #[tokio::test]
 async fn a_call_with_no_wait_whose_deadline_is_a_claim_grace_and_a_microsecond_away_is_queued_for_the_grace()
  {
-    let (fixture, dispatched) = dispatched_with_time_left(
+    let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
         vec![group("eu", 2, 0)],
         CLAIM_GRACE + ONE_MICROSECOND,
         |_| {},
-    )
+    ))
     .await;
 
     let now = Ts::try_from(fixture.admitted.deadline.unix_micros() - CLAIM_GRACE_MICROS - 1)
@@ -448,8 +449,12 @@ async fn a_call_with_no_wait_whose_deadline_is_a_claim_grace_and_a_microsecond_a
 async fn a_call_with_no_wait_whose_deadline_is_inside_the_claim_grace_ends_overloaded_at_dispatch()
 {
     for remaining in [CLAIM_GRACE, JUST_INSIDE_THE_GRACE, Duration::from_secs(1)] {
-        let (fixture, dispatched) =
-            dispatched_with_time_left(vec![group("eu", 2, 0)], remaining, |_| {}).await;
+        let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
+            vec![group("eu", 2, 0)],
+            remaining,
+            |_| {},
+        ))
+        .await;
 
         assert_eq!(
             dispatched,
@@ -482,8 +487,12 @@ async fn a_call_with_no_wait_whose_deadline_is_inside_the_claim_grace_ends_overl
 #[tokio::test]
 async fn a_call_whose_group_advertises_credits_is_still_queued_when_its_deadline_is_inside_the_claim_grace()
  {
-    let (fixture, dispatched) =
-        dispatched_with_time_left(vec![group("eu", 2, 3)], Duration::from_secs(1), |_| {}).await;
+    let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
+        vec![group("eu", 2, 3)],
+        Duration::from_secs(1),
+        |_| {},
+    ))
+    .await;
 
     assert!(
         matches!(&dispatched, Dispatched::Queued { group, .. } if group.as_str() == "eu"),
@@ -497,14 +506,14 @@ async fn a_call_whose_group_advertises_credits_is_still_queued_when_its_deadline
 
 #[tokio::test]
 async fn a_wait_still_ahead_is_queued_for_when_the_grace_does_not_fit_before_the_deadline() {
-    let (fixture, dispatched) = dispatched_with_time_left(
+    let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
         vec![group("eu", 2, 0)],
         Duration::from_secs(3),
         |admitted| {
             admitted.effective_timeout = Duration::from_secs(4);
             admitted.effective_wait_for_responder = Duration::from_secs(2);
         },
-    )
+    ))
     .await;
 
     assert_eq!(
@@ -520,14 +529,14 @@ async fn a_wait_still_ahead_is_queued_for_when_the_grace_does_not_fit_before_the
 
 #[tokio::test]
 async fn a_wait_that_is_over_ends_overloaded_when_the_grace_does_not_fit_before_the_deadline() {
-    let (fixture, dispatched) = dispatched_with_time_left(
+    let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
         vec![group("eu", 2, 0)],
         Duration::from_secs(1),
         |admitted| {
             admitted.effective_timeout = Duration::from_secs(4);
             admitted.effective_wait_for_responder = Duration::from_secs(2);
         },
-    )
+    ))
     .await;
 
     assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Overloaded));
@@ -1308,7 +1317,7 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the retry is dispatched");
 
@@ -1332,7 +1341,7 @@ mod retries {
         assert_eq!(node.retry_entry(), None);
         assert_eq!(
             node.dispatcher()
-                .retry_due(&entry, fixture.call_id)
+                .retry_due(&entry, fixture.call_id, &Branch::Unicast)
                 .await
                 .expect("a second reaper finds the call moved on"),
             Dispatched::Stale
@@ -1358,7 +1367,7 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the retry is dispatched");
 
@@ -1429,7 +1438,7 @@ mod retries {
         let (entry, _) = node.retry_entry().expect("a retry waits");
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the retry is dispatched");
         (fixture, dispatched)
@@ -1525,7 +1534,7 @@ mod retries {
             .expect("the test clock stays in range");
         let (entry, _) = node.retry_entry().expect("a retry waits");
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the retry is dispatched");
         fixture
@@ -1575,7 +1584,7 @@ mod retries {
             .expect("the test clock stays in range");
         let (entry, _) = node.retry_entry().expect("a retry waits");
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the retry is dispatched");
         fixture
@@ -1645,14 +1654,14 @@ mod retries {
         fixture.backend.set_members(&create(), eu(4));
         let node = node(&fixture).await;
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the first reaper dispatches the retry");
         fixture.backend.take_calls();
 
         let second = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the second reaper finds the call moved on");
 
@@ -1679,13 +1688,16 @@ mod retries {
         fixture.backend.set_members(&create(), eu(4));
         let mut record = fixture.record().await;
         record.state = CallState::Running;
+        for branch in &mut record.branches {
+            branch.state = CallState::Running;
+        }
         fixture.backend.set_record(fixture.call_id, record);
         let node = node(&fixture).await;
         fixture.backend.take_calls();
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the entry is acknowledged");
 
@@ -1714,7 +1726,7 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the entry is acknowledged");
 
@@ -1751,7 +1763,7 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the retry is decided again");
 
@@ -1783,7 +1795,7 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the call ends");
 
@@ -1835,7 +1847,7 @@ mod retries {
         fixture.backend.take_calls();
 
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the retry is dispatched");
 
@@ -1875,7 +1887,7 @@ mod retries {
         fixture.backend.take_calls();
 
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the retry is dispatched");
 
@@ -1981,7 +1993,7 @@ mod retries {
         let (entry, _) = node.retry_entry().expect("a retry waits");
         let read_before = node.call().await;
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id)
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
             .await
             .expect("the first reaper retries again");
 
@@ -2018,7 +2030,10 @@ mod retries {
         fixture.backend.set_record(fixture.call_id, record);
         fixture.backend.take_calls();
 
-        let refused = node.dispatcher().retry_due(&entry, fixture.call_id).await;
+        let refused = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .await;
 
         assert!(
             matches!(

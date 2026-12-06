@@ -4,14 +4,16 @@
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
-    CallFilter, CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, Next, Page, Resolve,
-    ResolveReason, ResolveTarget, StateFilter, Target, Transition,
+    CallFilter, CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Page,
+    Resolve, ResolveReason, ResolveTarget, StateFilter, Target, Transition,
 };
 use ostrel_proto::identifiers::{Branch, CallId, OpId, Ts};
 use ostrel_proto::ostrel::Delivery;
 
 use super::group_selection::GroupSelection;
-use super::{DispatchError, DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome};
+use super::{
+    DispatchError, DispatchPlan, DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome,
+};
 use crate::attempt_end::next_after;
 use crate::node_clock::instant_after;
 
@@ -49,7 +51,7 @@ impl Dispatcher<'_> {
         let Some(record) = self.backend.call(&call.call_id()).await? else {
             return Ok(Dispatched::Stale);
         };
-        if delivered_at_least_once(&record) {
+        if delivered_at_least_once(&record) && !matches!(call.plan(), DispatchPlan::Broadcast(_)) {
             self.queue_for_any_group(call).await
         } else {
             self.wait(call, now).await
@@ -120,11 +122,7 @@ impl Dispatcher<'_> {
         }
         let call = DispatchableCall::of_record(call_id, &record)?;
         let members = self.backend.members(call.op()).await?;
-        if call
-            .selection()
-            .select(&members, call.group_limits(), &self.draw)
-            .is_some()
-        {
+        if self.has_usable_group(&call, &members) {
             return self.dispatch_on(&call, &members).await;
         }
         let until = call.wait_until();
@@ -132,6 +130,18 @@ impl Dispatcher<'_> {
             return self.wait_again(call_id, until, now).await;
         }
         self.end_wait(&call, &record, now).await
+    }
+
+    /// Whether the call has a group to go to: any group with a live registration for a Broadcast, which goes
+    /// to all of them, else the group its selection draws.
+    fn has_usable_group(&self, call: &DispatchableCall, members: &[GroupInfo]) -> bool {
+        match call.plan() {
+            DispatchPlan::Broadcast(_) => members.iter().any(|info| info.live_registrations > 0),
+            DispatchPlan::Unicast | DispatchPlan::Branch(_) => call
+                .selection()
+                .select(members, call.group_limits(), &self.draw)
+                .is_some(),
+        }
     }
 
     async fn wait_again(
@@ -157,10 +167,10 @@ impl Dispatcher<'_> {
         now: Ts,
     ) -> Result<Dispatched, DispatchError> {
         let outcome = PreClaimOutcome::NoResponders;
-        let next = if call.retries_allowed() {
+        let next = if call.retries_allowed() && !matches!(call.plan(), DispatchPlan::Broadcast(_)) {
             next_after(
                 record,
-                &Branch::Unicast,
+                &call.branch(),
                 call.attempt(),
                 &outcome.outcome(),
                 now,

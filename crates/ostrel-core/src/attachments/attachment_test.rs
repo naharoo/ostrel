@@ -7,6 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::admission::AdmittedCall;
+use crate::dispatch::DispatchPlan;
 use crate::dispatch::GroupSelection;
 
 const NOW_MICROS: i64 = 1_800_000_000_000_000;
@@ -62,6 +63,7 @@ fn an_attachment_keeps_the_call_it_waits_on_and_the_deadline_it_was_given() {
 #[test]
 fn the_attachment_of_the_caller_a_call_was_admitted_for_has_the_calls_own_deadline() {
     let admitted = AdmittedCall {
+        plan: DispatchPlan::Unicast,
         call_id: CallId::generate(),
         op: "acme.orders.v1.Orders/Create"
             .parse()

@@ -18,7 +18,7 @@ use ostrel_backend::{Backend, BackendError};
 use ostrel_config::HousekeepingConfig;
 use ostrel_proto::identifiers::{Branch, CallId, GroupName, OpId, OpIdError, Ts};
 
-pub use self::dispatchable_call::{DispatchableCall, NotDispatchable};
+pub use self::dispatchable_call::{DispatchPlan, DispatchableCall, NotDispatchable};
 pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
@@ -39,6 +39,12 @@ pub enum Dispatched {
     Retried(PreClaimOutcome),
     /// No group is usable and the call waits for a responder until the instant.
     Waiting { until: Ts },
+    /// A Broadcast: one branch per group of its membership snapshot, whose invocations wait in their groups'
+    /// queues until the instant.
+    Broadcast {
+        groups: Vec<GroupName>,
+        queue_expires_at: Ts,
+    },
     /// No group is usable and the invocation waits in a queue any group allowed to claim it may claim from,
     /// until the instant.
     QueuedUnassigned { queue_expires_at: Ts },
@@ -103,6 +109,9 @@ impl<'a> Dispatcher<'a> {
         call: &DispatchableCall,
         members: &[GroupInfo],
     ) -> Result<Dispatched, DispatchError> {
+        if let DispatchPlan::Broadcast(rule) = call.plan() {
+            return self.dispatch_broadcast(call, *rule, members).await;
+        }
         let Some(selected) = call
             .selection()
             .select(members, call.group_limits(), &self.draw)
@@ -115,7 +124,7 @@ impl<'a> Dispatcher<'a> {
         };
         let spec = DispatchSpec {
             target: Target::Group {
-                branch: Branch::Unicast,
+                branch: call.branch(),
                 group: group.clone(),
             },
             attempt: call.attempt(),
@@ -150,19 +159,25 @@ impl<'a> Dispatcher<'a> {
         self.dispatch(&call).await
     }
 
-    /// The `RetryDue` reaper: dispatches the attempt a retry waited for.
+    /// The `RetryDue` reaper: dispatches the attempt of `branch` a retry waited for, to that branch's group.
     pub async fn retry_due(
         &self,
         entry: &ExpiryId,
         call_id: CallId,
+        branch: &Branch,
     ) -> Result<Dispatched, DispatchError> {
         let Some(record) = self.backend.call(&call_id).await? else {
             return self.acknowledge_retry(entry).await;
         };
-        if record.state != CallState::Backoff {
+        let backing_off = record
+            .branches
+            .iter()
+            .find(|candidate| candidate.branch == *branch)
+            .is_some_and(|candidate| candidate.state == CallState::Backoff);
+        if !backing_off {
             return self.acknowledge_retry(entry).await;
         }
-        let call = DispatchableCall::of_record(call_id, &record)?;
+        let call = DispatchableCall::of_branch(call_id, &record, branch)?;
         self.dispatch(&call).await
     }
 
@@ -178,13 +193,13 @@ impl<'a> Dispatcher<'a> {
         if self.backend_now(call)? >= call.deadline() {
             return Ok(Dispatched::Stale);
         }
-        let next = if call.retries_allowed() {
+        let next = if call.retries_allowed() && !matches!(call.plan(), DispatchPlan::Broadcast(_)) {
             let Some(record) = self.backend.call(&call.call_id()).await? else {
                 return Ok(Dispatched::Stale);
             };
             next_after(
                 &record,
-                &Branch::Unicast,
+                &call.branch(),
                 call.attempt(),
                 &outcome.outcome(),
                 self.backend.now().await?,
@@ -193,14 +208,21 @@ impl<'a> Dispatcher<'a> {
             Next::Final
         };
         let retried = matches!(next, Next::RetryAt(_));
+        let target = match call.plan() {
+            DispatchPlan::Branch(group) => ResolveTarget::Branch {
+                call_id: call.call_id(),
+                branch: Branch::Group(group.clone()),
+            },
+            DispatchPlan::Unicast | DispatchPlan::Broadcast(_) => ResolveTarget::Unclaimed {
+                call_id: call.call_id(),
+                attempt: call.attempt(),
+            },
+        };
         let failed = Resolve {
             reason: ResolveReason::Fail {
                 outcome: outcome.outcome(),
             },
-            target: ResolveTarget::Unclaimed {
-                call_id: call.call_id(),
-                attempt: call.attempt(),
-            },
+            target,
             next,
         };
         match self.backend.resolve(failed).await? {

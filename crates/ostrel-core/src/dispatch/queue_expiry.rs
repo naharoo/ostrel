@@ -5,7 +5,7 @@ use ostrel_backend::types::{
     ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{AttemptRef, CallId, GroupNameError, OpIdError};
+use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupNameError, OpIdError};
 
 use super::op_of;
 use super::pre_claim::PreClaimOutcome;
@@ -72,7 +72,11 @@ pub async fn expire_unclaimed(
             error,
         })?;
     let members = backend.members(&op).await?;
-    let outcome = PreClaimOutcome::unclaimed(&members, pinned.as_ref());
+    let queued_in = match &attempt.branch {
+        Branch::Group(group) => Some(group.clone()),
+        Branch::Unicast => pinned,
+    };
+    let outcome = PreClaimOutcome::unclaimed(&members, queued_in.as_ref());
     let next = if allows_retries(&record) {
         next_after(
             &record,

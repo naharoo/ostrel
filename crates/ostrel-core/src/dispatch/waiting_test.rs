@@ -442,19 +442,19 @@ async fn a_waiting_call_the_wake_cannot_dispatch_does_not_stop_the_calls_after_i
         ids.push(another_waiting_call(&fixture).await);
     }
     ids.sort_by_key(ToString::to_string);
-    let mut broadcast = fixture
+    let mut unreadable = fixture
         .backend
         .call(&ids[0])
         .await
         .expect("the record is read")
         .expect("the call exists");
-    broadcast
+    unreadable
         .init
         .policy
         .as_mut()
         .expect("the call has a policy")
-        .dispatch = Dispatch::Broadcast.into();
-    fixture.backend.set_record(ids[0], broadcast);
+        .dispatch = Dispatch::Unspecified.into();
+    fixture.backend.set_record(ids[0], unreadable);
     registered_group(&fixture);
 
     let dispatched = dispatcher(&fixture, first())

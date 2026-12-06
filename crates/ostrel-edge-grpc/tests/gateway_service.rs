@@ -28,7 +28,7 @@ use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{CallLookup, CallRefused, Finished, Waiting};
 use ostrel_core::cancellation::CancelResult;
-use ostrel_core::dispatch::GroupSelection;
+use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     RegisterError, RegisterRefused, ResponderInstance, Resumed, SessionId, SessionTerms,
     SessionToken,
@@ -298,6 +298,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
 
 fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
     Ok(AdmittedCall {
+        plan: DispatchPlan::Unicast,
         call_id,
         op: OP.parse()?,
         revision: 3,

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_core::admission::{AdmittedCall, GroupLimits};
 use ostrel_core::attachments::Attachment;
-use ostrel_core::dispatch::GroupSelection;
+use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
@@ -10,6 +10,7 @@ use super::*;
 
 fn admitted() -> AdmittedCall {
     AdmittedCall {
+        plan: DispatchPlan::Unicast,
         call_id: CallId::generate(),
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
         revision: 7,
@@ -69,6 +70,7 @@ fn accepted_carries_what_the_admission_decided() {
 #[test]
 fn accepted_says_when_a_call_joined_an_existing_one() {
     let joined = AdmittedCall {
+        plan: DispatchPlan::Unicast,
         attached: true,
         ..admitted()
     };

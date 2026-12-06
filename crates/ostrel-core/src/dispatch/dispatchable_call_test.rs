@@ -27,6 +27,7 @@ fn deadline() -> Ts {
 
 fn admitted(call_id: CallId, wait_for_responder: Duration) -> AdmittedCall {
     AdmittedCall {
+        plan: DispatchPlan::Unicast,
         call_id,
         op: CREATE.parse().expect("the test op id is valid"),
         revision: 1,
@@ -208,25 +209,25 @@ fn a_record_without_a_known_dispatch_is_refused() {
 }
 
 #[test]
-fn a_record_of_a_broadcast_call_is_not_dispatched_yet() {
+fn a_record_of_a_broadcast_call_is_dispatched_as_a_broadcast_with_its_collect_rule() {
     let call_id = CallId::generate();
     let stored = record(
         call_id,
         Some(PolicySnapshot {
             dispatch: Dispatch::Broadcast.into(),
+            collect: Some(policy_snapshot::Collect {
+                policy: Policy::FirstOk.into(),
+                quorum: 0,
+            }),
             ..snapshot(Mode::Any, 0)
         }),
     );
 
-    let refused = DispatchableCall::of_record(call_id, &stored);
+    let call = DispatchableCall::of_record(call_id, &stored)
+        .expect("a Broadcast record with a collect rule is dispatchable");
 
-    assert_eq!(
-        refused,
-        Err(NotDispatchable::Unsupported {
-            call_id,
-            feature: UnsupportedFeature::Broadcast,
-        })
-    );
+    assert_eq!(call.plan(), &DispatchPlan::Broadcast(CollectRule::FirstOk));
+    assert_eq!(call.attempt(), AttemptNumber::FIRST);
 }
 
 #[test]
@@ -488,6 +489,7 @@ fn wire_limits(default_limit: Option<u32>) -> policy_snapshot::GroupLimits {
 fn an_admitted_call_keeps_the_group_limits_it_was_admitted_with() {
     let limits = GroupLimits::parse(Some(&wire_limits(Some(2)))).expect("the limits are valid");
     let admitted = AdmittedCall {
+        plan: DispatchPlan::Unicast,
         group_limits: limits.clone(),
         ..admitted(CallId::generate(), Duration::ZERO)
     };

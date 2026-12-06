@@ -50,6 +50,7 @@ use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolv
 use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::validate_request;
+use crate::dispatch::DispatchPlan;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection};
 use crate::metrics::Metrics;
 use crate::node_clock::{NodeClock, instant_after, system_time};
@@ -97,6 +98,8 @@ pub struct AdmittedCall {
     pub selection: GroupSelection,
     /// How many attempts of the op each group may run at once, which group selection weighs.
     pub group_limits: GroupLimits,
+    /// Whether the call is unicast or a Broadcast with its collect rule.
+    pub plan: DispatchPlan,
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -238,6 +241,8 @@ impl<'a> AdmissionPipeline<'a> {
         let group_limits = GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
             .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
         let call_id = CallId::generate();
+        let plan = DispatchPlan::of_snapshot(call_id, &snapshot)
+            .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
         let mut new_call = self.new_call(
             &request,
             &op,
@@ -282,6 +287,7 @@ impl<'a> AdmissionPipeline<'a> {
             deprecated: op.deprecated,
             selection,
             group_limits,
+            plan,
         })
     }
 
