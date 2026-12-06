@@ -18,6 +18,9 @@ use crate::node_clock::instant_after;
 /// How many waiting calls of one op a registration reads at a time.
 const WAITING_PAGE: u32 = 100;
 
+/// How many pages of waiting calls one wake of one op reads: a thousand calls.
+const WAKE_PAGES: usize = 10;
+
 fn first_page() -> Page {
     Page {
         after: None,
@@ -162,9 +165,10 @@ impl Dispatcher<'_> {
         }
     }
 
-    /// Dispatches every call waiting for a responder of `op`, which a registration for the op has just made
-    /// possible. Calls are found through the Backend's listing of the calls still in progress; a call another
-    /// node dispatched first is stale and left alone.
+    /// Dispatches the calls waiting for a responder of `op`, which a registration for the op has just made
+    /// possible, reading at most [`WAKE_PAGES`] pages of them; the `Wait` reaper is the guarantee for the rest.
+    /// A call that cannot be dispatched here, or that another node dispatched first, is left alone, and the
+    /// calls after it are still dispatched.
     pub async fn dispatch_waiting(&self, op: &OpId) -> Result<Vec<Dispatched>, DispatchError> {
         let filter = CallFilter {
             op: Some(op.clone()),
@@ -174,23 +178,35 @@ impl Dispatcher<'_> {
         };
         let mut dispatched = Vec::new();
         let mut page = first_page();
-        loop {
+        for _ in 0..WAKE_PAGES {
             let listed = self.backend.calls(filter.clone(), page.clone()).await?;
             for summary in &listed.items {
-                let Some(record) = self.backend.call(&summary.call_id).await? else {
-                    continue;
-                };
-                if record.state != CallState::Waiting {
-                    continue;
+                match self.wake(summary.call_id).await {
+                    Ok(Some(woken)) => dispatched.push(woken),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(call_id = %summary.call_id, %error, "a waiting call was not dispatched; its reaper does");
+                    }
                 }
-                let call = DispatchableCall::of_record(summary.call_id, &record)?;
-                dispatched.push(self.dispatch(&call).await?);
             }
             let Some(after) = listed.next else {
                 return Ok(dispatched);
             };
             page.after = Some(after);
         }
+        Ok(dispatched)
+    }
+
+    /// Dispatches one call a listing found waiting, unless it is gone or no longer waits.
+    async fn wake(&self, call_id: CallId) -> Result<Option<Dispatched>, DispatchError> {
+        let Some(record) = self.backend.call(&call_id).await? else {
+            return Ok(None);
+        };
+        if record.state != CallState::Waiting {
+            return Ok(None);
+        }
+        let call = DispatchableCall::of_record(call_id, &record)?;
+        self.dispatch(&call).await.map(Some)
     }
 
     async fn acknowledge_wait(&self, entry: &ExpiryId) -> Result<Dispatched, DispatchError> {

@@ -95,7 +95,7 @@ impl<'a> Dispatcher<'a> {
         let Some(selected) = call.selection().select(&members, &self.draw) else {
             return self.no_group_usable(call).await;
         };
-        if selected.advertised_credits == 0 {
+        if selected.advertised_credits == 0 && !call.waits() {
             return self.fail(call, PreClaimOutcome::Overloaded).await;
         }
         let group = selected.group.clone();

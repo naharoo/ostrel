@@ -28,13 +28,13 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Completion, ContractChange, ContractChanges, DedupRecord,
-    DedupRecordState, DedupTerms, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind,
-    ExpirySubject, GroupInfo, Invocation, LeaseState, Made, Moved, NewCall, Next, NodeInfo, Page,
-    Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    Seq, SessionId, StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Target, Transition, WrappedDek, dedup_hash, expires_at,
+    Channel, ClaimId, ClaimRequest, Completion, ContractChange, ContractChanges, Cursor,
+    DedupRecord, DedupRecordState, DedupTerms, DispatchSpec, Event, EventStream, Expired, ExpiryId,
+    ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, Made, Moved, NewCall, Next,
+    NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta,
+    RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult, StreamItem,
+    StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
@@ -2501,8 +2501,12 @@ impl Backend for FakeBackend {
         Ok(self.stored_record(id))
     }
 
-    async fn calls(&self, f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {
+    async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
         self.record(FakeCall::Calls(f.clone()));
+        if failing(&mut self.state(), FailingMethod::Calls) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let after = page.after.as_ref().map(|cursor| cursor.as_str().to_owned());
         let state = self.state();
         let mut items: Vec<CallSummary> = state
             .admitted
@@ -2512,6 +2516,12 @@ impl Backend for FakeBackend {
                     && f.op
                         .as_ref()
                         .is_none_or(|op| stored.call.record.op_id == op.to_string())
+                    && f.client_id
+                        .as_ref()
+                        .is_none_or(|client_id| stored.call.record.client_id == *client_id)
+                    && f.tenant
+                        .as_ref()
+                        .is_none_or(|tenant| stored.call.record.tenant == *tenant)
             })
             .filter_map(|(call_id, stored)| {
                 Some(CallSummary {
@@ -2526,9 +2536,20 @@ impl Backend for FakeBackend {
                     outcome: stored.outcome.clone(),
                 })
             })
+            .filter(|summary| {
+                after
+                    .as_ref()
+                    .is_none_or(|after| summary.call_id.to_string() > *after)
+            })
             .collect();
         items.sort_by_key(|summary| summary.call_id.to_string());
-        Ok(Paged { items, next: None })
+        let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
+        let next = (items.len() > limit)
+            .then(|| items.get(limit - 1))
+            .flatten()
+            .and_then(|last| Cursor::try_from(last.call_id.to_string()).ok());
+        items.truncate(limit);
+        Ok(Paged { items, next })
     }
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
