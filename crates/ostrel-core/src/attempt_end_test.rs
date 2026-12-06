@@ -340,7 +340,13 @@ async fn an_attempt_timeout_the_policy_retries_stops_the_attempt_and_schedules_t
     let record = fixture.record().await;
     let now = fixture.clock.now();
 
-    let next = next_after(&record, &Branch::Unicast, AttemptNumber::FIRST, &attempt_timeout(), now);
+    let next = next_after(
+        &record,
+        &Branch::Unicast,
+        AttemptNumber::FIRST,
+        &attempt_timeout(),
+        now,
+    );
 
     assert_eq!(next, Next::StopAndRetryAt(one_second_after(now)));
 }
@@ -490,8 +496,20 @@ async fn an_attempt_timeout_of_an_attempt_that_is_no_longer_the_current_one_is_n
     record.branches[0].current_attempt = AttemptNumber::try_from(2).expect("attempt 2 is a number");
     let now = fixture.clock.now();
 
-    let of_current = next_after(&current, &Branch::Unicast, AttemptNumber::FIRST, &attempt_timeout(), now);
-    let next = next_after(&record, &Branch::Unicast, AttemptNumber::FIRST, &attempt_timeout(), now);
+    let of_current = next_after(
+        &current,
+        &Branch::Unicast,
+        AttemptNumber::FIRST,
+        &attempt_timeout(),
+        now,
+    );
+    let next = next_after(
+        &record,
+        &Branch::Unicast,
+        AttemptNumber::FIRST,
+        &attempt_timeout(),
+        now,
+    );
 
     assert_eq!(of_current, Next::StopAndRetryAt(one_second_after(now)));
     assert_eq!(next, stops_with(attempt_timeout()));
