@@ -14,9 +14,10 @@ For a running unicast call whose pending outcome is a timer's (the one that yiel
 1. **The call deadline ends the yielding.** When the call deadline is applied, the pending outcome becomes `DEADLINE_EXCEEDED` (executed `UNKNOWN`), the outcome the party of the call deadline is told. Nothing replaces it afterwards.
 2. **A cancel before the deadline replaces the timer's outcome**, as before: `CANCELLED` is the pending outcome from then on.
 3. **A cancel at the call deadline instant or after it replaces nothing in the sense of `CANCELLED`.** The cancel is recorded and reaches the attempt as a stop with its reason, and the pending outcome becomes `DEADLINE_EXCEEDED`, exactly what applying the deadline gives, whether or not the deadline reaper has run yet. Every party, a party of a later own deadline and `GetCall` included, reads the one answer the party of the call deadline was told. The instant is read as Backend time in the transition.
-4. **Other pending outcomes are unchanged.** A pending outcome that does not yield (a cancel's, the end of another attempt) stays whatever stands first. A cancel at or after the deadline of a call with no pending outcome yet is the first stop and decides `CANCELLED`.
+4. **The end of the stopping attempt at or after the deadline applies the same rule.** When an attempt a timer stopped ends at the call deadline instant or after it, by the cancel the responder acknowledged, by the stop grace or by a lost lease, before the deadline reaper ran, the pending outcome becomes `DEADLINE_EXCEEDED` before the call completes with it, so the call ends with the answer the party of the call deadline was told. A winning `OK` or declared error of the attempt still wins ([ADR 0122](0122-a-party-is-answered-the-pending-outcome-of-a-stopping-call-once-and-a-winning-result-of-the-stopping-attempt-is-the-outcome-of-the-call.md) item 3): it is read before the pending outcome.
+5. **Other pending outcomes are unchanged.** A pending outcome that does not yield (a cancel's, the end of another attempt) stays whatever stands first. A cancel at or after the deadline of a call with no pending outcome yet is the first stop and decides `CANCELLED`.
 
-Both Backends do this inside the `cancel` and the deadline transitions (conformance F218, F219).
+Both Backends do this inside the `cancel`, the deadline and the attempt-end transitions (conformance F218, F219, F225, F226, F227).
 
 ## Consequences
 

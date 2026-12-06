@@ -850,6 +850,7 @@ impl StoredCall {
             self.complete(source, decider, now, &mut effects);
             return effects;
         }
+        self.end_yielding_at_deadline(now);
         if let Some(pending) = self.branch.pending_outcome.clone() {
             if !self.has_live_attempt() {
                 self.complete(&pending, Decider::Other, now, &mut effects);
@@ -875,6 +876,15 @@ impl StoredCall {
             }
         }
         effects
+    }
+
+    /// A pending outcome a timer set stops yielding to a cancel at the call deadline, and becomes the
+    /// `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied yet.
+    fn end_yielding_at_deadline(&mut self, now: Ts) {
+        if self.pending_yields_to_cancel && now >= self.admitted.deadline {
+            self.branch.pending_outcome = None;
+            self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
+        }
     }
 
     fn attempt_index(&self, attempt_ref: &AttemptRef) -> Option<usize> {

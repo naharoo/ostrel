@@ -650,6 +650,15 @@ local function offer_pending(call, attempts, source, yields_to_cancel)
   redis.call('HSET', call.key, branch_field(call.branch, 'pending'), cjson.encode(pending))
 end
 
+-- A pending outcome set by an attempt or progress timeout stops yielding to a cancel at the call deadline and becomes
+-- the `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied yet.
+local function end_yielding_at_deadline(call, attempts, now)
+  if call.pending and call.pending.yields_to_cancel and now >= call.deadline then
+    call.pending = nil
+    offer_pending(call, attempts, {code = 'DEADLINE_EXCEEDED'}, false)
+  end
+end
+
 -- Marks the live attempt stopping for `reason`, or gives it the later reason if it is stopping already, and tells its
 -- node to cancel it.
 local function stop_one(call, attempt, reason, now)
@@ -759,6 +768,7 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
     ends_branch(call, attempts, source, true, now, payload, result_size)
     return
   end
+  end_yielding_at_deadline(call, attempts, now)
   if call.pending then
     if not has_live(attempts) then
       ends_branch(call, attempts, call.pending, false, now)
