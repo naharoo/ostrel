@@ -166,7 +166,7 @@ impl Dispatcher<'_> {
     }
 
     /// Dispatches the calls waiting for a responder of `op`, which a registration for the op has just made
-    /// possible, reading at most [`WAKE_PAGES`] pages of them; the `Wait` reaper is the guarantee for the rest.
+    /// possible, reading at most ten pages of them; the `Wait` reaper is the guarantee for the rest.
     /// A call that cannot be dispatched here, or that another node dispatched first, is left alone, and the
     /// calls after it are still dispatched.
     pub async fn dispatch_waiting(&self, op: &OpId) -> Result<Vec<Dispatched>, DispatchError> {
