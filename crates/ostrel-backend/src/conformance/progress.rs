@@ -27,6 +27,11 @@ fn heartbeat(attempt: &AttemptRef, session_text: &str, node_id: NodeId) -> Attem
     }
 }
 
+/// A heartbeat from the Session the call's responder registered on.
+fn claimed_on(attempt: &AttemptRef, node_id: NodeId) -> AttemptProgress {
+    heartbeat(attempt, "responder-session", node_id)
+}
+
 fn report(heartbeat: AttemptProgress, percent: u32) -> AttemptProgress {
     AttemptProgress {
         progress: Some(Progress {
@@ -66,13 +71,7 @@ pub async fn f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt<F: Ba
     let attempt = running.attempt();
     let first_lease_end = running.invocation.lease_expires_at;
     let resumed_on = NodeId::generate();
-    backend
-        .register(Registration {
-            session_id: session("resumed-session"),
-            node_id: resumed_on,
-            ..running.responder.clone()
-        })
-        .await?;
+    resume_registration(backend, &running.responder, "resumed-session", resumed_on).await?;
     let renewed_at = fixture.clock().advance(Duration::from_secs(10))?;
 
     let states = backend
@@ -178,11 +177,7 @@ pub async fn f44_progress_of_an_ended_attempt_is_gone<F: BackendFactory>(
         .await?;
     assert_eq!(
         backend
-            .progress(&[heartbeat(
-                &attempt,
-                "responder-session",
-                running.responder.node_id
-            )])
+            .progress(&[claimed_on(&attempt, running.responder.node_id)])
             .await?,
         vec![AttemptState::Gone],
         "the attempt's result was accepted"
@@ -195,11 +190,7 @@ pub async fn f44_progress_of_an_ended_attempt_is_gone<F: BackendFactory>(
     fixture.clock().set(running.invocation.lease_expires_at)?;
     assert_eq!(
         backend
-            .progress(&[heartbeat(
-                &attempt,
-                "responder-session",
-                running.responder.node_id
-            )])
+            .progress(&[claimed_on(&attempt, running.responder.node_id)])
             .await?,
         vec![AttemptState::Gone],
         "the attempt's lease has ended, though nothing resolved it yet"
@@ -213,11 +204,7 @@ pub async fn f44_progress_of_an_ended_attempt_is_gone<F: BackendFactory>(
     );
     assert_eq!(
         backend
-            .progress(&[heartbeat(
-                &attempt,
-                "responder-session",
-                running.responder.node_id
-            )])
+            .progress(&[claimed_on(&attempt, running.responder.node_id)])
             .await?,
         vec![AttemptState::Gone],
         "the attempt was lost"
@@ -236,7 +223,7 @@ pub async fn f44_progress_of_an_ended_attempt_is_gone<F: BackendFactory>(
     assert_eq!(
         backend
             .progress(&[
-                heartbeat(&attempt, "responder-session", running.responder.node_id),
+                claimed_on(&attempt, running.responder.node_id),
                 heartbeat(
                     &unicast_attempt(running.call_id(), 2),
                     "responder-session",
@@ -266,11 +253,7 @@ pub async fn f105_only_progress_reports_rearm_the_progress_entry<F: BackendFacto
     let attempt = running.attempt();
     fixture.clock().advance(Duration::from_secs(5))?;
     backend
-        .progress(&[heartbeat(
-            &attempt,
-            "responder-session",
-            running.responder.node_id,
-        )])
+        .progress(&[claimed_on(&attempt, running.responder.node_id)])
         .await?;
     assert_eq!(
         entries_due_for(
@@ -298,10 +281,7 @@ pub async fn f105_only_progress_reports_rearm_the_progress_entry<F: BackendFacto
         .subscribe(&[Channel::Call(running.call_id())])
         .await?;
     let reported_at = fixture.clock().advance(Duration::from_secs(5))?;
-    let reported = report(
-        heartbeat(&attempt, "responder-session", running.responder.node_id),
-        40,
-    );
+    let reported = report(claimed_on(&attempt, running.responder.node_id), 40);
 
     assert_eq!(
         backend.progress(std::slice::from_ref(&reported)).await?,
@@ -395,10 +375,10 @@ pub async fn f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping
     ] {
         let rejected = backend
             .progress(&[
-                heartbeat(&attempt, "responder-session", node_id),
+                claimed_on(&attempt, node_id),
                 AttemptProgress {
                     lease_ttl,
-                    ..heartbeat(&attempt, "responder-session", node_id)
+                    ..claimed_on(&attempt, node_id)
                 },
             ])
             .await;
@@ -419,10 +399,7 @@ pub async fn f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping
     let reported_at = fixture.clock().advance(Duration::from_secs(1))?;
     assert_eq!(
         backend
-            .progress(&[report(
-                heartbeat(&attempt, "responder-session", node_id),
-                50
-            )])
+            .progress(&[report(claimed_on(&attempt, node_id), 50)])
             .await?,
         vec![AttemptState::CancelRequested {
             reason: "caller gave up".to_owned(),
@@ -500,20 +477,14 @@ pub async fn f200_only_the_session_that_holds_the_registration_an_attempt_was_cl
 
     assert_eq!(
         backend
-            .progress(&[heartbeat(&attempt, "responder-session", owner_node)])
+            .progress(&[claimed_on(&attempt, owner_node)])
             .await?,
         vec![AttemptState::Running],
         "the Session the attempt was claimed on renews it"
     );
 
     let resumed_on = NodeId::generate();
-    backend
-        .register(Registration {
-            session_id: session("resumed-session"),
-            node_id: resumed_on,
-            ..running.responder.clone()
-        })
-        .await?;
+    resume_registration(backend, &running.responder, "resumed-session", resumed_on).await?;
     assert_eq!(
         backend
             .progress(&[heartbeat(&attempt, "resumed-session", resumed_on)])
@@ -523,7 +494,7 @@ pub async fn f200_only_the_session_that_holds_the_registration_an_attempt_was_cl
     );
     assert_eq!(
         backend
-            .progress(&[heartbeat(&attempt, "responder-session", owner_node)])
+            .progress(&[claimed_on(&attempt, owner_node)])
             .await?,
         vec![AttemptState::Gone],
         "the Session it left no longer holds the registration, nor the attempt"
@@ -557,4 +528,21 @@ async fn attempt_records<B: Backend>(
             })
         })
         .collect())
+}
+
+/// Re-binds the responder's registration to `session_text` and `node_id`, as a resume does.
+async fn resume_registration<B: Backend>(
+    backend: &FaultyBackend<B>,
+    responder: &Registration,
+    session_text: &str,
+    node_id: NodeId,
+) -> Result<(), ConformanceError> {
+    backend
+        .register(Registration {
+            session_id: session(session_text),
+            node_id,
+            ..responder.clone()
+        })
+        .await?;
+    Ok(())
 }

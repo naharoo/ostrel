@@ -390,6 +390,7 @@ async fn a_call_no_group_can_take_at_or_after_its_deadline_is_left_to_the_deadli
 
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 const CLAIM_GRACE: Duration = Duration::from_secs(5);
+const JUST_INSIDE_THE_GRACE: Duration = Duration::from_micros(4_999_999);
 
 /// A call of `members` whose deadline is `remaining` away when it is dispatched, with `prepare` applied to it
 /// first.
@@ -446,11 +447,7 @@ async fn a_call_with_no_wait_whose_deadline_is_a_claim_grace_and_a_microsecond_a
 #[tokio::test]
 async fn a_call_with_no_wait_whose_deadline_is_inside_the_claim_grace_ends_overloaded_at_dispatch()
 {
-    for remaining in [
-        CLAIM_GRACE,
-        CLAIM_GRACE - ONE_MICROSECOND,
-        Duration::from_secs(1),
-    ] {
+    for remaining in [CLAIM_GRACE, JUST_INSIDE_THE_GRACE, Duration::from_secs(1)] {
         let (fixture, dispatched) =
             dispatched_with_time_left(vec![group("eu", 2, 0)], remaining, |_| {}).await;
 
@@ -1464,7 +1461,7 @@ mod retries {
     #[tokio::test]
     async fn the_last_retry_within_the_claim_grace_of_its_deadline_ends_overloaded_with_its_attempts()
      {
-        for remaining in [CLAIM_GRACE, CLAIM_GRACE - ONE_MICROSECOND] {
+        for remaining in [CLAIM_GRACE, JUST_INSIDE_THE_GRACE] {
             let (fixture, dispatched) = retry_dispatched_with_time_left(SHORT, 2, remaining).await;
 
             assert_eq!(
