@@ -301,6 +301,9 @@ pub use superseding::{
     f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_and_changes_nothing,
 };
 pub use unclaimed_failures::{
+    f213_two_failures_of_one_unclaimed_attempt_of_a_branch_apply_once,
+    f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale,
+    f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale,
     f191_two_failures_of_one_unclaimed_attempt_apply_once,
     f192_a_failure_at_or_after_the_deadline_is_stale,
     f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
@@ -540,6 +543,9 @@ macro_rules! run_conformance {
             f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim,
             f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due,
             f212_a_dispatch_at_or_after_the_deadline_is_stale,
+            f213_two_failures_of_one_unclaimed_attempt_of_a_branch_apply_once,
+            f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale,
+            f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale,
             f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
             f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
             f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,

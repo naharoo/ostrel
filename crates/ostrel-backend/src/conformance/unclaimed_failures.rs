@@ -620,3 +620,175 @@ pub async fn f205_the_retries_a_broadcast_spent_finding_a_group_count_against_ev
     );
     Ok(())
 }
+
+/// A Broadcast of `eu` and `us` whose `eu` branch found no registration at its queue expiry and backs off for a
+/// retry its second attempt waits for; the `us` branch is still queued.
+struct BackedOff {
+    call: NewCall,
+    retry_at: Ts,
+}
+
+async fn eu_backed_off<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<BackedOff, ConformanceError> {
+    let backend = fixture.backend();
+    let call = broadcast_call(conformance_start());
+    backend.admit(call.clone()).await?;
+    let queue_until = later(conformance_start(), BACKOFF);
+    let retry_at = later(queue_until, BACKOFF);
+    backend
+        .dispatch(
+            &call.call_id,
+            broadcast_to(&["eu", "us"], Some(CollectRule::All), queue_until),
+        )
+        .await?;
+    fixture.clock().set(queue_until)?;
+    let expired = super::retrying::queue_expired(
+        &ostrel_proto::identifiers::AttemptRef {
+            call_id: call.call_id,
+            branch: Branch::Group(group("eu")),
+            attempt: number(1),
+        },
+        OutcomeCode::NoResponders,
+        Next::RetryAt(retry_at),
+    );
+    assert!(matches!(
+        backend.resolve(expired).await?,
+        Transition::Applied(_)
+    ));
+    Ok(BackedOff { call, retry_at })
+}
+
+fn branch_failure(call_id: CallId, name: &str, attempt: u32, next: Next) -> Resolve {
+    Resolve {
+        reason: fail(OutcomeCode::NoResponders, ""),
+        target: ResolveTarget::Branch {
+            call_id,
+            branch: Branch::Group(group(name)),
+            attempt: number(attempt),
+        },
+        next,
+    }
+}
+
+pub async fn f213_two_failures_of_one_unclaimed_attempt_of_a_branch_apply_once<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let backed_off = eu_backed_off(&fixture).await?;
+    let id = backed_off.call.call_id;
+    let next_retry = later(backed_off.retry_at, BACKOFF);
+
+    assert!(
+        matches!(
+            backend
+                .resolve(branch_failure(id, "eu", 2, Next::RetryAt(next_retry)))
+                .await?,
+            Transition::Applied(_)
+        ),
+        "the failure of the second attempt of the branch backs it off again"
+    );
+    assert_eq!(
+        backend
+            .resolve(branch_failure(id, "eu", 2, Next::Final))
+            .await?,
+        Transition::Stale,
+        "the same failure decided on a read from before is stale: it would end the branch the first one backed off"
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let backed_off = eu_backed_off(&fixture).await?;
+    let before = record_of(backend, &backed_off.call.call_id).await?;
+    for attempt in [1, 3] {
+        assert_eq!(
+            backend
+                .resolve(branch_failure(
+                    backed_off.call.call_id,
+                    "eu",
+                    attempt,
+                    Next::Final
+                ))
+                .await?,
+            Transition::Stale,
+            "attempt {attempt} is not the one the branch backs off for"
+        );
+    }
+    assert_eq!(record_of(backend, &backed_off.call.call_id).await?, before);
+    Ok(())
+}
+
+pub async fn f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let backed_off = eu_backed_off(&fixture).await?;
+    let id = backed_off.call.call_id;
+    let before = record_of(backend, &id).await?;
+    assert_eq!(
+        backend
+            .resolve(branch_failure(id, "us", 1, Next::Final))
+            .await?,
+        Transition::Stale,
+        "the attempt of the `us` branch is queued, and a pre-claim failure is not its end"
+    );
+    assert_eq!(record_of(backend, &id).await?, before);
+
+    fixture.clock().set(backed_off.retry_at)?;
+    let retried = backend
+        .dispatch(
+            &id,
+            DispatchSpec {
+                target: crate::types::Target::Group {
+                    branch: Branch::Group(group("eu")),
+                    group: group("eu"),
+                },
+                attempt: number(2),
+                ..dispatch_to(&group("eu"), backed_off.call.deadline)
+            },
+        )
+        .await?;
+    assert!(matches!(retried, Transition::Applied(_)), "{retried:?}");
+    let before = record_of(backend, &id).await?;
+    assert_eq!(
+        backend
+            .resolve(branch_failure(id, "eu", 2, Next::Final))
+            .await?,
+        Transition::Stale,
+        "the retry of the `eu` branch was dispatched meanwhile, so a failure decided before it is stale"
+    );
+    assert_eq!(record_of(backend, &id).await?, before);
+    Ok(())
+}
+
+pub async fn f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for past in [Duration::ZERO, ONE_MICROSECOND] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let backed_off = eu_backed_off(&fixture).await?;
+        let id = backed_off.call.call_id;
+        let before = record_of(backend, &id).await?;
+        fixture.clock().set(later(backed_off.call.deadline, past))?;
+        assert_eq!(
+            backend
+                .resolve(branch_failure(id, "eu", 2, Next::Final))
+                .await?,
+            Transition::Stale,
+            "the deadline handling decides at or after the deadline ({past:?} past it)"
+        );
+        assert_eq!(
+            record_of(backend, &id).await?.branches,
+            before.branches,
+            "the branch is unchanged"
+        );
+    }
+    Ok(())
+}
