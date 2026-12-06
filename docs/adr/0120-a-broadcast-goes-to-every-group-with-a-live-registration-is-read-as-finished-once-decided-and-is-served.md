@@ -1,6 +1,6 @@
 # 0120. A Broadcast goes to every group with a live registration, is read as finished once decided, and is served
 
-- Status: Accepted
+- Status: Accepted. Amends [0108](0108-a-broadcast-is-a-call-of-branches-each-a-unicast-call-and-the-backend-counts-its-collect-policy.md)
 - Date: 2026-12-06
 
 ## Context

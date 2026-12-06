@@ -1,6 +1,6 @@
 # 0122. A party is answered the pending outcome of a stopping call once, and a winning result of the stopping attempt is the outcome of the call
 
-- Status: Accepted
+- Status: Accepted. Amends [0099](0099-what-the-first-milestones-calls-scenarios-pin-where-the-spec-says-two-things.md)
 - Date: 2026-12-06
 
 ## Context

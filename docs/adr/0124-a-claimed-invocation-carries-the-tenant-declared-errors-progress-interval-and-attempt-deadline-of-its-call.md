@@ -1,6 +1,6 @@
 # 0124. A claimed invocation carries the tenant, declared errors, progress interval and attempt deadline of its call
 
-- Status: Accepted
+- Status: Accepted. Amends [0079](0079-grpc-edge-for-responders.md)
 - Date: 2026-12-06
 
 ## Context

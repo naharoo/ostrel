@@ -1,6 +1,6 @@
 # 0123. An attempt that reports no progress is stopped like one that outlives its timeout, and a party keeps waiting for an attempt a timer stopped
 
-- Status: Accepted
+- Status: Accepted. Amends [0079](0079-grpc-edge-for-responders.md)
 - Date: 2026-12-06
 
 ## Context
