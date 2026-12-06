@@ -54,7 +54,8 @@ pub enum QueueExpiryError {
 }
 
 /// Ends the attempt of an invocation nobody claimed before its queue expiry, with the pre-claim outcome of the
-/// groups it could have been claimed from. The Backend answers `Stale` once its clock has reached
+/// groups it could have been claimed from: the group whose queue holds it, or, for the unassigned queue, the groups
+/// the call allows. The Backend answers `Stale` once its clock has reached
 /// the call's deadline, which keeps a redelivery whose queue expiry is the deadline from deciding the outcome
 /// twice.
 pub async fn expire_unclaimed(
@@ -78,9 +79,15 @@ pub async fn expire_unclaimed(
             error,
         })?;
     let members = backend.members(&op).await?;
-    let claimable_from = match &attempt.branch {
-        Branch::Group(group) => Some(vec![group.clone()]),
-        Branch::Unicast => unicast_selection(&record, pinned)
+    let queued_in = record
+        .branches
+        .iter()
+        .find(|branch| branch.branch == attempt.branch)
+        .and_then(|branch| branch.queued_group.clone());
+    let claimable_from = match (queued_in, &attempt.branch) {
+        (Some(group), _) => Some(vec![group]),
+        (None, Branch::Group(group)) => Some(vec![group.clone()]),
+        (None, Branch::Unicast) => unicast_selection(&record, pinned)
             .map_err(|error| QueueExpiryError::Selection { call_id, error })?
             .and_then(|selection| selection.claimable_from().map(<[GroupName]>::to_vec)),
     };

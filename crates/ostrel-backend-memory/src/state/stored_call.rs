@@ -317,6 +317,14 @@ impl StoredCall {
         )
     }
 
+    /// The group whose queue holds the branch's invocation, if it waits in one.
+    fn queued_group(&self) -> Option<GroupName> {
+        match &self.queued_in.as_ref()?.group {
+            QueueGroup::Group(group) => Some(group.clone()),
+            QueueGroup::Unassigned => None,
+        }
+    }
+
     /// The branch with its attempts, as a call record lists it.
     pub(crate) fn branch_record(&self) -> BranchRecord {
         BranchRecord {
@@ -325,6 +333,7 @@ impl StoredCall {
                 .iter()
                 .map(|attempt| attempt.record.clone())
                 .collect(),
+            queued_group: self.queued_group(),
             ..self.branch.clone()
         }
     }
@@ -381,6 +390,7 @@ impl StoredCall {
                     .iter()
                     .map(|attempt| attempt.record.clone())
                     .collect(),
+                queued_group: self.queued_group(),
                 ..self.branch.clone()
             }],
             ..self.record.clone()

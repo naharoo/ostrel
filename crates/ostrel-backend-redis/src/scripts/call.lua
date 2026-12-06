@@ -25,11 +25,12 @@ local function attempt_row(number, attempt)
     tonumber(attempt.lease_expires_at), stopping, outcome_row(attempt.outcome), ended_at}
 end
 
--- The row of the branch `name`: its state, current attempt, retries, redeliveries, outcome, attempts and pending outcome.
+-- The row of the branch `name`: its state, current attempt, retries, redeliveries, outcome, attempts, pending outcome
+-- and the group whose queue holds its invocation, which is none for the unassigned queue.
 local function branch_row(name)
   local branch = redis.call('HMGET', call, branch_field(name, 'state'), branch_field(name, 'current_attempt'),
     branch_field(name, 'retries'), branch_field(name, 'redeliveries'), branch_field(name, 'outcome'),
-    branch_field(name, 'pending'))
+    branch_field(name, 'pending'), branch_field(name, 'group'))
   local current_attempt = tonumber(branch[2])
   local attempts = {}
   for number = 1, current_attempt do
@@ -39,7 +40,8 @@ local function branch_row(name)
     end
   end
   return {name, branch[1], current_attempt, tonumber(branch[3]), tonumber(branch[4]),
-    outcome_row(decoded(branch[5])), attempts, outcome_row(decoded(branch[6]))}
+    outcome_row(decoded(branch[5])), attempts, outcome_row(decoded(branch[6])),
+    optional(branch[7] ~= '*' and branch[7], function(group) return {group} end)}
 end
 local extra = redis.call('HMGET', call, 'outcome', 'branches', 'collect', 'decided', 'dispatch')
 local names = decoded(extra[2])

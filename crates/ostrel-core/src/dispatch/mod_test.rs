@@ -534,8 +534,12 @@ async fn a_group_advertising_no_credit_is_queued_while_the_wait_of_the_call_last
         (Duration::from_secs(60), Duration::from_secs(60)),
         (Duration::from_secs(2), CLAIM_GRACE),
     ] {
-        let (fixture, dispatched) =
-            dispatched_after(vec![group("eu", 2, 0)], Duration::ZERO, waiting(wait)).await;
+        let (fixture, dispatched) = Box::pin(dispatched_after(
+            vec![group("eu", 2, 0)],
+            Duration::ZERO,
+            waiting(wait),
+        ))
+        .await;
 
         assert_eq!(
             dispatched,
@@ -556,27 +560,29 @@ async fn a_group_advertising_no_credit_is_queued_while_the_wait_of_the_call_last
 async fn a_group_advertising_no_credit_ends_the_attempt_overloaded_from_the_instant_the_wait_is_over()
  {
     let wait = Duration::from_secs(2);
-    let (fixture, just_before) = dispatched_after(
+    let before = Duration::from_micros(1_999_999);
+    let (fixture, just_before) = Box::pin(dispatched_after(
         vec![group("eu", 2, 0)],
-        wait - ONE_MICROSECOND,
+        before,
         waiting(wait),
-    )
+    ))
     .await;
     assert_eq!(
         just_before,
         Dispatched::Queued {
             group: "eu".parse().expect("the test group name is valid"),
-            queue_expires_at: expiry_after(
-                fixture.admitted.admitted_at,
-                wait - ONE_MICROSECOND + CLAIM_GRACE
-            ),
+            queue_expires_at: expiry_after(fixture.admitted.admitted_at, before + CLAIM_GRACE),
         },
         "one microsecond before the wait ends"
     );
 
     for passed in [wait, wait + ONE_MICROSECOND] {
-        let (fixture, dispatched) =
-            dispatched_after(vec![group("eu", 2, 0)], passed, waiting(wait)).await;
+        let (fixture, dispatched) = Box::pin(dispatched_after(
+            vec![group("eu", 2, 0)],
+            passed,
+            waiting(wait),
+        ))
+        .await;
 
         assert_eq!(
             dispatched,
@@ -594,11 +600,11 @@ async fn a_group_advertising_no_credit_ends_the_attempt_overloaded_from_the_inst
 async fn a_group_advertising_credits_is_queued_for_the_claim_grace_whether_or_not_the_wait_is_over()
 {
     for passed in [Duration::ZERO, Duration::from_secs(3)] {
-        let (fixture, dispatched) = dispatched_after(
+        let (fixture, dispatched) = Box::pin(dispatched_after(
             vec![group("eu", 2, 1)],
             passed,
             waiting(Duration::from_secs(2)),
-        )
+        ))
         .await;
 
         assert_eq!(

@@ -168,7 +168,8 @@ pub(crate) fn state(fields: &mut Fields) -> Result<CallState> {
     call_state(&name).ok_or_else(|| fields.unexpected("a call state", &text_value(&name)))
 }
 
-/// Reads `branch, state, current_attempt, retries, redeliveries, [outcome], [attempt…], [pending outcome]`.
+/// Reads `branch, state, current_attempt, retries, redeliveries, [outcome], [attempt…], [pending outcome],
+/// [queued group]`.
 fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
     let branch = row.parse()?;
     let state = state(&mut row)?;
@@ -183,6 +184,14 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         .map(attempt)
         .collect::<Result<_>>()?;
     let pending_outcome = call_outcome(row.nested()?, call_id)?;
+    let mut group_field = row.nested()?;
+    let queued_group = if group_field.is_empty() {
+        None
+    } else {
+        let group = group_field.parse()?;
+        group_field.finish()?;
+        Some(group)
+    };
     row.finish()?;
     Ok(BranchRecord {
         branch,
@@ -193,7 +202,7 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         pending_outcome,
         outcome,
         attempts,
-        queued_group: None,
+        queued_group,
     })
 }
 

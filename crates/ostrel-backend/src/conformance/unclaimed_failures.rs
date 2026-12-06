@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{Branch, CallId, Ts};
+use ostrel_proto::identifiers::{Branch, CallId, GroupName, Ts};
+use ostrel_proto::ostrel::Delivery;
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::broadcast::{broadcast_call, broadcast_to};
@@ -793,6 +794,14 @@ pub async fn f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale<F: Bac
     Ok(())
 }
 
+fn queued_groups(record: crate::types::CallRecord) -> Vec<(CallState, Option<GroupName>)> {
+    record
+        .branches
+        .into_iter()
+        .map(|branch| (branch.state, branch.queued_group))
+        .collect()
+}
+
 pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_until_it_is_claimed_or_expires<
     F: BackendFactory,
 >(
@@ -800,21 +809,13 @@ pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_unti
 ) -> Result<(), ConformanceError> {
     use super::samples::{claim_request, registration, session};
     use ostrel_proto::identifiers::NodeId;
-    use ostrel_proto::ostrel::Delivery;
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let queued_group = |record: crate::types::CallRecord| {
-        record
-            .branches
-            .into_iter()
-            .map(|branch| (branch.state, branch.queued_group))
-            .collect::<Vec<_>>()
-    };
 
     let admitted_call = admitted(backend).await?;
     assert_eq!(
-        queued_group(record_of(backend, &admitted_call.call_id).await?),
+        queued_groups(record_of(backend, &admitted_call.call_id).await?),
         vec![(CallState::Admitted, None)],
         "an admitted call is in no queue"
     );
@@ -825,7 +826,7 @@ pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_unti
         )
         .await?;
     assert_eq!(
-        queued_group(record_of(backend, &admitted_call.call_id).await?),
+        queued_groups(record_of(backend, &admitted_call.call_id).await?),
         vec![(CallState::Queued, Some(group("eu")))],
         "a unicast invocation names the group whose queue it waits in"
     );
@@ -842,29 +843,42 @@ pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_unti
         .await?;
     assert_eq!(claimed.len(), 1, "the responder of eu takes the invocation");
     assert_eq!(
-        queued_group(record_of(backend, &admitted_call.call_id).await?),
+        queued_groups(record_of(backend, &admitted_call.call_id).await?),
         vec![(CallState::Running, None)],
         "a claimed invocation waits in no queue"
     );
 
+    a_retry_names_the_group_it_is_dispatched_to(&fixture).await?;
+    an_invocation_of_the_unassigned_queue_names_no_group(&fixture).await
+}
+
+async fn a_retry_names_the_group_it_is_dispatched_to<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<(), ConformanceError> {
+    let backend = fixture.backend();
     let expiring = admitted(backend).await?;
+    let expiry = later(conformance_start(), BACKOFF);
     backend
-        .dispatch(
-            &expiring.call_id,
-            dispatch_to(&group("eu"), expiring.deadline),
-        )
+        .dispatch(&expiring.call_id, dispatch_to(&group("eu"), expiry))
         .await?;
+    fixture.clock().set(expiry)?;
     let attempt = super::samples::unicast_attempt(expiring.call_id, 1);
-    let retry_at = later(conformance_start(), BACKOFF);
-    backend
-        .resolve(super::retrying::queue_expired(
-            &attempt,
-            OutcomeCode::NoResponders,
-            Next::RetryAt(retry_at),
-        ))
-        .await?;
+    let retry_at = later(expiry, BACKOFF);
+    assert!(
+        matches!(
+            backend
+                .resolve(super::retrying::queue_expired(
+                    &attempt,
+                    OutcomeCode::NoResponders,
+                    Next::RetryAt(retry_at),
+                ))
+                .await?,
+            Transition::Applied(_)
+        ),
+        "the queue expiry ends the attempt"
+    );
     assert_eq!(
-        queued_group(record_of(backend, &expiring.call_id).await?),
+        queued_groups(record_of(backend, &expiring.call_id).await?),
         vec![(CallState::Backoff, None)],
         "an invocation whose queue expiry ended it waits in no queue while the call backs off"
     );
@@ -879,11 +893,18 @@ pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_unti
         )
         .await?;
     assert_eq!(
-        queued_group(record_of(backend, &expiring.call_id).await?),
+        queued_groups(record_of(backend, &expiring.call_id).await?),
         vec![(CallState::Queued, Some(group("us")))],
         "the retry's invocation names the group it was dispatched to, not the first attempt's"
     );
 
+    Ok(())
+}
+
+async fn an_invocation_of_the_unassigned_queue_names_no_group<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<(), ConformanceError> {
+    let backend = fixture.backend();
     let mut unassigned = new_call(&create(), conformance_start());
     if let Some(policy) = unassigned.record.policy.as_mut() {
         policy.delivery = Delivery::AtLeastOnce.into();
@@ -901,7 +922,7 @@ pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_unti
         )
         .await?;
     assert_eq!(
-        queued_group(record_of(backend, &unassigned.call_id).await?),
+        queued_groups(record_of(backend, &unassigned.call_id).await?),
         vec![(CallState::Queued, None)],
         "an invocation of the unassigned queue waits in no group's queue"
     );
