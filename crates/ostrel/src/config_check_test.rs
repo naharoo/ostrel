@@ -161,6 +161,40 @@ auth:
 }
 
 #[test]
+fn a_cluster_quota_no_limiter_can_hold_is_a_problem_of_its_own() {
+    assert_eq!(
+        problems(&format!(
+            "{MINIMAL}\
+quotas:
+  - name: too-fine
+    ops: [\"acme.*\"]
+    kind: rate
+    key: tenant
+    rate_per_second: 2000000
+    burst: 1
+  - name: too-long
+    ops: [\"acme.*\"]
+    kind: rate
+    key: tenant
+    rate_per_second: 0.00001
+    burst: 10000
+  - name: fine
+    ops: [\"acme.*\"]
+    kind: rate
+    key: tenant
+    rate_per_second: 1000000
+    burst: 1
+"
+        )),
+        vec![
+            "quotas[0]: quota `too-fine` is a rate quota above one call per microsecond".to_owned(),
+            "quotas[1]: quota `too-long` is a rate quota whose burst spans more than a year at its rate"
+                .to_owned(),
+        ]
+    );
+}
+
+#[test]
 fn the_cluster_defaults_own_expressions_are_compiled_too() {
     assert_eq!(
         problems(&format!(
