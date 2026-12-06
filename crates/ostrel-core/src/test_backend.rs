@@ -1661,6 +1661,10 @@ fn back_off(state: &mut FakeState, call_id: CallId, retry_at: Ts) -> Moved {
     stored.current_attempt = next;
     stored.state = CallState::Backoff;
     stored.queued_in = None;
+    stored.wait_until = None;
+    state
+        .expiry
+        .remove(&(ExpiryKind::Wait, ExpirySubject::Call(call_id)));
     state.expiry.remove(&(
         ExpiryKind::AttemptLease,
         ExpirySubject::Attempt(ended.clone()),
