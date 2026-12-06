@@ -13,13 +13,15 @@ use ostrel_backend::types::SweepKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
 use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
+use ostrel_e2e::node_records::node_id_of;
 use ostrel_e2e::retry_wait::Wait;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Call, Client, Completion, Executed, OutcomeCode};
 
 use crate::support::{
-    Test, accepted, cluster_with, create_call, failed, move_call, options, written,
+    Test, accepted, cluster_serving_shipping_with, cluster_with, create_call, dispatch_call,
+    failed, move_call, options, route_call, summed, written,
 };
 
 const MOVE: &str = "acme.orders.v1.Orders/Move";
@@ -36,7 +38,13 @@ const REST: Duration = Duration::from_secs(100);
 /// How far the clock goes to leave a quota's state with a minute before it could not throttle any more.
 const NEARLY: Duration = Duration::from_secs(940);
 /// How far the clock goes from there to pass the token, with a margin for the real time a scenario takes.
+const SHORT_DEADLINE: Duration = Duration::from_secs(3);
+/// The time before its deadline a node leaves to a try of an admission, and so the most a call outlasts its
+/// deadline by in a client's own clock.
+const ADMIT_TRY_FLOOR: Duration = Duration::from_millis(100);
 const PAST_THE_TOKEN: Duration = Duration::from_secs(120);
+/// How far the clock goes to pass the lease of a node, which is a quarter of a minute, with a margin.
+const PAST_THE_NODE_LEASE: Duration = Duration::from_secs(60);
 /// The interval of a node's share of the local quota: a rate of 0.01 a second between two nodes.
 const LOCAL_SHARE: Duration = Duration::from_secs(200);
 /// When the scenario of this process began. The nodes read the manual clock as an offset on their own time,
@@ -60,6 +68,10 @@ fn slots_quota(name: &str, op: &str, max_in_flight: u32) -> String {
         "  - name: {name}\n    ops: [\"{op}\"]\n    kind: concurrency\n    key: \"client.id\"\n    \
          max_in_flight: {max_in_flight}\n"
     )
+}
+
+fn local_slots_quota(name: &str, op: &str, max_in_flight: u32) -> String {
+    format!("{}    mode: local\n", slots_quota(name, op, max_in_flight))
 }
 
 fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOptions {
@@ -311,32 +323,73 @@ async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and
     Ok(())
 }
 
+/// How many times the nodes of the cluster have asked the Backend to admit a call.
+async fn admit_tries(cluster: &Cluster) -> Result<f64, Box<dyn std::error::Error>> {
+    summed(
+        cluster,
+        "ostrel_backend_requests_seconds_count",
+        &[("method", "admit")],
+    )
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_policy_that_retries_throttled_ends_the_call_throttled_by_its_deadline_when_the_quota_does_not_recover()
+async fn a_policy_that_retries_throttled_tries_again_and_ends_the_call_throttled_by_its_deadline_while_the_slot_stays_held()
 -> Test {
     let cluster = cluster_with(quota_options(
         1,
-        &rate_quota("move-rate", MOVE, SLOW_RATE, 1, "exact"),
+        &slots_quota("move-slots", MOVE, 1),
         ConfigOptions {
             retry_throttled: true,
             ..ConfigOptions::default()
         },
     ))
     .await?;
-    let _responder = cluster.responder(0, "warehouse", 4)?;
+    let mut responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    assert_eq!(ended(&caller, moved("d0")?, WHOLE).await?, ok());
+    let held = Behaviour::Gate("held".to_owned());
+    let holding = accepted(&caller, move_call(&held, "holder", CALL_TIMEOUT)?).await?;
+    responder
+        .event(
+            "the holder starting",
+            &format!("started {}", held.order_id("holder")),
+            GRACE,
+        )
+        .await?;
+    let baseline = written(&cluster).await?;
+    let tries_before = admit_tries(&cluster).await?;
 
-    let short = move_call(&Behaviour::Answer, "d1", Duration::from_secs(3))?;
+    let began = Instant::now();
+    let short = move_call(&Behaviour::Answer, "short", SHORT_DEADLINE)?;
     let result = ended(&caller, short, WHOLE).await?;
+    let took = began.elapsed();
+    let tries = admit_tries(&cluster).await? - tries_before;
+    let after_the_throttle = written(&cluster).await?;
+    responder.release("held").await?;
+    bounded("the holder ending", GRACE, holding.result()).await?;
+    let once_free = ended(&caller, moved("once-free")?, WHOLE).await?;
 
-    assert_eq!(result, throttled(Wait::Whole));
+    assert_eq!(result, throttled(Wait::Zero));
+    assert!(
+        tries >= 2.0,
+        "the admission was tried again before it ended: {tries} tries"
+    );
+    assert!(
+        took < SHORT_DEADLINE + ADMIT_TRY_FLOOR,
+        "the call ended by its deadline: {took:?}"
+    );
+    assert_eq!(
+        after_the_throttle, baseline,
+        "the throttled call wrote nothing"
+    );
+    assert_eq!(once_free, ok());
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_concurrency_slot_outlives_its_admitting_node_and_is_free_when_its_call_ends() -> Test {
+async fn a_concurrency_slot_outlives_its_admitting_node_that_the_cluster_forgot_and_is_free_when_its_call_ends()
+-> Test {
     let mut cluster = cluster_with(quota_options(
         2,
         &slots_quota("move-slots", MOVE, 1),
@@ -353,8 +406,18 @@ async fn a_concurrency_slot_outlives_its_admitting_node_and_is_free_when_its_cal
     responder
         .event("the call starting", &format!("started {order}"), GRACE)
         .await?;
+    let survivor_id =
+        node_id_of(&cluster.node(1).metrics().await?).ok_or("the survivor names no id")?;
+    let before = cluster.redis.node_ids().await?;
 
     cluster.nodes[0].kill().await?;
+    cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
+    until("the dead node's record gone", GRACE, || async {
+        let records = cluster.redis.node_ids().await.ok()?;
+        (records == [survivor_id.clone()]).then_some(())
+    })
+    .await?;
+    cluster.until_sweeps_passed(SweepKind::Nodes).await?;
     let while_held = ended(&survivor, moved("while-held")?, WHOLE).await?;
     responder.release("held").await?;
     let call_id = handle.call_id();
@@ -365,6 +428,8 @@ async fn a_concurrency_slot_outlives_its_admitting_node_and_is_free_when_its_cal
     .await?;
     let after = ended(&survivor, moved("after")?, WHOLE).await?;
 
+    assert_eq!(before.len(), 2, "both nodes had a record: {before:?}");
+    assert!(before.contains(&survivor_id), "{before:?}");
     assert_eq!(while_held, throttled(Wait::Zero));
     assert_eq!(after, ok());
     Ok(())
@@ -503,5 +568,111 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
     assert_eq!(held, still_throttling);
     assert_ne!(held, Vec::<String>::new());
     assert_eq!(spent, Vec::<String>::new());
+    Ok(())
+}
+
+fn op_quota_options(nodes: usize) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            sections: Vec::new(),
+            ..quota_options(nodes, "", ConfigOptions::default()).extra
+        },
+        ..quota_options(nodes, "", ConfigOptions::default())
+    }
+}
+
+/// Holds `count` calls of `tag`-numbered parcels at the gate `held`, each started once the responder says so.
+async fn hold_parcels(
+    caller: &Client,
+    responder: &ostrel_e2e::responder_process::ResponderProcess,
+    tag: &str,
+    count: usize,
+    call_of: fn(&str, Duration) -> Result<Call, Box<dyn std::error::Error>>,
+) -> Result<Vec<ostrel_sdk::CallHandle>, Box<dyn std::error::Error>> {
+    let held = Behaviour::Gate("held".to_owned());
+    let mut handles = Vec::new();
+    for number in 0..count {
+        let parcel = held.order_id(&format!("{tag}-{number}"));
+        handles.push(accepted(caller, call_of(&parcel, CALL_TIMEOUT)?).await?);
+        responder
+            .event("the parcel starting", &format!("started {parcel}"), GRACE)
+            .await?;
+    }
+    Ok(handles)
+}
+
+fn route_to_warehouse(parcel: &str, timeout: Duration) -> Result<Call, Box<dyn std::error::Error>> {
+    Ok(route_call(parcel, timeout)?.target_group("warehouse".parse()?))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_ops_with_a_quota_of_one_name_and_two_limits_are_counted_apart() -> Test {
+    let cluster = cluster_serving_shipping_with(op_quota_options(1)).await?;
+    let mut responder = cluster.shipping_responder(0, "warehouse", 16)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let mut dispatching = hold_parcels(&caller, &responder, "d", 3, dispatch_call).await?;
+
+    let dispatch_over_its_limit =
+        ended(&caller, dispatch_call("d-over", CALL_TIMEOUT)?, WHOLE).await?;
+    let mut routing = hold_parcels(&caller, &responder, "r", 5, route_to_warehouse).await?;
+    let route_over_its_limit =
+        ended(&caller, route_to_warehouse("r-over", CALL_TIMEOUT)?, WHOLE).await?;
+    responder.release("held").await?;
+    for handle in dispatching.drain(..).chain(routing.drain(..)) {
+        bounded("a held parcel ending", GRACE, handle.result()).await?;
+    }
+    let dispatch_after = ended(&caller, dispatch_call("d-after", CALL_TIMEOUT)?, WHOLE).await?;
+    let route_after = ended(&caller, route_to_warehouse("r-after", CALL_TIMEOUT)?, WHOLE).await?;
+
+    assert_eq!(dispatch_over_its_limit, throttled(Wait::Zero));
+    assert_eq!(route_over_its_limit, throttled(Wait::Zero));
+    assert_eq!(dispatch_after, ok());
+    assert_eq!(route_after, ok());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_concurrency_quota_holds_each_node_to_its_share_and_no_more() -> Test {
+    let cluster = cluster_with(quota_options(
+        2,
+        &local_slots_quota("move-slots", MOVE, 4),
+        ConfigOptions::default(),
+    ))
+    .await?;
+    let mut responder = cluster.responder(0, "warehouse", 8)?;
+    let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
+    cluster.until_serving(&first).await?;
+    let held = Behaviour::Gate("held".to_owned());
+    let mut holding = Vec::new();
+    for (client, tag, count) in [(&first, "first", 2), (&second, "second", 2)] {
+        for number in 0..count {
+            let order = held.order_id(&format!("{tag}-{number}"));
+            holding.push(
+                accepted(
+                    client,
+                    move_call(&held, &format!("{tag}-{number}"), CALL_TIMEOUT)?,
+                )
+                .await?,
+            );
+            responder
+                .event("the call starting", &format!("started {order}"), GRACE)
+                .await?;
+        }
+    }
+
+    let first_over = ended(&first, moved("first-over")?, WHOLE).await?;
+    let second_over = ended(&second, moved("second-over")?, WHOLE).await?;
+    responder.release("held").await?;
+    for handle in holding {
+        bounded("a held call ending", GRACE, handle.result()).await?;
+    }
+    let first_after = ended(&first, moved("first-after")?, WHOLE).await?;
+    let second_after = ended(&second, moved("second-after")?, WHOLE).await?;
+
+    assert_eq!(first_over, throttled(Wait::Zero));
+    assert_eq!(second_over, throttled(Wait::Zero));
+    assert_eq!(first_after, ok());
+    assert_eq!(second_after, ok());
     Ok(())
 }
