@@ -185,6 +185,52 @@ async fn a_party_that_attached_with_a_shorter_deadline_gets_deadline_exceeded_wh
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_party_that_attached_with_a_deadline_after_the_calls_keeps_waiting_and_gets_the_late_ok()
+-> Test {
+    let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("outliving");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    cluster
+        .advance_clock(CALL_TIMEOUT - Duration::from_secs(10))
+        .await?;
+    let attacher = cluster.client(2).await?;
+    let Attachment::Running(joined) = attacher
+        .attach(
+            call_id,
+            Some(CallTimeout::try_from(Duration::from_mins(5))?),
+        )
+        .await
+        .map_err(|failure| format!("{failure:?}"))?
+    else {
+        return Err("the call that was still running had ended".into());
+    };
+
+    cluster.advance_clock(Duration::from_secs(11)).await?;
+    let callers_ending =
+        bounded("the call deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
+    cluster.advance_clock(Duration::from_mins(1)).await?;
+    let call_while_stopping = state_of(&cluster, call_id).await?;
+    responder.release("held").await?;
+    let joined_ending = bounded("the late result", GRACE, joined.result()).await?;
+
+    let failure = failed(callers_ending)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    assert_eq!(call_while_stopping, WireState::Running);
+    assert_eq!(invoice_of(joined_ending)?, invoice_number(&order));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_without_a_second_attempt()
 -> Test {
     const LEASE: Duration = Duration::from_mins(10);

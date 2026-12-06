@@ -299,6 +299,7 @@ pub use superseding::{
     f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
     f162_a_pre_claim_failure_of_a_call_in_backoff_retries_again_or_waits_for_the_stopping_attempt,
     f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_and_changes_nothing,
+    f217_a_cancel_of_a_call_that_holds_the_end_of_another_attempt_as_pending_records_the_cancel_and_keeps_that_outcome,
 };
 pub use unclaimed_failures::{
     f191_two_failures_of_one_unclaimed_attempt_apply_once,
@@ -494,6 +495,7 @@ macro_rules! run_conformance {
             f87_a_non_current_stopping_attempt_answers_cancel_requested_can_win_and_ends_only_itself,
             f88_a_cancel_or_the_deadline_while_the_next_attempt_waits_leaves_the_call_running_until_the_stopping_attempt_ends,
             f96_two_stopping_attempts_at_the_deadline_complete_the_call_when_the_last_ends,
+            f217_a_cancel_of_a_call_that_holds_the_end_of_another_attempt_as_pending_records_the_cancel_and_keeps_that_outcome,
             f101_a_non_winning_end_of_the_next_attempt_waits_for_the_stopping_one_which_can_still_win,
             f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
             f28_group_max_in_flight_is_enforced_exactly_across_parallel_claimers,
