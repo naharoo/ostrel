@@ -15,7 +15,7 @@ The port's `Invocation` gains `tenant`, `declared_errors` (in the policy's order
 
 The edge puts the four in the frame. `request_type` and `response_type` are not in the record, `initial_credits` and `stream` belong to streams, so the edge leaves those four unset.
 
-`LAYOUT_VERSION` stays 1: nothing stored changes, and a call admitted before reads as it meant, because a policy without the fields is a call without them.
+Nothing stored changes shape, and a call admitted before reads as it meant, because a policy without the fields is a call without them. The layout version is raised for the release as a whole by [ADR 0125](0125-the-data-layout-is-raised-to-2-so-that-a-node-of-the-previous-release-refuses-to-start-on-a-cluster-the-new-nodes-joined.md).
 
 ## Consequences
 
