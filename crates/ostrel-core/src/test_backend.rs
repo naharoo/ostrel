@@ -413,6 +413,8 @@ struct FakeState {
 pub(crate) struct FakeBackend {
     clock: Arc<ManualClock>,
     state: Mutex<FakeState>,
+    /// While set, `calls` answers only once the gate is released.
+    calls_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 impl FakeBackend {
@@ -420,6 +422,27 @@ impl FakeBackend {
         Self {
             clock,
             state: Mutex::new(FakeState::default()),
+            calls_gate: Mutex::new(None),
+        }
+    }
+
+    /// From now every `calls` waits, after it was recorded, until `release_calls`.
+    pub(crate) fn hold_calls(&self) {
+        *self
+            .calls_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(tokio::sync::Notify::new()));
+    }
+
+    /// Answers the `calls` held so far and every later one at once.
+    pub(crate) fn release_calls(&self) {
+        let gate = self
+            .calls_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(gate) = gate {
+            gate.notify_waiters();
         }
     }
 
@@ -2527,6 +2550,14 @@ impl Backend for FakeBackend {
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
         self.record(FakeCall::Calls(f.clone()));
+        let gate = self
+            .calls_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         if failing(&mut self.state(), FailingMethod::Calls) {
             return scripted(|source| BackendError::NotExecuted { source });
         }

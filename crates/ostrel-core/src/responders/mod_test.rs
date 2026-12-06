@@ -282,6 +282,73 @@ async fn a_registration_is_answered_before_the_calls_waiting_for_its_ops_are_loo
 }
 
 #[tokio::test]
+async fn a_registration_is_answered_and_a_heartbeat_served_while_a_wake_is_held_open() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+    fixture.backend.hold_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        let first = sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted");
+        held.grant_more(&first.reg_id, 3)
+            .expect("the Session holds it");
+        let mut wake = std::pin::pin!(sessions.serve_queued_wakes(&mut queue));
+        let mut listed = Vec::new();
+        while listed.is_empty() {
+            tokio::select! {
+                biased;
+                served = &mut wake => panic!("the wake served {served} while its listing is held"),
+                () = tokio::task::yield_now() => listed = listings(&fixture),
+            }
+        }
+        assert_eq!(
+            listed,
+            vec![waiting_for(CREATE)],
+            "the wake is held at its listing"
+        );
+
+        let second = sessions
+            .register(&fixture.instance, &mut held, request(&[LOOKUP]))
+            .await
+            .expect("a second registration is accepted while the wake is held");
+        let leases = sessions
+            .renew(&fixture.instance, &mut held)
+            .await
+            .expect("the heartbeat is served while the wake is held");
+
+        assert_eq!(second.ops, vec![op(LOOKUP)]);
+        assert_eq!(
+            leases,
+            vec![
+                (
+                    first.reg_id,
+                    LeaseState::Ok {
+                        expires_at: lease_end(&fixture)
+                    }
+                ),
+                (
+                    second.reg_id,
+                    LeaseState::Ok {
+                        expires_at: lease_end(&fixture)
+                    }
+                ),
+            ]
+        );
+        fixture.backend.release_calls();
+        assert_eq!(
+            wake.await,
+            2,
+            "both requests are served once it is released"
+        );
+    });
+}
+
+#[tokio::test]
 async fn a_wake_goes_on_to_the_next_op_when_the_listing_of_one_fails() {
     let fixture = fixture().await;
     let mut held = SessionRegistrations::default();
