@@ -94,6 +94,9 @@ pub use cancellation::{
     f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_running_call,
     f218_a_cancel_at_or_after_the_call_deadline_leaves_deadline_exceeded_where_a_timer_had_stopped_the_attempt,
     f219_a_cancel_before_the_call_deadline_replaces_a_timers_pending_outcome_and_the_deadline_then_keeps_it,
+    f225_the_end_of_an_attempt_a_timer_stopped_at_or_after_the_call_deadline_completes_the_call_deadline_exceeded_before_the_reaper_ran,
+    f226_the_end_of_an_attempt_a_timer_stopped_before_the_call_deadline_keeps_the_timers_outcome_and_a_winning_result_after_it_wins,
+    f227_a_cancel_at_or_after_the_call_deadline_of_a_call_with_no_pending_outcome_ends_it_cancelled,
 };
 pub use claim::{
     f26_claim_returns_at_most_max_invocations_oldest_first,
@@ -440,6 +443,9 @@ macro_rules! run_conformance {
             f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_running_call,
             f218_a_cancel_at_or_after_the_call_deadline_leaves_deadline_exceeded_where_a_timer_had_stopped_the_attempt,
             f219_a_cancel_before_the_call_deadline_replaces_a_timers_pending_outcome_and_the_deadline_then_keeps_it,
+            f225_the_end_of_an_attempt_a_timer_stopped_at_or_after_the_call_deadline_completes_the_call_deadline_exceeded_before_the_reaper_ran,
+            f226_the_end_of_an_attempt_a_timer_stopped_before_the_call_deadline_keeps_the_timers_outcome_and_a_winning_result_after_it_wins,
+            f227_a_cancel_at_or_after_the_call_deadline_of_a_call_with_no_pending_outcome_ends_it_cancelled,
             f125_a_declared_error_is_returned_readable_and_a_malformed_one_is_refused,
             f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcome,
             f127_a_completed_call_keeps_its_result_for_its_result_retention,
