@@ -76,3 +76,15 @@ fn no_registration_and_registrations_without_credit_advertise_none() {
     assert!(!advertise_credit(&[0]));
     assert!(!advertise_credit(&[0, 0]));
 }
+
+#[test]
+fn the_registrations_that_advertise_a_credit_are_counted() {
+    assert_eq!(count_advertising(&[1, 0, 3]), 2);
+    assert_eq!(count_advertising(&[1, 1]), 2);
+}
+
+#[test]
+fn registrations_without_credit_and_no_registration_count_none() {
+    assert_eq!(count_advertising(&[0, 0]), 0);
+    assert_eq!(count_advertising(&[]), 0);
+}
