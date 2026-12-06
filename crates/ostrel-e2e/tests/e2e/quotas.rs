@@ -6,7 +6,7 @@
 //! The ops are `Orders/Move`, which no contract gives a retry or a key (the probe of `until_serving` calls
 //! `Invoices/Issue`, which a quota there would starve), and `Orders/Create`, which keys its calls by `order_id`.
 
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use ostrel_backend::types::SweepKind;
@@ -20,8 +20,8 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Call, Client, Completion, Executed, OutcomeCode};
 
 use crate::support::{
-    Test, accepted, cluster_serving_shipping_with, cluster_with, create_call, dispatch_call,
-    failed, move_call, options, route_call, summed, written,
+    Test, accepted, cluster_serving_shipping_with, cluster_with, failed, move_call, options,
+    route_call, summed, written,
 };
 
 const MOVE: &str = "acme.orders.v1.Orders/Move";
@@ -47,10 +47,29 @@ const PAST_THE_TOKEN: Duration = Duration::from_secs(120);
 const PAST_THE_NODE_LEASE: Duration = Duration::from_secs(60);
 /// The interval of a node's share of the local quota: a rate of 0.01 a second between two nodes.
 const LOCAL_SHARE: Duration = Duration::from_secs(200);
-/// When the scenario of this process began. The nodes read the manual clock as an offset on their own time,
-/// which flows while a scenario runs, so a `retry_after` is the time to wait less the real time that ran since
-/// its state was written, which is at most the time since the scenario began.
-static SCENARIO_BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// When the first call of the scenario of this process was made, which is before any quota state is written and
+/// after the cluster has started. The nodes read the manual clock as an offset on their own time, which flows
+/// while a scenario runs, so a `retry_after` is the time to wait less the real time that ran since its state
+/// was written, which is at most the time since this instant: the boot of the cluster is not in it.
+static FIRST_CALL: OnceLock<Instant> = OnceLock::new();
+
+fn first_call_made() {
+    FIRST_CALL.get_or_init(Instant::now);
+}
+
+fn create_call(order_id: &str, timeout: Duration) -> Result<Call, Box<dyn std::error::Error>> {
+    first_call_made();
+    crate::support::create_call(order_id, timeout)
+}
+
+fn dispatch_call(parcel_id: &str, timeout: Duration) -> Result<Call, Box<dyn std::error::Error>> {
+    first_call_made();
+    crate::support::dispatch_call(parcel_id, timeout)
+}
+
+fn since_the_first_call() -> Duration {
+    FIRST_CALL.get().map_or(Duration::ZERO, Instant::elapsed)
+}
 
 fn quotas_section(quotas: &str) -> String {
     format!("quotas:\n{quotas}")
@@ -75,7 +94,6 @@ fn local_slots_quota(name: &str, op: &str, max_in_flight: u32) -> String {
 }
 
 fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOptions {
-    LazyLock::force(&SCENARIO_BEGAN);
     ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
@@ -97,6 +115,7 @@ fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOp
 }
 
 fn moved(tag: &str) -> Result<Call, Box<dyn std::error::Error>> {
+    first_call_made();
     move_call(&Behaviour::Answer, tag, CALL_TIMEOUT)
 }
 
@@ -128,8 +147,9 @@ async fn ended_with(
     whole: Duration,
     among_others: bool,
 ) -> Result<Ended, Box<dyn std::error::Error>> {
+    first_call_made();
     let completion = bounded("the call ending", GRACE * 4, client.call(call)).await?;
-    let ran = SCENARIO_BEGAN.elapsed();
+    let ran = since_the_first_call();
     let skew = if among_others { ran } else { Duration::ZERO };
     Ok(match completion {
         Completion::Response(_) => ok(),
@@ -188,7 +208,7 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     let after_the_throttled = written(&cluster).await?;
 
     assert!(
-        SCENARIO_BEGAN.elapsed() < TOKEN,
+        since_the_first_call() < TOKEN,
         "no token is refilled in the real time the scenario ran"
     );
     let spent = burst
@@ -604,6 +624,7 @@ async fn hold_parcels(
 }
 
 fn route_to_warehouse(parcel: &str, timeout: Duration) -> Result<Call, Box<dyn std::error::Error>> {
+    first_call_made();
     Ok(route_call(parcel, timeout)?.target_group("warehouse".parse()?))
 }
 
