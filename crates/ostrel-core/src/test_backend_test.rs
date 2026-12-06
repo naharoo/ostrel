@@ -3883,6 +3883,7 @@ async fn the_fake_dispatches_a_backed_off_broadcast_at_the_attempt_it_backed_off
         .await
         .unwrap();
     let second = AttemptNumber::try_from(2).unwrap();
+    clock.set(retry_at).unwrap();
 
     let first_again = backend
         .dispatch(&call.call_id, broadcast_spec(call.deadline))
@@ -4029,9 +4030,11 @@ async fn the_fake_answers_stale_to_the_queue_expiry_of_a_branch_attempt_that_is_
 
 #[tokio::test]
 async fn the_fake_dispatches_the_branch_that_backed_off_to_its_own_group_and_no_other_branch() {
-    let backend = FakeBackend::new(backend_clock());
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
     let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
     let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+    clock.set(retry_at).unwrap();
     let expires_at = Ts::try_from(LOCAL_START_MICROS + 90_000_000).unwrap();
 
     let applied = backend
@@ -4102,9 +4105,11 @@ async fn the_fake_answers_stale_to_a_branch_dispatch_of_another_attempt_or_of_a_
 
 #[tokio::test]
 async fn the_fake_refuses_a_branch_dispatch_to_a_group_other_than_the_branchs_own() {
-    let backend = FakeBackend::new(backend_clock());
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
     let retry_at = Ts::try_from(LOCAL_START_MICROS + 60_000_000).unwrap();
     let call = broadcast_with_eu_backing_off(&backend, retry_at).await;
+    clock.set(retry_at).unwrap();
 
     let refused = backend
         .dispatch(
@@ -4965,4 +4970,102 @@ async fn the_fake_stops_the_branch_attempt_that_reported_no_progress_and_backs_i
         vec![Some("PROGRESS_TIMEOUT".to_owned())]
     );
     fleet.assert_us_untouched().await;
+}
+
+fn with_a_minute(clock: &ManualClock) -> NewCall {
+    NewCall {
+        deadline: Ts::try_from(clock.now().unix_micros() + 60_000_000).unwrap(),
+        ..admitted_call()
+    }
+}
+
+#[tokio::test]
+async fn the_fake_does_not_dispatch_a_call_at_or_past_its_deadline() {
+    for past in [0, 1] {
+        let clock = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&clock));
+        let call = with_a_minute(&clock);
+        backend.admit(call.clone()).await.unwrap();
+        clock
+            .set(Ts::try_from(call.deadline.unix_micros() + past).unwrap())
+            .unwrap();
+
+        let dispatched = backend
+            .dispatch(&call.call_id, spec("eu", call.deadline))
+            .await
+            .unwrap();
+
+        assert_eq!(dispatched, Transition::Stale, "{past} µs past it");
+        assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+    }
+}
+
+#[tokio::test]
+async fn the_fake_does_not_dispatch_a_retry_before_its_time_even_while_a_claim_hides_its_entry() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = with_a_minute(&clock);
+    backend.admit(call.clone()).await.unwrap();
+    let retry_at = Ts::try_from(clock.now().unix_micros() + 1_000_000).unwrap();
+    backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders(),
+            },
+            target: ResolveTarget::Unclaimed {
+                call_id: call.call_id,
+                attempt: AttemptNumber::FIRST,
+            },
+            next: Next::RetryAt(retry_at),
+        })
+        .await
+        .unwrap();
+    let second = DispatchSpec {
+        attempt: AttemptNumber::try_from(2).unwrap(),
+        ..spec("eu", call.deadline)
+    };
+
+    clock
+        .set(Ts::try_from(retry_at.unix_micros() - 1).unwrap())
+        .unwrap();
+    let early = backend.dispatch(&call.call_id, second.clone()).await.unwrap();
+    clock.set(retry_at).unwrap();
+    backend
+        .claim_expired(ExpiryKind::RetryDue, 10, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let claimed = backend.dispatch(&call.call_id, second).await.unwrap();
+
+    assert_eq!(early, Transition::Stale);
+    assert!(matches!(claimed, Transition::Applied(_)), "{claimed:?}");
+}
+
+#[tokio::test]
+async fn the_fake_leaves_an_entry_moved_after_its_claim_when_it_is_acknowledged() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = with_a_minute(&clock);
+    backend.admit(call.clone()).await.unwrap();
+    let subject = ExpirySubject::Call(call.call_id);
+    let (id, due_at) = backend
+        .expiry_entry(ExpiryKind::Dispatch, &subject)
+        .expect("an admitted call has a watchdog");
+    clock.set(due_at).unwrap();
+    backend
+        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .await
+        .unwrap();
+    backend.set_expiry_due(ExpiryKind::Dispatch, &subject, Ts::try_from(due_at.unix_micros() + 5).unwrap());
+
+    backend
+        .ack_expired(ExpiryKind::Dispatch, std::slice::from_ref(&id))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        backend
+            .expiry_entry(ExpiryKind::Dispatch, &subject)
+            .map(|(_, due)| due.unix_micros()),
+        Some(due_at.unix_micros() + 5)
+    );
 }

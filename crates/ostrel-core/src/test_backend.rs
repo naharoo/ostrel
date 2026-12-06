@@ -510,6 +510,9 @@ struct FakeState {
     complete_replies: VecDeque<CompleteReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
     expiry: HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
+    /// For each entry a claim hides, when it was due before the claim and until when the claim hides it. An
+    /// entry whose time is no longer the hold was moved or created again since, and an acknowledgement leaves it.
+    holds: HashMap<(ExpiryKind, ExpirySubject), (Ts, Ts)>,
     /// What the transitions published, in order, on the channels that carry it.
     published: Vec<(Channel, Event)>,
     /// The open subscriptions: the channels each holds, and where its events go.
@@ -782,6 +785,14 @@ impl FakeBackend {
     }
 
     /// The entry of `kind` about `subject` and when it is due, while the index holds one.
+    /// Moves the entry of `kind` about `subject` to `due_at`, as a transition that re-arms it does.
+    #[cfg(test)]
+    pub(crate) fn set_expiry_due(&self, kind: ExpiryKind, subject: &ExpirySubject, due_at: Ts) {
+        if let Some((_, due)) = self.state().expiry.get_mut(&(kind, subject.clone())) {
+            *due = due_at;
+        }
+    }
+
     pub(crate) fn expiry_entry(
         &self,
         kind: ExpiryKind,
@@ -967,10 +978,13 @@ impl FakeBackend {
             .collect();
         due.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
         due.truncate(usize::try_from(batch).unwrap_or(usize::MAX));
-        for (_, id, subject) in &due {
+        for (due_at, id, subject) in &due {
             state
                 .expiry
                 .insert((kind, subject.clone()), (id.clone(), hidden_until));
+            state
+                .holds
+                .insert((kind, subject.clone()), (*due_at, hidden_until));
         }
         Ok(due
             .into_iter()
@@ -1309,6 +1323,9 @@ impl FakeBackend {
             Some(TransitionReply::Stale) => return Ok(Transition::Stale),
             None => {}
         }
+        if self.dispatch_is_untimely(&state, call_id, spec) {
+            return Ok(Transition::Stale);
+        }
         let group = match &spec.target {
             Target::Group {
                 branch: Branch::Unicast,
@@ -1350,6 +1367,43 @@ impl FakeBackend {
             spec.queue_expires_at,
         );
         Ok(Transition::Applied(moved(left, CallState::Queued, None)))
+    }
+
+    /// Whether a dispatch is stale for Backend time alone: the call is at or past its deadline, or the retry the
+    /// dispatched branch waits for is not due yet. A claim moves a retry's entry, so the time it was due before
+    /// the claim is the retry's.
+    fn dispatch_is_untimely(&self, state: &FakeState, call_id: CallId, spec: &DispatchSpec) -> bool {
+        let now = self.clock.now();
+        let Some(stored) = state.admitted.get(&call_id) else {
+            return false;
+        };
+        if now >= stored.call.deadline {
+            return true;
+        }
+        let (branch, backing_off) = match &spec.target {
+            Target::Group {
+                branch: Branch::Group(name),
+                ..
+            } => (
+                Branch::Group(name.clone()),
+                stored
+                    .branches
+                    .get(name)
+                    .is_some_and(|stored_branch| stored_branch.state == CallState::Backoff),
+            ),
+            Target::Group { .. } | Target::Unassigned { .. } | Target::Broadcast { .. } => {
+                (Branch::Unicast, stored.state == CallState::Backoff)
+            }
+        };
+        let key = retry_due_key_of(call_id, &branch);
+        let retry_at = state.expiry.get(&key).map(|(_, due_at)| {
+            state
+                .holds
+                .get(&key)
+                .filter(|(_, hold)| hold == due_at)
+                .map_or(*due_at, |(before_claim, _)| *before_claim)
+        });
+        backing_off && retry_at.is_some_and(|due_at| due_at > now)
     }
 
     /// `dispatch` of a Broadcast: an `ADMITTED` or `WAITING` call becomes `QUEUED` with one `QUEUED` branch per
@@ -3637,9 +3691,11 @@ impl Backend for FakeBackend {
         if failing(&mut state, FailingMethod::AckExpired) {
             return scripted(|source| BackendError::NotExecuted { source });
         }
-        state
-            .expiry
-            .retain(|(entry_kind, _), (id, _)| *entry_kind != kind || !ids.contains(id));
+        let FakeState { expiry, holds, .. } = &mut *state;
+        expiry.retain(|key @ (entry_kind, _), (id, due_at)| {
+            let still_held = holds.get(key).is_none_or(|(_, hold)| hold == due_at);
+            *entry_kind != kind || !ids.contains(id) || !still_held
+        });
         Ok(())
     }
 

@@ -153,7 +153,7 @@ impl Fixture {
             .dispatch(&self.call().await)
             .await
             .expect("the Broadcast is dispatched");
-        let retry_at = Ts::try_from(self.admitted_at().await + 60_000_000).expect("valid");
+        let retry_at = Ts::try_from(self.admitted_at().await + 10_000_000).expect("valid");
         self.backend
             .resolve(Resolve {
                 reason: ResolveReason::QueueExpired {
@@ -721,6 +721,10 @@ async fn a_broadcast_whose_wait_is_over_with_no_group_goes_to_backoff_where_the_
 async fn a_branch_that_backed_off_is_dispatched_again_to_its_own_group_alone() {
     let fixture = admitted(retrying_no_responders).await;
     let entry = fixture.with_eu_backing_off().await;
+    fixture
+        .time
+        .advance(Duration::from_secs(10))
+        .expect("the test clock stays in range");
 
     let dispatched = fixture
         .dispatcher()
