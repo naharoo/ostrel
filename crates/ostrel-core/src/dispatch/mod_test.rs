@@ -1558,6 +1558,70 @@ mod retries {
         );
     }
 
+    #[tokio::test]
+    async fn a_retry_on_its_last_attempt_whose_invocation_nobody_claims_ends_overloaded_for_good() {
+        let fixture = CallFixture::admitted_with(
+            LONG,
+            retrying(2, &[RetryOn::NoResponders, RetryOn::Overloaded]),
+        )
+        .await;
+        fixture.backend.set_members(&create(), Vec::new());
+        let node = node(&fixture).await;
+        node.dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the attempt is ended");
+        fixture.backend.set_members(&create(), eu(0));
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        node.dispatcher()
+            .retry_due(&entry, fixture.call_id)
+            .await
+            .expect("the retry is dispatched");
+        fixture
+            .clock
+            .advance(Duration::from_micros(
+                u64::try_from(CLAIM_GRACE_MICROS).expect("the grace is not negative"),
+            ))
+            .expect("the test clock stays in range");
+        let retry = AttemptRef {
+            call_id: fixture.call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::try_from(2).expect("attempt 2 is a number"),
+        };
+        let (queued, _) = fixture
+            .backend
+            .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(retry.clone()))
+            .expect("the dispatched retry has a Queue entry");
+        fixture.backend.take_calls();
+
+        let expiry = expire_unclaimed(&fixture.backend, &queued, &retry)
+            .await
+            .expect("the expiry is handled");
+
+        assert_eq!(expiry, QueueExpiry::Ended(PreClaimOutcome::Overloaded));
+        assert!(
+            fixture
+                .backend
+                .take_calls()
+                .contains(&FakeCall::Resolve(Resolve {
+                    reason: ResolveReason::QueueExpired {
+                        outcome: PreClaimOutcome::Overloaded.outcome(),
+                    },
+                    target: ResolveTarget::Attempt(retry.clone()),
+                    next: Next::Final,
+                })),
+            "the last attempt's outcome is the call's"
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Completed)
+        );
+    }
+
     /// A call whose first attempt found no responder and waits in backoff for its retry, whose `RetryDue`
     /// entry is due.
     async fn waiting_for_its_retry(fixture: &CallFixture) -> ExpiryId {

@@ -154,6 +154,26 @@ async fn a_credit_that_frees_up_before_the_claim_grace_ends_is_claimed_by_the_ca
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_timeout_is_inside_the_claim_grace_ends_overloaded_at_once_where_no_credit_is_advertised()
+-> Test {
+    let cluster = cluster_of(capacity(None)?).await?;
+    let (_session, _reg_id, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
+    let caller = cluster.client(0).await?;
+
+    let handle = accepted(&caller, issue_call("short", UNDER_THE_GRACE)?).await?;
+    until_in(&cluster, 0, handle.call_id(), WireState::Completed).await?;
+
+    let ended = recorded(&cluster, 0, handle.call_id()).await?;
+    let outcome = outcome_of(&ended)?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Overloaded, WireExecuted::No, "")
+    );
+    assert_eq!(outcome.attempts, 0, "no attempt was queued");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_registration_whose_lease_ended_is_not_selected_for_a_call() -> Test {
     let cluster = cluster_of(capacity(None)?).await?;
     let (mut session, reg_id, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
