@@ -466,6 +466,8 @@ struct FakeState {
     admit_replies: VecDeque<AdmitReply>,
     /// The gates the next `call` reads wait on, after they have read, one gate per read.
     call_holds: VecDeque<Arc<AdmitGate>>,
+    /// The gates the next `subscribe` calls wait on, before they subscribe, one gate per call.
+    subscribe_holds: VecDeque<Arc<AdmitGate>>,
     /// The membership a test set for an op, which `members` answers instead of the derived one.
     members: BTreeMap<OpId, Vec<GroupInfo>>,
     /// The memberships the next `members` reads answer, one per read, before the one a test set.
@@ -590,6 +592,14 @@ impl FakeBackend {
     pub(crate) fn hold_next_call_read(&self) -> Arc<AdmitGate> {
         let gate = Arc::new(AdmitGate::default());
         self.state().call_holds.push_back(Arc::clone(&gate));
+        gate
+    }
+
+    /// The next `subscribe` waits, after it was recorded and before it subscribes, until the returned gate is
+    /// released.
+    pub(crate) fn hold_next_subscribe(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state().subscribe_holds.push_back(Arc::clone(&gate));
         gate
     }
 
@@ -3205,6 +3215,11 @@ impl Backend for FakeBackend {
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
         self.record(FakeCall::Subscribe(channels.to_vec()));
+        let hold = self.state().subscribe_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         let mut state = self.state();
         if failing(&mut state, FailingMethod::Subscribe) {
             return scripted(|source| BackendError::NotExecuted { source });

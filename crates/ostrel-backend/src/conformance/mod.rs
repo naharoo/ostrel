@@ -216,6 +216,7 @@ pub use notifications::{
     f64_every_documented_event_is_published,
     f65_a_call_completes_end_to_end_by_polling_with_notifications_dropped,
     f128_notify_publishes_on_its_channel_and_unsubscribe_stops_delivery,
+    f204_a_dropped_subscription_leaves_the_other_subscriptions_of_its_channels_delivering,
 };
 pub use progress::{
     f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
@@ -415,6 +416,7 @@ macro_rules! run_conformance {
             f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcome,
             f127_a_completed_call_keeps_its_result_for_its_result_retention,
             f128_notify_publishes_on_its_channel_and_unsubscribe_stops_delivery,
+            f204_a_dropped_subscription_leaves_the_other_subscriptions_of_its_channels_delivering,
             f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
             f130_a_non_terminal_listing_of_one_finds_a_live_call_of_the_op_among_completed_ones,
             f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,

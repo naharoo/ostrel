@@ -116,3 +116,16 @@ async fn dropping_a_watch_closes_its_subscription_and_leaves_the_others() {
     assert_eq!(backend.open_subscriptions(), 1);
     assert!(!is_pending(&mut kept).await);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_that_never_answers_leaves_a_watch_that_polls_instead_of_holding_the_party() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let _held = backend.hold_next_subscribe();
+
+    let mut watch = tokio::time::timeout(BOUND, CallWatch::open(&backend, call_id))
+        .await
+        .expect("a watch that cannot be opened in time is given up, not waited for");
+
+    assert!(is_pending(&mut watch).await, "an unwatched call only polls");
+}
