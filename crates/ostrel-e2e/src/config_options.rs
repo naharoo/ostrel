@@ -377,6 +377,9 @@ pub struct ConfigOptions {
     pub max_cached_result_bytes: Option<u64>,
     /// The retry of every op that sets none. Unset leaves the config's own, which retries nothing.
     pub retry: Option<RetrySpec>,
+    /// How long a call waits for a responder where no group is usable, for every op that sets none. Unset
+    /// leaves the config's own, which waits for nothing.
+    pub wait_for_responder: Option<Duration>,
 }
 
 impl Default for ConfigOptions {
@@ -394,6 +397,7 @@ impl Default for ConfigOptions {
             attempt_timeout: None,
             max_cached_result_bytes: None,
             retry: None,
+            wait_for_responder: None,
         }
     }
 }
@@ -632,6 +636,7 @@ impl ConfigOptions {
             && self.attempt_timeout.is_none()
             && self.max_cached_result_bytes.is_none()
             && self.retry.is_none()
+            && self.wait_for_responder.is_none()
         {
             return String::new();
         }
@@ -654,6 +659,13 @@ impl ConfigOptions {
         if let Some(bytes) = self.max_cached_result_bytes {
             push_line(&mut yaml, 4, "idempotency:");
             push_line(&mut yaml, 6, &format!("max_cached_result_bytes: {bytes}"));
+        }
+        if let Some(wait) = self.wait_for_responder {
+            push_line(
+                &mut yaml,
+                4,
+                &format!("wait_for_responder: {}ms", wait.as_millis()),
+            );
         }
         if let Some(retry) = &self.retry {
             retry.lines(&mut yaml);

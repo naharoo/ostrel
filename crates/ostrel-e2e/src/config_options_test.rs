@@ -647,6 +647,22 @@ fn retrying() -> RetrySpec {
 }
 
 #[test]
+fn the_wait_a_scenario_sets_is_the_op_policy_default_of_the_config() {
+    let unset = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+    let options = ConfigOptions {
+        wait_for_responder: Some(Duration::from_mins(10)),
+        ..ConfigOptions::default()
+    };
+
+    let set = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(unset.wait_for_responder, None);
+    assert_eq!(set.wait_for_responder, Some(ConfigDuration::from_secs(600)));
+}
+
+#[test]
 fn a_cluster_with_no_retry_sets_none_of_its_policy_fields() {
     let policy = rendered(ConfigOptions::default(), Timing::default())
         .defaults

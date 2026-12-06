@@ -1,0 +1,263 @@
+//! A call that finds no responder waits for one where its policy lets it, on the clock of the cluster. The wait
+//! and the deadline are read on the manual clock, whose reading the real time keeps adding to, so the waits are
+//! minutes long and no scenario is within seconds of a bound it asserts.
+//!
+//! `Orders/Move` is delivered at most once and waits with a node-driven wait; `Orders/Create` is delivered at
+//! least once and waits queued, for any group, until the end of its wait.
+
+use std::error::Error;
+use std::time::Duration;
+
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::ConfigOptions;
+use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
+use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::warehouse::Behaviour;
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    CallHeader, CallState as WireState, Executed as WireExecuted, InvokeClientFrame,
+    InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
+};
+use ostrel_testkit::example_contract::{Orders, pb};
+use prost::Message as _;
+
+use crate::support::{
+    LEASE_TTL, LONGEST_CALL, Test, accepted_call_id, cluster_with, final_of, options, outcome_of,
+    recorded, triple,
+};
+
+/// How long a call waits for a responder, in a cluster of this module.
+const WAIT: Duration = Duration::from_mins(10);
+/// How far under the end of the wait the first advance goes.
+const UNDER_THE_WAIT: Duration = Duration::from_mins(9);
+/// How far the second advance goes, which passes the end of the wait.
+const PAST_THE_WAIT: Duration = Duration::from_mins(2);
+
+fn waiting(nodes: usize) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                op_timeout: Some(LONGEST_CALL),
+                wait_for_responder: Some(WAIT),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        timing: Timing {
+            lease_ttl: LEASE_TTL,
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
+
+struct RawCall {
+    _client: RawClient,
+    stream: RawStream<InvokeClientFrame, InvokeServerFrame>,
+    call_id: CallId,
+}
+
+async fn raw_call(
+    cluster: &Cluster,
+    node: usize,
+    header: CallHeader,
+) -> Result<RawCall, Box<dyn Error>> {
+    let client = cluster.raw_client(node).await?;
+    let mut stream = client.invoke();
+    stream
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Header(header)),
+        })
+        .await?;
+    let call_id = accepted_call_id(&mut stream).await?;
+    Ok(RawCall {
+        _client: client,
+        stream,
+        call_id,
+    })
+}
+
+/// An `Orders/Move` of `order_id`, delivered at most once, that gives up `timeout` from now.
+async fn move_order(
+    cluster: &Cluster,
+    node: usize,
+    order_id: &str,
+    timeout: Duration,
+) -> Result<RawCall, Box<dyn Error>> {
+    let request = pb::CancelOrderRequest {
+        order_id: Behaviour::Answer.order_id(order_id),
+        ..pb::CancelOrderRequest::default()
+    };
+    let header = CallHeader {
+        timeout: Some(prost_types::Duration::try_from(timeout)?),
+        type_name: "acme.orders.v1.CancelOrderRequest".to_owned(),
+        ..call_header(Orders::MOVE, request.encode_to_vec())
+    };
+    raw_call(cluster, node, header).await
+}
+
+/// An `Orders/Create` of `order_id`, delivered at least once, that behaves as the order id scripts.
+async fn create(
+    cluster: &Cluster,
+    node: usize,
+    order_id: &str,
+    timeout: Duration,
+) -> Result<RawCall, Box<dyn Error>> {
+    let request = pb::CreateOrderRequest {
+        order_id: order_id.to_owned(),
+        sku: "A-1".to_owned(),
+        quantity: 1,
+    };
+    let header = CallHeader {
+        timeout: Some(prost_types::Duration::try_from(timeout)?),
+        type_name: "acme.orders.v1.CreateOrderRequest".to_owned(),
+        ..call_header(Orders::CREATE, request.encode_to_vec())
+    };
+    raw_call(cluster, node, header).await
+}
+
+async fn until_in(
+    cluster: &Cluster,
+    node: usize,
+    call_id: CallId,
+    wanted: WireState,
+) -> Result<(), Box<dyn Error>> {
+    until("the call reaching its state", GRACE, || async {
+        (recorded(cluster, node, call_id).await.ok()?.state() == wanted).then_some(())
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_that_registers_while_an_at_most_once_call_waits_is_given_the_call_and_it_ends_ok()
+-> Test {
+    let cluster = cluster_with(waiting(2)).await?;
+    let mut call = move_order(&cluster, 0, "moved-1", LONGEST_CALL).await?;
+    until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
+
+    let _responder = cluster.responder(1, "warehouse", 1)?;
+    let ended = final_of(&mut call.stream).await?;
+
+    assert_eq!(
+        triple(ended.outcome.as_ref().ok_or("no outcome")?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_at_most_once_call_no_responder_registers_for_ends_no_responders_at_the_end_of_its_wait_and_not_before()
+-> Test {
+    let cluster = cluster_with(waiting(1)).await?;
+    let mut call = move_order(&cluster, 0, "moved-2", LONGEST_CALL).await?;
+    until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
+
+    cluster.advance_clock(UNDER_THE_WAIT).await?;
+    let before = recorded(&cluster, 0, call.call_id).await?.state();
+    cluster.advance_clock(PAST_THE_WAIT).await?;
+    let ended = final_of(&mut call.stream).await?;
+
+    assert_eq!(before, WireState::Waiting);
+    assert_eq!(
+        triple(ended.outcome.as_ref().ok_or("no outcome")?),
+        (WireCode::NoResponders, WireExecuted::No, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wait_of_a_call_survives_the_node_that_admitted_it_and_a_responder_on_another_node_finishes_it()
+-> Test {
+    let mut cluster = cluster_with(waiting(2)).await?;
+    let call = move_order(&cluster, 0, "moved-3", LONGEST_CALL).await?;
+    let call_id = call.call_id;
+    until_in(&cluster, 0, call_id, WireState::Waiting).await?;
+    cluster.nodes[0].kill().await?;
+    drop(call);
+
+    let _responder = cluster.responder(1, "warehouse", 1)?;
+    until_in(&cluster, 1, call_id, WireState::Completed).await?;
+
+    let status = recorded(&cluster, 1, call_id).await?;
+    assert_eq!(
+        triple(outcome_of(&status)?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wait_of_a_call_whose_node_died_ends_no_responders_at_the_end_of_its_wait_through_another_nodes_reaper()
+-> Test {
+    let mut cluster = cluster_with(waiting(2)).await?;
+    let call = move_order(&cluster, 0, "moved-4", LONGEST_CALL).await?;
+    let call_id = call.call_id;
+    until_in(&cluster, 0, call_id, WireState::Waiting).await?;
+    cluster.nodes[0].kill().await?;
+    drop(call);
+
+    cluster.advance_clock(WAIT + PAST_THE_WAIT).await?;
+    until_in(&cluster, 1, call_id, WireState::Completed).await?;
+
+    let status = recorded(&cluster, 1, call_id).await?;
+    assert_eq!(
+        triple(outcome_of(&status)?),
+        (WireCode::NoResponders, WireExecuted::No, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_at_least_once_call_waits_queued_and_is_claimed_by_a_responder_that_registers_later()
+-> Test {
+    let cluster = cluster_with(waiting(2)).await?;
+    let order = Behaviour::Answer.order_id("queued");
+    let mut call = create(&cluster, 0, &order, LONGEST_CALL).await?;
+    until_in(&cluster, 0, call.call_id, WireState::Queued).await?;
+
+    let _responder = cluster.responder(1, "warehouse", 1)?;
+    let ended = final_of(&mut call.stream).await?;
+
+    assert_eq!(
+        triple(ended.outcome.as_ref().ok_or("no outcome")?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_at_least_once_call_no_responder_claims_ends_no_responders_at_the_end_of_its_wait()
+-> Test {
+    let cluster = cluster_with(waiting(1)).await?;
+    let order = Behaviour::Answer.order_id("unclaimed");
+    let mut call = create(&cluster, 0, &order, LONGEST_CALL).await?;
+    until_in(&cluster, 0, call.call_id, WireState::Queued).await?;
+
+    cluster.advance_clock(WAIT + PAST_THE_WAIT).await?;
+    let ended = final_of(&mut call.stream).await?;
+
+    assert_eq!(
+        triple(ended.outcome.as_ref().ok_or("no outcome")?),
+        (WireCode::NoResponders, WireExecuted::No, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_deadline_outranks_the_wait_of_a_call() -> Test {
+    let cluster = cluster_with(waiting(1)).await?;
+    let mut call = move_order(&cluster, 0, "moved-5", Duration::from_mins(5)).await?;
+    until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
+
+    cluster.advance_clock(Duration::from_mins(6)).await?;
+    let ended = final_of(&mut call.stream).await?;
+
+    assert_eq!(
+        triple(ended.outcome.as_ref().ok_or("no outcome")?),
+        (WireCode::DeadlineExceeded, WireExecuted::No, "")
+    );
+    Ok(())
+}
