@@ -16,7 +16,7 @@ if mode == 'one' then
     return {'stale'}
   end
   redis.call('ZREM', keys.expiry('Dispatch'), call_id)
-  redis.call('ZREM', keys.expiry('Wait'), call_id)
+  stop_waiting(call_id, call.op)
   cancel_retry(call)
   enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups)
   return {'applied', {'new', left, 'QUEUED', {}, {}}}
@@ -32,7 +32,7 @@ if mode == 'broadcast' then
     return {'stale'}
   end
   redis.call('ZREM', keys.expiry('Dispatch'), call_id)
-  redis.call('ZREM', keys.expiry('Wait'), call_id)
+  stop_waiting(call_id, call.op)
   cancel_retry(call)
   local names = {}
   for i = 1, tonumber(ARGV[10]) do

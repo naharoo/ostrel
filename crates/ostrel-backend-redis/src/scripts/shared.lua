@@ -27,6 +27,7 @@ local keys = {
   result = function(call_id) return key('call:' .. call_id .. ':result') end,
   calls = function() return key('calls') end,
   calls_active = function() return key('calls:active') end,
+  calls_waiting = function(op) return key('calls:waiting:' .. op) end,
   calls_done = function() return key('calls:done') end,
   calls_expiry = function() return key('calls:expiry') end,
   results_expiry = function() return key('results:expiry') end,
@@ -164,6 +165,12 @@ local STOPPED_TIMERS = {'AttemptTimeout', 'Progress'}
 local ATTEMPT_ENTRIES = {'AttemptLease', 'AttemptTimeout', 'Progress', 'StopGrace'}
 -- The expiry entries about a call itself, none of which a completed call needs.
 local CALL_ENTRIES = {'Dispatch', 'Wait', 'CallDeadline'}
+
+-- The `Wait` entry of a call and its place among the calls its op has waiting, which a wake of the op lists.
+local function stop_waiting(call_id, op)
+  redis.call('ZREM', keys.expiry('Wait'), call_id)
+  redis.call('ZREM', keys.calls_waiting(op), call_id)
+end
 
 local function remove_entries(kinds, id)
   for _, kind in ipairs(kinds) do
@@ -599,6 +606,7 @@ local function finish_call(call, outcome, completes_record, now, payload, result
     set_native_expiry(result, expires_at)
   end
   remove_entries(CALL_ENTRIES, call.id)
+  redis.call('ZREM', keys.calls_waiting(call.op), call.id)
   redis.call('ZREM', keys.calls_active(), call.id)
   redis.call('ZADD', keys.calls_done(), now, call.id)
   publish_call_changed(call.id, 'COMPLETED')
@@ -675,7 +683,7 @@ local function back_off(call, at)
   redis.call('HSET', call.key, branch_field(call.branch, 'begun'), digits(call.begun),
     branch_field(call.branch, 'current_attempt'), digits(following), branch_field(call.branch, 'retries'), digits(retries))
   redis.call('ZREM', keys.expiry('Dispatch'), call.id)
-  redis.call('ZREM', keys.expiry('Wait'), call.id)
+  stop_waiting(call.id, call.op)
   redis.call('ZADD', keys.expiry('RetryDue'), digits(at), branch_id(call))
   call.current_attempt, call.retries = following, retries
   announce_state(call, 'BACKOFF')
