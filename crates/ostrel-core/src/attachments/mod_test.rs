@@ -956,3 +956,43 @@ async fn an_attachment_a_party_already_holds_is_read_without_the_rules_again() {
         "a read of a call a party already waits on costs one read and no rule"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_of_a_call_wakes_on_the_notification_the_backend_publishes_for_that_call_alone() {
+    let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
+    let call_id = node.call_id();
+    let mut watch = node.attachments().watch(call_id).await;
+    node.fixture
+        .backend
+        .notify(
+            ostrel_backend::types::Channel::Call(CallId::generate()),
+            ostrel_backend::types::Event::CallChanged {
+                call_id: CallId::generate(),
+                state: ostrel_backend::types::CallState::Completed,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), watch.changed())
+            .await
+            .is_err(),
+        "a notice that names another call wakes nothing"
+    );
+
+    node.fixture
+        .backend
+        .notify(
+            ostrel_backend::types::Channel::Call(call_id),
+            ostrel_backend::types::Event::CallChanged {
+                call_id,
+                state: ostrel_backend::types::CallState::Completed,
+            },
+        )
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(1), watch.changed())
+        .await
+        .expect("the call changed");
+}

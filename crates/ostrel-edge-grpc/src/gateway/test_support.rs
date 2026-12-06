@@ -18,7 +18,9 @@ use ostrel_config::{
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
-use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, CallState, Waiting};
+use ostrel_core::attachments::{
+    Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, Waiting,
+};
 use ostrel_core::cancellation::{CallMove, CancelReason, CancelResult, Made, Moved};
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
@@ -53,7 +55,7 @@ use crate::gateway::session::use_cases::{
     NameInstance, RebindAttempts, Register as RegisterUseCase, RenewRegistrations,
     RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
 };
-use crate::gateway::use_cases::CallUseCases;
+use crate::gateway::use_cases::{CallUseCases, WatchCall};
 use crate::oauth::test_support::{NOW, at, client_auth};
 
 /// The Client every fixture authenticates as.
@@ -395,6 +397,7 @@ struct Programmed {
     claims: VecDeque<Result<Vec<Invocation>, RegistrationError>>,
     completions: VecDeque<Result<(), ResultRefused>>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
+    watches: VecDeque<CallWatch>,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
@@ -416,6 +419,7 @@ pub(crate) struct Asked {
     pub(crate) claimed: Vec<RegId>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
     pub(crate) stopped: Vec<AttemptRef>,
+    pub(crate) watched: Vec<CallId>,
 }
 
 /// A node whose use cases answer what a test programmed and remember what they were asked.
@@ -558,6 +562,15 @@ impl FakeNode {
     ) -> &Self {
         self.programmed().stops.push_back(answer);
         self
+    }
+
+    /// The next call a party waits on is watched through the returned handle, which announces its changes.
+    pub(crate) fn will_watch(&self, call_id: CallId) -> CallChanges {
+        let (changes, events) = tokio::sync::mpsc::unbounded_channel();
+        self.programmed()
+            .watches
+            .push_back(CallWatch::from_events(call_id, Box::pin(Announcements(events))));
+        CallChanges(changes)
     }
 
     /// Where the node's listener publishes the cancels of its attempts.
@@ -744,6 +757,20 @@ impl FakeNode {
         })
     }
 
+    fn watching(&self) -> WatchCall {
+        let node = self.clone();
+        Arc::new(move |call_id| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().watched.push(call_id);
+                node.programmed()
+                    .watches
+                    .pop_front()
+                    .unwrap_or_else(|| CallWatch::unwatched(call_id))
+            })
+        })
+    }
+
     fn stopping(&self) -> StoppedAttempt {
         let node = self.clone();
         Arc::new(move |session, attempt| {
@@ -797,7 +824,9 @@ impl FakeNode {
         let polling = self.clone();
         let looking_up = self.clone();
         let cancelling = self.clone();
+        let watching = self.watching();
         CallUseCases {
+            watch: watching,
             admit: Arc::new(move |request| {
                 let node = admitting.clone();
                 Box::pin(async move {
@@ -1091,4 +1120,31 @@ pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
         .with_max_level(tracing::Level::TRACE)
         .finish();
     (logs, tracing::subscriber::set_default(subscriber))
+}
+
+/// The changes of one call a test announces to the party waiting on it.
+pub(crate) struct CallChanges(tokio::sync::mpsc::UnboundedSender<ostrel_core::attachments::BackendEvent>);
+
+impl CallChanges {
+    pub(crate) fn changed(&self, call_id: CallId) {
+        self.0
+            .send(ostrel_core::attachments::BackendEvent::CallChanged {
+                call_id,
+                state: ostrel_core::attachments::BackendCallState::Completed,
+            })
+            .expect("the party is still watching");
+    }
+}
+
+struct Announcements(tokio::sync::mpsc::UnboundedReceiver<ostrel_core::attachments::BackendEvent>);
+
+impl futures_core::Stream for Announcements {
+    type Item = ostrel_core::attachments::BackendEvent;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(context)
+    }
 }

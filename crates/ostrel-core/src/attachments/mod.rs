@@ -19,6 +19,10 @@ use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
 pub use self::call_watch::CallWatch;
+/// What a watch is built from, for a node whose events do not come from a Backend.
+pub use ostrel_backend::types::{
+    CallState as BackendCallState, Event as BackendEvent, EventStream,
+};
 use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
 pub use self::lookup::{CallLookup, CallRefused, CallState, Finished, InProgress, TtlError};

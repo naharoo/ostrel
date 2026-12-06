@@ -354,3 +354,63 @@ async fn the_attachment_of_the_waiting_party_is_the_one_that_is_read() {
         vec![Attachment::new(call_id, deadline())]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_party_is_answered_as_soon_as_its_call_changes_and_not_at_the_next_poll() {
+    let call_id = CallId::generate();
+    let cancelled = Outcome {
+        code: OutcomeCode::Cancelled.into(),
+        executed: Executed::Unknown.into(),
+        ..Outcome::default()
+    };
+    let poll_interval = Duration::from_secs(3600);
+    let node = FakeNode::new();
+    node.will_poll(Ok(Waiting::Poll {
+        after: poll_interval,
+    }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: cancelled.clone(),
+        response: "".into(),
+        branches: Vec::new(),
+    })));
+    let changes = node.will_watch(call_id);
+    let started = tokio::time::Instant::now();
+
+    let mut call = serve_call(&node, call_id);
+    changes.changed(call_id);
+
+    assert_eq!(call.next_frame().await, final_outcome(cancelled, &[]));
+    assert!(
+        started.elapsed() < poll_interval,
+        "answered after {:?}, which is the poll interval and not the wake",
+        started.elapsed()
+    );
+    assert_eq!(node.asked().watched, vec![call_id]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_party_whose_call_never_announces_a_change_is_read_at_the_poll_interval() {
+    let call_id = CallId::generate();
+    let ended = Outcome {
+        code: OutcomeCode::Ok.into(),
+        executed: Executed::Yes.into(),
+        ..Outcome::default()
+    };
+    let poll_interval = Duration::from_secs(3600);
+    let node = FakeNode::new();
+    node.will_poll(Ok(Waiting::Poll {
+        after: poll_interval,
+    }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ended.clone(),
+        response: "".into(),
+        branches: Vec::new(),
+    })));
+    let _unused = node.will_watch(call_id);
+    let started = tokio::time::Instant::now();
+
+    let mut call = serve_call(&node, call_id);
+
+    assert_eq!(call.next_frame().await, final_outcome(ended, &[]));
+    assert_eq!(started.elapsed(), poll_interval);
+}
