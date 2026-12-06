@@ -720,6 +720,37 @@ async fn a_waiting_call_whose_group_appears_without_credits_is_queued_by_the_wai
     );
 }
 
+#[tokio::test]
+async fn a_waiting_call_whose_wait_is_over_and_whose_group_has_no_credit_is_queued_for_the_claim_grace()
+ {
+    let (fixture, backend_time) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    backend_time.advance(WAIT).unwrap();
+    fixture.local.advance(WAIT).unwrap();
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 0)]);
+    let now = fixture.clock.backend_now().expect("the clock is in range");
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the wait ends");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Queued {
+            group: "eu".parse().expect("the group name is valid"),
+            queue_expires_at: after(now, housekeeping().claim_grace.as_duration()),
+        }
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
 /// The resolutions the core sent since the last read of the calls.
 fn resolutions(fixture: &Fixture) -> Vec<Resolve> {
     fixture
