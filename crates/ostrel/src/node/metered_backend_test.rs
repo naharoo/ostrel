@@ -604,6 +604,44 @@ async fn the_entries_a_reaper_claimed_are_counted_by_their_kind() {
 }
 
 #[tokio::test]
+async fn a_pass_whose_claim_failed_is_not_counted_and_the_next_one_that_is_answered_is() {
+    let world = world().await;
+    world.faulty.faults().make_unavailable(1);
+
+    let failed = world
+        .metered
+        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .await;
+    let before = world.total("ostrel_reaper_passes_total", &[("kind", "dispatch")]);
+    world
+        .metered
+        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .await
+        .expect("the entries are claimed");
+
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(before, None);
+    assert_eq!(
+        world.total("ostrel_reaper_passes_total", &[("kind", "dispatch")]),
+        Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn a_sweep_that_failed_is_not_counted() {
+    let world = world().await;
+    world.faulty.faults().make_unavailable(1);
+
+    let failed = world.metered.sweep(SweepKind::Quotas, 10).await;
+
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(
+        world.total("ostrel_sweeper_passes_total", &[("kind", "quotas")]),
+        None
+    );
+}
+
+#[tokio::test]
 async fn a_pass_is_counted_as_it_begins_whether_it_found_something_due_or_not() {
     let world = world().await;
     for _pass in 0..2 {
