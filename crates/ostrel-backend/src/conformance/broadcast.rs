@@ -2295,3 +2295,73 @@ pub async fn f230_a_cancel_at_or_after_the_deadline_leaves_a_branch_a_timer_stop
     }
     Ok(())
 }
+
+pub async fn f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_other_failure_waits_for_the_end_of_the_wait<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let wait_until = later(conformance_start(), WAIT);
+    for at in [conformance_start(), earlier(wait_until, Duration::from_micros(1))] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let call = waiting_broadcast(backend).await?;
+        fixture.clock().set(at)?;
+        let before = record_of(backend, &call.call_id).await?;
+
+        assert_eq!(
+            backend
+                .resolve(of_unclaimed(
+                    fail(OutcomeCode::NoResponders, ""),
+                    call.call_id,
+                    1,
+                    Next::Final
+                ))
+                .await?,
+            Transition::Stale,
+            "a failure that is not INCOMPLETE would end the wait early"
+        );
+        assert_eq!(record_of(backend, &call.call_id).await?, before);
+
+        let failed = of_unclaimed(
+            fail(OutcomeCode::Incomplete, ""),
+            call.call_id,
+            1,
+            Next::Final,
+        );
+        let Transition::Applied(moved) = backend.resolve(failed.clone()).await? else {
+            return Err(ConformanceError::Setup {
+                what: "a waiting Broadcast is failed INCOMPLETE",
+            });
+        };
+        let incomplete = of_branch(call.call_id, OutcomeCode::Incomplete, Executed::No, 0);
+        assert_eq!(
+            moved.call,
+            call_moved(
+                CallState::Waiting,
+                CallState::Completed,
+                Some(incomplete.clone())
+            ),
+            "a quorum the live groups cannot reach ends the Broadcast while it waits, at {at:?}"
+        );
+        let record = record_of(backend, &call.call_id).await?;
+        assert_eq!(
+            (record.state, record.outcome),
+            (CallState::Completed, Some(incomplete))
+        );
+        assert_eq!(
+            backend.resolve(failed).await?,
+            Transition::Stale,
+            "the failure applies once"
+        );
+        fixture.clock().set(wait_until)?;
+        assert_eq!(
+            backend
+                .claim_expired(ExpiryKind::Wait, 10, Duration::from_secs(30))
+                .await?,
+            Vec::new(),
+            "the ended call has no Wait entry left"
+        );
+    }
+    Ok(())
+}

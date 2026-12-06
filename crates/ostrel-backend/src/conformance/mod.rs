@@ -77,6 +77,7 @@ pub use broadcast::{
     f228_the_deadline_makes_the_branch_of_a_broadcast_a_timer_stopped_deadline_exceeded,
     f229_a_cancel_before_the_deadline_replaces_the_pending_outcome_a_timer_set_on_a_branch,
     f230_a_cancel_at_or_after_the_deadline_leaves_a_branch_a_timer_stopped_deadline_exceeded,
+    f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_other_failure_waits_for_the_end_of_the_wait,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
@@ -551,6 +552,7 @@ macro_rules! run_conformance {
             f228_the_deadline_makes_the_branch_of_a_broadcast_a_timer_stopped_deadline_exceeded,
             f229_a_cancel_before_the_deadline_replaces_the_pending_outcome_a_timer_set_on_a_branch,
             f230_a_cancel_at_or_after_the_deadline_leaves_a_branch_a_timer_stopped_deadline_exceeded,
+            f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_other_failure_waits_for_the_end_of_the_wait,
             f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
             f182_a_cancel_by_key_executed_twice_or_whose_answer_was_lost_takes_effect_once,
             f183_every_cause_that_stops_an_attempt_tells_the_node_holding_it_its_reason,
