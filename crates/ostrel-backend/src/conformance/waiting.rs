@@ -731,6 +731,7 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
     assert_no_entry_left(&fixture, &cancelled, "a cancelled waiting call").await?;
 
     let failed = waiting_call(backend).await?;
+    fixture.clock().set(until(&failed))?;
     let internal = decided(OutcomeCode::Internal, "");
     let ended = call_outcome(failed.call_id, OutcomeCode::Internal, Executed::No, 0);
     assert_eq!(
@@ -748,7 +749,7 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
             CallState::Completed,
             Some(ended)
         ),
-        "an outcome the core decides ends the waiting call"
+        "an outcome the core decides ends the waiting call once its wait has ended"
     );
     assert_no_entry_left(&fixture, &failed, "a failed waiting call").await
 }
