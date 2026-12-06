@@ -34,7 +34,7 @@ fn a_unicast_call_has_one_branch_and_a_broadcast_before_its_dispatch_has_none() 
 }
 
 #[test]
-fn a_branch_fail_names_the_unicast_branch_only_for_a_unicast_call() {
+fn a_fail_of_a_unicast_call_by_branch_or_as_a_whole_needs_a_live_attempt() {
     let mut unicast = admitted(Dispatch::Unicast);
     let outcome = crate::state::outcomes::of_code(
         ostrel_proto::ostrel::gateway::v1::OutcomeCode::NoResponders,
@@ -53,6 +53,8 @@ fn a_branch_fail_names_the_unicast_branch_only_for_a_unicast_call() {
     assert!(
         unicast
             .fail(Some(&Branch::Unicast), &outcome, &Next::Final, ts(1))
-            .is_some()
+            .is_none(),
+        "the unicast branch of a call no attempt of which is running is failed by naming its attempt"
     );
+    assert!(unicast.fail(None, &outcome, &Next::Final, ts(1)).is_none());
 }

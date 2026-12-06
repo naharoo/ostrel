@@ -175,11 +175,10 @@ impl Stored {
         now: Ts,
     ) -> Option<CallEffects> {
         match (self, branch) {
-            (Self::Unicast(stored), None) => stored
+            (Self::Unicast(stored), None | Some(Branch::Unicast)) => stored
                 .has_live_attempt()
                 .then(|| stored.fail(source, next, now))
                 .flatten(),
-            (Self::Unicast(stored), Some(Branch::Unicast)) => stored.fail(source, next, now),
             (Self::Broadcast(_), None) => None,
             (Self::Broadcast(stored), Some(branch)) => {
                 stored.fail_branch(branch, source, next, now)

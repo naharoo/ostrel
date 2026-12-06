@@ -78,8 +78,25 @@ if kind == 'deadline' then
   end
   return end_call(false)
 end
+-- A failure of the call as a whole applies to a running call; a call no attempt of which was claimed is failed
+-- by `fail_unclaimed`, which names the attempt.
 if kind == 'fail_call' then
   if call.dispatched and branch == UNICAST then
+    return {'stale'}
+  end
+  if branch == '' and (call.dispatched or not has_live(attempts)) then
+    return {'stale'}
+  end
+  if upon.kind == 'retry' then
+    return retry_unclaimed()
+  end
+  return end_call(false)
+end
+-- The failure of an attempt nobody claimed applies once: to the call's current attempt while the call is admitted,
+-- waiting or backing off, and before the deadline, from which the deadline handling decides.
+if kind == 'fail_unclaimed' then
+  local unclaimed = call.state == 'ADMITTED' or call.state == 'WAITING' or call.state == 'BACKOFF'
+  if call.dispatched or not unclaimed or number ~= call.current_attempt or now >= call.deadline then
     return {'stale'}
   end
   if upon.kind == 'retry' then
