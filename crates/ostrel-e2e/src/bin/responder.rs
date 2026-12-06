@@ -85,9 +85,9 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         serving
     };
-    let serving = if args.fanout {
+    let serving = if args.broadcast {
         serving
-            .and_serve(warehouse.fanout_handlers()?)
+            .and_serve(warehouse.broadcast_handlers()?)
             .group(&args.group)
             .capacity(args.capacity)
             .drain_timeout(drain_timeout)

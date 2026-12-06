@@ -17,7 +17,7 @@ const CONTRACT_FILES: [&str; 3] = [
     "acme/billing/v1/billing.proto",
     "acme/shipping/v1/shipping.proto",
 ];
-const FANOUT_FILE: &str = "acme/fanout/v1/fanout.proto";
+const BROADCAST_FILE: &str = "acme/broadcast/v1/broadcast.proto";
 const CONTRACTS: &str = "../ostrel-codegen/contracts";
 const OSTREL_PROTO: &str = "../../proto";
 const MESSAGES_PATH: &str = "pb";
@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for contract_file in CONTRACT_FILES {
         generate(&out_dir, contract_file)?;
     }
-    describe_messages_only(&out_dir, FANOUT_FILE)?;
+    describe_messages_only(&out_dir, BROADCAST_FILE)?;
     Ok(())
 }
 
@@ -46,11 +46,11 @@ fn describe_messages_only(out_dir: &PathBuf, contract_file: &str) -> Result<(), 
         .compile_fds(compiler.file_descriptor_set())?;
     let canonical = canonicalize(&compiler.encode_file_descriptor_set())?;
     std::fs::write(
-        out_dir.join("acme.fanout.v1.descriptor"),
+        out_dir.join("acme.broadcast.v1.descriptor"),
         canonical.as_bytes(),
     )?;
     std::fs::write(
-        out_dir.join("acme.fanout.v1.hash"),
+        out_dir.join("acme.broadcast.v1.hash"),
         canonical.content_hash().as_str(),
     )?;
     Ok(())

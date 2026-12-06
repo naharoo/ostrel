@@ -448,8 +448,8 @@ impl Cluster {
         self.responder_with(&self.node(node).data_endpoint(), group, capacity, true)
     }
 
-    /// Starts a responder process that also serves the fanout contract, which the cluster must have pushed.
-    pub fn fanout_responder(
+    /// Starts a responder process that also serves the broadcast contract, which the cluster must have pushed.
+    pub fn broadcast_responder(
         &self,
         node: usize,
         group: &str,
@@ -457,7 +457,7 @@ impl Cluster {
     ) -> Result<ResponderProcess, ClusterError> {
         let mut args =
             Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
-        args.fanout = true;
+        args.broadcast = true;
         Ok(ResponderProcess::start(&self.responder_binary, &args)?)
     }
 
@@ -519,7 +519,7 @@ impl Cluster {
             capacity,
             drain_timeout_ms: 3_000,
             shipping,
-            fanout: false,
+            broadcast: false,
             token_endpoint: None,
         }
     }

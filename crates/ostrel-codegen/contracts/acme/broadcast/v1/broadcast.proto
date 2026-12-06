@@ -6,7 +6,7 @@
 
 syntax = "proto3";
 
-package acme.fanout.v1;
+package acme.broadcast.v1;
 
 import "ostrel/options.proto";
 

@@ -82,16 +82,16 @@ pub(crate) async fn cluster_serving_shipping_with(
     Ok(cluster)
 }
 
-/// A cluster started as `options` say, with the fanout contract pushed too, on every node.
-pub(crate) async fn cluster_serving_fanout_with(
+/// A cluster started as `options` say, with the broadcast contract pushed too, on every node.
+pub(crate) async fn cluster_serving_broadcast_with(
     options: ClusterOptions,
 ) -> Result<Cluster, Box<dyn Error>> {
     let cluster = cluster_with(options).await?;
     let pushed = cluster
         .push_everywhere(
             0,
-            ostrel_testkit::fanout_contract::PACKAGE,
-            ostrel_testkit::fanout_contract::DESCRIPTOR_SET,
+            ostrel_testkit::broadcast_contract::PACKAGE,
+            ostrel_testkit::broadcast_contract::DESCRIPTOR_SET,
         )
         .await?;
     assert_eq!(pushed.status, 200, "{:?}", pushed.body);

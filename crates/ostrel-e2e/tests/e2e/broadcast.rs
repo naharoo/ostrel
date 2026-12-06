@@ -2,7 +2,7 @@
 //! decides. What each branch did is read from what the handlers of each group recorded, and what the caller is
 //! told from the `Final` frame of its stream and from `GetCall`.
 //!
-//! The ops of the fanout contract are called with raw frames, since the generator writes no stub for a
+//! The ops of the broadcast contract are called with raw frames, since the generator writes no stub for a
 //! Broadcast. A notice id scripts a behaviour for each group, so that the branches of one call differ.
 
 use std::error::Error;
@@ -21,12 +21,12 @@ use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, CallHeader, CallState as WireState, Executed as WireExecuted, Final,
     InvokeClientFrame, InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
 };
-use ostrel_testkit::fanout_contract::{Notices, pb};
+use ostrel_testkit::broadcast_contract::{Notices, pb};
 use prost::Message as _;
 
 use crate::support::{
-    Test, accepted_frame, cancel_frame, cluster_serving_fanout_with, final_of, options, outcome_of,
-    recorded, retry_policy, retrying, triple, until_groups_serve, watching_reapers,
+    Test, accepted_frame, cancel_frame, cluster_serving_broadcast_with, final_of, options,
+    outcome_of, recorded, retry_policy, retrying, triple, until_groups_serve, watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -73,7 +73,7 @@ async fn sent_notice(
     };
     let header = CallHeader {
         timeout: Some(prost_types::Duration::try_from(timeout)?),
-        type_name: "acme.fanout.v1.Notice".to_owned(),
+        type_name: "acme.broadcast.v1.Notice".to_owned(),
         ..call_header(op, request.encode_to_vec())
     };
     stream
@@ -113,10 +113,10 @@ async fn cluster_of_groups_with(
     groups: &[&str],
     op: &str,
 ) -> Result<(Cluster, Responders), Box<dyn Error>> {
-    let cluster = cluster_serving_fanout_with(options).await?;
+    let cluster = cluster_serving_broadcast_with(options).await?;
     let mut responders = Vec::new();
     for (index, group) in groups.iter().enumerate() {
-        responders.push(cluster.fanout_responder(index + 1, group, 2)?);
+        responders.push(cluster.broadcast_responder(index + 1, group, 2)?);
     }
     until_groups_serve(&cluster, op, groups).await?;
     Ok((cluster, responders))
@@ -511,7 +511,7 @@ async fn a_cancel_of_a_broadcast_reaches_every_branch_long_before_the_next_heart
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_nobody_serves_ends_no_responders_with_nothing_executed() -> Test {
-    let cluster = cluster_serving_fanout_with(options(2)).await?;
+    let cluster = cluster_serving_broadcast_with(options(2)).await?;
 
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, "nobody", CALL_TIMEOUT).await?;
     let done = final_of(&mut call.stream).await?;
@@ -692,10 +692,10 @@ const LONGEST_CALL_ON_THE_CLOCK: Duration = crate::support::LONGEST_CALL;
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_branches_run_once()
 -> Test {
-    let cluster = cluster_serving_fanout_with(options(4)).await?;
-    let east = cluster.fanout_responder(1, "east", 2)?;
-    let north = cluster.fanout_responder(2, "north", 2)?;
-    let mut lost = cluster.fanout_responder(3, "south", 2)?;
+    let cluster = cluster_serving_broadcast_with(options(4)).await?;
+    let east = cluster.broadcast_responder(1, "east", 2)?;
+    let north = cluster.broadcast_responder(2, "north", 2)?;
+    let mut lost = cluster.broadcast_responder(3, "south", 2)?;
     until_groups_serve(&cluster, Notices::REPLICATE, &["east", "north", "south"]).await?;
     let notice = Behaviour::by_group(
         "redelivered",
@@ -709,7 +709,7 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
             .event("the branch starting", &started, GRACE)
             .await?;
     }
-    let mut standby = cluster.fanout_responder(3, "south", 2)?;
+    let mut standby = cluster.broadcast_responder(3, "south", 2)?;
     let Timing {
         lease_ttl,
         reaper_interval,
@@ -782,15 +782,15 @@ fn waiting_for_a_group(nodes: usize, recheck: Option<Duration>) -> ClusterOption
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_that_waits_takes_the_group_that_registers_during_the_wait_and_no_group_after_it()
 -> Test {
-    let cluster = cluster_serving_fanout_with(waiting_for_a_group(3, Some(WAIT))).await?;
+    let cluster = cluster_serving_broadcast_with(waiting_for_a_group(3, Some(WAIT))).await?;
     let notice = Behaviour::Gate("held".to_owned()).order_id("wait-late");
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, LONGEST_CALL).await?;
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
-    let mut east = cluster.fanout_responder(1, "east", 2)?;
+    let mut east = cluster.broadcast_responder(1, "east", 2)?;
     east.event("the branch starting", &format!("started {notice}"), GRACE)
         .await?;
-    let late = cluster.fanout_responder(2, "north", 2)?;
+    let late = cluster.broadcast_responder(2, "north", 2)?;
     until_groups_serve(&cluster, Notices::ANNOUNCE, &["east", "north"]).await?;
     east.release("held").await?;
     let done = final_of(&mut call.stream).await?;
@@ -813,7 +813,7 @@ async fn a_broadcast_that_waits_takes_the_group_that_registers_during_the_wait_a
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_no_group_registers_for_ends_no_responders_at_the_end_of_its_wait_and_not_before()
 -> Test {
-    let cluster = cluster_serving_fanout_with(waiting_for_a_group(1, None)).await?;
+    let cluster = cluster_serving_broadcast_with(waiting_for_a_group(1, None)).await?;
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, "wait-none", LONGEST_CALL).await?;
     until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
 
@@ -919,7 +919,7 @@ fn one_slot_for(op: &str, nodes: usize) -> ClusterOptions {
     ClusterOptions {
         extra: Extra {
             sections: vec![format!(
-                "quotas:\n  - name: notice-slots\n    ops: [\"acme.fanout.v1.Notices/{op}\"]\n    \
+                "quotas:\n  - name: notice-slots\n    ops: [\"acme.broadcast.v1.Notices/{op}\"]\n    \
                  kind: concurrency\n    key: \"client.id\"\n    max_in_flight: 1\n"
             )],
             ..Extra::default()
@@ -1055,7 +1055,7 @@ fn reminding(nodes: usize) -> ClusterOptions {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registered_meanwhile_when_it_retries()
 -> Test {
-    let cluster = cluster_serving_fanout_with(reminding(2)).await?;
+    let cluster = cluster_serving_broadcast_with(reminding(2)).await?;
     let notice = Behaviour::Answer.order_id("remind-late");
     let mut call = raw_notice(
         &cluster,
@@ -1065,7 +1065,7 @@ async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registere
     )
     .await?;
     until_in(&cluster, 0, call.call_id, WireState::Backoff).await?;
-    let east = cluster.fanout_responder(1, "east", 2)?;
+    let east = cluster.broadcast_responder(1, "east", 2)?;
     until_groups_serve(&cluster, Notices::REMIND, &["east"]).await?;
 
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
@@ -1099,7 +1099,7 @@ async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registere
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_that_finds_no_group_again_when_it_retries_ends_no_responders_after_its_budget()
 -> Test {
-    let cluster = cluster_serving_fanout_with(reminding(2)).await?;
+    let cluster = cluster_serving_broadcast_with(reminding(2)).await?;
     let mut call = raw_notice(
         &cluster,
         Notices::REMIND,
