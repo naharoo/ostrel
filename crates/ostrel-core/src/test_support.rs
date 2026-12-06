@@ -124,6 +124,36 @@ service Orders {
   rpc PatientDurable(CreateOrder) returns (Order) {
     option (ostrel.op) = { delivery: AT_LEAST_ONCE, idempotency: { key_field: "sku" }, wait_for_responder: "5s" };
   }
+  rpc PatientPinnedDurable(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      delivery: AT_LEAST_ONCE, idempotency: { key_field: "sku" }, wait_for_responder: "5s",
+      group_selection: { mode: TARGETED, target: "'tenant-' + tenant" }
+    };
+  }
+  rpc PatientOrderedDurable(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      delivery: AT_LEAST_ONCE, idempotency: { key_field: "sku" }, wait_for_responder: "5s",
+      group_selection: { mode: PREFERRED, preferred: ["eu", "us"] }
+    };
+  }
+  rpc PatientRetrying(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      wait_for_responder: "5s",
+      retry: {
+        max_attempts: 3, retry_on: [NO_RESPONDERS],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };
+  }
+  rpc PatientSingleAttempt(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      wait_for_responder: "5s",
+      retry: {
+        max_attempts: 1, retry_on: [NO_RESPONDERS],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };
+  }
   rpc Reporting(CreateOrder) returns (Order) { option (ostrel.op) = { progress_interval: "5s" }; }
   rpc Persistent(CreateOrder) returns (Order) {
     option (ostrel.op) = { retry: { retry_on: [THROTTLED, UNAVAILABLE] } };
