@@ -10,4 +10,12 @@ for _, member in ipairs(redis.call('ZRANGE', members, 0, -1)) do
     table.insert(registrations, {group, tonumber(stored[2])})
   end
 end
+local running = {}
+for _, registration in ipairs(registrations) do
+  local group = registration[1]
+  if not running[group] then
+    running[group] = running_in_group(ARGV[1], group, now)
+  end
+  registration[3] = running[group]
+end
 return registrations

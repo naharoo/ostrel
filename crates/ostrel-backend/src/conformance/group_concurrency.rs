@@ -1494,12 +1494,12 @@ pub async fn f201_members_reports_how_many_attempts_of_the_op_run_in_each_group<
     );
 
     backend
-        .resolve(lost(&amended.attempt(), Next::Final))
+        .complete(&amended.attempt(), ok_result("done"), Next::Final)
         .await?;
     assert_eq!(
         running_of(amend()).await?,
         vec![(group(GROUP), 1, 0)],
-        "an attempt that was lost is no longer running"
+        "and so is the other op's once it ends"
     );
     Ok(())
 }
