@@ -2738,6 +2738,40 @@ async fn a_member_whose_call_is_gone_or_ended_does_not_count_and_is_removed_by_t
 }
 
 #[tokio::test]
+async fn members_counts_the_attempts_of_a_group_by_their_leases_and_reads_no_call_for_it() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    backend.register(registration("default")).await.unwrap();
+    let now = redis_time_micros(&redis).await;
+    let mut admin = redis.admin().await;
+    for (member, score) in [
+        (
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f||1",
+            now + 3_600_000_000,
+        ),
+        (
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e70||1",
+            now + 3_600_000_001,
+        ),
+        ("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e71||1", now - 1),
+    ] {
+        let _: () = admin.zadd(GINFLIGHT, member, score).await.unwrap();
+    }
+
+    let members = backend.members(&create()).await.unwrap();
+
+    assert_eq!(
+        members
+            .iter()
+            .map(|info| (info.group.as_str(), info.running_attempts))
+            .collect::<Vec<_>>(),
+        [("default", 2)],
+        "the members whose lease has not passed are counted from the set alone, whatever their calls hold, and a \
+         member past its lease is not"
+    );
+}
+
+#[tokio::test]
 async fn a_renewal_moves_the_score_of_the_member_to_the_new_end_of_the_lease() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
