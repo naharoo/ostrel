@@ -2873,9 +2873,12 @@ async fn a_call_admitted_after_a_throttle_keeps_every_attempt_the_caller_allowed
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Admit(sent) => Some(sent),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Admit(sent) = call {
+                Some(sent)
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(sent.len(), 2, "one throttled try and the admitted one");

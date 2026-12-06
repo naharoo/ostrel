@@ -1268,7 +1268,7 @@ async fn a_quorum_of_one_with_one_live_group_is_dispatched() {
 #[tokio::test]
 async fn with_no_live_group_a_quorum_follows_the_rule_for_a_call_that_finds_none() {
     let (fixture, dispatched) = dispatch_quorum_of(2, Vec::new(), |policy| {
-        retrying(3, &[RetryOn::Overloaded])(policy)
+        retrying(3, &[RetryOn::Overloaded])(policy);
     })
     .await;
 
