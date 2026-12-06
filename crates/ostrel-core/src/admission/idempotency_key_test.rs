@@ -162,6 +162,81 @@ fn a_field_behind_a_message_is_read_through_it_and_a_message_that_is_absent_is_a
 }
 
 #[test]
+fn an_integer_field_behind_a_message_that_is_absent_is_a_missing_key_not_zero() {
+    let mut present = keyed_message("DeepNumbered");
+    let inner_type = present
+        .descriptor()
+        .get_field_by_name("inner")
+        .and_then(|field| field.kind().as_message().cloned())
+        .expect("DeepNumbered has an inner message");
+    present.set_field_by_name("inner", Value::Message(DynamicMessage::new(inner_type)));
+
+    assert_eq!(
+        key_of(&field("inner.count"), &present, None),
+        Ok(Some("0".to_owned())),
+        "a present message holding the default is the key 0"
+    );
+    assert_eq!(
+        key_of(&field("inner.count"), &keyed_message("DeepNumbered"), None),
+        Err(KeyError::FieldMissing {
+            path: "inner.count".to_owned()
+        }),
+        "an absent message holds no key, not the key 0"
+    );
+}
+
+#[test]
+fn a_bytes_key_is_too_long_by_what_its_base64url_writes_not_by_its_own_length() {
+    let mut request = keyed_message("Filed");
+    let keys = [192_usize, 193].map(|length| {
+        request.set_field_by_name("digest", Value::Bytes(vec![0xab; length].into()));
+        key_of(&field("digest"), &request, None).map(|key| key.map(|key| key.as_str().len()))
+    });
+
+    assert_eq!(keys, [Ok(Some(256)), Err(KeyError::TooLong { bytes: 258 })]);
+}
+
+#[test]
+fn a_multibyte_character_that_crosses_256_bytes_makes_a_key_too_long() {
+    let fits = format!("{}é", "k".repeat(254));
+    let crosses = format!("{}é", "k".repeat(255));
+    let three_bytes_fit = format!("{}€", "k".repeat(253));
+    let three_bytes_cross = format!("{}€", "k".repeat(254));
+
+    assert_eq!(
+        IdempotencyKey::parse(&fits).map(|key| key.as_str().len()),
+        Ok(256)
+    );
+    assert_eq!(
+        IdempotencyKey::parse(&crosses),
+        Err(KeyError::TooLong { bytes: 257 })
+    );
+    assert_eq!(
+        IdempotencyKey::parse(&three_bytes_fit).map(|key| key.as_str().len()),
+        Ok(256)
+    );
+    assert_eq!(
+        IdempotencyKey::parse(&three_bytes_cross),
+        Err(KeyError::TooLong { bytes: 257 })
+    );
+}
+
+#[test]
+fn an_empty_key_in_the_header_is_an_empty_key_not_the_absence_of_one() {
+    let stamped = keyed_message("Stamped");
+
+    assert_eq!(
+        key_of(&IdempotencyKeySource::Header, &stamped, Some("")),
+        Err(KeyError::Empty),
+        "a caller that sent an empty key is refused instead of silently losing the dedup it asked for"
+    );
+    assert_eq!(
+        key_of(&IdempotencyKeySource::Header, &stamped, None),
+        Ok(None)
+    );
+}
+
+#[test]
 fn a_key_from_the_header_of_an_op_that_reads_a_field_is_ignored_even_when_it_is_no_key() {
     let too_long = "k".repeat(300);
 

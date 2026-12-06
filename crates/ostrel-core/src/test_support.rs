@@ -141,6 +141,7 @@ message Sequenced { uint64 sequence = 1; }
 message Ticketed { optional uint32 ticket = 1; string sku = 2; }
 message Filed { bytes digest = 1; }
 message Deep { message Inner { string ref = 1; } Inner inner = 1; }
+message DeepNumbered { message Inner { uint32 count = 1; } Inner inner = 1; }
 message Tagged { string tag = 1; map<string, string> labels = 2; repeated uint32 numbers = 3; }
 message Numbered { int32 small = 1; sint64 wide = 2; uint32 tiny = 3; sfixed32 fixed = 4; }
 message Scalars {
