@@ -269,7 +269,7 @@ impl<'a> ResponderSessions<'a> {
             .await
             .map_err(RegisterError::Backend)?;
         held.hold(accepted.reg_id, accepted.capacity);
-        self.wake_waiting_calls(&accepted.ops).await;
+        self.ask_for_a_wake(&accepted.ops);
         Ok(Registered {
             reg_id: accepted.reg_id,
             group: accepted.group,
@@ -277,6 +277,18 @@ impl<'a> ResponderSessions<'a> {
             capacity: accepted.capacity,
             lease_expires_at,
         })
+    }
+
+    /// Asks the node's wake loop to dispatch the calls waiting for `ops`, and goes on at once: the registration
+    /// is answered and the Session's heartbeats, results and claims are served while the calls are looked for. A
+    /// request that finds the queue full is dropped, and the `Wait` reaper ends the waits it would have.
+    fn ask_for_a_wake(&self, ops: &[OpId]) {
+        let Some(waking) = &self.waking else {
+            return;
+        };
+        if let Err(error) = waking.requests.0.try_send(ops.to_vec()) {
+            tracing::warn!(%error, "the calls waiting for a registered op were not asked to be dispatched; their reaper does");
+        }
     }
 
     /// Dispatches the calls waiting for `ops`. A call it fails to dispatch stays waiting for the `Wait` reaper.

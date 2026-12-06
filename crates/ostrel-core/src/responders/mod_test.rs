@@ -198,11 +198,13 @@ async fn a_registration_looks_for_the_calls_waiting_for_each_of_its_ops_once_the
     fixture.backend.take_calls();
 
     with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
         sessions
-            .waking_waiting_calls(&config().housekeeping, wake_channel().0)
             .register(&fixture.instance, &mut held, request(&[CREATE, LOOKUP]))
             .await
-            .expect("the registration is accepted")
+            .expect("the registration is accepted");
+        assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
     });
 
     let waiting = |op: &str| {

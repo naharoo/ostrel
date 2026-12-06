@@ -2021,8 +2021,8 @@ mod test_clock {
         clock.set(Ts::try_from(LIMIT).unwrap()).unwrap();
         let grace_ended = backend
             .resolve(Resolve {
-                reason: ostrel_backend::types::ResolveReason::StopGraceExpired,
-                target: ostrel_backend::types::ResolveTarget::Attempt(attempt),
+                reason: ResolveReason::StopGraceExpired,
+                target: ResolveTarget::Attempt(attempt),
                 next: Next::Final,
             })
             .await

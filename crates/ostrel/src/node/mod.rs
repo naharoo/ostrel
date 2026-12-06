@@ -322,7 +322,7 @@ async fn run(
         let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
             Cancellations::new(backend, CallAuthz::new(latest, cel, authz_defaults)),
         ));
-        let (wake_requests, _wake_queue) = wake_channel();
+        let (wake_requests, wake_queue) = wake_channel();
         let sessions: &'static ResponderSessions<'static> = Box::leak(Box::new(
             ResponderSessions::new(
                 backend,
@@ -338,6 +338,13 @@ async fn run(
             )
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
+        let waking = ports.signal();
+        ports.run(async move {
+            tokio::select! {
+                () = sessions.serve_wakes(wake_queue) => {}
+                () = waking => {}
+            }
+        });
         let calls = use_cases::call_use_cases(use_cases::CallParts {
             admission,
             attachments,
