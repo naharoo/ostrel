@@ -77,12 +77,6 @@ impl AdmitRetryBudget {
     pub fn retrying_on(self, retry_on: AdmitRetryOn) -> Self {
         Self { retry_on, ..self }
     }
-
-    /// The budget of a Backend whose commands time out after `command_timeout`: three tries within three
-    /// command timeouts.
-    pub fn of_command_timeout(command_timeout: Duration) -> Option<Self> {
-        Some(Self::new(ADMIT_TRIES, command_timeout.checked_mul(3)?))
-    }
 }
 
 /// How the Backend answered the admission of a call it accepted.

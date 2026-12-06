@@ -295,22 +295,6 @@ async fn an_admission_other_than_this_call_admitted_is_a_contradiction() {
 }
 
 #[test]
-fn the_budget_of_a_command_timeout_is_three_tries_within_three_command_timeouts() {
-    assert_eq!(
-        AdmitRetryBudget::of_command_timeout(Duration::from_secs(2)),
-        Some(AdmitRetryBudget::new(
-            NonZeroU32::new(3).unwrap(),
-            Duration::from_secs(6)
-        ))
-    );
-}
-
-#[test]
-fn a_command_timeout_whose_triple_overflows_has_no_budget() {
-    assert_eq!(AdmitRetryBudget::of_command_timeout(Duration::MAX), None);
-}
-
-#[test]
 fn the_backoff_after_n_tries_is_half_fixed_and_half_jittered_of_a_window_doubling_from_a_hundred_milliseconds()
  {
     let calls: Vec<CallId> = (0..200).map(|_| CallId::generate()).collect();
