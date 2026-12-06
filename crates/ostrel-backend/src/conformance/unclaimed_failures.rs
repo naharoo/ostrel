@@ -563,3 +563,59 @@ pub async fn f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatche
     );
     Ok(())
 }
+
+pub async fn f205_the_retries_a_broadcast_spent_finding_a_group_count_against_every_branch<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = broadcast_call(conformance_start());
+    backend.admit(call.clone()).await?;
+    let id = call.call_id;
+    let retry_at = later(conformance_start(), BACKOFF);
+    backend
+        .resolve(unclaimed_failure(
+            id,
+            1,
+            OutcomeCode::NoResponders,
+            Next::RetryAt(retry_at),
+        ))
+        .await?;
+    fixture.clock().set(retry_at)?;
+
+    let dispatched = backend
+        .dispatch(
+            &id,
+            DispatchSpec {
+                attempt: number(2),
+                ..broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline)
+            },
+        )
+        .await?;
+
+    assert!(
+        matches!(dispatched, Transition::Applied(_)),
+        "the retry dispatches the Broadcast: {dispatched:?}"
+    );
+    assert_eq!(
+        record_of(backend, &id)
+            .await?
+            .branches
+            .iter()
+            .map(|branch| (
+                branch.branch.clone(),
+                branch.current_attempt.get(),
+                branch.retries,
+                branch.redeliveries
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (Branch::Group(group("eu")), 2, 1, 0),
+            (Branch::Group(group("us")), 2, 1, 0)
+        ],
+        "a branch starts its second attempt with the one retry its Broadcast spent, so the attempts of a branch stay within the policy's maximum"
+    );
+    Ok(())
+}
