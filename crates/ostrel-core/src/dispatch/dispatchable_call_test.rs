@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use std::collections::BTreeMap;
 
-use ostrel_backend::types::{AttemptRecord, BranchRecord, CallState, SessionId};
+use ostrel_backend::types::{
+    AttemptRecord, BranchRecord, CallState, GroupLimits, GroupLimitsError, SessionId,
+};
 use ostrel_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupNameError, NodeId, OpIdError, RegId,
 };
@@ -36,6 +38,7 @@ fn admitted(call_id: CallId, wait_for_responder: Duration) -> AdmittedCall {
         attached: false,
         deprecated: false,
         selection: GroupSelection::Any,
+        group_limits: GroupLimits::default(),
     }
 }
 
@@ -472,4 +475,75 @@ fn a_first_attempt_has_no_session_to_avoid() {
     let record = retried_record(CallId::generate(), true, 1, Vec::new());
 
     assert_eq!(avoided(&record), None);
+}
+
+fn wire_limits(default_limit: Option<u32>) -> policy_snapshot::GroupLimits {
+    policy_snapshot::GroupLimits {
+        default_limit,
+        per_group: std::collections::HashMap::from([("eu".to_owned(), 3)]),
+    }
+}
+
+#[test]
+fn an_admitted_call_keeps_the_group_limits_it_was_admitted_with() {
+    let limits = GroupLimits::parse(Some(&wire_limits(Some(2)))).expect("the limits are valid");
+    let admitted = AdmittedCall {
+        group_limits: limits.clone(),
+        ..admitted(CallId::generate(), Duration::ZERO)
+    };
+
+    let call = DispatchableCall::admitted(&admitted).expect("the call is dispatchable");
+
+    assert_eq!(call.group_limits(), &limits);
+}
+
+#[test]
+fn a_record_gives_the_group_limits_of_its_policy_snapshot() {
+    let call_id = CallId::generate();
+    let stored = record(
+        call_id,
+        Some(PolicySnapshot {
+            group_max_in_flight: Some(wire_limits(Some(2))),
+            ..snapshot(Mode::Any, 0)
+        }),
+    );
+
+    let call = DispatchableCall::of_record(call_id, &stored).expect("the record is dispatchable");
+
+    assert_eq!(
+        call.group_limits(),
+        &GroupLimits::parse(Some(&wire_limits(Some(2)))).expect("the limits are valid")
+    );
+}
+
+#[test]
+fn a_record_without_group_limits_runs_every_group_unlimited() {
+    let call_id = CallId::generate();
+
+    let call = DispatchableCall::of_record(call_id, &admitted_record(call_id))
+        .expect("the record is dispatchable");
+
+    assert!(call.group_limits().is_unlimited());
+}
+
+#[test]
+fn a_record_whose_group_limits_cannot_be_enforced_is_refused() {
+    let call_id = CallId::generate();
+    let stored = record(
+        call_id,
+        Some(PolicySnapshot {
+            group_max_in_flight: Some(wire_limits(Some(0))),
+            ..snapshot(Mode::Any, 0)
+        }),
+    );
+
+    let refused = DispatchableCall::of_record(call_id, &stored);
+
+    assert_eq!(
+        refused,
+        Err(NotDispatchable::GroupLimits {
+            call_id,
+            error: GroupLimitsError::ZeroDefault,
+        })
+    );
 }

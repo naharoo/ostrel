@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallState, ExpirySubject, GroupInfo, Next, Resolve, ResolveReason, ResolveTarget, Target,
+    CallState, ExpirySubject, GroupInfo, GroupLimits, Next, Resolve, ResolveReason, ResolveTarget,
+    Target,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::HousekeepingConfig;
@@ -504,6 +505,69 @@ async fn a_targeted_call_whose_group_has_no_live_registration_ends_its_attempt_n
     assert_eq!(
         dispatched,
         Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+}
+
+fn running(name: &str, advertised_credits: u64, running_attempts: u64) -> GroupInfo {
+    GroupInfo {
+        running_attempts,
+        ..group(name, 1, advertised_credits)
+    }
+}
+
+fn at_most(limit: u32) -> GroupLimits {
+    GroupLimits::parse(Some(
+        &ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits {
+            default_limit: Some(limit),
+            per_group: std::collections::HashMap::new(),
+        },
+    ))
+    .expect("the test limit is valid")
+}
+
+#[tokio::test]
+async fn a_preferred_call_whose_first_group_is_at_its_limit_goes_to_the_next_group() {
+    let mut fixture = fixture(ORDERED).await;
+    fixture.admitted.group_limits = at_most(2);
+    fixture.backend.set_members(
+        &fixture.admitted.op,
+        vec![running("us", 4, 2), running("eu", 4, 0)],
+    );
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    assert!(
+        matches!(
+            &dispatched,
+            Dispatched::Queued { group, .. } if group.as_str() == "eu"
+        ),
+        "{dispatched:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_preferred_call_whose_groups_are_all_at_their_limit_is_queued_in_the_first() {
+    let mut fixture = fixture(ORDERED).await;
+    fixture.admitted.group_limits = at_most(2);
+    fixture.backend.set_members(
+        &fixture.admitted.op,
+        vec![running("us", 4, 2), running("eu", 4, 2)],
+    );
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    assert!(
+        matches!(
+            &dispatched,
+            Dispatched::Queued { group, .. } if group.as_str() == "us"
+        ),
+        "{dispatched:?}"
     );
 }
 
