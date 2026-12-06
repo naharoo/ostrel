@@ -91,11 +91,19 @@ fn code_of(stored: &StoredBroadcast) -> Option<OutcomeCode> {
 }
 
 #[test]
-fn a_broadcast_before_its_dispatch_is_one_call_with_no_branch() {
+fn a_broadcast_before_its_dispatch_is_one_call_whose_one_branch_is_the_unicast_one() {
     let stored = broadcast();
 
     assert_eq!(stored.state(), CallState::Admitted);
-    assert_eq!(stored.record().branches, Vec::new());
+    assert_eq!(
+        stored
+            .record()
+            .branches
+            .iter()
+            .map(|branch| (branch.branch.clone(), branch.state))
+            .collect::<Vec<_>>(),
+        vec![(Branch::Unicast, CallState::Admitted)]
+    );
     assert!(!stored.has_branch(&Branch::Group(group("eu"))));
     assert!(stored.accepts_dispatch_of(AttemptNumber::FIRST));
 }

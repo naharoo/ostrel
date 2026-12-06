@@ -138,10 +138,7 @@ impl StoredBroadcast {
 
     pub(crate) fn record(&self) -> CallRecord {
         match &self.phase {
-            Phase::Head(head) => CallRecord {
-                branches: Vec::new(),
-                ..head.record()
-            },
+            Phase::Head(head) => head.record(),
             Phase::Dispatched(dispatched) => dispatched.record(),
         }
     }

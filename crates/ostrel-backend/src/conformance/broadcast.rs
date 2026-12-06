@@ -1436,7 +1436,15 @@ pub async fn f176_dispatch_rejects_the_targets_a_broadcast_cannot_take<F: Backen
     }
     let record = record_of(backend, &call.call_id).await?;
     assert_eq!(record.state, CallState::Admitted, "nothing was written");
-    assert_eq!(record.branches, Vec::new());
+    assert_eq!(
+        record
+            .branches
+            .iter()
+            .map(|branch| (branch.branch.clone(), branch.state, branch.attempts.len()))
+            .collect::<Vec<_>>(),
+        vec![(Branch::Unicast, CallState::Admitted, 0)],
+        "the call is still the one branch it was admitted as"
+    );
     assert_eq!(record.collect, None);
 
     f176_after_a_dispatch(backend, &call).await
@@ -1765,13 +1773,21 @@ pub async fn f83_a_broadcast_waits_backend_driven_and_a_reaper_dispatches_it_whe
     let id = call.call_id;
     let record = record_of(backend, &id).await?;
     assert_eq!(
-        (record.state, record.wait_until, record.branches),
+        (
+            record.state,
+            record.wait_until,
+            record
+                .branches
+                .iter()
+                .map(|branch| (branch.branch.clone(), branch.state))
+                .collect::<Vec<_>>()
+        ),
         (
             CallState::Waiting,
             Some(later(conformance_start(), WAIT)),
-            Vec::new()
+            vec![(Branch::Unicast, CallState::Waiting)]
         ),
-        "a Broadcast waits as a call does, with no branch"
+        "a Broadcast waits as a call does, as the one branch it is until its dispatch"
     );
 
     fixture.clock().set(later(conformance_start(), WAIT))?;

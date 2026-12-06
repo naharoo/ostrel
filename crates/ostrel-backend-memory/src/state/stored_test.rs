@@ -21,14 +21,22 @@ fn a_call_is_stored_by_what_its_policy_dispatches_to() {
 }
 
 #[test]
-fn a_unicast_call_has_one_branch_and_a_broadcast_before_its_dispatch_has_none() {
+fn a_unicast_call_and_a_broadcast_before_its_dispatch_each_have_the_one_unicast_branch() {
     let unicast = admitted(Dispatch::Unicast);
     let broadcast = admitted(Dispatch::Broadcast);
 
     assert!(unicast.engine(&Branch::Unicast).is_some());
     assert!(unicast.engine(&Branch::Group(group("eu"))).is_none());
     assert!(broadcast.engine(&Branch::Unicast).is_none());
-    assert_eq!(broadcast.record().branches, Vec::new());
+    assert_eq!(
+        broadcast
+            .record()
+            .branches
+            .iter()
+            .map(|branch| branch.branch.clone())
+            .collect::<Vec<_>>(),
+        vec![Branch::Unicast]
+    );
     assert_eq!(unicast.state(), CallState::Admitted);
     assert_eq!(broadcast.state(), CallState::Admitted);
 }

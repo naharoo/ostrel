@@ -48,7 +48,7 @@ if names then
   for _, name in ipairs(names) do
     table.insert(branch_rows, branch_row(name))
   end
-elseif extra[5] ~= 'BROADCAST' then
+else
   table.insert(branch_rows, branch_row(UNICAST))
 end
 local outcome = outcome_row(decoded(extra[1]))
