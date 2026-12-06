@@ -915,3 +915,26 @@ async fn a_wake_that_finds_no_usable_group_after_the_wait_ended_by_the_nodes_rea
     assert_eq!(resolutions(&fixture), Vec::<Resolve>::new());
     assert!(wait_entry(&fixture).is_some(), "the entry ends the wait");
 }
+
+#[tokio::test]
+async fn one_wake_of_an_op_reads_ten_pages_and_leaves_the_rest_to_the_wait_reaper() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let mut ids = vec![fixture.admitted.call_id];
+    for _ in 0..1_004 {
+        ids.push(another_waiting_call(&fixture).await);
+    }
+    registered_group(&fixture);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the waiting calls of ten pages are dispatched");
+
+    assert_eq!(dispatched.len(), 1_000, "ten pages of a hundred calls");
+    let still_waiting = ids
+        .iter()
+        .filter(|call_id| fixture.backend.state_of(call_id) == Some(CallState::Waiting))
+        .count();
+    assert_eq!(still_waiting, 5, "the calls after the tenth page wait on");
+}

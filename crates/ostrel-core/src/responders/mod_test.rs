@@ -1320,3 +1320,130 @@ async fn a_result_the_node_could_not_record_keeps_the_capacity_its_attempt_holds
         "the attempt is still in flight, so its capacity stays held"
     );
 }
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("the buffer is not poisoned")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().expect("the buffer is not poisoned").clone())
+            .expect("a log is text")
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_registration_that_finds_the_wake_queue_full_is_answered_and_the_request_is_logged_and_dropped() {
+    let fixture = fixture().await;
+    fixture.backend.take_calls();
+    let log = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.clone())
+        .with_ansi(false)
+        .finish();
+    let _installed = tracing::subscriber::set_default(subscriber);
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        for _ in 0..WAKE_QUEUE_LEN {
+            let mut held = SessionRegistrations::default();
+            sessions
+                .register(&fixture.instance, &mut held, request(&[CREATE]))
+                .await
+                .expect("the registration is accepted");
+        }
+        assert_eq!(log.text(), "", "nothing was dropped while the queue had room");
+        let mut held = SessionRegistrations::default();
+
+        let beyond = sessions
+            .register(&fixture.instance, &mut held, request(&[LOOKUP]))
+            .await
+            .expect("the registration is accepted although its wake request is dropped");
+
+        assert_eq!(beyond.ops, vec![op(LOOKUP)]);
+        assert!(
+            log.text().contains("were not asked to be dispatched; their reaper does"),
+            "{}",
+            log.text()
+        );
+        assert_eq!(
+            sessions.serve_queued_wakes(&mut queue).await,
+            WAKE_QUEUE_LEN,
+            "the full queue holds what it held, and the request that did not fit is not in it"
+        );
+        assert!(
+            listings(&fixture)
+                .iter()
+                .all(|filter| *filter == waiting_for(CREATE)),
+            "no call of the dropped request's op was looked for"
+        );
+    });
+}
+
+#[tokio::test]
+async fn the_wake_loop_goes_on_serving_requests_after_the_first() {
+    let fixture = fixture().await;
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests.clone());
+        requests
+            .0
+            .send(vec![op(CREATE)])
+            .await
+            .expect("the queue is open");
+        requests
+            .0
+            .send(vec![op(LOOKUP)])
+            .await
+            .expect("the queue is open");
+        let mut serving = std::pin::pin!(sessions.serve_wakes(queue));
+        let mut listed = Vec::new();
+
+        while listed.len() < 2 {
+            tokio::select! {
+                biased;
+                () = &mut serving => panic!("the loop ended after {} listings: a node's loop runs until it is stopped", listed.len()),
+                () = tokio::task::yield_now() => listed.extend(listings(&fixture)),
+            }
+        }
+
+        assert_eq!(listed, vec![waiting_for(CREATE), waiting_for(LOOKUP)]);
+        requests
+            .0
+            .send(vec![op(CREATE)])
+            .await
+            .expect("the queue is open");
+        while listed.len() < 3 {
+            tokio::select! {
+                biased;
+                () = &mut serving => panic!("the loop ended while it waits for a request"),
+                () = tokio::task::yield_now() => listed.extend(listings(&fixture)),
+            }
+        }
+        assert_eq!(listed[2], waiting_for(CREATE), "a request that comes later is served too");
+    });
+}
