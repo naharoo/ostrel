@@ -315,7 +315,9 @@ async fn a_session_whose_connection_was_cancelled_while_it_was_open_is_reconnect
     first.established().await;
     let broke = Instant::now();
 
-    first.fail(Status::cancelled("operation was canceled")).await;
+    first
+        .fail(Status::cancelled("operation was canceled"))
+        .await;
 
     tokio::time::timeout(Duration::from_secs(5), node.session())
         .await
