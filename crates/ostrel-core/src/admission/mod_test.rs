@@ -2079,13 +2079,19 @@ async fn an_op_with_quotas_is_served_and_its_quotas_go_to_the_backend_keyed_by_t
         vec![vec![
             ostrel_backend::types::QuotaCheck::Rate {
                 name: "per-sku".to_owned(),
-                key_hash: ostrel_backend::types::quota_key_hash("per-sku", "A-1"),
+                key_hash: ostrel_backend::types::quota_key_hash(
+                    "acme.orders.v1.Orders/Metered\0per-sku",
+                    "A-1"
+                ),
                 rate_per_second: 2.0,
                 burst: 2,
             },
             ostrel_backend::types::QuotaCheck::Concurrency {
                 name: "per-client".to_owned(),
-                key_hash: ostrel_backend::types::quota_key_hash("per-client", "orders-app"),
+                key_hash: ostrel_backend::types::quota_key_hash(
+                    "acme.orders.v1.Orders/Metered\0per-client",
+                    "orders-app"
+                ),
                 max_in_flight: 3,
             },
         ]]

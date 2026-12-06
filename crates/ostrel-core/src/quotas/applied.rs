@@ -22,9 +22,13 @@ pub struct AppliedQuota {
 }
 
 impl AppliedQuota {
-    /// What the Backend and the local ledger hold the quota's state under.
+    /// What the Backend and the local ledger hold the quota's state under: the name and the key, the name of an
+    /// op's own quota led by its op, so ops that name their quotas alike never share a counter.
     pub fn key_hash(&self) -> [u8; 32] {
-        quota_key_hash(&self.name, &self.key)
+        match &self.owner {
+            Some(op) => quota_key_hash(&format!("{op}\0{}", self.name), &self.key),
+            None => quota_key_hash(&self.name, &self.key),
+        }
     }
 }
 
@@ -67,7 +71,10 @@ pub fn resolve_quotas(
         if !key.is_empty() {
             applied.push(AppliedQuota {
                 name: definition.name.clone(),
-                owner: None,
+                owner: match definition.source {
+                    QuotaSource::Op => Some(context.op.clone()),
+                    QuotaSource::Cluster => None,
+                },
                 key,
                 terms: definition.terms,
                 enforcement: definition.enforcement,

@@ -223,7 +223,7 @@ fn a_key_that_fails_to_evaluate_rejects_the_call() {
 }
 
 #[test]
-fn only_the_exact_quotas_go_to_the_backend_each_under_the_hash_of_its_name_and_key() {
+fn only_the_exact_quotas_go_to_the_backend_each_under_the_hash_of_its_name_and_key_with_the_op_leading_the_name_of_its_own() {
     let applied = resolve(
         &[
             definition(
@@ -263,7 +263,7 @@ fn only_the_exact_quotas_go_to_the_backend_each_under_the_hash_of_its_name_and_k
             },
             QuotaCheck::Concurrency {
                 name: "exact-slots".to_owned(),
-                key_hash: quota_key_hash("exact-slots", "orders-app"),
+                key_hash: quota_key_hash("acme.orders.v1.Orders/Create\0exact-slots", "orders-app"),
                 max_in_flight: 3,
             },
         ]
