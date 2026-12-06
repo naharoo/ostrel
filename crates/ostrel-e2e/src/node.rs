@@ -16,6 +16,9 @@ use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
 /// How many times a node that exits while it starts is started again on other ports, before the start fails.
 const START_ATTEMPTS: u32 = 3;
 
+/// The message a node logs once every port it serves is bound and every condition of its readiness holds.
+const READY_MESSAGE: &str = "this node is ready";
+
 /// Everything a node needs that its ports do not decide.
 #[derive(Debug, Clone)]
 pub struct Launch {
@@ -170,8 +173,18 @@ impl Node {
         }
     }
 
+    /// Whether the node said it is ready on its own streams and its ops port answers `/readyz` with 200: the
+    /// ports are allocated before the node binds them, so another process can hold the ops port, and its 200
+    /// says nothing of this node. The node says it is ready only after every port it serves is bound.
     async fn is_ready(&self) -> bool {
-        self.ready_status().await == Some(200)
+        self.said_it_is_ready() && self.ready_status().await == Some(200)
+    }
+
+    fn said_it_is_ready(&self) -> bool {
+        self.logs
+            .lines()
+            .iter()
+            .any(|line| line.contains(READY_MESSAGE))
     }
 
     pub fn config_path(&self) -> &Path {
