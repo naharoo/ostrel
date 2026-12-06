@@ -366,12 +366,15 @@ impl StoredBroadcast {
     pub(crate) fn fail_branch(
         &mut self,
         branch: &Branch,
+        attempt: AttemptNumber,
         source: &Outcome,
         next: &Next,
         now: Ts,
     ) -> Option<CallEffects> {
         self.in_branch(branch, now, |stored| {
-            stored.fail(source, next, now).map(|effects| ((), effects))
+            stored
+                .fail_unclaimed(attempt, source, next, now)
+                .map(|effects| ((), effects))
         })
         .map(|((), effects)| effects)
     }

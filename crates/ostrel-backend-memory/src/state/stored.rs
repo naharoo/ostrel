@@ -165,24 +165,33 @@ impl Stored {
         }
     }
 
-    /// Fails the running call as a whole (None for one with no live attempt), or its branch `branch` if it
-    /// names one a Broadcast has.
-    pub(crate) fn fail(
+    /// Fails the running call as a whole; `None` for one with no live attempt.
+    pub(crate) fn fail(&mut self, source: &Outcome, next: &Next, now: Ts) -> Option<CallEffects> {
+        match self {
+            Self::Unicast(stored) => stored
+                .has_live_attempt()
+                .then(|| stored.fail(source, next, now))
+                .flatten(),
+            Self::Broadcast(_) => None,
+        }
+    }
+
+    /// Fails the unclaimed `attempt` of the branch `branch`, if it is the branch's current one and the branch
+    /// backs off for it before the deadline. The unicast branch of a call is failed as the call is.
+    pub(crate) fn fail_branch(
         &mut self,
-        branch: Option<&Branch>,
+        branch: &Branch,
+        attempt: AttemptNumber,
         source: &Outcome,
         next: &Next,
         now: Ts,
     ) -> Option<CallEffects> {
-        match (self, branch) {
-            (Self::Unicast(stored), None | Some(Branch::Unicast)) => stored
-                .has_live_attempt()
-                .then(|| stored.fail(source, next, now))
-                .flatten(),
-            (Self::Broadcast(stored), Some(branch)) => {
-                stored.fail_branch(branch, source, next, now)
+        match (&mut *self, branch) {
+            (Self::Broadcast(stored), Branch::Group(_)) => {
+                stored.fail_branch(branch, attempt, source, next, now)
             }
-            (Self::Broadcast(_), None) | (Self::Unicast(_), Some(Branch::Group(_))) => None,
+            (Self::Unicast(_), Branch::Unicast) => self.fail(source, next, now),
+            (Self::Broadcast(_), Branch::Unicast) | (Self::Unicast(_), Branch::Group(_)) => None,
         }
     }
 

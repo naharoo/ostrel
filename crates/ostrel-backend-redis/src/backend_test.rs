@@ -15,9 +15,18 @@ use redis::AsyncCommands;
 
 use super::*;
 use crate::scripts::ScriptName;
-use crate::test_support::{CapturedLog, TestRedis, sample_call};
+use crate::test_support::{CapturedLog, TestRedis, sample_call as sample_call_of_a_past_deadline};
 
 const PREFIX: &str = "test:";
+
+/// The sample call with a deadline far beyond the real time these tests run at, so that nothing dispatches it at
+/// or past its deadline.
+fn sample_call() -> NewCall {
+    NewCall {
+        deadline: Ts::try_from(4_000_000_000_000_000).unwrap(),
+        ..sample_call_of_a_past_deadline()
+    }
+}
 
 async fn connect(redis: &TestRedis) -> RedisBackend {
     RedisBackend::connect(redis.settings(PREFIX)).await.unwrap()
@@ -936,7 +945,7 @@ const QUEUE: &str = "test:q:acme.orders.v1.Orders/Create:default";
 async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_active() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
-    let call = sample_call();
+    let call = sample_call_of_a_past_deadline();
     let call_key = format!("test:call:{}", call.call_id);
     let id = call.call_id.to_string();
 
@@ -1337,20 +1346,27 @@ async fn claim_drops_an_invocation_whose_call_has_moved_on() {
     }
 }
 
+#[cfg(feature = "test-clock")]
 #[tokio::test]
 async fn the_deadline_of_a_queued_call_deletes_its_invocation_and_moves_it_to_the_completed_calls()
 {
     let redis = TestRedis::start().await;
-    let backend = connect(&redis).await;
-    let call = sample_call();
+    let clock = std::sync::Arc::new(ostrel_backend::ManualClock::new(
+        Ts::try_from(5_000_000).unwrap(),
+    ));
+    let backend = RedisBackend::connect_with_clock(redis.settings(PREFIX), std::sync::Arc::clone(&clock))
+        .await
+        .unwrap();
+    let call = sample_call_of_a_past_deadline();
     let id = call.call_id.to_string();
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at = Ts::try_from(30_000_000).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
         .unwrap();
 
+    clock.set(call.deadline).unwrap();
     let resolved = backend.resolve(deadline_of(call.call_id)).await.unwrap();
 
     assert!(matches!(resolved, Transition::Applied(_)));

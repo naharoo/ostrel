@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::Branch;
+use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::Dispatch;
 
 use super::*;
@@ -50,8 +50,9 @@ fn a_fail_of_a_unicast_call_by_branch_or_as_a_whole_needs_a_live_attempt() {
 
     assert!(
         unicast
-            .fail(
-                Some(&Branch::Group(group("eu"))),
+            .fail_branch(
+                &Branch::Group(group("eu")),
+                AttemptNumber::FIRST,
                 &outcome,
                 &Next::Final,
                 ts(1)
@@ -60,9 +61,15 @@ fn a_fail_of_a_unicast_call_by_branch_or_as_a_whole_needs_a_live_attempt() {
     );
     assert!(
         unicast
-            .fail(Some(&Branch::Unicast), &outcome, &Next::Final, ts(1))
+            .fail_branch(
+                &Branch::Unicast,
+                AttemptNumber::FIRST,
+                &outcome,
+                &Next::Final,
+                ts(1)
+            )
             .is_none(),
         "the unicast branch of a call no attempt of which is running is failed by naming its attempt"
     );
-    assert!(unicast.fail(None, &outcome, &Next::Final, ts(1)).is_none());
+    assert!(unicast.fail(&outcome, &Next::Final, ts(1)).is_none());
 }

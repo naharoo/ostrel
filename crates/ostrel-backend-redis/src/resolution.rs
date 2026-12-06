@@ -68,7 +68,7 @@ enum Resolution {
     Deadline(CallId),
     FailCall(CallId, DecidedOutcome, Continuation),
     FailUnclaimed(CallId, AttemptNumber, DecidedOutcome, Continuation),
-    FailBranch(CallId, Branch, DecidedOutcome, Continuation),
+    FailBranch(CallId, Branch, AttemptNumber, DecidedOutcome, Continuation),
     AttemptLost(AttemptRef, Continuation),
     StopGraceEnded(AttemptRef),
     FailAttempt(AttemptRef, DecidedOutcome, Continuation),
@@ -120,8 +120,10 @@ impl Resolving {
         let reason = Reason::of(&resolve.reason)?;
         let target = match &resolve.target {
             ResolveTarget::Branch {
-                call_id, branch, ..
-            } => Target::Branch(*call_id, branch.clone()),
+                call_id,
+                branch,
+                attempt,
+            } => Target::Branch(*call_id, branch.clone(), *attempt),
             ResolveTarget::Attempt(attempt_ref) => Target::Attempt(attempt_ref.clone()),
             ResolveTarget::Call(call_id) => Target::Call(*call_id),
             ResolveTarget::Unclaimed { call_id, attempt } => Target::Unclaimed(*call_id, *attempt),
@@ -134,9 +136,8 @@ impl Resolving {
     pub(crate) fn args(&self) -> ScriptArgs {
         let (kind, call_id, attempt) = match &self.0 {
             Resolution::Deadline(call_id) => ("deadline", *call_id, None),
-            Resolution::FailCall(call_id, ..) | Resolution::FailBranch(call_id, ..) => {
-                ("fail_call", *call_id, None)
-            }
+            Resolution::FailCall(call_id, ..) => ("fail_call", *call_id, None),
+            Resolution::FailBranch(call_id, ..) => ("fail_branch", *call_id, None),
             Resolution::FailUnclaimed(call_id, ..) => ("fail_unclaimed", *call_id, None),
             Resolution::AttemptLost(attempt, _) => ("attempt_lost", attempt.call_id, Some(attempt)),
             Resolution::StopGraceEnded(attempt) => {
@@ -159,7 +160,9 @@ impl Resolving {
         let args = ScriptArgs::new().text(kind).text(call_id);
         let args = match (attempt, &self.0) {
             (Some(attempt), _) => args.text(&attempt.branch).text(attempt.attempt),
-            (None, Resolution::FailBranch(_, branch, ..)) => args.text(branch).text(""),
+            (None, Resolution::FailBranch(_, branch, attempt, ..)) => {
+                args.text(branch).text(*attempt)
+            }
             (None, Resolution::FailUnclaimed(_, attempt, ..)) => args.text("").text(*attempt),
             (None, _) => args.text("").text(""),
         };
@@ -181,7 +184,7 @@ impl Resolving {
             Resolution::Deadline(_) | Resolution::StopGraceEnded(_) => Continuation::Final,
             Resolution::FailCall(_, _, continuation)
             | Resolution::FailUnclaimed(_, _, _, continuation)
-            | Resolution::FailBranch(_, _, _, continuation)
+            | Resolution::FailBranch(_, _, _, _, continuation)
             | Resolution::AttemptLost(_, continuation)
             | Resolution::FailAttempt(_, _, continuation)
             | Resolution::QueueExpired(_, _, continuation)
@@ -230,7 +233,7 @@ impl Resolving {
             Resolution::StopGraceEnded(_) => (None, &[]),
             Resolution::FailCall(_, outcome, _)
             | Resolution::FailUnclaimed(_, _, outcome, _)
-            | Resolution::FailBranch(_, _, outcome, _)
+            | Resolution::FailBranch(_, _, _, outcome, _)
             | Resolution::FailAttempt(_, outcome, _)
             | Resolution::QueueExpired(_, outcome, _) => (Some(outcome.code()), outcome.details()),
             Resolution::AttemptTimedOut(_, followed) | Resolution::ProgressMissed(_, followed) => {
@@ -263,7 +266,7 @@ impl Resolving {
             Resolution::Deadline(_) => Some(DEADLINE),
             Resolution::FailCall(_, outcome, _)
             | Resolution::FailUnclaimed(_, _, outcome, _)
-            | Resolution::FailBranch(_, _, outcome, _) => Some(outcome.code().as_str_name()),
+            | Resolution::FailBranch(_, _, _, outcome, _) => Some(outcome.code().as_str_name()),
             Resolution::AttemptTimedOut(..) => Some(ATTEMPT_TIMEOUT),
             Resolution::ProgressMissed(..) => Some(PROGRESS_TIMEOUT),
             Resolution::AttemptLost(..)
@@ -289,7 +292,7 @@ enum Reason {
 
 enum Target {
     Attempt(AttemptRef),
-    Branch(CallId, Branch),
+    Branch(CallId, Branch, AttemptNumber),
     Call(CallId),
     Unclaimed(CallId, AttemptNumber),
 }
@@ -369,8 +372,8 @@ impl Reason {
                     Target::Unclaimed(call_id, attempt) => {
                         Resolution::FailUnclaimed(call_id, attempt, outcome, continuation)
                     }
-                    Target::Branch(call_id, branch) => {
-                        Resolution::FailBranch(call_id, branch, outcome, continuation)
+                    Target::Branch(call_id, branch, attempt) => {
+                        Resolution::FailBranch(call_id, branch, attempt, outcome, continuation)
                     }
                     Target::Attempt(attempt) => {
                         Resolution::FailAttempt(attempt, outcome, continuation)

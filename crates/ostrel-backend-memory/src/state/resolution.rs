@@ -58,7 +58,7 @@ enum Resolution {
     Deadline(CallId),
     FailCall(CallId, Outcome, Next),
     FailUnclaimed(CallId, AttemptNumber, Outcome, Next),
-    FailBranch(CallId, Branch, Outcome, Next),
+    FailBranch(CallId, Branch, AttemptNumber, Outcome, Next),
     EndAttempt(AttemptRef, AttemptEnd, Next),
     StopAttempt(AttemptRef, AttemptStop),
     ExpireQueued(AttemptRef, Outcome, Next),
@@ -86,15 +86,16 @@ impl State {
             Resolution::FailCall(call_id, outcome, next) => self
                 .calls
                 .get_mut(&call_id, now)
-                .and_then(|stored| stored.fail(None, &outcome, &next, now)),
+                .and_then(|stored| stored.fail(&outcome, &next, now)),
             Resolution::FailUnclaimed(call_id, attempt, outcome, next) => self
                 .calls
                 .get_mut(&call_id, now)
                 .and_then(|stored| stored.fail_unclaimed(attempt, &outcome, &next, now)),
-            Resolution::FailBranch(call_id, branch, outcome, next) => self
-                .calls
-                .get_mut(&call_id, now)
-                .and_then(|stored| stored.fail(Some(&branch), &outcome, &next, now)),
+            Resolution::FailBranch(call_id, branch, attempt, outcome, next) => {
+                self.calls.get_mut(&call_id, now).and_then(|stored| {
+                    stored.fail_branch(&branch, attempt, &outcome, &next, now)
+                })
+            }
             Resolution::EndAttempt(attempt_ref, end, next) => self
                 .calls
                 .get_mut(&attempt_ref.call_id, now)
@@ -132,8 +133,10 @@ fn parse(resolve: &Resolve) -> Result<Resolution, ResolveError> {
     let reason = applied_reason(&resolve.reason)?;
     let target = match &resolve.target {
         ResolveTarget::Branch {
-            call_id, branch, ..
-        } => Target::Branch(*call_id, branch.clone()),
+            call_id,
+            branch,
+            attempt,
+        } => Target::Branch(*call_id, branch.clone(), *attempt),
         ResolveTarget::Attempt(attempt_ref) => Target::Attempt(attempt_ref.clone()),
         ResolveTarget::Call(call_id) => Target::Call(*call_id),
         ResolveTarget::Unclaimed { call_id, attempt } => Target::Unclaimed(*call_id, *attempt),
@@ -155,7 +158,7 @@ enum Reason {
 
 enum Target {
     Attempt(AttemptRef),
-    Branch(CallId, Branch),
+    Branch(CallId, Branch, AttemptNumber),
     Call(CallId),
     Unclaimed(CallId, AttemptNumber),
 }
@@ -212,9 +215,9 @@ impl Reason {
                         final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
                         Resolution::FailUnclaimed(call_id, attempt, outcome, next.clone())
                     }
-                    Target::Branch(call_id, branch) => {
+                    Target::Branch(call_id, branch, attempt) => {
                         final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
-                        Resolution::FailBranch(call_id, branch, outcome, next.clone())
+                        Resolution::FailBranch(call_id, branch, attempt, outcome, next.clone())
                     }
                     Target::Attempt(attempt_ref) => {
                         ending(next).ok_or_else(|| wrong_next(ENDING))?;

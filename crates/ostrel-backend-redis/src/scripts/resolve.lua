@@ -78,6 +78,21 @@ if kind == 'deadline' then
   end
   return end_call(false)
 end
+-- The failure of a Broadcast's branch before any claim applies once, as a call's does: to the attempt its branch
+-- backs off for, before the deadline. The unicast branch of a call is failed as the call is.
+if kind == 'fail_branch' and branch ~= UNICAST then
+  if not call.dispatched or call.decided or call.state ~= 'BACKOFF' or number ~= call.current_attempt
+    or now >= call.deadline then
+    return {'stale'}
+  end
+  if upon.kind == 'retry' then
+    return retry_unclaimed()
+  end
+  return end_call(false)
+end
+if kind == 'fail_branch' then
+  kind = 'fail_call'
+end
 -- A failure of the call as a whole applies to a running call; a call no attempt of which was claimed is failed
 -- by `fail_unclaimed`, which names the attempt.
 if kind == 'fail_call' then

@@ -191,6 +191,18 @@ async fn start_call<B: Backend>(
     names: &[&str],
     rule: CollectRule,
 ) -> Result<Fleet, ConformanceError> {
+    let queue_until = call.deadline;
+    start_call_until(fixture, call, names, rule, queue_until).await
+}
+
+/// `start_call` with the invocations of the branches leaving their queues at `queue_until`.
+async fn start_call_until<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    call: NewCall,
+    names: &[&str],
+    rule: CollectRule,
+    queue_until: Ts,
+) -> Result<Fleet, ConformanceError> {
     let backend = fixture.backend();
     backend.admit(call.clone()).await?;
     let mut responders = Vec::new();
@@ -207,7 +219,7 @@ async fn start_call<B: Backend>(
     let dispatched = backend
         .dispatch(
             &call.call_id,
-            broadcast_to(names, Some(rule), call.deadline),
+            broadcast_to(names, Some(rule), queue_until),
         )
         .await?;
     assert!(
@@ -1891,20 +1903,29 @@ pub async fn f180_a_branch_still_running_when_the_collect_is_decided_is_decided_
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let fleet = start(&fixture, &["eu", "us", "ap"], quorum(2)?).await?;
+    let queue_until = later(conformance_start(), Duration::from_secs(2));
+    let fleet = start_call_until(
+        &fixture,
+        broadcast_call(backend.now().await?),
+        &["eu", "us", "ap"],
+        quorum(2)?,
+        queue_until,
+    )
+    .await?;
     let id = fleet.call_id();
     fleet.claim(backend, "ap", "first").await?;
+    fixture.clock().set(queue_until)?;
     for name in ["eu", "us"] {
         let ended = backend
-            .resolve(Resolve {
-                reason: super::retrying::fail(OutcomeCode::NoResponders, ""),
-                target: ResolveTarget::Branch {
+            .resolve(super::retrying::queue_expired(
+                &AttemptRef {
                     call_id: id,
                     branch: branch_of_group(name),
-                    attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+                    attempt: super::retrying::number(1),
                 },
-                next: Next::Final,
-            })
+                OutcomeCode::NoResponders,
+                Next::Final,
+            ))
             .await?;
         assert!(matches!(ended, Transition::Applied(_)), "{ended:?}");
     }
