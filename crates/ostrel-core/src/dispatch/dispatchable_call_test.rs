@@ -36,6 +36,7 @@ fn admitted(call_id: CallId, wait_for_responder: Duration) -> AdmittedCall {
         effective_timeout: Duration::from_secs(30),
         effective_wait_for_responder: wait_for_responder,
         effective_max_attempts: 1,
+        effective_attempt_timeout: None,
         attached: false,
         deprecated: false,
         selection: GroupSelection::Any,

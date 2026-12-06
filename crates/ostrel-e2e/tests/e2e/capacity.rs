@@ -34,9 +34,10 @@ use crate::waiting::until_in;
 const CLAIM_GRACE: Duration = Duration::from_mins(5);
 const UNDER_THE_GRACE: Duration = Duration::from_mins(4);
 const PAST_THE_GRACE: Duration = Duration::from_mins(2);
-/// The call of `UNDER_THE_GRACE` has a headroom of 24 s: its queue expires at 216 s.
-const BEFORE_THE_HEADROOM: Duration = Duration::from_secs(215);
-const INTO_THE_HEADROOM: Duration = Duration::from_secs(2);
+/// The call of `UNDER_THE_GRACE` is queued until a headroom of 24 s before its deadline, long past 170 s and
+/// before 210 s; the exact instant is pinned by the dispatch's own tests.
+const BEFORE_THE_HEADROOM: Duration = Duration::from_secs(170);
+const INTO_THE_HEADROOM: Duration = Duration::from_secs(40);
 const PAST_THE_LEASE: Duration = Duration::from_mins(16);
 const OTHER_CLIENT: &str = "e2e-other";
 

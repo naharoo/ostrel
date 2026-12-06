@@ -16,6 +16,7 @@ use std::time::Duration;
 use super::group_selection::{GroupSelection, GroupSelectionError};
 use super::op_of;
 use crate::admission::AdmittedCall;
+use crate::retry_decision::retry_headroom;
 
 /// What a dispatch is of: a unicast call, a Broadcast that has no branch yet, or one branch of a Broadcast that
 /// backed off for a retry, which goes to its own group alone.
@@ -71,6 +72,7 @@ pub struct DispatchableCall {
     already_waiting: bool,
     avoid_session: Option<SessionId>,
     retries_allowed: bool,
+    retry_headroom: Duration,
 }
 
 /// Why a call's attempt cannot be dispatched.
@@ -138,6 +140,7 @@ impl DispatchableCall {
             already_waiting: false,
             avoid_session: None,
             retries_allowed: call.effective_max_attempts > 1,
+            retry_headroom: retry_headroom(call.effective_timeout, call.effective_attempt_timeout),
         })
     }
 
@@ -236,6 +239,10 @@ impl DispatchableCall {
                 .retry
                 .as_ref()
                 .is_some_and(|retry| retry.max_attempts > 1),
+            retry_headroom: retry_headroom(
+                Duration::from_millis(snapshot.timeout_ms),
+                snapshot.attempt_timeout_ms.map(Duration::from_millis),
+            ),
         })
     }
 
@@ -281,6 +288,11 @@ impl DispatchableCall {
     /// another responder.
     pub fn avoid_session(&self) -> Option<&SessionId> {
         self.avoid_session.as_ref()
+    }
+
+    /// How long before the deadline an attempt must start to finish, which a retry and a wait for a credit leave.
+    pub fn retry_headroom(&self) -> Duration {
+        self.retry_headroom
     }
 
     /// Whether the attempt may wait for a live registration when no group is usable.

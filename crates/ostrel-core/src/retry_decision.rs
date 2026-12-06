@@ -178,11 +178,16 @@ pub fn retry_at(query: &RetryQuery<'_>, draw: &BackoffDraw<'_>) -> Option<Ts> {
     }
     let delay = backoff_delay(query.rule, retry_number, retry_after(query.outcome), draw);
     let retry_at = instant_after(query.now, delay)?;
-    let headroom = query
-        .attempt_timeout
-        .unwrap_or_else(|| (query.timeout / 10).max(MINIMUM_HEADROOM));
+    let headroom = retry_headroom(query.timeout, query.attempt_timeout);
     let finishes = instant_after(retry_at, headroom)?;
     (finishes <= query.deadline).then_some(retry_at)
+}
+
+/// The time an attempt needs to finish: the `attempt_timeout` where one is set, otherwise a tenth of the call's
+/// timeout and never less than the minimum. A retry, and an invocation that waits for a credit, must leave it
+/// before the deadline.
+pub fn retry_headroom(timeout: Duration, attempt_timeout: Option<Duration>) -> Duration {
+    attempt_timeout.unwrap_or_else(|| (timeout / 10).max(MINIMUM_HEADROOM))
 }
 
 fn retry_after(outcome: &Outcome) -> Option<Duration> {

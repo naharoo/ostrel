@@ -74,6 +74,7 @@ fn the_attachment_of_the_caller_a_call_was_admitted_for_has_the_calls_own_deadli
         effective_timeout: Duration::from_secs(30),
         effective_wait_for_responder: Duration::ZERO,
         effective_max_attempts: 1,
+        effective_attempt_timeout: None,
         attached: false,
         deprecated: false,
         selection: GroupSelection::Any,

@@ -90,6 +90,7 @@ pub struct AdmittedCall {
     pub effective_timeout: Duration,
     pub effective_wait_for_responder: Duration,
     pub effective_max_attempts: u32,
+    pub effective_attempt_timeout: Option<Duration>,
     /// Whether the call joined an existing one by its idempotency key: `call_id` is then the call it joined,
     /// `deadline` is this caller's own, and nothing was admitted or dispatched for it.
     pub attached: bool,
@@ -283,6 +284,7 @@ impl<'a> AdmissionPipeline<'a> {
             effective_timeout: Duration::from_millis(snapshot.timeout_ms),
             effective_wait_for_responder: Duration::from_millis(snapshot.wait_for_responder_ms),
             effective_max_attempts: tightened.max_attempts,
+            effective_attempt_timeout: snapshot.attempt_timeout_ms.map(Duration::from_millis),
             attached,
             deprecated: op.deprecated,
             selection,

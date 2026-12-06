@@ -450,9 +450,11 @@ async fn a_group_advertising_no_credit_is_given_the_claim_grace_shortened_to_sta
         ))
         .await;
 
-        let now =
-            Ts::try_from(fixture.admitted.deadline.unix_micros() - remaining.as_micros() as i64)
-                .expect("the test instant is valid");
+        let now = Ts::try_from(
+            fixture.admitted.deadline.unix_micros()
+                - i64::try_from(remaining.as_micros()).expect("fits"),
+        )
+        .expect("the test instant is valid");
         assert_eq!(
             dispatched,
             Dispatched::Queued {
@@ -527,6 +529,36 @@ async fn a_call_whose_group_advertises_credits_is_still_queued_when_its_deadline
 fn four_seconds_waiting_two(admitted: &mut AdmittedCall) {
     admitted.effective_timeout = Duration::from_secs(4);
     admitted.effective_wait_for_responder = Duration::from_secs(2);
+}
+
+#[tokio::test]
+async fn a_first_attempt_of_a_call_with_an_attempt_timeout_keeps_that_as_its_headroom() {
+    let attempt_timeout = Duration::from_secs(10);
+    for (remaining, expected) in [
+        (attempt_timeout, None),
+        (attempt_timeout + ONE_MICROSECOND, Some(ONE_MICROSECOND)),
+    ] {
+        let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
+            vec![group("eu", 2, 0)],
+            remaining,
+            |admitted| admitted.effective_attempt_timeout = Some(attempt_timeout),
+        ))
+        .await;
+
+        let now = Ts::try_from(
+            fixture.admitted.deadline.unix_micros()
+                - i64::try_from(remaining.as_micros()).expect("fits"),
+        )
+        .expect("the test instant is valid");
+        let expected = expected.map_or(
+            Dispatched::Failed(PreClaimOutcome::Overloaded),
+            |queued_for| Dispatched::Queued {
+                group: "eu".parse().expect("the test group name is valid"),
+                queue_expires_at: expiry_after(now, queued_for),
+            },
+        );
+        assert_eq!(dispatched, expected, "{remaining:?} left");
+    }
 }
 
 #[tokio::test]
@@ -1460,10 +1492,19 @@ mod retries {
         max_attempts: u32,
         remaining: Duration,
     ) -> (CallFixture, Dispatched) {
-        let fixture = CallFixture::admitted_with(
-            settings,
-            retrying(max_attempts, &[RetryOn::NoResponders, RetryOn::Overloaded]),
-        )
+        retry_dispatched_with_policy(settings, max_attempts, remaining, |_| {}).await
+    }
+
+    async fn retry_dispatched_with_policy(
+        settings: CallSettings,
+        max_attempts: u32,
+        remaining: Duration,
+        adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+    ) -> (CallFixture, Dispatched) {
+        let fixture = CallFixture::admitted_with(settings, |policy| {
+            retrying(max_attempts, &[RetryOn::NoResponders, RetryOn::Overloaded])(policy);
+            adjust(policy);
+        })
         .await;
         fixture.backend.set_members(&create(), Vec::new());
         let node = node(&fixture).await;
@@ -1521,6 +1562,30 @@ mod retries {
                 },
                 "{remaining:?} left"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_retry_of_a_call_with_an_attempt_timeout_keeps_that_as_its_headroom() {
+        let attempt_timeout = Duration::from_secs(10);
+        for (remaining, expected) in [
+            (attempt_timeout, None),
+            (attempt_timeout + ONE_MICROSECOND, Some(ONE_MICROSECOND)),
+        ] {
+            let (fixture, dispatched) =
+                retry_dispatched_with_policy(SHORT, 2, remaining, |policy| {
+                    policy.attempt_timeout_ms = Some(10_000);
+                })
+                .await;
+
+            let expected = expected.map_or(
+                Dispatched::Failed(PreClaimOutcome::Overloaded),
+                |queued_for| Dispatched::Queued {
+                    group: "eu".parse().expect("the group name is valid"),
+                    queue_expires_at: expiry_after(fixture.clock.now(), queued_for),
+                },
+            );
+            assert_eq!(dispatched, expected, "{remaining:?} left");
         }
     }
 

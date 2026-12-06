@@ -307,6 +307,7 @@ fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
         effective_timeout: Duration::from_secs(30),
         effective_wait_for_responder: Duration::ZERO,
         effective_max_attempts: 1,
+        effective_attempt_timeout: None,
         attached: false,
         deprecated: false,
         selection: GroupSelection::Any,

@@ -23,7 +23,7 @@ pub use self::group_selection::{GroupDraw, GroupSelection, GroupSelectionError};
 pub use self::pre_claim::PreClaimOutcome;
 pub use self::queue_expiry::{QueueExpiry, QueueExpiryError, expire_unclaimed};
 use crate::attempt_end::next_after;
-use crate::node_clock::{NodeClock, instant_after};
+use crate::node_clock::{NodeClock, instant_after, instant_before};
 
 /// What the dispatch of a call's attempt did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,12 +255,12 @@ impl<'a> Dispatcher<'a> {
         })
     }
 
-    /// When an unclaimed invocation leaves its queue: a claim grace from now, and never before the call's wait
-    /// for a responder is over. Advertised credits are approximate, and the grace is what keeps a stale zero
-    /// from ending the attempt `OVERLOADED`. Where the group advertises none and the grace would reach the
-    /// call's deadline it cannot be given: the invocation leaves its queue when the wait is over, and none at
-    /// all when that is already past, which ends the attempt `OVERLOADED` at once rather than `DEADLINE_EXCEEDED`
-    /// at the deadline.
+    /// When an unclaimed invocation leaves its queue: never before the call's wait for a responder is over, and
+    /// otherwise a claim grace from now. Advertised credits are approximate, so a group that advertises none is
+    /// given the grace too, shortened so that the invocation leaves its queue a retry headroom before the
+    /// deadline: the call waits for a credit for most of its time and still ends `OVERLOADED`, not
+    /// `DEADLINE_EXCEEDED`. When even the shortened grace is not after now and the wait is over, the attempt
+    /// ends `OVERLOADED` at once and none is returned.
     fn queue_expires_at(
         &self,
         call: &DispatchableCall,
@@ -272,11 +272,12 @@ impl<'a> Dispatcher<'a> {
                 call_id: call.call_id(),
             },
         )?;
-        let grace_fits = claimable_until < call.deadline();
-        if selected.advertised_credits == 0 && !grace_fits && call.wait_until() < call.deadline() {
-            return Ok((call.wait_until() > now).then_some(call.wait_until()));
+        if selected.advertised_credits > 0 {
+            return Ok(Some(call.wait_until().max(claimable_until)));
         }
-        Ok(Some(call.wait_until().max(claimable_until)))
+        let last_useful = instant_before(call.deadline(), call.retry_headroom()).unwrap_or(now);
+        let expires_at = call.wait_until().max(claimable_until.min(last_useful));
+        Ok((expires_at > now).then_some(expires_at))
     }
 }
 
