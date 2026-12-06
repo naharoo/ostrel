@@ -755,6 +755,63 @@ async fn a_preferred_call_whose_first_group_is_at_its_limit_goes_to_the_next_gro
 }
 
 #[tokio::test]
+async fn a_preferred_call_goes_to_the_group_with_credit_at_its_limit_rather_than_the_one_with_room_and_none()
+ {
+    let mut fixture = fixture(ORDERED).await;
+    fixture.admitted.group_limits = at_most(2);
+    fixture.backend.set_members(
+        &fixture.admitted.op,
+        vec![running("eu", 0, 0), running("us", 4, 2)],
+    );
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Queued {
+            group: "us".parse().expect("the test group name is valid"),
+            queue_expires_at: expiry_after(fixture.admitted.admitted_at, CLAIM_GRACE),
+        }
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn an_any_call_goes_to_the_group_with_credit_at_its_limit_whatever_it_draws() {
+    for draw in [0, 1] {
+        let mut fixture = fixture(CREATE).await;
+        fixture.admitted.group_limits = at_most(2);
+        fixture.backend.set_members(
+            &fixture.admitted.op,
+            vec![running("a", 0, 0), running("b", 4, 2)],
+        );
+        let drawn = GroupDraw {
+            below: &move |_bound| draw,
+        };
+
+        let dispatched = dispatcher(&fixture, drawn)
+            .dispatch(&dispatchable(&fixture))
+            .await
+            .expect("the call is dispatched");
+
+        assert_eq!(
+            dispatched,
+            Dispatched::Queued {
+                group: "b".parse().expect("the test group name is valid"),
+                queue_expires_at: expiry_after(fixture.admitted.admitted_at, CLAIM_GRACE),
+            },
+            "the draw answers {draw}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_preferred_call_whose_groups_are_all_at_their_limit_is_queued_in_the_first() {
     let mut fixture = fixture(ORDERED).await;
     fixture.admitted.group_limits = at_most(2);

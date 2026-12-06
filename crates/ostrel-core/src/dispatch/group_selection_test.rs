@@ -133,12 +133,82 @@ fn every_group_at_its_limit_is_a_candidate_as_it_is_without_credits() {
 }
 
 #[test]
-fn a_group_at_its_limit_and_a_group_without_credits_are_both_candidates_when_neither_is_usable() {
+fn a_group_at_its_limit_that_advertises_credit_outranks_a_group_with_room_and_no_credit() {
     let members = [running("a", 5, 2), running("b", 0, 0)];
+
+    for selection in [
+        GroupSelection::Any,
+        preferred(&["b", "a"]),
+        preferred(&["a", "b"]),
+    ] {
+        let candidates = selection.candidates(&members, &limits(Some(2), &[]));
+
+        assert_eq!(names(&candidates), vec!["a"], "{selection:?}");
+    }
+}
+
+#[test]
+fn any_draws_only_among_the_groups_that_advertise_credit_when_none_has_room() {
+    let members = [running("a", 5, 2), running("b", 0, 0), running("c", 1, 2)];
+
+    let draws: Vec<Option<String>> = (0..4)
+        .map(|index| selected_under(&GroupSelection::Any, &members, &limits(Some(2), &[]), index))
+        .collect();
+
+    assert_eq!(
+        draws,
+        vec![
+            Some("a".to_owned()),
+            Some("c".to_owned()),
+            Some("a".to_owned()),
+            Some("c".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn preferred_takes_the_first_group_that_advertises_credit_when_none_has_room() {
+    let members = [running("a", 0, 2), running("b", 3, 2), running("c", 5, 2)];
+
+    assert_eq!(
+        selected_under(
+            &preferred(&["a", "b", "c"]),
+            &members,
+            &limits(Some(2), &[]),
+            0
+        ),
+        Some("b".to_owned())
+    );
+}
+
+#[test]
+fn every_group_without_credit_is_a_candidate_whether_or_not_it_has_room() {
+    let members = [running("a", 0, 2), running("b", 0, 0)];
+
+    for selection in [GroupSelection::Any, preferred(&["a", "b"])] {
+        let candidates = selection.candidates(&members, &limits(Some(2), &[]));
+
+        assert_eq!(names(&candidates), vec!["a", "b"], "{selection:?}");
+    }
+}
+
+#[test]
+fn a_group_with_credit_and_room_still_outranks_one_with_credit_at_its_limit() {
+    let members = [running("a", 5, 2), running("b", 1, 1)];
 
     let candidates = preferred(&["a", "b"]).candidates(&members, &limits(Some(2), &[]));
 
-    assert_eq!(names(&candidates), vec!["a", "b"]);
+    assert_eq!(names(&candidates), vec!["b"]);
+}
+
+#[test]
+fn targeted_ignores_credit_and_room_of_other_groups() {
+    let members = [running("a", 0, 2), running("b", 5, 0)];
+
+    assert_eq!(
+        selected_under(&targeted("a"), &members, &limits(Some(2), &[]), 0),
+        Some("a".to_owned())
+    );
 }
 
 #[test]
