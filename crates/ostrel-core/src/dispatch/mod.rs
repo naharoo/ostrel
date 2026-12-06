@@ -89,7 +89,8 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// Enqueues the invocation of the call's attempt in the group that was selected, or ends the attempt with
-    /// the pre-claim outcome of a membership that cannot take it.
+    /// the pre-claim outcome of a membership that cannot take it. A group that advertises no credit is still
+    /// selected: only the queue expiry ends an invocation nobody claims.
     pub async fn dispatch(&self, call: &DispatchableCall) -> Result<Dispatched, DispatchError> {
         let members = self.backend.members(call.op()).await?;
         self.dispatch_on(call, &members).await
@@ -104,9 +105,6 @@ impl<'a> Dispatcher<'a> {
         let Some(selected) = call.selection().select(members, &self.draw) else {
             return self.no_group_usable(call).await;
         };
-        if selected.advertised_credits == 0 && !call.waits() {
-            return self.fail(call, PreClaimOutcome::Overloaded).await;
-        }
         let group = selected.group.clone();
         let queue_expires_at = self.queue_expires_at(call)?;
         let spec = DispatchSpec {

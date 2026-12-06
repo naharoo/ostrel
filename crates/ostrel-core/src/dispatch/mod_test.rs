@@ -387,33 +387,6 @@ async fn a_call_no_group_can_take_at_or_after_its_deadline_is_left_to_the_deadli
 }
 
 #[tokio::test]
-async fn a_call_whose_groups_advertise_no_credits_ends_its_attempt_overloaded() {
-    let fixture = fixture(CREATE).await;
-    fixture
-        .backend
-        .set_members(&fixture.admitted.op, vec![group("eu", 2, 0)]);
-
-    let dispatched = dispatcher(&fixture, first())
-        .dispatch(&dispatchable(&fixture))
-        .await
-        .expect("the attempt ends with its pre-claim outcome");
-
-    assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Overloaded));
-    assert_eq!(
-        fixture.backend.take_calls(),
-        vec![
-            FakeCall::Members {
-                op: fixture.admitted.op.clone()
-            },
-            FakeCall::Resolve(resolution(
-                fixture.admitted.call_id,
-                OutcomeCode::Overloaded
-            )),
-        ]
-    );
-}
-
-#[tokio::test]
 async fn a_call_whose_groups_advertise_no_credits_is_queued_for_a_claim_grace_and_not_ended() {
     let fixture = fixture(CREATE).await;
     fixture
@@ -1149,57 +1122,6 @@ mod retries {
                 .await
                 .expect("a second reaper finds the call moved on"),
             Dispatched::Stale
-        );
-    }
-
-    /// Pins what a retry does today where the group advertises no credit, which a responder's last heartbeat
-    /// can show while its only credit is claimed and about to be returned: the retry has no wait left and ends
-    /// the call. The capacity rules decide whether it should wait instead.
-    #[tokio::test]
-    async fn a_retry_dispatched_while_the_group_advertises_no_credit_ends_the_call_overloaded() {
-        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
-        fixture.backend.set_members(&create(), Vec::new());
-        let node = node(&fixture).await;
-        node.dispatcher()
-            .dispatch(&node.call().await)
-            .await
-            .expect("the attempt is ended");
-        fixture.backend.set_members(&create(), eu(0));
-        fixture
-            .clock
-            .advance(Duration::from_secs(1))
-            .expect("the test clock stays in range");
-        let (entry, _) = node.retry_entry().expect("a retry waits");
-        fixture.backend.take_calls();
-
-        let dispatched = node
-            .dispatcher()
-            .retry_due(&entry, fixture.call_id)
-            .await
-            .expect("the retry is dispatched");
-
-        assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Overloaded));
-        let resolves: Vec<_> = fixture
-            .backend
-            .take_calls()
-            .into_iter()
-            .filter_map(|call| {
-                if let FakeCall::Resolve(resolve) = call {
-                    Some(resolve)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        assert_eq!(
-            resolves,
-            vec![Resolve {
-                target: ResolveTarget::Unclaimed {
-                    call_id: fixture.call_id,
-                    attempt: AttemptNumber::try_from(2).expect("attempt 2 is a number"),
-                },
-                ..resolution(fixture.call_id, OutcomeCode::Overloaded)
-            }]
         );
     }
 
