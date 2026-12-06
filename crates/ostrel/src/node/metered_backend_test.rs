@@ -642,7 +642,7 @@ async fn a_sweep_that_failed_is_not_counted() {
 }
 
 #[tokio::test]
-async fn a_pass_is_counted_as_it_begins_whether_it_found_something_due_or_not() {
+async fn a_pass_is_counted_once_its_claim_is_answered_whether_it_found_something_due_or_not() {
     let world = world().await;
     for _pass in 0..2 {
         world
@@ -668,7 +668,7 @@ async fn a_pass_is_counted_as_it_begins_whether_it_found_something_due_or_not() 
 }
 
 #[tokio::test]
-async fn a_sweep_is_counted_as_it_begins_under_the_name_of_its_kind() {
+async fn a_sweep_is_counted_once_it_is_answered_under_the_name_of_its_kind() {
     let world = world().await;
     for _pass in 0..2 {
         world

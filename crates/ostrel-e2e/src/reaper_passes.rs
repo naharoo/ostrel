@@ -5,15 +5,15 @@ use crate::metrics::parse;
 const REAPER_PASSES: &str = "ostrel_reaper_passes_total";
 const SWEEPER_PASSES: &str = "ostrel_sweeper_passes_total";
 
-/// How many passes of the reaper of `kind` the node whose `/metrics` answered `text` has begun. The counter
-/// counts a pass as it begins and a node's reaper of one kind runs one pass at a time, so once it reads `n` more
-/// than it did at a call, the pass that was the `n`th after the call has ended.
+/// How many passes of the reaper of `kind` the node whose `/metrics` answered `text` has made whose claim the
+/// Backend answered: a pass whose claim failed had no chance to handle anything and is not counted. A node's
+/// reaper of one kind runs one pass at a time, so once it reads `n` more than it did at a call, the pass that
+/// was the `n`th after the call has claimed what was due.
 pub fn passes_begun(text: &str, kind: &str) -> usize {
     counted(text, REAPER_PASSES, kind)
 }
 
-/// How many passes of the sweeper of `kind` the node has begun; a node's sweeper of one kind runs one pass at a
-/// time, so it reads as [`passes_begun`] does.
+/// How many passes of the sweeper of `kind` the Backend answered; it reads as [`passes_begun`] does.
 pub fn sweeps_begun(text: &str, kind: &str) -> usize {
     counted(text, SWEEPER_PASSES, kind)
 }

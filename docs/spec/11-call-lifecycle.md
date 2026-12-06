@@ -57,7 +57,7 @@ If no group is selectable (no live registrations), see [§11.5](11-call-lifecycl
 
 ## 11.5 Waiting and dispatch algorithm
 
-Let `W = policy.wait_for_responder` (after tightening), `wait_until = min(admitted_at + W, deadline)`.
+Let `W = policy.wait_for_responder` (after tightening), `wait_until = min(admitted_at + W, deadline)`. The `admitted_at` here and in `deadline = admitted_at + timeout` is one instant, the Backend time the admitting node read when it began the admission, and `timeout` and `W` are the whole milliseconds the policy snapshot keeps, so the admitting node and the reaper of a `Dispatch` entry end a wait at the same instant ([ADR 0115](../adr/0115-a-call-waits-for-a-responder-where-the-dispatch-finds-no-group-and-a-registration-dispatches-what-waits-for-its-op.md)).
 
 **General rules**
 

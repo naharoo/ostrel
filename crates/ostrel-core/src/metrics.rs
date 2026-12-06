@@ -187,12 +187,12 @@ impl Metrics {
         );
         registry.register(
             "ostrel_reaper_passes",
-            "Passes of the reapers of this node, counted as each begins",
+            "Passes of the reapers of this node whose claim the Backend answered",
             reaper_passes.clone(),
         );
         registry.register(
             "ostrel_sweeper_passes",
-            "Passes of the sweepers of this node, counted as each begins",
+            "Passes of the sweepers of this node that the Backend answered",
             sweeper_passes.clone(),
         );
         registry.register(
@@ -259,7 +259,7 @@ impl Metrics {
             .inc();
     }
 
-    /// A pass of the reaper of `kind` began, whether or not anything is due.
+    /// A pass of the reaper of `kind` had its claim answered, whether or not anything is due.
     pub fn reaper_pass_began(&self, kind: ExpiryKind) {
         self.reaper_passes
             .get_or_create(&KindLabels {
@@ -268,7 +268,7 @@ impl Metrics {
             .inc();
     }
 
-    /// A pass of the sweeper of `kind` began, whether or not anything is left to delete.
+    /// A pass of the sweeper of `kind` was answered, whether or not anything is left to delete.
     pub fn sweeper_pass_began(&self, kind: SweepKind) {
         self.sweeper_passes
             .get_or_create(&KindLabels {

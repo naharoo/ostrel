@@ -129,13 +129,13 @@ impl MeteredBackend {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        self.metrics.reaper_pass_began(kind);
         let claimed = self
             .measured(
                 "claim_expired",
                 self.inner.claim_expired(kind, batch, claim_ttl),
             )
             .await?;
+        self.metrics.reaper_pass_began(kind);
         self.metrics.reaper_claimed(kind, claimed.len());
         Ok(claimed)
     }
@@ -319,8 +319,11 @@ impl Backend for MeteredBackend {
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        let swept = self
+            .measured("sweep", self.inner.sweep(kind, batch))
+            .await?;
         self.metrics.sweeper_pass_began(kind);
-        self.measured("sweep", self.inner.sweep(kind, batch)).await
+        Ok(swept)
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
