@@ -2,6 +2,7 @@
 
 mod acceptance;
 mod admission;
+mod admission_retry;
 mod attach;
 mod attempt_timeouts;
 mod auth;

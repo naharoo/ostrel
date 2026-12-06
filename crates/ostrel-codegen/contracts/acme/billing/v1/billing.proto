@@ -5,6 +5,8 @@ syntax = "proto3";
 
 package acme.billing.v1;
 
+import "ostrel/options.proto";
+
 message IssueRequest {
   string order_id = 1;
 }
@@ -14,5 +16,8 @@ message Invoice {
 }
 
 service Invoices {
-  rpc Issue(IssueRequest) returns (Invoice);
+  // Retried at admission when the Backend cannot be reached or a quota refuses the call.
+  rpc Issue(IssueRequest) returns (Invoice) {
+    option (ostrel.op) = {retry: {retry_on: [UNAVAILABLE, THROTTLED]}};
+  }
 }
