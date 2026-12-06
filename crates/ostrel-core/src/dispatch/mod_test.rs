@@ -28,18 +28,18 @@ const ORDERED: &str = "acme.orders.v1.Orders/Ordered";
 const CLAIM_GRACE_MICROS: i64 = 5_000_000;
 
 /// A node that admitted one call and is about to dispatch it.
-struct Fixture {
-    backend: FakeBackend,
-    clock: NodeClock,
-    local: Arc<ManualClock>,
-    admitted: AdmittedCall,
+pub(super) struct Fixture {
+    pub(super) backend: FakeBackend,
+    pub(super) clock: NodeClock,
+    pub(super) local: Arc<ManualClock>,
+    pub(super) admitted: AdmittedCall,
 }
 
-async fn fixture(op: &str) -> Fixture {
+pub(super) async fn fixture(op: &str) -> Fixture {
     fixture_with_clocks(op, local_clock(), backend_clock()).await
 }
 
-async fn fixture_with_clocks(
+pub(super) async fn fixture_with_clocks(
     op: &str,
     local: Arc<ManualClock>,
     backend_time: Arc<ManualClock>,
@@ -91,20 +91,20 @@ async fn fixture_with_clocks(
     }
 }
 
-fn housekeeping() -> HousekeepingConfig {
+pub(super) fn housekeeping() -> HousekeepingConfig {
     config().housekeeping
 }
 
-fn dispatcher<'a>(fixture: &'a Fixture, draw: GroupDraw<'a>) -> Dispatcher<'a> {
+pub(super) fn dispatcher<'a>(fixture: &'a Fixture, draw: GroupDraw<'a>) -> Dispatcher<'a> {
     Dispatcher::new(&fixture.backend, &fixture.clock, &housekeeping(), draw)
 }
 
 /// A draw that always answers the first candidate.
-fn first() -> GroupDraw<'static> {
+pub(super) fn first() -> GroupDraw<'static> {
     GroupDraw { below: &|_bound| 0 }
 }
 
-fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
+pub(super) fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
     GroupInfo {
         group: name.parse().expect("the test group name is valid"),
         live_registrations,
@@ -112,11 +112,11 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
     }
 }
 
-fn dispatchable(fixture: &Fixture) -> DispatchableCall {
+pub(super) fn dispatchable(fixture: &Fixture) -> DispatchableCall {
     DispatchableCall::admitted(&fixture.admitted).expect("the admitted test call is dispatchable")
 }
 
-fn expired(fixture: &Fixture) -> ExpiryId {
+pub(super) fn expired(fixture: &Fixture) -> ExpiryId {
     fixture
         .backend
         .expiry_entry(
@@ -127,7 +127,7 @@ fn expired(fixture: &Fixture) -> ExpiryId {
         .0
 }
 
-fn resolution(call_id: CallId, code: OutcomeCode) -> Resolve {
+pub(super) fn resolution(call_id: CallId, code: OutcomeCode) -> Resolve {
     Resolve {
         reason: ResolveReason::Fail {
             outcome: Outcome {

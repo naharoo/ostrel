@@ -5,6 +5,7 @@ pub mod dispatchable_call;
 pub mod group_selection;
 pub mod pre_claim;
 pub mod queue_expiry;
+mod waiting;
 
 use std::time::Duration;
 
