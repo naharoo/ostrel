@@ -216,7 +216,6 @@ async fn the_timeout_of_an_attempt_that_already_ended_acknowledges_its_entry() {
         .expect("the test clock stays in range");
     let completed = fixture.backend.outcome_of(&fixture.call_id);
     fixture.backend.take_calls();
-    fixture.backend.script_resolves([TransitionReply::Stale]);
 
     let ended = stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt)
         .await

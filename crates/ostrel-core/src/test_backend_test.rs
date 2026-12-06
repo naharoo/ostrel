@@ -1191,7 +1191,7 @@ async fn the_fake_sweeps_a_node_whose_lease_ran_out() {
 }
 
 #[tokio::test]
-async fn the_fake_sweeps_nothing_of_a_record_family_the_core_loop_never_creates() {
+async fn a_sweep_of_a_fake_that_holds_no_record_of_a_family_deletes_nothing() {
     let backend = FakeBackend::new(backend_clock());
 
     for kind in [

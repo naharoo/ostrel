@@ -2314,7 +2314,7 @@ async fn a_local_throttle_of_an_op_that_retries_it_is_waited_out_for_exactly_its
     pipeline.admit(fixture.request.clone()).await.unwrap();
     fixture.backend.take_calls();
     let local = Arc::clone(&fixture.local);
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
 
     let admitting = pipeline.admit(fixture.request.clone());
     let advancing = async {
