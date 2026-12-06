@@ -26,6 +26,7 @@ use crate::test_support::{
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const PINNED: &str = "acme.orders.v1.Orders/Pinned";
+const ORDERED: &str = "acme.orders.v1.Orders/Ordered";
 
 /// A node whose call waits in the queue of `eu`, unclaimed.
 struct Fixture {
@@ -208,6 +209,31 @@ async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
             FakeCall::Resolve(expiry(fixture.call_id, OutcomeCode::NoResponders)),
         ]
     );
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_of_a_preferred_call_looks_only_at_the_groups_it_may_go_to() {
+    for (members, outcome, why) in [
+        (
+            vec![group("eu", 0, 0), group("us", 0, 0), group("ap", 3, 9)],
+            PreClaimOutcome::NoResponders,
+            "a group outside the list has registrations, which can never claim the invocation",
+        ),
+        (
+            vec![group("eu", 0, 0), group("us", 2, 0), group("ap", 3, 9)],
+            PreClaimOutcome::Overloaded,
+            "a group of the list has registrations that did not take it",
+        ),
+    ] {
+        let fixture = queued_in(ORDERED, "eu").await;
+        fixture.backend.set_members(&fixture.op, members);
+
+        let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
+            .await
+            .expect("the queue expiry ends the attempt");
+
+        assert_eq!(expired, QueueExpiry::Ended(outcome), "{why}");
+    }
 }
 
 #[tokio::test]
