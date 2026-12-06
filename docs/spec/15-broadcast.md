@@ -6,7 +6,7 @@
 
 ## 15.2 Membership snapshot
 
-At dispatch, after the optional wait ([§11.5](11-call-lifecycle.md): node-driven for AT_MOST_ONCE, backend-driven for AT_LEAST_ONCE), the node (or reaper) reads `members(op)` and takes the set of groups with ≥1 live registration. One **branch** per group is created in the call record and one invocation per branch is enqueued (single atomic `dispatch(Target::Broadcast(groups))`). Groups that register later are not included. Zero groups after waiting → `NO_RESPONDERS`.
+At dispatch, after the optional wait ([§11.5](11-call-lifecycle.md): reaper-driven), the node (or reaper) reads `members(op)` and takes the set of groups with ≥1 live registration. One **branch** per group is created in the call record and one invocation per branch is enqueued (single atomic `dispatch(Target::Broadcast(groups))`). Groups that register later are not included. Zero groups after waiting → `NO_RESPONDERS`.
 
 ## 15.3 Branch execution
 
