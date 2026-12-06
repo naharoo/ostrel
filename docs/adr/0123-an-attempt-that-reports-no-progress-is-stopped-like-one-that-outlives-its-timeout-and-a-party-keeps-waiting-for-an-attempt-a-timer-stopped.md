@@ -1,0 +1,22 @@
+# 0123. An attempt that reports no progress is stopped like one that outlives its timeout, and a party keeps waiting for an attempt a timer stopped
+
+- Status: Accepted
+- Date: 2026-12-06
+
+## Context
+
+[ADR 0079](0079-grpc-edge-for-responders.md) refused an op with a `progress_interval` by name because no node reaped the `Progress` expiry the Backend creates at a claim. The Backends keep that expiry and stop an attempt on it (`resolve` with `ProgressMissed`, conformance F105 and F123); what was missing is the node's reaper and the core's decision. [§18.7](../spec/18-responders.md) and [§11.10](../spec/11-call-lifecycle.md) say what that decision is.
+
+[§11.10](../spec/11-call-lifecycle.md) step 7 says the attachments of a call keep waiting for the final outcome when an attempt or progress timeout, not a cancel or the call deadline, stopped the attempt. [ADR 0122](0122-a-party-is-answered-the-pending-outcome-of-a-stopping-call-once-and-a-winning-result-of-the-stopping-attempt-is-the-outcome-of-the-call.md) settled what a party is told when a cancel or the deadline stops a call. A node answered a party the pending outcome of any stopping call, so a caller of a call whose attempt timer stopped was told `RESPONDER_FAILED/PROGRESS_TIMEOUT` (or `DEADLINE_EXCEEDED/ATTEMPT_TIMEOUT`) while the handler's `OK` went on to win the call.
+
+## Decision
+
+1. **The Progress reaper.** Every node reaps `Progress` entries. An attempt whose entry is due is stopped with the outcome `RESPONDER_FAILED`, detail code `PROGRESS_TIMEOUT`, executed `UNKNOWN`, through the one continuation rule every end of an attempt asks. `RESPONDER_FAILED` in `retry_on` covers it, and an at-least-once call with a retry left gets `StopAndRetryAt`; anything else gets `Stop` with the failure pending. The stopping attempt may still win with a late `OK` or a non-retryable declared error. The Backend answers the stop as stale when the attempt reported progress since the entry was claimed; a heartbeat is not progress.
+2. **A party waits for what a timer stopped.** A party that reads a call whose pending outcome is the one an attempt timer decided (`DEADLINE_EXCEEDED/ATTEMPT_TIMEOUT`, `RESPONDER_FAILED/PROGRESS_TIMEOUT`) keeps waiting, because the handler's answer, if it comes, is the outcome of the call. At the call's deadline it takes the pending outcome. A cancel that replaces the pending timer outcome is answered at once, as before.
+3. **The refusal is lifted.** `supported_semantics` no longer refuses an op that asks for progress. It refuses exchange patterns other than request-response and payload encryption, which belong to later milestones.
+
+## Consequences
+
+[ADR 0079](0079-grpc-edge-for-responders.md)'s refusal of a progress requirement is replaced by this decision.
+
+The interval does not reach a responder and a progress report on the wire is not read by the node: both are left for the wire's work package, so a handler cannot yet report progress, and an op that asks for progress ends `RESPONDER_FAILED/PROGRESS_TIMEOUT` unless the interval is longer than its handlers run.
