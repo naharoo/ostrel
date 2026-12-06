@@ -2964,6 +2964,24 @@ async fn the_fake_ends_the_wait_of_a_call_that_backs_off_as_the_adapters_do() {
     assert_eq!(record.wait_until, None);
 }
 
+#[tokio::test]
+async fn the_fake_answers_stale_to_a_failure_of_a_call_that_waits_until_its_wait_has_ended() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    let until = Ts::try_from(backend_now().unix_micros() + 2_000_000).unwrap();
+    backend.wait(&call.call_id, until, None).await.unwrap();
+
+    let transition = backend
+        .resolve(unclaimed_failure(call.call_id, 1, Next::Final))
+        .await
+        .unwrap();
+
+    assert_eq!(transition, Transition::Stale);
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Waiting));
+}
+
 fn failed_with_a_retry(attempt: &AttemptRef, retry_at: Ts) -> (AttemptRef, AttemptResult, Next) {
     (
         attempt.clone(),
