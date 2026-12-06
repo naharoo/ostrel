@@ -61,7 +61,7 @@ fn asking_for_progress() -> ClusterOptions {
 }
 
 /// A Session that holds the attempt of a call it was given and has reported nothing since.
-async fn holding_an_attempt(
+pub(crate) async fn holding_an_attempt(
     cluster: &Cluster,
     invoice: &str,
 ) -> Result<(Session, AttemptRef, CallHandle, CallId), Box<dyn Error>> {
@@ -94,7 +94,7 @@ async fn given_an_invocation(
     Ok((session, invocation, handle, call_id))
 }
 
-async fn state_of(
+pub(crate) async fn state_of(
     session: &mut Session,
     attempt: &AttemptRef,
 ) -> Result<attempt_state::State, Box<dyn Error>> {

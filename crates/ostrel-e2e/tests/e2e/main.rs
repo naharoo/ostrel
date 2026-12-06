@@ -41,6 +41,7 @@ mod responders;
 mod result_replay;
 mod retention;
 mod retries;
+mod stop_grace;
 
 mod session;
 mod shipping;
