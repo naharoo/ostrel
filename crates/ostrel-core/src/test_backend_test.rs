@@ -665,6 +665,18 @@ async fn the_fake_answers_the_membership_a_test_sets() {
 }
 
 #[tokio::test]
+async fn the_fake_answers_the_memberships_a_test_scripts_one_per_read_before_the_one_it_set() {
+    let backend = FakeBackend::new(backend_clock());
+    let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();
+    backend.set_members(&op, vec![group("eu", 2, 7)]);
+    backend.script_members([vec![group("us", 1, 1)], Vec::new()]);
+
+    assert_eq!(backend.members(&op).await.unwrap(), vec![group("us", 1, 1)]);
+    assert_eq!(backend.members(&op).await.unwrap(), Vec::new());
+    assert_eq!(backend.members(&op).await.unwrap(), vec![group("eu", 2, 7)]);
+}
+
+#[tokio::test]
 async fn the_fake_fails_the_membership_reads_a_test_scripts() {
     let backend = FakeBackend::new(backend_clock());
     let op: OpId = "acme.orders.v1.Orders/Create".parse().unwrap();

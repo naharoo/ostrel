@@ -438,6 +438,8 @@ struct FakeState {
     call_holds: VecDeque<Arc<AdmitGate>>,
     /// The membership a test set for an op, which `members` answers instead of the derived one.
     members: BTreeMap<OpId, Vec<GroupInfo>>,
+    /// The memberships the next `members` reads answer, one per read, before the one a test set.
+    members_replies: VecDeque<Vec<GroupInfo>>,
     /// How many of the next calls of each method fail as never sent.
     failures: BTreeMap<FailingMethod, u32>,
     dispatch_replies: VecDeque<TransitionReply>,
@@ -534,6 +536,12 @@ impl FakeBackend {
     /// The groups `members` answers for `op`, instead of the ones its live registrations make.
     pub(crate) fn set_members(&self, op: &OpId, groups: Vec<GroupInfo>) {
         self.state().members.insert(op.clone(), groups);
+    }
+
+    /// The next `members` reads answer `replies`, one each and in order, whatever the op; later reads answer
+    /// the membership a test set or the registrations make.
+    pub(crate) fn script_members(&self, replies: impl IntoIterator<Item = Vec<GroupInfo>>) {
+        self.state().members_replies.extend(replies);
     }
 
     /// The record `call` answers for the call it is about, whatever the fake admitted: what a Backend of another
@@ -840,6 +848,9 @@ impl FakeBackend {
         let mut state = self.state();
         if failing(&mut state, FailingMethod::Members) {
             return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if let Some(groups) = state.members_replies.pop_front() {
+            return Ok(groups);
         }
         if let Some(groups) = state.members.get(op) {
             return Ok(groups.clone());

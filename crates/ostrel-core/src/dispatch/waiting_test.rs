@@ -164,6 +164,28 @@ async fn a_wait_that_a_group_ends_dispatches_the_call_and_removes_the_wait() {
 }
 
 #[tokio::test]
+async fn a_wait_whose_group_leaves_between_the_reapers_two_reads_is_dispatched_on_the_membership_the_reaper_read() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    fixture
+        .backend
+        .script_members([vec![group("eu", 1, 4)], Vec::new()]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the waiting call is dispatched");
+
+    assert_eq!(dispatched, queued_in_eu(&fixture));
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    assert_eq!(wait_entry(&fixture), None);
+}
+
+#[tokio::test]
 async fn a_wait_that_is_not_over_and_finds_no_group_is_rescheduled() {
     let (fixture, backend_time) = patient(PATIENT).await;
     let until = wait_until(&fixture);
