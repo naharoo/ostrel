@@ -848,6 +848,118 @@ async fn the_retry_of_a_branch_with_no_retries_left_ends_that_branch_alone() {
     );
 }
 
+fn without_credit(group: &str) -> GroupInfo {
+    GroupInfo {
+        advertised_credits: 0,
+        ..member(group, 1)
+    }
+}
+
+async fn branch_retried_to_a_group_without_credit(
+    max_attempts: u32,
+    retry_on: &[RetryOn],
+) -> (Fixture, Dispatched) {
+    let fixture = admitted(|policy| retrying(max_attempts, retry_on)(policy)).await;
+    let entry = fixture.with_eu_backing_off().await;
+    fixture.members(vec![without_credit("eu"), member("us", 3)]);
+    let dispatched = fixture
+        .dispatcher()
+        .retry_due(&entry, fixture.call_id, &Branch::Group(name("eu")))
+        .await
+        .expect("the retry is handled");
+    (fixture, dispatched)
+}
+
+fn overloaded_branch_of_eu(fixture: &Fixture, next: Next) -> Resolve {
+    Resolve {
+        reason: ResolveReason::Fail {
+            outcome: PreClaimOutcome::Overloaded.outcome(),
+        },
+        target: ResolveTarget::Branch {
+            call_id: fixture.call_id,
+            branch: Branch::Group(name("eu")),
+            attempt: AttemptNumber::try_from(2).expect("two"),
+        },
+        next,
+    }
+}
+
+async fn state_of_branch(fixture: &Fixture, group: &str) -> (CallState, Option<Outcome>) {
+    let record = fixture.record().await;
+    let branch = record
+        .branches
+        .iter()
+        .find(|branch| branch.branch == Branch::Group(name(group)))
+        .expect("the Broadcast has a branch for the group");
+    (branch.state, branch.outcome.clone())
+}
+
+#[tokio::test]
+async fn the_retry_of_a_branch_to_its_own_group_without_credit_ends_overloaded_and_the_retry_rule_decides_for_that_branch()
+ {
+    let (fixture, dispatched) =
+        branch_retried_to_a_group_without_credit(3, &[RetryOn::NoResponders, RetryOn::Overloaded])
+            .await;
+
+    assert_eq!(dispatched, Dispatched::Retried(PreClaimOutcome::Overloaded));
+    let resolves = fixture.resolves();
+    assert_eq!(resolves.len(), 1, "{resolves:?}");
+    let retry_at = resolves[0].next.clone();
+    assert!(matches!(retry_at, Next::RetryAt(_)), "{retry_at:?}");
+    assert_eq!(resolves[0], overloaded_branch_of_eu(&fixture, retry_at));
+    assert_eq!(
+        state_of_branch(&fixture, "eu").await.0,
+        CallState::Backoff,
+        "eu backs off for another retry"
+    );
+    assert_eq!(
+        state_of_branch(&fixture, "us").await,
+        (CallState::Queued, None),
+        "the other branch is untouched"
+    );
+}
+
+#[tokio::test]
+async fn the_retry_of_a_branch_to_its_own_group_without_credit_is_final_where_the_policy_does_not_retry_overloaded()
+ {
+    let (fixture, dispatched) =
+        branch_retried_to_a_group_without_credit(3, &[RetryOn::NoResponders]).await;
+
+    assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Overloaded));
+    assert_eq!(
+        fixture.resolves(),
+        vec![overloaded_branch_of_eu(&fixture, Next::Final)]
+    );
+    let (state, outcome) = state_of_branch(&fixture, "eu").await;
+    assert_eq!(
+        (state, outcome.map(|outcome| outcome.code)),
+        (CallState::Completed, Some(OutcomeCode::Overloaded.into())),
+        "eu ends overloaded"
+    );
+    assert_eq!(
+        state_of_branch(&fixture, "us").await,
+        (CallState::Queued, None),
+        "the other branch is untouched"
+    );
+}
+
+#[tokio::test]
+async fn the_last_retry_of_a_branch_to_its_own_group_without_credit_ends_that_branch_alone() {
+    let (fixture, dispatched) =
+        branch_retried_to_a_group_without_credit(2, &[RetryOn::Overloaded, RetryOn::NoResponders])
+            .await;
+
+    assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Overloaded));
+    assert_eq!(
+        fixture.resolves(),
+        vec![overloaded_branch_of_eu(&fixture, Next::Final)]
+    );
+    assert_eq!(
+        state_of_branch(&fixture, "us").await,
+        (CallState::Queued, None)
+    );
+}
+
 #[tokio::test]
 async fn the_retry_entry_of_a_branch_that_does_not_back_off_is_stale_and_acknowledged() {
     let fixture = admitted(retrying_no_responders).await;
