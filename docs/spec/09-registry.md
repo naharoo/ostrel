@@ -74,7 +74,7 @@ Each rule has a stable code (used in error responses). Rule codes in this sectio
 | `STREAM_OPTIONS_STREAMING_ONLY` | `stream` options on a `REQUEST_RESPONSE` op ⇒ **warning** (ignored). |
 | `STREAM_ALO` | streaming ⇒ `AT_MOST_ONCE`. |
 | `ERRORS_RESOLVE` | every `errors` entry resolves to a message type in the pool; no duplicates. |
-| `QUOTA_DEFINITION` | RATE ⇒ `rate_per_second > 0`, `burst ≥ 1`; CONCURRENCY ⇒ `max_in_flight ≥ 1`. |
+| `QUOTA_DEFINITION` | RATE ⇒ `rate_per_second > 0` and at most one call per microsecond, `burst ≥ 1` and a burst that spans at most a year at the rate; CONCURRENCY ⇒ `max_in_flight ≥ 1`; no quota name twice in an op. |
 | `REDELIVERIES_ALO_ONLY` | `max_redeliveries` set on an `AT_MOST_ONCE` op ⇒ warning (ignored). |
 | `TOKEN_FORWARD` | none (any op may set it); warning if the op has `expose` containing a label whose listener has `accept_user_auth: false`. |
 

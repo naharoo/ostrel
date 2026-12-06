@@ -30,7 +30,8 @@ Cheap now and breaking afterwards, because each changes a public type that users
 | Listener TLS | Refused at startup rather than half served. |
 | User tokens | The data plane rejects every user token, so `ostrel dev` cannot accept unverified user claims as [§5.2](spec/05-binary-subcommands.md) describes. [ADR 0086](adr/0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md). |
 | User attributes in logs and spans | No call carries any attribute until user auth exists. |
-| A quota keyed by `user.subject` | No call carries a user until user auth exists, so no end-to-end or core test can show a positive key from a user; the core pins that a call with no user is held to no quota keyed by one. The scenario that two users of one client are counted apart is written with the HTTP edge. |
+| A quota keyed by `user.subject` | No call carries a user until user auth exists, so no end-to-end or core test can show a positive key from a user; the core pins that a call with no user is rejected when a quota is keyed by `user.subject`, because the key cannot be computed (`a_key_that_reads_the_subject_of_a_user_nobody_identified_rejects_the_call`). The scenario that two users of one client are counted apart is written with the HTTP edge. |
+| A cluster quota and an op quota of one name | A contract push refuses the terms of an op's own quotas and a name twice in an op, but cannot refuse an op quota that a cluster quota's glob also names: globs live in the node's config and contracts are pushed separately, so the clash is found at a call, which ends `REJECTED/POLICY_INVALID`, and a push of the clashing contract succeeds. A push that read the cluster's quotas would need the config at the control port. |
 | Tenant on an invocation | Tenancy is M4. |
 
 ## M5: control plane and security

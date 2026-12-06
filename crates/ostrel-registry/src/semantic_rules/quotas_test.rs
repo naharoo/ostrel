@@ -55,7 +55,7 @@ fn op_without_quotas_passes() {
 fn quotas_at_their_minimums_pass() {
     let mut local = concurrency("local", Some(1));
     local.mode = quota::Mode::Local.into();
-    let mut exact = rate("exact", Some(f64::MIN_POSITIVE), Some(1));
+    let mut exact = rate("exact", Some(1e-7), Some(1));
     exact.mode = quota::Mode::Exact.into();
 
     assert_eq!(quota_violations(vec![exact, local]), []);
