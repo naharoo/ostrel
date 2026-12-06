@@ -423,32 +423,51 @@ async fn dispatched_with_time_left(
     (fixture, dispatched)
 }
 
-#[tokio::test]
-async fn a_call_with_no_wait_whose_deadline_is_a_claim_grace_and_a_microsecond_away_is_queued_for_the_grace()
- {
-    let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
-        vec![group("eu", 2, 0)],
-        CLAIM_GRACE + ONE_MICROSECOND,
-        |_| {},
-    ))
-    .await;
+/// The retry rule's headroom of the default call: a tenth of its thirty seconds.
+const HEADROOM: Duration = Duration::from_secs(3);
 
-    let now = Ts::try_from(fixture.admitted.deadline.unix_micros() - CLAIM_GRACE_MICROS - 1)
-        .expect("the test instant is valid");
-    assert_eq!(
-        dispatched,
-        Dispatched::Queued {
-            group: "eu".parse().expect("the test group name is valid"),
-            queue_expires_at: Ts::try_from(now.unix_micros() + CLAIM_GRACE_MICROS)
-                .expect("the test instant is valid"),
-        }
-    );
+fn expiry_after(now: Ts, queued_for: Duration) -> Ts {
+    Ts::try_from(now.unix_micros() + i64::try_from(queued_for.as_micros()).expect("fits"))
+        .expect("the test instant is valid")
 }
 
 #[tokio::test]
-async fn a_call_with_no_wait_whose_deadline_is_inside_the_claim_grace_ends_overloaded_at_dispatch()
-{
-    for remaining in [CLAIM_GRACE, JUST_INSIDE_THE_GRACE, Duration::from_secs(1)] {
+async fn a_group_advertising_no_credit_is_given_the_claim_grace_shortened_to_stay_a_headroom_before_the_deadline()
+ {
+    for (remaining, queued_for) in [
+        (CLAIM_GRACE + HEADROOM, CLAIM_GRACE),
+        (
+            CLAIM_GRACE + HEADROOM - ONE_MICROSECOND,
+            CLAIM_GRACE - ONE_MICROSECOND,
+        ),
+        (CLAIM_GRACE, CLAIM_GRACE - HEADROOM),
+        (HEADROOM + ONE_MICROSECOND, ONE_MICROSECOND),
+    ] {
+        let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
+            vec![group("eu", 2, 0)],
+            remaining,
+            |_| {},
+        ))
+        .await;
+
+        let now =
+            Ts::try_from(fixture.admitted.deadline.unix_micros() - remaining.as_micros() as i64)
+                .expect("the test instant is valid");
+        assert_eq!(
+            dispatched,
+            Dispatched::Queued {
+                group: "eu".parse().expect("the test group name is valid"),
+                queue_expires_at: expiry_after(now, queued_for),
+            },
+            "{remaining:?} left"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_whose_time_left_is_no_more_than_the_headroom_ends_overloaded_at_dispatch_where_no_credit_is_advertised()
+ {
+    for remaining in [HEADROOM, Duration::from_secs(1)] {
         let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
             vec![group("eu", 2, 0)],
             remaining,
@@ -504,14 +523,39 @@ async fn a_call_whose_group_advertises_credits_is_still_queued_when_its_deadline
     );
 }
 
+/// A call of four seconds that waits two for a responder: its headroom is 400 ms.
+fn four_seconds_waiting_two(admitted: &mut AdmittedCall) {
+    admitted.effective_timeout = Duration::from_secs(4);
+    admitted.effective_wait_for_responder = Duration::from_secs(2);
+}
+
 #[tokio::test]
-async fn a_wait_still_ahead_is_queued_for_when_the_grace_does_not_fit_before_the_deadline() {
+async fn a_wait_still_ahead_is_queued_for_until_the_shortened_grace_when_that_is_later() {
+    let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
+        vec![group("eu", 2, 0)],
+        Duration::from_secs(3),
+        four_seconds_waiting_two,
+    ))
+    .await;
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Queued {
+            group: "eu".parse().expect("the test group name is valid"),
+            queue_expires_at: Ts::try_from(fixture.admitted.deadline.unix_micros() - 400_000)
+                .expect("the test instant is valid"),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_wait_that_ends_later_than_the_shortened_grace_is_queued_for_until_it_ends() {
     let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
         vec![group("eu", 2, 0)],
         Duration::from_secs(3),
         |admitted| {
             admitted.effective_timeout = Duration::from_secs(4);
-            admitted.effective_wait_for_responder = Duration::from_secs(2);
+            admitted.effective_wait_for_responder = Duration::from_millis(3_900);
         },
     ))
     .await;
@@ -520,30 +564,32 @@ async fn a_wait_still_ahead_is_queued_for_when_the_grace_does_not_fit_before_the
         dispatched,
         Dispatched::Queued {
             group: "eu".parse().expect("the test group name is valid"),
-            queue_expires_at: Ts::try_from(fixture.admitted.deadline.unix_micros() - 2_000_000)
+            queue_expires_at: Ts::try_from(fixture.admitted.deadline.unix_micros() - 100_000)
                 .expect("the test instant is valid"),
-        },
-        "the caller's wait is honoured, the grace is not given"
+        }
     );
 }
 
 #[tokio::test]
-async fn a_wait_that_is_over_ends_overloaded_when_the_grace_does_not_fit_before_the_deadline() {
-    let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
-        vec![group("eu", 2, 0)],
-        Duration::from_secs(1),
-        |admitted| {
-            admitted.effective_timeout = Duration::from_secs(4);
-            admitted.effective_wait_for_responder = Duration::from_secs(2);
-        },
-    ))
-    .await;
+async fn a_wait_that_is_over_ends_overloaded_when_no_more_than_the_headroom_is_left() {
+    for remaining in [Duration::from_millis(400), Duration::from_millis(100)] {
+        let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
+            vec![group("eu", 2, 0)],
+            remaining,
+            four_seconds_waiting_two,
+        ))
+        .await;
 
-    assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Overloaded));
-    assert_eq!(
-        fixture.backend.state_of(&fixture.admitted.call_id),
-        Some(CallState::Completed)
-    );
+        assert_eq!(
+            dispatched,
+            Dispatched::Failed(PreClaimOutcome::Overloaded),
+            "{remaining:?} left"
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.admitted.call_id),
+            Some(CallState::Completed)
+        );
+    }
 }
 
 #[tokio::test]
@@ -1450,27 +1496,38 @@ mod retries {
         result_retention: Duration::from_secs(3600),
     };
 
-    #[tokio::test]
-    async fn a_retry_a_claim_grace_and_a_microsecond_from_its_deadline_is_queued_for_the_grace() {
-        let (fixture, dispatched) =
-            retry_dispatched_with_time_left(SHORT, 2, CLAIM_GRACE + ONE_MICROSECOND).await;
+    /// The headroom of a retry of a call of twenty seconds.
+    const SHORT_HEADROOM: Duration = Duration::from_secs(2);
 
-        assert_eq!(
-            dispatched,
-            Dispatched::Queued {
-                group: "eu".parse().expect("the group name is valid"),
-                queue_expires_at: Ts::try_from(
-                    fixture.clock.now().unix_micros() + CLAIM_GRACE_MICROS
-                )
-                .expect("the test instant is valid"),
-            }
-        );
+    #[tokio::test]
+    async fn a_retry_is_queued_for_the_claim_grace_shortened_to_stay_a_headroom_before_its_deadline()
+     {
+        for (remaining, queued_for) in [
+            (CLAIM_GRACE + SHORT_HEADROOM, CLAIM_GRACE),
+            (
+                CLAIM_GRACE + SHORT_HEADROOM - ONE_MICROSECOND,
+                CLAIM_GRACE - ONE_MICROSECOND,
+            ),
+            (CLAIM_GRACE, CLAIM_GRACE - SHORT_HEADROOM),
+            (SHORT_HEADROOM + ONE_MICROSECOND, ONE_MICROSECOND),
+        ] {
+            let (fixture, dispatched) = retry_dispatched_with_time_left(SHORT, 2, remaining).await;
+
+            assert_eq!(
+                dispatched,
+                Dispatched::Queued {
+                    group: "eu".parse().expect("the group name is valid"),
+                    queue_expires_at: expiry_after(fixture.clock.now(), queued_for),
+                },
+                "{remaining:?} left"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn the_last_retry_within_the_claim_grace_of_its_deadline_ends_overloaded_with_its_attempts()
-     {
-        for remaining in [CLAIM_GRACE, JUST_INSIDE_THE_GRACE] {
+    async fn the_last_retry_with_no_more_than_its_headroom_left_ends_overloaded_with_its_attempts()
+    {
+        for remaining in [SHORT_HEADROOM, Duration::from_secs(1)] {
             let (fixture, dispatched) = retry_dispatched_with_time_left(SHORT, 2, remaining).await;
 
             assert_eq!(
@@ -1502,14 +1559,14 @@ mod retries {
     }
 
     #[tokio::test]
-    async fn a_retry_with_attempts_left_within_the_claim_grace_of_its_deadline_goes_through_the_retry_rule()
+    async fn a_retry_with_attempts_left_and_no_more_than_its_headroom_left_ends_overloaded_as_no_retry_fits()
      {
-        let (fixture, dispatched) = retry_dispatched_with_time_left(SHORT, 3, CLAIM_GRACE).await;
+        let (fixture, dispatched) = retry_dispatched_with_time_left(SHORT, 3, SHORT_HEADROOM).await;
 
-        assert_eq!(dispatched, Dispatched::Retried(PreClaimOutcome::Overloaded));
+        assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Overloaded));
         assert_eq!(
             fixture.backend.state_of(&fixture.call_id),
-            Some(CallState::Backoff)
+            Some(CallState::Completed)
         );
     }
 

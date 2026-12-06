@@ -34,6 +34,9 @@ use crate::waiting::until_in;
 const CLAIM_GRACE: Duration = Duration::from_mins(5);
 const UNDER_THE_GRACE: Duration = Duration::from_mins(4);
 const PAST_THE_GRACE: Duration = Duration::from_mins(2);
+/// The call of `UNDER_THE_GRACE` has a headroom of 24 s: its queue expires at 216 s.
+const BEFORE_THE_HEADROOM: Duration = Duration::from_secs(215);
+const INTO_THE_HEADROOM: Duration = Duration::from_secs(2);
 const PAST_THE_LEASE: Duration = Duration::from_mins(16);
 const OTHER_CLIENT: &str = "e2e-other";
 
@@ -154,22 +157,29 @@ async fn a_credit_that_frees_up_before_the_claim_grace_ends_is_claimed_by_the_ca
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_whose_timeout_is_inside_the_claim_grace_ends_overloaded_at_once_where_no_credit_is_advertised()
+async fn a_call_whose_timeout_is_inside_the_claim_grace_waits_for_a_credit_until_a_headroom_before_its_deadline_and_ends_overloaded()
 -> Test {
     let cluster = cluster_of(capacity(None)?).await?;
     let (_session, _reg_id, _welcome) = registered_without_credit(&cluster, "raw", 1).await?;
     let caller = cluster.client(0).await?;
 
     let handle = accepted(&caller, issue_call("short", UNDER_THE_GRACE)?).await?;
-    until_in(&cluster, 0, handle.call_id(), WireState::Completed).await?;
+    let call_id = handle.call_id();
+    until_in(&cluster, 0, call_id, WireState::Queued).await?;
+    cluster.advance_clock(BEFORE_THE_HEADROOM).await?;
+    cluster.until_reapers_passed(ExpiryKind::Queue).await?;
+    let before = recorded(&cluster, 0, call_id).await?;
+    cluster.advance_clock(INTO_THE_HEADROOM).await?;
+    until_in(&cluster, 0, call_id, WireState::Completed).await?;
 
-    let ended = recorded(&cluster, 0, handle.call_id()).await?;
+    let ended = recorded(&cluster, 0, call_id).await?;
+    assert_eq!((before.state(), before.outcome), (WireState::Queued, None));
     let outcome = outcome_of(&ended)?;
     assert_eq!(
         triple(outcome),
         (WireCode::Overloaded, WireExecuted::No, "")
     );
-    assert_eq!(outcome.attempts, 0, "no attempt was queued");
+    assert_eq!(outcome.attempts, 1);
     Ok(())
 }
 
