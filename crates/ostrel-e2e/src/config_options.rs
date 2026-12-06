@@ -375,6 +375,9 @@ pub struct ConfigOptions {
     /// The largest result a Dedup Record keeps for every op that sets none, so that a duplicate of a larger one
     /// is told its result expired. Unset leaves the config's own.
     pub max_cached_result_bytes: Option<u64>,
+    /// The CEL expression that computes the dedup scope of every op that sets none, so that callers of different
+    /// clients can share a key. Unset leaves the config's own, which is each caller's own scope.
+    pub idempotency_scope: Option<String>,
     /// The retry of every op that sets none. Unset leaves the config's own, which retries nothing.
     pub retry: Option<RetrySpec>,
     /// How long a call waits for a responder where no group is usable, for every op that sets none. Unset
@@ -396,6 +399,7 @@ impl Default for ConfigOptions {
             op_timeout: None,
             attempt_timeout: None,
             max_cached_result_bytes: None,
+            idempotency_scope: None,
             retry: None,
             wait_for_responder: None,
         }

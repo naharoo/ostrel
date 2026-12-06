@@ -620,6 +620,51 @@ fn no_cached_result_size_leaves_the_policy_default_of_the_config() {
 }
 
 #[test]
+fn the_dedup_scope_a_scenario_names_is_the_op_policy_default_of_the_config() {
+    let options = ConfigOptions {
+        idempotency_scope: Some("\"shared\"".to_owned()),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(
+        policy.idempotency.scope,
+        Some(CelExpression::new("\"shared\""))
+    );
+    assert_eq!(policy.idempotency.max_cached_result_bytes, None);
+}
+
+#[test]
+fn a_dedup_scope_and_a_cached_result_size_share_the_idempotency_default() {
+    let options = ConfigOptions {
+        idempotency_scope: Some("client.id".to_owned()),
+        max_cached_result_bytes: Some(7),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(
+        policy.idempotency.scope,
+        Some(CelExpression::new("client.id"))
+    );
+    assert_eq!(
+        policy.idempotency.max_cached_result_bytes,
+        Some(ByteSize::from_bytes(7))
+    );
+}
+
+#[test]
+fn no_dedup_scope_leaves_the_policy_default_of_the_config() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.idempotency.scope, None);
+}
+
+#[test]
 fn a_cached_result_size_of_zero_is_refused() {
     let options = ConfigOptions {
         max_cached_result_bytes: Some(0),
