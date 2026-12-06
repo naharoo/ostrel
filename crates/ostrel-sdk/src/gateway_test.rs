@@ -234,7 +234,7 @@ fn only_a_status_a_later_attempt_may_pass_is_worth_trying_again() {
         transient,
         vec![
             (Code::Ok, false),
-            (Code::Cancelled, false),
+            (Code::Cancelled, true),
             (Code::Unknown, true),
             (Code::InvalidArgument, false),
             (Code::DeadlineExceeded, true),
