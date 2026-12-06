@@ -14,7 +14,7 @@ use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::{GRACE, until};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, receipt_number};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -617,7 +617,7 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let started_before = responders[2].count(&format!("started {notice}"));
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = bounded("the Final frame", GRACE, final_of(&mut call.stream)).await??;
 
     assert_eq!(started_before, 1, "the retry waits for its backoff");
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
