@@ -429,6 +429,8 @@ struct FakeState {
     /// The invocations each claim handed out, so a replay by claim id returns them again.
     claim_replays: BTreeMap<ClaimId, Vec<Invocation>>,
     admit_replies: VecDeque<AdmitReply>,
+    /// The gates the next `call` reads wait on, after they have read, one gate per read.
+    call_holds: VecDeque<Arc<AdmitGate>>,
     /// The membership a test set for an op, which `members` answers instead of the derived one.
     members: BTreeMap<OpId, Vec<GroupInfo>>,
     /// How many of the next calls of each method fail as never sent.
@@ -494,6 +496,14 @@ impl FakeBackend {
     /// The next `admit` calls are answered by `replies`, in order; later calls behave normally.
     pub(crate) fn script_admits(&self, replies: impl IntoIterator<Item = AdmitReply>) {
         self.state().admit_replies.extend(replies);
+    }
+
+    /// The next `call` read answers what it read, but only once the returned gate is released, so a test can
+    /// change the Backend between the read and its answer.
+    pub(crate) fn hold_next_call_read(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state().call_holds.push_back(Arc::clone(&gate));
+        gate
     }
 
     /// The next `calls` calls of `method` fail as never sent; later calls answer normally.
@@ -2569,10 +2579,17 @@ impl Backend for FakeBackend {
         if failing(&mut self.state(), FailingMethod::Call) {
             return scripted(|source| BackendError::NotExecuted { source });
         }
-        if self.state().lost_records.contains(id) {
-            return Ok(None);
+        let read = if self.state().lost_records.contains(id) {
+            None
+        } else {
+            self.stored_record(id)
+        };
+        let hold = self.state().call_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
         }
-        Ok(self.stored_record(id))
+        Ok(read)
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {

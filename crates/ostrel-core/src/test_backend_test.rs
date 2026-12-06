@@ -371,6 +371,33 @@ async fn a_held_admission_answers_what_was_scripted_for_after_the_hold() {
 }
 
 #[tokio::test]
+async fn a_held_read_of_a_call_answers_what_it_read_before_the_hold() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = admitted_call();
+    backend.admit(call.clone()).await.unwrap();
+    let gate = backend.hold_next_call_read();
+
+    let (read, ()) = tokio::join!(backend.call(&call.call_id), async {
+        gate.entered().await;
+        backend
+            .cancel(
+                CallSelector::CallId(call.call_id),
+                CancelRequest {
+                    reason: "stop".to_owned(),
+                    by: "client".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        gate.release();
+    });
+    let after = backend.call(&call.call_id).await.unwrap().unwrap();
+
+    assert_eq!(read.unwrap().unwrap().state, CallState::Admitted);
+    assert_eq!(after.state, CallState::Completed);
+}
+
+#[tokio::test]
 async fn the_fake_refuses_a_call_id_another_call_was_admitted_for() {
     let backend = FakeBackend::new(backend_clock());
     let call = admitted_call();

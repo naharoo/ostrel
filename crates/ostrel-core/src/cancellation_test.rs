@@ -541,7 +541,7 @@ async fn cancelling_by_key_cancels_the_call_the_callers_own_scope_and_the_key_na
 }
 
 #[tokio::test]
-async fn cancelling_by_key_reads_the_record_and_the_call_before_it_cancels() {
+async fn cancelling_by_key_reads_the_record_and_the_call_and_cancels_the_call_it_read() {
     let fixture = CallFixture::admitted(CallSettings::default()).await;
     let call = keyed(&fixture).await;
 
@@ -561,10 +561,50 @@ async fn cancelling_by_key_reads_the_record_and_the_call_before_it_cancels() {
                 call_id: call.call_id
             },
             FakeCall::Cancel {
-                selector: key_selector(CALLING_SCOPE, KEY),
+                selector: CallSelector::CallId(call.call_id),
                 request: cancel_by_key_request(),
             },
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_key_that_moves_to_another_call_between_the_read_and_the_cancel_leaves_that_call_alone() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let authorised = keyed(&fixture).await;
+    let gate = fixture.backend.hold_next_call_read();
+
+    let party = calling_client();
+    let (answer, successor) = tokio::join!(
+        cancel_by_key_as(&fixture, &party, KEY),
+        async {
+            gate.entered().await;
+            fixture
+                .backend
+                .cancel(CallSelector::CallId(authorised.call_id), cancel_by_key_request())
+                .await
+                .unwrap();
+            let successor = NewCall {
+                dedup: Some(DedupSpec::of(CALLING_SCOPE, KEY, [2; 32])),
+                ..new_call(CallSettings::default(), fixture.clock.now())
+            };
+            fixture.backend.admit(successor.clone()).await.unwrap();
+            gate.release();
+            successor
+        }
+    );
+
+    let CancelResult::Finished { call_id, outcome, .. } = answer.unwrap() else {
+        panic!("the cancel finds the call it was authorised for finished");
+    };
+    assert_eq!(
+        (call_id, outcome.code()),
+        (authorised.call_id, OutcomeCode::Cancelled)
+    );
+    assert_eq!(
+        fixture.backend.state_of(&successor.call_id),
+        Some(CallState::Admitted),
+        "the call that holds the key now was never authorised and is untouched"
     );
 }
 
