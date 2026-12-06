@@ -701,3 +701,92 @@ async fn an_attempt_is_redelivered_until_the_instant_before_the_deadline_and_not
     );
     assert_eq!(resolved(&at), vec![lost(&at.attempt)]);
 }
+
+async fn assert_stopping_attempt_whose_lease_is_lost_ends_with_the_pending_outcome(
+    fixture: &CallFixture,
+    pending: Outcome,
+) {
+    assert_eq!(
+        fixture.backend.pending_outcome_of(&fixture.call_id),
+        Some(pending.clone())
+    );
+    fixture
+        .clock
+        .advance(PAST_THE_LEASE)
+        .expect("the test clock stays in range");
+    let entry = lease_of(fixture, 1);
+    fixture.backend.take_calls();
+
+    let ended = lease_lost(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the lost lease is handled");
+
+    assert_eq!(ended, AttemptLeaseEnded::Ended);
+    assert_eq!(resolved(fixture), vec![lost(&fixture.attempt)]);
+    assert_eq!(fixture.backend.outcome_of(&fixture.call_id), Some(pending));
+}
+
+#[tokio::test]
+async fn the_lost_lease_of_an_attempt_stopping_for_a_cancel_is_not_redelivered() {
+    let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+        at_least_once(2)(policy);
+        retrying(3, &[RetryOn::ResponderLost])(policy);
+    })
+    .await;
+    fixture
+        .backend
+        .cancel(
+            ostrel_backend::types::CallSelector::CallId(fixture.call_id),
+            ostrel_backend::types::CancelRequest {
+                reason: "caller gave up".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await
+        .expect("the call is cancelled");
+
+    assert_stopping_attempt_whose_lease_is_lost_ends_with_the_pending_outcome(
+        &fixture,
+        Outcome {
+            code: OutcomeCode::Cancelled.into(),
+            executed: Executed::Unknown.into(),
+            attempts: 1,
+            call_id: fixture.call_id.to_string(),
+            ..Outcome::default()
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_lost_lease_of_an_attempt_stopping_for_its_timeout_is_not_redelivered() {
+    let fixture = CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+        at_least_once(2)(policy);
+        policy.attempt_timeout_ms = Some(20_000);
+    })
+    .await;
+    fixture
+        .clock
+        .advance(Duration::from_secs(21))
+        .expect("the test clock stays in range");
+    let (timeout, _) = fixture
+        .attempt_entry(ExpiryKind::AttemptTimeout)
+        .expect("a claimed attempt of a call with an attempt timeout has an entry");
+    let stopped = stop_timed_out_attempt(&fixture.backend, &timeout, &fixture.attempt)
+        .await
+        .expect("the attempt timed out");
+    assert_eq!(stopped, TimedOutAttempt::Stopped);
+
+    assert_stopping_attempt_whose_lease_is_lost_ends_with_the_pending_outcome(
+        &fixture,
+        Outcome {
+            code: OutcomeCode::DeadlineExceeded.into(),
+            executed: Executed::Unknown.into(),
+            detail_code: "ATTEMPT_TIMEOUT".to_owned(),
+            attempts: 1,
+            call_id: fixture.call_id.to_string(),
+            ..Outcome::default()
+        },
+    )
+    .await;
+}
