@@ -368,9 +368,9 @@ async fn a_call_no_group_can_take_is_failed_until_the_instant_before_its_deadlin
 #[tokio::test]
 async fn a_call_no_group_can_take_at_or_after_its_deadline_is_left_to_the_deadline_handling() {
     for past_deadline in [Duration::ZERO, Duration::from_secs(1)] {
-        let (fixture, dispatched) = dispatched_without_a_group_after(|admitted| {
+        let (fixture, dispatched) = Box::pin(dispatched_without_a_group_after(|admitted| {
             micros_between(admitted.admitted_at, admitted.deadline) + past_deadline
-        })
+        }))
         .await;
 
         assert_eq!(dispatched, Dispatched::Stale, "{past_deadline:?} past it");
@@ -434,12 +434,12 @@ fn expiry_after(now: Ts, queued_for: Duration) -> Ts {
 async fn a_group_advertising_no_credit_is_given_the_claim_grace_shortened_to_stay_a_headroom_before_the_deadline()
  {
     for (remaining, queued_for) in [
-        (CLAIM_GRACE + HEADROOM, CLAIM_GRACE),
+        (Duration::from_secs(8), CLAIM_GRACE),
         (
-            CLAIM_GRACE + HEADROOM - ONE_MICROSECOND,
-            CLAIM_GRACE - ONE_MICROSECOND,
+            Duration::from_micros(7_999_999),
+            Duration::from_micros(4_999_999),
         ),
-        (CLAIM_GRACE, CLAIM_GRACE - HEADROOM),
+        (CLAIM_GRACE, Duration::from_secs(2)),
         (HEADROOM + ONE_MICROSECOND, ONE_MICROSECOND),
     ] {
         let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
@@ -1543,12 +1543,12 @@ mod retries {
     async fn a_retry_is_queued_for_the_claim_grace_shortened_to_stay_a_headroom_before_its_deadline()
      {
         for (remaining, queued_for) in [
-            (CLAIM_GRACE + SHORT_HEADROOM, CLAIM_GRACE),
+            (Duration::from_secs(7), CLAIM_GRACE),
             (
-                CLAIM_GRACE + SHORT_HEADROOM - ONE_MICROSECOND,
-                CLAIM_GRACE - ONE_MICROSECOND,
+                Duration::from_micros(6_999_999),
+                Duration::from_micros(4_999_999),
             ),
-            (CLAIM_GRACE, CLAIM_GRACE - SHORT_HEADROOM),
+            (CLAIM_GRACE, Duration::from_secs(3)),
             (SHORT_HEADROOM + ONE_MICROSECOND, ONE_MICROSECOND),
         ] {
             let (fixture, dispatched) = retry_dispatched_with_time_left(SHORT, 2, remaining).await;
