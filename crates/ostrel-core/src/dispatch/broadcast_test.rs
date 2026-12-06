@@ -1,0 +1,654 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    CallRecord, CollectRule, DispatchSpec, ExpiryKind, ExpirySubject, GroupInfo, Next, Resolve,
+    ResolveReason, ResolveTarget, Target,
+};
+use ostrel_backend::{Backend, Clock};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
+use ostrel_proto::ostrel::collect::Policy;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::{PolicySnapshot, policy_snapshot};
+use ostrel_proto::ostrel::{Delivery, Dispatch, RetryOn};
+
+use crate::dispatch::dispatchable_call::DispatchPlan;
+use crate::dispatch::{
+    DispatchableCall, Dispatched, Dispatcher, GroupDraw, NotDispatchable, PreClaimOutcome,
+    QueueExpiry, expire_unclaimed,
+};
+use crate::node_clock::NodeClock;
+use crate::test_backend::{FakeBackend, FakeCall};
+use crate::test_support::{
+    CREATE, CallSettings, ORDERS_CONTRACT, at_least_once, backend_clock, config, local_clock,
+    new_call, op, orders_revision, retrying, synced_revisions,
+};
+use ostrel_backend::types::ExpiryId;
+
+const CLAIM_GRACE_MICROS: i64 = 5_000_000;
+
+fn name(text: &str) -> GroupName {
+    text.parse().expect("the test group name is valid")
+}
+
+fn member(group: &str, live_registrations: u32) -> GroupInfo {
+    GroupInfo {
+        group: name(group),
+        live_registrations,
+        advertised_credits: 4,
+        running_attempts: 0,
+    }
+}
+
+fn collect(policy: Policy, quorum: u32) -> Option<policy_snapshot::Collect> {
+    Some(policy_snapshot::Collect {
+        policy: policy.into(),
+        quorum,
+    })
+}
+
+struct Fixture {
+    time: Arc<ostrel_backend::ManualClock>,
+    backend: FakeBackend,
+    clock: NodeClock,
+    call_id: CallId,
+}
+
+/// A Broadcast call the Backend admitted, with the policy `tweak` leaves it.
+async fn admitted(tweak: impl FnOnce(&mut PolicySnapshot)) -> Fixture {
+    let backend_time = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&backend_time));
+    backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+    synced_revisions(&backend).await;
+    let clock = NodeClock::sync(local_clock() as Arc<dyn Clock>, &backend)
+        .await
+        .expect("the fake Backend answers its time");
+    let mut call = new_call(CallSettings::default(), backend_time.now());
+    if let Some(policy) = call.record.policy.as_mut() {
+        policy.dispatch = Dispatch::Broadcast.into();
+        policy.collect = collect(Policy::All, 0);
+        tweak(policy);
+    }
+    let call_id = call.call_id;
+    backend
+        .admit(call)
+        .await
+        .expect("the test call is admitted");
+    backend.take_calls();
+    Fixture {
+        time: backend_time,
+        backend,
+        clock,
+        call_id,
+    }
+}
+
+impl Fixture {
+    fn dispatcher(&self) -> Dispatcher<'_> {
+        Dispatcher::new(
+            &self.backend,
+            &self.clock,
+            &config().housekeeping,
+            GroupDraw { below: &|_bound| 0 },
+        )
+    }
+
+    async fn record(&self) -> CallRecord {
+        self.backend
+            .call(&self.call_id)
+            .await
+            .expect("the fake Backend answers the record")
+            .expect("the test call has a record")
+    }
+
+    async fn call(&self) -> DispatchableCall {
+        DispatchableCall::of_record(self.call_id, &self.record().await)
+            .expect("the test call is dispatchable")
+    }
+
+    fn members(&self, groups: Vec<GroupInfo>) {
+        self.backend.set_members(&op(CREATE), groups);
+    }
+
+    async fn admitted_at(&self) -> i64 {
+        self.record().await.admitted_at.unix_micros()
+    }
+
+    fn dispatches(&self) -> Vec<DispatchSpec> {
+        self.backend
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                FakeCall::Dispatch { spec, .. } => Some(spec),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn resolves(&self) -> Vec<Resolve> {
+        self.backend
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                FakeCall::Resolve(resolve) => Some(resolve),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The Broadcast is dispatched to `eu` and `us`, and the queue of `eu` expires into a retry.
+    async fn with_eu_backing_off(&self) -> ExpiryId {
+        self.members(vec![member("eu", 1), member("us", 1)]);
+        self.dispatcher()
+            .dispatch(&self.call().await)
+            .await
+            .expect("the Broadcast is dispatched");
+        let retry_at = Ts::try_from(self.admitted_at().await + 60_000_000).expect("valid");
+        self.backend
+            .resolve(Resolve {
+                reason: ResolveReason::QueueExpired {
+                    outcome: Outcome {
+                        code: OutcomeCode::NoResponders.into(),
+                        ..Outcome::default()
+                    },
+                },
+                target: ResolveTarget::Attempt(attempt(self.call_id, "eu", 1)),
+                next: Next::RetryAt(retry_at),
+            })
+            .await
+            .expect("the queue expiry is applied");
+        self.backend.take_calls();
+        self.backend
+            .expiry_entry(
+                ExpiryKind::RetryDue,
+                &ExpirySubject::Branch {
+                    call_id: self.call_id,
+                    branch: Branch::Group(name("eu")),
+                },
+            )
+            .expect("the branch waits for its retry")
+            .0
+    }
+}
+
+fn attempt(call_id: CallId, group: &str, number: u32) -> AttemptRef {
+    AttemptRef {
+        call_id,
+        branch: Branch::Group(name(group)),
+        attempt: AttemptNumber::try_from(number).expect("not zero"),
+    }
+}
+
+fn no_responders() -> Outcome {
+    Outcome {
+        code: OutcomeCode::NoResponders.into(),
+        ..Outcome::default()
+    }
+}
+
+#[tokio::test]
+async fn a_broadcast_goes_to_every_group_with_a_live_registration_in_one_dispatch() {
+    let fixture = admitted(|_policy| {}).await;
+    fixture.members(vec![member("eu", 2), member("ap", 0), member("us", 1)]);
+
+    let dispatched = fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast is dispatched");
+
+    let queue_expires_at =
+        Ts::try_from(fixture.admitted_at().await + CLAIM_GRACE_MICROS).expect("valid");
+    assert_eq!(
+        dispatched,
+        Dispatched::Broadcast {
+            groups: vec![name("eu"), name("us")],
+            queue_expires_at,
+        }
+    );
+    assert_eq!(
+        fixture.dispatches(),
+        vec![DispatchSpec {
+            target: Target::Broadcast {
+                groups: vec![name("eu"), name("us")]
+            },
+            attempt: AttemptNumber::FIRST,
+            queue_expires_at,
+            avoid_session: None,
+            collect: Some(CollectRule::All),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn the_membership_of_a_broadcast_is_read_once_so_a_group_that_registers_later_is_not_added() {
+    let fixture = admitted(|_policy| {}).await;
+    fixture.backend.script_members([vec![member("eu", 1)]]);
+    fixture.members(vec![member("eu", 1), member("late", 1)]);
+
+    fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast is dispatched");
+
+    let calls = fixture.backend.take_calls();
+    let reads = calls
+        .iter()
+        .filter(|call| matches!(call, FakeCall::Members { .. }))
+        .count();
+    assert_eq!(reads, 1);
+    let sent: Vec<_> = calls
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Dispatch { spec, .. } => Some(spec.target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![Target::Broadcast {
+            groups: vec![name("eu")]
+        }]
+    );
+}
+
+#[tokio::test]
+async fn each_collect_policy_is_passed_to_the_backend_as_its_rule() {
+    for (policy, quorum, rule) in [
+        (Policy::All, 0, CollectRule::All),
+        (Policy::FirstOk, 0, CollectRule::FirstOk),
+        (
+            Policy::Quorum,
+            2,
+            CollectRule::Quorum(std::num::NonZeroU32::new(2).expect("two")),
+        ),
+    ] {
+        let fixture = admitted(|snapshot| snapshot.collect = collect(policy, quorum)).await;
+        fixture.members(vec![member("eu", 1), member("us", 1)]);
+
+        fixture
+            .dispatcher()
+            .dispatch(&fixture.call().await)
+            .await
+            .expect("the Broadcast is dispatched");
+
+        let rules: Vec<_> = fixture
+            .dispatches()
+            .into_iter()
+            .map(|spec| spec.collect)
+            .collect();
+        assert_eq!(rules, vec![Some(rule)], "{policy:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_broadcast_whose_record_names_no_usable_collect_rule_is_not_dispatchable() {
+    for broken in [
+        None,
+        collect(Policy::Unspecified, 0),
+        collect(Policy::Quorum, 0),
+    ] {
+        let fixture = admitted(|snapshot| snapshot.collect = broken).await;
+
+        let refused = DispatchableCall::of_record(fixture.call_id, &fixture.record().await);
+
+        assert_eq!(
+            refused,
+            Err(NotDispatchable::NoCollectRule {
+                call_id: fixture.call_id
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_broadcast_with_no_group_and_no_wait_ends_no_responders_and_never_retries() {
+    let fixture = admitted(retrying_no_responders).await;
+    fixture.members(vec![member("eu", 0)]);
+
+    let dispatched = fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast is dispatched");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        fixture.resolves(),
+        vec![Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders()
+            },
+            target: ResolveTarget::Unclaimed {
+                call_id: fixture.call_id,
+                attempt: AttemptNumber::FIRST
+            },
+            next: Next::Final,
+        }]
+    );
+}
+
+fn retrying_no_responders(policy: &mut PolicySnapshot) {
+    retrying(3, &[RetryOn::NoResponders])(policy);
+}
+
+#[tokio::test]
+async fn a_broadcast_with_no_group_waits_for_a_responder_whichever_its_delivery() {
+    for delivery in [Delivery::AtMostOnce, Delivery::AtLeastOnce] {
+        let fixture = admitted(|policy| {
+            at_least_once(1)(policy);
+            policy.delivery = delivery.into();
+            policy.wait_for_responder_ms = 10_000;
+        })
+        .await;
+        fixture.members(Vec::new());
+
+        let dispatched = fixture
+            .dispatcher()
+            .dispatch(&fixture.call().await)
+            .await
+            .expect("the Broadcast is dispatched");
+
+        let until = Ts::try_from(fixture.admitted_at().await + 10_000_000).expect("valid");
+        assert_eq!(dispatched, Dispatched::Waiting { until }, "{delivery:?}");
+        let sent = fixture.backend.take_calls();
+        assert!(
+            sent.iter()
+                .any(|call| matches!(call, FakeCall::Wait { until: at, .. } if *at == until)),
+            "{delivery:?}: {sent:?}"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|call| matches!(call, FakeCall::Dispatch { .. })),
+            "{delivery:?}: a Broadcast is never queued unassigned"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_broadcast_is_dispatched_once_a_group_registers() {
+    let fixture = admitted(|policy| policy.wait_for_responder_ms = 10_000).await;
+    fixture.members(Vec::new());
+    fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast waits");
+    fixture.backend.take_calls();
+    fixture.members(vec![member("eu", 1)]);
+    let entry = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(fixture.call_id))
+        .expect("a waiting call has a Wait entry")
+        .0;
+
+    let dispatched = fixture
+        .dispatcher()
+        .wait_due(&entry, fixture.call_id)
+        .await
+        .expect("the wait is handled");
+
+    assert!(
+        matches!(dispatched, Dispatched::Broadcast { .. }),
+        "{dispatched:?}"
+    );
+    assert_eq!(
+        fixture
+            .dispatches()
+            .into_iter()
+            .map(|spec| spec.target)
+            .collect::<Vec<_>>(),
+        vec![Target::Broadcast {
+            groups: vec![name("eu")]
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_broadcast_whose_wait_is_over_with_no_group_ends_no_responders_and_never_retries() {
+    let fixture = admitted(|policy| {
+        retrying_no_responders(policy);
+        policy.wait_for_responder_ms = 10_000;
+    })
+    .await;
+    fixture.members(Vec::new());
+    fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast waits");
+    fixture.backend.take_calls();
+    let entry = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(fixture.call_id))
+        .expect("a waiting call has a Wait entry")
+        .0;
+    fixture
+        .time
+        .advance(Duration::from_secs(10))
+        .expect("the test instant is valid");
+
+    let dispatched = fixture
+        .dispatcher()
+        .wait_due(&entry, fixture.call_id)
+        .await
+        .expect("the wait is handled");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        fixture.resolves(),
+        vec![Resolve {
+            reason: ResolveReason::WaitExpired,
+            target: ResolveTarget::Call(fixture.call_id),
+            next: Next::Final,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_branch_that_backed_off_is_dispatched_again_to_its_own_group_alone() {
+    let fixture = admitted(retrying_no_responders).await;
+    let entry = fixture.with_eu_backing_off().await;
+
+    let dispatched = fixture
+        .dispatcher()
+        .retry_due(&entry, fixture.call_id, &Branch::Group(name("eu")))
+        .await
+        .expect("the retry is dispatched");
+
+    let queue_expires_at =
+        Ts::try_from(fixture.admitted_at().await + CLAIM_GRACE_MICROS).expect("valid");
+    assert_eq!(
+        dispatched,
+        Dispatched::Queued {
+            group: name("eu"),
+            queue_expires_at
+        }
+    );
+    assert_eq!(
+        fixture.dispatches(),
+        vec![DispatchSpec {
+            target: Target::Group {
+                branch: Branch::Group(name("eu")),
+                group: name("eu")
+            },
+            attempt: AttemptNumber::try_from(2).expect("two"),
+            queue_expires_at,
+            avoid_session: None,
+            collect: None,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn the_retry_of_a_branch_never_goes_to_another_group_whatever_room_it_has() {
+    let fixture = admitted(retrying_no_responders).await;
+    let entry = fixture.with_eu_backing_off().await;
+    fixture.members(vec![member("eu", 0), member("us", 3)]);
+
+    let dispatched = fixture
+        .dispatcher()
+        .retry_due(&entry, fixture.call_id, &Branch::Group(name("eu")))
+        .await
+        .expect("the retry is handled");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Retried(PreClaimOutcome::NoResponders)
+    );
+    let resolves = fixture.resolves();
+    assert_eq!(resolves.len(), 1, "{resolves:?}");
+    assert_eq!(
+        (resolves[0].reason.clone(), resolves[0].target.clone()),
+        (
+            ResolveReason::Fail {
+                outcome: no_responders()
+            },
+            ResolveTarget::Branch {
+                call_id: fixture.call_id,
+                branch: Branch::Group(name("eu"))
+            }
+        )
+    );
+    assert!(matches!(resolves[0].next, Next::RetryAt(_)));
+}
+
+#[tokio::test]
+async fn the_retry_of_a_branch_with_no_retries_left_ends_that_branch_alone() {
+    let fixture = admitted(|policy| retrying(2, &[RetryOn::NoResponders])(policy)).await;
+    let entry = fixture.with_eu_backing_off().await;
+    fixture.members(vec![member("eu", 0)]);
+
+    let dispatched = fixture
+        .dispatcher()
+        .retry_due(&entry, fixture.call_id, &Branch::Group(name("eu")))
+        .await
+        .expect("the retry is handled");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        fixture.resolves(),
+        vec![Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders()
+            },
+            target: ResolveTarget::Branch {
+                call_id: fixture.call_id,
+                branch: Branch::Group(name("eu"))
+            },
+            next: Next::Final,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn the_retry_entry_of_a_branch_that_does_not_back_off_is_stale_and_acknowledged() {
+    let fixture = admitted(retrying_no_responders).await;
+    let entry = fixture.with_eu_backing_off().await;
+
+    let dispatched = fixture
+        .dispatcher()
+        .retry_due(&entry, fixture.call_id, &Branch::Group(name("us")))
+        .await
+        .expect("the retry is handled");
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert!(fixture.dispatches().is_empty());
+}
+
+#[tokio::test]
+async fn the_unicast_retry_is_dispatched_as_before() {
+    let fixture = admitted(|policy| {
+        policy.dispatch = Dispatch::Unicast.into();
+        policy.collect = None;
+    })
+    .await;
+
+    let record = fixture.record().await;
+    let call = DispatchableCall::of_branch(fixture.call_id, &record, &Branch::Unicast)
+        .expect("a unicast call has its unicast branch");
+
+    assert_eq!(call.plan(), &DispatchPlan::Unicast);
+    let unknown = DispatchableCall::of_branch(fixture.call_id, &record, &Branch::Group(name("eu")));
+    assert_eq!(
+        unknown,
+        Err(NotDispatchable::NoSuchBranch {
+            call_id: fixture.call_id,
+            branch: Branch::Group(name("eu"))
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_branch_names_its_group_as_the_group_it_is_pinned_to() {
+    let fixture = admitted(retrying_no_responders).await;
+    fixture.with_eu_backing_off().await;
+
+    let call = DispatchableCall::of_branch(
+        fixture.call_id,
+        &fixture.record().await,
+        &Branch::Group(name("eu")),
+    )
+    .expect("the branch is dispatchable");
+
+    assert_eq!(call.plan(), &DispatchPlan::Branch(name("eu")));
+    assert_eq!(call.attempt(), AttemptNumber::try_from(2).expect("two"));
+    assert!(!call.waits());
+}
+
+#[tokio::test]
+async fn the_branch_of_a_broadcast_that_nobody_claimed_is_overloaded_only_while_its_own_group_has_a_registration()
+ {
+    let members = [member("eu", 0), member("us", 2)];
+
+    let outcome = PreClaimOutcome::unclaimed(&members, Some(&name("eu")));
+
+    assert_eq!(outcome, PreClaimOutcome::NoResponders);
+    assert_eq!(
+        PreClaimOutcome::unclaimed(&members, None),
+        PreClaimOutcome::Overloaded
+    );
+}
+
+#[tokio::test]
+async fn the_queue_expiry_of_a_branch_looks_only_at_the_group_of_that_branch() {
+    let fixture = admitted(|policy| {
+        retrying(1, &[RetryOn::NoResponders])(policy);
+    })
+    .await;
+    fixture.members(vec![member("eu", 1), member("us", 1)]);
+    fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast is dispatched");
+    fixture.backend.take_calls();
+    fixture.members(vec![member("eu", 0), member("us", 2)]);
+    let queued = AttemptRef {
+        call_id: fixture.call_id,
+        branch: Branch::Group(name("eu")),
+        attempt: AttemptNumber::FIRST,
+    };
+    let entry = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(queued.clone()))
+        .expect("the branch has a Queue entry")
+        .0;
+
+    let expired = expire_unclaimed(&fixture.backend, &entry, &queued)
+        .await
+        .expect("the expiry is handled");
+
+    assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::NoResponders));
+}

@@ -1,6 +1,7 @@
 //! The dispatch of a call: the group its invocation goes to, the queue it waits in, and how its attempt ends
 //! when no responder can take it.
 
+mod broadcast;
 pub mod dispatchable_call;
 pub mod group_selection;
 pub mod pre_claim;
