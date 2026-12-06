@@ -56,20 +56,17 @@ impl AdmitRetryOn {
     }
 }
 
-/// How many times a call may be admitted, how long they may take together, and which failures go on until
-/// the deadline.
+/// How many times a call may be admitted, and which failures go on until the deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdmitRetryBudget {
     tries: NonZeroU32,
-    within: Duration,
     retry_on: AdmitRetryOn,
 }
 
 impl AdmitRetryBudget {
-    pub fn new(tries: NonZeroU32, within: Duration) -> Self {
+    pub fn new(tries: NonZeroU32) -> Self {
         Self {
             tries,
-            within,
             retry_on: AdmitRetryOn::NONE,
         }
     }
@@ -134,13 +131,12 @@ where
     F: Fn(NewCall) -> Attempt,
     Attempt: Future<Output = Result<Admission, BackendError>>,
 {
-    let window = budget.within.min(until_deadline);
     let started = Instant::now();
     let mut tries = 0_u32;
     let mut failed_tries = 0_u32;
     let mut every_try_proved_not_executed = true;
     loop {
-        let remaining = window.saturating_sub(started.elapsed());
+        let remaining = until_deadline.saturating_sub(started.elapsed());
         tries = tries.saturating_add(1);
         let delay = match tokio::time::timeout(remaining, attempt(call.clone())).await {
             Ok(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
@@ -161,7 +157,7 @@ where
             }
             Ok(Ok(Admission::Throttled { quota, retry_after })) => {
                 let wait = backoff(&call.call_id, tries).max(retry_after);
-                let waited_out = window.saturating_sub(started.elapsed());
+                let waited_out = until_deadline.saturating_sub(started.elapsed());
                 if !budget.retry_on.throttled || wait >= waited_out {
                     return Err(AdmitFailure::Throttled { quota, retry_after });
                 }
@@ -186,7 +182,7 @@ where
                     break;
                 }
                 let wait = backoff(&call.call_id, tries);
-                if wait >= window.saturating_sub(started.elapsed()) {
+                if wait >= until_deadline.saturating_sub(started.elapsed()) {
                     break;
                 }
                 wait

@@ -15,7 +15,7 @@ use crate::test_support::{backend_clock, op};
 const WITHIN: Duration = Duration::from_secs(6);
 
 fn budget() -> AdmitRetryBudget {
-    AdmitRetryBudget::new(NonZeroU32::new(3).unwrap(), WITHIN)
+    AdmitRetryBudget::new(NonZeroU32::new(3).unwrap())
 }
 
 fn new_call() -> NewCall {
@@ -218,7 +218,7 @@ async fn a_budget_of_one_try_never_retries() {
     let backend = FakeBackend::new(backend_clock());
     backend.script_admits(vec![AdmitReply::NotExecuted; 3]);
     let call = new_call();
-    let one_try = AdmitRetryBudget::new(NonZeroU32::MIN, WITHIN);
+    let one_try = AdmitRetryBudget::new(NonZeroU32::MIN);
 
     let admitted = admit_with_retries(&backend, &call, one_try, WITHIN).await;
 
