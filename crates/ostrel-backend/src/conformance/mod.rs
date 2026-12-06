@@ -43,6 +43,7 @@ mod results;
 mod retrying;
 mod samples;
 mod scenarios;
+mod stale_continuations;
 mod superseding;
 mod waiting;
 
@@ -268,6 +269,7 @@ pub use retrying::{
     f90_a_redelivered_invocation_stays_claimable_until_the_deadline,
     f104_redeliveries_do_not_consume_max_attempts,
 };
+pub use stale_continuations::f190_a_continuation_decided_on_a_stale_read_ends_the_attempt_alone;
 pub use superseding::{
     f35_a_late_completion_of_an_older_attempt_wins_if_it_is_first,
     f77_a_non_current_attempts_failure_cancel_or_retryable_error_does_not_end_the_call,
@@ -493,6 +495,7 @@ macro_rules! run_conformance {
             f187_an_attempt_stopped_for_a_retry_and_a_retry_before_a_claim_publish_their_changes,
             f188_waiting_and_the_unassigned_queue_publish_the_changes_they_make,
             f189_a_broadcast_publishes_its_dispatch_its_decision_and_the_cancel_of_its_branches,
+            f190_a_continuation_decided_on_a_stale_read_ends_the_attempt_alone,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
