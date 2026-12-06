@@ -1,6 +1,6 @@
 # 0121. A node's local quota bookkeeping is bounded work beside an admission, and a call's timeout is whole milliseconds
 
-- Status: Accepted
+- Status: Accepted. Amends [0117](0117-quotas-are-the-clusters-and-the-ops-own-held-exactly-by-the-backend-or-for-their-share-by-each-node.md) in how a node's local quota bookkeeping is bounded
 - Date: 2026-12-06
 
 ## Context

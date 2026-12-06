@@ -1,6 +1,6 @@
 # 0120. A Broadcast goes to every group with a live registration, is read as finished once decided, and is served
 
-- Status: Accepted. Amends [0108](0108-a-broadcast-is-a-call-of-branches-each-a-unicast-call-and-the-backend-counts-its-collect-policy.md)
+- Status: Accepted. Amends [0108](0108-a-broadcast-is-a-call-of-branches-each-a-unicast-call-and-the-backend-counts-its-collect-policy.md). Amended by [0119](0119-an-advertised-zero-of-credits-queues-an-attempt-for-the-claim-grace-and-selection-weighs-a-groups-room.md) in a Broadcast's queue expiry
 - Date: 2026-12-06
 
 ## Context
@@ -11,7 +11,7 @@
 
 **Which groups.** A Broadcast goes to every group with at least one live registration, in the order `members` gives, ignoring a group's room and credits: a branch of a group with no free credit queues like any other invocation. The snapshot is taken once, at dispatch; a group that registers later is not added.
 
-**One queue expiry per dispatch.** Every branch of a Broadcast gets the same `queue_expires_at`: the later of the end of the wait and a claim grace from now, so a branch that no responder claims ends `OVERLOADED` or `NO_RESPONDERS` on its own, as a unicast call does.
+**One queue expiry per dispatch.** Every branch of a Broadcast gets the same `queue_expires_at`: the later of the end of the wait and a claim grace from now, shortened to stay a headroom before the deadline where a group it goes to advertises no credits ([0119](0119-an-advertised-zero-of-credits-queues-an-attempt-for-the-claim-grace-and-selection-weighs-a-groups-room.md)), so a branch that no responder claims ends `OVERLOADED` or `NO_RESPONDERS` on its own, as a unicast call does.
 
 **No group.** A Broadcast with no group, with or after a wait, ends its attempt `NO_RESPONDERS`, executed `NO`, with no branch, and the retry rule of the call's policy applies to that outcome as to every pre-claim outcome of a call: a retry backs the Broadcast off as one call, with its own attempt and retries, which its record shows as its one Unicast branch until it is dispatched. The retry takes the membership snapshot again, never waits again, and the retry budget and the headroom before the deadline end it `NO_RESPONDERS`. A Broadcast dispatched with any group has branches, which retry each alone. The wait of a Broadcast is the Backend's.
 

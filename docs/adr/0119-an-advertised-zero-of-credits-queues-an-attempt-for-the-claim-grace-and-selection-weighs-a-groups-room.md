@@ -1,6 +1,6 @@
 # 0119. An advertised zero of credits queues an attempt for the claim grace, and selection weighs a group's room
 
-- Status: Accepted
+- Status: Accepted. Amends [0115](0115-a-call-waits-for-a-responder-where-the-dispatch-finds-no-group-and-a-registration-dispatches-what-waits-for-its-op.md) (a selected group without credits), [0117](0117-quotas-are-the-clusters-and-the-ops-own-held-exactly-by-the-backend-or-for-their-share-by-each-node.md) (the retry that ended `OVERLOADED` on a zero) and [0120](0120-a-broadcast-goes-to-every-group-with-a-live-registration-is-read-as-finished-once-decided-and-is-served.md) (a Broadcast's queue expiry)
 - Date: 2026-12-06
 
 ## Context
