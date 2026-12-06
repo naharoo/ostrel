@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use ostrel_backend::types::Next;
-use ostrel_proto::identifiers::{AttemptNumber, Ts};
+use ostrel_backend::types::{BranchRecord, CallRecord, Next};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_proto::ostrel::{Delivery, RetryOn};
 
@@ -45,6 +45,7 @@ async fn a_failure_the_policy_retries_is_retried_after_the_first_backoff() {
 
     let next = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
@@ -65,12 +66,14 @@ async fn a_failure_the_policy_does_not_list_is_final() {
 
     let listed = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::NoResponders),
         now,
     );
     let not_listed = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
@@ -97,12 +100,14 @@ async fn a_policy_that_allows_one_attempt_never_retries() {
 
     let one = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
     );
     let two = next_after(
         &two_attempts.record().await,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
@@ -119,6 +124,7 @@ async fn a_call_with_no_retry_policy_is_final() {
 
     let next = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         fixture.clock.now(),
@@ -138,6 +144,7 @@ async fn an_attempt_that_may_have_run_is_not_retried_for_an_at_most_once_call() 
 
     let next = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderLost),
         fixture.clock.now(),
@@ -158,6 +165,7 @@ async fn an_attempt_that_may_have_run_is_retried_for_an_at_least_once_call() {
 
     let next = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderLost),
         now,
@@ -177,12 +185,14 @@ async fn an_attempt_that_is_no_longer_the_current_one_is_never_retried() {
 
     let of_current = next_after(
         &current,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
     );
     let of_stale = next_after(
         &moved_on,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
@@ -202,12 +212,14 @@ async fn a_call_that_already_has_a_pending_outcome_is_not_retried() {
 
     let free = next_after(
         &without,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
     );
     let pending = next_after(
         &with_pending,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
@@ -229,6 +241,7 @@ async fn a_call_with_a_cancel_is_not_retried() {
 
     let next = next_after(
         &cancelled,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         fixture.clock.now(),
@@ -251,12 +264,14 @@ async fn a_retry_that_could_not_finish_before_the_deadline_is_not_made() {
 
     let too_late = next_after(
         &short.record().await,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         short.clock.now(),
     );
     let in_time = next_after(
         &long.record().await,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         long.clock.now(),
@@ -279,6 +294,7 @@ async fn the_retries_already_scheduled_are_the_budget_and_the_backoff_grows_with
 
     let second = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
@@ -286,6 +302,7 @@ async fn the_retries_already_scheduled_are_the_budget_and_the_backoff_grows_with
     record.branches[0].retries = 2;
     let third = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         now,
@@ -323,7 +340,7 @@ async fn an_attempt_timeout_the_policy_retries_stops_the_attempt_and_schedules_t
     let record = fixture.record().await;
     let now = fixture.clock.now();
 
-    let next = next_after(&record, AttemptNumber::FIRST, &attempt_timeout(), now);
+    let next = next_after(&record, &Branch::Unicast, AttemptNumber::FIRST, &attempt_timeout(), now);
 
     assert_eq!(next, Next::StopAndRetryAt(one_second_after(now)));
 }
@@ -336,6 +353,7 @@ async fn an_attempt_timeout_of_an_at_most_once_call_stops_the_attempt_and_is_nev
 
     let next = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
@@ -355,6 +373,7 @@ async fn an_attempt_timeout_the_policy_does_not_list_stops_the_attempt_with_the_
 
     let next = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
@@ -371,6 +390,7 @@ async fn an_attempt_timeout_of_a_call_with_no_retry_policy_stops_the_attempt_wit
 
     let next = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
@@ -387,6 +407,7 @@ async fn an_attempt_timeout_after_the_last_attempt_stops_the_attempt_with_the_ti
 
     let next = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
@@ -410,12 +431,14 @@ async fn an_attempt_timeout_whose_retry_could_not_finish_before_the_deadline_is_
 
     let next = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
     );
     let with_room = next_after(
         &roomy.record().await,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &attempt_timeout(),
         roomy.clock.now(),
@@ -439,12 +462,14 @@ async fn the_attempt_timeout_of_the_policy_is_the_time_a_retry_must_leave_before
 
     let tenth = next_after(
         &leaves_a_tenth.record().await,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         leaves_a_tenth.clock.now(),
     );
     let whole = next_after(
         &leaves_the_whole_timeout.record().await,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::ResponderFailed),
         leaves_the_whole_timeout.clock.now(),
@@ -465,8 +490,8 @@ async fn an_attempt_timeout_of_an_attempt_that_is_no_longer_the_current_one_is_n
     record.branches[0].current_attempt = AttemptNumber::try_from(2).expect("attempt 2 is a number");
     let now = fixture.clock.now();
 
-    let of_current = next_after(&current, AttemptNumber::FIRST, &attempt_timeout(), now);
-    let next = next_after(&record, AttemptNumber::FIRST, &attempt_timeout(), now);
+    let of_current = next_after(&current, &Branch::Unicast, AttemptNumber::FIRST, &attempt_timeout(), now);
+    let next = next_after(&record, &Branch::Unicast, AttemptNumber::FIRST, &attempt_timeout(), now);
 
     assert_eq!(of_current, Next::StopAndRetryAt(one_second_after(now)));
     assert_eq!(next, stops_with(attempt_timeout()));
@@ -486,6 +511,7 @@ async fn an_attempt_timeout_of_a_call_that_has_a_pending_outcome_or_a_cancel_is_
 
     let free = next_after(
         &fixture.record().await,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &attempt_timeout(),
         fixture.clock.now(),
@@ -498,6 +524,7 @@ async fn an_attempt_timeout_of_a_call_that_has_a_pending_outcome_or_a_cancel_is_
     for record in [pending, cancelled] {
         let next = next_after(
             &record,
+            &Branch::Unicast,
             AttemptNumber::FIRST,
             &attempt_timeout(),
             fixture.clock.now(),
@@ -514,6 +541,7 @@ async fn a_deadline_exceeded_that_is_not_an_attempt_timeout_is_not_retried_as_on
 
     let next = next_after(
         &record,
+        &Branch::Unicast,
         AttemptNumber::FIRST,
         &failed(OutcomeCode::DeadlineExceeded),
         fixture.clock.now(),
@@ -537,4 +565,143 @@ async fn only_a_policy_that_allows_a_second_attempt_allows_retries() {
 
     assert_eq!(allowed, [false, false, true]);
     assert!(!allows_retries(&without_a_rule.record().await));
+}
+
+fn two_branches(record: &mut CallRecord) {
+    let template = record.branches[0].clone();
+    record.branches = ["east", "west"]
+        .into_iter()
+        .map(|name| BranchRecord {
+            branch: Branch::Group(name.parse().expect("the test group name is valid")),
+            ..template.clone()
+        })
+        .collect();
+}
+
+fn group_branch(name: &str) -> Branch {
+    Branch::Group(name.parse().expect("the test group name is valid"))
+}
+
+#[tokio::test]
+async fn a_branch_is_retried_by_its_own_budget_and_never_by_another_branchs() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let mut record = fixture.record().await;
+    two_branches(&mut record);
+    record.branches[0].retries = 2;
+    let now = fixture.clock.now();
+
+    let spent = next_after(
+        &record,
+        &group_branch("east"),
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        now,
+    );
+    let fresh = next_after(
+        &record,
+        &group_branch("west"),
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        now,
+    );
+
+    assert_eq!(spent, Next::Final, "east used its two retries");
+    assert_eq!(fresh, Next::RetryAt(one_second_after(now)));
+}
+
+#[tokio::test]
+async fn a_branch_that_has_moved_on_to_another_attempt_is_not_retried_for_the_old_one() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let mut record = fixture.record().await;
+    two_branches(&mut record);
+    record.branches[0].current_attempt = AttemptNumber::try_from(2).expect("attempt 2 is a number");
+    let now = fixture.clock.now();
+
+    let moved_on = next_after(
+        &record,
+        &group_branch("east"),
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        now,
+    );
+    let current = next_after(
+        &record,
+        &group_branch("west"),
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        now,
+    );
+
+    assert_eq!(moved_on, Next::Final);
+    assert_eq!(current, Next::RetryAt(one_second_after(now)));
+}
+
+#[tokio::test]
+async fn a_pending_outcome_of_one_branch_does_not_stop_another_branch_retrying() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let mut record = fixture.record().await;
+    two_branches(&mut record);
+    record.branches[0].pending_outcome = Some(failed(OutcomeCode::Cancelled));
+    let now = fixture.clock.now();
+
+    let pending = next_after(
+        &record,
+        &group_branch("east"),
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        now,
+    );
+    let free = next_after(
+        &record,
+        &group_branch("west"),
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        now,
+    );
+
+    assert_eq!(pending, Next::Final);
+    assert_eq!(free, Next::RetryAt(one_second_after(now)));
+}
+
+#[tokio::test]
+async fn an_attempt_timeout_of_a_branch_stops_it_with_the_retry_scheduled_beside_it() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_attempt_timeouts).await;
+    let mut record = fixture.record().await;
+    two_branches(&mut record);
+    let now = fixture.clock.now();
+
+    let next = next_after(
+        &record,
+        &group_branch("west"),
+        AttemptNumber::FIRST,
+        &attempt_timeout(),
+        now,
+    );
+
+    assert_eq!(next, Next::StopAndRetryAt(one_second_after(now)));
+}
+
+#[tokio::test]
+async fn a_branch_the_record_does_not_hold_is_never_retried() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let mut record = fixture.record().await;
+    two_branches(&mut record);
+
+    let unicast = next_after(
+        &record,
+        &Branch::Unicast,
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        fixture.clock.now(),
+    );
+    let other = next_after(
+        &record,
+        &group_branch("north"),
+        AttemptNumber::FIRST,
+        &failed(OutcomeCode::ResponderFailed),
+        fixture.clock.now(),
+    );
+
+    assert_eq!(unicast, Next::Final);
+    assert_eq!(other, Next::Final);
 }
