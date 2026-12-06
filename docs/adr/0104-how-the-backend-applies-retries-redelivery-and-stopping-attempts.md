@@ -1,6 +1,6 @@
 # 0104. How the Backend applies retries, redelivery and stopping attempts
 
-- Status: Accepted
+- Status: Accepted. Amended by [0116](0116-a-failure-of-an-unclaimed-attempt-names-the-attempt-it-is-for-and-the-backend-applies-it-once-before-the-deadline.md)
 - Date: 2026-12-05
 
 ## Context

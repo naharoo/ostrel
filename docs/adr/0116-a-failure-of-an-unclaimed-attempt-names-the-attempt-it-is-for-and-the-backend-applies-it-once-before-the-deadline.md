@@ -1,0 +1,25 @@
+# 0116. A failure of an unclaimed attempt names the attempt it is for, and the Backend applies it once, before the deadline
+
+- Status: Accepted
+- Date: 2026-12-06
+
+## Context
+
+The core ends an attempt nobody claimed with `resolve` of `Fail` (no usable group, `OVERLOADED`), and the retry rule of the call's policy may turn it into a `RetryAt`. The core reads the call and then sends, so two parties (the admitting node and the `Dispatch` watchdog, two reapers of one `RetryDue`, a replayed `admit`) can both read before either sends. [ADR 0104](0104-how-the-backend-applies-retries-redelivery-and-stopping-attempts.md) made the call's state the only precondition of a `Fail` of a call, so the second one still got through: two `RetryAt` counted one retry twice, a `Final` ended a call another party had just backed off, and a wait could end `NO_RESPONDERS` at or past the deadline, where [§11.5](../spec/11-call-lifecycle.md) lets only the deadline handling decide. The first fix was a re-read in the core, which narrows the window and does not close it.
+
+## Decision
+
+- **The port names the attempt.** `ResolveTarget::Unclaimed { call_id, attempt }` is the target of the `Fail` of an attempt no responder has claimed; `attempt` is the call's `current_attempt` as the failing party read it. `Fail` of a call as a whole (`ResolveTarget::Call`) remains only for a call with a live attempt, where it becomes the pending outcome and stops the attempt.
+- **Each adapter applies it inside the transition, or answers `Stale`**, when the call is not `ADMITTED`, `WAITING` or `BACKOFF` (a `QUEUED` call leaves its queue by its queue expiry), when the attempt is not the call's current one, or when Backend time is at or past the deadline. Of two failers of one attempt the second is `Stale`: one retry is counted and the `RetryDue` entry is not moved. A `Fail` of a call as a whole, or of the unicast branch, with no live attempt is `Stale` too, so nothing ends an unclaimed call unguarded. Conformance F191 to F194 pin each, memory then Redis (`fail_unclaimed` in the `resolve` script).
+- **The core sends it only before the deadline** and no longer re-reads the record to guard: the record is read where the retry decision needs it, and a call whose policy never retries costs no read. The fake Backend enforces the same rules.
+- **A node of the version before this one** sends `fail_call` for a pre-claim failure. The script answers it `Stale`, the dispatch is reported as nothing changed, and the call ends through its `Dispatch` watchdog's next pass on a node of the new version or, at the latest, through its deadline: no delivery is lost and no call is ended twice. A rolling deploy therefore finishes the calls it has in flight late, never wrongly. The stored layout does not change, so `LAYOUT_VERSION` stays 1.
+
+This amends [ADR 0104](0104-how-the-backend-applies-retries-redelivery-and-stopping-attempts.md): the "state is the only precondition" sentence and the `Fail` of a call row of its table hold for `QueueExpired` and `WaitExpired`, and for a `Fail` that names its attempt as above; `QUEUED` through `Fail` is no longer an exception to a retry being `Stale`, it is `Stale` for a `Final` too.
+
+## Consequences
+
+The window between the read and the `resolve` is closed for a pre-claim failure, and the row that recorded it is gone. A `Fail` that is `Stale` is silent: the party that sent it reports `Dispatched::Stale` and the call's real owner proceeds. `ResolveTarget` has a variant more, which every adapter, the metered wrapper and the fake match.
+
+## Alternatives considered
+
+Keeping the guard in the core only, and recording the window: rejected, since two parties can still both pass it. Giving `ResolveTarget::Call` an optional attempt: rejected, as `Deadline` and `WaitExpired` also use it and take none.

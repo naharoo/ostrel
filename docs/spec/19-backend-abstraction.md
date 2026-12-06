@@ -122,6 +122,9 @@ pub trait Backend: Send + Sync + 'static {
         // node/reaper-produced outcomes, each with core-computed Next:
         // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, WaitExpired, Deadline,
         //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, Fail{outcome}}
+        //   Fail of an attempt no responder has claimed targets the call and the attempt number the failing party read
+        //   (ResolveTarget::Unclaimed): applied only to the current attempt of an ADMITTED, WAITING or BACKOFF call while
+        //   Backend time is before its deadline, otherwise Stale (ADR 0116)
         //   WaitExpired targets a call and takes Next::Final: once Backend time has reached its `wait_until` and is
         //   before its deadline, a WAITING call completes NO_RESPONDERS, executed NO; otherwise Stale
         //   QueueExpired carries the core's OVERLOADED or NO_RESPONDERS (§11.5 step 4), so `next` can depend on it
