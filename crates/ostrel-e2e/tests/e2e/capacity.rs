@@ -23,11 +23,12 @@ use ostrel_sdk::{CallHandle, Client};
 
 use crate::session::{
     Answer, Session, billing_registration, grant_credits, heartbeat_acked, heartbeat_reporting,
-    next_frame, open, open_resuming, open_resuming_attempts, refusal, register, result_frame,
+    next_frame, open, open_resuming, open_resuming_attempts, order_result_frame,
+    orders_registration, refusal, register, result_frame,
 };
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, invoice_of, issue_call, options,
-    outcome_of, recorded, retry_policy, triple, watching_reapers,
+    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, create_call, invoice_of, issue_call,
+    options, outcome_of, recorded, retry_policy, triple, watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -261,6 +262,67 @@ async fn a_call_queued_in_a_group_whose_responders_are_gone_ends_no_responders_t
         "the group the invocation waits in has no registration, and the one that has some can never take it"
     );
     assert_eq!(outcome.attempts, 1);
+    Ok(())
+}
+
+/// A Session with one registration of `Orders/Create` in `group`, given no credit.
+async fn orders_session(
+    cluster: &Cluster,
+    group: &str,
+) -> Result<(Session, String), Box<dyn Error>> {
+    let (mut session, _welcome) =
+        crate::session::open_with_welcome(&cluster.raw_client(0).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, orders_registration("raw", group)).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    heartbeat_acked(&mut session).await?;
+    Ok((session, registered.reg_id))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_responders_and_served_by_the_other_group()
+-> Test {
+    let mut options = waiting_for_a_credit()?;
+    options.extra.options.retry = Some(retry_policy());
+    options.timing.lease_ttl = Duration::from_mins(6);
+    let cluster = cluster_of(options).await?;
+    let (_eu, _eu_reg) = orders_session(&cluster, "eu").await?;
+    let caller = cluster.client(0).await?;
+    let handle = accepted(&caller, create_call("queued-in-eu", LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    until_in(&cluster, 0, call_id, WireState::Queued).await?;
+    let (mut us, us_reg) = orders_session(&cluster, "us").await?;
+    grant_credits(&mut us, &us_reg, 1).await?;
+    heartbeat_acked(&mut us).await?;
+
+    cluster.advance_clock(Duration::from_mins(5)).await?;
+    heartbeat_acked(&mut us).await?;
+    cluster.advance_clock(Duration::from_mins(2)).await?;
+    heartbeat_acked(&mut us).await?;
+    cluster.advance_clock(Duration::from_mins(3)).await?;
+    heartbeat_acked(&mut us).await?;
+    until_in(&cluster, 0, call_id, WireState::Backoff).await?;
+    let backing_off = recorded(&cluster, 0, call_id).await?;
+    cluster.advance_clock(Duration::from_mins(5)).await?;
+    heartbeat_acked(&mut us).await?;
+    cluster.advance_clock(Duration::from_mins(5)).await?;
+    heartbeat_acked(&mut us).await?;
+    let attempt = invocation(&mut us).await?;
+    us.send(order_result_frame(&attempt, "queued-in-eu"))
+        .await?;
+
+    assert_eq!(
+        (backing_off.state(), backing_off.outcome),
+        (WireState::Backoff, None),
+        "the queue expiry of the invocation in eu was no responders, which the retry rule retried"
+    );
+    bounded("the result", GRACE, handle.result()).await?;
+    let ended = recorded(&cluster, 0, call_id).await?;
+    let outcome = outcome_of(&ended)?;
+    assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(outcome.attempts, 2);
     Ok(())
 }
 

@@ -11,6 +11,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_sdk::{CallHandle, Client};
 use ostrel_testkit::billing_contract::{self, Invoices, pb as billing};
+use ostrel_testkit::example_contract::{self, Orders};
 use prost::Message as _;
 
 use crate::support::{LONG_CALL, accepted, issue_call};
@@ -193,6 +194,18 @@ pub(crate) fn billing_registration(reg_ref: &str, group: &str) -> Register {
     }
 }
 
+pub(crate) fn orders_registration(reg_ref: &str, group: &str) -> Register {
+    Register {
+        reg_ref: reg_ref.to_owned(),
+        group: group.to_owned(),
+        ops: vec![Orders::CREATE.to_owned()],
+        capacity: 1,
+        descriptor_set: example_contract::DESCRIPTOR_SET.to_vec(),
+        descriptor_hash: example_contract::CONTENT_HASH.to_owned(),
+        ..Register::default()
+    }
+}
+
 pub(crate) enum Answer {
     Registered(Registered),
     Refused(RegisterFailed),
@@ -237,6 +250,18 @@ pub(crate) fn result_frame(attempt: &AttemptRef, number: &str) -> SessionClientF
         result: Some(wire_result::Result::Payload(
             billing::Invoice {
                 number: number.to_owned(),
+            }
+            .encode_to_vec(),
+        )),
+    }))
+}
+
+pub(crate) fn order_result_frame(attempt: &AttemptRef, order_id: &str) -> SessionClientFrame {
+    frame(session_client_frame::Frame::Result(WireResult {
+        r#ref: Some(attempt.clone()),
+        result: Some(wire_result::Result::Payload(
+            example_contract::pb::CreateOrderResponse {
+                order_id: order_id.to_owned(),
             }
             .encode_to_vec(),
         )),
