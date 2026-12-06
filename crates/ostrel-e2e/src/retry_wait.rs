@@ -28,7 +28,7 @@ impl Wait {
         match retry_after {
             None => Self::None,
             Some(wait) if wait.is_zero() => Self::Zero,
-            Some(wait) if wait <= whole && whole.saturating_sub(wait) <= ran => Self::Whole,
+            Some(wait) if wait <= whole + skew && whole.saturating_sub(wait) <= ran => Self::Whole,
             Some(wait) => Self::Other(wait),
         }
     }

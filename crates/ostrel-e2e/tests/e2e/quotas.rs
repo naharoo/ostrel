@@ -13,6 +13,7 @@ use ostrel_backend::types::SweepKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
 use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
+use ostrel_e2e::retry_wait::Wait;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Call, Client, Completion, Executed, OutcomeCode};
@@ -87,15 +88,6 @@ fn moved(tag: &str) -> Result<Call, Box<dyn std::error::Error>> {
     move_call(&Behaviour::Answer, tag, CALL_TIMEOUT)
 }
 
-/// What a throttled call is told to wait, against the wait it should be told give or take what ran since.
-#[derive(Debug, PartialEq, Eq)]
-enum Wait {
-    None,
-    Zero,
-    Whole,
-    Other(Duration),
-}
-
 type Ended = (OutcomeCode, Executed, String, Wait);
 
 /// How the call ended, a throttle's `retry_after` being read against `whole`, the wait it was spent for: it is
@@ -105,23 +97,37 @@ async fn ended(
     call: Call,
     whole: Duration,
 ) -> Result<Ended, Box<dyn std::error::Error>> {
+    ended_with(client, call, whole, false).await
+}
+
+/// As [`ended`] for a call made at the same time as others from other nodes: each reads its node's clock before
+/// the Backend applies it, in an order of its own, so the wait may also exceed `whole` by the real time that ran.
+async fn ended_among_others(
+    client: &Client,
+    call: Call,
+    whole: Duration,
+) -> Result<Ended, Box<dyn std::error::Error>> {
+    ended_with(client, call, whole, true).await
+}
+
+async fn ended_with(
+    client: &Client,
+    call: Call,
+    whole: Duration,
+    among_others: bool,
+) -> Result<Ended, Box<dyn std::error::Error>> {
     let completion = bounded("the call ending", GRACE * 4, client.call(call)).await?;
     let ran = SCENARIO_BEGAN.elapsed();
+    let skew = if among_others { ran } else { Duration::ZERO };
     Ok(match completion {
         Completion::Response(_) => ok(),
         other @ (Completion::Declared(_) | Completion::Failed(_)) => {
             let failure = failed(other)?;
-            let wait = match failure.retry_after() {
-                None => Wait::None,
-                Some(wait) if wait.is_zero() => Wait::Zero,
-                Some(wait) if wait <= whole && whole.saturating_sub(wait) <= ran => Wait::Whole,
-                Some(wait) => Wait::Other(wait),
-            };
             (
                 failure.code(),
                 failure.executed(),
                 failure.detail_code().to_owned(),
-                wait,
+                Wait::of(failure.retry_after(), whole, ran, skew),
             )
         }
     })
@@ -150,14 +156,14 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     let baseline = written(&cluster).await?;
 
     let burst = tokio::join!(
-        ended(&first, moved("b0")?, WHOLE),
-        ended(&second, moved("b1")?, WHOLE),
-        ended(&first, moved("b2")?, WHOLE),
-        ended(&second, moved("b3")?, WHOLE),
-        ended(&first, moved("b4")?, WHOLE),
-        ended(&second, moved("b5")?, WHOLE),
-        ended(&first, moved("b6")?, WHOLE),
-        ended(&second, moved("b7")?, WHOLE),
+        ended_among_others(&first, moved("b0")?, WHOLE),
+        ended_among_others(&second, moved("b1")?, WHOLE),
+        ended_among_others(&first, moved("b2")?, WHOLE),
+        ended_among_others(&second, moved("b3")?, WHOLE),
+        ended_among_others(&first, moved("b4")?, WHOLE),
+        ended_among_others(&second, moved("b5")?, WHOLE),
+        ended_among_others(&first, moved("b6")?, WHOLE),
+        ended_among_others(&second, moved("b7")?, WHOLE),
     );
     let burst = [
         burst.0?, burst.1?, burst.2?, burst.3?, burst.4?, burst.5?, burst.6?, burst.7?,
@@ -169,6 +175,10 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     ];
     let after_the_throttled = written(&cluster).await?;
 
+    assert!(
+        SCENARIO_BEGAN.elapsed() < TOKEN,
+        "no token is refilled in the real time the scenario ran"
+    );
     let spent = burst
         .iter()
         .filter(|ended| ended.0 == OutcomeCode::Throttled)
