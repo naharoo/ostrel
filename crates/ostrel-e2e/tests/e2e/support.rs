@@ -118,7 +118,9 @@ pub(crate) async fn until_groups_serve(
     .await;
     if let Err(stalled) = waited {
         let last = seen.lock().map(|last| last.clone()).unwrap_or_default();
-        return Err(format!("{stalled}; the Backend lists {last}, and {wanted:?} was wanted").into());
+        return Err(
+            format!("{stalled}; the Backend lists {last}, and {wanted:?} was wanted").into(),
+        );
     }
     Ok(())
 }

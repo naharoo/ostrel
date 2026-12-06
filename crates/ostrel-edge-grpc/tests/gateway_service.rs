@@ -459,6 +459,7 @@ async fn an_admitted_call_is_accepted_then_final_and_the_rpc_completes_ok() -> F
         poll: Some(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "the response".into(),
+            branches: Vec::new(),
         })),
         look_up: None,
     };
@@ -572,6 +573,7 @@ async fn a_status_read_answers_the_call_it_names() -> Fixture<()> {
             finished: Finished {
                 outcome: ok_outcome(),
                 response: "the response".into(),
+                branches: Vec::new(),
             },
         }),
         ..Node::default()
@@ -693,6 +695,7 @@ async fn an_invoke_of_a_deprecated_sdk_runs() -> Fixture<()> {
         poll: Some(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "the response".into(),
+            branches: Vec::new(),
         })),
         look_up: None,
     };

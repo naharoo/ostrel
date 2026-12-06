@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptResult, BranchRecord, CallRecord, CallState, DecidedOutcome, CancelReason, ExpiryKind, Next, Resolve, ResolveReason,
-    ResolveTarget, TtlError, UnsupportedFeature,
+    AttemptResult, BranchRecord, CallRecord, CallState, CancelReason, DecidedOutcome, ExpiryKind,
+    Next, Resolve, ResolveReason, ResolveTarget, TtlError,
 };
 use ostrel_backend::{BackendError, Clock, ManualClock};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
@@ -235,6 +235,7 @@ async fn attaching_to_a_finished_call_delivers_its_outcome_and_response() {
         Attached::Finished(Finished {
             outcome: ok(node.call_id()),
             response: Bytes::from_static(b"the order"),
+            branches: Vec::new(),
         })
     );
     assert_eq!(
@@ -277,6 +278,7 @@ async fn a_client_of_the_scope_of_a_call_reads_the_result_another_client_made_it
         Attached::Finished(Finished {
             outcome: ok(node.call_id()),
             response: Bytes::from_static(b"the order"),
+            branches: Vec::new(),
         })
     );
 }
@@ -413,6 +415,7 @@ async fn a_lookup_reports_the_state_of_a_call_in_progress() {
                 cancel_requested: false,
                 progress: None,
                 pending_outcome: None,
+                pending_branches: Vec::new(),
             }
         }
     );
@@ -500,6 +503,7 @@ async fn an_attachment_whose_own_deadline_passes_leaves_its_call_untouched() {
                 ..Outcome::default()
             },
             response: Bytes::new(),
+            branches: Vec::new(),
         })
     );
     assert_eq!(
@@ -553,6 +557,7 @@ async fn an_attachment_at_the_call_deadline_makes_the_transition_itself() {
                 ..Outcome::default()
             },
             response: Bytes::new(),
+            branches: Vec::new(),
         }),
         "the attachment gets the outcome the deadline decided, not one it made up"
     );
@@ -671,6 +676,7 @@ async fn an_attachment_waits_for_the_result_of_its_call() {
         Finished {
             outcome: ok(node.call_id()),
             response: Bytes::from_static(b"the order"),
+            branches: Vec::new(),
         }
     );
 }
@@ -708,6 +714,7 @@ async fn an_attachment_of_a_cancelled_call_gets_its_outcome_without_waiting_for_
                 ..Outcome::default()
             },
             response: Bytes::new(),
+            branches: Vec::new(),
         })
     );
     assert_eq!(
@@ -917,6 +924,7 @@ async fn a_lookup_of_a_finished_call_delivers_the_response_it_kept() {
             finished: Finished {
                 outcome: ok(node.call_id()),
                 response: Bytes::from_static(b"the order"),
+                branches: Vec::new(),
             }
         }
     );

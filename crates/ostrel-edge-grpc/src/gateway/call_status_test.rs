@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_core::attachments::{
-    CallLookup, CallRefused, CallState, Finished, InProgress, TtlError, UnsupportedFeature,
+    CallLookup, CallRefused, CallState, Finished, InProgress, TtlError,
 };
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -28,6 +28,7 @@ fn in_progress() -> InProgress {
         cancel_requested: false,
         progress: None,
         pending_outcome: None,
+        pending_branches: Vec::new(),
     }
 }
 
@@ -145,6 +146,7 @@ fn a_finished_call_reports_its_outcome_and_its_result() {
             finished: Finished {
                 outcome: completed(),
                 response: "the response".into(),
+                branches: Vec::new(),
             },
         }),
         true,
@@ -177,6 +179,7 @@ fn a_finished_call_keeps_its_result_to_itself_unless_the_question_asks_for_it() 
             finished: Finished {
                 outcome: completed(),
                 response: "the response".into(),
+                branches: Vec::new(),
             },
         }),
         false,
@@ -235,24 +238,6 @@ fn a_call_no_party_may_have_is_not_found() {
 
     assert_eq!(refusal.code(), Code::NotFound);
     assert_eq!(refusal.message(), "unknown call");
-}
-
-#[test]
-fn a_call_that_needs_what_the_core_loop_lacks_is_unimplemented() {
-    let call_id = CallId::generate();
-
-    let refusal = call_status(
-        call_id,
-        Err(CallRefused::NotYetSupported {
-            call_id,
-            feature: UnsupportedFeature::Broadcast,
-        }),
-        true,
-    )
-    .expect_err("a broadcast call is refused");
-
-    assert_eq!(refusal.code(), Code::Unimplemented);
-    assert_eq!(refusal.message(), "Broadcast dispatch");
 }
 
 #[test]

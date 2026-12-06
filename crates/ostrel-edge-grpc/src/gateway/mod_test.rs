@@ -27,6 +27,7 @@ fn running() -> CallLookup {
             cancel_requested: false,
             progress: None,
             pending_outcome: None,
+            pending_branches: Vec::new(),
         },
     }
 }
@@ -38,6 +39,7 @@ fn finished() -> CallLookup {
         finished: Finished {
             outcome: ok_outcome(),
             response: "the response".into(),
+            branches: Vec::new(),
         },
     }
 }

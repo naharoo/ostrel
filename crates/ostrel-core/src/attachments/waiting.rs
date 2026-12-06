@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use ostrel_proto::identifiers::Ts;
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Outcome};
 
 use super::attachment::Attachment;
 use super::lookup::Found;
@@ -13,9 +13,12 @@ use super::lookup::Found;
 pub(crate) enum Step {
     /// The call is terminal: the result it kept completes the answer.
     Completed(Outcome),
-    /// Ostrel decided the call's outcome while its attempts stop; the attachment takes it without waiting for
-    /// them to end.
-    Decided(Outcome),
+    /// Ostrel decided the call's outcome while its attempts stop; the attachment takes it, with the branches of
+    /// a Broadcast as they stand, without waiting for them to end.
+    Decided {
+        outcome: Outcome,
+        branches: Vec<BranchResult>,
+    },
     /// The attachment ran out of its own time while the call ran on: it stops waiting and the call is not
     /// affected.
     GaveUp,
@@ -42,7 +45,10 @@ pub(crate) fn step(
         Found::InProgress { progress, .. } => progress,
     };
     if let Some(decided) = &progress.pending_outcome {
-        return Step::Decided(decided.clone());
+        return Step::Decided {
+            outcome: decided.clone(),
+            branches: progress.pending_branches.clone(),
+        };
     }
     if now >= progress.deadline {
         return Step::ReachDeadline;

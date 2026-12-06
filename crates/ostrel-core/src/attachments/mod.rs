@@ -19,9 +19,7 @@ use ostrel_proto::ostrel::gateway::v1::Outcome;
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
 use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
-pub use self::lookup::{
-    CallLookup, CallRefused, CallState, Finished, InProgress, TtlError, UnsupportedFeature,
-};
+pub use self::lookup::{CallLookup, CallRefused, CallState, Finished, InProgress, TtlError};
 use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
@@ -194,7 +192,9 @@ impl<'a> Attachments<'a> {
     async fn answer(&self, call_id: CallId, step: &Step) -> Result<Option<Finished>, CallRefused> {
         Ok(match step {
             Step::Completed(outcome) => Some(self.finished(call_id, outcome).await?),
-            Step::Decided(outcome) => Some(Finished::of_outcome(outcome.clone())),
+            Step::Decided { outcome, branches } => {
+                Some(Finished::of_decision(outcome.clone(), branches.clone()))
+            }
             Step::GaveUp => Some(Finished::of_outcome(gave_up(call_id))),
             Step::Poll { .. } | Step::ReachDeadline => None,
         })

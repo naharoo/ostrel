@@ -10,7 +10,8 @@ pub mod pb {
 }
 
 /// The canonical descriptor set of the contract.
-pub const DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/acme.fanout.v1.descriptor"));
+pub const DESCRIPTOR_SET: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/acme.fanout.v1.descriptor"));
 
 /// The content hash of [`DESCRIPTOR_SET`], which a responder registers the contract by.
 pub const CONTENT_HASH: &str = include_str!(concat!(env!("OUT_DIR"), "/acme.fanout.v1.hash"));

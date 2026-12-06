@@ -35,6 +35,7 @@ fn running(pending_outcome: Option<Outcome>) -> Found {
             cancel_requested: pending_outcome.is_some(),
             progress: None,
             pending_outcome,
+            pending_branches: Vec::new(),
         },
     }
 }
@@ -94,7 +95,10 @@ fn an_attachment_takes_the_outcome_its_call_already_decided() {
 
     assert_eq!(
         step,
-        Step::Decided(cancelled()),
+        Step::Decided {
+            outcome: cancelled(),
+            branches: Vec::new()
+        },
         "a party waiting on a cancelled call stops waiting for the handler to stop"
     );
 }
@@ -184,7 +188,10 @@ fn an_attachment_takes_a_decided_outcome_before_making_the_deadline_transition()
 
     assert_eq!(
         step,
-        Step::Decided(cancelled()),
+        Step::Decided {
+            outcome: cancelled(),
+            branches: Vec::new()
+        },
         "the first outcome decided for the call is the one every party gets"
     );
 }

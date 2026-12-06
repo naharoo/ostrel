@@ -44,6 +44,7 @@ fn in_progress(call_id: CallId, op: &OpId, progress: InProgress) -> CallStatus {
         deadline: Some(timestamp(progress.deadline)),
         progress: progress.progress,
         outcome: progress.pending_outcome,
+        branches: progress.pending_branches,
         ..CallStatus::default()
     }
 }
@@ -66,6 +67,11 @@ fn completed(
         } else {
             Vec::new()
         },
+        branches: if include_result {
+            finished.branches
+        } else {
+            Vec::new()
+        },
         ..CallStatus::default()
     }
 }
@@ -78,9 +84,9 @@ fn refused_status(call_id: CallId, refused: &CallRefused) -> Result<CallStatus, 
             outcome: Some(refused.outcome()),
             ..CallStatus::default()
         }),
-        CallRefused::NotFound { .. }
-        | CallRefused::NotYetSupported { .. }
-        | CallRefused::Deadline { .. } => Err(rejected(&refused.outcome())),
+        CallRefused::NotFound { .. } | CallRefused::Deadline { .. } => {
+            Err(rejected(&refused.outcome()))
+        }
         CallRefused::OpNotAnOpId { .. }
         | CallRefused::NoPolicySnapshot { .. }
         | CallRefused::ZeroTimeout { .. }

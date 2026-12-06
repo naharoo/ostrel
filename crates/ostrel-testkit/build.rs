@@ -45,7 +45,10 @@ fn describe_messages_only(out_dir: &PathBuf, contract_file: &str) -> Result<(), 
         .out_dir(out_dir)
         .compile_fds(compiler.file_descriptor_set())?;
     let canonical = canonicalize(&compiler.encode_file_descriptor_set())?;
-    std::fs::write(out_dir.join("acme.fanout.v1.descriptor"), canonical.as_bytes())?;
+    std::fs::write(
+        out_dir.join("acme.fanout.v1.descriptor"),
+        canonical.as_bytes(),
+    )?;
     std::fs::write(
         out_dir.join("acme.fanout.v1.hash"),
         canonical.content_hash().as_str(),

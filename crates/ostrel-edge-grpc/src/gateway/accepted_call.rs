@@ -10,7 +10,7 @@ use tonic::Status;
 
 use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
-use crate::gateway::frames::{final_outcome, keepalive, moved};
+use crate::gateway::frames::{final_outcome, finished_frame, keepalive, moved};
 use crate::gateway::status::ProtocolViolation;
 
 /// What a client frame of an accepted call asks for. A request-response call takes no others.
@@ -78,8 +78,7 @@ async fn read(
 ) -> Read {
     match (service.calls.poll)(attachment.clone()).await {
         Ok(Waiting::Answered(finished)) => {
-            sink.end_with(final_outcome(finished.outcome, &finished.response))
-                .await;
+            sink.end_with(finished_frame(finished)).await;
             Read::Answered
         }
         Ok(Waiting::Poll { after }) => Read::Again { after },

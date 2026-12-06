@@ -81,6 +81,7 @@ async fn an_accepted_call_ends_with_the_outcome_it_waited_for() {
     node.will_poll(Ok(Waiting::Answered(Finished {
         outcome: ok_outcome(),
         response: "the response".into(),
+        branches: Vec::new(),
     })));
 
     let mut call = serve_call(&node, call_id);
@@ -160,6 +161,7 @@ async fn a_caller_that_cancels_its_call_waits_for_the_outcome_of_the_cancel() {
     .will_poll(Ok(Waiting::Answered(Finished {
         outcome: cancelled.clone(),
         response: "".into(),
+        branches: Vec::new(),
     })));
 
     let mut call = serve_call(&node, call_id);
@@ -318,6 +320,7 @@ async fn a_cancel_the_node_could_not_make_leaves_the_party_waiting() {
     .will_poll(Ok(Waiting::Answered(Finished {
         outcome: ok_outcome(),
         response: "".into(),
+        branches: Vec::new(),
     })));
 
     let mut call = serve_call(&node, call_id);
@@ -340,6 +343,7 @@ async fn the_attachment_of_the_waiting_party_is_the_one_that_is_read() {
     node.will_poll(Ok(Waiting::Answered(Finished {
         outcome: ok_outcome(),
         response: "".into(),
+        branches: Vec::new(),
     })));
 
     let mut call = serve_call(&node, call_id);

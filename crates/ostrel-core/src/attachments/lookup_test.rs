@@ -4,7 +4,6 @@ use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     BranchRecord, CallRecord, CallState, CancelMark, DecidedOutcome, StoredResult, TtlError,
-    UnsupportedFeature,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpId, Ts};
 use ostrel_proto::ostrel::Dispatch;
@@ -122,6 +121,7 @@ fn a_call_in_progress_reports_what_a_status_read_shows() {
                 cancel_requested: true,
                 progress: Some(progress),
                 pending_outcome: Some(pending),
+                pending_branches: Vec::new(),
             }
         }
     );
@@ -145,6 +145,7 @@ fn a_call_nobody_cancelled_reports_no_cancel_and_no_decided_outcome() {
                 cancel_requested: false,
                 progress: None,
                 pending_outcome: None,
+                pending_branches: Vec::new(),
             }
         }
     );
@@ -394,6 +395,7 @@ fn a_finished_call_delivers_the_outcome_and_the_response_it_kept() {
         Finished {
             outcome,
             response: Bytes::from_static(b"the order"),
+            branches: Vec::new(),
         }
     );
 }
@@ -496,26 +498,6 @@ fn a_call_that_is_not_found_is_rejected_without_naming_a_call() {
             ..Outcome::default()
         },
         "a rejection names no call, as no call of the rejected request exists"
-    );
-}
-
-#[test]
-fn an_attachment_a_call_cannot_take_is_rejected_as_unsupported() {
-    let call_id = CallId::generate();
-    let refused = CallRefused::NotYetSupported {
-        call_id,
-        feature: UnsupportedFeature::Broadcast,
-    };
-
-    assert_eq!(
-        refused.outcome(),
-        Outcome {
-            code: OutcomeCode::Rejected.into(),
-            executed: Executed::No.into(),
-            reject_reason: RejectReason::Unsupported.into(),
-            detail: "Broadcast dispatch".to_owned(),
-            ..Outcome::default()
-        }
     );
 }
 
