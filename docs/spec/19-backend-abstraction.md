@@ -60,7 +60,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;
         // RegRenewal{reg_id, advertised_credits}; LeaseState::Ok{expires_at} | Gone
     async fn deregister(&self, reg_id: &RegId) -> Result<()>;
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;    // GroupInfo{group, live_registrations, advertised_credits, running_attempts}; the running attempts of the op in the group, approximate (the claim is exact) and counted from the group's own set, never by reading each attempt's call
+    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;    // GroupInfo{group, live_registrations, advertised_credits, running_attempts}; the running attempts of the op in the group, approximate (the claim is exact) and counted from what the adapter keeps for the group, never by a round trip per attempt (the in-process adapter reads its own calls): an adapter may count an attempt whose call has ended until its lease passes, and never counts fewer than the group has, because counting one too many only costs a skipped group
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>>;
 
     // ── call state machine (§11–§17) ──────────────────────────────────────
