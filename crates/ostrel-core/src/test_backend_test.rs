@@ -4187,8 +4187,7 @@ async fn an_event_the_channel_does_not_carry_is_refused_and_delivered_to_no_one(
         "{refused:?}"
     );
     assert!(backend.published().is_empty());
-    let delivered =
-        tokio::time::timeout(Duration::from_secs(1), next_event(&mut events)).await;
+    let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&mut events)).await;
     assert!(delivered.is_err(), "nothing was delivered: {delivered:?}");
 }
 

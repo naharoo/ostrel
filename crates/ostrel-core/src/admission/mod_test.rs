@@ -510,6 +510,9 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::ClaimExpired { .. }
             | FakeCall::AckExpired { .. }
             | FakeCall::Sweep { .. }
+            | FakeCall::Subscribe(_)
+            | FakeCall::Unsubscribe(_)
+            | FakeCall::Notify { .. }
             | FakeCall::Refused(_) => None,
         })
         .collect::<Vec<_>>();

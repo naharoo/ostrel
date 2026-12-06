@@ -56,9 +56,16 @@ async fn each_change_resolves_it_once_whether_a_duplicate_or_out_of_order() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
     let mut watch = CallWatch::open(&backend, call_id).await;
-    for state in [CallState::Completed, CallState::Running, CallState::Completed] {
+    for state in [
+        CallState::Completed,
+        CallState::Running,
+        CallState::Completed,
+    ] {
         backend
-            .notify(Channel::Call(call_id), Event::CallChanged { call_id, state })
+            .notify(
+                Channel::Call(call_id),
+                Event::CallChanged { call_id, state },
+            )
             .await
             .unwrap();
     }

@@ -10,6 +10,7 @@ use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::backend_clock;
 
 const RETRY_AFTER: Duration = Duration::from_secs(5);
+const YIELDS: usize = 1000;
 
 fn attempt(number: u32) -> AttemptRef {
     AttemptRef {
@@ -58,9 +59,13 @@ impl Listening {
     }
 
     async fn until_subscribed(&self, subscriptions: usize) {
-        while self.backend.open_subscriptions() != subscriptions {
+        for _ in 0..YIELDS {
+            if self.backend.open_subscriptions() == subscriptions {
+                return;
+            }
             tokio::task::yield_now().await;
         }
+        panic!("the listener never held {subscriptions} subscriptions");
     }
 
     async fn publish(&self, event: Event) {
@@ -140,6 +145,7 @@ async fn a_cancel_that_nobody_listens_for_is_dropped_and_the_listener_goes_on() 
     let listening = Listening::start();
     listening.until_subscribed(1).await;
     listening.publish(cancel(&attempt(1), "CANCEL")).await;
+    tokio::task::yield_now().await;
     let mut inbox = listening.notices.listen();
     let later = attempt(2);
 
@@ -177,7 +183,7 @@ async fn a_subscription_that_ends_is_made_again_after_the_retry_delay() {
     assert_eq!(listening.subscribes().len(), 1);
 
     listening.backend.end_subscriptions();
-    listening.until_subscribed(0).await;
+    tokio::task::yield_now().await;
     tokio::time::advance(RETRY_AFTER - Duration::from_millis(1)).await;
     tokio::task::yield_now().await;
     assert_eq!(
@@ -190,7 +196,11 @@ async fn a_subscription_that_ends_is_made_again_after_the_retry_delay() {
     let stopped = attempt(1);
     listening.publish(cancel(&stopped, "CANCEL")).await;
 
-    assert_eq!(listening.subscribes().len(), 1, "exactly one new subscription");
+    assert_eq!(
+        listening.subscribes().len(),
+        1,
+        "exactly one new subscription"
+    );
     assert_eq!(inbox.next().await, Some(notice(&stopped, "CANCEL")));
 }
 
@@ -204,18 +214,23 @@ async fn a_subscription_the_backend_refuses_is_tried_again_after_the_retry_delay
     let following = notices.clone();
     tokio::spawn(async move { follow_stops(backend, node_id, &following, RETRY_AFTER).await });
 
-    while backend.take_calls().is_empty() {
-        tokio::task::yield_now().await;
-    }
+    tokio::task::yield_now().await;
+    assert_eq!(backend.take_calls().len(), 1, "the first attempt");
     tokio::time::advance(RETRY_AFTER).await;
-    while backend.take_calls().is_empty() {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(backend.open_subscriptions(), 0, "both attempts were refused");
+    tokio::task::yield_now().await;
+    assert_eq!(
+        backend.take_calls().len(),
+        1,
+        "the second attempt, one delay after the first"
+    );
+    assert_eq!(
+        backend.open_subscriptions(),
+        0,
+        "both attempts were refused"
+    );
     tokio::time::advance(RETRY_AFTER).await;
-    while backend.open_subscriptions() != 1 {
-        tokio::task::yield_now().await;
-    }
+    tokio::task::yield_now().await;
+    assert_eq!(backend.open_subscriptions(), 1);
     let stopped = attempt(1);
     backend
         .notify(Channel::Node(node_id), cancel(&stopped, "CANCEL"))

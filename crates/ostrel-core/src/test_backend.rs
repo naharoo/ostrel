@@ -142,11 +142,18 @@ pub(crate) enum FakeCall {
     },
     /// A method the fake does not implement.
     Refused(&'static str),
+    Subscribe(Vec<Channel>),
+    Unsubscribe(Vec<Channel>),
+    Notify {
+        channel: Channel,
+        event: Event,
+    },
 }
 
 /// A method a test makes fail as never sent, for the methods whose failure the node must handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FailingMethod {
+    Subscribe,
     NodeHeartbeat,
     Members,
     Register,
@@ -469,6 +476,42 @@ struct FakeState {
     expiry: HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
     /// What the transitions published, in order, on the channels that carry it.
     published: Vec<(Channel, Event)>,
+    /// The open subscriptions: the channels each holds, and where its events go.
+    subscriptions: Vec<Subscription>,
+}
+
+struct Subscription {
+    channels: Vec<Channel>,
+    inbox: tokio::sync::mpsc::UnboundedSender<Event>,
+}
+
+impl FakeState {
+    /// Records what a transition published and delivers it to every open subscription that holds the channel,
+    /// as a Backend does; a subscription whose stream was dropped is forgotten.
+    fn publish(&mut self, channel: Channel, event: Event) {
+        self.subscriptions.retain(|subscription| {
+            if subscription.channels.contains(&channel) {
+                subscription.inbox.send(event.clone()).is_ok()
+            } else {
+                !subscription.inbox.is_closed()
+            }
+        });
+        self.published.push((channel, event));
+    }
+}
+
+/// The events of one subscription, in the order they were published.
+struct Inbox(tokio::sync::mpsc::UnboundedReceiver<Event>);
+
+impl futures_core::Stream for Inbox {
+    type Item = Event;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Event>> {
+        self.0.poll_recv(context)
+    }
 }
 
 pub(crate) struct FakeBackend {
@@ -485,6 +528,20 @@ impl FakeBackend {
             state: Mutex::new(FakeState::default()),
             calls_gate: Mutex::new(None),
         }
+    }
+
+    /// How many subscriptions still have a stream held by a subscriber.
+    pub(crate) fn open_subscriptions(&self) -> usize {
+        let mut state = self.state();
+        state
+            .subscriptions
+            .retain(|subscription| !subscription.inbox.is_closed());
+        state.subscriptions.len()
+    }
+
+    /// Ends every open subscription, as a Backend whose connection dropped does: each stream yields `None`.
+    pub(crate) fn end_subscriptions(&self) {
+        self.state().subscriptions.clear();
     }
 
     /// From now every `calls` waits, after it was recorded, until `release_calls`.
@@ -2113,13 +2170,13 @@ fn stop_live_attempt(state: &mut FakeState, call_id: CallId, reason: &str, now: 
                 due,
             );
         }
-        state.published.push((
+        state.publish(
             Channel::Node(stopped.node_id),
             Event::CancelAttempt {
                 attempt: stopped.attempt,
                 reason: reason.to_owned(),
             },
-        ));
+        );
     }
 }
 
@@ -2161,13 +2218,13 @@ fn as_attempt_outcome(source: &Outcome) -> Outcome {
 
 /// Announces the state a transition left the call in on the call's own channel.
 fn publish_call_changed(state: &mut FakeState, call_id: CallId, call_state: CallState) {
-    state.published.push((
+    state.publish(
         Channel::Call(call_id),
         Event::CallChanged {
             call_id,
             state: call_state,
         },
-    ));
+    );
 }
 
 fn attempt_ref(call_id: CallId, attempt: AttemptNumber) -> AttemptRef {
@@ -2540,10 +2597,10 @@ fn sweep_registrations(state: &mut FakeState, now: Ts, limit: usize) -> usize {
     for (reg_id, ops) in &swept {
         state.registrations.remove(reg_id);
         for op in ops {
-            state.published.push((
+            state.publish(
                 Channel::Membership,
                 Event::MembershipChanged { op: op.clone() },
-            ));
+            );
         }
     }
     swept.len()
@@ -3058,16 +3115,52 @@ impl Backend for FakeBackend {
         self.apply_sweep(kind, batch)
     }
 
-    async fn subscribe(&self, _channels: &[Channel]) -> Result<EventStream> {
-        self.refused("subscribe")
+    async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
+        self.record(FakeCall::Subscribe(channels.to_vec()));
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::Subscribe) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if channels.is_empty() {
+            return Err(BackendError::Invalid {
+                detail: "a subscription needs at least one channel".to_owned(),
+            });
+        }
+        let (inbox, events) = tokio::sync::mpsc::unbounded_channel();
+        state.subscriptions.push(Subscription {
+            channels: channels.to_vec(),
+            inbox,
+        });
+        Ok(Box::pin(Inbox(events)))
     }
 
-    async fn unsubscribe(&self, _channels: &[Channel]) -> Result<()> {
-        self.refused("unsubscribe")
+    async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {
+        self.record(FakeCall::Unsubscribe(channels.to_vec()));
+        if channels.is_empty() {
+            return Err(BackendError::Invalid {
+                detail: "an unsubscribe needs at least one channel".to_owned(),
+            });
+        }
+        for subscription in &mut self.state().subscriptions {
+            subscription
+                .channels
+                .retain(|channel| !channels.contains(channel));
+        }
+        Ok(())
     }
 
-    async fn notify(&self, _channel: Channel, _event: Event) -> Result<()> {
-        self.refused("notify")
+    async fn notify(&self, channel: Channel, event: Event) -> Result<()> {
+        self.record(FakeCall::Notify {
+            channel: channel.clone(),
+            event: event.clone(),
+        });
+        if !channel.carries(&event) {
+            return Err(BackendError::Invalid {
+                detail: format!("channel {channel} does not carry {event:?}"),
+            });
+        }
+        self.state().publish(channel, event);
+        Ok(())
     }
 
     async fn put_dek(&self, _dek: WrappedDek) -> Result<()> {
