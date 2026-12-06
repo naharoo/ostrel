@@ -801,3 +801,53 @@ fn a_backoff_that_ends_before_it_starts_is_refused() {
         })
     );
 }
+
+#[test]
+fn the_attempt_timeout_a_scenario_sets_is_the_op_policy_default_attempt_timeout() {
+    let options = ConfigOptions {
+        attempt_timeout: Some(Duration::from_mins(2)),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.attempt_timeout, Some(ConfigDuration::from_secs(120)));
+}
+
+#[test]
+fn no_attempt_timeout_leaves_the_policy_default_of_the_config() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.attempt_timeout, None);
+}
+
+#[test]
+fn an_attempt_timeout_beside_a_retry_keeps_both() {
+    let options = ConfigOptions {
+        attempt_timeout: Some(Duration::from_mins(2)),
+        retry: Some(retrying()),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.attempt_timeout, Some(ConfigDuration::from_secs(120)));
+    assert_eq!(policy.retry.max_attempts, Some(4));
+}
+
+#[test]
+fn an_attempt_timeout_that_is_no_time_at_all_is_refused() {
+    let options = ConfigOptions {
+        attempt_timeout: Some(Duration::ZERO),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroInterval {
+            name: "attempt_timeout"
+        })
+    );
+}
