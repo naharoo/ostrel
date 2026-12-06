@@ -14,8 +14,8 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Jitter;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachClientFrame, AttachHeader, CallStatus, CancelCall, Executed as WireExecuted, Final,
-    GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome, OutcomeCode as WireCode,
+    Accepted, AttachClientFrame, AttachHeader, CallStatus, CancelCall, Executed as WireExecuted,
+    Final, GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome, OutcomeCode as WireCode,
     attach_client_frame, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_sdk::{Attachment, Call, CallHandle, CallTimeout, Client, Completion, Failure};
@@ -296,6 +296,19 @@ pub(crate) async fn accepted_call_id<Out>(
     }
 }
 
+/// The `Accepted` frame the node writes next, skipping the keepalives before it.
+pub(crate) async fn accepted_frame<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<Accepted, Box<dyn Error>> {
+    loop {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Accepted(accepted)) => return Ok(accepted),
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => return Err(format!("the stream answered {other:?} before Accepted").into()),
+        }
+    }
+}
+
 /// The `Final` frame the node writes next, skipping every frame before it.
 pub(crate) async fn final_of<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
@@ -390,6 +403,12 @@ pub(crate) fn retrying(nodes: usize, retry: RetrySpec) -> ClusterOptions {
         },
         ..options(nodes)
     }
+}
+
+/// `options` with the nodes logging what their reapers do, which is what `Cluster::until_reapers_passed` reads.
+pub(crate) fn watching_reapers(mut options: ClusterOptions) -> ClusterOptions {
+    options.extra.log_level = Some("debug".to_owned());
+    options
 }
 
 /// An `Orders/Create` call of `order_id`, which behaves as the order id scripts.

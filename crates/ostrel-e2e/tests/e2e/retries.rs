@@ -10,6 +10,7 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::wait::{GRACE, bounded, until};
@@ -25,7 +26,7 @@ use prost::Message as _;
 
 use crate::support::{
     FIRST_BACKOFF, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with, create_call,
-    final_of, outcome_of, recorded, retry_policy, retrying, triple,
+    final_of, outcome_of, recorded, retry_policy, retrying, triple, watching_reapers,
 };
 
 /// How far the first advance goes: half a minute under the least the first retry waits (half of the backoff,
@@ -93,7 +94,7 @@ async fn raw_create(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_and_is_dispatched_by_the_upper()
 -> Test {
-    let cluster = cluster_with(retrying(3, retry_policy())).await?;
+    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
     let caller = cluster.client(0).await?;
     let order = Behaviour::Answer.order_id("backoff");
     let started = format!("started {order}");
@@ -109,6 +110,7 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     );
 
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let before_the_lower_bound = state_of(&cluster, call_id).await?;
     let started_before = responder.count(&started);
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
@@ -182,6 +184,29 @@ async fn a_calls_failure_whose_retry_could_not_finish_before_the_deadline_is_fin
         (WireCode::NoResponders, WireExecuted::No, "")
     );
     assert_eq!(ended.attempts, 0, "no attempt was dispatched");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_calls_failure_whose_retry_can_finish_before_the_deadline_waits_in_backoff_where_the_same_call_with_less_time_ended_at_once()
+-> Test {
+    let cluster = cluster_with(retrying(1, retry_policy())).await?;
+    let call = raw_create(
+        &cluster,
+        &Behaviour::Answer.order_id("headroom"),
+        0,
+        LONGEST_CALL,
+    )
+    .await?;
+
+    until_in(&cluster, call.call_id, WireState::Backoff).await?;
+
+    let status = recorded(&cluster, 0, call.call_id).await?;
+    assert_eq!(status.state(), WireState::Backoff);
+    assert_eq!(
+        status.outcome, None,
+        "the call has no outcome while it waits"
+    );
     Ok(())
 }
 

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::node_config::Timing;
 use ostrel_e2e::wait::until;
 use ostrel_e2e::wait::{GRACE, bounded};
@@ -15,8 +16,12 @@ use prost::Message as _;
 
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
-    options, outcome_of, recorded, retry_policy, retrying, triple,
+    options, outcome_of, recorded, retry_policy, retrying, summed, triple, watching_reapers,
 };
+
+const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
+const RETRY_DUE: &[(&str, &str)] = &[("kind", "retry_due")];
+const ATTEMPT_LEASE: &[(&str, &str)] = &[("kind", "attempt_lease")];
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_ok_with_two_attempts()
@@ -62,6 +67,15 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     assert_eq!(ended.attempts, 2);
     assert_eq!(lost.count(&started), 1);
     assert_eq!(standby.count(&started), 1);
+    assert!(
+        summed(&cluster, REAPER_CLAIMS, ATTEMPT_LEASE).await? >= 1.0,
+        "the lost lease was claimed by a reaper"
+    );
+    assert_eq!(
+        summed(&cluster, REAPER_CLAIMS, RETRY_DUE).await?,
+        0.0,
+        "a redelivery waits for no backoff, so no retry came due"
+    );
     Ok(())
 }
 
@@ -79,7 +93,7 @@ async fn until_backing_off(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_attempt() -> Test {
-    let cluster = cluster_with(retrying(3, retry_policy())).await?;
+    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
     let mut first = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -106,6 +120,7 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     until_backing_off(&cluster, call_id).await?;
     let mut third = cluster.responder(2, "warehouse", 1)?;
     cluster.until_serving(&caller).await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let waiting = recorded(&cluster, 0, call_id).await?;
     let started_while_waiting = third.count(&started);
     cluster.advance_clock(FIRST_BACKOFF).await?;
@@ -128,5 +143,9 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 3);
     assert_eq!((first.count(&started), second.count(&started)), (1, 1));
+    assert!(
+        summed(&cluster, REAPER_CLAIMS, RETRY_DUE).await? >= 1.0,
+        "the third attempt was a retry that came due"
+    );
     Ok(())
 }

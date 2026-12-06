@@ -9,6 +9,7 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::RetrySpec;
@@ -23,7 +24,7 @@ use ostrel_sdk::Completion;
 
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call, outcome_of,
-    recorded, retry_policy, retrying, triple,
+    recorded, retry_policy, retrying, triple, watching_reapers,
 };
 
 /// How long an attempt of these clusters may run.
@@ -35,9 +36,6 @@ const PAST_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(361);
 /// How far the clock moves after the first backoff to pass the lease of an attempt whose responder was killed
 /// before it: the lease less the first backoff, and a second.
 const REST_OF_THE_LEASE: Duration = Duration::from_secs(301);
-/// How much more than the node's refresh of its clock offset a wait on the clock is given: a node learns of a
-/// move of the manual clock when it next reads Backend time.
-const CLOCK_REFRESH: Duration = Duration::from_secs(10);
 
 fn timing_out_after_six_minutes(nodes: usize, retry: RetrySpec) -> ClusterOptions {
     let mut options = retrying(nodes, retry);
@@ -56,7 +54,7 @@ async fn until_completed(
     cluster: &Cluster,
     call_id: CallId,
 ) -> Result<ostrel_proto::ostrel::gateway::v1::CallStatus, Box<dyn Error>> {
-    Ok(until("the call ending", GRACE + CLOCK_REFRESH, || async {
+    Ok(until("the call ending", GRACE, || async {
         let status = recorded(cluster, 0, call_id).await.ok()?;
         (status.state() == WireState::Completed).then_some(status)
     })
@@ -82,7 +80,7 @@ async fn an_attempt_that_outlives_its_timeout_is_told_to_stop_and_ends_its_call_
         .event(
             "the handler told to stop",
             &format!("cancelled {order}"),
-            GRACE + CLOCK_REFRESH,
+            GRACE,
         )
         .await?;
     let waiting = recorded(&cluster, 0, call_id).await?;
@@ -132,7 +130,7 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
         .event(
             "the first attempt told to stop",
             &format!("cancelled {order}"),
-            GRACE + CLOCK_REFRESH,
+            GRACE,
         )
         .await?;
     let waiting = until("the call backing off", GRACE, || async {
@@ -142,9 +140,7 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
     .await?;
     let started_while_waiting = serving.count(&started);
     cluster.advance_clock(FIRST_BACKOFF).await?;
-    serving
-        .event("the retry starting", &started, GRACE + CLOCK_REFRESH)
-        .await?;
+    serving.event("the retry starting", &started, GRACE).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!(waiting.state(), WireState::Backoff);
@@ -164,7 +160,11 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_and_the_retry_never_starts()
 -> Test {
-    let cluster = cluster_with(timing_out_after_six_minutes(1, retry_policy())).await?;
+    let cluster = cluster_with(watching_reapers(timing_out_after_six_minutes(
+        1,
+        retry_policy(),
+    )))
+    .await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -181,7 +181,7 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
         .event(
             "the first attempt told to stop",
             &format!("cancelled {order}"),
-            GRACE + CLOCK_REFRESH,
+            GRACE,
         )
         .await?;
     until("the call backing off", GRACE, || async {
@@ -192,6 +192,7 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
     responder.release("held").await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
     cluster.advance_clock(FIRST_BACKOFF).await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
 
     assert!(
         matches!(completion, Completion::Response(_)),
@@ -241,7 +242,7 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
         (&mut second, &mut first)
     };
     cluster.advance_clock(PAST_THE_ATTEMPT_TIMEOUT).await?;
-    until("the call backing off", GRACE + CLOCK_REFRESH, || async {
+    until("the call backing off", GRACE, || async {
         let status = recorded(&cluster, 0, call_id).await.ok()?;
         (status.state() == WireState::Backoff).then_some(())
     })
@@ -251,14 +252,12 @@ async fn a_stopping_attempt_whose_responder_is_killed_ends_only_itself_and_the_c
     victim.kill().await?;
     cluster.advance_clock(FIRST_BACKOFF).await?;
     survivor
-        .event("the retry starting", &started, GRACE + CLOCK_REFRESH)
+        .event("the retry starting", &started, GRACE)
         .await?;
     cluster.advance_clock(REST_OF_THE_LEASE).await?;
-    until(
-        "the stopping attempt's end",
-        GRACE + CLOCK_REFRESH,
-        || async { (attempts_lost(&cluster).await.ok()? > lost_before).then_some(()) },
-    )
+    until("the stopping attempt's end", GRACE, || async {
+        (attempts_lost(&cluster).await.ok()? > lost_before).then_some(())
+    })
     .await?;
     let after_the_loss = recorded(&cluster, 0, call_id).await?;
     survivor.release("held").await?;
