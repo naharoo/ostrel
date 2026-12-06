@@ -8,7 +8,10 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::ConfigOptions;
+use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
@@ -22,8 +25,8 @@ use ostrel_testkit::fanout_contract::{Notices, pb};
 use prost::Message as _;
 
 use crate::support::{
-    Test, accepted_call_id, cancel_frame, cluster_serving_fanout_with, final_of, options, recorded,
-    triple, until_groups_serve,
+    Test, accepted_frame, cancel_frame, cluster_serving_fanout_with, final_of, options, recorded,
+    retry_policy, retrying, triple, until_groups_serve, watching_reapers,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -32,6 +35,7 @@ struct RawCall {
     _client: RawClient,
     stream: RawStream<InvokeClientFrame, InvokeServerFrame>,
     call_id: CallId,
+    attached: bool,
 }
 
 /// Sends a Broadcast of `op` with the notice `notice_id` the way a raw caller does, and answers once the node
@@ -57,11 +61,12 @@ async fn raw_notice(
             frame: Some(invoke_client_frame::Frame::Header(header)),
         })
         .await?;
-    let call_id = accepted_call_id(&mut stream).await?;
+    let accepted = accepted_frame(&mut stream).await?;
     Ok(RawCall {
         _client: client,
         stream,
-        call_id,
+        call_id: accepted.call_id.parse()?,
+        attached: accepted.attached,
     })
 }
 
@@ -463,3 +468,172 @@ async fn a_broadcast_nobody_serves_ends_no_responders_with_nothing_executed() ->
     assert_eq!(done.branches, Vec::<BranchResult>::new());
     Ok(())
 }
+
+fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                op_timeout: Some(LONGEST_CALL),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        timing: Timing {
+            lease_ttl: Duration::from_hours(3),
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broadcast_at_its_deadline_with_a_branch_still_running_ends_incomplete_never_deadline_exceeded()
+-> Test {
+    let (cluster, responders) =
+        cluster_of_groups_with(on_a_manual_clock(3), &["east", "north"], Notices::ANNOUNCE).await?;
+    let notice = Behaviour::by_group("deadline", &[("north", &Behaviour::Hang)]);
+    let mut call = raw_notice(
+        &cluster,
+        Notices::ANNOUNCE,
+        &notice,
+        CALL_TIMEOUT_ON_THE_CLOCK,
+    )
+    .await?;
+    until_started(&responders, &notice).await?;
+    responders[0]
+        .event(
+            "the east branch answering",
+            &format!("finished {notice}"),
+            GRACE,
+        )
+        .await?;
+
+    cluster
+        .advance_clock(CALL_TIMEOUT_ON_THE_CLOCK + Duration::from_secs(1))
+        .await?;
+    let done = final_of(&mut call.stream).await?;
+
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Incomplete, WireExecuted::Yes, ""),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        sorted(branches_of(&done.branches)?),
+        vec![
+            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen(
+                "north",
+                WireCode::DeadlineExceeded,
+                WireExecuted::Unknown,
+                "",
+                1
+            ),
+        ]
+    );
+    Ok(())
+}
+
+/// What the manual clock allows a call and what a call of these scenarios is given.
+const CALL_TIMEOUT_ON_THE_CLOCK: Duration = Duration::from_mins(20);
+const LONGEST_CALL: Duration = Duration::from_mins(31);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_of_a_running_broadcast_attaches_and_gets_the_same_final() -> Test {
+    let (cluster, mut responders) =
+        cluster_of_groups(&["east", "north"], Notices::REPLICATE).await?;
+    let notice = Behaviour::Gate("held".to_owned()).order_id("duplicate");
+    let mut original = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
+    until_started(&responders, &notice).await?;
+
+    let mut duplicate = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
+    for responder in &mut responders {
+        responder.release("held").await?;
+    }
+    let first = final_of(&mut original.stream).await?;
+    let second = final_of(&mut duplicate.stream).await?;
+
+    assert_eq!(
+        (original.attached, duplicate.attached, duplicate.call_id),
+        (false, true, original.call_id)
+    );
+    assert_eq!(first, second);
+    let outcome = first.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Ok, WireExecuted::Yes, ""),
+        "{outcome:?}"
+    );
+    for responder in &responders {
+        assert_eq!(responder.count(&format!("started {notice}")), 1);
+    }
+    Ok(())
+}
+
+/// How far the first advance goes: half a minute under the least the first retry waits.
+const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
+/// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
+const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> Test {
+    let (cluster, responders) = cluster_of_groups_with(
+        watching_reapers(retrying(4, retry_policy())),
+        &["east", "north", "south"],
+        Notices::REPLICATE,
+    )
+    .await?;
+    let notice = Behaviour::by_group(
+        "retry-alone",
+        &[(
+            "south",
+            &Behaviour::PanicOnFirstAttempt("south-broke".to_owned()),
+        )],
+    );
+
+    let mut call = raw_notice(
+        &cluster,
+        Notices::REPLICATE,
+        &notice,
+        LONGEST_CALL_ON_THE_CLOCK,
+    )
+    .await?;
+    responders[2]
+        .event(
+            "the first attempt of the south branch",
+            &format!("started {notice}"),
+            GRACE,
+        )
+        .await?;
+    cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
+    let started_before = responders[2].count(&format!("started {notice}"));
+    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    let done = final_of(&mut call.stream).await?;
+
+    assert_eq!(started_before, 1, "the retry waits for its backoff");
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Ok, WireExecuted::Yes, ""),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.attempts, 4);
+    assert_eq!(
+        sorted(branches_of(&done.branches)?),
+        vec![
+            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen("north", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen("south", WireCode::Ok, WireExecuted::Yes, "", 2),
+        ]
+    );
+    assert_eq!(
+        [0, 1, 2].map(|index| responders[index].count(&format!("started {notice}"))),
+        [1, 1, 2]
+    );
+    Ok(())
+}
+
+const LONGEST_CALL_ON_THE_CLOCK: Duration = crate::support::LONGEST_CALL;
