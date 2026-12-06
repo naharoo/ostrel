@@ -2620,7 +2620,7 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
         .collect();
     let rate = ostrel_backend::types::QuotaCheck::Rate {
         name: "per-tenant".to_owned(),
-        key_hash: ostrel_backend::types::quota_key_hash("per-tenant", "orders-app"),
+        key_hash: ostrel_backend::types::quota_key_hash("c10:per-tenant", "orders-app"),
         rate_per_second: 10.0,
         burst: 5,
     };
