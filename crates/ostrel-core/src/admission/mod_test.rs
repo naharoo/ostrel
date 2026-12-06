@@ -138,6 +138,57 @@ async fn a_call_is_admitted_with_its_deadline_from_backend_time() {
     assert_eq!(admitted.revision, 1);
 }
 
+fn fractional(seconds: i64, nanos: i32) -> prost_types::Duration {
+    prost_types::Duration { seconds, nanos }
+}
+
+/// What the admitting node and the reaper of a `Dispatch` entry, which knows the call only through its record,
+/// each take the end of the call's wait for a responder to be.
+async fn wait_ends_by_each_reading(fixture: &Fixture) -> (DispatchableCall, DispatchableCall) {
+    let admitted = pipeline(fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+    let mut record = fixture
+        .backend
+        .call(&admitted.call_id)
+        .await
+        .unwrap()
+        .expect("the admitted call has a record");
+    record.state = CallState::Admitted;
+    record.wait_until = None;
+    (
+        DispatchableCall::admitted(&admitted).unwrap(),
+        DispatchableCall::of_record(admitted.call_id, &record).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn the_node_and_the_reaper_end_a_wait_at_one_instant_whatever_fraction_of_a_millisecond_the_caller_asked() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Patient".to_owned();
+    fixture.request.options.timeout = Some(fractional(10, 500_000));
+    fixture.request.options.wait_for_responder = Some(fractional(2, 400_000));
+
+    let (by_the_node, by_the_reaper) = wait_ends_by_each_reading(&fixture).await;
+
+    assert_eq!(by_the_node.wait_until(), by_the_reaper.wait_until());
+    assert_eq!(by_the_node.deadline(), by_the_reaper.deadline());
+}
+
+#[tokio::test]
+async fn a_wait_shorter_than_a_millisecond_is_no_wait_for_the_node_as_for_the_reaper() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Patient".to_owned();
+    fixture.request.options.wait_for_responder = Some(fractional(0, 400_000));
+
+    let (by_the_node, by_the_reaper) = wait_ends_by_each_reading(&fixture).await;
+
+    assert!(!by_the_reaper.waits());
+    assert_eq!(by_the_node.waits(), by_the_reaper.waits());
+    assert_eq!(by_the_node.wait_until(), by_the_reaper.wait_until());
+}
+
 #[tokio::test]
 async fn the_admitted_call_is_the_one_the_backend_stored() {
     let fixture = fixture().await;
