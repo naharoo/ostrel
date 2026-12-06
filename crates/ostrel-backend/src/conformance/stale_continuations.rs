@@ -8,8 +8,8 @@ use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::faulty_backend::FaultyBackend;
 use super::retrying::{
-    SHORT_LEASE, branch_of, by_id, cancel_request, deadline_of, lost, plain_call, run_leased,
-    timed_out, timed_out_for_retry,
+    SHORT_LEASE, attempt_of, branch_of, by_id, cancel_request, deadline_of, lost, plain_call,
+    run_leased, timed_out, timed_out_for_retry,
 };
 use super::samples::later;
 use super::scenarios::{app_error, record_of};
@@ -188,6 +188,23 @@ async fn a_stopping_attempt_of_a_call_that_is_ending<F: BackendFactory>(
             CallState::Running,
             "{what}: the attempt is still stopping"
         );
+        backend
+            .resolve(lost(
+                &running.attempt(),
+                Next::RetryAt(later(conformance_start(), BACKOFF)),
+            ))
+            .await?;
+        let ended = standing_of(backend, &call_id).await?;
+        assert_eq!(
+            (ended.state, ended.retries, ended.redeliveries),
+            (CallState::Completed, 0, 0),
+            "{what}: the call ends when the stopping attempt does, not in BACKOFF"
+        );
+        assert_eq!(
+            outcome_code(backend, &call_id).await?,
+            Some(i32::from(stopped_by.code())),
+            "{what}: the pending outcome is the call's outcome"
+        );
     }
     Ok(())
 }
@@ -203,8 +220,24 @@ async fn a_non_current_attempt<F: BackendFactory>(
     let stopped = timed_out_for_retry(&fixture, call, GRACE, MINUTE, BACKOFF).await?;
     let call_id = stopped.call_id();
     stopped.second_attempt_claimed(&fixture).await?;
+    let before = branch_of(backend, &call_id).await?;
+    let first_lease_ends = attempt_of(&before, 1)
+        .map(|first| first.lease_expires_at)
+        .ok_or(ConformanceError::Setup {
+            what: "the first attempt is recorded",
+        })?;
+    let second_lease_ends = attempt_of(&before, 2)
+        .map(|second| second.lease_expires_at)
+        .ok_or(ConformanceError::Setup {
+            what: "the second attempt is recorded",
+        })?;
+    assert!(
+        first_lease_ends < second_lease_ends,
+        "{what}: the first lease ends while the second still runs"
+    );
+    fixture.clock().set(first_lease_ends)?;
     let before = standing_of(backend, &call_id).await?;
-    continuation
+    let ends_the_attempt = continuation
         .send(backend, &stopped.first(), stopped.running.call.deadline)
         .await?;
     assert_eq!(
@@ -216,6 +249,14 @@ async fn a_non_current_attempt<F: BackendFactory>(
         outcome_code(backend, &call_id).await?,
         None,
         "{what}: the call runs on"
+    );
+    let after = branch_of(backend, &call_id).await?;
+    let first_ended = attempt_of(&after, 1).is_some_and(|first| first.ended_at.is_some());
+    let second_ended = attempt_of(&after, 2).is_some_and(|second| second.ended_at.is_some());
+    assert_eq!(
+        (first_ended, second_ended),
+        (ends_the_attempt, false),
+        "{what}: the stale attempt ends alone and the current one keeps running"
     );
     Ok(())
 }
