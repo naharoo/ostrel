@@ -393,9 +393,12 @@ pub struct ConfigOptions {
     /// How many attempts of one op run at once in one group, for every op that sets none. Unset leaves the
     /// config's own, which is no limit.
     pub group_max_in_flight: Option<u32>,
-    /// Whether every op that sets no `retry_on` retries a `THROTTLED` admission until its call's deadline.
+    /// Whether every op that sets no `retry_on` retries a `THROTTLED` admission, up to ten attempts half a second
+    /// apart.
     /// It cannot be set beside `retry`, which has its own `retry` block.
     pub retry_throttled: bool,
+    /// The attempts those ops may make when `retry_throttled` is set.
+    pub retry_throttled_attempts: u32,
 }
 
 impl Default for ConfigOptions {
@@ -418,6 +421,7 @@ impl Default for ConfigOptions {
             wait_for_responder: None,
             group_max_in_flight: None,
             retry_throttled: false,
+            retry_throttled_attempts: 10,
         }
     }
 }
@@ -722,6 +726,16 @@ impl ConfigOptions {
         }
         if self.retry_throttled {
             push_line(&mut yaml, 4, "retry:");
+            push_line(
+                &mut yaml,
+                6,
+                &format!("max_attempts: {}", self.retry_throttled_attempts),
+            );
+            push_line(&mut yaml, 6, "backoff:");
+            push_line(&mut yaml, 8, "initial: 500ms");
+            push_line(&mut yaml, 8, "multiplier: 1.0");
+            push_line(&mut yaml, 8, "max: 500ms");
+            push_line(&mut yaml, 8, "jitter: NONE");
             push_line(&mut yaml, 6, "retry_on: [THROTTLED]");
         }
         yaml

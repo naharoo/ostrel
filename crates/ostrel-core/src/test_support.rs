@@ -157,7 +157,12 @@ service Orders {
   }
   rpc Reporting(CreateOrder) returns (Order) { option (ostrel.op) = { progress_interval: "5s" }; }
   rpc Persistent(CreateOrder) returns (Order) {
-    option (ostrel.op) = { retry: { retry_on: [THROTTLED, UNAVAILABLE] } };
+    option (ostrel.op) = {
+      retry: {
+        max_attempts: 10, retry_on: [THROTTLED, UNAVAILABLE],
+        backoff: { initial: "1s", multiplier: 2.0, max: "1s", jitter: NONE }
+      }
+    };
   }
   rpc Bounded(CreateOrder) returns (Order) {
     option (ostrel.op) = {

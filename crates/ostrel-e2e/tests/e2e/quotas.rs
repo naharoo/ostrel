@@ -356,6 +356,43 @@ async fn admit_tries(cluster: &Cluster) -> Result<f64, Box<dyn std::error::Error
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_op_that_lists_throttled_and_allows_one_attempt_is_not_retried_at_admission() -> Test {
+    let cluster = cluster_with(quota_options(
+        1,
+        &rate_quota("move-rate", MOVE, SHORT_INTERVAL_RATE, 1, "exact"),
+        ConfigOptions {
+            retry_throttled: true,
+            retry_throttled_attempts: 1,
+            ..ConfigOptions::default()
+        },
+    ))
+    .await?;
+    let _responder = cluster.responder(0, "warehouse", 4)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let spending = accepted(&caller, moved("w0")?).await?;
+    let tries_before = admit_tries(&cluster).await?;
+
+    let refused = ended(&caller, moved("w1")?, WHOLE).await?;
+    let tries = admit_tries(&cluster).await? - tries_before;
+
+    assert_eq!(
+        (refused.0, refused.1),
+        (OutcomeCode::Throttled, Executed::No)
+    );
+    assert!(
+        tries.to_bits() == 1.0_f64.to_bits(),
+        "the Backend was asked once: {tries} tries"
+    );
+    assert!(
+        !a_node_waited_a_throttle_out(&cluster),
+        "no node waited the throttle out"
+    );
+    bounded("the first call ending", GRACE, spending.result()).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_policy_that_retries_throttled_tries_again_and_ends_the_call_throttled_by_its_deadline_while_the_slot_stays_held()
 -> Test {
     let cluster = cluster_with(quota_options(

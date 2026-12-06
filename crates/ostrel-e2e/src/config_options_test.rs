@@ -959,7 +959,7 @@ fn a_cluster_that_retries_throttled_calls_names_it_in_the_op_policy_default() {
         set.retry.retry_on,
         vec![ostrel_proto::ostrel::RetryOn::Throttled]
     );
-    assert_eq!(set.retry.max_attempts, None);
+    assert_eq!(set.retry.max_attempts, Some(10));
 }
 
 #[test]

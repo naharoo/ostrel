@@ -8,12 +8,14 @@ use std::time::Duration;
 
 use ostrel_backend::types::{Admission, DedupRecordState, NewCall};
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::RetryOn;
-use ostrel_proto::ostrel::internal::v1::policy_snapshot;
+use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::ostrel::Delivery;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 use tokio::time::Instant;
 
 use crate::quotas::local::LocalAdmitError;
+use crate::retry_decision::{BackoffDraw, RetryQuery, RetryRule, retry_at};
 
 /// The shortest a retry ever waits, so a node never spins against a Backend that answers at once.
 pub const BACKOFF_FLOOR: Duration = Duration::from_millis(50);
@@ -30,55 +32,89 @@ pub const ADMIT_TRIES: NonZeroU32 = match NonZeroU32::new(3) {
     None => NonZeroU32::MIN,
 };
 
-/// The admission failures a call's policy retries until the call's deadline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AdmitRetryOn {
-    pub throttled: bool,
-    pub unavailable: bool,
+/// The retry rule of a call, as its admission follows it: how many tries the call's attempts allow, which
+/// failures it retries and how long it waits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdmissionRetry {
+    rule: RetryRule,
+    timeout: Duration,
+    attempt_timeout: Option<Duration>,
 }
 
-impl AdmitRetryOn {
-    pub const NONE: Self = Self {
-        throttled: false,
-        unavailable: false,
-    };
-
-    pub fn of(retry_on: &[RetryOn]) -> Self {
+impl AdmissionRetry {
+    pub fn new(rule: RetryRule, timeout: Duration, attempt_timeout: Option<Duration>) -> Self {
         Self {
-            throttled: retry_on.contains(&RetryOn::Throttled),
-            unavailable: retry_on.contains(&RetryOn::Unavailable),
+            rule,
+            timeout,
+            attempt_timeout,
         }
     }
 
-    /// What the policy snapshot of a call retries; a value this node does not know retries nothing.
-    pub fn of_snapshot(retry: Option<&policy_snapshot::Retry>) -> Self {
-        let listed: Vec<RetryOn> = retry
-            .into_iter()
-            .flat_map(|retry| retry.retry_on.iter())
-            .filter_map(|value| RetryOn::try_from(*value).ok())
-            .collect();
-        Self::of(&listed)
+    /// The rule of the call's policy snapshot; none for a call whose policy has no retry a node can apply.
+    pub fn of_snapshot(snapshot: &PolicySnapshot) -> Option<Self> {
+        let rule = RetryRule::of_snapshot(snapshot.retry.as_ref()?).ok()?;
+        Some(Self::new(
+            rule,
+            Duration::from_millis(snapshot.timeout_ms),
+            snapshot.attempt_timeout_ms.map(Duration::from_millis),
+        ))
     }
 }
 
-/// How many times a call may be admitted, and which failures go on until the deadline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How many tries a Backend call gets, and the retry rule the call's own retries follow.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AdmitRetryBudget {
     tries: NonZeroU32,
-    retry_on: AdmitRetryOn,
+    retry: Option<AdmissionRetry>,
 }
 
 impl AdmitRetryBudget {
     pub fn new(tries: NonZeroU32) -> Self {
-        Self {
-            tries,
-            retry_on: AdmitRetryOn::NONE,
-        }
+        Self { tries, retry: None }
     }
 
     #[must_use]
-    pub fn retrying_on(self, retry_on: AdmitRetryOn) -> Self {
-        Self { retry_on, ..self }
+    pub fn following(self, retry: Option<AdmissionRetry>) -> Self {
+        Self { retry, ..self }
+    }
+
+    /// How long the node waits before retrying an admission that ended with `outcome` after `retries` retries
+    /// and `elapsed` of the `until_deadline` it has, as the call's retry rule decides it; none when the rule
+    /// does not retry it.
+    fn wait(
+        &self,
+        outcome: &Outcome,
+        retries: u32,
+        call_id: &CallId,
+        (elapsed, until_deadline): (Duration, Duration),
+    ) -> Option<Duration> {
+        let retry = self.retry.as_ref()?;
+        let now = Ts::try_from(i64::try_from(elapsed.as_micros()).ok()?).ok()?;
+        let deadline = Ts::try_from(i64::try_from(until_deadline.as_micros()).ok()?).ok()?;
+        let tries = retries.saturating_add(1);
+        let draw = BackoffDraw {
+            below: &|bound| {
+                let mut hasher = DefaultHasher::new();
+                call_id.hash(&mut hasher);
+                tries.hash(&mut hasher);
+                hasher.finish() % bound
+            },
+        };
+        let at = retry_at(
+            &RetryQuery {
+                rule: &retry.rule,
+                delivery: Delivery::AtMostOnce,
+                outcome,
+                retries,
+                now,
+                deadline,
+                timeout: retry.timeout,
+                attempt_timeout: retry.attempt_timeout,
+            },
+            &draw,
+        )?;
+        let wait = Duration::from_micros(u64::try_from(at.unix_micros() - now.unix_micros()).ok()?);
+        Some(wait.max(BACKOFF_FLOOR))
     }
 }
 
@@ -117,10 +153,12 @@ pub enum AdmitFailure {
     Contradicted(Admission),
 }
 
-/// Admits the call, retrying with the same `call_id` while the budget allows. A policy that retries `THROTTLED`
-/// waits out the quota's `retry_after`, and one that retries `UNAVAILABLE` keeps trying until the deadline;
-/// both wait at least the backoff floor between tries and stop before a wait would leave a try less than
-/// [`ADMIT_TRY_FLOOR`] before the deadline.
+/// Admits the call, retrying with the same `call_id` while the budget allows. A throttled admission, and an
+/// unavailable Backend, are retried as the call's retry rule retries them: only while it lists them, the
+/// attempts the call may make are not used up and a retry can finish before the deadline, after the op's
+/// backoff and at least the quota's `retry_after`, and never sooner than the backoff floor. Where the rule
+/// does not retry an unavailable Backend, the call still gets the tries of the budget, each after the node's own
+/// backoff, and stops before a wait would leave a try less than [`ADMIT_TRY_FLOOR`] before the deadline.
 pub async fn admit_with_retries(
     backend: &dyn Backend,
     call: &NewCall,
@@ -173,11 +211,19 @@ where
                 return Ok(AdmitAnswer::Conflict { call_id });
             }
             Ok(Ok(Admission::Throttled { quota, retry_after })) => {
-                let wait = backoff(&call.call_id, tries).max(retry_after);
-                let waited_out = until_deadline.saturating_sub(started.elapsed());
-                if !budget.retry_on.throttled || !leaves_time_for_a_try(wait, waited_out) {
+                let ended = Outcome {
+                    code: OutcomeCode::Throttled.into(),
+                    retry_after: prost_types::Duration::try_from(retry_after).ok(),
+                    ..Outcome::default()
+                };
+                let Some(wait) = budget.wait(
+                    &ended,
+                    tries - 1,
+                    &call.call_id,
+                    (started.elapsed(), until_deadline),
+                ) else {
                     return Err(AdmitFailure::Throttled { quota, retry_after });
-                }
+                };
                 tracing::debug!(
                     call_id = %call.call_id,
                     %quota,
@@ -203,14 +249,28 @@ where
                     return Err(AdmitFailure::Ambiguous);
                 }
                 failed_tries += 1;
-                if !budget.retry_on.unavailable && failed_tries >= budget.tries.get() {
-                    break;
+                let ended = Outcome {
+                    code: OutcomeCode::Unavailable.into(),
+                    ..Outcome::default()
+                };
+                let by_the_rule = budget.wait(
+                    &ended,
+                    tries - 1,
+                    &call.call_id,
+                    (started.elapsed(), until_deadline),
+                );
+                match by_the_rule {
+                    Some(wait) => wait,
+                    None if failed_tries >= budget.tries.get() => break,
+                    None => {
+                        let wait = backoff(&call.call_id, tries);
+                        let left = until_deadline.saturating_sub(started.elapsed());
+                        if !leaves_time_for_a_try(wait, left) {
+                            break;
+                        }
+                        wait
+                    }
                 }
-                let wait = backoff(&call.call_id, tries);
-                if !leaves_time_for_a_try(wait, until_deadline.saturating_sub(started.elapsed())) {
-                    break;
-                }
-                wait
             }
             Err(_no_answer) => return Err(AdmitFailure::Ambiguous),
         };

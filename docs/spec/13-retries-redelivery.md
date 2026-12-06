@@ -26,7 +26,7 @@ This algorithm is applied to **every** attempt-level outcome that is not `OK`/no
 7. Retries keep the same `call_id`, branch and idempotency key; the attempt number increments. Invocations carry `attempt`.
 8. `prefer_different_responder`: the new invocation carries `avoid_session` = the session of the previous attempt (if any). A claim by that session is skipped while the invocation is younger than 1 s [SD] (so it goes elsewhere if another registration has credits, but never starves).
 
-`THROTTLED` and proven-`UNAVAILABLE` happen before a call record exists (admission). If eligible, the **node retries admission in memory** with the same backoff, **reusing the same `call_id`** (admit is idempotent), bounded by the caller's deadline; if the node dies the caller sees a transport error and the SDK applies its own reconnect/resubmit logic ([§30.4](30-sdks-codegen.md)) [SD].
+`THROTTLED` and proven-`UNAVAILABLE` happen before a call record exists (admission). If eligible, the **node retries admission in memory** with the same backoff, **reusing the same `call_id`** (admit is idempotent), while `max_attempts` allows (every try of an admission counts as an attempt, and the end of an admission has `attempts` 0) and bounded by the caller's deadline; if the node dies the caller sees a transport error and the SDK applies its own reconnect/resubmit logic ([§30.4](30-sdks-codegen.md)) [SD].
 
 ## 13.4 Attempt timeout
 

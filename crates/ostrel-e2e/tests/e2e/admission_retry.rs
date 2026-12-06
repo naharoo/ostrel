@@ -9,6 +9,21 @@ use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as
 
 use crate::support::{Test, cluster_with, failed, invoice_of, issue_call, options, summed};
 
+/// A cluster whose ops that retry at admission may try ten times, half a second apart.
+fn retrying_admission(nodes: usize) -> ostrel_e2e::cluster::ClusterOptions {
+    let mut cluster = options(nodes);
+    cluster.extra.options.retry = Some(ostrel_e2e::config_options::RetrySpec {
+        max_attempts: 10,
+        initial: Duration::from_millis(500),
+        multiplier: 1,
+        max: Duration::from_millis(500),
+        jitter: ostrel_proto::ostrel::Jitter::None,
+        max_redeliveries: None,
+        prefer_different_responder: None,
+    });
+    cluster
+}
+
 const BACKEND_ERRORS: &str = "ostrel_backend_errors_total";
 const ADMIT: &[(&str, &str)] = &[("method", "admit")];
 
@@ -32,7 +47,7 @@ async fn until_a_node_failed_more_tries_than_a_call_without_a_retry_policy_makes
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_sent_while_redis_does_not_answer_is_admitted_once_when_it_answers_again_and_ends_ok()
 -> Test {
-    let cluster = cluster_with(options(2)).await?;
+    let cluster = cluster_with(retrying_admission(2)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
@@ -65,7 +80,7 @@ async fn a_call_sent_while_redis_does_not_answer_is_admitted_once_when_it_answer
 #[tokio::test(flavor = "multi_thread")]
 async fn a_redis_that_does_not_answer_until_after_the_deadline_ends_the_call_internal_backend_ambiguous_by_the_deadline()
 -> Test {
-    let cluster = cluster_with(options(2)).await?;
+    let cluster = cluster_with(retrying_admission(2)).await?;
     let _responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;

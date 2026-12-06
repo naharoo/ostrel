@@ -34,7 +34,7 @@ use prost_reflect::DynamicMessage;
 use tokio::time::Instant;
 
 use crate::admission::admit_retry::{
-    ADMIT_TRIES, AdmitAnswer, AdmitFailure, AdmitRetryBudget, AdmitRetryOn, admit_through,
+    ADMIT_TRIES, AdmissionRetry, AdmitAnswer, AdmitFailure, AdmitRetryBudget, admit_through,
 };
 use crate::admission::caller::{Caller, CallerAuth, identify_caller};
 use crate::admission::caller_options::{
@@ -258,8 +258,8 @@ impl<'a> AdmissionPipeline<'a> {
         );
         new_call.quotas = exact_checks(&quotas);
         let until_deadline = self.time_left_until(deadline)?;
-        let budget = AdmitRetryBudget::new(ADMIT_TRIES)
-            .retrying_on(AdmitRetryOn::of_snapshot(snapshot.retry.as_ref()));
+        let budget =
+            AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
         let answer = match admit_through(
             |call| {
                 self.local_quotas
