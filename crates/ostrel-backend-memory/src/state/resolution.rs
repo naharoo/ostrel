@@ -131,7 +131,9 @@ fn parse(resolve: &Resolve) -> Result<Resolution, ResolveError> {
     resolve.next.check_range()?;
     let reason = applied_reason(&resolve.reason)?;
     let target = match &resolve.target {
-        ResolveTarget::Branch { call_id, branch } => Target::Branch(*call_id, branch.clone()),
+        ResolveTarget::Branch {
+            call_id, branch, ..
+        } => Target::Branch(*call_id, branch.clone()),
         ResolveTarget::Attempt(attempt_ref) => Target::Attempt(attempt_ref.clone()),
         ResolveTarget::Call(call_id) => Target::Call(*call_id),
         ResolveTarget::Unclaimed { call_id, attempt } => Target::Unclaimed(*call_id, *attempt),

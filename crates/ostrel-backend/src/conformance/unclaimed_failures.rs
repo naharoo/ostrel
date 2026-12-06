@@ -467,6 +467,7 @@ pub async fn f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_o
                 target: ResolveTarget::Branch {
                     call_id: call.call_id,
                     branch: Branch::Unicast,
+                    attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
                 },
                 next: Next::Final,
             })

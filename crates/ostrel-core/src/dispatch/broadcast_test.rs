@@ -782,7 +782,8 @@ async fn the_retry_of_a_branch_never_goes_to_another_group_whatever_room_it_has(
             },
             ResolveTarget::Branch {
                 call_id: fixture.call_id,
-                branch: Branch::Group(name("eu"))
+                branch: Branch::Group(name("eu")),
+                attempt: AttemptNumber::try_from(2).expect("two"),
             }
         )
     );
@@ -813,7 +814,8 @@ async fn the_retry_of_a_branch_with_no_retries_left_ends_that_branch_alone() {
             },
             target: ResolveTarget::Branch {
                 call_id: fixture.call_id,
-                branch: Branch::Group(name("eu"))
+                branch: Branch::Group(name("eu")),
+                attempt: AttemptNumber::try_from(2).expect("two"),
             },
             next: Next::Final,
         }]

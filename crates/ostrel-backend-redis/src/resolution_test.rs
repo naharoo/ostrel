@@ -403,6 +403,7 @@ fn a_deadline_applies_to_a_call_and_not_to_one_of_its_branches() {
         target: ResolveTarget::Branch {
             call_id: call_id(),
             branch: Branch::Group("blue".parse().unwrap()),
+            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
         },
         next: Next::Final,
     };
@@ -428,6 +429,7 @@ fn the_failure_of_a_branch_is_sent_with_its_branch_and_its_continuation() {
         target: ResolveTarget::Branch {
             call_id: call_id(),
             branch: Branch::Group("blue".parse().unwrap()),
+            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
         },
         next: Next::RetryAt(ts(5)),
     };

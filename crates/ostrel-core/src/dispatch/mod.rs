@@ -212,6 +212,7 @@ impl<'a> Dispatcher<'a> {
             DispatchPlan::Branch(group) => ResolveTarget::Branch {
                 call_id: call.call_id(),
                 branch: Branch::Group(group.clone()),
+                attempt: call.attempt(),
             },
             DispatchPlan::Unicast | DispatchPlan::Broadcast(_) => ResolveTarget::Unclaimed {
                 call_id: call.call_id(),

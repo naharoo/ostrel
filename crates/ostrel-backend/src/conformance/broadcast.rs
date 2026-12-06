@@ -1901,6 +1901,7 @@ pub async fn f180_a_branch_still_running_when_the_collect_is_decided_is_decided_
                 target: ResolveTarget::Branch {
                     call_id: id,
                     branch: branch_of_group(name),
+                    attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
                 },
                 next: Next::Final,
             })

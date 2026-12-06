@@ -238,6 +238,7 @@ fn a_deadline_applies_to_a_call_and_not_to_one_of_its_branches() {
         target: ResolveTarget::Branch {
             call_id,
             branch: Branch::Group(group("default")),
+            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
         },
         next: Next::Final,
     };

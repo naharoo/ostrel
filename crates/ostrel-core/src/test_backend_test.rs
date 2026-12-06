@@ -1151,6 +1151,7 @@ async fn the_fake_refuses_a_resolution_of_something_other_than_a_pre_claim_outco
                 target: ResolveTarget::Branch {
                     call_id: call.call_id,
                     branch: Branch::Unicast,
+                    attempt: AttemptNumber::FIRST,
                 },
                 next: Next::Final,
             },
@@ -4144,6 +4145,7 @@ fn fail_branch(
         target: ResolveTarget::Branch {
             call_id,
             branch: Branch::Group(group.clone()),
+            attempt: AttemptNumber::FIRST,
         },
         next,
     }

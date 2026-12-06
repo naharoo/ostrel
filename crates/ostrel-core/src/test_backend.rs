@@ -2453,6 +2453,7 @@ fn branch_ended_unclaimed(state: &FakeState, resolve: &Resolve) -> Option<NamedB
             ResolveTarget::Branch {
                 call_id,
                 branch: Branch::Group(group),
+                ..
             },
         ) => (*call_id, group.clone(), None, outcome.clone()),
         _ => return None,

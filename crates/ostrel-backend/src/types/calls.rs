@@ -374,9 +374,12 @@ pub enum ResolveReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveTarget {
     Attempt(AttemptRef),
+    /// The attempt of a branch of a Broadcast that no responder has claimed, as the failing party read it to be
+    /// the branch's current one.
     Branch {
         call_id: CallId,
         branch: Branch,
+        attempt: AttemptNumber,
     },
     Call(CallId),
     /// The attempt of a call that no responder has claimed, as the failing party read it to be the call's
