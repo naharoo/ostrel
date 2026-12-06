@@ -622,6 +622,53 @@ async fn an_op_that_retries_unavailable_is_admitted_after_more_than_three_unexec
     assert_eq!(admit_calls(&fixture), 7);
 }
 
+/// A clock that moves by `step` each time it is read, so that the time an admission spends before it first
+/// asks the Backend is the time it read.
+struct SteppingClock {
+    micros: std::sync::atomic::AtomicI64,
+    step: Duration,
+}
+
+impl Clock for SteppingClock {
+    fn now(&self) -> Ts {
+        let step = i64::try_from(self.step.as_micros()).unwrap();
+        let read = self
+            .micros
+            .fetch_add(step, std::sync::atomic::Ordering::SeqCst);
+        Ts::try_from(read).unwrap()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_an_admission_spent_before_its_first_try_is_not_given_back_to_its_retries() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    let step = Duration::from_secs(10);
+    let local = Arc::new(SteppingClock {
+        micros: std::sync::atomic::AtomicI64::new(LOCAL_START_MICROS),
+        step,
+    });
+    fixture.clock = NodeClock::sync(local as Arc<dyn Clock>, &fixture.backend)
+        .await
+        .unwrap();
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::NotExecuted; 1000]);
+    let started = Instant::now();
+
+    let refused = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+    assert!(
+        matches!(refused, Err(AdmissionError::Unavailable)),
+        "{refused:?}"
+    );
+    assert!(
+        started.elapsed() <= Duration::from_secs(30) - step * 2,
+        "the call's deadline is 30 s after the first read of the clock and two reads were spent: {:?}",
+        started.elapsed()
+    );
+}
+
 #[tokio::test]
 async fn a_targeted_op_pins_the_call_to_the_group_it_computes() {
     let mut fixture = fixture().await;
