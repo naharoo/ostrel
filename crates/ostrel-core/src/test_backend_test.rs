@@ -2455,6 +2455,42 @@ async fn the_fake_reports_a_stopping_attempt_as_cancel_requested_and_an_ended_on
     assert_eq!(ended, vec![AttemptState::Gone, AttemptState::Gone]);
 }
 
+#[tokio::test]
+async fn the_fake_claims_an_invocation_with_the_policy_fields_the_real_backends_give_it() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let mut call = dispatchable_call();
+    call.record.tenant = "acme".to_owned();
+    let policy = call.record.policy.as_mut().unwrap();
+    policy.errors = vec!["acme.orders.v1.OutOfStock".to_owned()];
+    policy.progress_interval_ms = Some(10_000);
+    policy.attempt_timeout_ms = Some(20_000);
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+
+    let claimed = backend
+        .claim_invocations(claim(registration.reg_id, &session, "c-1", 4))
+        .await
+        .unwrap();
+
+    let invocation = claimed.first().expect("the queued call is claimed");
+    assert_eq!(invocation.tenant, "acme");
+    assert_eq!(
+        invocation.declared_errors,
+        vec!["acme.orders.v1.OutOfStock".to_owned()]
+    );
+    assert_eq!(invocation.progress_interval, Some(Duration::from_secs(10)));
+    assert_eq!(
+        invocation.attempt_deadline,
+        Some(Ts::try_from(backend_now().unix_micros() + 20_000_000).unwrap())
+    );
+}
+
 async fn running_with_a_progress_interval(backend: &FakeBackend) -> (NewCall, AttemptRef) {
     let session = session_id();
     let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);

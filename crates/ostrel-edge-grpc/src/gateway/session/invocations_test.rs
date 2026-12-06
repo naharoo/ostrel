@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Identity, TraceContext, session_server_frame::Frame,
 };
@@ -132,4 +132,67 @@ fn an_invocation_whose_calls_identities_do_not_decode_is_refused() {
     };
 
     assert_eq!(invocation(&claimed), Err(UnreadableInvocation::Identities));
+}
+
+#[test]
+fn an_invocation_delivers_the_declared_errors_of_its_op_in_order() {
+    let claimed = Invocation {
+        declared_errors: vec![
+            "acme.orders.v1.OutOfStock".to_owned(),
+            "acme.orders.v1.PaymentDeclined".to_owned(),
+        ],
+        ..claimed(attempt_of(CallId::generate()))
+    };
+
+    assert_eq!(
+        delivered(&claimed).declared_errors,
+        vec![
+            "acme.orders.v1.OutOfStock".to_owned(),
+            "acme.orders.v1.PaymentDeclined".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn an_invocation_delivers_the_progress_interval_its_attempt_must_report_within() {
+    let claimed = Invocation {
+        progress_interval: Some(std::time::Duration::from_millis(1_500)),
+        ..claimed(attempt_of(CallId::generate()))
+    };
+
+    assert_eq!(
+        delivered(&claimed).progress_interval,
+        Some(prost_types::Duration {
+            seconds: 1,
+            nanos: 500_000_000
+        })
+    );
+}
+
+#[test]
+fn an_invocation_delivers_the_deadline_of_its_attempt() {
+    let claimed = Invocation {
+        attempt_deadline: Some(
+            Ts::try_from(1_800_000_010_250_000).expect("the test instant is valid"),
+        ),
+        ..claimed(attempt_of(CallId::generate()))
+    };
+
+    assert_eq!(
+        delivered(&claimed).attempt_deadline,
+        Some(Timestamp {
+            seconds: 1_800_000_010,
+            nanos: 250_000_000
+        })
+    );
+}
+
+#[test]
+fn an_invocation_delivers_the_tenant_of_its_call() {
+    let claimed = Invocation {
+        tenant: "acme".to_owned(),
+        ..claimed(attempt_of(CallId::generate()))
+    };
+
+    assert_eq!(delivered(&claimed).tenant, "acme");
 }

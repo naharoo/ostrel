@@ -580,6 +580,10 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
             forward: Bytes::from(call.record.forward.clone()),
             trace: call.record.trace.clone().unwrap_or_default(),
             lease_expires_at,
+            tenant: "tenant-a".to_owned(),
+            declared_errors: Vec::new(),
+            progress_interval: None,
+            attempt_deadline: None,
         }],
         "the invocation carries the call's snapshot, request and identity"
     );

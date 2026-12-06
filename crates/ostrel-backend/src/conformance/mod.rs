@@ -14,6 +14,7 @@ mod call_listing;
 mod cancel_by_key;
 mod cancellation;
 mod claim;
+mod invocation_fields;
 mod completion;
 mod continuations;
 mod contracts;
@@ -290,6 +291,11 @@ pub use superseding::{
     f162_a_pre_claim_failure_of_a_call_in_backoff_retries_again_or_waits_for_the_stopping_attempt,
     f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_and_changes_nothing,
 };
+pub use invocation_fields::{
+    f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
+    f207_an_invocation_of_a_call_without_them_carries_none_of_them,
+    f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
+};
 pub use unclaimed_failures::{
     f191_two_failures_of_one_unclaimed_attempt_apply_once,
     f192_a_failure_at_or_after_the_deadline_is_stale,
@@ -523,6 +529,9 @@ macro_rules! run_conformance {
             f192_a_failure_at_or_after_the_deadline_is_stale,
             f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatches_it_again,
             f205_the_retries_a_broadcast_spent_finding_a_group_count_against_every_branch,
+            f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
+            f207_an_invocation_of_a_call_without_them_carries_none_of_them,
+            f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
             f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
             f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
             f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
