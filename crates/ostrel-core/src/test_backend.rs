@@ -151,6 +151,7 @@ pub(crate) enum FailingMethod {
     Progress,
     Cancel,
     Call,
+    Calls,
     ClaimExpired,
     AckExpired,
     Sweep,

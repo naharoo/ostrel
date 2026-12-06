@@ -8,12 +8,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallSelector, CallState, CancelRequest, CancelResult, Capabilities, Channel,
-    ClaimId, ClaimRequest, Completion, DedupRecordState, DedupSpec, DispatchSpec, Event,
-    ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, Made, NewCall, Next, NodeInfo,
-    Page, RegFilter, RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget,
-    RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamItem, StreamRef, SweepKind,
-    Target, Transition, WrappedDek,
+    CallFilter, CallSelector, CallState, CallSummary, CancelRequest, CancelResult, Capabilities,
+    Channel, ClaimId, ClaimRequest, Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec,
+    Event, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, Made, NewCall, Next,
+    NodeInfo, Page, Paged, RegFilter, RegRenewal, Registration, Resolve, ResolveReason,
+    ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamItem,
+    StreamRef, SweepKind, Target, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{
@@ -757,6 +757,123 @@ async fn the_fake_refuses_a_failure_that_names_no_attempt() {
         "{refused:?}"
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+fn call_of(client_id: &str, tenant: &str) -> NewCall {
+    let mut call = dispatchable_call();
+    call.record.client_id = client_id.to_owned();
+    call.record.tenant = tenant.to_owned();
+    call
+}
+
+fn ids(listed: &Paged<CallSummary>) -> Vec<CallId> {
+    listed.items.iter().map(|summary| summary.call_id).collect()
+}
+
+fn page_of(after: Option<CallId>, limit: u32) -> Page {
+    Page {
+        after: after.map(|call_id| Cursor::try_from(call_id.to_string()).unwrap()),
+        limit: NonZeroU32::new(limit).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn the_fake_pages_its_listing_of_calls_by_call_id() {
+    let backend = FakeBackend::new(backend_clock());
+    let mut admitted = Vec::new();
+    for _ in 0..5 {
+        let call = dispatchable_call();
+        backend.admit(call.clone()).await.unwrap();
+        admitted.push(call.call_id);
+    }
+    admitted.sort_by_key(ToString::to_string);
+
+    let first = backend
+        .calls(CallFilter::default(), page_of(None, 2))
+        .await
+        .unwrap();
+    let second = backend
+        .calls(CallFilter::default(), page_of(Some(admitted[1]), 2))
+        .await
+        .unwrap();
+    let last = backend
+        .calls(CallFilter::default(), page_of(Some(admitted[3]), 2))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (ids(&first), first.next),
+        (
+            admitted[..2].to_vec(),
+            Some(Cursor::try_from(admitted[1].to_string()).unwrap())
+        )
+    );
+    assert_eq!(
+        (ids(&second), second.next),
+        (
+            admitted[2..4].to_vec(),
+            Some(Cursor::try_from(admitted[3].to_string()).unwrap())
+        )
+    );
+    assert_eq!((ids(&last), last.next), (admitted[4..].to_vec(), None));
+    let exactly_full = backend
+        .calls(CallFilter::default(), page_of(Some(admitted[0]), 4))
+        .await
+        .unwrap();
+    assert_eq!(
+        (ids(&exactly_full), exactly_full.next),
+        (admitted[1..].to_vec(), None),
+        "a page that holds the last call has no next page"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_lists_the_calls_of_the_client_and_the_tenant_a_filter_names() {
+    let backend = FakeBackend::new(backend_clock());
+    let mine = call_of("client-a", "tenant-a");
+    let other_client = call_of("client-b", "tenant-a");
+    let other_tenant = call_of("client-a", "tenant-b");
+    for call in [&mine, &other_client, &other_tenant] {
+        backend.admit(call.clone()).await.unwrap();
+    }
+    let list = |client_id: Option<&str>, tenant: Option<&str>| {
+        backend.calls(
+            CallFilter {
+                client_id: client_id.map(str::to_owned),
+                tenant: tenant.map(str::to_owned),
+                ..CallFilter::default()
+            },
+            page_of(None, 10),
+        )
+    };
+
+    assert_eq!(
+        ids(&list(Some("client-a"), Some("tenant-a")).await.unwrap()),
+        vec![mine.call_id]
+    );
+    assert_eq!(
+        ids(&list(Some("client-b"), None).await.unwrap()),
+        vec![other_client.call_id]
+    );
+    assert_eq!(
+        ids(&list(None, Some("tenant-b")).await.unwrap()),
+        vec![other_tenant.call_id]
+    );
+}
+
+#[tokio::test]
+async fn the_fake_fails_a_listing_of_calls_as_never_sent_and_then_answers() {
+    let backend = FakeBackend::new(backend_clock());
+    backend.fail(FailingMethod::Calls, 1);
+
+    let failed = backend.calls(CallFilter::default(), page_of(None, 1)).await;
+    let answered = backend.calls(CallFilter::default(), page_of(None, 1)).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert!(answered.is_ok());
 }
 
 #[tokio::test]
