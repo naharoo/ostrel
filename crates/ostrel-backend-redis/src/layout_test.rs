@@ -41,7 +41,7 @@ fn migrating_to_the_supported_layout_is_allowed() {
 
 #[test]
 fn migrating_to_any_other_layout_is_invalid() {
-    for to in [0, 2, u32::MAX] {
+    for to in [0, 1, 3, u32::MAX] {
         let error = check_migration_target(to).unwrap_err();
 
         let BackendError::Invalid { detail } = &error else {
@@ -49,7 +49,7 @@ fn migrating_to_any_other_layout_is_invalid() {
         };
         assert_eq!(
             detail,
-            &format!("cannot migrate to layout {to}: this node supports layout 1 only")
+            &format!("cannot migrate to layout {to}: this node supports layout 2 only")
         );
     }
 }
@@ -57,7 +57,7 @@ fn migrating_to_any_other_layout_is_invalid() {
 #[test]
 fn a_migration_that_wrote_the_layout_succeeds() {
     assert_eq!(
-        migration_outcome(None, 1).map_err(|error| error.to_string()),
+        migration_outcome(None, 2).map_err(|error| error.to_string()),
         Ok(())
     );
 }
@@ -65,30 +65,28 @@ fn a_migration_that_wrote_the_layout_succeeds() {
 #[test]
 fn a_migration_to_the_layout_already_there_succeeds() {
     assert_eq!(
-        migration_outcome(Some(1), 1).map_err(|error| error.to_string()),
+        migration_outcome(Some(2), 2).map_err(|error| error.to_string()),
         Ok(())
     );
 }
 
 #[test]
 fn a_migration_never_downgrades_a_newer_layout() {
-    let error = migration_outcome(Some(2), 1).unwrap_err();
+    let error = migration_outcome(Some(3), 2).unwrap_err();
 
     let BackendError::Conflict { detail } = &error else {
         panic!("expected a conflict, got {error:?}");
     };
     assert_eq!(
         detail,
-        "the backend layout 2 is newer than layout 1; a migration never downgrades"
+        "the backend layout 3 is newer than layout 2; a migration never downgrades"
     );
 }
 
 #[test]
-fn a_migration_from_an_older_layout_without_a_migration_path_fails_internally() {
-    let error = migration_outcome(Some(1), 2).unwrap_err();
-
+fn a_migration_from_the_previous_layout_succeeds() {
     assert_eq!(
-        internal_source(&error),
-        &RedisBackendError::NoMigrationPath { from: 1, to: 2 }
+        migration_outcome(Some(1), 2).map_err(|error| error.to_string()),
+        Ok(())
     );
 }
