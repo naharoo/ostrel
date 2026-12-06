@@ -1,8 +1,10 @@
 //! Cancelling a call by its id: what it does to a call that already ended, who may do it, the ways to ask for
 //! it, and a cancel written before the node has said it accepted the call.
 
+use std::time::Duration;
+
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
-use ostrel_e2e::node_config::{CLIENT_ID, Extra};
+use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
 use ostrel_e2e::raw_client::RawError;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
@@ -359,5 +361,56 @@ async fn a_cancel_that_names_a_call_no_node_admitted_is_told_the_call_is_unknown
         );
     }
     assert_eq!(written(&cluster).await?, before);
+    Ok(())
+}
+
+/// The heartbeats of a Session are the only other way a handler learns of a cancel, and this cluster's come
+/// far less often than a scenario waits.
+fn with_rare_heartbeats(nodes: usize) -> ostrel_e2e::cluster::ClusterOptions {
+    ostrel_e2e::cluster::ClusterOptions {
+        timing: Timing {
+            heartbeat_interval: Duration::from_secs(30),
+            lease_ttl: Duration::from_secs(90),
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_sent_to_one_node_reaches_the_handler_on_another_node_long_before_its_next_heartbeat()
+-> Test {
+    let cluster = cluster_with(with_rare_heartbeats(3)).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let sdk = cluster.client(0).await?;
+    cluster.until_serving(&sdk).await?;
+    let raw = cluster.raw_client(2).await?;
+    let order = Behaviour::AfterCancelled("never".to_owned()).order_id("fast-path");
+    let mut call = raw.invoke();
+    call.send(issue_header_frame(&order)).await?;
+    let call_id = accepted_call_id(&mut call).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    raw.cancel(cancel_of(call_id, "done with it")).await?;
+
+    responder
+        .event(
+            "the handler seeing the cancel",
+            &format!("cancelled {order}"),
+            GRACE,
+        )
+        .await?;
+    let done = final_of(&mut call).await?;
+    let outcome = done
+        .outcome
+        .as_ref()
+        .ok_or("the final frame has no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Cancelled, WireExecuted::Unknown, "")
+    );
+    responder.release("never").await?;
     Ok(())
 }

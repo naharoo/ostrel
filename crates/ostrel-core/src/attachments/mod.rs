@@ -19,10 +19,6 @@ use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
 pub use self::call_watch::CallWatch;
-/// What a watch is built from, for a node whose events do not come from a Backend.
-pub use ostrel_backend::types::{
-    CallState as BackendCallState, Event as BackendEvent, EventStream,
-};
 use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
 pub use self::lookup::{CallLookup, CallRefused, CallState, Finished, InProgress, TtlError};
@@ -31,6 +27,10 @@ use crate::admission::caller::Caller;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
 use crate::call_deadline::{DeadlineReached, reach_deadline};
 use crate::node_clock::NodeClock;
+/// What a watch is built from, for a node whose events do not come from a Backend.
+pub use ostrel_backend::types::{
+    CallState as BackendCallState, Event as BackendEvent, EventStream,
+};
 
 /// What a party that asked to wait on a call got.
 #[derive(Debug, Clone, PartialEq)]

@@ -567,9 +567,10 @@ impl FakeNode {
     /// The next call a party waits on is watched through the returned handle, which announces its changes.
     pub(crate) fn will_watch(&self, call_id: CallId) -> CallChanges {
         let (changes, events) = tokio::sync::mpsc::unbounded_channel();
-        self.programmed()
-            .watches
-            .push_back(CallWatch::from_events(call_id, Box::pin(Announcements(events))));
+        self.programmed().watches.push_back(CallWatch::from_events(
+            call_id,
+            Box::pin(Announcements(events)),
+        ));
         CallChanges(changes)
     }
 
@@ -1123,7 +1124,9 @@ pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
 }
 
 /// The changes of one call a test announces to the party waiting on it.
-pub(crate) struct CallChanges(tokio::sync::mpsc::UnboundedSender<ostrel_core::attachments::BackendEvent>);
+pub(crate) struct CallChanges(
+    tokio::sync::mpsc::UnboundedSender<ostrel_core::attachments::BackendEvent>,
+);
 
 impl CallChanges {
     pub(crate) fn changed(&self, call_id: CallId) {

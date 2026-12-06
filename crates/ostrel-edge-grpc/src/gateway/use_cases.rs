@@ -8,9 +8,7 @@ use std::time::Duration;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::AdmissionError;
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
-use ostrel_core::attachments::{
-    Attached, Attachment, CallLookup, CallRefused, CallWatch, Waiting,
-};
+use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, CallWatch, Waiting};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_proto::identifiers::CallId;
 
