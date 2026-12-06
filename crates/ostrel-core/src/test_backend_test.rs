@@ -4813,7 +4813,11 @@ async fn the_fake_backs_the_branch_whose_lease_ran_out_off_and_ends_it_when_no_r
             Some((i32::from(OutcomeCode::ResponderLost), 1))
         )
     );
-    assert_eq!(fleet.call_state().await, CallState::Running);
+    assert_eq!(
+        fleet.call_state().await,
+        CallState::Backoff,
+        "the call waits for the branch that retries, and is not decided by the one that ended"
+    );
 }
 
 #[tokio::test]

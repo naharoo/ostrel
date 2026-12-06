@@ -287,14 +287,45 @@ struct StoredCall {
     branches: BTreeMap<GroupName, StoredBranch>,
 }
 
-/// A branch of a Broadcast. The fake models only its dispatch, its queue expiry and its pre-claim failures, each
-/// of which touches this branch alone; a claimed attempt of a branch and a collect decision are not modelled.
+/// A branch of a Broadcast. The fake models its dispatch, its queue expiry, its pre-claim failures and the
+/// attempt a Session claimed for it, whose result, lost lease, timeout and missed progress each end, redeliver,
+/// stop or back off this branch alone, as every Backend does. A collect decision is not modelled: no branch end
+/// completes the call.
 #[derive(Debug, Clone, PartialEq)]
 struct StoredBranch {
     state: CallState,
     current_attempt: AttemptNumber,
     retries: u32,
+    redeliveries: u32,
     outcome: Option<Outcome>,
+    /// The outcome decided while the branch's attempt stops, which becomes final when it ends.
+    pending_outcome: Option<Outcome>,
+    /// While the branch is `QUEUED`, when its invocation leaves the queue of the group named like the branch.
+    queued_until: Option<Ts>,
+    attempt: Option<StoredAttempt>,
+}
+
+impl StoredBranch {
+    fn live_attempt(&mut self) -> Option<&mut StoredAttempt> {
+        self.attempt
+            .as_mut()
+            .filter(|attempt| attempt.record.ended_at.is_none())
+    }
+
+    fn live_attempt_numbered(&mut self, number: AttemptNumber) -> Option<&mut StoredAttempt> {
+        self.live_attempt()
+            .filter(|attempt| attempt.record.attempt == number)
+    }
+
+    /// The outcome the branch ends with: `source`, with the parts only a Backend knows.
+    fn decided_outcome(&self, call_id: CallId, source: &Outcome) -> Outcome {
+        Outcome {
+            executed: source.executed().into(),
+            attempts: self.current_attempt.get(),
+            call_id: call_id.to_string(),
+            ..source.clone()
+        }
+    }
 }
 
 impl StoredAttempt {
@@ -1117,10 +1148,11 @@ impl FakeBackend {
                 let claimable = claimable_calls(&state, &registration, now, request.max);
                 claimable
                     .into_iter()
-                    .filter_map(|call_id| {
+                    .filter_map(|(call_id, branch)| {
                         start_attempt(
                             &mut state,
                             call_id,
+                            &branch,
                             &registration,
                             request,
                             now,
@@ -1168,8 +1200,15 @@ impl FakeBackend {
                     detail: error.to_string(),
                 })?;
         }
-        if attempt_ref.branch != Branch::Unicast {
-            return Ok(Completion::Gone);
+        if let Branch::Group(group) = &attempt_ref.branch {
+            return Ok(complete_branch_attempt(
+                &mut state,
+                attempt_ref,
+                group,
+                result,
+                next,
+                now,
+            ));
         }
         let Some(stored) = state.admitted.get_mut(&attempt_ref.call_id) else {
             return Ok(Completion::Gone);
@@ -1371,7 +1410,11 @@ impl FakeBackend {
                         state: CallState::Queued,
                         current_attempt: spec.attempt,
                         retries,
+                        redeliveries: 0,
                         outcome: None,
+                        pending_outcome: None,
+                        queued_until: Some(spec.queue_expires_at),
+                        attempt: None,
                     },
                 )
             })
@@ -1428,6 +1471,7 @@ impl FakeBackend {
             return Ok(Transition::Stale);
         };
         stored_branch.state = CallState::Queued;
+        stored_branch.queued_until = Some(spec.queue_expires_at);
         let left = stored.state;
         stored.state = derived_state(&stored.branches, left);
         stored.begun = stored.begun.max(spec.attempt.get());
@@ -1629,10 +1673,14 @@ impl FakeBackend {
                         state: branch.state,
                         current_attempt: branch.current_attempt,
                         retries: branch.retries,
-                        redeliveries: 0,
-                        pending_outcome: None,
+                        redeliveries: branch.redeliveries,
+                        pending_outcome: branch.pending_outcome.clone(),
                         outcome: branch.outcome.clone(),
-                        attempts: Vec::new(),
+                        attempts: branch
+                            .attempt
+                            .iter()
+                            .map(|attempt| attempt.record.clone())
+                            .collect(),
                     })
                     .collect()
             },
@@ -1791,8 +1839,8 @@ fn resolve_stop_of_attempt(
 ) -> Transition {
     let call_id = attempt.call_id;
     let timeout = (timer.kind, ExpirySubject::Attempt(attempt.clone()));
-    if attempt.branch != Branch::Unicast {
-        return Transition::Stale;
+    if let Branch::Group(group) = &attempt.branch {
+        return resolve_stop_of_branch_attempt(state, attempt, group, next, now, timer);
     }
     let Some(stored) = state.admitted.get_mut(&call_id) else {
         return Transition::Stale;
@@ -1890,8 +1938,8 @@ fn resolve_attempt_lost(
     now: Ts,
 ) -> Transition {
     let call_id = attempt.call_id;
-    if attempt.branch != Branch::Unicast {
-        return Transition::Stale;
+    if let Branch::Group(group) = &attempt.branch {
+        return resolve_branch_attempt_lost(state, attempt, group, next, now);
     }
     let Some(stored) = state.admitted.get_mut(&call_id) else {
         return Transition::Stale;
@@ -1956,6 +2004,293 @@ fn resolve_attempt_lost(
             Transition::Applied(moved(left, CallState::Queued, None))
         }
         Next::Final | Next::Stop { .. } | Next::StopAndRetryAt(_) => Transition::Stale,
+    }
+}
+
+/// A branch's current attempt ended, and the branch waits in `BACKOFF` until `retry_at` for the next one.
+fn back_off_branch(state: &mut FakeState, call_id: CallId, group: &GroupName, retry_at: Ts) {
+    if let Some(branch) = branch_mut(state, call_id, group) {
+        branch.state = CallState::Backoff;
+        branch.retries += 1;
+        branch.current_attempt = AttemptNumber::try_from(branch.current_attempt.get() + 1)
+            .expect("the number after an attempt is not zero");
+        branch.queued_until = None;
+    }
+    let id = ExpiryId::try_from(format!("{call_id}|{group}")).expect("a call id is never empty");
+    state.expiry.insert(
+        retry_due_key_of(call_id, &Branch::Group(group.clone())),
+        (id, retry_at),
+    );
+}
+
+/// A branch ends with `outcome`. The call it belongs to is left for the collect decision the fake does not make.
+fn end_branch(state: &mut FakeState, call_id: CallId, group: &GroupName, outcome: Outcome) {
+    if let Some(branch) = branch_mut(state, call_id, group) {
+        branch.state = CallState::Completed;
+        branch.outcome = Some(outcome);
+        branch.pending_outcome = None;
+        branch.queued_until = None;
+    }
+    state
+        .expiry
+        .remove(&retry_due_key_of(call_id, &Branch::Group(group.clone())));
+}
+
+fn branch_mut<'a>(
+    state: &'a mut FakeState,
+    call_id: CallId,
+    group: &GroupName,
+) -> Option<&'a mut StoredBranch> {
+    state
+        .admitted
+        .get_mut(&call_id)
+        .and_then(|stored| stored.branches.get_mut(group))
+}
+
+/// The call's state after one of its branches moved, and the state it left.
+fn settle_call_state(state: &mut FakeState, call_id: CallId) -> (CallState, CallState) {
+    let stored = state
+        .admitted
+        .get_mut(&call_id)
+        .expect("a call whose branch moved was admitted");
+    let left = stored.state;
+    stored.state = derived_state(&stored.branches, left);
+    (left, stored.state)
+}
+
+/// Drops the entries that watch a live attempt.
+fn forget_attempt_entries(state: &mut FakeState, attempt: &AttemptRef) {
+    for kind in [
+        ExpiryKind::AttemptLease,
+        ExpiryKind::AttemptTimeout,
+        ExpiryKind::Progress,
+        ExpiryKind::StopGrace,
+    ] {
+        state
+            .expiry
+            .remove(&(kind, ExpirySubject::Attempt(attempt.clone())));
+    }
+}
+
+/// `complete` of the attempt a Session claimed for one branch: a replay repeats its answer, a result that wins
+/// ends the branch with it, the current attempt's other results follow the continuation, and an older attempt
+/// ends only itself. Only that branch moves.
+fn complete_branch_attempt(
+    state: &mut FakeState,
+    attempt_ref: &AttemptRef,
+    group: &GroupName,
+    result: AttemptResult,
+    next: &Next,
+    now: Ts,
+) -> Completion {
+    let call_id = attempt_ref.call_id;
+    let Some(branch) = branch_mut(state, call_id, group) else {
+        return Completion::Gone;
+    };
+    let current = branch.current_attempt == attempt_ref.attempt;
+    let pending = branch.pending_outcome.clone();
+    let branch_ended = branch.outcome.is_some();
+    let Some(made) = branch
+        .attempt
+        .as_mut()
+        .filter(|made| made.record.attempt == attempt_ref.attempt)
+    else {
+        return Completion::Gone;
+    };
+    if let Some((accepted, completion)) = &made.accepted {
+        return if *accepted == result {
+            replayed(completion)
+        } else {
+            Completion::AlreadyCompleted
+        };
+    }
+    if branch_ended {
+        return Completion::AlreadyCompleted;
+    }
+    let reported = outcome_of_result(&result, made.record.stopping.is_some());
+    made.record.outcome = Some(reported.outcome.clone());
+    made.record.ended_at = Some(now);
+    forget_attempt_entries(state, attempt_ref);
+    if !reported.wins && !current {
+        return branch_answered(state, call_id, group, attempt_ref, result);
+    }
+    let decisive = match (reported.wins, pending, next) {
+        (false, Some(pending), _) => Some(pending),
+        (false, None, Next::RetryAt(retry_at)) => {
+            back_off_branch(state, call_id, group, *retry_at);
+            None
+        }
+        (true, _, _) | (false, None, _) => Some(reported.outcome),
+    };
+    if let Some(decisive) = decisive {
+        let decided = branch_mut(state, call_id, group)
+            .map(|branch| branch.decided_outcome(call_id, &decisive))
+            .expect("the branch that answered exists");
+        end_branch(state, call_id, group, decided);
+    }
+    branch_answered(state, call_id, group, attempt_ref, result)
+}
+
+/// Records the answer given to a result of a branch's attempt, so that sending it again repeats it.
+fn branch_answered(
+    state: &mut FakeState,
+    call_id: CallId,
+    group: &GroupName,
+    attempt_ref: &AttemptRef,
+    result: AttemptResult,
+) -> Completion {
+    let (left, entered) = settle_call_state(state, call_id);
+    let completion = Completion::Accepted {
+        is_final: false,
+        moved: moved(left, entered, None),
+    };
+    if let Some(made) = branch_mut(state, call_id, group).and_then(|branch| {
+        branch
+            .attempt
+            .as_mut()
+            .filter(|made| made.record.attempt == attempt_ref.attempt)
+    }) {
+        made.accepted = Some((result, completion.clone()));
+    }
+    completion
+}
+
+/// `resolve(AttemptLost)` of an attempt of one branch: the rule of a unicast call's lost attempt, applied to
+/// that branch alone. A redelivery queues the branch's next attempt in its group.
+fn resolve_branch_attempt_lost(
+    state: &mut FakeState,
+    attempt: &AttemptRef,
+    group: &GroupName,
+    next: &Next,
+    now: Ts,
+) -> Transition {
+    let call_id = attempt.call_id;
+    let Some(branch) = branch_mut(state, call_id, group) else {
+        return Transition::Stale;
+    };
+    let current = branch.current_attempt == attempt.attempt;
+    let pending = branch.pending_outcome.clone();
+    let lost = Outcome {
+        code: OutcomeCode::ResponderLost.into(),
+        ..Outcome::default()
+    };
+    let decisive = pending.clone().unwrap_or(lost);
+    let decided = branch.decided_outcome(call_id, &decisive);
+    let Some(live) = branch
+        .live_attempt_numbered(attempt.attempt)
+        .filter(|live| now >= live.record.lease_expires_at)
+    else {
+        return Transition::Stale;
+    };
+    live.end(as_attempt_outcome(&decisive), now);
+    forget_attempt_entries(state, attempt);
+    if pending.is_some() || (current && matches!(next, Next::Final)) {
+        end_branch(state, call_id, group, decided);
+    } else if current {
+        match next {
+            Next::RetryAt(retry_at) => back_off_branch(state, call_id, group, *retry_at),
+            Next::Redeliver { queue_expires_at } => {
+                let following = AttemptNumber::try_from(attempt.attempt.get() + 1)
+                    .expect("the number after an attempt is not zero");
+                if let Some(branch) = branch_mut(state, call_id, group) {
+                    branch.redeliveries += 1;
+                    branch.current_attempt = following;
+                    branch.state = CallState::Queued;
+                    branch.attempt = None;
+                    branch.queued_until = Some(*queue_expires_at);
+                }
+                schedule_attempt_entry(
+                    &mut state.expiry,
+                    ExpiryKind::Queue,
+                    branch_attempt_ref(call_id, group, following),
+                    *queue_expires_at,
+                );
+            }
+            Next::Final | Next::Stop { .. } | Next::StopAndRetryAt(_) => {}
+        }
+    }
+    let (left, entered) = settle_call_state(state, call_id);
+    Transition::Applied(moved(left, entered, None))
+}
+
+/// `resolve` of a timer that stops an attempt of one branch: the rule of a unicast call's timer, applied to that
+/// branch alone. The attempt stays live and stopping; the branch either keeps running with the outcome pending
+/// or backs off for the retry.
+fn resolve_stop_of_branch_attempt(
+    state: &mut FakeState,
+    attempt: &AttemptRef,
+    group: &GroupName,
+    next: &Next,
+    now: Ts,
+    timer: &AttemptStopTimer,
+) -> Transition {
+    let call_id = attempt.call_id;
+    let Some(stored) = state.admitted.get_mut(&call_id) else {
+        return Transition::Stale;
+    };
+    let left = stored.state;
+    let init = stored.call.record.clone();
+    let Some(branch) = stored.branches.get_mut(group) else {
+        return Transition::Stale;
+    };
+    let current = branch.current_attempt == attempt.attempt;
+    let due = branch
+        .live_attempt_numbered(attempt.attempt)
+        .filter(|live| live.record.stopping.is_none())
+        .and_then(|live| (timer.due)(&init, live.record.claimed_at, live.reported_at))
+        .is_some_and(|due| now >= due);
+    if !due || branch.outcome.is_some() {
+        return Transition::Stale;
+    }
+    match next {
+        Next::Stop { pending_outcome } => {
+            if branch.pending_outcome.is_none() {
+                branch.pending_outcome = Some(branch.decided_outcome(call_id, pending_outcome));
+            }
+            stop_branch_attempt(state, attempt, group, timer.reason, now);
+            state
+                .expiry
+                .remove(&(timer.kind, ExpirySubject::Attempt(attempt.clone())));
+            publish_call_changed(state, call_id, left);
+            Transition::Applied(moved(left, left, None))
+        }
+        Next::StopAndRetryAt(retry_at) if current => {
+            stop_branch_attempt(state, attempt, group, timer.reason, now);
+            state
+                .expiry
+                .remove(&(timer.kind, ExpirySubject::Attempt(attempt.clone())));
+            back_off_branch(state, call_id, group, *retry_at);
+            let (left, entered) = settle_call_state(state, call_id);
+            Transition::Applied(moved(left, entered, None))
+        }
+        Next::Final | Next::RetryAt(_) | Next::Redeliver { .. } | Next::StopAndRetryAt(_) => {
+            Transition::Stale
+        }
+    }
+}
+
+/// Marks the live attempt of one branch stopping for `reason` and sends it a cancel.
+fn stop_branch_attempt(
+    state: &mut FakeState,
+    attempt: &AttemptRef,
+    group: &GroupName,
+    reason: &str,
+    now: Ts,
+) {
+    let node_id = branch_mut(state, attempt.call_id, group)
+        .and_then(|branch| branch.live_attempt_numbered(attempt.attempt))
+        .map(|live| {
+            live.stop(reason, now);
+            live.record.node_id
+        });
+    if let Some(node_id) = node_id {
+        state.publish(
+            Channel::Node(node_id),
+            Event::CancelAttempt {
+                attempt: attempt.clone(),
+                reason: reason.to_owned(),
+            },
+        );
     }
 }
 
@@ -2029,7 +2364,9 @@ fn branch_attempt_ref(call_id: CallId, group: &GroupName, attempt: AttemptNumber
 /// them is queued or backing off.
 fn derived_state(branches: &BTreeMap<GroupName, StoredBranch>, kept: CallState) -> CallState {
     let any = |wanted| branches.values().any(|branch| branch.state == wanted);
-    if any(CallState::Queued) {
+    if any(CallState::Running) {
+        CallState::Running
+    } else if any(CallState::Queued) {
         CallState::Queued
     } else if any(CallState::Backoff) {
         CallState::Backoff
@@ -2101,32 +2438,16 @@ fn resolve_branch(state: &mut FakeState, named: &NamedBranch, next: &Next, now: 
         return Transition::Stale;
     }
     let ended = branch.current_attempt;
-    match next {
-        Next::RetryAt(retry_at) => {
-            branch.state = CallState::Backoff;
-            branch.retries += 1;
-            branch.current_attempt = AttemptNumber::try_from(ended.get() + 1)
-                .expect("the number after an attempt is not zero");
-            let id = ExpiryId::try_from(format!("{}|{}", named.call_id, named.group))
-                .expect("a call id is never empty");
-            state.expiry.insert(
-                retry_due_key_of(named.call_id, &Branch::Group(named.group.clone())),
-                (id, *retry_at),
-            );
-        }
-        Next::Final | Next::Redeliver { .. } | Next::Stop { .. } | Next::StopAndRetryAt(_) => {
-            branch.state = CallState::Completed;
-            branch.outcome = Some(Outcome {
-                executed: Executed::No.into(),
-                attempts: ended.get(),
-                call_id: call_id_text,
-                ..named.outcome.clone()
-            });
-            state.expiry.remove(&retry_due_key_of(
-                named.call_id,
-                &Branch::Group(named.group.clone()),
-            ));
-        }
+    if let Next::RetryAt(retry_at) = next {
+        back_off_branch(state, named.call_id, &named.group, *retry_at);
+    } else {
+        let outcome = Outcome {
+            executed: Executed::No.into(),
+            attempts: ended.get(),
+            call_id: call_id_text,
+            ..named.outcome.clone()
+        };
+        end_branch(state, named.call_id, &named.group, outcome);
     }
     state.expiry.remove(&(
         ExpiryKind::Queue,
@@ -2397,28 +2718,39 @@ fn invalid_registration(registration: &Registration) -> Option<String> {
         })
 }
 
-/// The calls whose queued invocation the registration may claim, oldest call id first, at most `max`.
+/// The invocations the registration may claim, oldest call id first, at most `max`: the queued invocation of a
+/// unicast call in its group, and the queued branch of a Broadcast that is named like its group.
 fn claimable_calls(
     state: &FakeState,
     registration: &Registration,
     now: Ts,
     max: u32,
-) -> Vec<CallId> {
+) -> Vec<(CallId, Branch)> {
     let limit = usize::try_from(max).unwrap_or(usize::MAX);
     state
         .admitted
         .iter()
-        .filter(|(_, stored)| stored.state == CallState::Queued)
         .filter(|(_, stored)| registration.ops.contains(&stored.call.op))
-        .filter(|(_, stored)| {
-            stored
+        .filter_map(|(call_id, stored)| {
+            let queued = stored
                 .queued_in
                 .as_ref()
-                .is_some_and(|(group, expires_at)| {
-                    *group == registration.group && *expires_at > now
+                .filter(|(group, expires_at)| {
+                    stored.state == CallState::Queued
+                        && *group == registration.group
+                        && *expires_at > now
                 })
+                .map(|_| Branch::Unicast);
+            let branch = stored
+                .branches
+                .get(&registration.group)
+                .filter(|branch| {
+                    branch.state == CallState::Queued
+                        && branch.queued_until.is_some_and(|until| until > now)
+                })
+                .map(|_| Branch::Group(registration.group.clone()));
+            queued.or(branch).map(|branch| (*call_id, branch))
         })
-        .map(|(call_id, _)| *call_id)
         .take(limit)
         .collect()
 }
@@ -2428,14 +2760,29 @@ fn claimable_calls(
 fn start_attempt(
     state: &mut FakeState,
     call_id: CallId,
+    branch: &Branch,
     registration: &Registration,
     request: &ClaimRequest,
     claimed_at: Ts,
     lease_expires_at: Ts,
 ) -> Option<Invocation> {
     let stored = state.admitted.get_mut(&call_id)?;
-    let (group, _) = stored.queued_in.take()?;
-    let attempt = attempt_ref(call_id, stored.current_attempt);
+    let (group, number) = match branch {
+        Branch::Unicast => {
+            let (group, _) = stored.queued_in.take()?;
+            (group, stored.current_attempt)
+        }
+        Branch::Group(named) => {
+            let queued = stored.branches.get_mut(named)?;
+            queued.queued_until.take()?;
+            (named.clone(), queued.current_attempt)
+        }
+    };
+    let attempt = AttemptRef {
+        call_id,
+        branch: branch.clone(),
+        attempt: number,
+    };
     let record = &stored.call.record;
     let attempt_timeout = record
         .policy
@@ -2464,8 +2811,7 @@ fn start_attempt(
         progress_interval: progress_interval(record),
         attempt_deadline: attempt_timeout.and_then(|timeout| expires_at(claimed_at, timeout).ok()),
     };
-    stored.state = CallState::Running;
-    stored.attempt = Some(StoredAttempt {
+    let made = StoredAttempt {
         record: AttemptRecord {
             attempt: attempt.attempt,
             group,
@@ -2481,35 +2827,66 @@ fn start_attempt(
         },
         accepted: None,
         reported_at: None,
-    });
+    };
+    match branch {
+        Branch::Unicast => {
+            stored.state = CallState::Running;
+            stored.attempt = Some(made);
+        }
+        Branch::Group(named) => {
+            if let Some(claimed) = stored.branches.get_mut(named) {
+                claimed.state = CallState::Running;
+                claimed.attempt = Some(made);
+            }
+            stored.state = derived_state(&stored.branches, stored.state);
+        }
+    }
     state
         .expiry
         .remove(&(ExpiryKind::Queue, ExpirySubject::Attempt(attempt.clone())));
-    if let Some(due) = attempt_timeout.and_then(|timeout| due_after(claimed_at, timeout)) {
-        schedule_attempt_entry(
-            &mut state.expiry,
-            ExpiryKind::AttemptTimeout,
-            attempt.clone(),
-            due,
-        );
-    }
-    if let Some(due) =
-        progress_interval(record).and_then(|interval| due_after(claimed_at, interval))
-    {
-        schedule_attempt_entry(
-            &mut state.expiry,
-            ExpiryKind::Progress,
-            attempt.clone(),
-            due,
-        );
-    }
-    schedule_attempt_entry(
+    schedule_attempt_timers(
         &mut state.expiry,
-        ExpiryKind::AttemptLease,
-        attempt,
-        lease_expires_at,
+        &attempt,
+        &AttemptTimers {
+            attempt_timeout,
+            progress_interval: progress_interval(record),
+            claimed_at,
+            lease_expires_at,
+        },
     );
     Some(invocation)
+}
+
+/// What a claimed attempt is watched for.
+#[derive(Clone, Copy)]
+struct AttemptTimers {
+    attempt_timeout: Option<Duration>,
+    progress_interval: Option<Duration>,
+    claimed_at: Ts,
+    lease_expires_at: Ts,
+}
+
+/// Gives a claimed attempt the entries that stop it when it outlives its timeout or reports no progress, and the
+/// one that ends it when its lease runs out.
+fn schedule_attempt_timers(
+    expiry: &mut HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
+    attempt: &AttemptRef,
+    timers: &AttemptTimers,
+) {
+    let after_claim =
+        |wait: Option<Duration>| wait.and_then(|wait| due_after(timers.claimed_at, wait));
+    if let Some(due) = after_claim(timers.attempt_timeout) {
+        schedule_attempt_entry(expiry, ExpiryKind::AttemptTimeout, attempt.clone(), due);
+    }
+    if let Some(due) = after_claim(timers.progress_interval) {
+        schedule_attempt_entry(expiry, ExpiryKind::Progress, attempt.clone(), due);
+    }
+    schedule_attempt_entry(
+        expiry,
+        ExpiryKind::AttemptLease,
+        attempt.clone(),
+        timers.lease_expires_at,
+    );
 }
 
 /// Renews one heartbeat entry's attempt lease, re-homing the attempt to the reporting Session and node.
