@@ -157,6 +157,9 @@ async fn a_caller_that_cancels_its_call_waits_for_the_outcome_of_the_cancel() {
     node.will_poll(Ok(Waiting::Poll {
         after: Duration::from_secs(1),
     }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
     .will_cancel(Ok(cancel_finished(call_id, cancelled.clone())))
     .will_poll(Ok(Waiting::Answered(Finished {
         outcome: cancelled.clone(),
@@ -401,6 +404,9 @@ async fn a_party_whose_call_never_announces_a_change_is_read_at_the_poll_interva
     node.will_poll(Ok(Waiting::Poll {
         after: poll_interval,
     }))
+    .will_poll(Ok(Waiting::Poll {
+        after: poll_interval,
+    }))
     .will_poll(Ok(Waiting::Answered(Finished {
         outcome: ended.clone(),
         response: "".into(),
@@ -436,7 +442,8 @@ async fn a_call_that_has_its_outcome_is_answered_while_its_watch_is_still_openin
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_that_ended_while_its_watch_opened_is_answered_by_the_read_after_the_watch_is_open() {
+async fn a_call_that_ended_while_its_watch_opened_is_answered_by_the_read_after_the_watch_is_open()
+{
     let call_id = CallId::generate();
     let poll_interval = Duration::from_hours(1);
     let node = FakeNode::keeping_alive_every(Duration::from_hours(24));

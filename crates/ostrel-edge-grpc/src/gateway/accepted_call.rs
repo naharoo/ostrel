@@ -1,7 +1,7 @@
 //! The frames an accepted request-response call exchanges until its `Final`.
 
 use ostrel_core::admission::caller::Caller;
-use ostrel_core::attachments::{Attachment, Waiting};
+use ostrel_core::attachments::{Attachment, CallWatch, Waiting};
 use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::InvokeServerFrame;
@@ -38,7 +38,9 @@ pub(crate) async fn serve<F>(
     );
     keepalives.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut drain = service.drain.clone();
-    let mut watch = (service.calls.watch)(attachment.call_id()).await;
+    let Some(mut watch) = open_watch_while_reading(service, &attachment, sink).await else {
+        return;
+    };
     loop {
         let after = match read(service, &attachment, sink).await {
             Read::Answered => return,
@@ -62,6 +64,30 @@ pub(crate) async fn serve<F>(
             },
         }
     }
+}
+
+/// Opens the watch of the call and reads it meanwhile, so the bound on opening a watch never delays an answer
+/// that is already there. None where the read answered the party. The loop that follows reads once more, which
+/// closes the window between the first read and the open watch.
+async fn open_watch_while_reading(
+    service: &GatewayService,
+    attachment: &Attachment,
+    sink: &FrameSink<InvokeServerFrame>,
+) -> Option<CallWatch> {
+    let mut opening = std::pin::pin!((service.calls.watch)(attachment.call_id()));
+    let mut reading = std::pin::pin!(read(service, attachment, sink));
+    let mut opened = None;
+    let mut first_read_done = false;
+    while opened.is_none() || !first_read_done {
+        tokio::select! {
+            watch = &mut opening, if opened.is_none() => opened = Some(watch),
+            read = &mut reading, if !first_read_done => match read {
+                Read::Answered => return None,
+                Read::Again { .. } => first_read_done = true,
+            },
+        }
+    }
+    opened
 }
 
 /// What one read of the attachment's call left to do.

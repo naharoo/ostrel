@@ -406,6 +406,9 @@ async fn an_accepted_call_takes_a_cancel_from_its_own_stream() {
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
         .will_cancel(Ok(cancel_stopping(call_id)))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
@@ -480,6 +483,9 @@ async fn what_an_invoke_logs_is_in_the_context_of_its_call_and_holds_neither_its
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))

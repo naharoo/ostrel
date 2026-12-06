@@ -393,6 +393,12 @@ async fn an_attachment_takes_a_cancel_from_its_own_stream() {
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
         .will_cancel(Ok(cancel_stopping(call_id)))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
@@ -473,6 +479,9 @@ async fn what_an_attach_logs_is_in_the_context_of_the_call_it_waits_on() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
