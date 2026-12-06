@@ -103,6 +103,9 @@ pub enum AdmitFailure {
         quota: String,
         retry_after: Duration,
     },
+    /// The Backend, or this node for its own share of a quota, rejected the admission as invalid: it never ran,
+    /// and sending it again changes nothing.
+    Invalid { detail: String },
     /// The Backend answered with something else than this call's admission.
     Contradicted(Admission),
 }
@@ -170,6 +173,9 @@ where
                 wait
             }
             Ok(Ok(admission)) => return Err(AdmitFailure::Contradicted(admission)),
+            Ok(Err(BackendError::Invalid { detail })) => {
+                return Err(AdmitFailure::Invalid { detail });
+            }
             Ok(Err(error)) => {
                 if !error.proves_not_executed() {
                     every_try_proved_not_executed = false;

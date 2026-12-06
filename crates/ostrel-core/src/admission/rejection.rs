@@ -72,6 +72,8 @@ pub enum Rejection {
     /// A quota that applies to the call cannot be enforced as written.
     QuotaDefinition(QuotaDefinitionError),
     QuotaKeyUnresolved(EvaluationError),
+    /// The Backend, or a node's own share of a quota, could not admit the call as it is.
+    AdmissionInvalid(String),
     DeadlineUnrepresentable,
 }
 
@@ -88,7 +90,8 @@ impl Rejection {
             Self::OpInvalid
             | Self::ExpressionUncompilable { .. }
             | Self::PolicyUnrepresentable(_)
-            | Self::QuotaDefinition(_) => RejectReason::PolicyInvalid,
+            | Self::QuotaDefinition(_)
+            | Self::AdmissionInvalid(_) => RejectReason::PolicyInvalid,
             Self::ListenerUnsupported { .. } | Self::NotYetSupported(_) => {
                 RejectReason::Unsupported
             }
@@ -119,6 +122,7 @@ impl Rejection {
     pub fn detail(&self) -> String {
         match self {
             Self::Payload(error) => error.to_string(),
+            Self::AdmissionInvalid(detail) => detail.clone(),
             Self::Metadata(violation) => violation.to_string(),
             Self::TargetGroupInvalid(error) | Self::TargetNotAGroup(error) => error.to_string(),
             Self::ExpressionUncompilable { field, .. } => format!(
@@ -228,6 +232,7 @@ impl fmt::Display for Rejection {
             Self::QuotaKeyUnresolved(_) => {
                 f.write_str("a quota's key could not be computed for the call")
             }
+            Self::AdmissionInvalid(detail) => f.write_str(detail),
             Self::DeadlineUnrepresentable => f.write_str("the call's deadline is out of range"),
         }
     }

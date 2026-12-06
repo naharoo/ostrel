@@ -265,7 +265,7 @@ async fn an_admission_the_backend_rejects_as_invalid_is_not_retried_whatever_the
         (admitted, backend.take_calls()),
         (
             Err(AdmitFailure::Invalid {
-                detail: "UNPINNED".to_owned()
+                detail: "the record has revision 0".to_owned()
             }),
             admits(&call, 1)
         )

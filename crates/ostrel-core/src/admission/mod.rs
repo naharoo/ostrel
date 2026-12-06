@@ -265,6 +265,9 @@ impl<'a> AdmissionPipeline<'a> {
             Err(AdmitFailure::Throttled { quota, retry_after }) => {
                 return Err(AdmissionError::Throttled { quota, retry_after });
             }
+            Err(AdmitFailure::Invalid { detail }) => {
+                return Err(Rejection::AdmissionInvalid(detail).into());
+            }
             Err(AdmitFailure::Ambiguous) => {
                 return Err(AdmissionError::BackendAmbiguous { call_id });
             }
