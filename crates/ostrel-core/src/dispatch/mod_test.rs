@@ -288,6 +288,9 @@ async fn a_call_without_a_live_registration_ends_its_attempt_no_responders() {
             FakeCall::Members {
                 op: fixture.admitted.op.clone()
             },
+            FakeCall::Call {
+                call_id: fixture.admitted.call_id
+            },
             FakeCall::Resolve(resolution(
                 fixture.admitted.call_id,
                 OutcomeCode::NoResponders
@@ -326,6 +329,9 @@ async fn a_call_whose_groups_advertise_no_credits_ends_its_attempt_overloaded() 
         vec![
             FakeCall::Members {
                 op: fixture.admitted.op.clone()
+            },
+            FakeCall::Call {
+                call_id: fixture.admitted.call_id
             },
             FakeCall::Resolve(resolution(
                 fixture.admitted.call_id,

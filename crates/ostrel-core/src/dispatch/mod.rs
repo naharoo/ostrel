@@ -154,15 +154,21 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// Ends the attempt with its pre-claim outcome, which the retry rule of the call's policy may turn into a
-    /// retry.
+    /// retry. A call that has moved on from the attempt the dispatch was for is left alone. The Backend cannot
+    /// tell a failure of one attempt from that of another, so a party that reads the call before another acts
+    /// and sends after it still gets through.
     async fn fail(
         &self,
         call: &DispatchableCall,
         outcome: PreClaimOutcome,
     ) -> Result<Dispatched, DispatchError> {
-        let next = if call.retries_allowed()
-            && let Some(record) = self.backend.call(&call.call_id()).await?
-        {
+        let Some(record) = self.backend.call(&call.call_id()).await? else {
+            return Ok(Dispatched::Stale);
+        };
+        if !call.is_still_to_be_dispatched(&record) {
+            return Ok(Dispatched::Stale);
+        }
+        let next = if call.retries_allowed() {
             next_after(
                 &record,
                 call.attempt(),
