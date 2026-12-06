@@ -360,16 +360,16 @@ fn a_slot_is_prunable_only_once_its_call_is_settled_and_every_slot_of_the_key_is
     let first = CallId::generate();
     let second = CallId::generate();
     reserve(&mut ledger, &demand, first, now).unwrap();
-    let below_the_limit = ledger.prunable_holders(key, nodes(2));
+    let below_the_limit = ledger.prunable_holders(key, nodes(2), None, usize::MAX);
     reserve(&mut ledger, &demand, second, now).unwrap();
-    let both_in_flight = ledger.prunable_holders(key, nodes(2));
+    let both_in_flight = ledger.prunable_holders(key, nodes(2), None, usize::MAX);
     ledger.settle(first);
 
     assert_eq!(
         (
             below_the_limit,
             both_in_flight,
-            ledger.prunable_holders(key, nodes(2))
+            ledger.prunable_holders(key, nodes(2), None, usize::MAX)
         ),
         (vec![], vec![], vec![first])
     );
@@ -392,7 +392,10 @@ fn a_slot_of_a_call_whose_deadline_has_passed_while_its_admission_is_in_flight_i
     )
     .unwrap();
 
-    assert_eq!(ledger.prunable_holders(key, nodes(2)), vec![]);
+    assert_eq!(
+        ledger.prunable_holders(key, nodes(2), None, usize::MAX),
+        vec![]
+    );
     ledger.release(in_flight);
     assert_eq!(ledger.holders(key), vec![]);
 }
@@ -415,7 +418,7 @@ fn a_slot_of_a_call_whose_deadline_has_passed_is_settled_by_the_next_reservation
             at(1_100 * SECOND),
         )
         .unwrap();
-    let before = ledger.prunable_holders(key, nodes(2));
+    let before = ledger.prunable_holders(key, nodes(2), None, usize::MAX);
     reserve(
         &mut ledger,
         &[slot_demand("other", 1)],
@@ -425,7 +428,10 @@ fn a_slot_of_a_call_whose_deadline_has_passed_is_settled_by_the_next_reservation
     .unwrap();
 
     assert_eq!(
-        (before, ledger.prunable_holders(key, nodes(2))),
+        (
+            before,
+            ledger.prunable_holders(key, nodes(2), None, usize::MAX)
+        ),
         (vec![], vec![lost])
     );
 }
@@ -716,6 +722,102 @@ fn a_rate_key_whose_arrival_time_has_passed_is_forgotten_and_one_still_ahead_is_
     ];
     expected.sort_unstable();
     assert_eq!(kept, expected);
+}
+
+fn settled_calls(ledger: &mut LocalLedger, demand: &[LocalDemand], count: usize) -> Vec<CallId> {
+    let mut calls: Vec<CallId> = (0..count).map(|_| CallId::generate()).collect();
+    for call in &calls {
+        reserve(ledger, demand, *call, at(1_000 * SECOND)).unwrap();
+        ledger.settle(*call);
+    }
+    calls.sort_unstable();
+    calls
+}
+
+#[test]
+fn a_sweep_reads_the_settled_holders_after_its_cursor_and_wraps_to_the_start_once() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 10)];
+    let key = quota_key_hash("per-client", "acme");
+    let calls = settled_calls(&mut ledger, &demand, 5);
+    let holder = |index: usize| (key, calls[index]);
+
+    let read = |after: Option<([u8; 32], CallId)>, reads: usize| {
+        ledger.settled_holders(after.as_ref(), reads)
+    };
+
+    assert_eq!(read(None, 2), vec![holder(0), holder(1)]);
+    assert_eq!(read(Some(holder(1)), 2), vec![holder(2), holder(3)]);
+    assert_eq!(read(Some(holder(3)), 2), vec![holder(4), holder(0)]);
+    assert_eq!(read(Some(holder(4)), 2), vec![holder(0), holder(1)]);
+    assert_eq!(
+        read(Some(holder(2)), 10),
+        vec![holder(3), holder(4), holder(0), holder(1), holder(2)],
+        "every holder once, whatever the number of reads asked"
+    );
+    assert_eq!(read(None, 0), vec![]);
+}
+
+#[test]
+fn a_sweep_reads_no_holder_whose_admission_is_not_over() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 10)];
+    let key = quota_key_hash("per-client", "acme");
+    let settled = settled_calls(&mut ledger, &demand, 1);
+    reserve(&mut ledger, &demand, CallId::generate(), at(1_000 * SECOND)).unwrap();
+
+    assert_eq!(ledger.settled_holders(None, 10), vec![(key, settled[0])]);
+}
+
+#[test]
+fn a_prune_reads_the_holders_after_its_cursor_up_to_its_reads_and_wraps() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 5)];
+    let key = quota_key_hash("per-client", "acme");
+    let calls = settled_calls(&mut ledger, &demand, 5);
+
+    let read =
+        |after: Option<CallId>, reads: usize| ledger.prunable_holders(key, nodes(5), after, reads);
+
+    assert_eq!(read(None, 2), vec![calls[0], calls[1]]);
+    assert_eq!(read(Some(calls[1]), 2), vec![calls[2], calls[3]]);
+    assert_eq!(read(Some(calls[3]), 2), vec![calls[4], calls[0]]);
+    assert_eq!(read(Some(calls[4]), 0), vec![]);
+}
+
+#[test]
+fn two_admissions_of_one_call_are_both_in_flight_until_each_has_ended() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 2)];
+    let key = quota_key_hash("per-client", "acme");
+    let call = CallId::generate();
+    ledger
+        .reserve(&demand, call, at(1_000 * SECOND), at(1_030 * SECOND))
+        .unwrap();
+    ledger
+        .reserve(&demand, call, at(1_001 * SECOND), at(1_030 * SECOND))
+        .unwrap();
+    ledger.end_flight(call);
+    let after_the_other_it_ends = |ledger: &mut LocalLedger| {
+        reserve(
+            ledger,
+            &[slot_demand("other", 1)],
+            CallId::generate(),
+            at(1_031 * SECOND),
+        )
+        .unwrap();
+        ledger.prunable_holders(key, nodes(1), None, usize::MAX)
+    };
+
+    let one_still_in_flight = after_the_other_it_ends(&mut ledger);
+    ledger.end_flight(call);
+    let none_in_flight = after_the_other_it_ends(&mut ledger);
+
+    assert_eq!(
+        (one_still_in_flight, none_in_flight),
+        (vec![], vec![call]),
+        "what the call took is settled by its deadline only once no admission of it is in flight"
+    );
 }
 
 struct Node {
@@ -1552,4 +1654,92 @@ async fn a_share_that_cannot_be_enforced_is_invalid_and_consumes_nothing() {
     );
     assert!(admitted(&after), "{after:?}");
     assert_eq!(node.backend.admitted().len(), 1);
+}
+
+const SWEEP_READS_OF_A_NODE: usize = 1_024;
+
+#[tokio::test]
+async fn a_sweep_that_reads_part_of_the_holders_goes_on_where_it_stopped_so_none_is_missed() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 5_000)];
+    for _call in 0..SWEEP_READS_OF_A_NODE + 6 {
+        admit(&node, &quotas).await.unwrap();
+    }
+    let key = quotas[0].key_hash();
+    let holders = node.quotas.state().ledger.holders(key);
+    let ended = &holders[SWEEP_READS_OF_A_NODE..];
+    for call_id in ended {
+        node.backend.lose_record(*call_id);
+    }
+
+    for _sweep in 0..2 {
+        node.local.advance(SLOT_SWEEP_INTERVAL).unwrap();
+        admit(&node, &quotas).await.unwrap();
+    }
+
+    let kept = node.quotas.state().ledger.holders(key);
+    assert_eq!(
+        kept.iter().filter(|held| ended.contains(held)).count(),
+        0,
+        "the slots of the six ended calls behind the first thousand are dropped"
+    );
+    assert_eq!(kept.len(), SWEEP_READS_OF_A_NODE + 2);
+}
+
+#[tokio::test]
+async fn a_sweep_whose_read_is_slow_does_not_delay_the_admission_it_runs_beside() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 100)];
+    admit(&node, &quotas).await.unwrap();
+    node.local.advance(SLOT_SWEEP_INTERVAL).unwrap();
+    let held_read = node.backend.hold_next_call_read();
+    node.backend.take_calls();
+
+    let answer = tokio::time::timeout(Duration::from_secs(5), admit(&node, &quotas))
+        .await
+        .expect("the admission does not wait for the sweep's read");
+
+    assert!(admitted(&answer), "{answer:?}");
+    assert!(
+        node.backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Call { .. })),
+        "the sweep did read a record"
+    );
+    held_read.release();
+}
+
+#[tokio::test]
+async fn an_admission_at_a_limit_reads_a_bounded_number_of_holders_and_the_next_goes_on_after_them()
+{
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 40)];
+    for _call in 0..40 {
+        admit(&node, &quotas).await.unwrap();
+    }
+    let holders = node.quotas.state().ledger.holders(quotas[0].key_hash());
+    for call_id in &holders[PRUNE_READS..] {
+        node.backend.lose_record(*call_id);
+    }
+    node.backend.take_calls();
+    let reads = |node: &Node| {
+        node.backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Call { .. }))
+            .count()
+    };
+
+    let first = admit(&node, &quotas).await;
+    let first_reads = reads(&node);
+    let second = admit(&node, &quotas).await;
+
+    assert_eq!(
+        throttle_of(&first),
+        Some(throttled("per-client", Duration::ZERO)),
+        "the first sixteen holders run on, and the ended ones are behind them"
+    );
+    assert_eq!(first_reads, PRUNE_READS);
+    assert!(admitted(&second), "{second:?}");
 }
