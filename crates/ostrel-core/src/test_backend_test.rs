@@ -1840,7 +1840,7 @@ async fn the_fake_refuses_another_clients_rebind_of_a_live_registration_and_chan
 #[tokio::test]
 async fn the_fake_gives_a_registration_whose_lease_has_ended_to_whichever_client_registers_it() {
     let clock = backend_clock();
-    let backend = FakeBackend::new(clock.clone());
+    let backend = FakeBackend::new(Arc::clone(&clock));
     let reg_id = RegId::generate();
     let owners = session_id();
     let strangers = SessionId::try_from("session-2").unwrap();

@@ -270,7 +270,10 @@ impl<'a> ResponderSessions<'a> {
                         reg_id: accepted.reg_id,
                     })
                 }
-                other => RegisterError::Backend(other),
+                other @ (BackendError::NotExecuted { .. }
+                | BackendError::Ambiguous { .. }
+                | BackendError::Invalid { .. }
+                | BackendError::Internal { .. }) => RegisterError::Backend(other),
             })?;
         held.hold(accepted.reg_id, accepted.capacity);
         self.ask_for_a_wake(&accepted.ops);

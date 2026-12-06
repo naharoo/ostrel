@@ -265,10 +265,11 @@ async fn a_resume_that_names_another_clients_registration_is_refused_and_the_own
 
     let (mut stranger_session, _welcomed) =
         open_resuming(&stranger, &welcome.session_id, vec![stolen]).await?;
-    let answer = match next_frame(&mut stranger_session).await? {
-        session_server_frame::Frame::RegisterFailed(refused) => Answer::Refused(refused),
-        other => return Err(format!("the resume was answered {other:?}").into()),
+    let answered = next_frame(&mut stranger_session).await?;
+    let session_server_frame::Frame::RegisterFailed(refused) = answered else {
+        return Err(format!("the resume was answered {answered:?}").into());
     };
+    let answer = Answer::Refused(refused);
     grant_credits(&mut owner, &reg_id, 1).await?;
     let caller = cluster.client(0).await?;
     let handle = accepted(&caller, issue_call("still-owned", LONGEST_CALL)?).await?;
