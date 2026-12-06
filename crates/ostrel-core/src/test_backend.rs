@@ -205,6 +205,9 @@ struct StoredCall {
     admitted_at: Ts,
     state: CallState,
     current_attempt: AttemptNumber,
+    /// The number of the last attempt dispatched or redelivered: a retry that is scheduled and not yet
+    /// dispatched is the current attempt without having begun.
+    begun: u32,
     outcome: Option<Outcome>,
     /// The outcome decided while the call's attempt stops, which becomes final when it ends.
     pending_outcome: Option<Outcome>,
@@ -249,15 +252,11 @@ impl StoredAttempt {
 }
 
 impl StoredCall {
-    /// How many attempts the call made: none before its first dispatch, else up to its current attempt, as an
-    /// attempt that was dispatched but never claimed still ended with an outcome of its own.
+    /// How many attempts the call made: up to the last one dispatched or redelivered, as an attempt that was
+    /// dispatched but never claimed still ended with an outcome of its own, and a retry still waiting in
+    /// backoff has not begun.
     fn attempts_made(&self) -> u32 {
-        match self.state {
-            CallState::Admitted | CallState::Waiting => 0,
-            CallState::Queued | CallState::Running | CallState::Backoff | CallState::Completed => {
-                self.current_attempt.get()
-            }
-        }
+        self.begun
     }
 
     /// Whether the call executed: a live attempt may be running the handler, so nothing but an attempt that
@@ -638,6 +637,7 @@ impl FakeBackend {
                 admitted_at,
                 state: CallState::Admitted,
                 current_attempt: AttemptNumber::FIRST,
+                begun: 0,
                 outcome: None,
                 pending_outcome: None,
                 cancel: None,
@@ -1085,6 +1085,7 @@ impl FakeBackend {
         let left = stored.state;
         stored.state = CallState::Queued;
         stored.current_attempt = spec.attempt;
+        stored.begun = spec.attempt.get();
         stored.wait_until = None;
         stored.queued_in = group.map(|group| (group, spec.queue_expires_at));
         let attempt = attempt_ref(call_id, spec.attempt);
@@ -1536,6 +1537,7 @@ fn resolve_attempt_lost(
                 .expect("the number after an attempt is not zero");
             stored.redeliveries += 1;
             stored.current_attempt = following;
+            stored.begun = following.get();
             stored.state = CallState::Queued;
             stored.attempt = None;
             stored.queued_in = Some((group, *queue_expires_at));
