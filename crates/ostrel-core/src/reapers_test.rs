@@ -213,6 +213,7 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
             ExpiryKind::Wait,
             ExpiryKind::AttemptLease,
             ExpiryKind::AttemptTimeout,
+            ExpiryKind::Progress,
             ExpiryKind::StopGrace,
             ExpiryKind::Queue,
             ExpiryKind::CallDeadline,
@@ -224,8 +225,8 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
             .into_iter()
             .filter(|kind| !Reapers::KINDS.contains(kind))
             .collect::<Vec<_>>(),
-        vec![ExpiryKind::Progress, ExpiryKind::StreamIdle],
-        "a progress interval and a stream's idle time need policies the core loop does not serve"
+        vec![ExpiryKind::StreamIdle],
+        "a stream's idle time needs streams, which the core loop does not serve"
     );
 }
 
@@ -385,6 +386,59 @@ async fn the_attempt_timeout_reaper_stops_an_attempt_that_outlived_its_timeout()
         Some((OutcomeCode::DeadlineExceeded, "ATTEMPT_TIMEOUT".to_owned()))
     );
     assert_eq!(node.fixture.attempt_entry(ExpiryKind::AttemptTimeout), None);
+}
+
+#[tokio::test]
+async fn the_progress_reaper_stops_an_attempt_that_reported_no_progress_within_its_interval() {
+    let node = Node::of(
+        CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+            policy.progress_interval_ms = Some(10_000);
+        })
+        .await,
+    )
+    .await;
+    node.advance(Duration::from_secs(10));
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::Progress)
+        .await
+        .expect("the reaper claims the due progress entry");
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    assert_eq!(node.state(), Some(CallState::Running));
+    assert_eq!(
+        node.fixture
+            .backend
+            .pending_outcome_of(&node.call_id())
+            .map(|outcome| (outcome.code(), outcome.detail_code)),
+        Some((OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT".to_owned()))
+    );
+    assert_eq!(node.fixture.attempt_entry(ExpiryKind::Progress), None);
+}
+
+#[tokio::test]
+async fn the_progress_reaper_leaves_an_attempt_whose_progress_is_not_due() {
+    let node = Node::of(
+        CallFixture::running_with(OUTLIVES_THE_LEASE, |policy| {
+            policy.progress_interval_ms = Some(10_000);
+        })
+        .await,
+    )
+    .await;
+    node.advance(Duration::from_secs(9));
+
+    let pass = node
+        .reapers()
+        .pass(ExpiryKind::Progress)
+        .await
+        .expect("nothing is due");
+
+    assert_eq!((pass.claimed, pass.failed), (0, 0));
+    assert_eq!(
+        node.fixture.backend.pending_outcome_of(&node.call_id()),
+        None
+    );
 }
 
 #[tokio::test]
@@ -608,13 +662,9 @@ fn two_reapers_racing_over_one_entry_make_one_transition() {
 async fn every_expiry_kind_outside_the_core_loop_is_refused() {
     let node = Node::running(OUTLIVES_THE_LEASE).await;
     let id = ExpiryId::try_from("entry-1").expect("the test entry id is not empty");
-    let attempt = ExpirySubject::Attempt(node.fixture.attempt.clone());
     let call = ExpirySubject::Call(node.call_id());
 
-    for (kind, subject) in [
-        (ExpiryKind::Progress, attempt),
-        (ExpiryKind::StreamIdle, call),
-    ] {
+    for (kind, subject) in [(ExpiryKind::StreamIdle, call)] {
         let entry = Expired::new(id.clone(), kind, subject).expect("the subject matches the kind");
 
         let refused = node.reapers().handle(&entry).await;

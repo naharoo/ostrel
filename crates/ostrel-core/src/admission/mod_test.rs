@@ -178,6 +178,19 @@ async fn the_node_and_the_reaper_end_a_wait_at_one_instant_whatever_fraction_of_
 }
 
 #[tokio::test]
+async fn a_call_of_an_op_that_asks_for_progress_is_admitted() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Reporting".to_owned();
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("an op that asks for progress is served");
+
+    assert_eq!(admitted.op.to_string(), "acme.orders.v1.Orders/Reporting");
+}
+
+#[tokio::test]
 async fn the_deadline_is_the_whole_milliseconds_of_the_policy_snapshot_after_the_admission() {
     for (seconds, nanos) in [(10, 500_000), (10, 999_999), (0, 1_999_999)] {
         let mut fixture = fixture().await;
@@ -313,18 +326,6 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
                 OutcomeCode::Rejected,
                 RejectReason::Unsupported,
                 "the REQUEST_STREAM exchange pattern is not supported yet",
-            ),
-            Vec::new(),
-        ),
-        (
-            "a progress requirement the core does not support yet",
-            Box::new(|fixture: &mut Fixture| {
-                fixture.request.op = "acme.orders.v1.Orders/Reporting".to_owned();
-            }),
-            rejected(
-                OutcomeCode::Rejected,
-                RejectReason::Unsupported,
-                "progress requirements are not supported yet",
             ),
             Vec::new(),
         ),

@@ -82,7 +82,7 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
             RejectReason::Unsupported,
         ),
         (
-            Rejection::NotYetSupported(UnsupportedFeature::ProgressRequirement),
+            Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
             RejectReason::Unsupported,
         ),
         (Rejection::PayloadMissing, RejectReason::InvalidArgument),
@@ -289,12 +289,12 @@ fn an_uncompilable_expression_names_the_policy_field() {
 fn a_feature_not_supported_yet_is_named() {
     assert_eq!(
         AdmissionError::from(Rejection::NotYetSupported(
-            UnsupportedFeature::ProgressRequirement
+            UnsupportedFeature::PayloadEncryption
         ))
         .outcome(),
         rejected(
             RejectReason::Unsupported,
-            "progress requirements are not supported yet"
+            "payload encryption is not supported yet"
         )
     );
 }
@@ -420,8 +420,8 @@ fn every_rejection_tells_the_caller_what_it_is() {
             "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
         ),
         (
-            Rejection::NotYetSupported(UnsupportedFeature::ProgressRequirement),
-            "progress requirements are not supported yet",
+            Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
+            "payload encryption is not supported yet",
         ),
         (Rejection::PayloadMissing, "the call has no request payload"),
         (
@@ -538,7 +538,7 @@ fn a_rejection_names_itself_in_the_log() {
             exchange_pattern: ExchangePattern::StreamRequest,
             dispatch: Dispatch::Unicast,
         },
-        Rejection::NotYetSupported(UnsupportedFeature::ProgressRequirement),
+        Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
         Rejection::PayloadMissing,
         Rejection::Payload(PayloadError::TooLarge {
             size: 11,
@@ -582,7 +582,7 @@ fn a_rejection_names_itself_in_the_log() {
         "the op's authz.call does not compile under the current configuration",
         "the op's result_retention is out of range",
         "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
-        "progress requirements are not supported yet",
+        "payload encryption is not supported yet",
         "the call has no request payload",
         "payload is 11 bytes, over the limit of 10 bytes",
         "a metadata key is empty",

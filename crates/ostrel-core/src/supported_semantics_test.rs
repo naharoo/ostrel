@@ -52,25 +52,22 @@ fn streaming_exchange_patterns_are_not_supported_yet() {
 }
 
 #[test]
-fn each_policy_feature_beyond_the_core_loop_is_not_supported_yet() {
-    let with = |change: fn(&mut EffectiveOpPolicy)| {
-        let mut policy = builtin_policy();
-        change(&mut policy);
-        check(&policy, ExchangePattern::RequestResponse)
-    };
-
-    let checked = [
-        with(|policy| policy.progress_interval = op_layer(Some(ConfigDuration::from_secs(5)))),
-        with(|policy| policy.encrypt_payloads = op_layer(true)),
-    ];
+fn payload_encryption_is_not_supported_yet() {
+    let mut policy = builtin_policy();
+    policy.encrypt_payloads = op_layer(true);
 
     assert_eq!(
-        checked,
-        [
-            Err(UnsupportedFeature::ProgressRequirement),
-            Err(UnsupportedFeature::PayloadEncryption),
-        ]
+        check(&policy, ExchangePattern::RequestResponse),
+        Err(UnsupportedFeature::PayloadEncryption)
     );
+}
+
+#[test]
+fn an_op_that_asks_for_progress_is_supported() {
+    let mut policy = builtin_policy();
+    policy.progress_interval = op_layer(Some(ConfigDuration::from_secs(5)));
+
+    assert_eq!(check(&policy, ExchangePattern::RequestResponse), Ok(()));
 }
 
 #[test]

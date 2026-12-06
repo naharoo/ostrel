@@ -470,13 +470,6 @@ async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
         &held,
     )
     .expect_err("a server-stream op is not served yet");
-    let reporting = accept(
-        &fixture,
-        &request(&[REPORTING]),
-        &responder("orders-app"),
-        &held,
-    )
-    .expect_err("an op that asks its handlers for progress is not served yet");
 
     assert_eq!(
         streaming,
@@ -486,20 +479,22 @@ async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
         }
     );
     assert_eq!(streaming.reason(), RejectReason::Unsupported);
-    assert_eq!(
-        reporting,
-        RegisterRefused::NotYetSupported {
-            op: op(REPORTING),
-            feature: UnsupportedFeature::ProgressRequirement,
-        }
-    );
-    assert_eq!(reporting.reason(), RejectReason::Unsupported);
-    assert_eq!(
-        reporting.violations(),
-        vec![format!(
-            "{REPORTING}: progress requirements are not supported yet"
-        )]
-    );
+}
+
+#[tokio::test]
+async fn an_op_that_asks_for_progress_is_served() {
+    let fixture = fixture().await;
+    let held = SessionRegistrations::default();
+
+    let accepted = accept(
+        &fixture,
+        &request(&[REPORTING]),
+        &responder("orders-app"),
+        &held,
+    )
+    .expect("an op that asks its handlers for progress is served");
+
+    assert_eq!(accepted.ops, vec![op(REPORTING)]);
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use ostrel_proto::ostrel::{Delivery, RetryOn};
 use ostrel_backend::Clock as _;
 
 use super::*;
-use crate::retry_decision::ATTEMPT_TIMEOUT;
+use crate::retry_decision::{ATTEMPT_TIMEOUT, PROGRESS_TIMEOUT};
 use crate::test_support::{CallFixture, CallSettings, at_least_once, retrying};
 
 const LONG_TIMEOUT: CallSettings = CallSettings {
@@ -566,6 +566,116 @@ async fn a_deadline_exceeded_that_is_not_an_attempt_timeout_is_not_retried_as_on
     );
 
     assert_eq!(next, Next::Final);
+}
+
+fn progress_timeout() -> Outcome {
+    Outcome {
+        code: OutcomeCode::ResponderFailed.into(),
+        detail_code: PROGRESS_TIMEOUT.to_owned(),
+        ..Outcome::default()
+    }
+}
+
+#[tokio::test]
+async fn a_progress_timeout_the_policy_retries_stops_the_attempt_and_schedules_the_next_one() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let record = fixture.record().await;
+    let now = fixture.clock.now();
+
+    let next = next_after(
+        &record,
+        &Branch::Unicast,
+        AttemptNumber::FIRST,
+        &progress_timeout(),
+        now,
+    );
+
+    assert_eq!(next, Next::StopAndRetryAt(one_second_after(now)));
+}
+
+#[tokio::test]
+async fn a_progress_timeout_of_an_at_most_once_call_stops_the_attempt_and_is_never_retried() {
+    let fixture =
+        CallFixture::running_with(LONG_TIMEOUT, retrying(3, &[RetryOn::ResponderFailed])).await;
+    let record = fixture.record().await;
+
+    let next = next_after(
+        &record,
+        &Branch::Unicast,
+        AttemptNumber::FIRST,
+        &progress_timeout(),
+        fixture.clock.now(),
+    );
+
+    assert_eq!(next, stops_with(progress_timeout()));
+}
+
+#[tokio::test]
+async fn a_progress_timeout_is_retried_as_a_responder_failure_and_not_as_an_attempt_timeout() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_attempt_timeouts).await;
+    let record = fixture.record().await;
+
+    let next = next_after(
+        &record,
+        &Branch::Unicast,
+        AttemptNumber::FIRST,
+        &progress_timeout(),
+        fixture.clock.now(),
+    );
+
+    assert_eq!(next, stops_with(progress_timeout()));
+}
+
+#[tokio::test]
+async fn an_attempt_timeout_is_not_retried_by_a_policy_that_lists_only_responder_failures() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let record = fixture.record().await;
+
+    let next = next_after(
+        &record,
+        &Branch::Unicast,
+        AttemptNumber::FIRST,
+        &attempt_timeout(),
+        fixture.clock.now(),
+    );
+
+    assert_eq!(next, stops_with(attempt_timeout()));
+}
+
+#[tokio::test]
+async fn a_progress_timeout_after_the_last_attempt_stops_the_attempt_with_the_failure_pending() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, |policy| {
+        at_least_once(0)(policy);
+        retrying(1, &[RetryOn::ResponderFailed])(policy);
+    })
+    .await;
+    let record = fixture.record().await;
+
+    let next = next_after(
+        &record,
+        &Branch::Unicast,
+        AttemptNumber::FIRST,
+        &progress_timeout(),
+        fixture.clock.now(),
+    );
+
+    assert_eq!(next, stops_with(progress_timeout()));
+}
+
+#[tokio::test]
+async fn a_progress_timeout_of_an_attempt_that_is_no_longer_the_current_one_is_never_retried() {
+    let fixture = CallFixture::running_with(LONG_TIMEOUT, retries_failures).await;
+    let record = fixture.record().await;
+
+    let next = next_after(
+        &record,
+        &Branch::Unicast,
+        AttemptNumber::try_from(2).expect("two is an attempt number"),
+        &progress_timeout(),
+        fixture.clock.now(),
+    );
+
+    assert_eq!(next, stops_with(progress_timeout()));
 }
 
 #[tokio::test]
