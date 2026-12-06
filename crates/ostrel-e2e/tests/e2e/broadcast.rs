@@ -14,7 +14,7 @@ use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
-use ostrel_e2e::wait::GRACE;
+use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::{Behaviour, receipt_number};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -25,9 +25,10 @@ use ostrel_testkit::fanout_contract::{Notices, pb};
 use prost::Message as _;
 
 use crate::support::{
-    Test, accepted_frame, cancel_frame, cluster_serving_fanout_with, final_of, options, recorded,
-    retry_policy, retrying, triple, until_groups_serve, watching_reapers,
+    Test, accepted_frame, cancel_frame, cluster_serving_fanout_with, final_of, options, outcome_of,
+    recorded, retry_policy, retrying, triple, until_groups_serve, watching_reapers,
 };
+use crate::waiting::until_in;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -46,8 +47,27 @@ async fn raw_notice(
     notice_id: &str,
     timeout: Duration,
 ) -> Result<RawCall, Box<dyn Error>> {
+    let (client, mut stream) = sent_notice(cluster, op, notice_id, timeout).await?;
+    let accepted = accepted_frame(&mut stream).await?;
+    Ok(RawCall {
+        _client: client,
+        stream,
+        call_id: accepted.call_id.parse()?,
+        attached: accepted.attached,
+    })
+}
+
+type NoticeStream = RawStream<InvokeClientFrame, InvokeServerFrame>;
+
+/// Sends a Broadcast of `op` and answers at once, for a call that may be refused before it is accepted.
+async fn sent_notice(
+    cluster: &Cluster,
+    op: &str,
+    notice_id: &str,
+    timeout: Duration,
+) -> Result<(RawClient, NoticeStream), Box<dyn Error>> {
     let client = cluster.raw_client(0).await?;
-    let mut stream = client.invoke();
+    let stream = client.invoke();
     let request = pb::Notice {
         notice_id: notice_id.to_owned(),
     };
@@ -61,13 +81,7 @@ async fn raw_notice(
             frame: Some(invoke_client_frame::Frame::Header(header)),
         })
         .await?;
-    let accepted = accepted_frame(&mut stream).await?;
-    Ok(RawCall {
-        _client: client,
-        stream,
-        call_id: accepted.call_id.parse()?,
-        attached: accepted.attached,
-    })
+    Ok((client, stream))
 }
 
 /// The group, the code, what was executed, the detail code and the attempts of each branch, in the order of the
@@ -629,3 +643,356 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
 }
 
 const LONGEST_CALL_ON_THE_CLOCK: Duration = crate::support::LONGEST_CALL;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_branches_run_once()
+-> Test {
+    let cluster = cluster_serving_fanout_with(options(4)).await?;
+    let east = cluster.fanout_responder(1, "east", 2)?;
+    let north = cluster.fanout_responder(2, "north", 2)?;
+    let mut lost = cluster.fanout_responder(3, "south", 2)?;
+    until_groups_serve(&cluster, Notices::REPLICATE, &["east", "north", "south"]).await?;
+    let notice = Behaviour::by_group(
+        "redelivered",
+        &[("south", &Behaviour::Gate("south-held".to_owned()))],
+    );
+    let started = format!("started {notice}");
+
+    let mut call = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
+    for responder in [&east, &north, &lost] {
+        responder
+            .event("the branch starting", &started, GRACE)
+            .await?;
+    }
+    let mut standby = cluster.fanout_responder(3, "south", 2)?;
+    let Timing {
+        lease_ttl,
+        reaper_interval,
+        ..
+    } = cluster.timing();
+    lost.kill().await?;
+    standby
+        .event(
+            "the redelivered branch starting",
+            &started,
+            lease_ttl + reaper_interval + GRACE,
+        )
+        .await?;
+    standby.release("south-held").await?;
+    let done = final_of(&mut call.stream).await?;
+
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Ok, WireExecuted::Yes, ""),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.attempts, 4);
+    assert_eq!(
+        sorted(branches_of(&done.branches)?),
+        vec![
+            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen("north", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen("south", WireCode::Ok, WireExecuted::Yes, "", 2),
+        ]
+    );
+    assert_eq!(
+        [
+            east.count(&started),
+            north.count(&started),
+            lost.count(&started),
+            standby.count(&started)
+        ],
+        [1, 1, 1, 1]
+    );
+    Ok(())
+}
+
+/// How long a Broadcast of these scenarios waits for a group.
+const WAIT: Duration = Duration::from_mins(10);
+const UNDER_THE_WAIT: Duration = Duration::from_mins(9);
+const PAST_THE_WAIT: Duration = Duration::from_mins(2);
+
+fn waiting_for_a_group(nodes: usize, recheck: Option<Duration>) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                op_timeout: Some(LONGEST_CALL),
+                wait_for_responder: Some(WAIT),
+                ..ConfigOptions::default()
+            },
+            log_level: Some("debug".to_owned()),
+            ..Extra::default()
+        },
+        timing: Timing {
+            lease_ttl: Duration::from_hours(3),
+            wait_recheck_interval: recheck,
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broadcast_that_waits_takes_the_group_that_registers_during_the_wait_and_no_group_after_it()
+-> Test {
+    let cluster = cluster_serving_fanout_with(waiting_for_a_group(3, Some(WAIT))).await?;
+    let notice = Behaviour::Gate("held".to_owned()).order_id("wait-late");
+    let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, LONGEST_CALL).await?;
+    until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
+
+    let mut east = cluster.fanout_responder(1, "east", 2)?;
+    east.event("the branch starting", &format!("started {notice}"), GRACE)
+        .await?;
+    let late = cluster.fanout_responder(2, "north", 2)?;
+    until_groups_serve(&cluster, Notices::ANNOUNCE, &["east", "north"]).await?;
+    east.release("held").await?;
+    let done = final_of(&mut call.stream).await?;
+
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Ok, WireExecuted::Yes, ""),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.attempts, 1);
+    assert_eq!(
+        branches_of(&done.branches)?,
+        vec![seen("east", WireCode::Ok, WireExecuted::Yes, "", 1)]
+    );
+    assert_eq!(late.count(&format!("started {notice}")), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broadcast_no_group_registers_for_ends_no_responders_at_the_end_of_its_wait_and_not_before()
+-> Test {
+    let cluster = cluster_serving_fanout_with(waiting_for_a_group(1, None)).await?;
+    let mut call = raw_notice(&cluster, Notices::ANNOUNCE, "wait-none", LONGEST_CALL).await?;
+    until_in(&cluster, 0, call.call_id, WireState::Waiting).await?;
+
+    cluster.advance_clock(UNDER_THE_WAIT).await?;
+    cluster.until_reapers_passed(ExpiryKind::Wait).await?;
+    let before = recorded(&cluster, 0, call.call_id).await?.state();
+    cluster.advance_clock(PAST_THE_WAIT).await?;
+    let done = final_of(&mut call.stream).await?;
+
+    assert_eq!(before, WireState::Waiting);
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::NoResponders, WireExecuted::No, ""),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.attempts, 0);
+    assert_eq!(done.branches, Vec::<BranchResult>::new());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_of_an_incomplete_broadcast_gets_the_cached_decided_result_and_runs_nothing()
+-> Test {
+    let (cluster, responders) =
+        cluster_of_groups(&["east", "north", "south"], Notices::REPLICATE).await?;
+    let notice = Behaviour::by_group(
+        "dedup-incomplete",
+        &[("south", &Behaviour::Panic("south-broke".to_owned()))],
+    );
+    let started = format!("started {notice}");
+    let mut original = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
+    let first = final_of(&mut original.stream).await?;
+    until_in(&cluster, 0, original.call_id, WireState::Completed).await?;
+
+    let mut duplicate = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
+    let second = final_of(&mut duplicate.stream).await?;
+
+    let outcome = first.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Incomplete, WireExecuted::Yes, ""),
+        "{outcome:?}"
+    );
+    assert_eq!(duplicate.call_id, original.call_id);
+    assert_eq!(second, first);
+    assert_eq!(
+        [0, 1, 2].map(|index| responders[index].count(&started)),
+        [1, 1, 1]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_record_of_a_cancelled_broadcast_is_released_so_the_same_key_runs_anew() -> Test {
+    let (cluster, mut responders) =
+        cluster_of_groups(&["east", "north"], Notices::REPLICATE).await?;
+    let notice = Behaviour::AfterCancelled("held".to_owned()).order_id("dedup-cancelled");
+    let started = format!("started {notice}");
+    let mut original = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
+    until_started(&responders, &notice).await?;
+    original
+        .stream
+        .send(cancel_frame("no longer wanted"))
+        .await?;
+    let first = final_of(&mut original.stream).await?;
+    for responder in &mut responders {
+        responder.release("held").await?;
+    }
+    until_in(&cluster, 0, original.call_id, WireState::Completed).await?;
+
+    let mut anew = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
+    for responder in &responders {
+        until("the second run reaching its branch", GRACE, || async {
+            (responder.count(&started) == 2).then_some(())
+        })
+        .await?;
+    }
+    anew.stream.send(cancel_frame("again")).await?;
+    let second = final_of(&mut anew.stream).await?;
+    for responder in &mut responders {
+        responder.release("held").await?;
+    }
+
+    let outcome = first.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Cancelled, WireExecuted::Unknown, ""),
+        "{outcome:?}"
+    );
+    assert_ne!(anew.call_id, original.call_id);
+    assert!(!anew.attached);
+    let again = second.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(again),
+        (WireCode::Cancelled, WireExecuted::Unknown, ""),
+        "{again:?}"
+    );
+    Ok(())
+}
+
+fn one_slot_for(op: &str, nodes: usize) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            sections: vec![format!(
+                "quotas:\n  - name: notice-slots\n    ops: [\"acme.fanout.v1.Notices/{op}\"]\n    \
+                 kind: concurrency\n    key: \"client.id\"\n    max_in_flight: 1\n"
+            )],
+            ..Extra::default()
+        },
+        ..options(nodes)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broadcast_holds_one_concurrency_slot_until_its_last_branch_ended() -> Test {
+    let (cluster, mut responders) = cluster_of_groups_with(
+        one_slot_for("Announce", 4),
+        &["east", "north", "south"],
+        Notices::ANNOUNCE,
+    )
+    .await?;
+    let holder = Behaviour::AfterCancelled("held".to_owned()).order_id("slot-holder");
+    let mut first = raw_notice(&cluster, Notices::ANNOUNCE, &holder, CALL_TIMEOUT).await?;
+    until_started(&responders, &holder).await?;
+    first.stream.send(cancel_frame("no longer wanted")).await?;
+    let decided = final_of(&mut first.stream).await?;
+
+    let refused_id = Behaviour::Answer.order_id("slot-refused");
+    let (_client, mut refused_stream) =
+        sent_notice(&cluster, Notices::ANNOUNCE, &refused_id, CALL_TIMEOUT).await?;
+    let refused = final_of(&mut refused_stream).await?;
+    for responder in &mut responders {
+        responder.release("held").await?;
+    }
+    until_in(&cluster, 0, first.call_id, WireState::Completed).await?;
+    let freed_id = Behaviour::Answer.order_id("slot-freed");
+    let mut freed = raw_notice(&cluster, Notices::ANNOUNCE, &freed_id, CALL_TIMEOUT).await?;
+    let admitted = final_of(&mut freed.stream).await?;
+
+    let decision = decided.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(decision),
+        (WireCode::Cancelled, WireExecuted::Unknown, ""),
+        "{decision:?}"
+    );
+    let throttled = refused.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(throttled),
+        (WireCode::Throttled, WireExecuted::No, ""),
+        "{throttled:?}"
+    );
+    for responder in &responders {
+        assert_eq!(responder.count(&format!("started {refused_id}")), 0);
+    }
+    let ok = admitted.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(triple(ok), (WireCode::Ok, WireExecuted::Yes, ""), "{ok:?}");
+    assert_eq!(ok.attempts, 3);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_that_answers_ok_after_the_decision_changes_nothing_the_caller_reads() -> Test {
+    let (cluster, mut responders) =
+        cluster_of_groups(&["east", "north", "south"], Notices::PROBE).await?;
+    let notice = Behaviour::by_group(
+        "late-ok",
+        &[
+            ("east", &Behaviour::Gate("east-held".to_owned())),
+            ("north", &Behaviour::AfterCancelled("north-held".to_owned())),
+            ("south", &Behaviour::AfterCancelled("south-held".to_owned())),
+        ],
+    );
+    let mut call = raw_notice(&cluster, Notices::PROBE, &notice, CALL_TIMEOUT).await?;
+    until_started(&responders, &notice).await?;
+    responders[0].release("east-held").await?;
+    let done = final_of(&mut call.stream).await?;
+    for index in [1, 2] {
+        responders[index]
+            .event(
+                "the cancel reaching the branch",
+                &format!("cancelled {notice}"),
+                GRACE,
+            )
+            .await?;
+    }
+
+    responders[1].release("north-held").await?;
+    responders[2].release("south-held").await?;
+    for index in [1, 2] {
+        responders[index]
+            .event("the late answer", &format!("finished {notice}"), GRACE)
+            .await?;
+    }
+    until_in(&cluster, 0, call.call_id, WireState::Completed).await?;
+    let status = recorded(&cluster, 0, call.call_id).await?;
+
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Ok, WireExecuted::Yes, ""),
+        "{outcome:?}"
+    );
+    assert_eq!(status.branches, done.branches);
+    assert_eq!(Some(outcome_of(&status)?), done.outcome.as_ref());
+    assert_eq!(
+        sorted(branches_of(&status.branches)?),
+        vec![
+            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+            seen(
+                "north",
+                WireCode::Cancelled,
+                WireExecuted::Unknown,
+                "COLLECT_SATISFIED",
+                1
+            ),
+            seen(
+                "south",
+                WireCode::Cancelled,
+                WireExecuted::Unknown,
+                "COLLECT_SATISFIED",
+                1
+            ),
+        ]
+    );
+    Ok(())
+}
