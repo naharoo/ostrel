@@ -133,6 +133,9 @@ pub fn retry_on_of(outcome: &Outcome) -> Option<RetryOn> {
 /// The `detail_code` of an attempt that outlived its `attempt_timeout`.
 pub const ATTEMPT_TIMEOUT: &str = "ATTEMPT_TIMEOUT";
 
+/// The `detail_code` of an attempt that reported no progress within its `progress_interval`.
+pub const PROGRESS_TIMEOUT: &str = "PROGRESS_TIMEOUT";
+
 /// Whether a handler might have run when an attempt ended with the outcome.
 fn handler_may_have_run(retry_on: RetryOn) -> bool {
     match retry_on {

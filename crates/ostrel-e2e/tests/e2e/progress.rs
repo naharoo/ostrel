@@ -3,7 +3,8 @@
 //! not progress.
 //!
 //! The handler is a Session written by hand, so a scenario decides every frame it sends; the manual clock moves
-//! the cluster across the interval and the backoff. The frame that carries a progress report is not read by the
+//! the cluster across the interval and the backoff. The nodes read the manual clock as an offset on their own
+//! time, which keeps flowing, so the interval is minutes. The frame that carries a progress report is not read by the
 //! node yet, so no scenario reports progress.
 
 use std::error::Error;
@@ -32,11 +33,11 @@ use crate::support::{
     options, outcome_of, recorded, retry_policy, retrying, triple, watching_reapers,
 };
 
-const PROGRESS_INTERVAL: Duration = Duration::from_mins(1);
-const HALF_THE_INTERVAL: Duration = Duration::from_secs(30);
-const REST_OF_THE_INTERVAL: Duration = Duration::from_secs(31);
-const UNDER_THE_INTERVAL: Duration = Duration::from_secs(59);
-const PAST_THE_INTERVAL: Duration = Duration::from_secs(61);
+const PROGRESS_INTERVAL: Duration = Duration::from_mins(10);
+const HALF_THE_INTERVAL: Duration = Duration::from_mins(5);
+const REST_OF_THE_INTERVAL: Duration = Duration::from_mins(6);
+const UNDER_THE_INTERVAL: Duration = Duration::from_mins(8);
+const PAST_THE_INTERVAL: Duration = Duration::from_mins(11);
 
 fn asking_for_progress() -> ClusterOptions {
     ClusterOptions {
@@ -70,7 +71,6 @@ async fn holding_an_attempt(
     };
     grant_credits(&mut session, &registered.reg_id, 1).await?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
     let handle = accepted(&caller, issue_call(invoice, LONGEST_CALL)?).await?;
     let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut session).await?
     else {
@@ -191,6 +191,8 @@ async fn a_stopping_attempt_that_answers_before_it_ends_wins_the_call_with_its_r
     let session_server_frame::Frame::ResultAck(ack) = next_frame(&mut session).await? else {
         return Err("the result was not acknowledged".into());
     };
+    let status = recorded(&cluster, 0, call_id).await?;
+    eprintln!("RECORDED {status:?}");
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!((ack.accepted, ack.retry), (true, false));
@@ -198,7 +200,6 @@ async fn a_stopping_attempt_that_answers_before_it_ends_wins_the_call_with_its_r
         matches!(completion, Completion::Response(_)),
         "{completion:?}"
     );
-    let status = recorded(&cluster, 0, call_id).await?;
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 1);

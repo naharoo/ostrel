@@ -19,6 +19,7 @@ use crate::dispatch::{
 use crate::jitter::{IntervalJitter, jittered};
 use crate::metrics::Metrics;
 use crate::node_lease::node_lost;
+use crate::progress_timeout::{SilentAttempt, stop_silent_attempt};
 use crate::stop_grace::{StopGraceEnded, give_up_stopping};
 
 /// How long a claimed entry stays hidden from every other reaper while the node that claimed it handles it.
@@ -35,6 +36,7 @@ pub enum Handled {
     StopGraceEnded(StopGraceEnded),
     AttemptLeaseEnded(AttemptLeaseEnded),
     AttemptTimedOut(TimedOutAttempt),
+    SilentAttemptStopped(SilentAttempt),
     /// The lease of a node that stopped heartbeating was given up.
     NodeLost,
 }
@@ -43,8 +45,7 @@ pub enum Handled {
 /// claim ttl and another reaper tries it.
 #[derive(Debug, thiserror::Error)]
 pub enum ReaperError {
-    /// An entry of a kind the core loop never creates, which no node of it can handle: it would need
-    /// a progress interval or streams.
+    /// An entry of a kind the core loop never creates, which no node of it can handle: it would need streams.
     #[error("{kind} entries are not part of the core loop")]
     OutsideTheCoreLoop { kind: ExpiryKind },
     #[error(transparent)]
@@ -76,12 +77,13 @@ pub struct Reapers<'a> {
 
 impl<'a> Reapers<'a> {
     /// The expiry kinds the core loop's calls create; a node runs one reaper for each of them.
-    pub const KINDS: [ExpiryKind; 9] = [
+    pub const KINDS: [ExpiryKind; 10] = [
         ExpiryKind::NodeLease,
         ExpiryKind::Dispatch,
         ExpiryKind::Wait,
         ExpiryKind::AttemptLease,
         ExpiryKind::AttemptTimeout,
+        ExpiryKind::Progress,
         ExpiryKind::StopGrace,
         ExpiryKind::Queue,
         ExpiryKind::CallDeadline,
@@ -193,6 +195,9 @@ impl<'a> Reapers<'a> {
             }
             (ExpiryKind::AttemptTimeout, ExpirySubject::Attempt(attempt)) => {
                 Handled::AttemptTimedOut(stop_timed_out_attempt(self.backend, id, attempt).await?)
+            }
+            (ExpiryKind::Progress, ExpirySubject::Attempt(attempt)) => {
+                Handled::SilentAttemptStopped(stop_silent_attempt(self.backend, id, attempt).await?)
             }
             (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)) => {
                 Handled::StopGraceEnded(give_up_stopping(self.backend, id, attempt).await?)

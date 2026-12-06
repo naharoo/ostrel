@@ -5,7 +5,7 @@ use ostrel_backend::types::{
     AttemptProgress, AttemptResult, CallState, Channel, Event, ExpiryId, ExpiryKind, ExpirySubject,
     Next, Resolve, ResolveReason, ResolveTarget,
 };
-use ostrel_backend::{Backend as _, BackendError, Clock as _};
+use ostrel_backend::{BackendError, Clock as _};
 use ostrel_proto::identifiers::{Branch, Ts};
 use ostrel_proto::ostrel::RetryOn;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};

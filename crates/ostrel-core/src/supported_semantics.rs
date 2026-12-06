@@ -9,8 +9,6 @@ use ostrel_registry::op_policy::EffectiveOpPolicy;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsupportedFeature {
     ExchangePattern(ExchangePattern),
-    /// The op's policy sets a `progress_interval`, so its attempts are expected to report progress.
-    ProgressRequirement,
     PayloadEncryption,
 }
 
@@ -24,7 +22,6 @@ impl fmt::Display for UnsupportedFeature {
                     exchange_pattern.as_str_name()
                 )
             }
-            Self::ProgressRequirement => f.write_str("progress requirements are not supported yet"),
             Self::PayloadEncryption => f.write_str("payload encryption is not supported yet"),
         }
     }
@@ -37,9 +34,6 @@ pub fn check_supported_semantics(
 ) -> Result<(), UnsupportedFeature> {
     if exchange_pattern != ExchangePattern::RequestResponse {
         return Err(UnsupportedFeature::ExchangePattern(exchange_pattern));
-    }
-    if policy.progress_interval.value.is_some() {
-        return Err(UnsupportedFeature::ProgressRequirement);
     }
     if policy.encrypt_payloads.value {
         return Err(UnsupportedFeature::PayloadEncryption);

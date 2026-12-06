@@ -114,7 +114,6 @@ fn the_exchange_pattern_is_checked_before_the_policy() {
 fn each_unsupported_feature_is_named_for_the_caller() {
     let names = [
         UnsupportedFeature::ExchangePattern(ExchangePattern::Channel),
-        UnsupportedFeature::ProgressRequirement,
         UnsupportedFeature::PayloadEncryption,
     ]
     .map(|feature| feature.to_string());
@@ -123,7 +122,6 @@ fn each_unsupported_feature_is_named_for_the_caller() {
         names,
         [
             "the CHANNEL exchange pattern is not supported yet",
-            "progress requirements are not supported yet",
             "payload encryption is not supported yet",
         ]
         .map(str::to_owned)
