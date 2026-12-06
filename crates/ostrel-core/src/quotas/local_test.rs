@@ -1687,6 +1687,73 @@ async fn a_sweep_that_reads_part_of_the_holders_goes_on_where_it_stopped_so_none
 }
 
 #[tokio::test]
+async fn a_sweep_cut_short_by_the_answer_of_its_admission_goes_on_with_the_next_before_its_interval_is_over()
+ {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 100)];
+    for _call in 0..3 {
+        admit(&node, &quotas).await.unwrap();
+    }
+    let key = quotas[0].key_hash();
+    let ended = node.quotas.state().ledger.holders(key);
+    for call_id in &ended {
+        node.backend.lose_record(*call_id);
+    }
+    node.local.advance(SLOT_SWEEP_INTERVAL).unwrap();
+    let _held_read = node.backend.hold_next_call_read();
+
+    admit(&node, &quotas).await.unwrap();
+    admit(&node, &quotas).await.unwrap();
+
+    let kept = node.quotas.state().ledger.holders(key);
+    assert_eq!(
+        kept.iter().filter(|held| ended.contains(held)).count(),
+        0,
+        "the first admission answered before the sweep's first read did, and the next went on with it"
+    );
+    assert_eq!(kept.len(), 2);
+}
+
+#[tokio::test]
+async fn the_next_sweep_is_due_an_interval_after_the_last_finished_its_batch_not_after_it_began() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 100)];
+    admit(&node, &quotas).await.unwrap();
+    node.local.advance(SLOT_SWEEP_INTERVAL).unwrap();
+    let (admission_gate, held_admission) = held_admit(AdmitReply::Apply);
+    node.backend.script_admits([held_admission]);
+    let read_gate = node.backend.hold_next_call_read();
+
+    let (first, ()) = tokio::join!(admit(&node, &quotas), async {
+        admission_gate.entered().await;
+        node.local.advance(Duration::from_secs(9)).unwrap();
+        read_gate.release();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while node.quotas.state().sweep_cursor.is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the sweep reads its holder once the read is released");
+        admission_gate.release();
+    });
+    node.local.advance(Duration::from_secs(2)).unwrap();
+    node.backend.take_calls();
+    let second = admit(&node, &quotas).await;
+
+    assert!(admitted(&first), "{first:?}");
+    assert!(admitted(&second), "{second:?}");
+    assert!(
+        !node
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Call { .. })),
+        "the batch finished nine seconds in, so no sweep is due two seconds later"
+    );
+}
+
+#[tokio::test]
 async fn a_sweep_whose_read_is_slow_does_not_delay_the_admission_it_runs_beside() {
     let node = node_of_a_cluster_of(1).await;
     let quotas = [local_slots("per-client", "orders-app", 100)];
