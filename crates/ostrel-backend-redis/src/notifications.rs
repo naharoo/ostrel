@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef};
 use redis::aio::MultiplexedConnection;
 use redis::{Msg, PushInfo, RedisResult};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::call_record::{call_state, state_name};
@@ -38,11 +38,13 @@ const LAST_REOPEN_DELAY: Duration = Duration::from_secs(5);
 /// subscribes again to every channel an open subscription holds. Subscribing, unsubscribing and resubscribing take
 /// turns, so the channels Redis delivers always are the channels the subscriptions hold.
 pub(crate) struct Notifications {
-    connections: Box<[Arc<PubSubConnection>]>,
+    connections: Arc<[Arc<PubSubConnection>]>,
     hub: Arc<Hub>,
     keys: Keys,
     changes: Arc<tokio::sync::Mutex<()>>,
+    closing: mpsc::UnboundedSender<Arc<Subscription>>,
     reopening: Box<[JoinHandle<()>]>,
+    closer: JoinHandle<()>,
 }
 
 /// One pub/sub connection: absent while it is being reopened.
@@ -107,15 +109,33 @@ impl PubSubConnection {
         hub: &Arc<Hub>,
         names: &[String],
     ) -> RedisResult<()> {
+        let connection = self.connect(connector, hub).await?;
+        self.attach(connection, names).await
+    }
+
+    /// Opens a connection whose messages go to `hub` and whose drop is signalled, subscribed to nothing yet.
+    async fn connect(
+        self: &Arc<Self>,
+        connector: &PushConnector,
+        hub: &Arc<Hub>,
+    ) -> RedisResult<MultiplexedConnection> {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let receiving = Arc::clone(hub);
         let watched = Arc::downgrade(self);
-        let mut connection = connector
+        connector
             .open(move |push: PushInfo| {
                 on_push(push, &receiving, &watched, generation);
                 Ok::<(), Infallible>(())
             })
-            .await?;
+            .await
+    }
+
+    /// Subscribes a connection just opened to the channels of `names` it owns, and makes it the current one.
+    async fn attach(
+        &self,
+        mut connection: MultiplexedConnection,
+        names: &[String],
+    ) -> RedisResult<()> {
         let owned = self.own(names);
         if !owned.is_empty() {
             connection.subscribe(&owned).await?;
@@ -178,12 +198,22 @@ impl Notifications {
                 ))
             })
             .collect();
+        let connections: Arc<[Arc<PubSubConnection>]> = connections.into();
+        let (closing, closed) = mpsc::unbounded_channel();
+        let closer = tokio::spawn(unsubscribe_dropped(
+            closed,
+            Arc::clone(&connections),
+            Arc::clone(&hub),
+            Arc::clone(&changes),
+        ));
         Ok(Self {
-            connections: connections.into_boxed_slice(),
+            connections,
             hub,
             keys,
             changes,
+            closing,
             reopening,
+            closer,
         })
     }
 
@@ -198,7 +228,11 @@ impl Notifications {
         let subscription = Subscription::new(names.clone());
         let _turn = self.changes.lock().await;
         self.hub.add(&subscription);
-        for connection in &self.connections {
+        let events = Subscriber {
+            subscription,
+            closing: self.closing.clone(),
+        };
+        for connection in self.connections.iter() {
             let owned = connection.own(&names);
             if let Some(mut current) = connection.current()
                 && !owned.is_empty()
@@ -206,7 +240,7 @@ impl Notifications {
                 current.subscribe(&owned).await.map_err(command_failed)?;
             }
         }
-        Ok(Box::pin(Subscriber(subscription)))
+        Ok(Box::pin(events))
     }
 
     /// Stops delivering `channels` to every open subscription, which keep their other channels and the events
@@ -220,7 +254,7 @@ impl Notifications {
         let names = self.names(channels);
         let _turn = self.changes.lock().await;
         self.hub.remove_channels(&names);
-        for connection in &self.connections {
+        for connection in self.connections.iter() {
             let owned = connection.own(&names);
             if let Some(mut current) = connection.current()
                 && !owned.is_empty()
@@ -244,6 +278,7 @@ impl Drop for Notifications {
         for task in &self.reopening {
             task.abort();
         }
+        self.closer.abort();
     }
 }
 
@@ -264,11 +299,13 @@ async fn keep_open(
         );
         let mut delay = FIRST_REOPEN_DELAY;
         loop {
-            let reopened = {
+            let reopened = async {
+                let fresh = connection.connect(&connector, &hub).await?;
                 let _turn = changes.lock().await;
                 let names: Vec<String> = hub.channels().into_iter().collect();
-                connection.open(&connector, &hub, &names).await
-            };
+                connection.attach(fresh, &names).await
+            }
+            .await;
             match reopened {
                 Ok(()) => break,
                 Err(error) => {
@@ -287,6 +324,35 @@ async fn keep_open(
             connection = connection.index,
             "reopened the Redis pub/sub connection"
         );
+    }
+}
+
+/// Closes each subscription whose stream was dropped: a channel that no other open subscription holds is
+/// unsubscribed on Redis, so the channels Redis delivers do not outgrow the ones held.
+async fn unsubscribe_dropped(
+    mut closed: mpsc::UnboundedReceiver<Arc<Subscription>>,
+    connections: Arc<[Arc<PubSubConnection>]>,
+    hub: Arc<Hub>,
+    changes: Arc<tokio::sync::Mutex<()>>,
+) {
+    while let Some(subscription) = closed.recv().await {
+        let _turn = changes.lock().await;
+        let held = hub.channels();
+        let names: Vec<String> = subscription
+            .channels()
+            .iter()
+            .filter(|name| !held.contains(*name))
+            .cloned()
+            .collect();
+        for connection in connections.iter() {
+            let owned = connection.own(&names);
+            if let Some(mut current) = connection.current()
+                && !owned.is_empty()
+                && let Err(error) = current.unsubscribe(&owned).await
+            {
+                tracing::warn!(error = %error, "cannot unsubscribe the channels of a dropped subscription");
+            }
+        }
     }
 }
 
@@ -352,7 +418,11 @@ impl Hub {
     fn open(&self) -> Vec<Arc<Subscription>> {
         let mut subscriptions = self.subscriptions();
         subscriptions.retain(|subscription| subscription.strong_count() > 0);
-        subscriptions.iter().filter_map(Weak::upgrade).collect()
+        subscriptions
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|subscription| !subscription.is_closed())
+            .collect()
     }
 
     /// Every channel an open subscription holds.
@@ -584,6 +654,9 @@ struct Subscription {
     /// By the names Redis knows them under: the cluster's key prefix is already applied.
     channels: Mutex<Vec<String>>,
     inbox: Mutex<Inbox>,
+    /// Set when the stream is dropped, from which the subscription receives and holds nothing, though its
+    /// channels are unsubscribed on Redis a moment later.
+    closed: AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -597,7 +670,12 @@ impl Subscription {
         Arc::new(Self {
             channels: Mutex::new(channels),
             inbox: Mutex::new(Inbox::default()),
+            closed: AtomicBool::new(false),
         })
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// A channel list is only ever filtered, which a panic cannot leave inconsistent, so a poisoned one is used as
@@ -628,13 +706,26 @@ impl Subscription {
     }
 }
 
-struct Subscriber(Arc<Subscription>);
+/// The stream of a subscription. Dropping it closes the subscription: the node unsubscribes the channels no other
+/// subscription holds.
+struct Subscriber {
+    subscription: Arc<Subscription>,
+    closing: mpsc::UnboundedSender<Arc<Subscription>>,
+}
+
+impl Drop for Subscriber {
+    fn drop(&mut self) {
+        self.subscription.closed.store(true, Ordering::SeqCst);
+        // The receiver is gone only once the node itself was dropped, which closes every connection with it.
+        let _node_dropped = self.closing.send(Arc::clone(&self.subscription));
+    }
+}
 
 impl Stream for Subscriber {
     type Item = Event;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Event>> {
-        let mut inbox = self.0.inbox();
+        let mut inbox = self.subscription.inbox();
         if let Some(event) = inbox.events.pop_front() {
             return Poll::Ready(Some(event));
         }
