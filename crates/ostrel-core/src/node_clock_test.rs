@@ -290,7 +290,7 @@ mod forced_refresh_that_cannot_read_backend_time {
 
         let requested = forced_refresh::request();
         while forced_refresh::refreshed() < requested {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
 
         assert_eq!(
@@ -320,17 +320,17 @@ mod forced_refresh_that_cannot_read_backend_time {
         tokio::task::yield_now().await;
         backend.fail(FailingMethod::Now, FAILURES);
         backend.take_calls();
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
 
         let requested = forced_refresh::request();
         while forced_refresh::refreshed() < requested {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
 
         assert_eq!(
-            started.elapsed(),
-            Duration::from_secs(1) * FAILURES,
-            "each failed read is followed by a second's wait"
+            started.elapsed().as_secs(),
+            u64::from(FAILURES),
+            "each failed read is followed by a second's wait, and the polling here adds under a second"
         );
         assert_eq!(
             backend.take_calls(),

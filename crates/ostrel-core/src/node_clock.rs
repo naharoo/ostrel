@@ -78,6 +78,7 @@ impl NodeClock {
                 Ok(()) => follower.acknowledge(asked_for),
                 Err(error) => {
                     tracing::warn!(%error, "backend time could not be read; keeping the previous offset");
+                    follower.pause_after_failure().await;
                 }
             }
         }
@@ -104,6 +105,8 @@ impl Follower {
     }
 
     fn acknowledge(&self, _asked_for: Requested) {}
+
+    async fn pause_after_failure(&self) {}
 }
 
 #[cfg(not(feature = "test-clock"))]
@@ -131,9 +134,14 @@ pub mod forced_refresh {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
+    use std::time::Duration;
+
     use tokio::sync::Notify;
 
     use super::Requested;
+
+    /// How long a clock waits after a read that failed before it reads again for the request still outstanding.
+    const FAILED_READ_DELAY: Duration = Duration::from_secs(1);
 
     static REQUESTED: AtomicU64 = AtomicU64::new(0);
     static WAKE: Notify = Notify::const_new();
@@ -160,6 +168,10 @@ pub mod forced_refresh {
 
         pub(super) fn acknowledge(&self, asked_for: Requested) {
             self.covered.fetch_max(asked_for, Ordering::SeqCst);
+        }
+
+        pub(super) async fn pause_after_failure(&self) {
+            tokio::time::sleep(FAILED_READ_DELAY).await;
         }
     }
 
