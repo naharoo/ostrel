@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 28624069315e7fb57d1e058e7f61655b9ed0398f4b4e9eafa2b216d7a137cc30 # shrinks to rate_per_second = 0.5, burst = 1, steps = [Reserve { gap: -1 }]

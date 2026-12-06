@@ -528,6 +528,7 @@ proptest! {
 
 #[derive(Debug, Clone)]
 enum RateStep {
+    /// A call arrives `gap` microseconds after the latest arrival, or before it when the gap is negative.
     Reserve { gap: i64 },
     Release { which: usize },
     Settle { which: usize },
@@ -535,34 +536,67 @@ enum RateStep {
 
 fn rate_step() -> impl Strategy<Value = RateStep> {
     prop_oneof![
-        (0_i64..2_000_000).prop_map(|gap| RateStep::Reserve { gap }),
-        (0_usize..64).prop_map(|which| RateStep::Release { which }),
-        (0_usize..64).prop_map(|which| RateStep::Settle { which }),
+        4 => (-300_000_i64..1_500_000).prop_map(|gap| RateStep::Reserve { gap }),
+        1 => (0_usize..64).prop_map(|which| RateStep::Release { which }),
+        1 => (0_usize..64).prop_map(|which| RateStep::Settle { which }),
     ]
 }
 
+/// A reference GCRA that only ever sees the calls kept, in the order they were admitted: the arrival time it
+/// holds after them, and whether a call arriving at `at` passes.
+struct Reference {
+    interval: i64,
+    tolerance: i64,
+}
+
+impl Reference {
+    fn tat(&self, kept: &[i64]) -> Option<i64> {
+        let mut tat: Option<i64> = None;
+        for at in kept {
+            tat = Some(tat.map_or(*at, |tat| tat.max(*at)) + self.interval);
+        }
+        tat
+    }
+
+    fn passes(&self, kept: &[i64], at: i64) -> bool {
+        let tat = self.tat(kept).map_or(at, |tat| tat.max(at));
+        at >= tat - self.tolerance
+    }
+}
+
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2_000))]
+
     #[test]
-    fn whatever_the_order_of_reserves_releases_and_settles_the_arrival_time_is_that_of_the_calls_kept(
-        rate_per_second in 0.5_f64..50.0,
-        steps in proptest::collection::vec(rate_step(), 1..60),
+    fn the_ledger_admits_exactly_what_a_reference_admits_for_the_calls_it_kept_whatever_the_order_of_arrivals_and_give_backs(
+        rate_per_second in 0.5_f64..5.0,
+        burst in 1_u32..5,
+        steps in proptest::collection::vec(rate_step(), 1..80),
     ) {
-        let terms = rate_terms(rate_per_second, 10_000);
-        let demand = [LocalDemand {
-            name: "limited".to_owned(),
-            key_hash: quota_key_hash("limited", "acme"),
-            share: Share::Rate(terms),
-        }];
+        let terms = rate_terms(rate_per_second, burst);
+        let reference = Reference {
+            interval: terms.interval_micros(),
+            tolerance: terms.tolerance_micros(),
+        };
+        let key = quota_key_hash("limited", "acme");
+        let demand = [rate_demand("limited", rate_per_second, burst)];
         let mut ledger = LocalLedger::default();
-        let mut now = 1_000 * SECOND;
+        let mut latest = 1_000 * SECOND;
+        let mut previous = latest;
         let mut live: Vec<(CallId, i64, bool)> = Vec::new();
         for step in steps {
             match step {
                 RateStep::Reserve { gap } => {
-                    now += gap;
+                    previous += gap;
+                    latest = latest.max(previous);
+                    let kept: Vec<i64> = live.iter().map(|(_, at, _)| *at).collect();
+                    let expected = reference.passes(&kept, latest);
                     let call = CallId::generate();
-                    reserve(&mut ledger, &demand, call, at(now)).unwrap();
-                    live.push((call, now, false));
+                    let answered = reserve(&mut ledger, &demand, call, at(previous));
+                    prop_assert_eq!(answered.is_ok(), expected, "a call arriving at {} behind {:?}", latest, kept);
+                    if answered.is_ok() {
+                        live.push((call, latest, false));
+                    }
                 }
                 RateStep::Release { which } if !live.is_empty() => {
                     let index = which % live.len();
@@ -578,13 +612,70 @@ proptest! {
                 }
                 RateStep::Release { .. } | RateStep::Settle { .. } => {}
             }
+            let kept: Vec<i64> = live.iter().map(|(_, at, _)| *at).collect();
+            let held = |tat: Option<i64>| tat.map_or(latest, |tat| tat.max(latest));
+            prop_assert_eq!(held(ledger.rate_tat(key)), held(reference.tat(&kept)));
         }
-
-        let expected = live.iter().fold(None, |tat: Option<i64>, (_, at, _)| {
-            Some(tat.map_or(*at, |tat| tat.max(*at)) + terms.interval_micros())
-        });
-        prop_assert_eq!(ledger.rate_tat(quota_key_hash("limited", "acme")), expected);
     }
+}
+
+#[test]
+fn a_call_arriving_before_one_the_ledger_has_seen_is_decided_as_arriving_with_it() {
+    let demand = [rate_demand("limited", 1.0, 1)];
+    let mut ledger = LocalLedger::default();
+    reserve(&mut ledger, &demand, CallId::generate(), at(10 * SECOND)).unwrap();
+
+    let early = reserve(&mut ledger, &demand, CallId::generate(), at(9 * SECOND));
+
+    assert_eq!(early, Err(refusal("limited", Duration::from_secs(1))));
+}
+
+#[test]
+fn a_call_whose_admission_is_in_flight_when_its_deadline_passes_gives_back_what_it_took_when_it_is_throttled() {
+    let demand = [rate_demand("limited", 0.1, 100)];
+    let mut ledger = LocalLedger::default();
+    let first = CallId::generate();
+    ledger
+        .reserve(&demand, first, at(1_000 * SECOND), at(1_000 * SECOND + SECOND / 2))
+        .unwrap();
+    reserve(&mut ledger, &demand, CallId::generate(), at(1_001 * SECOND)).unwrap();
+
+    ledger.release(first);
+
+    assert_eq!(
+        ledger.rate_tat(quota_key_hash("limited", "acme")),
+        Some(1_001 * SECOND + 10 * SECOND),
+        "only the second call's arrival is left"
+    );
+}
+
+#[test]
+fn a_rate_key_whose_arrival_time_has_passed_is_forgotten_and_one_still_ahead_is_kept() {
+    let mut ledger = LocalLedger::default();
+    let now = 1_000 * SECOND;
+    for sku in 0..50 {
+        let demand = [LocalDemand {
+            name: "per-sku".to_owned(),
+            key_hash: quota_key_hash("per-sku", &format!("sku-{sku}")),
+            share: Share::Rate(rate_terms(1.0, 1)),
+        }];
+        let call = CallId::generate();
+        reserve(&mut ledger, &demand, call, at(now)).unwrap();
+        ledger.settle(call);
+    }
+    let busy = [rate_demand("busy", 0.001, 1)];
+    let busy_call = CallId::generate();
+    reserve(&mut ledger, &busy, busy_call, at(now)).unwrap();
+    ledger.settle(busy_call);
+
+    let next = [rate_demand("next", 1.0, 1)];
+    reserve(&mut ledger, &next, CallId::generate(), at(now + 2 * SECOND)).unwrap();
+
+    let mut kept: Vec<_> = ledger.rates.keys().copied().collect();
+    kept.sort_unstable();
+    let mut expected = vec![quota_key_hash("busy", "acme"), quota_key_hash("next", "acme")];
+    expected.sort_unstable();
+    assert_eq!(kept, expected);
 }
 
 struct Node {
@@ -864,6 +955,38 @@ async fn a_slot_is_held_while_the_call_runs_and_the_call_past_the_limit_is_throt
     assert_eq!(
         (admitted(&first), throttle_of(&second)),
         (true, Some(throttled("per-client", Duration::ZERO)))
+    );
+}
+
+#[tokio::test]
+async fn the_slots_of_calls_that_ended_are_forgotten_by_the_next_admission_after_the_node_count_refresh_whatever_their_limit() {
+    let node = node_of_a_cluster_of(1).await;
+    let mut ended = Vec::new();
+    for client in 0..30 {
+        let quotas = [local_slots("per-client", &format!("client-{client}"), 5)];
+        let Ok(Admission::Admitted { call_id, .. }) = admit(&node, &quotas).await else {
+            panic!("the call of client {client} is admitted");
+        };
+        ended.push(call_id);
+    }
+    let live = [local_slots("per-client", "client-live", 5)];
+    let Ok(Admission::Admitted { call_id: still_running, .. }) = admit(&node, &live).await else {
+        panic!("the live client's call is admitted");
+    };
+    for call_id in &ended {
+        node.backend.lose_record(*call_id);
+    }
+    node.local.advance(NODE_COUNT_REFRESH).unwrap();
+
+    admit(&node, &[local_slots("per-client", "client-new", 5)])
+        .await
+        .unwrap();
+
+    let held = node.quotas.state().ledger.slots.len();
+    assert_eq!(held, 2, "the live client's slot and the new client's");
+    assert_eq!(
+        node.quotas.state().ledger.holders(quota_key_hash("per-client", "client-live")),
+        vec![still_running]
     );
 }
 
