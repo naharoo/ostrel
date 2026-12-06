@@ -2165,7 +2165,7 @@ async fn an_op_with_quotas_is_served_and_its_quotas_go_to_the_backend_keyed_by_t
             ostrel_backend::types::QuotaCheck::Concurrency {
                 name: "per-client".to_owned(),
                 key_hash: ostrel_backend::types::quota_key_hash(
-                    "acme.orders.v1.Orders/Metered\0per-client",
+                    "o29:acme.orders.v1.Orders/Metered10:per-client",
                     "orders-app"
                 ),
                 max_in_flight: 3,
