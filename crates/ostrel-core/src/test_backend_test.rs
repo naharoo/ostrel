@@ -8,14 +8,15 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    CallFilter, CallSelector, CallState, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, CollectRule, Completion, Cursor, DedupRecordState, DedupSpec,
-    DispatchSpec, Event, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, Made,
-    NewCall, Next, NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration, Resolve,
-    ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter,
-    StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek, quota_key_hash,
+    BranchRecord, CallFilter, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
+    Capabilities, Channel, ClaimId, ClaimRequest, CollectRule, Completion, Cursor,
+    DedupRecordState, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject, GroupInfo,
+    Invocation, LeaseState, Made, NewCall, Next, NodeInfo, Page, Paged, QuotaCheck, RegFilter,
+    RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite,
+    Seq, SessionId, StateFilter, StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
+    quota_key_hash,
 };
-use ostrel_backend::{Backend, BackendError, Clock};
+use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
@@ -3710,7 +3711,7 @@ async fn branch_of(
     backend: &FakeBackend,
     call_id: CallId,
     group: &ostrel_proto::identifiers::GroupName,
-) -> ostrel_backend::types::BranchRecord {
+) -> BranchRecord {
     let record = backend.call(&call_id).await.unwrap().unwrap();
     record
         .branches
@@ -4436,4 +4437,528 @@ async fn a_transition_that_stops_an_attempt_reaches_the_subscription_of_the_node
         .unwrap();
 
     assert_eq!(next_event(&mut events).await, Some(cancel_of(attempt)));
+}
+
+const BRANCH_LEASE: Duration = LEASE_TTL;
+
+/// A Broadcast to `eu` and `us` whose branches both have been claimed by a Session of their own group.
+struct ClaimedBroadcast {
+    clock: Arc<ManualClock>,
+    backend: FakeBackend,
+    call: NewCall,
+}
+
+async fn claimed_broadcast(tweak: impl FnOnce(&mut PolicySnapshot)) -> ClaimedBroadcast {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let mut call = broadcast_call();
+    if let Some(policy) = call.record.policy.as_mut() {
+        tweak(policy);
+    }
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, broadcast_spec(call.deadline))
+        .await
+        .unwrap();
+    for group in ["eu", "us"] {
+        let session = SessionId::try_from(format!("session-{group}")).unwrap();
+        let held = registration(RegId::generate(), &session, group, vec![create()], 4);
+        backend.register(held.clone()).await.unwrap();
+        let claimed = backend
+            .claim_invocations(claim(held.reg_id, &session, &format!("claim-{group}"), 4))
+            .await
+            .unwrap();
+        assert_eq!(
+            claimed
+                .iter()
+                .map(|invocation| invocation.attempt_ref.clone())
+                .collect::<Vec<_>>(),
+            vec![branch_ref(call.call_id, &group.parse().unwrap(), 1)],
+            "the Session of {group} claims the invocation of its own branch and no other"
+        );
+    }
+    ClaimedBroadcast {
+        clock,
+        backend,
+        call,
+    }
+}
+
+impl ClaimedBroadcast {
+    async fn branch(&self, group: &ostrel_proto::identifiers::GroupName) -> BranchRecord {
+        branch_of(&self.backend, self.call.call_id, group).await
+    }
+
+    fn attempt(&self, group: &ostrel_proto::identifiers::GroupName, number: u32) -> AttemptRef {
+        branch_ref(self.call.call_id, group, number)
+    }
+
+    async fn call_state(&self) -> CallState {
+        self.backend
+            .call(&self.call.call_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state
+    }
+
+    async fn assert_us_untouched(&self) {
+        let us = self.branch(&us()).await;
+        assert_eq!(
+            (
+                us.state,
+                us.current_attempt.get(),
+                us.retries,
+                us.redeliveries
+            ),
+            (CallState::Running, 1, 0, 0),
+            "the other branch is where it was"
+        );
+        assert!(
+            us.attempts
+                .iter()
+                .all(|made| made.ended_at.is_none() && made.stopping.is_none()),
+            "the other branch's attempt is live and not stopping"
+        );
+    }
+}
+
+fn lost_lease(attempt: &AttemptRef, next: Next) -> Resolve {
+    Resolve {
+        reason: ResolveReason::AttemptLost,
+        target: ResolveTarget::Attempt(attempt.clone()),
+        next,
+    }
+}
+
+#[tokio::test]
+async fn the_fake_runs_each_branch_of_a_broadcast_as_the_attempt_of_the_session_of_its_group() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+
+    let eu = fleet.branch(&eu()).await;
+    let us = fleet.branch(&us()).await;
+
+    assert_eq!(
+        (eu.state, us.state, fleet.call_state().await),
+        (CallState::Running, CallState::Running, CallState::Running)
+    );
+    assert_eq!(
+        eu.attempts
+            .iter()
+            .map(|made| (
+                made.attempt.get(),
+                made.session_id.clone(),
+                made.group.clone()
+            ))
+            .collect::<Vec<_>>(),
+        vec![(1, SessionId::try_from("session-eu").unwrap(), eu_group())]
+    );
+    assert_eq!(
+        us.attempts
+            .iter()
+            .map(|made| (
+                made.attempt.get(),
+                made.session_id.clone(),
+                made.group.clone()
+            ))
+            .collect::<Vec<_>>(),
+        vec![(1, SessionId::try_from("session-us").unwrap(), us_group())]
+    );
+    assert_eq!(
+        fleet
+            .backend
+            .expiry_entry(
+                ExpiryKind::AttemptLease,
+                &ExpirySubject::Attempt(fleet.attempt(&eu_group(), 1))
+            )
+            .map(|(_, due_at)| due_at.unix_micros()),
+        Some(backend_now().unix_micros() + 30_000_000),
+        "each branch's attempt holds a lease of its own"
+    );
+    assert_eq!(
+        fleet.backend.expiry_entry(
+            ExpiryKind::Queue,
+            &ExpirySubject::Attempt(fleet.attempt(&eu_group(), 1))
+        ),
+        None,
+        "the claim took the branch's invocation out of the queue"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_does_not_claim_the_invocation_of_a_branch_for_another_group_or_after_its_queue_expiry()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = broadcast_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(
+            &call.call_id,
+            broadcast_spec(Ts::try_from(backend_now().unix_micros() + 1_000_000).unwrap()),
+        )
+        .await
+        .unwrap();
+    let session = session_id();
+    let elsewhere = registration(RegId::generate(), &session, "ap", vec![create()], 4);
+    backend.register(elsewhere.clone()).await.unwrap();
+    let held = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(held.clone()).await.unwrap();
+
+    let other_group = backend
+        .claim_invocations(claim(elsewhere.reg_id, &session, "c-ap", 4))
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(1)).unwrap();
+    let expired = backend
+        .claim_invocations(claim(held.reg_id, &session, "c-eu", 4))
+        .await
+        .unwrap();
+
+    assert_eq!((other_group, expired), (Vec::new(), Vec::new()));
+}
+
+fn eu_group() -> ostrel_proto::identifiers::GroupName {
+    eu()
+}
+
+fn us_group() -> ostrel_proto::identifiers::GroupName {
+    us()
+}
+
+#[tokio::test]
+async fn the_fake_retries_a_branch_whose_result_asks_for_a_retry_and_no_other_branch() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
+
+    let ended = fleet
+        .backend
+        .complete(
+            &fleet.attempt(&eu(), 1),
+            AttemptResult::Failed {
+                detail: String::new(),
+                detail_code: String::new(),
+            },
+            Next::RetryAt(retry_at),
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        ended,
+        Completion::Accepted {
+            is_final: false,
+            ..
+        }
+    ));
+    let eu = fleet.branch(&eu_group()).await;
+    assert_eq!(
+        (eu.state, eu.current_attempt.get(), eu.retries),
+        (CallState::Backoff, 2, 1)
+    );
+    assert_eq!(
+        retry_entry(&fleet.backend, fleet.call.call_id, &eu_group()),
+        Some(retry_at)
+    );
+    assert_eq!(
+        retry_entry(&fleet.backend, fleet.call.call_id, &us_group()),
+        None
+    );
+    assert_eq!(
+        fleet.call_state().await,
+        CallState::Running,
+        "the call is not decided by a branch that backs off"
+    );
+    fleet.assert_us_untouched().await;
+}
+
+#[tokio::test]
+async fn the_fake_ends_a_branch_whose_result_is_final_and_leaves_the_call_and_the_other_branch_running()
+ {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+
+    let ended = fleet
+        .backend
+        .complete(
+            &fleet.attempt(&eu(), 1),
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"eu"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(ended, Completion::Accepted { .. }));
+    let eu = fleet.branch(&eu_group()).await;
+    assert_eq!(
+        (
+            eu.state,
+            eu.outcome.map(|outcome| (outcome.code, outcome.attempts))
+        ),
+        (CallState::Completed, Some((i32::from(OutcomeCode::Ok), 1)))
+    );
+    assert_eq!(
+        fleet.call_state().await,
+        CallState::Running,
+        "the fake decides no collect: the call does not complete from a branch end"
+    );
+    fleet.assert_us_untouched().await;
+}
+
+#[tokio::test]
+async fn the_fake_knows_no_branch_attempt_a_result_does_not_name() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+
+    let wrong_number = fleet
+        .backend
+        .complete(
+            &fleet.attempt(&eu(), 2),
+            AttemptResult::Ok {
+                result: Bytes::new(),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+    let wrong_group = fleet
+        .backend
+        .complete(
+            &branch_ref(fleet.call.call_id, &"ap".parse().unwrap(), 1),
+            AttemptResult::Ok {
+                result: Bytes::new(),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (wrong_number, wrong_group),
+        (Completion::Gone, Completion::Gone)
+    );
+    assert_eq!(fleet.branch(&eu_group()).await.state, CallState::Running);
+}
+
+#[tokio::test]
+async fn the_fake_redelivers_the_branch_whose_lease_ran_out_and_no_other_branch() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    fleet.clock.advance(BRANCH_LEASE).unwrap();
+
+    let lost = fleet
+        .backend
+        .resolve(lost_lease(
+            &fleet.attempt(&eu(), 1),
+            Next::Redeliver {
+                queue_expires_at: fleet.call.deadline,
+            },
+        ))
+        .await
+        .unwrap();
+
+    assert!(matches!(lost, Transition::Applied(_)), "{lost:?}");
+    let eu = fleet.branch(&eu_group()).await;
+    assert_eq!(
+        (
+            eu.state,
+            eu.current_attempt.get(),
+            eu.redeliveries,
+            eu.retries
+        ),
+        (CallState::Queued, 2, 1, 0)
+    );
+    assert_eq!(
+        queue_entry(&fleet.backend, &fleet.attempt(&eu_group(), 2)),
+        Some(fleet.call.deadline),
+        "the next attempt of the branch waits in the queue of its group"
+    );
+    fleet.assert_us_untouched().await;
+}
+
+#[tokio::test]
+async fn the_fake_backs_the_branch_whose_lease_ran_out_off_and_ends_it_when_no_retry_follows() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    fleet.clock.advance(BRANCH_LEASE).unwrap();
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 40_000_000).unwrap();
+
+    let retried = fleet
+        .backend
+        .resolve(lost_lease(
+            &fleet.attempt(&eu(), 1),
+            Next::RetryAt(retry_at),
+        ))
+        .await
+        .unwrap();
+    let ended = fleet
+        .backend
+        .resolve(lost_lease(&fleet.attempt(&us(), 1), Next::Final))
+        .await
+        .unwrap();
+
+    assert!(matches!(retried, Transition::Applied(_)));
+    assert!(matches!(ended, Transition::Applied(_)));
+    let eu = fleet.branch(&eu_group()).await;
+    assert_eq!(
+        (eu.state, eu.current_attempt.get(), eu.retries),
+        (CallState::Backoff, 2, 1)
+    );
+    let us = fleet.branch(&us_group()).await;
+    assert_eq!(
+        (
+            us.state,
+            us.outcome.map(|outcome| (outcome.code, outcome.attempts))
+        ),
+        (
+            CallState::Completed,
+            Some((i32::from(OutcomeCode::ResponderLost), 1))
+        )
+    );
+    assert_eq!(fleet.call_state().await, CallState::Running);
+}
+
+#[tokio::test]
+async fn the_fake_leaves_a_branch_attempt_whose_lease_has_not_run_out_alone() {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+
+    let lost = fleet
+        .backend
+        .resolve(lost_lease(
+            &fleet.attempt(&eu(), 1),
+            Next::Redeliver {
+                queue_expires_at: fleet.call.deadline,
+            },
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(lost, Transition::Stale);
+    assert_eq!(fleet.branch(&eu_group()).await.state, CallState::Running);
+}
+
+#[tokio::test]
+async fn the_fake_stops_the_branch_attempt_that_timed_out_and_backs_its_branch_off_for_the_retry() {
+    let fleet = claimed_broadcast(|policy| policy.attempt_timeout_ms = Some(10_000)).await;
+    fleet.clock.advance(Duration::from_secs(10)).unwrap();
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 20_000_000).unwrap();
+
+    let stopped = fleet
+        .backend
+        .resolve(attempt_timed_out(
+            &fleet.attempt(&eu(), 1),
+            Next::StopAndRetryAt(retry_at),
+        ))
+        .await
+        .unwrap();
+
+    assert!(matches!(stopped, Transition::Applied(_)), "{stopped:?}");
+    let eu = fleet.branch(&eu_group()).await;
+    assert_eq!(
+        (eu.state, eu.current_attempt.get(), eu.retries),
+        (CallState::Backoff, 2, 1)
+    );
+    assert_eq!(
+        eu.attempts
+            .iter()
+            .map(|made| (
+                made.ended_at,
+                made.stopping
+                    .as_ref()
+                    .map(|stopping| stopping.reason.clone())
+            ))
+            .collect::<Vec<_>>(),
+        vec![(None, Some("ATTEMPT_TIMEOUT".to_owned()))],
+        "the attempt stays live while it stops"
+    );
+    fleet.assert_us_untouched().await;
+}
+
+#[tokio::test]
+async fn the_fake_stops_the_branch_attempt_that_timed_out_with_the_timeout_pending_and_no_other_branch()
+ {
+    let fleet = claimed_broadcast(|policy| policy.attempt_timeout_ms = Some(10_000)).await;
+    fleet.clock.advance(Duration::from_secs(10)).unwrap();
+
+    let stopped = fleet
+        .backend
+        .resolve(attempt_timed_out(
+            &fleet.attempt(&eu(), 1),
+            Next::Stop {
+                pending_outcome: attempt_timeout_outcome(),
+            },
+        ))
+        .await
+        .unwrap();
+
+    assert!(matches!(stopped, Transition::Applied(_)), "{stopped:?}");
+    let eu = fleet.branch(&eu_group()).await;
+    assert_eq!(eu.state, CallState::Running);
+    assert_eq!(
+        eu.pending_outcome.map(|pending| pending.detail_code),
+        Some("ATTEMPT_TIMEOUT".to_owned())
+    );
+    assert_eq!(
+        eu.attempts
+            .iter()
+            .map(|made| made
+                .stopping
+                .as_ref()
+                .map(|stopping| stopping.reason.clone()))
+            .collect::<Vec<_>>(),
+        vec![Some("ATTEMPT_TIMEOUT".to_owned())]
+    );
+    fleet.assert_us_untouched().await;
+}
+
+#[tokio::test]
+async fn the_fake_leaves_a_branch_attempt_whose_timeout_is_not_due_alone() {
+    let fleet = claimed_broadcast(|policy| policy.attempt_timeout_ms = Some(10_000)).await;
+    fleet.clock.advance(Duration::from_millis(9_999)).unwrap();
+
+    let stopped = fleet
+        .backend
+        .resolve(attempt_timed_out(
+            &fleet.attempt(&eu(), 1),
+            Next::Stop {
+                pending_outcome: attempt_timeout_outcome(),
+            },
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(stopped, Transition::Stale);
+    assert_eq!(fleet.branch(&eu_group()).await.state, CallState::Running);
+}
+
+#[tokio::test]
+async fn the_fake_stops_the_branch_attempt_that_reported_no_progress_and_backs_its_branch_off() {
+    let fleet = claimed_broadcast(|policy| policy.progress_interval_ms = Some(10_000)).await;
+    fleet.clock.advance(Duration::from_secs(10)).unwrap();
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 20_000_000).unwrap();
+
+    let stopped = fleet
+        .backend
+        .resolve(progress_missed(
+            &fleet.attempt(&eu(), 1),
+            Next::StopAndRetryAt(retry_at),
+        ))
+        .await
+        .unwrap();
+
+    assert!(matches!(stopped, Transition::Applied(_)), "{stopped:?}");
+    let eu = fleet.branch(&eu_group()).await;
+    assert_eq!(
+        (eu.state, eu.current_attempt.get(), eu.retries),
+        (CallState::Backoff, 2, 1)
+    );
+    assert_eq!(
+        eu.attempts
+            .iter()
+            .map(|made| made
+                .stopping
+                .as_ref()
+                .map(|stopping| stopping.reason.clone()))
+            .collect::<Vec<_>>(),
+        vec![Some("PROGRESS_TIMEOUT".to_owned())]
+    );
+    fleet.assert_us_untouched().await;
 }
