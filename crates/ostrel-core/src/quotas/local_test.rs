@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    Admission, CallState, DedupRecordState, Made, NewCall, NodeInfo, QuotaCheck, RateTerms,
-    quota_key_hash,
+    Admission, CallState, DedupRecordState, DedupSpec, Made, NewCall, NodeInfo, QuotaCheck,
+    RateTerms, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{CallId, NodeId, Ts};
@@ -1944,4 +1944,223 @@ async fn an_admission_that_finds_the_holders_of_its_key_ended_leaves_no_cursor_b
 
     assert!(admitted(&next), "{next:?}");
     assert_eq!(node.quotas.state().ledger.prune_cursor_count(), 0);
+}
+
+fn an_idempotent_call(node: &Node, key: &str) -> NewCall {
+    let mut call = a_call(node);
+    key.clone_into(&mut call.record.idempotency_key);
+    call.dedup = Some(DedupSpec::of(&call.record.scope, key, [7; 32]));
+    call
+}
+
+async fn admit_call(
+    node: &Node,
+    quotas: &[AppliedQuota],
+    call: NewCall,
+) -> Result<Admission, LocalAdmitError> {
+    node.quotas
+        .admit(&node.backend, &node.clock, quotas, call)
+        .await
+}
+
+fn admits_sent(node: &Node) -> usize {
+    node.backend
+        .take_calls()
+        .iter()
+        .filter(|call| matches!(call, FakeCall::Admit(_)))
+        .count()
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_running_call_is_attached_with_the_share_full_and_takes_no_slot() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let Ok(Admission::Admitted { call_id: first, .. }) =
+        admit_call(&node, &quotas, an_idempotent_call(&node, "order-42")).await
+    else {
+        panic!("the first call is admitted");
+    };
+    node.backend.take_calls();
+    node.backend
+        .script_admits([AdmitReply::Answer(Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        })]);
+
+    let duplicate = an_idempotent_call(&node, "order-42");
+    let duplicate_id = duplicate.call_id;
+    let answer = admit_call(&node, &quotas, duplicate).await;
+
+    assert!(
+        matches!(
+            answer,
+            Ok(Admission::Attached { call_id, record_state: DedupRecordState::InFlight, .. }) if call_id == first
+        ),
+        "{answer:?}"
+    );
+    let calls = node.backend.take_calls();
+    assert!(
+        calls.iter().any(|call| matches!(
+            call,
+            FakeCall::DedupRecord { op, scope, key }
+                if op.to_string() == "acme.orders.v1.Orders/Create" && scope == "orders-app" && key == "order-42"
+        )),
+        "the node asks for the record of the key: {calls:?}"
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Admit(sent) if sent.call_id == duplicate_id))
+            .count(),
+        1,
+        "the duplicate reaches the Backend once"
+    );
+    let another = admit(&node, &quotas).await;
+    assert_eq!(
+        throttle_of(&another),
+        Some(throttled("per-client", Duration::ZERO)),
+        "the running call still holds the only slot, and the duplicate took none"
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_with_another_request_is_in_conflict_with_the_share_full() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let Ok(Admission::Admitted { call_id: first, .. }) =
+        admit_call(&node, &quotas, an_idempotent_call(&node, "order-42")).await
+    else {
+        panic!("the first call is admitted");
+    };
+    node.backend
+        .script_admits([AdmitReply::Answer(Admission::Conflict {
+            call_id: first,
+            made: Made::New,
+        })]);
+
+    let answer = admit_call(&node, &quotas, an_idempotent_call(&node, "order-42")).await;
+
+    assert!(
+        matches!(answer, Ok(Admission::Conflict { call_id, .. }) if call_id == first),
+        "{answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_new_call_is_throttled_by_a_full_share_without_the_backend_when_its_key_names_no_record()
+{
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    admit_call(&node, &quotas, an_idempotent_call(&node, "order-42"))
+        .await
+        .unwrap();
+    node.backend.take_calls();
+
+    let answer = admit_call(&node, &quotas, an_idempotent_call(&node, "order-43")).await;
+
+    assert_eq!(
+        throttle_of(&answer),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+    assert_eq!(
+        admits_sent(&node),
+        0,
+        "the Backend is never asked to admit it"
+    );
+}
+
+#[tokio::test]
+async fn a_call_without_a_key_is_throttled_by_a_full_share_and_no_record_is_read() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    admit_call(&node, &quotas, an_idempotent_call(&node, "order-42"))
+        .await
+        .unwrap();
+    node.backend.take_calls();
+
+    let answer = admit(&node, &quotas).await;
+
+    assert_eq!(
+        throttle_of(&answer),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+    let calls = node.backend.take_calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::DedupRecord { .. } | FakeCall::Admit(_))),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_is_throttled_by_the_rate_that_is_spent_though_the_share_is_full() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [
+        local_rate("per-tenant", "acme", 10.0, 1),
+        local_slots("per-client", "orders-app", 1),
+    ];
+    admit_call(&node, &quotas, an_idempotent_call(&node, "order-42"))
+        .await
+        .unwrap();
+    node.backend.take_calls();
+
+    let answer = admit_call(&node, &quotas, an_idempotent_call(&node, "order-42")).await;
+
+    assert_eq!(
+        throttle_of(&answer),
+        Some(throttled("per-tenant", Duration::from_millis(100)))
+    );
+    assert_eq!(admits_sent(&node), 0);
+}
+
+#[tokio::test]
+async fn a_call_whose_record_cannot_be_read_is_throttled_by_a_full_share() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    admit_call(&node, &quotas, an_idempotent_call(&node, "order-42"))
+        .await
+        .unwrap();
+    node.backend.take_calls();
+    node.backend.fail(FailingMethod::DedupRecord, 1);
+
+    let answer = admit_call(&node, &quotas, an_idempotent_call(&node, "order-42")).await;
+
+    assert_eq!(
+        throttle_of(&answer),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+    assert_eq!(admits_sent(&node), 0);
+}
+
+#[tokio::test]
+async fn a_duplicate_spends_its_rate_when_the_share_is_full() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [
+        local_rate("per-tenant", "acme", 10.0, 2),
+        local_slots("per-client", "orders-app", 1),
+    ];
+    let Ok(Admission::Admitted { call_id: first, .. }) =
+        admit_call(&node, &quotas, an_idempotent_call(&node, "order-42")).await
+    else {
+        panic!("the first call is admitted");
+    };
+    node.backend
+        .script_admits([AdmitReply::Answer(Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        })]);
+    admit_call(&node, &quotas, an_idempotent_call(&node, "order-42"))
+        .await
+        .unwrap();
+
+    let third = admit_call(&node, &quotas, an_idempotent_call(&node, "order-42")).await;
+
+    assert_eq!(
+        throttle_of(&third),
+        Some(throttled("per-tenant", Duration::from_millis(100))),
+        "the first call and the attach spent the burst of two"
+    );
 }
