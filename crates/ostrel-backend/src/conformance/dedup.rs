@@ -1293,3 +1293,75 @@ pub async fn f143_dedup_record_reads_the_record_of_an_op_scope_and_key_and_sweep
     );
     Ok(())
 }
+
+/// Where a call that a duplicate meets is held without a claimed attempt.
+#[derive(Debug, Clone, Copy)]
+enum Held {
+    Backoff,
+    Waiting,
+}
+
+pub async fn f196_a_duplicate_of_a_call_in_backoff_or_waiting_for_a_responder_attaches_and_starts_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for held in [Held::Backoff, Held::Waiting] {
+        a_duplicate_of_a_held_call(factory, held).await?;
+    }
+    Ok(())
+}
+
+async fn a_duplicate_of_a_held_call<F: BackendFactory>(
+    factory: &F,
+    held: Held,
+) -> Result<(), ConformanceError> {
+    let what = format!("{held:?}");
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = idempotent(conformance_start(), "request-a");
+    let until = later(conformance_start(), Duration::from_secs(60));
+    match held {
+        Held::Backoff => {
+            let running = run(&fixture, call.clone()).await?;
+            backend
+                .complete(&running.attempt(), app_error(true), Next::RetryAt(until))
+                .await?;
+        }
+        Held::Waiting => {
+            backend.admit(call.clone()).await?;
+            backend.wait(&call.call_id, until, None).await?;
+        }
+    }
+    let before = record_of(backend, &call.call_id).await?.branches;
+    let calls_before = calls_of(backend, &create()).await?;
+
+    let duplicate = idempotent(backend.now().await?, "request-a");
+
+    assert_eq!(
+        backend.admit(duplicate.clone()).await?,
+        attached(&call, in_flight()),
+        "{what}: a duplicate of a call that waits attaches to it"
+    );
+    assert_eq!(
+        backend.call(&duplicate.call_id).await?,
+        None,
+        "{what}: the duplicate is no call"
+    );
+    assert_eq!(
+        calls_of(backend, &create()).await?,
+        calls_before,
+        "{what}: no call was written"
+    );
+    assert_eq!(
+        record_of(backend, &call.call_id).await?.branches,
+        before,
+        "{what}: the held call is untouched: no attempt, no retry, no new state"
+    );
+    assert_eq!(
+        state_of(backend, &create()).await?,
+        Some(in_flight()),
+        "{what}: the record stays IN_FLIGHT"
+    );
+    Ok(())
+}

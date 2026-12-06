@@ -132,6 +132,7 @@ pub use dedup::{
     f143_dedup_record_reads_the_record_of_an_op_scope_and_key_and_sweep_deletes_the_expired,
     f144_a_lost_answer_and_a_duplicated_admit_make_one_call,
     f145_a_completed_record_attaches_with_its_cached_flag_by_the_size_of_the_result,
+    f196_a_duplicate_of_a_call_in_backoff_or_waiting_for_a_responder_attaches_and_starts_nothing,
 };
 pub use dispatch::{
     f25_dispatch_queues_the_call_and_publishes_enqueued,
@@ -509,6 +510,7 @@ macro_rules! run_conformance {
             f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
             f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
             f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
+            f196_a_duplicate_of_a_call_in_backoff_or_waiting_for_a_responder_attaches_and_starts_nothing,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {
