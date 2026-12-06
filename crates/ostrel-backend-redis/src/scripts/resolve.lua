@@ -75,6 +75,9 @@ if kind == 'deadline' then
   if has_live(attempts) then
     redis.call('HSET', call.key, 'deadline_applied', '1')
     redis.call('ZREM', keys.expiry('CallDeadline'), call_id)
+    if call.pending and call.pending.yields_to_cancel then
+      call.pending = nil
+    end
   end
   return end_call(false)
 end

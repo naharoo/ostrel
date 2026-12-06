@@ -975,6 +975,9 @@ impl StoredCall {
             return None;
         }
         self.deadline_applied = true;
+        if self.pending_yields_to_cancel {
+            self.branch.pending_outcome = None;
+        }
         self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
         Some(CallEffects {
             deadline_handled: true,
@@ -1042,10 +1045,17 @@ impl StoredCall {
             }
             let reason = mark.reason.clone();
             self.record.cancel = Some(mark);
-            if self.pending_yields_to_cancel {
+            let stopper = if self.pending_yields_to_cancel {
                 self.branch.pending_outcome = None;
-            }
-            self.offer_pending(&of_code(OutcomeCode::Cancelled), PendingKind::Firm);
+                if now >= self.admitted.deadline {
+                    OutcomeCode::DeadlineExceeded
+                } else {
+                    OutcomeCode::Cancelled
+                }
+            } else {
+                OutcomeCode::Cancelled
+            };
+            self.offer_pending(&of_code(stopper), PendingKind::Firm);
             let effects = self.stop_live_attempts(&reason, now);
             let moved = self.moved_since(&before);
             return (CancelResult::Stopping { call_id, moved }, effects);

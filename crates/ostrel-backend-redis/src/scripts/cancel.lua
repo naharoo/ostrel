@@ -55,9 +55,13 @@ if not running then
   local outcome = complete_call(call, attempts, cancelled, false, now)
   return {'finished', call_id, outcome_row(outcome), moved_since(call, attempts, before)}
 end
+local stopper = cancelled
 if call.pending and call.pending.yields_to_cancel then
   call.pending = nil
+  if now >= call.deadline then
+    stopper = {code = 'DEADLINE_EXCEEDED'}
+  end
 end
-offer_pending(call, attempts, cancelled, false)
+offer_pending(call, attempts, stopper, false)
 stop_live_attempts(call, attempts, reason, now)
 return {'stopping', call_id, moved_since(call, attempts, before)}

@@ -470,7 +470,7 @@ pub async fn f102_the_first_pending_outcome_wins_except_that_a_cancel_replaces_a
             decided(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT"),
         ),
     ] {
-        a_cancel_replaces_a_timeout_the_deadline_does_not(factory, what, reason, pending).await?;
+        a_cancel_before_the_deadline_replaces_a_timeout(factory, what, reason, pending).await?;
     }
     Ok(())
 }
@@ -581,7 +581,7 @@ async fn the_deadline_after_a_cancel_keeps_cancelled<F: BackendFactory>(
     Ok(())
 }
 
-async fn a_cancel_replaces_a_timeout_the_deadline_does_not<F: BackendFactory>(
+async fn a_cancel_before_the_deadline_replaces_a_timeout<F: BackendFactory>(
     factory: &F,
     what: &str,
     reason: ResolveReason,
@@ -599,8 +599,6 @@ async fn a_cancel_replaces_a_timeout_the_deadline_does_not<F: BackendFactory>(
     backend
         .resolve(of_attempt(reason, &running.attempt(), next))
         .await?;
-    fixture.clock().set(running.call.deadline)?;
-    backend.resolve(deadline_of(running.call_id())).await?;
     let timeout_pending = with_detail_code(
         call_outcome(running.call_id(), pending.code(), Executed::Unknown, 1),
         &pending.detail_code,
@@ -615,7 +613,7 @@ async fn a_cancel_replaces_a_timeout_the_deadline_does_not<F: BackendFactory>(
     assert_eq!(
         pending_outcomes(&record_of(backend, &running.call_id()).await?),
         vec![Some(timeout_pending)],
-        "the deadline does not replace the pending outcome of {what}"
+        "the pending outcome of {what} stands until a cancel or the deadline"
     );
 
     backend
@@ -733,6 +731,11 @@ pub async fn f218_a_cancel_at_or_after_the_call_deadline_leaves_deadline_exceede
             };
             if deadline_applied_first {
                 backend.resolve(deadline_of(running.call_id())).await?;
+                assert_eq!(
+                    the_pending_outcomes(backend, running.call_id()).await?,
+                    vec![Some(deadline_exceeded.clone())],
+                    "the call deadline replaces the pending outcome of {what}, which no cancel has replaced"
+                );
                 fixture.clock().advance(Duration::from_secs(1))?;
             }
 
