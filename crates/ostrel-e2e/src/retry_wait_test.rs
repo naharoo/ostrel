@@ -3,6 +3,8 @@ use super::*;
 const WHOLE: Duration = Duration::from_secs(1000);
 const RAN: Duration = Duration::from_secs(7);
 const SKEW: Duration = Duration::from_millis(300);
+/// The whole less the time that ran, which is the least a wait may be.
+const LEAST: Duration = Duration::from_secs(993);
 
 fn read(retry_after: Option<Duration>, skew: Duration) -> Wait {
     Wait::of(retry_after, WHOLE, RAN, skew)
@@ -20,12 +22,12 @@ fn a_retry_after_of_zero_is_zero() {
 
 #[test]
 fn a_wait_short_of_the_whole_by_exactly_the_time_that_ran_is_whole() {
-    assert_eq!(read(Some(WHOLE - RAN), Duration::ZERO), Wait::Whole);
+    assert_eq!(read(Some(LEAST), Duration::ZERO), Wait::Whole);
 }
 
 #[test]
 fn a_wait_short_of_the_whole_by_more_than_the_time_that_ran_is_other() {
-    let wait = WHOLE - RAN - Duration::from_millis(1);
+    let wait = Duration::from_millis(992_999);
 
     assert_eq!(read(Some(wait), SKEW), Wait::Other(wait));
 }

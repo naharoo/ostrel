@@ -581,13 +581,15 @@ fn op_quota_options(nodes: usize) -> ClusterOptions {
     }
 }
 
+type CallOf = fn(&str, Duration) -> Result<Call, Box<dyn std::error::Error>>;
+
 /// Holds `count` calls of `tag`-numbered parcels at the gate `held`, each started once the responder says so.
 async fn hold_parcels(
     caller: &Client,
     responder: &ostrel_e2e::responder_process::ResponderProcess,
     tag: &str,
     count: usize,
-    call_of: fn(&str, Duration) -> Result<Call, Box<dyn std::error::Error>>,
+    call_of: CallOf,
 ) -> Result<Vec<ostrel_sdk::CallHandle>, Box<dyn std::error::Error>> {
     let held = Behaviour::Gate("held".to_owned());
     let mut handles = Vec::new();
