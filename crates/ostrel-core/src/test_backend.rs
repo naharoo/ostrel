@@ -171,6 +171,37 @@ pub(crate) enum AdmitReply {
     NoAnswer,
     /// Answers with this admission instead of admitting.
     Answer(Admission),
+    /// Admits as it does with nothing scripted.
+    Apply,
+    /// Holds the admission inside the Backend, after it was recorded, until the gate is released, then answers
+    /// as `then` says.
+    Held {
+        gate: Arc<AdmitGate>,
+        then: Box<AdmitReply>,
+    },
+}
+
+/// The two ends of an admission the fake holds: the test waits until the admission is inside, and lets it go.
+#[derive(Debug, Default)]
+pub(crate) struct AdmitGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl AdmitGate {
+    pub(crate) async fn entered(&self) {
+        self.entered.notified().await;
+    }
+
+    pub(crate) fn release(&self) {
+        self.release.notify_one();
+    }
+}
+
+impl PartialEq for AdmitGate {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
 }
 
 /// How the fake answers one call of a precondition-checked transition.
@@ -2418,20 +2449,27 @@ impl Backend for FakeBackend {
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
         self.record(FakeCall::Admit(c.clone()));
-        let reply = self.state().admit_replies.pop_front();
-        match reply {
-            None => self.apply_admit(c),
-            Some(AdmitReply::NotExecuted) => {
-                scripted(|source| BackendError::NotExecuted { source })
-            }
-            Some(AdmitReply::Ambiguous { executed }) => {
-                if executed {
-                    self.apply_admit(c)?;
+        let mut reply = self.state().admit_replies.pop_front();
+        loop {
+            match reply {
+                None | Some(AdmitReply::Apply) => return self.apply_admit(c),
+                Some(AdmitReply::NotExecuted) => {
+                    return scripted(|source| BackendError::NotExecuted { source });
                 }
-                scripted(|source| BackendError::Ambiguous { source })
+                Some(AdmitReply::Ambiguous { executed }) => {
+                    if executed {
+                        self.apply_admit(c)?;
+                    }
+                    return scripted(|source| BackendError::Ambiguous { source });
+                }
+                Some(AdmitReply::NoAnswer) => return future::pending().await,
+                Some(AdmitReply::Answer(admission)) => return Ok(admission),
+                Some(AdmitReply::Held { gate, then }) => {
+                    gate.entered.notify_one();
+                    gate.release.notified().await;
+                    reply = Some(*then);
+                }
             }
-            Some(AdmitReply::NoAnswer) => future::pending().await,
-            Some(AdmitReply::Answer(admission)) => Ok(admission),
         }
     }
 

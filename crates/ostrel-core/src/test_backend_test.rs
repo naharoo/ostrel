@@ -25,7 +25,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
-use super::{CompleteReply, FailingMethod, FakeBackend, TransitionReply};
+use super::{AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, TransitionReply};
 use crate::test_support::{
     BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, orders_revision,
 };
@@ -318,6 +318,56 @@ async fn the_fake_admits_a_call_once_and_replays_the_admission() {
         }
     );
     assert_eq!(backend.admitted().len(), 1);
+}
+
+#[tokio::test]
+async fn a_held_admission_writes_nothing_until_its_gate_is_released_and_then_answers_as_scripted() {
+    let backend = FakeBackend::new(backend_clock());
+    let gate = Arc::new(AdmitGate::default());
+    backend.script_admits([AdmitReply::Held {
+        gate: Arc::clone(&gate),
+        then: Box::new(AdmitReply::Apply),
+    }]);
+    let call = admitted_call();
+
+    let (answer, written_while_held) = tokio::join!(backend.admit(call.clone()), async {
+        gate.entered().await;
+        let written = backend.admitted().len();
+        gate.release();
+        written
+    });
+
+    assert_eq!(written_while_held, 0);
+    assert_eq!(
+        answer.unwrap(),
+        Admission::Admitted {
+            call_id: call.call_id,
+            made: Made::New
+        }
+    );
+    assert_eq!(backend.admitted().len(), 1);
+}
+
+#[tokio::test]
+async fn a_held_admission_answers_what_was_scripted_for_after_the_hold() {
+    let backend = FakeBackend::new(backend_clock());
+    let gate = Arc::new(AdmitGate::default());
+    let refused = Admission::Throttled {
+        quota: "q".to_owned(),
+        retry_after: Duration::from_secs(1),
+    };
+    backend.script_admits([AdmitReply::Held {
+        gate: Arc::clone(&gate),
+        then: Box::new(AdmitReply::Answer(refused.clone())),
+    }]);
+
+    let (answer, ()) = tokio::join!(backend.admit(admitted_call()), async {
+        gate.entered().await;
+        gate.release();
+    });
+
+    assert_eq!(answer.unwrap(), refused);
+    assert_eq!(backend.admitted().len(), 0);
 }
 
 #[tokio::test]
