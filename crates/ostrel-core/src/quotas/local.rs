@@ -581,7 +581,7 @@ impl LocalQuotas {
     /// is answered as the Backend answers a throttled one and never reaches it, except a call that a full share
     /// of slots refuses while a Dedup Record names its key: it reaches the Backend with its rates reserved and
     /// no slot, because a duplicate is never throttled by concurrency, and takes its slots if the Backend then
-    /// admits it, though a share is full; a share the node cannot enforce is its own error. What the node took is given back where the Backend did not keep the call: all of
+    /// admits it or may have, though a share is full; a share the node cannot enforce is its own error. What the node took is given back where the Backend did not keep the call: all of
     /// it for a call that was throttled or provably not admitted, the slots only for a call that attached to
     /// another or conflicted, since it still spent its rate. A call whose admission may have run keeps what it
     /// took, for its resend to find, until its deadline has passed.
