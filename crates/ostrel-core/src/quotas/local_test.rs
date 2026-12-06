@@ -376,6 +376,28 @@ fn a_slot_is_prunable_only_once_its_call_is_settled_and_every_slot_of_the_key_is
 }
 
 #[test]
+fn a_slot_of_a_call_whose_deadline_has_passed_while_its_admission_is_in_flight_is_not_settled() {
+    let mut ledger = LocalLedger::default();
+    let demand = [slot_demand("per-client", 2)];
+    let key = quota_key_hash("per-client", "acme");
+    let in_flight = CallId::generate();
+    ledger
+        .reserve(&demand, in_flight, at(1_000 * SECOND), at(1_030 * SECOND))
+        .unwrap();
+    reserve(
+        &mut ledger,
+        &[slot_demand("other", 1)],
+        CallId::generate(),
+        at(1_030 * SECOND),
+    )
+    .unwrap();
+
+    assert_eq!(ledger.prunable_holders(key, nodes(2)), vec![]);
+    ledger.release(in_flight);
+    assert_eq!(ledger.holders(key), vec![]);
+}
+
+#[test]
 fn a_slot_of_a_call_whose_deadline_has_passed_is_settled_by_the_next_reservation() {
     let mut ledger = LocalLedger::default();
     let demand = [slot_demand("per-client", 2)];
@@ -384,6 +406,7 @@ fn a_slot_of_a_call_whose_deadline_has_passed_is_settled_by_the_next_reservation
     ledger
         .reserve(&demand, lost, at(1_000 * SECOND), at(1_030 * SECOND))
         .unwrap();
+    ledger.end_flight(lost);
     ledger
         .reserve(
             &demand,
@@ -581,21 +604,22 @@ proptest! {
         let key = quota_key_hash("limited", "acme");
         let demand = [rate_demand("limited", rate_per_second, burst)];
         let mut ledger = LocalLedger::default();
-        let mut latest = 1_000 * SECOND;
-        let mut previous = latest;
+        let mut latest: Option<i64> = None;
+        let mut previous = 1_000 * SECOND;
         let mut live: Vec<(CallId, i64, bool)> = Vec::new();
         for step in steps {
             match step {
                 RateStep::Reserve { gap } => {
                     previous += gap;
-                    latest = latest.max(previous);
+                    let arrival = latest.map_or(previous, |latest| latest.max(previous));
+                    latest = Some(arrival);
                     let kept: Vec<i64> = live.iter().map(|(_, at, _)| *at).collect();
-                    let expected = reference.passes(&kept, latest);
+                    let expected = reference.passes(&kept, arrival);
                     let call = CallId::generate();
                     let answered = reserve(&mut ledger, &demand, call, at(previous));
-                    prop_assert_eq!(answered.is_ok(), expected, "a call arriving at {} behind {:?}", latest, kept);
+                    prop_assert_eq!(answered.is_ok(), expected, "a call arriving at {} behind {:?}", arrival, kept);
                     if answered.is_ok() {
-                        live.push((call, latest, false));
+                        live.push((call, arrival, false));
                     }
                 }
                 RateStep::Release { which } if !live.is_empty() => {
@@ -613,7 +637,8 @@ proptest! {
                 RateStep::Release { .. } | RateStep::Settle { .. } => {}
             }
             let kept: Vec<i64> = live.iter().map(|(_, at, _)| *at).collect();
-            let held = |tat: Option<i64>| tat.map_or(latest, |tat| tat.max(latest));
+            let now = latest.unwrap_or(0);
+            let held = |tat: Option<i64>| tat.map_or(now, |tat| tat.max(now));
             prop_assert_eq!(held(ledger.rate_tat(key)), held(reference.tat(&kept)));
         }
     }
@@ -985,9 +1010,38 @@ async fn the_slots_of_calls_that_ended_are_forgotten_by_the_next_admission_after
     let held = node.quotas.state().ledger.slots.len();
     assert_eq!(held, 2, "the live client's slot and the new client's");
     assert_eq!(
-        node.quotas.state().ledger.holders(quota_key_hash("per-client", "client-live")),
+        node.quotas.state().ledger.holders(live[0].key_hash()),
         vec![still_running]
     );
+}
+
+#[tokio::test]
+async fn an_admission_dropped_before_the_backend_answered_keeps_its_slot_only_until_its_deadline_has_passed() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let (gate, held) = held_admit(AdmitReply::Apply);
+    node.backend.script_admits([held]);
+    let call = a_call(&node);
+    let deadline = call.deadline;
+    tokio::select! {
+        _dropped = node.quotas.admit(&node.backend, &node.clock, &quotas, call) => {
+            panic!("the admission is held");
+        }
+        () = gate.entered() => {}
+    }
+    let during = admit(&node, &quotas).await;
+    let past = deadline.unix_micros() - node.clock.backend_now().unwrap().unix_micros();
+    node.local
+        .advance(Duration::from_micros(u64::try_from(past).unwrap()))
+        .unwrap();
+
+    let after = admit(&node, &quotas).await;
+
+    assert_eq!(
+        throttle_of(&during),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+    assert!(admitted(&after), "{after:?}");
 }
 
 #[tokio::test]
