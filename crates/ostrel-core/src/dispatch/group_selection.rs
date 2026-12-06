@@ -95,9 +95,10 @@ impl GroupSelection {
     }
 
     /// The groups the selection admits, in the order it prefers them: those with a live registration, advertised
-    /// credits and room under the call's `group_max_in_flight`, or every group with a live registration when
-    /// none has all three. The running count is approximate, so a group it reports full may have room by now:
-    /// the claim stays the exact check.
+    /// credits and room under the call's `group_max_in_flight`; when none has both, those with a live
+    /// registration and advertised credits, whose invocation waits in the queue until a slot frees; and when
+    /// none advertises credit, every group with a live registration. The running count is approximate, so a
+    /// group it reports full may have room by now: the claim stays the exact check.
     pub fn candidates<'m>(
         &self,
         members: &'m [GroupInfo],
@@ -115,12 +116,20 @@ impl GroupSelection {
                 .into_iter()
                 .collect(),
         };
-        let usable: Vec<&GroupInfo> = live
+        let with_credit: Vec<&GroupInfo> = live
             .iter()
             .copied()
-            .filter(|info| info.advertised_credits > 0 && has_room(info, limits))
+            .filter(|info| info.advertised_credits > 0)
             .collect();
-        if usable.is_empty() { live } else { usable }
+        let usable: Vec<&GroupInfo> = with_credit
+            .iter()
+            .copied()
+            .filter(|info| has_room(info, limits))
+            .collect();
+        [usable, with_credit, live]
+            .into_iter()
+            .find(|tier| !tier.is_empty())
+            .unwrap_or_default()
     }
 
     /// The group the call goes to: for `ANY` the candidate the draw names, otherwise the first candidate.
