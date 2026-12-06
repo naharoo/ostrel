@@ -2093,6 +2093,33 @@ async fn an_op_with_quotas_is_served_and_its_quotas_go_to_the_backend_keyed_by_t
 }
 
 #[tokio::test]
+async fn two_ops_with_an_own_quota_of_one_name_are_counted_apart_and_sent_with_their_own_limits() {
+    let mut fixture = fixture().await;
+    for op in ["Metered", "MeteredAlike"] {
+        fixture.request.op = format!("acme.orders.v1.Orders/{op}");
+        pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .unwrap();
+    }
+
+    let sent = sent_quotas(&fixture);
+
+    let per_sku = |checks: &[ostrel_backend::types::QuotaCheck]| match &checks[0] {
+        ostrel_backend::types::QuotaCheck::Rate {
+            key_hash,
+            rate_per_second,
+            burst,
+            ..
+        } => (*key_hash, *rate_per_second, *burst),
+        other => panic!("the first quota is a rate: {other:?}"),
+    };
+    let (metered, alike) = (per_sku(&sent[0]), per_sku(&sent[1]));
+    assert_eq!(((metered.1, metered.2), (alike.1, alike.2)), ((2.0, 2), (50.0, 5)));
+    assert_ne!(metered.0, alike.0, "one counter for two limits");
+}
+
+#[tokio::test]
 async fn the_quotas_of_the_cluster_precede_those_of_the_op_and_a_cluster_quota_of_other_ops_is_not_sent()
  {
     let mut fixture = fixture().await;

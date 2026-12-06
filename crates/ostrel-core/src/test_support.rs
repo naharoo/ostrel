@@ -166,6 +166,11 @@ service Orders {
       ]
     };
   }
+  rpc MeteredAlike(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      quotas: [{ name: "per-sku", kind: RATE, key: "request.sku", rate_per_second: 50.0, burst: 5 }]
+    };
+  }
   rpc MeteredLocally(CreateOrder) returns (Order) {
     option (ostrel.op) = {
       quotas: [{ name: "per-sku", kind: RATE, key: "request.sku", rate_per_second: 10.0, burst: 1, mode: LOCAL }]

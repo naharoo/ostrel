@@ -65,7 +65,15 @@ fn resolve(
     definitions: &[QuotaDefinition],
     caller: &Caller,
 ) -> Result<Vec<AppliedQuota>, Rejection> {
-    let op: OpId = op("acme.orders.v1.Orders/Create");
+    resolve_for("acme.orders.v1.Orders/Create", definitions, caller)
+}
+
+fn resolve_for(
+    op_id: &str,
+    definitions: &[QuotaDefinition],
+    caller: &Caller,
+) -> Result<Vec<AppliedQuota>, Rejection> {
+    let op: OpId = op(op_id);
     let request = create_order();
     let context = CallContext {
         op: &op,
@@ -313,5 +321,45 @@ fn a_key_that_reads_the_subject_of_a_user_nobody_identified_rejects_the_call() {
     assert_eq!(
         resolve(&[rate("per-user", "user.subject")], &who),
         Err(Rejection::QuotaKeyUnresolved(error))
+    );
+}
+
+#[test]
+fn an_ops_own_quota_is_counted_under_its_op_and_a_cluster_quota_is_shared_by_its_ops() {
+    let own = [definition(
+        "per-sku",
+        "client.id",
+        QuotaSource::Op,
+        Enforcement::Exact,
+    )];
+    let shared = [definition(
+        "per-sku",
+        "client.id",
+        QuotaSource::Cluster,
+        Enforcement::Exact,
+    )];
+    let party = caller("orders-app", "acme");
+    let hashes = |definitions: &[QuotaDefinition], op: &str| {
+        let applied = resolve_for(op, definitions, &party).unwrap();
+        applied.iter().map(AppliedQuota::key_hash).collect::<Vec<_>>()
+    };
+
+    let own_create = hashes(&own, "acme.orders.v1.Orders/Create");
+    let own_reporting = hashes(&own, "acme.orders.v1.Orders/Reporting");
+    let shared_create = hashes(&shared, "acme.orders.v1.Orders/Create");
+    let shared_reporting = hashes(&shared, "acme.orders.v1.Orders/Reporting");
+
+    assert_eq!(
+        [
+            own_create == own_reporting,
+            shared_create == shared_reporting,
+            own_create == shared_create,
+        ],
+        [false, true, false]
+    );
+    assert_eq!(
+        shared_create,
+        vec![quota_key_hash("per-sku", "orders-app")],
+        "a cluster quota is counted under its name and key as before"
     );
 }
