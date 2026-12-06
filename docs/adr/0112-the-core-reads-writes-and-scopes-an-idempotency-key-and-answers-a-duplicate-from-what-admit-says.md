@@ -13,6 +13,8 @@
 
 **A key field is read from the decoded request.** A string is the key as it is, bytes are base64url without padding, an integer is its decimal text. An empty string or empty bytes is missing. An integer field with explicit presence (`optional`) must be set, and zero is a key when it is; an integer field without presence is any value, zero included. A field behind a message that is absent is missing, whatever its type, so an integer under an absent message is never the key `0`. Every missing key is `REJECTED/INVALID_ARGUMENT` naming the field's path.
 
+**An empty key in the header is an empty key, not no key.** A caller that sends the key header with no text is refused as `Empty` like any other empty key; only a caller that sends no key header claims none.
+
 **An op that reads a field ignores the key the caller sends beside it**, as the spec says, with a debug log. An op that reads the header takes the key the caller sent and claims none when the caller sent none. A key sent to an op that sets none is still rejected `INVALID_ARGUMENT` ([ADR 0099](0099-what-the-first-milestones-calls-scenarios-pin-where-the-spec-says-two-things.md)). The header key an `AT_LEAST_ONCE` op requires belongs to the stage that serves `AT_LEAST_ONCE` and is a row of the milestone plan.
 
 **An anonymous scope is refused only when a call claims a key.** The spec says an empty scope is refused "for idempotent ops"; read literally that refuses every call to a header op that sent no key, which the same section says claims no dedup. A call that claims a key and has no scope is `REJECTED/INVALID_ARGUMENT`; a call that claims none is admitted, with its empty scope stored as before.
