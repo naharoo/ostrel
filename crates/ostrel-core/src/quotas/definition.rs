@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use ostrel_backend::types::{QuotaTermsError, RateTerms};
 use ostrel_config::{CelExpression, QuotaConfig, QuotaKind, QuotaMode};
 use ostrel_proto::identifiers::OpId;
 use ostrel_proto::ostrel::{Quota, quota};
@@ -45,6 +46,10 @@ pub enum QuotaDefinitionError {
     RateNotPositive { quota: String },
     #[error("quota `{quota}` is a rate quota and its burst is below one")]
     BurstNotPositive { quota: String },
+    #[error("quota `{quota}` is a rate quota above one call per microsecond")]
+    RateTooFine { quota: String },
+    #[error("quota `{quota}` is a rate quota whose burst spans more than a year at its rate")]
+    RateOutOfRange { quota: String },
     #[error("quota `{quota}` is a concurrency quota and allows no call in flight")]
     LimitNotPositive { quota: String },
     #[error("quota `{quota}` is neither a rate nor a concurrency quota")]
@@ -148,6 +153,16 @@ fn rate_terms(
             .ok_or_else(|| QuotaDefinitionError::BurstNotPositive {
                 quota: name.to_owned(),
             })?;
+    RateTerms::new(rate_per_second, burst).map_err(|error| {
+        let quota = name.to_owned();
+        match error {
+            QuotaTermsError::RateNotPositive => QuotaDefinitionError::RateNotPositive { quota },
+            QuotaTermsError::RateTooFine => QuotaDefinitionError::RateTooFine { quota },
+            QuotaTermsError::RateOutOfRange => QuotaDefinitionError::RateOutOfRange { quota },
+            QuotaTermsError::ZeroBurst => QuotaDefinitionError::BurstNotPositive { quota },
+            QuotaTermsError::ZeroSlots => QuotaDefinitionError::LimitNotPositive { quota },
+        }
+    })?;
     Ok(QuotaTerms::Rate {
         rate_per_second,
         burst,
