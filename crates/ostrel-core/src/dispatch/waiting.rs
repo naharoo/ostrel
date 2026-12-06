@@ -33,11 +33,7 @@ impl Dispatcher<'_> {
         &self,
         call: &DispatchableCall,
     ) -> Result<Dispatched, DispatchError> {
-        let now = self.clock.backend_now().map_err(|_out_of_range| {
-            DispatchError::QueueExpiryUnrepresentable {
-                call_id: call.call_id(),
-            }
-        })?;
+        let now = self.backend_now(call)?;
         if !call.waits() || now >= call.wait_until() {
             return self.fail(call, PreClaimOutcome::NoResponders).await;
         }

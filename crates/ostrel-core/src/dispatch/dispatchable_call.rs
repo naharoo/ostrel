@@ -1,6 +1,6 @@
 //! A call as the dispatch needs it, whichever way the dispatch was reached.
 
-use ostrel_backend::types::{CallRecord, CallState, SessionId, UnsupportedFeature, pinned_group};
+use ostrel_backend::types::{CallRecord, SessionId, UnsupportedFeature, pinned_group};
 use ostrel_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupNameError, OpId, OpIdError, Ts,
 };
@@ -21,6 +21,7 @@ pub struct DispatchableCall {
     selection: GroupSelection,
     attempt: AttemptNumber,
     wait_until: Ts,
+    deadline: Ts,
     waits: bool,
     avoid_session: Option<SessionId>,
     retries_allowed: bool,
@@ -78,21 +79,10 @@ impl DispatchableCall {
             selection: call.selection.clone(),
             attempt: AttemptNumber::FIRST,
             wait_until,
+            deadline: call.deadline,
             waits: !call.effective_wait_for_responder.is_zero(),
             avoid_session: None,
             retries_allowed: call.effective_max_attempts > 1,
-        })
-    }
-
-    /// Whether the record still shows the call waiting for the attempt this dispatch is for: not yet claimed,
-    /// not queued, and the one the call is to make next. A party that decided on an older read finds out here
-    /// that another has moved the call on.
-    pub(crate) fn is_still_to_be_dispatched(&self, record: &CallRecord) -> bool {
-        matches!(
-            record.state,
-            CallState::Admitted | CallState::Waiting | CallState::Backoff
-        ) && record.branches.iter().any(|branch| {
-            branch.branch == Branch::Unicast && branch.current_attempt == self.attempt
         })
     }
 
@@ -163,6 +153,7 @@ impl DispatchableCall {
             } else {
                 record.admitted_at
             },
+            deadline: record.deadline,
             waits: first_attempt && !wait.is_zero(),
             avoid_session,
             retries_allowed: snapshot
@@ -202,6 +193,11 @@ impl DispatchableCall {
     /// Whether the attempt may wait for a live registration when no group is usable.
     pub fn waits(&self) -> bool {
         self.waits
+    }
+
+    /// The instant from which only the deadline handling decides what becomes of the call.
+    pub fn deadline(&self) -> Ts {
+        self.deadline
     }
 
     /// When the call stops waiting for a live registration, which its queue expiry never falls before.

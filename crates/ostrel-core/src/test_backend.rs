@@ -1100,15 +1100,19 @@ impl FakeBackend {
             drop(state);
             return self.refused("the end of a wait of something other than a call");
         };
-        let due = state.admitted.get(call_id).is_some_and(|stored| {
-            stored.state == CallState::Waiting
-                && stored.wait_until.is_some_and(|until| now >= until)
-                && now < stored.call.deadline
-        });
+        let due_attempt = state
+            .admitted
+            .get(call_id)
+            .filter(|stored| {
+                stored.state == CallState::Waiting
+                    && stored.wait_until.is_some_and(|until| now >= until)
+                    && now < stored.call.deadline
+            })
+            .map(|stored| stored.current_attempt);
         drop(state);
-        if !due {
+        let Some(attempt) = due_attempt else {
             return Ok(Transition::Stale);
-        }
+        };
         self.apply_resolve(&Resolve {
             reason: ResolveReason::Fail {
                 outcome: Outcome {
@@ -1116,7 +1120,10 @@ impl FakeBackend {
                     ..Outcome::default()
                 },
             },
-            target: resolve.target.clone(),
+            target: ResolveTarget::Unclaimed {
+                call_id: *call_id,
+                attempt,
+            },
             next: resolve.next.clone(),
         })
     }
@@ -1136,6 +1143,22 @@ impl FakeBackend {
         }
         if matches!(resolve.reason, ResolveReason::WaitExpired) {
             return self.expire_wait(state, resolve, now);
+        }
+        if let ResolveReason::Fail { .. } = &resolve.reason {
+            let ResolveTarget::Unclaimed { call_id, attempt } = &resolve.target else {
+                drop(state);
+                return self.refused("a pre-claim failure that names no attempt");
+            };
+            let applies = state.admitted.get(call_id).is_some_and(|stored| {
+                matches!(
+                    stored.state,
+                    CallState::Admitted | CallState::Waiting | CallState::Backoff
+                ) && stored.current_attempt == *attempt
+                    && now < stored.call.deadline
+            });
+            if !applies {
+                return Ok(Transition::Stale);
+            }
         }
         if let (ResolveReason::AttemptLost, ResolveTarget::Attempt(attempt)) =
             (&resolve.reason, &resolve.target)
@@ -1177,10 +1200,7 @@ impl FakeBackend {
             return self.refused("resolve with a continuation other than Final or RetryAt");
         }
         let (outcome, queued_attempt) = match (&resolve.reason, &resolve.target) {
-            (
-                ResolveReason::Fail { outcome },
-                ResolveTarget::Call(_) | ResolveTarget::Unclaimed { .. },
-            ) => (outcome, None),
+            (ResolveReason::Fail { outcome }, ResolveTarget::Unclaimed { .. }) => (outcome, None),
             (ResolveReason::QueueExpired { outcome }, ResolveTarget::Attempt(attempt)) => {
                 (outcome, Some(attempt))
             }
@@ -1551,18 +1571,7 @@ fn retry_due_key(call_id: CallId) -> (ExpiryKind, ExpirySubject) {
 /// call waits in `BACKOFF` for the retry.
 fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts) -> Transition {
     let (call_id, applicable) = match (&resolve.reason, &resolve.target) {
-        (
-            ResolveReason::Fail { .. },
-            ResolveTarget::Call(call_id) | ResolveTarget::Unclaimed { call_id, .. },
-        ) => (
-            *call_id,
-            state.admitted.get(call_id).is_some_and(|stored| {
-                matches!(
-                    stored.state,
-                    CallState::Admitted | CallState::Waiting | CallState::Backoff
-                )
-            }),
-        ),
+        (ResolveReason::Fail { .. }, ResolveTarget::Unclaimed { call_id, .. }) => (*call_id, true),
         (ResolveReason::QueueExpired { .. }, ResolveTarget::Attempt(attempt)) => (
             attempt.call_id,
             state.admitted.get(&attempt.call_id).is_some_and(|stored| {

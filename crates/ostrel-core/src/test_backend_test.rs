@@ -623,7 +623,10 @@ async fn the_fake_completes_a_call_whose_attempt_failed_before_any_claim() {
             reason: ResolveReason::Fail {
                 outcome: no_responders(),
             },
-            target: ResolveTarget::Call(call.call_id),
+            target: ResolveTarget::Unclaimed {
+                call_id: call.call_id,
+                attempt: AttemptNumber::FIRST,
+            },
             next: Next::Final,
         })
         .await
@@ -640,6 +643,120 @@ async fn the_fake_completes_a_call_whose_attempt_failed_before_any_claim() {
         backend.expiry_entry(ExpiryKind::CallDeadline, &ExpirySubject::Call(call.call_id)),
         None
     );
+}
+
+fn unclaimed_failure(call_id: CallId, attempt: u32, next: Next) -> Resolve {
+    Resolve {
+        reason: ResolveReason::Fail {
+            outcome: no_responders(),
+        },
+        target: ResolveTarget::Unclaimed {
+            call_id,
+            attempt: AttemptNumber::try_from(attempt).unwrap(),
+        },
+        next,
+    }
+}
+
+#[tokio::test]
+async fn the_fake_answers_stale_to_a_failure_of_an_attempt_that_is_not_the_current_one() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
+    backend
+        .resolve(unclaimed_failure(call.call_id, 1, Next::RetryAt(retry_at)))
+        .await
+        .unwrap();
+
+    for attempt in [1, 3] {
+        for next in [Next::Final, Next::RetryAt(retry_at)] {
+            assert_eq!(
+                backend
+                    .resolve(unclaimed_failure(call.call_id, attempt, next))
+                    .await
+                    .unwrap(),
+                Transition::Stale,
+                "attempt {attempt} while the current one is 2"
+            );
+        }
+    }
+
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Backoff));
+    assert!(matches!(
+        backend
+            .resolve(unclaimed_failure(call.call_id, 2, Next::Final))
+            .await
+            .unwrap(),
+        Transition::Applied(_)
+    ));
+}
+
+#[tokio::test]
+async fn the_fake_answers_stale_to_a_failure_at_or_after_the_deadline() {
+    for past_deadline in [0, 1_000_000] {
+        let time = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&time));
+        let call = dispatchable_call();
+        backend.admit(call.clone()).await.unwrap();
+        let until_deadline =
+            u64::try_from(call.deadline.unix_micros() - backend_now().unix_micros()).unwrap()
+                + past_deadline;
+        time.advance(Duration::from_micros(until_deadline)).unwrap();
+
+        assert_eq!(
+            backend
+                .resolve(unclaimed_failure(call.call_id, 1, Next::Final))
+                .await
+                .unwrap(),
+            Transition::Stale,
+            "{past_deadline} µs past the deadline"
+        );
+        assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+    }
+}
+
+#[tokio::test]
+async fn the_fake_answers_stale_to_a_failure_of_a_queued_attempt() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        backend
+            .resolve(unclaimed_failure(call.call_id, 1, Next::Final))
+            .await
+            .unwrap(),
+        Transition::Stale
+    );
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Queued));
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_failure_that_names_no_attempt() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    let refused = backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders(),
+            },
+            target: ResolveTarget::Call(call.call_id),
+            next: Next::Final,
+        })
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Internal { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
 }
 
 #[tokio::test]
@@ -692,7 +809,10 @@ async fn the_fake_refuses_a_resolution_of_something_other_than_a_pre_claim_outco
                 reason: ResolveReason::Fail {
                     outcome: no_responders(),
                 },
-                target: ResolveTarget::Call(call.call_id),
+                target: ResolveTarget::Unclaimed {
+                    call_id: call.call_id,
+                    attempt: AttemptNumber::FIRST,
+                },
                 next: Next::StopAndRetryAt(call.deadline),
             },
         ),
@@ -795,7 +915,10 @@ async fn the_fake_sweeps_at_most_a_batch_of_records() {
                 reason: ResolveReason::Fail {
                     outcome: no_responders(),
                 },
-                target: ResolveTarget::Call(call.call_id),
+                target: ResolveTarget::Unclaimed {
+                    call_id: call.call_id,
+                    attempt: AttemptNumber::FIRST,
+                },
                 next: Next::Final,
             })
             .await
@@ -1177,7 +1300,10 @@ async fn the_fake_answers_the_transitions_a_test_scripts() {
             reason: ResolveReason::Fail {
                 outcome: no_responders(),
             },
-            target: ResolveTarget::Call(call.call_id),
+            target: ResolveTarget::Unclaimed {
+                call_id: call.call_id,
+                attempt: AttemptNumber::FIRST,
+            },
             next: Next::Final,
         })
         .await
@@ -2720,7 +2846,10 @@ async fn the_fake_does_not_retry_through_a_fail_a_call_whose_attempt_is_queued()
             reason: ResolveReason::Fail {
                 outcome: no_responders(),
             },
-            target: ResolveTarget::Call(call.call_id),
+            target: ResolveTarget::Unclaimed {
+                call_id: call.call_id,
+                attempt: AttemptNumber::FIRST,
+            },
             next: Next::RetryAt(retry_at),
         })
         .await

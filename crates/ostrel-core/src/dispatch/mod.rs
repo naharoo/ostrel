@@ -154,21 +154,21 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// Ends the attempt with its pre-claim outcome, which the retry rule of the call's policy may turn into a
-    /// retry. A call that has moved on from the attempt the dispatch was for is left alone. The Backend cannot
-    /// tell a failure of one attempt from that of another, so a party that reads the call before another acts
-    /// and sends after it still gets through.
+    /// retry. At or past the deadline nothing is sent, as only the deadline handling decides then. The failure
+    /// names the attempt it is for, and the Backend answers stale when the call has moved on from it, so a
+    /// party that read the call before another acted and sends after it changes nothing.
     async fn fail(
         &self,
         call: &DispatchableCall,
         outcome: PreClaimOutcome,
     ) -> Result<Dispatched, DispatchError> {
-        let Some(record) = self.backend.call(&call.call_id()).await? else {
-            return Ok(Dispatched::Stale);
-        };
-        if !call.is_still_to_be_dispatched(&record) {
+        if self.backend_now(call)? >= call.deadline() {
             return Ok(Dispatched::Stale);
         }
         let next = if call.retries_allowed() {
+            let Some(record) = self.backend.call(&call.call_id()).await? else {
+                return Ok(Dispatched::Stale);
+            };
             next_after(
                 &record,
                 call.attempt(),
@@ -183,7 +183,10 @@ impl<'a> Dispatcher<'a> {
             reason: ResolveReason::Fail {
                 outcome: outcome.outcome(),
             },
-            target: ResolveTarget::Call(call.call_id()),
+            target: ResolveTarget::Unclaimed {
+                call_id: call.call_id(),
+                attempt: call.attempt(),
+            },
             next,
         };
         match self.backend.resolve(failed).await? {
@@ -207,18 +210,25 @@ impl<'a> Dispatcher<'a> {
         Ok(Dispatched::Stale)
     }
 
+    /// Backend time as this node reads it, for a call whose dispatch cannot go on where it is out of range.
+    pub(super) fn backend_now(&self, call: &DispatchableCall) -> Result<Ts, DispatchError> {
+        self.clock.backend_now().map_err(|_out_of_range| {
+            DispatchError::QueueExpiryUnrepresentable {
+                call_id: call.call_id(),
+            }
+        })
+    }
+
     /// When an unclaimed invocation leaves its queue: a claim grace from now, and never before the call's wait
     /// for a responder is over. Advertised credits are approximate, and the grace is what keeps a stale zero
     /// from ending the attempt `OVERLOADED`.
     fn queue_expires_at(&self, call: &DispatchableCall) -> Result<Ts, DispatchError> {
-        let unrepresentable = || DispatchError::QueueExpiryUnrepresentable {
-            call_id: call.call_id(),
-        };
-        let now = self
-            .clock
-            .backend_now()
-            .map_err(|_out_of_range| unrepresentable())?;
-        let claimable_until = instant_after(now, self.claim_grace).ok_or_else(unrepresentable)?;
+        let now = self.backend_now(call)?;
+        let claimable_until = instant_after(now, self.claim_grace).ok_or(
+            DispatchError::QueueExpiryUnrepresentable {
+                call_id: call.call_id(),
+            },
+        )?;
         Ok(call.wait_until().max(claimable_until))
     }
 }

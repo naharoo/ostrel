@@ -135,7 +135,10 @@ pub(super) fn resolution(call_id: CallId, code: OutcomeCode) -> Resolve {
                 ..Outcome::default()
             },
         },
-        target: ResolveTarget::Call(call_id),
+        target: ResolveTarget::Unclaimed {
+            call_id,
+            attempt: AttemptNumber::FIRST,
+        },
         next: Next::Final,
     }
 }
@@ -288,9 +291,6 @@ async fn a_call_without_a_live_registration_ends_its_attempt_no_responders() {
             FakeCall::Members {
                 op: fixture.admitted.op.clone()
             },
-            FakeCall::Call {
-                call_id: fixture.admitted.call_id
-            },
             FakeCall::Resolve(resolution(
                 fixture.admitted.call_id,
                 OutcomeCode::NoResponders
@@ -311,6 +311,80 @@ async fn a_call_without_a_live_registration_ends_its_attempt_no_responders() {
     );
 }
 
+fn micros_between(from: Ts, to: Ts) -> Duration {
+    Duration::from_micros(
+        u64::try_from(to.unix_micros() - from.unix_micros())
+            .expect("the test instants are ordered"),
+    )
+}
+
+/// A call no group can take, after `after` of Backend time has passed, as the node reads it.
+async fn dispatched_without_a_group_after(
+    after: impl FnOnce(&AdmittedCall) -> Duration,
+) -> (Fixture, Dispatched) {
+    let local = local_clock();
+    let backend_time = backend_clock();
+    let fixture = fixture_with_clocks(CREATE, Arc::clone(&local), Arc::clone(&backend_time)).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 0, 9)]);
+    let passed = after(&fixture.admitted);
+    local
+        .advance(passed)
+        .expect("the test clock stays in range");
+    backend_time
+        .advance(passed)
+        .expect("the test clock stays in range");
+    fixture.backend.take_calls();
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the dispatch decides");
+    (fixture, dispatched)
+}
+
+#[tokio::test]
+async fn a_call_no_group_can_take_is_failed_until_the_instant_before_its_deadline() {
+    let (fixture, dispatched) = dispatched_without_a_group_after(|admitted| {
+        micros_between(admitted.admitted_at, admitted.deadline)
+            .saturating_sub(Duration::from_micros(1))
+    })
+    .await;
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Completed)
+    );
+}
+
+#[tokio::test]
+async fn a_call_no_group_can_take_at_or_after_its_deadline_is_left_to_the_deadline_handling() {
+    for past_deadline in [Duration::ZERO, Duration::from_secs(1)] {
+        let (fixture, dispatched) = dispatched_without_a_group_after(|admitted| {
+            micros_between(admitted.admitted_at, admitted.deadline) + past_deadline
+        })
+        .await;
+
+        assert_eq!(dispatched, Dispatched::Stale, "{past_deadline:?} past it");
+        assert_eq!(
+            fixture.backend.state_of(&fixture.admitted.call_id),
+            Some(CallState::Admitted)
+        );
+        assert!(
+            !fixture
+                .backend
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, FakeCall::Resolve(_))),
+            "no failure is sent, {past_deadline:?} past the deadline"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_call_whose_groups_advertise_no_credits_ends_its_attempt_overloaded() {
     let fixture = fixture(CREATE).await;
@@ -329,9 +403,6 @@ async fn a_call_whose_groups_advertise_no_credits_ends_its_attempt_overloaded() 
         vec![
             FakeCall::Members {
                 op: fixture.admitted.op.clone()
-            },
-            FakeCall::Call {
-                call_id: fixture.admitted.call_id
             },
             FakeCall::Resolve(resolution(
                 fixture.admitted.call_id,
@@ -893,7 +964,10 @@ mod retries {
                     reason: ResolveReason::Fail {
                         outcome: PreClaimOutcome::NoResponders.outcome(),
                     },
-                    target: ResolveTarget::Call(fixture.call_id),
+                    target: ResolveTarget::Unclaimed {
+                        call_id: fixture.call_id,
+                        attempt: AttemptNumber::FIRST,
+                    },
                     next: Next::RetryAt(one_second_after(now)),
                 }))
         );
@@ -1145,12 +1219,18 @@ mod retries {
             AttemptNumber::try_from(2).expect("attempt 2 is a number")
         );
         assert!(
-            !fixture
-                .backend
-                .take_calls()
-                .iter()
-                .any(|call| matches!(call, FakeCall::Resolve(_))),
-            "a party that read an attempt that is not the current one sends nothing"
+            matches!(
+                fixture
+                    .backend
+                    .take_calls()
+                    .iter()
+                    .rfind(|call| matches!(call, FakeCall::Resolve(_))),
+                Some(FakeCall::Resolve(Resolve {
+                    target: ResolveTarget::Unclaimed { attempt, .. },
+                    ..
+                })) if *attempt == AttemptNumber::FIRST
+            ),
+            "the party names the attempt it read, and the Backend finds it stale"
         );
     }
 
