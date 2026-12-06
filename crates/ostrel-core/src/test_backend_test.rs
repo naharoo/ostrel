@@ -2455,25 +2455,165 @@ async fn the_fake_reports_a_stopping_attempt_as_cancel_requested_and_an_ended_on
     assert_eq!(ended, vec![AttemptState::Gone, AttemptState::Gone]);
 }
 
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
+
+async fn running_with_a_progress_interval(backend: &FakeBackend) -> (NewCall, AttemptRef) {
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let mut call = dispatchable_call();
+    call.record.policy.as_mut().unwrap().progress_interval_ms = Some(10_000);
+    backend.admit(call.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+    let invocations = backend
+        .claim_invocations(claim(registration.reg_id, &session, "c-1", 4))
+        .await
+        .unwrap();
+    let attempt = invocations.first().unwrap().attempt_ref.clone();
+    (call, attempt)
+}
+
+fn progress_entry(backend: &FakeBackend, attempt: &AttemptRef) -> Option<i64> {
+    backend
+        .expiry_entry(
+            ExpiryKind::Progress,
+            &ExpirySubject::Attempt(attempt.clone()),
+        )
+        .map(|(_, due_at)| due_at.unix_micros())
+}
+
+fn heartbeat_of(attempt: &AttemptRef, progress: Option<Progress>) -> AttemptProgress {
+    AttemptProgress {
+        attempt_ref: attempt.clone(),
+        session_id: session_id(),
+        node_id: NodeId::generate(),
+        lease_ttl: LEASE_TTL,
+        progress,
+    }
+}
+
+fn progress_missed(attempt: &AttemptRef, next: Next) -> Resolve {
+    Resolve {
+        reason: ResolveReason::ProgressMissed,
+        target: ResolveTarget::Attempt(attempt.clone()),
+        next,
+    }
+}
+
+fn progress_timeout_outcome() -> Outcome {
+    Outcome {
+        code: OutcomeCode::ResponderFailed.into(),
+        detail_code: "PROGRESS_TIMEOUT".to_owned(),
+        ..Outcome::default()
+    }
+}
+
 #[tokio::test]
-async fn the_fake_refuses_a_heartbeat_carrying_a_progress_report() {
+async fn the_fake_gives_a_claimed_attempt_a_progress_entry_only_when_the_call_asks_for_progress() {
     let backend = FakeBackend::new(backend_clock());
-    let (_, attempt) = running(&backend).await;
+    let (_call, attempt) = running_with_a_progress_interval(&backend).await;
+    let plain_backend = FakeBackend::new(backend_clock());
+    let (_plain, plain_attempt) = running(&plain_backend).await;
 
-    let refused = backend
-        .progress(&[AttemptProgress {
-            attempt_ref: attempt,
-            session_id: session_id(),
-            node_id: NodeId::generate(),
-            lease_ttl: LEASE_TTL,
-            progress: Some(Progress::default()),
-        }])
-        .await;
-
-    assert!(
-        matches!(refused, Err(BackendError::Internal { .. })),
-        "{refused:?}"
+    assert_eq!(
+        progress_entry(&backend, &attempt),
+        Some(backend_now().unix_micros() + 10_000_000)
     );
+    assert_eq!(progress_entry(&plain_backend, &plain_attempt), None);
+}
+
+#[tokio::test]
+async fn the_fake_moves_the_progress_entry_on_a_report_and_not_on_a_heartbeat_without_one() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (_call, attempt) = running_with_a_progress_interval(&backend).await;
+    let claimed = backend_now().unix_micros();
+    clock.advance(Duration::from_secs(4)).unwrap();
+
+    backend
+        .progress(&[heartbeat_of(&attempt, None)])
+        .await
+        .unwrap();
+    let after_heartbeat = progress_entry(&backend, &attempt);
+    backend
+        .progress(&[heartbeat_of(&attempt, Some(Progress::default()))])
+        .await
+        .unwrap();
+
+    assert_eq!(after_heartbeat, Some(claimed + 10_000_000));
+    assert_eq!(
+        progress_entry(&backend, &attempt),
+        Some(claimed + 4_000_000 + 10_000_000)
+    );
+}
+
+#[tokio::test]
+async fn the_fake_stops_an_attempt_that_reported_no_progress_and_leaves_it_live_with_the_failure_pending()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, attempt) = running_with_a_progress_interval(&backend).await;
+    let stop = progress_missed(
+        &attempt,
+        Next::Stop {
+            pending_outcome: progress_timeout_outcome(),
+        },
+    );
+    clock
+        .advance(PROGRESS_INTERVAL - Duration::from_micros(1))
+        .unwrap();
+    let early = backend.resolve(stop.clone()).await.unwrap();
+    clock.advance(Duration::from_micros(1)).unwrap();
+
+    let on_time = backend.resolve(stop).await.unwrap();
+
+    assert_eq!(early, Transition::Stale);
+    assert!(matches!(on_time, Transition::Applied(_)));
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
+    assert_eq!(
+        backend
+            .attempt_of(&call.call_id)
+            .and_then(|attempt| attempt.stopping.map(|s| s.reason)),
+        Some("PROGRESS_TIMEOUT".to_owned())
+    );
+    assert_eq!(
+        backend
+            .pending_outcome_of(&call.call_id)
+            .map(|outcome| (outcome.code, outcome.detail_code)),
+        Some((
+            OutcomeCode::ResponderFailed.into(),
+            "PROGRESS_TIMEOUT".to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn the_fake_does_not_stop_an_attempt_that_reported_progress_since_its_entry_was_read() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, attempt) = running_with_a_progress_interval(&backend).await;
+    clock.advance(Duration::from_secs(4)).unwrap();
+    backend
+        .progress(&[heartbeat_of(&attempt, Some(Progress::default()))])
+        .await
+        .unwrap();
+    clock.advance(Duration::from_secs(6)).unwrap();
+
+    let transition = backend
+        .resolve(progress_missed(
+            &attempt,
+            Next::Stop {
+                pending_outcome: progress_timeout_outcome(),
+            },
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(transition, Transition::Stale);
+    assert_eq!(backend.pending_outcome_of(&call.call_id), None);
 }
 
 #[tokio::test]

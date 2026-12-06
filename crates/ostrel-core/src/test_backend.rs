@@ -42,6 +42,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
 #[cfg(test)]
 #[path = "test_backend_test.rs"]
@@ -424,6 +425,8 @@ struct StoredAttempt {
     record: AttemptRecord,
     /// The result accepted from the attempt and the answer given, so an exact replay repeats it.
     accepted: Option<(AttemptResult, Completion)>,
+    /// When the attempt last reported progress, if it did.
+    reported_at: Option<Ts>,
 }
 
 /// A node the fake holds, with the lease its heartbeats renew.
@@ -1170,13 +1173,11 @@ impl FakeBackend {
         Ok(completion)
     }
 
-    /// `progress` as the port specifies it for heartbeats without a progress report: one state per entry, in
-    /// order, re-homing each live attempt to the reporting Session and node and renewing its lease.
+    /// `progress` as the port specifies it: one state per entry, in order, re-homing each live attempt to the
+    /// reporting Session and node and renewing its lease. A report also moves the attempt's `Progress` entry,
+    /// and a heartbeat without one leaves it where it was; a stopping attempt's entry is never moved.
     fn apply_progress(&self, entries: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
         let now = self.clock.now();
-        if entries.iter().any(|entry| entry.progress.is_some()) {
-            return self.refused("progress carrying a progress report");
-        }
         let mut state = self.state();
         if failing(&mut state, FailingMethod::Progress) {
             return scripted(|source| BackendError::NotExecuted { source });
@@ -1464,11 +1465,23 @@ impl FakeBackend {
         if let (ResolveReason::AttemptTimedOut, ResolveTarget::Attempt(attempt)) =
             (&resolve.reason, &resolve.target)
         {
-            return Ok(resolve_attempt_timeout(
+            return Ok(resolve_stop_of_attempt(
                 &mut state,
                 attempt,
                 &resolve.next,
                 now,
+                &ATTEMPT_TIMED_OUT,
+            ));
+        }
+        if let (ResolveReason::ProgressMissed, ResolveTarget::Attempt(attempt)) =
+            (&resolve.reason, &resolve.target)
+        {
+            return Ok(resolve_stop_of_attempt(
+                &mut state,
+                attempt,
+                &resolve.next,
+                now,
+                &PROGRESS_MISSED,
             ));
         }
         if let Next::RetryAt(retry_at) = &resolve.next {
@@ -1673,23 +1686,51 @@ fn gone_by(attempt: &StoredAttempt, stop_grace: Duration, now: Ts) -> bool {
         .is_some_and(|due| now >= due)
 }
 
-/// The stop reason an attempt that outlived its timeout is given.
-const ATTEMPT_TIMEOUT: &str = "ATTEMPT_TIMEOUT";
+/// The timer that stops a running attempt on its own, and the reason the stopped attempt is given.
+struct AttemptStopTimer {
+    kind: ExpiryKind,
+    reason: &'static str,
+    /// When the timer falls due for a claimed attempt that last reported progress at the second instant, if
+    /// ever.
+    due: fn(&CallRecordInit, Ts, Option<Ts>) -> Option<Ts>,
+}
 
-/// `resolve(AttemptTimedOut)`: a running attempt whose timeout is due starts stopping and stays live. With
-/// `Stop` its call keeps running with the timeout pending; with `StopAndRetryAt` the attempt also stops being
-/// the current one, and its call waits in `BACKOFF` for the next.
-fn resolve_attempt_timeout(
+const ATTEMPT_TIMED_OUT: AttemptStopTimer = AttemptStopTimer {
+    kind: ExpiryKind::AttemptTimeout,
+    reason: "ATTEMPT_TIMEOUT",
+    due: |record, claimed_at, _reported_at| {
+        let allowed = record
+            .policy
+            .as_ref()
+            .and_then(|policy| policy.attempt_timeout_ms)
+            .map(Duration::from_millis)?;
+        due_after(claimed_at, allowed)
+    },
+};
+
+const PROGRESS_MISSED: AttemptStopTimer = AttemptStopTimer {
+    kind: ExpiryKind::Progress,
+    reason: "PROGRESS_TIMEOUT",
+    due: |record, claimed_at, reported_at| {
+        due_after(
+            reported_at.unwrap_or(claimed_at),
+            progress_interval(record)?,
+        )
+    },
+};
+
+/// `resolve` of a timer that stops a running attempt: an attempt whose timer is due starts stopping and stays
+/// live. With `Stop` its call keeps running with the outcome pending; with `StopAndRetryAt` the attempt also
+/// stops being the current one, and its call waits in `BACKOFF` for the next.
+fn resolve_stop_of_attempt(
     state: &mut FakeState,
     attempt: &AttemptRef,
     next: &Next,
     now: Ts,
+    timer: &AttemptStopTimer,
 ) -> Transition {
     let call_id = attempt.call_id;
-    let timeout = (
-        ExpiryKind::AttemptTimeout,
-        ExpirySubject::Attempt(attempt.clone()),
-    );
+    let timeout = (timer.kind, ExpirySubject::Attempt(attempt.clone()));
     if attempt.branch != Branch::Unicast {
         return Transition::Stale;
     }
@@ -1697,17 +1738,21 @@ fn resolve_attempt_timeout(
         return Transition::Stale;
     };
     let current = stored.current_attempt == attempt.attempt;
-    let allowed = stored
-        .call
-        .record
-        .policy
-        .as_ref()
-        .and_then(|policy| policy.attempt_timeout_ms)
-        .map(Duration::from_millis);
     let timed_out = stored
-        .live_attempt()
-        .filter(|live| live.record.attempt == attempt.attempt && live.record.stopping.is_none())
-        .and_then(|live| due_after(live.record.claimed_at, allowed?))
+        .attempt
+        .as_ref()
+        .filter(|live| {
+            live.record.ended_at.is_none()
+                && live.record.attempt == attempt.attempt
+                && live.record.stopping.is_none()
+        })
+        .and_then(|live| {
+            (timer.due)(
+                &stored.call.record,
+                live.record.claimed_at,
+                live.reported_at,
+            )
+        })
         .is_some_and(|due| now >= due);
     if stored.state.is_terminal() || !timed_out {
         return Transition::Stale;
@@ -1719,7 +1764,7 @@ fn resolve_attempt_timeout(
                 stored.pending_outcome = Some(stored.decided_outcome(pending_outcome));
             }
             state.expiry.remove(&timeout);
-            stop_live_attempt(state, call_id, ATTEMPT_TIMEOUT, now);
+            stop_live_attempt(state, call_id, timer.reason, now);
             publish_call_changed(state, call_id, left);
             Transition::Applied(moved(left, left, None))
         }
@@ -1730,7 +1775,7 @@ fn resolve_attempt_timeout(
             );
             let held = state.expiry.get(&lease).cloned();
             state.expiry.remove(&timeout);
-            stop_live_attempt(state, call_id, ATTEMPT_TIMEOUT, now);
+            stop_live_attempt(state, call_id, timer.reason, now);
             let ended = back_off(state, call_id, *retry_at);
             if let Some(held) = held {
                 state.expiry.insert(lease, held);
@@ -1861,8 +1906,13 @@ fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
     if matches!(resolve.reason, ResolveReason::AttemptLost) && of_an_attempt && stops {
         return Some("resolve of a lost attempt lease with a continuation that stops the attempt");
     }
-    if matches!(resolve.reason, ResolveReason::AttemptTimedOut) && of_an_attempt && !stops {
-        return Some("resolve of an attempt timeout with a continuation that ends the attempt");
+    if matches!(
+        resolve.reason,
+        ResolveReason::AttemptTimedOut | ResolveReason::ProgressMissed
+    ) && of_an_attempt
+        && !stops
+    {
+        return Some("resolve of a stopping timer with a continuation that ends the attempt");
     }
     if matches!(resolve.reason, ResolveReason::Fail { .. })
         && !matches!(
@@ -2363,6 +2413,7 @@ fn start_attempt(
             ended_at: None,
         },
         accepted: None,
+        reported_at: None,
     });
     state
         .expiry
@@ -2371,6 +2422,16 @@ fn start_attempt(
         schedule_attempt_entry(
             &mut state.expiry,
             ExpiryKind::AttemptTimeout,
+            attempt.clone(),
+            due,
+        );
+    }
+    if let Some(due) =
+        progress_interval(record).and_then(|interval| due_after(claimed_at, interval))
+    {
+        schedule_attempt_entry(
+            &mut state.expiry,
+            ExpiryKind::Progress,
             attempt.clone(),
             due,
         );
@@ -2395,6 +2456,10 @@ fn renew_attempt(
     if attempt_ref.branch != Branch::Unicast {
         return AttemptState::Gone;
     }
+    let interval = state
+        .admitted
+        .get(&attempt_ref.call_id)
+        .and_then(|stored| progress_interval(&stored.call.record));
     let live = state
         .admitted
         .get_mut(&attempt_ref.call_id)
@@ -2414,13 +2479,37 @@ fn renew_attempt(
         },
         None => AttemptState::Running,
     };
+    let rearmed = entry
+        .progress
+        .as_ref()
+        .filter(|_report| attempt.record.stopping.is_none())
+        .and_then(|_report| {
+            attempt.reported_at = Some(now);
+            due_after(now, interval?)
+        });
     schedule_attempt_entry(
         &mut state.expiry,
         ExpiryKind::AttemptLease,
         attempt_ref.clone(),
         lease_expires_at,
     );
+    if let Some(due) = rearmed {
+        schedule_attempt_entry(
+            &mut state.expiry,
+            ExpiryKind::Progress,
+            attempt_ref.clone(),
+            due,
+        );
+    }
     state_of_attempt
+}
+
+fn progress_interval(record: &CallRecordInit) -> Option<Duration> {
+    record
+        .policy
+        .as_ref()
+        .and_then(|policy| policy.progress_interval_ms)
+        .map(Duration::from_millis)
 }
 
 /// What a responder's result makes of its attempt, and whether it wins the call whatever else is pending.
