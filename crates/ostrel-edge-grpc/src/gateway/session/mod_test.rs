@@ -47,7 +47,10 @@ async fn a_session_opens_with_the_terms_of_its_leases_and_the_status_of_its_sdk(
     let welcome = session.welcome().await;
     assert_eq!(welcome.session_id, SESSION);
     assert_eq!(welcome.node_id, node_id().to_string());
-    assert_eq!(welcome.capabilities, vec!["resume".to_owned()]);
+    assert_eq!(
+        welcome.capabilities,
+        vec!["progress".to_owned(), "resume".to_owned()]
+    );
     assert_eq!(
         welcome.token_expires_at,
         Some(Timestamp::from(session_token().expires_at()))

@@ -17,7 +17,7 @@ use crate::gateway::frames::{DRAINING, timestamp, wire_duration};
 
 /// The optional features of the Gateway protocol this release serves on a Session. A responder uses one only
 /// where its own `Hello` listed it too.
-const CAPABILITIES: [&str; 1] = ["resume"];
+const CAPABILITIES: [&str; 2] = ["progress", "resume"];
 
 /// What a node tells a responder about the Session it just opened, with the attempts of a resume that have
 /// already ended.
