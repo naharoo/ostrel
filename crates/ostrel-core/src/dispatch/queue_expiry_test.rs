@@ -211,26 +211,122 @@ async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
     );
 }
 
+async fn expired_with(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueExpiry {
+    fixture.backend.set_members(&fixture.op, members);
+    expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
+        .await
+        .expect("the queue expiry ends the attempt")
+}
+
 #[tokio::test]
-async fn an_unclaimed_invocation_of_a_preferred_call_looks_only_at_the_groups_it_may_go_to() {
+async fn an_unclaimed_invocation_is_classified_against_the_group_it_waits_in_for_a_call_that_may_go_to_any_group()
+ {
     for (members, outcome, why) in [
+        (
+            vec![group("eu", 0, 0), group("us", 3, 9)],
+            PreClaimOutcome::NoResponders,
+            "eu lost its registrations while us, which can never take the invocation, has some",
+        ),
+        (
+            vec![group("eu", 2, 4), group("us", 0, 0)],
+            PreClaimOutcome::Overloaded,
+            "eu has registrations that did not take it, whatever the others have",
+        ),
+        (
+            vec![group("eu", 2, 0), group("us", 3, 9)],
+            PreClaimOutcome::Overloaded,
+            "eu has registrations that did not take it, and so do the others",
+        ),
+        (
+            vec![group("eu", 0, 0), group("us", 0, 0)],
+            PreClaimOutcome::NoResponders,
+            "no group has a registration",
+        ),
+    ] {
+        let fixture = queued_in(CREATE, "eu").await;
+
+        let expired = expired_with(&fixture, members).await;
+
+        assert_eq!(expired, QueueExpiry::Ended(outcome), "{why}");
+    }
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_is_classified_against_the_group_it_waits_in_for_a_call_that_prefers_groups()
+ {
+    for (members, outcome, why) in [
+        (
+            vec![group("eu", 0, 0), group("us", 2, 0), group("ap", 3, 9)],
+            PreClaimOutcome::NoResponders,
+            "us, which the call prefers but the invocation does not wait in, and ap, which it does not prefer, cannot take it",
+        ),
         (
             vec![group("eu", 0, 0), group("us", 0, 0), group("ap", 3, 9)],
             PreClaimOutcome::NoResponders,
             "a group outside the list has registrations, which can never claim the invocation",
         ),
         (
-            vec![group("eu", 0, 0), group("us", 2, 0), group("ap", 3, 9)],
+            vec![group("eu", 1, 0), group("us", 0, 0), group("ap", 3, 9)],
             PreClaimOutcome::Overloaded,
-            "a group of the list has registrations that did not take it",
+            "the group it waits in has registrations that did not take it",
         ),
     ] {
         let fixture = queued_in(ORDERED, "eu").await;
-        fixture.backend.set_members(&fixture.op, members);
 
-        let expired = expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
-            .await
-            .expect("the queue expiry ends the attempt");
+        let expired = expired_with(&fixture, members).await;
+
+        assert_eq!(expired, QueueExpiry::Ended(outcome), "{why}");
+    }
+}
+
+/// The record of the fixture's call as it reads for an invocation of the unassigned queue, which waits in no
+/// group's queue.
+async fn in_the_unassigned_queue(fixture: &Fixture) {
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the call has a record");
+    for branch in &mut record.branches {
+        branch.queued_group = None;
+    }
+    fixture.backend.set_record(fixture.call_id, record);
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_of_the_unassigned_queue_is_classified_against_the_groups_that_may_claim_it()
+ {
+    for (op, members, outcome, why) in [
+        (
+            CREATE,
+            vec![group("eu", 0, 0), group("us", 2, 9)],
+            PreClaimOutcome::Overloaded,
+            "any group may claim an invocation of a call that goes to any group",
+        ),
+        (
+            CREATE,
+            vec![group("eu", 0, 0), group("us", 0, 0)],
+            PreClaimOutcome::NoResponders,
+            "no group has a registration",
+        ),
+        (
+            ORDERED,
+            vec![group("eu", 0, 0), group("us", 2, 0), group("ap", 3, 9)],
+            PreClaimOutcome::Overloaded,
+            "a group the call prefers has registrations",
+        ),
+        (
+            ORDERED,
+            vec![group("eu", 0, 0), group("us", 0, 0), group("ap", 3, 9)],
+            PreClaimOutcome::NoResponders,
+            "only a group outside the list has registrations, which cannot claim it",
+        ),
+    ] {
+        let fixture = queued_in(op, "eu").await;
+        in_the_unassigned_queue(&fixture).await;
+
+        let expired = expired_with(&fixture, members).await;
 
         assert_eq!(expired, QueueExpiry::Ended(outcome), "{why}");
     }

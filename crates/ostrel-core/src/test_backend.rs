@@ -1710,6 +1710,7 @@ impl FakeBackend {
             collect: stored.collect,
             branches: if stored.branches.is_empty() {
                 vec![BranchRecord {
+                    queued_group: stored.queued_in.as_ref().map(|(group, _)| group.clone()),
                     branch: Branch::Unicast,
                     state: stored.state,
                     current_attempt: stored.current_attempt,
@@ -1728,6 +1729,7 @@ impl FakeBackend {
                     .branches
                     .iter()
                     .map(|(group, branch)| BranchRecord {
+                        queued_group: branch.queued_until.map(|_| group.clone()),
                         branch: Branch::Group(group.clone()),
                         state: branch.state,
                         current_attempt: branch.current_attempt,

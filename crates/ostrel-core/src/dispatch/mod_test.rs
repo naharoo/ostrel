@@ -1583,6 +1583,70 @@ mod retries {
     }
 
     #[tokio::test]
+    async fn a_call_queued_in_a_group_that_lost_its_responders_is_retried_after_no_responders_and_succeeds_in_the_other_group()
+     {
+        let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
+        fixture
+            .backend
+            .set_members(&create(), vec![group("eu", 1, 4), group("us", 1, 4)]);
+        let node = node(&fixture).await;
+        let first = node
+            .dispatcher()
+            .dispatch(&node.call().await)
+            .await
+            .expect("the first attempt is queued");
+        let attempt = AttemptRef {
+            call_id: fixture.call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        };
+        let (queued, _) = fixture
+            .backend
+            .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(attempt.clone()))
+            .expect("the dispatched invocation has a Queue entry");
+        fixture
+            .backend
+            .set_members(&create(), vec![group("eu", 0, 0), group("us", 1, 4)]);
+        fixture
+            .clock
+            .advance(Duration::from_micros(
+                u64::try_from(CLAIM_GRACE_MICROS).expect("the grace is not negative"),
+            ))
+            .expect("the test clock stays in range");
+
+        let expiry = expire_unclaimed(&fixture.backend, &queued, &attempt)
+            .await
+            .expect("the expiry is handled");
+        assert_eq!(
+            expiry,
+            QueueExpiry::Retried(PreClaimOutcome::NoResponders),
+            "eu lost its responders, whatever us has"
+        );
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the test clock stays in range");
+        let (entry, _) = node.retry_entry().expect("a retry waits");
+        let retry = node
+            .dispatcher()
+            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .await
+            .expect("the retry is dispatched");
+
+        assert!(
+            matches!(&first, Dispatched::Queued { group, .. } if group.as_str() == "eu"),
+            "{first:?}"
+        );
+        assert_eq!(
+            retry,
+            Dispatched::Queued {
+                group: "us".parse().expect("the group name is valid"),
+                queue_expires_at: expiry_after(fixture.clock.now(), CLAIM_GRACE),
+            }
+        );
+    }
+
+    #[tokio::test]
     async fn a_retry_to_a_group_that_advertises_credit_is_queued_for_the_claim_grace() {
         let (fixture, dispatched) = retry_dispatched_to(
             2,

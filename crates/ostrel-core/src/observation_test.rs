@@ -62,6 +62,7 @@ fn record(
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            queued_group: None,
             branch: Branch::Unicast,
             state,
             current_attempt: AttemptNumber::FIRST,

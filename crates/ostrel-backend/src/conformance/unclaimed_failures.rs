@@ -792,3 +792,118 @@ pub async fn f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale<F: Bac
     }
     Ok(())
 }
+
+pub async fn f216_a_branch_names_the_group_whose_queue_holds_its_invocation_until_it_is_claimed_or_expires<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    use super::samples::{claim_request, registration, session};
+    use ostrel_proto::identifiers::NodeId;
+    use ostrel_proto::ostrel::Delivery;
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let queued_group = |record: crate::types::CallRecord| {
+        record
+            .branches
+            .into_iter()
+            .map(|branch| (branch.state, branch.queued_group))
+            .collect::<Vec<_>>()
+    };
+
+    let admitted_call = admitted(backend).await?;
+    assert_eq!(
+        queued_group(record_of(backend, &admitted_call.call_id).await?),
+        vec![(CallState::Admitted, None)],
+        "an admitted call is in no queue"
+    );
+    backend
+        .dispatch(
+            &admitted_call.call_id,
+            dispatch_to(&group("eu"), admitted_call.deadline),
+        )
+        .await?;
+    assert_eq!(
+        queued_group(record_of(backend, &admitted_call.call_id).await?),
+        vec![(CallState::Queued, Some(group("eu")))],
+        "a unicast invocation names the group whose queue it waits in"
+    );
+
+    let responder = registration(
+        &session("eu-session"),
+        NodeId::generate(),
+        &group("eu"),
+        std::slice::from_ref(&admitted_call.op),
+    );
+    backend.register(responder.clone()).await?;
+    let claimed = backend
+        .claim_invocations(claim_request(&responder, "claim-1", 1))
+        .await?;
+    assert_eq!(claimed.len(), 1, "the responder of eu takes the invocation");
+    assert_eq!(
+        queued_group(record_of(backend, &admitted_call.call_id).await?),
+        vec![(CallState::Running, None)],
+        "a claimed invocation waits in no queue"
+    );
+
+    let expiring = admitted(backend).await?;
+    backend
+        .dispatch(
+            &expiring.call_id,
+            dispatch_to(&group("eu"), expiring.deadline),
+        )
+        .await?;
+    let attempt = super::samples::unicast_attempt(expiring.call_id, 1);
+    let retry_at = later(conformance_start(), BACKOFF);
+    backend
+        .resolve(super::retrying::queue_expired(
+            &attempt,
+            OutcomeCode::NoResponders,
+            Next::RetryAt(retry_at),
+        ))
+        .await?;
+    assert_eq!(
+        queued_group(record_of(backend, &expiring.call_id).await?),
+        vec![(CallState::Backoff, None)],
+        "an invocation whose queue expiry ended it waits in no queue while the call backs off"
+    );
+    fixture.clock().set(retry_at)?;
+    backend
+        .dispatch(
+            &expiring.call_id,
+            DispatchSpec {
+                attempt: number(2),
+                ..dispatch_to(&group("us"), expiring.deadline)
+            },
+        )
+        .await?;
+    assert_eq!(
+        queued_group(record_of(backend, &expiring.call_id).await?),
+        vec![(CallState::Queued, Some(group("us")))],
+        "the retry's invocation names the group it was dispatched to, not the first attempt's"
+    );
+
+    let mut unassigned = new_call(&create(), conformance_start());
+    if let Some(policy) = unassigned.record.policy.as_mut() {
+        policy.delivery = Delivery::AtLeastOnce.into();
+    }
+    backend.admit(unassigned.clone()).await?;
+    backend
+        .dispatch(
+            &unassigned.call_id,
+            DispatchSpec {
+                target: crate::types::Target::Unassigned {
+                    allowed_groups: Some(vec![group("eu"), group("us")]),
+                },
+                ..dispatch_to(&group("eu"), unassigned.deadline)
+            },
+        )
+        .await?;
+    assert_eq!(
+        queued_group(record_of(backend, &unassigned.call_id).await?),
+        vec![(CallState::Queued, None)],
+        "an invocation of the unassigned queue waits in no group's queue"
+    );
+    Ok(())
+}

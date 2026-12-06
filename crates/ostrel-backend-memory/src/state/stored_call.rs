@@ -250,6 +250,7 @@ impl StoredCall {
             pending_outcome: None,
             outcome: None,
             attempts: Vec::new(),
+            queued_group: None,
         };
         Self {
             admitted,

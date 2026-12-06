@@ -193,6 +193,7 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         pending_outcome,
         outcome,
         attempts,
+        queued_group: None,
     })
 }
 

@@ -38,6 +38,9 @@ const UNDER_THE_GRACE: Duration = Duration::from_mins(4);
 const PAST_THE_GRACE: Duration = Duration::from_mins(2);
 const UNDER_THE_WAIT: Duration = Duration::from_mins(9);
 const PAST_THE_WAIT: Duration = Duration::from_mins(2);
+const LONG_GRACE: Duration = Duration::from_mins(30);
+const TEN_MINUTES: Duration = Duration::from_mins(10);
+const PAST_THE_LONG_GRACE: Duration = Duration::from_mins(11);
 const PAST_THE_LEASE: Duration = Duration::from_mins(16);
 const OTHER_CLIENT: &str = "e2e-other";
 
@@ -222,6 +225,42 @@ async fn a_retry_after_overloaded_reaches_the_group_that_has_credit_by_then() ->
     let outcome = outcome_of(&ended)?;
     assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(outcome.attempts, 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_queued_in_a_group_whose_responders_are_gone_ends_no_responders_though_another_group_has_some()
+-> Test {
+    let mut options = capacity(Some(1))?;
+    options.timing.claim_grace = LONG_GRACE;
+    let cluster = cluster_of(options).await?;
+    let (mut eu, eu_reg, _welcome) = registered_without_credit(&cluster, "eu", 2).await?;
+    grant_credits(&mut eu, &eu_reg, 2).await?;
+    heartbeat_acked(&mut eu).await?;
+    let caller = cluster.client(0).await?;
+    let _holding = accepted(&caller, issue_call("holds-the-limit", LONGEST_CALL)?).await?;
+    let _held = invocation(&mut eu).await?;
+    let (_waiting, call_id) = call_of(&cluster, &caller, "queued-in-eu").await?;
+    let (mut us, _us_reg, _welcome) = registered_without_credit(&cluster, "us", 1).await?;
+
+    cluster.advance_clock(TEN_MINUTES).await?;
+    heartbeat_acked(&mut us).await?;
+    cluster.advance_clock(TEN_MINUTES).await?;
+    heartbeat_acked(&mut us).await?;
+    cluster.until_reapers_passed(ExpiryKind::Queue).await?;
+    let before = recorded(&cluster, 0, call_id).await?;
+    cluster.advance_clock(PAST_THE_LONG_GRACE).await?;
+    until_in(&cluster, 0, call_id, WireState::Completed).await?;
+    let ended = recorded(&cluster, 0, call_id).await?;
+
+    assert_eq!((before.state(), before.outcome), (WireState::Queued, None));
+    let outcome = outcome_of(&ended)?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::NoResponders, WireExecuted::No, ""),
+        "the group the invocation waits in has no registration, and the one that has some can never take it"
+    );
+    assert_eq!(outcome.attempts, 1);
     Ok(())
 }
 

@@ -312,6 +312,7 @@ pub use unclaimed_failures::{
     f213_two_failures_of_one_unclaimed_attempt_of_a_branch_apply_once,
     f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale,
     f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale,
+    f216_a_branch_names_the_group_whose_queue_holds_its_invocation_until_it_is_claimed_or_expires,
 };
 
 use crate::{BackendError, BoxError, ManualClockError};
@@ -546,6 +547,7 @@ macro_rules! run_conformance {
             f213_two_failures_of_one_unclaimed_attempt_of_a_branch_apply_once,
             f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale,
             f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale,
+            f216_a_branch_names_the_group_whose_queue_holds_its_invocation_until_it_is_claimed_or_expires,
             f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
             f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
             f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,

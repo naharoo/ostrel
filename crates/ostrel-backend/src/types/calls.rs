@@ -511,6 +511,9 @@ pub struct BranchRecord {
     pub pending_outcome: Option<Outcome>,
     pub outcome: Option<Outcome>,
     pub attempts: Vec<AttemptRecord>,
+    /// The group whose queue holds the branch's invocation while it waits to be claimed. `None` once it is
+    /// claimed or its queue expiry has ended it, and for an invocation in the op's unassigned queue.
+    pub queued_group: Option<GroupName>,
 }
 
 /// A claimed attempt.

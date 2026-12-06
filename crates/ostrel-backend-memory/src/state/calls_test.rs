@@ -78,6 +78,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
             cancel: None,
             collect: None,
             branches: vec![BranchRecord {
+                queued_group: None,
                 branch: Branch::Unicast,
                 state: CallState::Admitted,
                 current_attempt: AttemptNumber::FIRST,

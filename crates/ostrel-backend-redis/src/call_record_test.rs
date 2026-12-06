@@ -167,6 +167,7 @@ fn record_of(record: &CallRecordInit, state: CallState, branch: BranchRecord) ->
 
 fn unicast_branch(state: CallState) -> BranchRecord {
     BranchRecord {
+        queued_group: None,
         branch: Branch::Unicast,
         state,
         current_attempt: AttemptNumber::FIRST,
