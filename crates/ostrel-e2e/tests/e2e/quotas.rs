@@ -3,8 +3,8 @@
 //! locally holds its share of it and only that. The cluster's quotas are written in its config, on the manual
 //! clock of the nodes, so that every `retry_after` is exact.
 //!
-//! The ops are `Invoices/Issue`, which no contract gives a retry or a key, and `Orders/Create`, which keys its
-//! calls by `order_id`.
+//! The ops are `Orders/Move`, which no contract gives a retry or a key (the probe of `until_serving` calls
+//! `Invoices/Issue`, which a quota there would starve), and `Orders/Create`, which keys its calls by `order_id`.
 
 use std::time::Duration;
 
@@ -16,19 +16,27 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Call, Client, Completion, Executed, OutcomeCode};
 
 use crate::support::{
-    Test, accepted, cluster_with, create_call, failed, issue_call, options, written,
+    Test, accepted, cluster_with, create_call, failed, move_call, options, written,
 };
 
-const ISSUE: &str = "acme.billing.v1.Invoices/Issue";
+const MOVE: &str = "acme.orders.v1.Orders/Move";
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const CALL_TIMEOUT: Duration = Duration::from_mins(30);
-const SPENT: (OutcomeCode, Executed, &str) = (OutcomeCode::Throttled, Executed::No, "");
+/// A rate so slow that what the real time of a scenario refills of it is nothing: a token takes this long.
+const TOKEN: Duration = Duration::from_secs(1000);
+const SLOW_RATE: f64 = 0.001;
+const WHOLE: Duration = TOKEN;
+/// The interval of a node's share of the local quota: a rate of 0.01 a second between two nodes.
+const LOCAL_SHARE: Duration = Duration::from_secs(200);
+/// The nodes read the manual clock as an offset on their own time, which flows while a scenario runs, so a
+/// `retry_after` is the time to wait less what ran since; a scenario finishes its steps well within this.
+const SLACK: Duration = Duration::from_mins(1);
 
 fn quotas_section(quotas: &str) -> String {
     format!("quotas:\n{quotas}")
 }
 
-fn rate_quota(name: &str, op: &str, rate_per_second: u32, burst: u32, mode: &str) -> String {
+fn rate_quota(name: &str, op: &str, rate_per_second: f64, burst: u32, mode: &str) -> String {
     format!(
         "  - name: {name}\n    ops: [\"{op}\"]\n    kind: rate\n    key: \"client.id\"\n    \
          rate_per_second: {rate_per_second}\n    burst: {burst}\n    mode: {mode}\n"
@@ -56,40 +64,61 @@ fn quota_options(nodes: usize, quotas: &str, config: ConfigOptions) -> ClusterOp
         },
         timing: Timing {
             sweep_interval: Duration::from_millis(100),
+            lease_ttl: Duration::from_hours(2),
             ..Timing::default()
         },
         ..options(nodes)
     }
 }
 
-fn issue(order: &str) -> Result<Call, Box<dyn std::error::Error>> {
-    issue_call(&Behaviour::Answer.order_id(order), CALL_TIMEOUT)
+fn moved(tag: &str) -> Result<Call, Box<dyn std::error::Error>> {
+    move_call(&Behaviour::Answer, tag, CALL_TIMEOUT)
 }
 
-type Ended = (OutcomeCode, Executed, String, Option<Duration>);
+/// What a throttled call is told to wait, against the wait it should be told give or take what ran since.
+#[derive(Debug, PartialEq, Eq)]
+enum Wait {
+    None,
+    Zero,
+    Whole,
+    Other(Duration),
+}
 
-async fn ended(client: &Client, call: Call) -> Result<Ended, Box<dyn std::error::Error>> {
+type Ended = (OutcomeCode, Executed, String, Wait);
+
+/// How the call ended, a throttle's `retry_after` being read against `whole`, the wait it was spent for.
+async fn ended(
+    client: &Client,
+    call: Call,
+    whole: Duration,
+) -> Result<Ended, Box<dyn std::error::Error>> {
     let completion = bounded("the call ending", GRACE * 4, client.call(call)).await?;
     Ok(match completion {
-        Completion::Response(_) => (OutcomeCode::Ok, Executed::Yes, String::new(), None),
+        Completion::Response(_) => ok(),
         other @ (Completion::Declared(_) | Completion::Failed(_)) => {
             let failure = failed(other)?;
+            let wait = match failure.retry_after() {
+                None => Wait::None,
+                Some(wait) if wait.is_zero() => Wait::Zero,
+                Some(wait) if wait <= whole && wait + SLACK > whole => Wait::Whole,
+                Some(wait) => Wait::Other(wait),
+            };
             (
                 failure.code(),
                 failure.executed(),
                 failure.detail_code().to_owned(),
-                failure.retry_after(),
+                wait,
             )
         }
     })
 }
 
 fn ok() -> Ended {
-    (OutcomeCode::Ok, Executed::Yes, String::new(), None)
+    (OutcomeCode::Ok, Executed::Yes, String::new(), Wait::None)
 }
 
-fn throttled(retry_after: Duration) -> Ended {
-    (SPENT.0, SPENT.1, SPENT.2.to_owned(), Some(retry_after))
+fn throttled(wait: Wait) -> Ended {
+    (OutcomeCode::Throttled, Executed::No, String::new(), wait)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -97,31 +126,32 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
 -> Test {
     let cluster = cluster_with(quota_options(
         2,
-        &rate_quota("issue-rate", ISSUE, 1, 5, "exact"),
+        &rate_quota("move-rate", MOVE, SLOW_RATE, 5, "exact"),
         ConfigOptions::default(),
     ))
     .await?;
     let _responder = cluster.responder(0, "warehouse", 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
     cluster.until_serving(&first).await?;
+    let baseline = written(&cluster).await?;
 
     let burst = tokio::join!(
-        ended(&first, issue("b0")?),
-        ended(&second, issue("b1")?),
-        ended(&first, issue("b2")?),
-        ended(&second, issue("b3")?),
-        ended(&first, issue("b4")?),
-        ended(&second, issue("b5")?),
-        ended(&first, issue("b6")?),
-        ended(&second, issue("b7")?),
+        ended(&first, moved("b0")?, WHOLE),
+        ended(&second, moved("b1")?, WHOLE),
+        ended(&first, moved("b2")?, WHOLE),
+        ended(&second, moved("b3")?, WHOLE),
+        ended(&first, moved("b4")?, WHOLE),
+        ended(&second, moved("b5")?, WHOLE),
+        ended(&first, moved("b6")?, WHOLE),
+        ended(&second, moved("b7")?, WHOLE),
     );
     let burst = [
         burst.0?, burst.1?, burst.2?, burst.3?, burst.4?, burst.5?, burst.6?, burst.7?,
     ];
     let admitted_after_the_burst = written(&cluster).await?;
     let more = [
-        ended(&first, issue("later-0")?).await?,
-        ended(&second, issue("later-1")?).await?,
+        ended(&first, moved("later-0")?, WHOLE).await?,
+        ended(&second, moved("later-1")?, WHOLE).await?,
     ];
     let after_the_throttled = written(&cluster).await?;
 
@@ -134,17 +164,11 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     assert!(
         burst
             .iter()
-            .all(|ended| *ended == ok() || *ended == throttled(Duration::from_secs(1))),
+            .all(|ended| *ended == ok() || *ended == throttled(Wait::Whole)),
         "{burst:?}"
     );
-    assert_eq!(
-        more,
-        [
-            throttled(Duration::from_secs(1)),
-            throttled(Duration::from_secs(1))
-        ]
-    );
-    assert_eq!(admitted_after_the_burst.admitted, 5.0);
+    assert_eq!(more, [throttled(Wait::Whole), throttled(Wait::Whole)]);
+    assert_eq!(admitted_after_the_burst.admitted - baseline.admitted, 5.0);
     assert_eq!(
         after_the_throttled, admitted_after_the_burst,
         "a throttled call writes nothing"
@@ -153,56 +177,52 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retry_after_that_is_honoured_is_admitted_and_one_microsecond_before_it_is_not() -> Test {
+async fn a_retry_after_that_is_honoured_is_admitted_and_before_it_is_over_the_call_is_throttled_again()
+-> Test {
     let cluster = cluster_with(quota_options(
         1,
-        &rate_quota("issue-rate", ISSUE, 1, 1, "exact"),
+        &rate_quota("move-rate", MOVE, SLOW_RATE, 1, "exact"),
         ConfigOptions::default(),
     ))
     .await?;
     let _responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    let first = ended(&caller, issue("h0")?).await?;
-    let spent = ended(&caller, issue("h1")?).await?;
+    let first = ended(&caller, moved("h0")?, WHOLE).await?;
+    let spent = ended(&caller, moved("h1")?, WHOLE).await?;
 
-    cluster
-        .advance_clock(Duration::from_secs(1) - Duration::from_micros(1))
-        .await?;
-    let one_microsecond_early = ended(&caller, issue("h2")?).await?;
-    cluster.advance_clock(Duration::from_micros(1)).await?;
-    let on_time = ended(&caller, issue("h3")?).await?;
+    let early = Duration::from_secs(900);
+    cluster.advance_clock(early).await?;
+    let before_it_is_over = ended(&caller, moved("h2")?, TOKEN - early).await?;
+    cluster.advance_clock(TOKEN - early).await?;
+    let when_it_is_over = ended(&caller, moved("h3")?, WHOLE).await?;
 
     assert_eq!(first, ok());
-    assert_eq!(spent, throttled(Duration::from_secs(1)));
-    assert_eq!(one_microsecond_early, throttled(Duration::from_micros(1)));
-    assert_eq!(on_time, ok());
+    assert_eq!(spent, throttled(Wait::Whole));
+    assert_eq!(before_it_is_over, throttled(Wait::Whole));
+    assert_eq!(when_it_is_over, ok());
     Ok(())
 }
 
-async fn until_a_node_waits_a_throttle_out(cluster: &Cluster) -> Test {
-    until("an admission waiting out its throttle", GRACE, || async {
-        cluster
-            .nodes
+fn a_node_waited_a_throttle_out(cluster: &Cluster) -> bool {
+    cluster.nodes.iter().any(|node| {
+        node.logs
+            .lines()
             .iter()
-            .any(|node| {
-                node.logs
-                    .lines()
-                    .iter()
-                    .any(|line| line.contains("the admission was throttled; it is tried again"))
-            })
-            .then_some(())
+            .any(|line| line.contains("the admission was throttled; it is tried again"))
     })
-    .await?;
-    Ok(())
 }
+
+/// The interval of the quota the waiting scenario spends: short enough to be waited out in real time, since
+/// the node waits out a throttle on its own clock and the manual clock moves only when a scenario says so.
+const SHORT_INTERVAL_RATE: f64 = 0.5;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and_the_call_ends_ok()
 -> Test {
     let cluster = cluster_with(quota_options(
         1,
-        &rate_quota("issue-rate", ISSUE, 1, 1, "exact"),
+        &rate_quota("move-rate", MOVE, SHORT_INTERVAL_RATE, 1, "exact"),
         ConfigOptions {
             retry_throttled: true,
             ..ConfigOptions::default()
@@ -212,22 +232,20 @@ async fn a_policy_that_retries_throttled_waits_the_throttle_out_at_admission_and
     let responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    assert_eq!(ended(&caller, issue("w0")?).await?, ok());
-    let waiting = ended(&caller, issue("w1")?);
+    let spending = accepted(&caller, moved("w0")?).await?;
 
-    let advancing = async {
-        until_a_node_waits_a_throttle_out(&cluster).await?;
-        cluster.advance_clock(Duration::from_secs(1)).await?;
-        Ok::<(), Box<dyn std::error::Error>>(())
-    };
-    let (waited, advanced) = tokio::join!(waiting, advancing);
-    advanced?;
+    let waited = ended(&caller, moved("w1")?, WHOLE).await?;
 
-    assert_eq!(waited?, ok());
+    assert_eq!(waited, ok());
+    assert!(
+        a_node_waited_a_throttle_out(&cluster),
+        "the second call was throttled and tried again"
+    );
     assert_eq!(
         responder.count(&format!("started {}", Behaviour::Answer.order_id("w1"))),
         1
     );
+    bounded("the first call ending", GRACE, spending.result()).await?;
     Ok(())
 }
 
@@ -236,7 +254,7 @@ async fn a_policy_that_retries_throttled_ends_the_call_throttled_by_its_deadline
 -> Test {
     let cluster = cluster_with(quota_options(
         1,
-        &rate_quota("issue-rate", ISSUE, 1, 1, "exact"),
+        &rate_quota("move-rate", MOVE, SLOW_RATE, 1, "exact"),
         ConfigOptions {
             retry_throttled: true,
             ..ConfigOptions::default()
@@ -246,12 +264,12 @@ async fn a_policy_that_retries_throttled_ends_the_call_throttled_by_its_deadline
     let _responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    assert_eq!(ended(&caller, issue("d0")?).await?, ok());
+    assert_eq!(ended(&caller, moved("d0")?, WHOLE).await?, ok());
 
-    let short = issue_call(&Behaviour::Answer.order_id("d1"), Duration::from_secs(3))?;
-    let result = ended(&caller, short).await?;
+    let short = move_call(&Behaviour::Answer, "d1", Duration::from_secs(3))?;
+    let result = ended(&caller, short, WHOLE).await?;
 
-    assert_eq!(result, throttled(Duration::from_secs(1)));
+    assert_eq!(result, throttled(Wait::Whole));
     Ok(())
 }
 
@@ -259,7 +277,7 @@ async fn a_policy_that_retries_throttled_ends_the_call_throttled_by_its_deadline
 async fn a_concurrency_slot_outlives_its_admitting_node_and_is_free_when_its_call_ends() -> Test {
     let mut cluster = cluster_with(quota_options(
         2,
-        &slots_quota("issue-slots", ISSUE, 1),
+        &slots_quota("move-slots", MOVE, 1),
         ConfigOptions::default(),
     ))
     .await?;
@@ -267,14 +285,15 @@ async fn a_concurrency_slot_outlives_its_admitting_node_and_is_free_when_its_cal
     let first = cluster.client(0).await?;
     let survivor = cluster.client(1).await?;
     cluster.until_serving(&survivor).await?;
-    let order = Behaviour::Gate("held".to_owned()).order_id("slot");
-    let handle = accepted(&first, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let held = Behaviour::Gate("held".to_owned());
+    let order = held.order_id("slot");
+    let handle = accepted(&first, move_call(&held, "slot", CALL_TIMEOUT)?).await?;
     responder
         .event("the call starting", &format!("started {order}"), GRACE)
         .await?;
 
     cluster.nodes[0].kill().await?;
-    let while_held = ended(&survivor, issue("while-held")?).await?;
+    let while_held = ended(&survivor, moved("while-held")?, WHOLE).await?;
     responder.release("held").await?;
     let call_id = handle.call_id();
     until("the call ending", GRACE, || async {
@@ -282,9 +301,9 @@ async fn a_concurrency_slot_outlives_its_admitting_node_and_is_free_when_its_cal
         status.outcome.is_some().then_some(())
     })
     .await?;
-    let after = ended(&survivor, issue("after")?).await?;
+    let after = ended(&survivor, moved("after")?, WHOLE).await?;
 
-    assert_eq!(while_held, throttled(Duration::ZERO));
+    assert_eq!(while_held, throttled(Wait::Zero));
     assert_eq!(after, ok());
     Ok(())
 }
@@ -311,6 +330,7 @@ async fn a_dedup_attach_is_not_throttled_by_concurrency_where_another_call_is() 
     let other = ended(
         &second,
         create_call(&Behaviour::Answer.order_id("other"), CALL_TIMEOUT)?,
+        WHOLE,
     )
     .await?;
     responder.release("held").await?;
@@ -318,7 +338,7 @@ async fn a_dedup_attach_is_not_throttled_by_concurrency_where_another_call_is() 
     let second_result = bounded("the duplicate ending", GRACE, duplicate.result()).await?;
 
     assert_eq!(duplicate_id, original_id);
-    assert_eq!(other, throttled(Duration::ZERO));
+    assert_eq!(other, throttled(Wait::Zero));
     assert!(
         matches!(first_result, Completion::Response(_)),
         "{first_result:?}"
@@ -335,7 +355,7 @@ async fn a_dedup_attach_is_not_throttled_by_concurrency_where_another_call_is() 
 async fn a_dedup_attach_spends_the_rate_of_its_key_and_the_next_new_call_is_throttled() -> Test {
     let cluster = cluster_with(quota_options(
         1,
-        &rate_quota("create-rate", CREATE, 1, 2, "exact"),
+        &rate_quota("create-rate", CREATE, SLOW_RATE, 2, "exact"),
         ConfigOptions::default(),
     ))
     .await?;
@@ -353,13 +373,14 @@ async fn a_dedup_attach_spends_the_rate_of_its_key_and_the_next_new_call_is_thro
     let new = ended(
         &caller,
         create_call(&Behaviour::Answer.order_id("new"), CALL_TIMEOUT)?,
+        WHOLE,
     )
     .await?;
     responder.release("held").await?;
     bounded("the original ending", GRACE, original.result()).await?;
 
     assert_eq!(duplicate_id, original_id);
-    assert_eq!(new, throttled(Duration::from_secs(1)));
+    assert_eq!(new, throttled(Wait::Whole));
     Ok(())
 }
 
@@ -368,26 +389,27 @@ async fn a_local_quota_holds_each_node_to_its_share_of_the_budget_and_the_cluste
 -> Test {
     let cluster = cluster_with(quota_options(
         2,
-        &rate_quota("issue-rate", ISSUE, 10, 4, "local"),
+        &rate_quota("move-rate", MOVE, 0.01, 4, "local"),
         ConfigOptions::default(),
     ))
     .await?;
     let _responder = cluster.responder(0, "warehouse", 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
     cluster.until_serving(&first).await?;
+    let baseline = written(&cluster).await?;
 
     let mut on_first = Vec::new();
     let mut on_second = Vec::new();
     for call in 0..3 {
-        on_first.push(ended(&first, issue(&format!("l-first-{call}"))?).await?);
-        on_second.push(ended(&second, issue(&format!("l-second-{call}"))?).await?);
+        on_first.push(ended(&first, moved(&format!("l-first-{call}"))?, LOCAL_SHARE).await?);
+        on_second.push(ended(&second, moved(&format!("l-second-{call}"))?, LOCAL_SHARE).await?);
     }
 
-    let share = [ok(), ok(), throttled(Duration::from_millis(200))];
+    let share = [ok(), ok(), throttled(Wait::Whole)];
     assert_eq!(on_first, share);
     assert_eq!(on_second, share);
     assert_eq!(
-        written(&cluster).await?.admitted,
+        written(&cluster).await?.admitted - baseline.admitted,
         4.0,
         "the burst of four, and no more"
     );
@@ -399,20 +421,20 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
 -> Test {
     let cluster = cluster_with(quota_options(
         1,
-        &rate_quota("issue-rate", ISSUE, 1, 1, "exact"),
+        &rate_quota("move-rate", MOVE, SLOW_RATE, 1, "exact"),
         ConfigOptions::default(),
     ))
     .await?;
     let _responder = cluster.responder(0, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    ended(&caller, issue("s0")?).await?;
+    ended(&caller, moved("s0")?, WHOLE).await?;
     let held = cluster.redis.keys("*quota:rate:*").await?;
 
-    cluster.advance_clock(Duration::from_millis(500)).await?;
+    cluster.advance_clock(TOKEN - SLACK).await?;
     cluster.until_sweeps_passed().await?;
     let still_throttling = cluster.redis.keys("*quota:rate:*").await?;
-    cluster.advance_clock(Duration::from_secs(1)).await?;
+    cluster.advance_clock(SLACK * 2).await?;
     cluster.until_sweeps_passed().await?;
     let spent = cluster.redis.keys("*quota:rate:*").await?;
 

@@ -306,3 +306,58 @@ fn the_error_names_the_quota_and_what_is_wrong() {
         "quota `slots` is a concurrency quota and allows no call in flight"
     );
 }
+
+#[test]
+fn a_rate_above_one_call_per_microsecond_is_refused_and_one_call_per_microsecond_is_not() {
+    let rate = |rate_per_second: f64| {
+        let mut quota = cluster_rate("fast", "acme.orders.*");
+        quota.rate_per_second = Some(rate_per_second);
+        applicable(&builtin_policy(), &[quota]).map(|definitions| definitions.len())
+    };
+
+    assert_eq!(rate(1_000_000.0), Ok(1));
+    assert_eq!(
+        rate(1_000_001.0),
+        Err(QuotaDefinitionError::RateTooFine {
+            quota: "fast".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_burst_that_spans_more_than_a_year_at_its_rate_is_refused_and_one_that_spans_a_year_is_not() {
+    let burst = |burst: u32| {
+        let mut quota = cluster_rate("wide", "acme.orders.*");
+        quota.rate_per_second = Some(0.001);
+        quota.burst = Some(burst);
+        applicable(&builtin_policy(), &[quota]).map(|definitions| definitions.len())
+    };
+
+    assert_eq!(burst(31_622), Ok(1));
+    assert_eq!(
+        burst(31_623),
+        Err(QuotaDefinitionError::RateOutOfRange {
+            quota: "wide".to_owned()
+        })
+    );
+}
+
+#[test]
+fn the_errors_of_a_rate_no_limiter_can_hold_say_what_is_wrong() {
+    assert_eq!(
+        [
+            QuotaDefinitionError::RateTooFine {
+                quota: "fast".to_owned()
+            }
+            .to_string(),
+            QuotaDefinitionError::RateOutOfRange {
+                quota: "wide".to_owned()
+            }
+            .to_string(),
+        ],
+        [
+            "quota `fast` is a rate quota above one call per microsecond",
+            "quota `wide` is a rate quota whose burst spans more than a year at its rate",
+        ]
+    );
+}
