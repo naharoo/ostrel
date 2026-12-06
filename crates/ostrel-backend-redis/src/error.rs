@@ -15,6 +15,8 @@ pub enum RedisBackendError {
     Unsupported { feature: UnsupportedFeature },
     #[error("the stored backend layout {stored:?} is not a layout version")]
     LayoutUnreadable { stored: String },
+    #[error("no migration leads from layout {from} to layout {to}")]
+    NoMigrationPath { from: u32, to: u32 },
     #[error("Redis time {unix_micros} µs is outside the backend time range")]
     TimeOutOfRange { unix_micros: i64 },
     #[error("the `{script}` script replied {found} where the adapter expected {expected}")]

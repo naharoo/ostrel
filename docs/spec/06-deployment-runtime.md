@@ -7,7 +7,7 @@ Ostrel v1 consists of exactly these Kubernetes objects (no Helm chart is shipped
 | Object | Command | Notes |
 |---|---|---|
 | **Deployment** (+ HorizontalPodAutoscaler) | `ostrel serve` | Stateless nodes. All listeners, the control port and the ops port run in the same pod. |
-| **Job** (run before each rollout) | `ostrel migrate` | Idempotent backend layout init/upgrade. A node refuses to start on a layout other than the one it requires; where a release raises the layout, its notes say whether nodes of the previous release must be stopped before the Job runs (the one that raised it to 2 requires it: [Appendix D](d-redis-key-schema.md)). [SD] |
+| **Job** (run before each rollout) | `ostrel migrate` | Idempotent backend layout init/upgrade. |
 | **ConfigMap** | — | Mounted at `/etc/ostrel/ostrel.yaml`. |
 | **Secret(s)** | — | Mounted as env vars or files: signing keys, payload keys, Redis URL/password, control cookie key, UI OIDC client secret, client secrets (if env refs used). |
 | **Service(s)** | — | One per exposure: internal data (gRPC), public data (HTTP; fronted by ingress), control (internal only), ops (cluster-internal, scraped by Prometheus). |

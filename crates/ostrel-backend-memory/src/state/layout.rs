@@ -2,7 +2,7 @@ use ostrel_backend::BackendError;
 
 /// The only layout the in-memory Backend has. It keeps nothing across restarts, so there is nothing to migrate
 /// from: migrating writes the version and nothing else.
-const SUPPORTED_LAYOUT: u32 = 2;
+const SUPPORTED_LAYOUT: u32 = 1;
 
 /// The layout version written by `migrate`.
 #[derive(Debug, Default)]
