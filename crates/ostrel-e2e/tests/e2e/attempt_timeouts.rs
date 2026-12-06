@@ -22,9 +22,12 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_sdk::Completion;
 
+use ostrel_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_request};
+
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call, outcome_of,
-    recorded, retry_policy, retrying, triple, watching_reapers,
+    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with,
+    create_call, create_header_frame, final_of, outcome_of, recorded, retry_policy, retrying,
+    triple, watching_reapers,
 };
 
 /// How long an attempt of these clusters may run.
@@ -203,6 +206,60 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 1, "the retry was never dispatched");
     assert_eq!(responder.count(&started), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_is_not_answered_the_timeout_of_a_stopping_attempt_and_a_cancel_then_answers_it_cancelled()
+-> Test {
+    let cluster = cluster_with(timing_out_after_six_minutes(1, one_attempt())).await?;
+    let responder = cluster.responder(0, "warehouse", 1)?;
+    let sdk = cluster.client(0).await?;
+    cluster.until_serving(&sdk).await?;
+    let raw = cluster.raw_client(0).await?;
+    let order = Behaviour::AfterCancelled("never".to_owned()).order_id("outlived");
+    let mut call = raw.invoke();
+    call.send(create_header_frame(&order)).await?;
+    let call_id = accepted_call_id(&mut call).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster.advance_clock(PAST_THE_ATTEMPT_TIMEOUT).await?;
+    responder
+        .event(
+            "the handler told to stop",
+            &format!("cancelled {order}"),
+            GRACE,
+        )
+        .await?;
+    let read = raw
+        .get_call(GetCallRequest {
+            call_id: call_id.to_string(),
+            ..GetCallRequest::default()
+        })
+        .await?;
+    raw.cancel(CancelRequest {
+        selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+        reason: "giving up on it".to_owned(),
+        on_behalf_of: String::new(),
+    })
+    .await?;
+    let done = final_of(&mut call).await?;
+
+    assert_eq!(
+        read.state(),
+        WireState::Running,
+        "a read of the call while its attempt stops after the timeout is not answered the timeout"
+    );
+    let outcome = done
+        .outcome
+        .as_ref()
+        .ok_or("the final frame has no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Cancelled, WireExecuted::Unknown, "")
+    );
     Ok(())
 }
 

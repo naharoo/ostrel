@@ -199,9 +199,9 @@ impl Notifications {
             })
             .collect();
         let connections: Arc<[Arc<PubSubConnection>]> = connections.into();
-        let (closing, closed) = mpsc::unbounded_channel();
-        let closer = tokio::spawn(unsubscribe_dropped(
-            closed,
+        let (closing, dropped_streams) = mpsc::unbounded_channel();
+        let unsubscribing = tokio::spawn(unsubscribe_dropped(
+            dropped_streams,
             Arc::clone(&connections),
             Arc::clone(&hub),
             Arc::clone(&changes),
@@ -213,7 +213,7 @@ impl Notifications {
             changes,
             closing,
             reopening,
-            closer,
+            closer: unsubscribing,
         })
     }
 

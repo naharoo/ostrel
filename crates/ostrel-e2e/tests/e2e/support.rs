@@ -317,6 +317,20 @@ pub(crate) fn issue_header_frame(order_id: &str) -> InvokeClientFrame {
     }
 }
 
+/// The header frame of an `Orders/Create` call for `order_id` that may run for as long as any call can.
+pub(crate) fn create_header_frame(order_id: &str) -> InvokeClientFrame {
+    let request = example_contract::pb::CreateOrderRequest {
+        order_id: order_id.to_owned(),
+        sku: "A-1".to_owned(),
+        quantity: 1,
+    };
+    let mut header = call_header(Orders::CREATE, request.encode_to_vec());
+    header.timeout = prost_types::Duration::try_from(LONGEST_CALL).ok();
+    InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Header(header)),
+    }
+}
+
 /// A `Cancel` frame of the caller's own stream.
 pub(crate) fn cancel_frame(reason: &str) -> InvokeClientFrame {
     InvokeClientFrame {

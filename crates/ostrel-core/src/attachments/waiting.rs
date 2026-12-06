@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
+use ostrel_backend::types::CallState;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Outcome};
 
-use crate::attempt_end::is_stopped_by_a_timer;
+use crate::attempt_end::is_answered_while_stopping;
 
 use super::attachment::Attachment;
 use super::lookup::Found;
@@ -35,8 +36,9 @@ pub(crate) enum Step {
 /// A party that notices the call deadline makes the transition itself instead of waiting for a reaper, which is
 /// what makes the end of a call prompt for everyone; it does so before giving up on its own deadline, because
 /// an outcome the Backend decided beats one this party would have to invent. A decided outcome beats both: the
-/// first outcome decided for a call is the one every party gets, except the outcome a timer decided when it
-/// stopped the attempt: the attempt may still answer, and until the call deadline its answer is the outcome.
+/// first outcome decided for a call is the one every party gets, except a unicast call's pending outcome that
+/// is neither a cancel's nor the call deadline's: the attempt may still answer, and until the call deadline its
+/// answer is the outcome.
 pub(crate) fn step(
     found: &Found,
     attachment: &Attachment,
@@ -47,10 +49,11 @@ pub(crate) fn step(
         Found::Completed { outcome, .. } => return Step::Completed(outcome.clone()),
         Found::InProgress { progress, .. } => progress,
     };
-    let waits_for_the_handler = progress
-        .pending_outcome
-        .as_ref()
-        .is_some_and(is_stopped_by_a_timer)
+    let waits_for_the_handler = progress.state != CallState::Completed
+        && progress
+            .pending_outcome
+            .as_ref()
+            .is_some_and(|pending| !is_answered_while_stopping(pending))
         && now < progress.deadline;
     if let Some(decided) = progress
         .pending_outcome
