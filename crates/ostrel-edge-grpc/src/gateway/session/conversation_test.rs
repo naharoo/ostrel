@@ -880,3 +880,109 @@ async fn a_result_the_node_did_not_record_is_logged_in_the_context_of_its_attemp
         "the response of a call is never logged"
     );
 }
+
+fn stop_notice(attempt: &AttemptRef, reason: &str) -> ostrel_core::stop_notices::StopNotice {
+    ostrel_core::stop_notices::StopNotice {
+        attempt: attempt.clone(),
+        reason: reason.to_owned(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cancel_of_an_attempt_a_session_holds_is_sent_at_once_without_waiting_for_a_heartbeat() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_stop(Ok(Some((
+        attempt.clone(),
+        AttemptState::CancelRequested {
+            reason: "CANCEL".to_owned(),
+        },
+    ))));
+    let mut session = registered_session(&node).await;
+
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+
+    let Some(Server::HeartbeatAck(ack)) = session.next_frame().await.frame else {
+        panic!("a heartbeat ack carrying the cancel");
+    };
+    assert_eq!(
+        ack,
+        HeartbeatAck {
+            registrations: Vec::new(),
+            attempts: vec![wire::AttemptState {
+                r#ref: Some(wire_attempt(&attempt)),
+                state: wire::attempt_state::State::CancelRequested.into(),
+                cancel_reason: "CANCEL".to_owned(),
+            }],
+        }
+    );
+    assert_eq!(node.asked().stopped, vec![attempt]);
+    assert_eq!(node.asked().renewed, 0, "no heartbeat was involved");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cancel_of_an_attempt_another_session_holds_sends_this_session_nothing() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_stop(Ok(None));
+    let mut session = registered_session(&node).await;
+
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+            regs: Vec::new(),
+        })))
+        .await;
+
+    let Some(Server::HeartbeatAck(ack)) = session.next_frame().await.frame else {
+        panic!("the ack of the heartbeat, the first frame the session wrote");
+    };
+    assert_eq!(ack.attempts, Vec::new());
+    assert_eq!(node.asked().stopped, vec![attempt]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cancel_of_an_attempt_that_already_ended_tells_the_responder_it_is_gone() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_stop(Ok(Some((attempt.clone(), AttemptState::Gone))));
+    let mut session = registered_session(&node).await;
+
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+
+    let Some(Server::HeartbeatAck(ack)) = session.next_frame().await.frame else {
+        panic!("a heartbeat ack carrying the end");
+    };
+    assert_eq!(
+        ack.attempts,
+        vec![wire::AttemptState {
+            r#ref: Some(wire_attempt(&attempt)),
+            state: wire::attempt_state::State::Gone.into(),
+            cancel_reason: String::new(),
+        }]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_the_node_could_not_read_the_attempt_for_sends_nothing_and_the_session_goes_on() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_stop(Err(BackendError::Conflict {
+        detail: "the backend is out of step".to_owned(),
+    }));
+    let mut session = registered_session(&node).await;
+
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+            regs: Vec::new(),
+        })))
+        .await;
+
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::HeartbeatAck(_))
+    ));
+}

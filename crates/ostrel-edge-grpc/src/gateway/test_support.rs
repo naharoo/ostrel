@@ -28,6 +28,7 @@ use ostrel_core::responders::{
     SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
+use ostrel_core::stop_notices::StopNotices;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -393,6 +394,7 @@ struct Programmed {
     rebindings: VecDeque<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>,
     claims: VecDeque<Result<Vec<Invocation>, RegistrationError>>,
     completions: VecDeque<Result<(), ResultRefused>>,
+    stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
@@ -413,6 +415,7 @@ pub(crate) struct Asked {
     pub(crate) rebound: Vec<Vec<AttemptRef>>,
     pub(crate) claimed: Vec<RegId>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
+    pub(crate) stopped: Vec<AttemptRef>,
 }
 
 /// A node whose use cases answer what a test programmed and remember what they were asked.
@@ -450,6 +453,7 @@ pub(crate) struct FakeNode {
     programmed: Arc<Mutex<Programmed>>,
     asked: Arc<Mutex<Asked>>,
     drain: Arc<Drain>,
+    stops: StopNotices,
     keepalive_interval: Duration,
     claim_interval: Duration,
 }
@@ -460,6 +464,7 @@ impl Default for FakeNode {
             programmed: Arc::default(),
             asked: Arc::default(),
             drain: Arc::new(Drain::new()),
+            stops: StopNotices::new(),
             keepalive_interval: HousekeepingConfig::default()
                 .invoke_keepalive_interval
                 .as_duration(),
@@ -547,6 +552,19 @@ impl FakeNode {
         self
     }
 
+    pub(crate) fn will_stop(
+        &self,
+        answer: Result<Option<(AttemptRef, AttemptState)>, BackendError>,
+    ) -> &Self {
+        self.programmed().stops.push_back(answer);
+        self
+    }
+
+    /// Where the node's listener publishes the cancels of its attempts.
+    pub(crate) fn stop_notices(&self) -> &StopNotices {
+        &self.stops
+    }
+
     pub(crate) fn will_claim(&self, answer: Result<Vec<Invocation>, RegistrationError>) -> &Self {
         self.programmed().claims.push_back(answer);
         self
@@ -584,6 +602,7 @@ impl FakeNode {
             responders: self.responder_use_cases(),
             authentication: CallerAuthentication::new(listener(), caller_auth(), fixed_clock()),
             drain: self.drain.signal(),
+            stops: self.stops.clone(),
             sdks: support_window(),
             node_id: node_id(),
             keepalive_interval: self.keepalive_interval,
@@ -604,6 +623,7 @@ impl FakeNode {
             deregister: self.deregistering(),
             renew: self.renewing(),
             rebind: self.rebinding(),
+            stopped: self.stopping(),
             claim: self.claiming(),
             complete: self.completing(),
         }
@@ -719,6 +739,18 @@ impl FakeNode {
                     .rebindings
                     .pop_front()
                     .unwrap_or_else(|| Ok(Vec::new()));
+                (session, answer)
+            })
+        })
+    }
+
+    fn stopping(&self) -> StoppedAttempt {
+        let node = self.clone();
+        Arc::new(move |session, attempt| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().stopped.push(attempt);
+                let answer = node.programmed().stops.pop_front().unwrap_or(Ok(None));
                 (session, answer)
             })
         })

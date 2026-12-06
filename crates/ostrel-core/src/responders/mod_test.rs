@@ -1649,3 +1649,125 @@ async fn the_wake_loop_goes_on_serving_requests_after_the_first() {
         );
     });
 }
+
+fn stopped(running: &Running) -> crate::stop_notices::StopNotice {
+    crate::stop_notices::StopNotice {
+        attempt: running.attempt.clone(),
+        reason: "CANCEL".to_owned(),
+    }
+}
+
+async fn cancel_the_call(running: &Running) {
+    running
+        .fixture
+        .backend
+        .cancel(
+            ostrel_backend::types::CallSelector::CallId(running.call_id),
+            ostrel_backend::types::CancelRequest {
+                reason: "changed my mind".to_owned(),
+                by: "orders-app".to_owned(),
+            },
+        )
+        .await
+        .expect("the cancel is carried out");
+}
+
+#[tokio::test]
+async fn a_stop_of_an_attempt_the_session_holds_is_reported_with_the_backends_reason() {
+    let mut running = running().await;
+    cancel_the_call(&running).await;
+    let notice = stopped(&running);
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&running.fixture.instance, &mut running.held, &notice.attempt)
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(
+        told,
+        Some((
+            running.attempt.clone(),
+            AttemptState::CancelRequested {
+                reason: "changed my mind".to_owned()
+            }
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_stop_of_an_attempt_another_session_holds_reads_nothing_and_tells_nothing() {
+    let mut running = running().await;
+    cancel_the_call(&running).await;
+    let mut elsewhere = SessionRegistrations::default();
+    running.fixture.backend.take_calls();
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&running.fixture.instance, &mut elsewhere, &running.attempt)
+            .await
+            .expect("an attempt that is not held is ignored")
+    });
+
+    assert_eq!(told, None);
+    assert_eq!(running.fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_stop_notice_for_an_attempt_the_backend_finds_running_tells_nothing() {
+    let mut running = running().await;
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&running.fixture.instance, &mut running.held, &running.attempt)
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(told, None);
+}
+
+#[tokio::test]
+async fn a_stop_of_an_attempt_that_already_ended_tells_the_session_it_is_gone_and_frees_its_capacity() {
+    let mut running = running().await;
+    let gone = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    running
+        .held
+        .claimed(&running.reg_id, [gone.clone()])
+        .expect("the Session holds the registration");
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&running.fixture.instance, &mut running.held, &gone)
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(told, Some((gone.clone(), AttemptState::Gone)));
+    assert!(!running.held.holds_attempt(&gone));
+}
+
+#[tokio::test]
+async fn a_stop_the_backend_could_not_be_asked_about_is_reported_as_its_error() {
+    let mut running = running().await;
+    cancel_the_call(&running).await;
+    running.fixture.backend.fail(FailingMethod::Progress, 1);
+
+    let refused = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&running.fixture.instance, &mut running.held, &running.attempt)
+            .await
+            .expect_err("the Backend refused the read")
+    });
+
+    assert!(
+        matches!(refused, BackendError::NotExecuted { .. }),
+        "{refused:?}"
+    );
+    assert!(running.held.holds_attempt(&running.attempt));
+}
