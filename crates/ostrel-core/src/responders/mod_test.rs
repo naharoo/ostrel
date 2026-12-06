@@ -8,7 +8,7 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, Progress};
 
 use super::*;
 use crate::responders::credits::{Granted, UnknownRegistration};
@@ -1301,6 +1301,151 @@ async fn a_heartbeat_never_carries_a_progress_report() {
         "progress reports are not carried yet"
     );
     assert_eq!(reports[0].lease_ttl, LEASE_TTL);
+}
+
+fn progress_entries(fixture: &Fixture) -> Vec<AttemptProgress> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Progress(entries) = call {
+                Some(entries)
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .collect()
+}
+
+fn report_of(percent: u32, message: &str) -> ProgressReport {
+    ProgressReport::new(Some(percent), message.to_owned()).expect("the test report is valid")
+}
+
+#[tokio::test]
+async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_attempt_it_names() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    let reported = AttemptHeartbeat {
+        attempt: running.attempt.clone(),
+        progress: Some(report_of(40, "four tenths")),
+    };
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .heartbeat_attempts(&running.fixture.instance, &mut running.held, &[reported])
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    assert_eq!(states, vec![(running.attempt.clone(), AttemptState::Running)]);
+    let entries = progress_entries(&running.fixture);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].attempt_ref, running.attempt);
+    assert_eq!(entries[0].session_id, running.fixture.instance.session_id);
+    assert_eq!(entries[0].node_id, running.fixture.node_id);
+    assert_eq!(entries[0].lease_ttl, LEASE_TTL);
+    assert_eq!(
+        entries[0].progress,
+        Some(Progress {
+            percent: Some(40),
+            message: "four tenths".to_owned(),
+            at: None
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_heartbeat_entry_without_a_report_carries_none_beside_one_that_has_it() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    let other = AttemptRef {
+        attempt: AttemptNumber::try_from(2).expect("two is an attempt number"),
+        ..running.attempt.clone()
+    };
+    let entries = [
+        AttemptHeartbeat {
+            attempt: other.clone(),
+            progress: None,
+        },
+        AttemptHeartbeat {
+            attempt: running.attempt.clone(),
+            progress: Some(report_of(7, "")),
+        },
+    ];
+
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .heartbeat_attempts(&running.fixture.instance, &mut running.held, &entries)
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    let sent = progress_entries(&running.fixture);
+    assert_eq!(
+        sent.iter()
+            .map(|entry| (entry.attempt_ref.clone(), entry.progress.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (other, None),
+            (
+                running.attempt.clone(),
+                Some(Progress {
+                    percent: Some(7),
+                    message: String::new(),
+                    at: None
+                })
+            )
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_heartbeat_with_no_entries_reaches_no_backend() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .heartbeat_attempts(&running.fixture.instance, &mut running.held, &[])
+            .await
+            .expect("there is nothing to renew")
+    });
+
+    assert_eq!(states, Vec::new());
+    assert_eq!(running.fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_attempt_a_report_names_that_the_backend_finds_gone_is_answered_gone() {
+    let mut running = running().await;
+    running
+        .fixture
+        .backend
+        .deregister(&running.reg_id)
+        .await
+        .expect("the fake forgets the registration");
+    let ended = AttemptRef {
+        attempt: AttemptNumber::try_from(2).expect("two is an attempt number"),
+        ..running.attempt.clone()
+    };
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .heartbeat_attempts(
+                &running.fixture.instance,
+                &mut running.held,
+                &[AttemptHeartbeat {
+                    attempt: ended.clone(),
+                    progress: Some(report_of(1, "")),
+                }],
+            )
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    assert_eq!(states, vec![(ended, AttemptState::Gone)]);
 }
 
 #[tokio::test]

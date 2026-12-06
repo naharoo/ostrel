@@ -1,13 +1,13 @@
 use std::time::Duration;
 
 use ostrel_core::responders::{
-    AttemptState, BackendError, Invocation, LeaseState, RegisterError, RegisterRefused,
+    AttemptHeartbeat as ReportedAttempt, AttemptState, ProgressReport, BackendError, Invocation, LeaseState, RegisterError, RegisterRefused,
     RegistrationError, ReportedResult, ResultRefused, Unauthenticated, UnknownRegistration,
 };
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptHeartbeat, CancelAck, Deregister, GrantInvocations, Heartbeat, HeartbeatAck, ReAuth,
-    ReAuthOk, RegState, RegisterFailed, Registered, RejectReason, ResultAck, SessionItem,
+    AttemptHeartbeat, CancelAck, Deregister, GrantInvocations, Heartbeat, HeartbeatAck, Progress,
+    ReAuth, ReAuthOk, RegState, RegisterFailed, Registered, RejectReason, ResultAck, SessionItem,
     session_client_frame::Frame as Client, session_server_frame::Frame as Server,
 };
 use prost_types::Timestamp;
@@ -304,7 +304,47 @@ async fn a_heartbeat_is_acknowledged_with_the_leases_and_the_attempt_states_it_r
             }],
         }
     );
-    assert_eq!(node.asked().rebound, vec![vec![attempt]]);
+    assert_eq!(
+        node.asked().rebound,
+        vec![vec![ReportedAttempt {
+            attempt,
+            progress: None
+        }]]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_hands_the_progress_it_carries_to_the_node_with_its_attempt() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    let mut session = registered_session(&node).await;
+
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: vec![AttemptHeartbeat {
+                r#ref: Some(wire_attempt(&attempt)),
+                progress: Some(Progress {
+                    percent: Some(60),
+                    message: "most of it".to_owned(),
+                    at: None,
+                }),
+            }],
+            regs: Vec::new(),
+        })))
+        .await;
+    let Some(Server::HeartbeatAck(_)) = session.next_frame().await.frame else {
+        panic!("a heartbeat ack");
+    };
+
+    assert_eq!(
+        node.asked().rebound,
+        vec![vec![ReportedAttempt {
+            attempt,
+            progress: Some(
+                ProgressReport::new(Some(60), "most of it".to_owned()).expect("a valid report")
+            ),
+        }]]
+    );
 }
 
 #[tokio::test(start_paused = true)]
