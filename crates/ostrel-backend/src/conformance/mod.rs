@@ -76,6 +76,7 @@ pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
     f130_a_non_terminal_listing_of_one_finds_a_live_call_of_the_op_among_completed_ones,
     f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
+    f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
 };
 pub use cancel_by_key::{
     f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
@@ -507,6 +508,7 @@ macro_rules! run_conformance {
             f192_a_failure_at_or_after_the_deadline_is_stale,
             f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
             f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
+            f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

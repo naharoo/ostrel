@@ -4,10 +4,13 @@ use std::num::NonZeroU32;
 use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
-    Admission, AppErrorBlob, CallSelector, CancelRequest, CancelResult, Capabilities, Made, NewCall,
+    Admission, AppErrorBlob, CallFilter, CallSelector, CallState, CallSummary, CancelRequest,
+    CancelResult, Capabilities, Made, NewCall, Page, Paged, ResolveReason, ResolveTarget,
+    StateFilter,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
-use ostrel_proto::identifiers::{GroupName, NodeId};
+use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use redis::AsyncCommands;
 
 use super::*;
@@ -887,7 +890,7 @@ fn to_default(queue_expires_at: Ts) -> DispatchSpec {
             branch: ostrel_proto::identifiers::Branch::Unicast,
             group: "default".parse().unwrap(),
         },
-        attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+        attempt: AttemptNumber::FIRST,
         queue_expires_at,
         avoid_session: None,
         collect: None,
@@ -907,8 +910,8 @@ fn claim_of(r: &Registration, claim_id: &str, max: u32) -> ClaimRequest {
 
 fn deadline_of(call_id: CallId) -> Resolve {
     Resolve {
-        reason: ostrel_backend::types::ResolveReason::Deadline,
-        target: ostrel_backend::types::ResolveTarget::Call(call_id),
+        reason: ResolveReason::Deadline,
+        target: ResolveTarget::Call(call_id),
         next: Next::Final,
     }
 }
@@ -993,6 +996,148 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
         [(id.clone(), admitted_at)]
     );
     assert_eq!(scored(&redis, "test:calls").await, [(id, 0)]);
+}
+
+const WAITING_INDEX: &str = "test:calls:waiting:acme.orders.v1.Orders/Create";
+
+async fn waiting_call(redis: &TestRedis, backend: &RedisBackend) -> NewCall {
+    let mut call = sample_call();
+    call.deadline = Ts::try_from(redis_time_micros(redis).await + 60_000_000).unwrap();
+    backend.admit(call.clone()).await.unwrap();
+    let until = Ts::try_from(redis_time_micros(redis).await + 5_000_000).unwrap();
+    backend.wait(&call.call_id, until, None).await.unwrap();
+    call
+}
+
+fn unclaimed_failure(call_id: CallId, next: Next) -> Resolve {
+    Resolve {
+        reason: ResolveReason::Fail {
+            outcome: Outcome {
+                code: OutcomeCode::NoResponders.into(),
+                ..Outcome::default()
+            },
+        },
+        target: ResolveTarget::Unclaimed {
+            call_id,
+            attempt: AttemptNumber::FIRST,
+        },
+        next,
+    }
+}
+
+fn names_of(listed: &[(String, i64)]) -> Vec<String> {
+    let mut names: Vec<String> = listed.iter().map(|(name, _)| name.clone()).collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn a_call_is_in_the_waiting_index_of_its_op_from_its_wait_until_it_leaves_waiting() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let dispatched = waiting_call(&redis, &backend).await;
+    let ended = waiting_call(&redis, &backend).await;
+    let retried = waiting_call(&redis, &backend).await;
+    let cancelled = waiting_call(&redis, &backend).await;
+    let staying = waiting_call(&redis, &backend).await;
+    let waiting = |calls: &[&NewCall]| {
+        let mut ids: Vec<String> = calls.iter().map(|call| call.call_id.to_string()).collect();
+        ids.sort();
+        ids
+    };
+    let all = [&dispatched, &ended, &retried, &cancelled, &staying];
+    assert_eq!(
+        names_of(&scored(&redis, WAITING_INDEX).await),
+        waiting(&all),
+        "every waiting call is in the index of its op"
+    );
+
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&dispatched.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    backend
+        .resolve(unclaimed_failure(ended.call_id, Next::Final))
+        .await
+        .unwrap();
+    let retry_at = Ts::try_from(redis_time_micros(&redis).await + 2_000_000).unwrap();
+    backend
+        .resolve(unclaimed_failure(retried.call_id, Next::RetryAt(retry_at)))
+        .await
+        .unwrap();
+    backend
+        .cancel(
+            CallSelector::CallId(cancelled.call_id),
+            CancelRequest {
+                reason: "no".to_owned(),
+                by: "client".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        names_of(&scored(&redis, WAITING_INDEX).await),
+        waiting(&[&staying]),
+        "a call leaves the index by a dispatch, an end, a retry and a cancel"
+    );
+}
+
+#[tokio::test]
+async fn the_calls_of_an_op_waiting_are_listed_from_their_index_and_one_written_before_it_is_left_to_its_wait_reaper()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let indexed = waiting_call(&redis, &backend).await;
+    let before_the_index = waiting_call(&redis, &backend).await;
+    let filter = CallFilter {
+        op: Some(create()),
+        state: Some(StateFilter::Is(CallState::Waiting)),
+        ..CallFilter::default()
+    };
+    let page = || Page {
+        after: None,
+        limit: NonZeroU32::new(100).unwrap(),
+    };
+    let listed = |listing: Paged<CallSummary>| {
+        let mut ids: Vec<String> = listing
+            .items
+            .iter()
+            .map(|summary| summary.call_id.to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let mut both = vec![
+        indexed.call_id.to_string(),
+        before_the_index.call_id.to_string(),
+    ];
+    both.sort();
+    assert_eq!(
+        listed(backend.calls(filter.clone(), page()).await.unwrap()),
+        both
+    );
+
+    let _: i64 = redis
+        .admin()
+        .await
+        .zrem(WAITING_INDEX, before_the_index.call_id.to_string())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        listed(backend.calls(filter, page()).await.unwrap()),
+        [indexed.call_id.to_string()],
+        "a waiting call with no index entry is not listed"
+    );
+    assert!(
+        scored(&redis, "test:exp:Wait")
+            .await
+            .iter()
+            .any(|(name, _)| *name == before_the_index.call_id.to_string()),
+        "and its Wait entry, which the reaper claims, is still there"
+    );
 }
 
 #[tokio::test]
@@ -1261,10 +1406,7 @@ async fn dispatch_and_claim_publish_on_the_channels_of_the_call_and_its_queue() 
             group: default,
         }
     );
-    for state in [
-        ostrel_backend::types::CallState::Queued,
-        ostrel_backend::types::CallState::Running,
-    ] {
+    for state in [CallState::Queued, CallState::Running] {
         assert_eq!(
             next_event(&mut call_events).await,
             Event::CallChanged {
@@ -1783,7 +1925,7 @@ mod test_clock {
                 .await
                 .unwrap()
                 .map(|record| record.state),
-            Some(ostrel_backend::types::CallState::Queued)
+            Some(CallState::Queued)
         );
         assert!(!key_exists(&redis, "test:claim:claim-1").await);
     }
