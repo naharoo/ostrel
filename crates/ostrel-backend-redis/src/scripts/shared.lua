@@ -23,6 +23,7 @@ local keys = {
   regs = function() return key('regs') end,
   members = function(op) return key('members:' .. op) end,
   expiry = function(kind) return key('exp:' .. kind) end,
+  expiry_held = function(kind) return key('exp:held:' .. kind) end,
   call = function(call_id) return key('call:' .. call_id) end,
   result = function(call_id) return key('call:' .. call_id .. ':result') end,
   calls = function() return key('calls') end,
@@ -688,7 +689,8 @@ local function back_off(call, at)
   local following, retries = call.current_attempt + 1, call.retries + 1
   set_branch_state(call, 'BACKOFF')
   redis.call('HSET', call.key, branch_field(call.branch, 'begun'), digits(call.begun),
-    branch_field(call.branch, 'current_attempt'), digits(following), branch_field(call.branch, 'retries'), digits(retries))
+    branch_field(call.branch, 'current_attempt'), digits(following), branch_field(call.branch, 'retries'), digits(retries),
+    branch_field(call.branch, 'retry_due'), digits(at))
   redis.call('ZREM', keys.expiry('Dispatch'), call.id)
   stop_waiting(call.id, call.op)
   redis.call('ZADD', keys.expiry('RetryDue'), digits(at), branch_id(call))

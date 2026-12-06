@@ -241,6 +241,17 @@ impl StoredBroadcast {
         self.branch(branch).is_some()
     }
 
+    /// Whether the undispatched call, or the branch of a dispatched one, backs off for a retry that is not due
+    /// at `now`.
+    pub(crate) fn retry_is_pending(&mut self, branch: &Branch, now: Ts) -> bool {
+        match &self.phase {
+            Phase::Head(head) => head.retry_is_pending(now),
+            Phase::Dispatched(_) => self
+                .branch_mut(branch)
+                .is_some_and(|stored| stored.retry_is_pending(now)),
+        }
+    }
+
     /// Whether the call has not been dispatched and takes a dispatch of `attempt`.
     pub(crate) fn accepts_dispatch_of(&self, attempt: AttemptNumber) -> bool {
         match &self.phase {

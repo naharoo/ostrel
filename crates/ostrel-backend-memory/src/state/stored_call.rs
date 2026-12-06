@@ -504,6 +504,11 @@ impl StoredCall {
         }
     }
 
+    /// Whether the call backs off for a retry that is not due at `now`.
+    pub(crate) fn retry_is_pending(&self, now: Ts) -> bool {
+        self.branch.state == CallState::Backoff && self.retry_due.is_some_and(|due| due > now)
+    }
+
     /// Whether a dispatch of `attempt` applies: to a call that is `ADMITTED` or `WAITING`, or to one in `BACKOFF`
     /// whose current attempt it is.
     pub(crate) fn accepts_dispatch_of(&self, attempt: AttemptNumber) -> bool {

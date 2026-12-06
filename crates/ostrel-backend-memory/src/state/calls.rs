@@ -286,6 +286,32 @@ impl CallsState {
         count(dropped)
     }
 
+    /// Whether a dispatch is stale for Backend time alone: the call is at or past its deadline, which only the
+    /// deadline handling decides, or the retry the dispatched branch waits for is not due yet.
+    pub(crate) fn dispatch_is_untimely(
+        &mut self,
+        call_id: &CallId,
+        spec: &DispatchSpec,
+        now: Ts,
+    ) -> bool {
+        let Some(stored) = self.calls.get_mut(call_id) else {
+            return false;
+        };
+        if now >= stored.admitted().deadline {
+            return true;
+        }
+        let branch = match &spec.target {
+            Target::Group { branch, .. } => branch.clone(),
+            Target::Broadcast { .. } | Target::Unassigned { .. } => Branch::Unicast,
+        };
+        match stored {
+            Stored::Unicast(_) => stored
+                .engine_mut(&branch)
+                .is_some_and(|engine| engine.retry_is_pending(now)),
+            Stored::Broadcast(broadcast) => broadcast.retry_is_pending(&branch, now),
+        }
+    }
+
     /// Moves an `ADMITTED` or `WAITING` call, or a `BACKOFF` call whose current attempt is the dispatched one, to
     /// `QUEUED` at the dispatched attempt and returns the invocation to enqueue; a Broadcast is given one
     /// invocation per branch, and a branch in `BACKOFF` its next attempt's. Any other call is stale.

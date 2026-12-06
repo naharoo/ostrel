@@ -16,6 +16,9 @@ impl State {
         spec: &DispatchSpec,
         now: Ts,
     ) -> Result<Transition, QueueCallError> {
+        if self.calls.dispatch_is_untimely(call_id, spec, now) {
+            return Ok(Transition::Stale);
+        }
         let before = self.calls.observe(call_id);
         let Some(invocations) = self.calls.queue(call_id, spec)? else {
             return Ok(Transition::Stale);

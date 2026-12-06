@@ -270,12 +270,59 @@ fn acking_removes_only_the_given_entries() {
     let kept = node_lease(NodeId::generate());
     expiry.schedule(acked.clone(), ts(10));
     expiry.schedule(kept.clone(), ts(10));
+    expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
 
     expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(acked.id()));
 
     assert_eq!(
-        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40))),
+        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(40), batch(5), ts(70))),
         subjects(&[kept])
+    );
+}
+
+#[test]
+fn an_entry_nobody_claimed_is_not_removed_by_an_ack() {
+    let mut expiry = ExpiryState::default();
+    let entry = node_lease(NodeId::generate());
+    expiry.schedule(entry.clone(), ts(10));
+
+    expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
+
+    assert_eq!(
+        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40))),
+        subjects(&[entry])
+    );
+}
+
+#[test]
+fn an_entry_scheduled_again_after_its_claim_is_not_removed_by_an_ack() {
+    let mut expiry = ExpiryState::default();
+    let entry = node_lease(NodeId::generate());
+    expiry.schedule(entry.clone(), ts(10));
+    expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    expiry.schedule(entry.clone(), ts(20));
+
+    expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
+
+    assert_eq!(
+        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(20), batch(5), ts(50))),
+        subjects(&[entry])
+    );
+}
+
+#[test]
+fn an_entry_brought_forward_after_its_claim_is_not_removed_by_an_ack() {
+    let mut expiry = ExpiryState::default();
+    let entry = node_lease(NodeId::generate());
+    expiry.schedule(entry.clone(), ts(10));
+    expiry.claim(ExpiryKind::NodeLease, ts(10), batch(5), ts(40));
+    expiry.bring_forward(ExpiryKind::NodeLease, entry.id(), ts(15));
+
+    expiry.ack(ExpiryKind::NodeLease, std::slice::from_ref(entry.id()));
+
+    assert_eq!(
+        subjects(&expiry.claim(ExpiryKind::NodeLease, ts(15), batch(5), ts(50))),
+        subjects(&[entry])
     );
 }
 
