@@ -248,6 +248,7 @@ async fn the_queue_expiry_never_falls_before_the_wait_of_the_call_ends() {
     let admitted_at = fixture.admitted.admitted_at;
     let admitted_later = AdmittedCall {
         effective_wait_for_responder: Duration::from_secs(60),
+        effective_timeout: Duration::from_secs(3_600),
         deadline: Ts::try_from(admitted_at.unix_micros() + 3_600_000_000)
             .expect("the test instant is valid"),
         ..fixture.admitted.clone()

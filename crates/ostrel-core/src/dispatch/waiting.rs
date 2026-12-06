@@ -29,13 +29,19 @@ fn first_page() -> Page {
 }
 
 impl Dispatcher<'_> {
-    /// What a call does when its op has no group it can go to: it ends its attempt `NO_RESPONDERS` where its
-    /// wait is over or it never waits, waits queued for any group it is allowed to go to where it is delivered
+    /// What a call does when its op has no group it can go to: a call that already waits goes on waiting, as only
+    /// the end of its wait, which the Backend checks against its own time, ends it; otherwise it ends its attempt
+    /// `NO_RESPONDERS` where its wait is over or it never waits, waits queued for any group it is allowed to go to where it is delivered
     /// at least once, and else waits for a responder until the end of its wait.
     pub(super) async fn no_group_usable(
         &self,
         call: &DispatchableCall,
     ) -> Result<Dispatched, DispatchError> {
+        if call.is_waiting() {
+            return Ok(Dispatched::Waiting {
+                until: call.wait_until(),
+            });
+        }
         let now = self.backend_now(call)?;
         if !call.waits() || now >= call.wait_until() {
             return self.fail(call, PreClaimOutcome::NoResponders).await;

@@ -1,6 +1,6 @@
 //! A call as the dispatch needs it, whichever way the dispatch was reached.
 
-use ostrel_backend::types::{CallRecord, SessionId, UnsupportedFeature, pinned_group};
+use ostrel_backend::types::{CallRecord, CallState, SessionId, UnsupportedFeature, pinned_group};
 use ostrel_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupNameError, OpId, OpIdError, Ts,
 };
@@ -10,7 +10,6 @@ use std::time::Duration;
 use super::group_selection::{GroupSelection, GroupSelectionError};
 use super::op_of;
 use crate::admission::AdmittedCall;
-use crate::node_clock::instant_after;
 
 /// A call whose attempt can be dispatched now: unicast. Its first attempt may wait for a responder until
 /// `wait_until`; a retry never waits, the wait being over.
@@ -23,6 +22,7 @@ pub struct DispatchableCall {
     wait_until: Ts,
     deadline: Ts,
     waits: bool,
+    already_waiting: bool,
     avoid_session: Option<SessionId>,
     retries_allowed: bool,
 }
@@ -69,9 +69,9 @@ impl DispatchableCall {
     /// ends at the admission.
     pub fn admitted(call: &AdmittedCall) -> Result<Self, NotDispatchable> {
         let wait_until = wait_end(
-            call.admitted_at,
-            call.effective_wait_for_responder,
             call.deadline,
+            call.effective_timeout,
+            call.effective_wait_for_responder,
         );
         Ok(Self {
             call_id: call.call_id,
@@ -81,6 +81,7 @@ impl DispatchableCall {
             wait_until,
             deadline: call.deadline,
             waits: !call.effective_wait_for_responder.is_zero(),
+            already_waiting: false,
             avoid_session: None,
             retries_allowed: call.effective_max_attempts > 1,
         })
@@ -143,18 +144,26 @@ impl DispatchableCall {
             });
         let wait = Duration::from_millis(snapshot.wait_for_responder_ms);
         let first_attempt = branch.current_attempt == AttemptNumber::FIRST;
+        let already_waiting = record.state == CallState::Waiting;
         Ok(Self {
             call_id,
             op,
             selection,
             attempt: branch.current_attempt,
             wait_until: if first_attempt {
-                wait_end(record.admitted_at, wait, record.deadline)
+                record
+                    .wait_until
+                    .filter(|_kept| already_waiting)
+                    .unwrap_or_else(|| {
+                        let timeout = Duration::from_millis(snapshot.timeout_ms);
+                        wait_end(record.deadline, timeout, wait)
+                    })
             } else {
                 record.admitted_at
             },
             deadline: record.deadline,
             waits: first_attempt && !wait.is_zero(),
+            already_waiting,
             avoid_session,
             retries_allowed: snapshot
                 .retry
@@ -195,6 +204,12 @@ impl DispatchableCall {
         self.waits
     }
 
+    /// Whether the call's record is `WAITING`, so that only the end of its wait, which the Backend checks against
+    /// its own time, ends it.
+    pub fn is_waiting(&self) -> bool {
+        self.already_waiting
+    }
+
     /// The instant from which only the deadline handling decides what becomes of the call.
     pub fn deadline(&self) -> Ts {
         self.deadline
@@ -206,9 +221,15 @@ impl DispatchableCall {
     }
 }
 
-/// The earlier of the end of the wait and the deadline.
-fn wait_end(admitted_at: Ts, wait: Duration, deadline: Ts) -> Ts {
-    instant_after(admitted_at, wait).map_or(deadline, |end| end.min(deadline))
+/// The earlier of the end of the wait and the deadline, both counted from the instant the deadline is counted
+/// from: the call's timeout before the deadline.
+fn wait_end(deadline: Ts, timeout: Duration, wait: Duration) -> Ts {
+    let wait_left_of_timeout = timeout.saturating_sub(wait);
+    let end = i64::try_from(wait_left_of_timeout.as_micros())
+        .ok()
+        .and_then(|micros| deadline.unix_micros().checked_sub(micros))
+        .and_then(|micros| Ts::try_from(micros).ok());
+    end.unwrap_or(deadline)
 }
 
 #[cfg(test)]
