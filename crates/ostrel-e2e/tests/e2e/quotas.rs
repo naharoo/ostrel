@@ -701,3 +701,47 @@ async fn a_local_concurrency_quota_holds_each_node_to_its_share_and_no_more() ->
     assert_eq!(second_after, ok());
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_concurrency_quota_refuses_a_nodes_third_call_while_the_cluster_limit_has_room()
+-> Test {
+    let cluster = cluster_with(quota_options(
+        2,
+        &local_slots_quota("move-slots", MOVE, 4),
+        ConfigOptions::default(),
+    ))
+    .await?;
+    let mut responder = cluster.responder(0, "warehouse", 8)?;
+    let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
+    cluster.until_serving(&first).await?;
+    let held = Behaviour::Gate("held".to_owned());
+    let mut holding = Vec::new();
+    for number in 0..2 {
+        let order = held.order_id(&format!("held-{number}"));
+        holding.push(
+            accepted(
+                &first,
+                move_call(&held, &format!("held-{number}"), CALL_TIMEOUT)?,
+            )
+            .await?,
+        );
+        responder
+            .event("the call starting", &format!("started {order}"), GRACE)
+            .await?;
+    }
+
+    let third_on_the_same_node = ended(&first, moved("third")?, WHOLE).await?;
+    let first_on_the_other_node = ended(&second, moved("other-node")?, WHOLE).await?;
+    responder.release("held").await?;
+    for handle in holding {
+        bounded("a held call ending", GRACE, handle.result()).await?;
+    }
+
+    assert_eq!(
+        third_on_the_same_node,
+        throttled(Wait::Zero),
+        "the node's share is two, though two of the cluster's four are free"
+    );
+    assert_eq!(first_on_the_other_node, ok());
+    Ok(())
+}
