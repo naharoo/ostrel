@@ -14,7 +14,7 @@ use super::*;
 use crate::node_clock::NodeClock;
 use crate::quotas::applied::AppliedQuota;
 use crate::quotas::definition::{Enforcement, QuotaTerms};
-use crate::test_backend::{AdmitReply, FailingMethod, FakeBackend, FakeCall};
+use crate::test_backend::{AdmitGate, AdmitReply, FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{CallSettings, backend_clock, local_clock, new_call};
 
 const SECOND: i64 = 1_000_000;
@@ -55,7 +55,7 @@ fn refusal(quota: &str, retry_after: Duration) -> Refusal {
 }
 
 #[test]
-fn a_nodes_share_of_a_rate_quota_divides_the_rate_and_rounds_the_burst_up() {
+fn a_nodes_share_of_a_rate_quota_divides_the_rate_and_the_burst_rounded_down_to_at_least_one() {
     let rate = |rate_per_second, burst| QuotaTerms::Rate {
         rate_per_second,
         burst,
@@ -66,15 +66,23 @@ fn a_nodes_share_of_a_rate_quota_divides_the_rate_and_rounds_the_burst_up() {
             share(&rate(10.0, 20), nodes(1)),
             share(&rate(10.0, 20), nodes(4)),
             share(&rate(10.0, 5), nodes(4)),
+            share(&rate(10.0, 3), nodes(10)),
+            share(&rate(10.0, 10), nodes(10)),
+            share(&rate(10.0, 11), nodes(10)),
+            share(&rate(10.0, 19), nodes(10)),
             share(&rate(10.0, 1), nodes(3)),
             share(&rate(10.0, 8), nodes(3)),
         ],
         [
             rate(10.0, 20),
             rate(2.5, 5),
-            rate(2.5, 2),
+            rate(2.5, 1),
+            rate(1.0, 1),
+            rate(1.0, 1),
+            rate(1.0, 1),
+            rate(1.0, 1),
             rate(10.0 / 3.0, 1),
-            rate(10.0 / 3.0, 3),
+            rate(10.0 / 3.0, 2),
         ]
     );
 }
@@ -761,4 +769,200 @@ async fn what_core_sends_the_backend_is_the_call_as_it_was_given() {
         .unwrap();
 
     assert_eq!(node.backend.admitted()[0].0.quotas, vec![sent]);
+}
+
+fn held_admit(then: AdmitReply) -> (Arc<AdmitGate>, AdmitReply) {
+    let gate = Arc::new(AdmitGate::default());
+    let reply = AdmitReply::Held {
+        gate: Arc::clone(&gate),
+        then: Box::new(then),
+    };
+    (gate, reply)
+}
+
+#[tokio::test]
+async fn a_slot_reserved_by_a_call_whose_admission_is_in_flight_is_not_free_for_another_call() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let (gate, held) = held_admit(AdmitReply::Apply);
+    node.backend.script_admits([held]);
+
+    let (first, second) = tokio::join!(admit(&node, &quotas), async {
+        gate.entered().await;
+        let second = admit(&node, &quotas).await;
+        gate.release();
+        second
+    });
+
+    assert_eq!(
+        throttle_of(&second),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+    assert!(admitted(&first), "{first:?}");
+    assert_eq!(node.backend.admitted().len(), 1);
+}
+
+#[tokio::test]
+async fn the_slot_of_a_call_whose_admission_settled_is_pruned_once_its_record_is_gone() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let (gate, held) = held_admit(AdmitReply::Apply);
+    node.backend.script_admits([held]);
+    let (first, during) = tokio::join!(admit(&node, &quotas), async {
+        gate.entered().await;
+        let during = admit(&node, &quotas).await;
+        gate.release();
+        during
+    });
+    let Ok(Admission::Admitted { call_id, .. }) = first else {
+        panic!("the first call is admitted: {first:?}");
+    };
+    node.backend.lose_record(call_id);
+
+    let after = admit(&node, &quotas).await;
+
+    assert_eq!(
+        throttle_of(&during),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+    assert!(admitted(&after), "{after:?}");
+}
+
+#[tokio::test]
+async fn a_call_resent_after_an_answer_that_was_lost_takes_its_local_rate_once() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_rate("per-tenant", "acme", 10.0, 2)];
+    let call = a_call(&node);
+    node.backend
+        .script_admits([AdmitReply::Ambiguous { executed: true }]);
+
+    let lost = node
+        .quotas
+        .admit(&node.backend, &node.clock, &quotas, call.clone())
+        .await;
+    let resent = node
+        .quotas
+        .admit(&node.backend, &node.clock, &quotas, call.clone())
+        .await;
+    let other = admit(&node, &quotas).await;
+    let one_too_many = admit(&node, &quotas).await;
+
+    assert!(
+        matches!(lost, Err(BackendError::Ambiguous { .. })),
+        "{lost:?}"
+    );
+    assert_eq!(
+        resent.unwrap(),
+        Admission::Admitted {
+            call_id: call.call_id,
+            made: Made::Replay
+        }
+    );
+    assert!(admitted(&other), "{other:?}");
+    assert_eq!(
+        throttle_of(&one_too_many),
+        Some(throttled("per-tenant", Duration::from_millis(100))),
+        "the resent call and the other one spent the burst of two"
+    );
+}
+
+#[tokio::test]
+async fn a_call_the_backend_throttles_gives_back_its_rate_though_another_call_took_rate_after_it() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_rate("per-tenant", "acme", 10.0, 2)];
+    let (gate, held) = held_admit(AdmitReply::Answer(Admission::Throttled {
+        quota: "exact-rate".to_owned(),
+        retry_after: Duration::from_secs(3),
+    }));
+    node.backend.script_admits([held]);
+
+    let (throttled_by_the_backend, between) = tokio::join!(admit(&node, &quotas), async {
+        gate.entered().await;
+        let between = admit(&node, &quotas).await;
+        gate.release();
+        between
+    });
+    let next = admit(&node, &quotas).await;
+    let one_too_many = admit(&node, &quotas).await;
+
+    assert_eq!(
+        throttle_of(&throttled_by_the_backend),
+        Some(throttled("exact-rate", Duration::from_secs(3)))
+    );
+    assert!(admitted(&between), "{between:?}");
+    assert!(admitted(&next), "the throttled call's rate was given back");
+    assert_eq!(
+        throttle_of(&one_too_many),
+        Some(throttled("per-tenant", Duration::from_millis(100)))
+    );
+}
+
+#[derive(Debug)]
+struct SteppedClock(std::sync::Mutex<Ts>);
+
+impl SteppedClock {
+    fn set(&self, to: Ts) {
+        *self.0.lock().unwrap() = to;
+    }
+}
+
+impl Clock for SteppedClock {
+    fn now(&self) -> Ts {
+        *self.0.lock().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_node_count_read_in_the_future_of_the_local_clock_is_stale() {
+    let backend = FakeBackend::new(backend_clock());
+    join(&backend).await;
+    let stepped = Arc::new(SteppedClock(std::sync::Mutex::new(at(1_000 * SECOND))));
+    let clock = NodeClock::sync(Arc::clone(&stepped) as Arc<dyn Clock>, &backend)
+        .await
+        .unwrap();
+    let quotas = LocalQuotas::default();
+    let slots = [local_rate("per-tenant", "acme", 100.0, 100)];
+    let call = |clock: &NodeClock| new_call(CallSettings::default(), clock.backend_now().unwrap());
+    quotas
+        .admit(&backend, &clock, &slots, call(&clock))
+        .await
+        .unwrap();
+    let reads = |backend: &FakeBackend| {
+        backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Nodes))
+            .count()
+    };
+    let first = reads(&backend);
+    stepped.set(at(1_000 * SECOND - 1));
+
+    quotas
+        .admit(&backend, &clock, &slots, call(&clock))
+        .await
+        .unwrap();
+
+    assert_eq!((first, reads(&backend)), (1, 1));
+}
+
+#[tokio::test]
+async fn a_share_that_cannot_be_enforced_is_invalid_and_consumes_nothing() {
+    let node = node_of_a_cluster_of(1000).await;
+    let quotas = [
+        local_slots("per-client", "orders-app", 1),
+        local_rate("per-tenant", "acme", 0.00002, 1),
+    ];
+
+    let answer = admit(&node, &quotas).await;
+    let after = admit(&node, &[local_slots("per-client", "orders-app", 1)]).await;
+
+    let Err(BackendError::Invalid { detail }) = answer else {
+        panic!("a share that cannot be enforced is invalid: {answer:?}");
+    };
+    assert_eq!(
+        detail,
+        "the share of quota `per-tenant` cannot be enforced: a burst at this rate spans more than a year"
+    );
+    assert!(admitted(&after), "{after:?}");
+    assert_eq!(node.backend.admitted().len(), 1);
 }
