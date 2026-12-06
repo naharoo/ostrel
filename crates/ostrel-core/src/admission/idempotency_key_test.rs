@@ -313,6 +313,32 @@ fn a_key_prints_so_a_control_character_is_refused_and_a_space_or_a_letter_of_any
 }
 
 #[test]
+fn a_key_with_a_bidirectional_control_or_a_line_or_paragraph_separator_is_refused() {
+    for refused in [
+        "a\u{2028}b",
+        "a\u{2029}b",
+        "a\u{200e}b",
+        "a\u{200f}b",
+        "a\u{202a}b",
+        "a\u{202b}b",
+        "a\u{202c}b",
+        "a\u{202d}b",
+        "a\u{202e}b",
+        "a\u{2066}b",
+        "a\u{2067}b",
+        "a\u{2068}b",
+        "a\u{2069}b",
+        "a\u{061c}b",
+    ] {
+        assert_eq!(
+            IdempotencyKey::parse(refused),
+            Err(KeyError::NotPrintable),
+            "{refused:?}"
+        );
+    }
+}
+
+#[test]
 fn a_key_that_is_written_wrongly_is_refused_by_a_field_source_too() {
     let too_long = "k".repeat(257);
 
