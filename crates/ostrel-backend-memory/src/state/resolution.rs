@@ -91,11 +91,10 @@ impl State {
                 .calls
                 .get_mut(&call_id, now)
                 .and_then(|stored| stored.fail_unclaimed(attempt, &outcome, &next, now)),
-            Resolution::FailBranch(call_id, branch, attempt, outcome, next) => {
-                self.calls.get_mut(&call_id, now).and_then(|stored| {
-                    stored.fail_branch(&branch, attempt, &outcome, &next, now)
-                })
-            }
+            Resolution::FailBranch(call_id, branch, attempt, outcome, next) => self
+                .calls
+                .get_mut(&call_id, now)
+                .and_then(|stored| stored.fail_branch(&branch, attempt, &outcome, &next, now)),
             Resolution::EndAttempt(attempt_ref, end, next) => self
                 .calls
                 .get_mut(&attempt_ref.call_id, now)

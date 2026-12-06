@@ -5030,7 +5030,10 @@ async fn the_fake_does_not_dispatch_a_retry_before_its_time_even_while_a_claim_h
     clock
         .set(Ts::try_from(retry_at.unix_micros() - 1).unwrap())
         .unwrap();
-    let early = backend.dispatch(&call.call_id, second.clone()).await.unwrap();
+    let early = backend
+        .dispatch(&call.call_id, second.clone())
+        .await
+        .unwrap();
     clock.set(retry_at).unwrap();
     backend
         .claim_expired(ExpiryKind::RetryDue, 10, Duration::from_secs(30))
@@ -5057,7 +5060,11 @@ async fn the_fake_leaves_an_entry_moved_after_its_claim_when_it_is_acknowledged(
         .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
         .await
         .unwrap();
-    backend.set_expiry_due(ExpiryKind::Dispatch, &subject, Ts::try_from(due_at.unix_micros() + 5).unwrap());
+    backend.set_expiry_due(
+        ExpiryKind::Dispatch,
+        &subject,
+        Ts::try_from(due_at.unix_micros() + 5).unwrap(),
+    );
 
     backend
         .ack_expired(ExpiryKind::Dispatch, std::slice::from_ref(&id))

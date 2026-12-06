@@ -31,8 +31,8 @@ use super::{
 use crate::types::{
     Admission, AttemptPhase, AttemptResult, BranchRecord, CallRecord, CallState, CancelResult,
     Channel, CollectRule, Completion, DecidedOutcome, DedupRecordState, DispatchSpec, Event,
-    EventStream, ExpiryKind, ExpirySubject, Invocation, Made, NewCall, Next, Registration, Resolve,
-    ResolveTarget, Target, Transition,
+    EventStream, ExpiryKind, ExpirySubject, Invocation, Made, NewCall, Next, Registration, Target,
+    Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -217,10 +217,7 @@ async fn start_call_until<B: Backend>(
         responders.push(((*name).to_owned(), responder));
     }
     let dispatched = backend
-        .dispatch(
-            &call.call_id,
-            broadcast_to(names, Some(rule), queue_until),
-        )
+        .dispatch(&call.call_id, broadcast_to(names, Some(rule), queue_until))
         .await?;
     assert!(
         matches!(dispatched, Transition::Applied(_)),
@@ -1917,11 +1914,11 @@ pub async fn f180_a_branch_still_running_when_the_collect_is_decided_is_decided_
     fixture.clock().set(queue_until)?;
     for name in ["eu", "us"] {
         let ended = backend
-            .resolve(super::retrying::queue_expired(
+            .resolve(queue_expired(
                 &AttemptRef {
                     call_id: id,
                     branch: branch_of_group(name),
-                    attempt: super::retrying::number(1),
+                    attempt: number(1),
                 },
                 OutcomeCode::NoResponders,
                 Next::Final,

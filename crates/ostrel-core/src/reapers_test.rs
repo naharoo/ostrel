@@ -233,7 +233,10 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
 #[tokio::test(start_paused = true)]
 async fn a_pass_leaves_the_entries_it_has_no_time_left_to_handle_to_be_claimed_again() {
     let node = Node::admitted(OUTLIVES_THE_LEASE).await;
-    let other = new_call(OUTLIVES_THE_LEASE, Ts::try_from(node.fixture.backend.now_micros()).expect("the test instant is valid"));
+    let other = new_call(
+        OUTLIVES_THE_LEASE,
+        Ts::try_from(node.fixture.backend.now_micros()).expect("the test instant is valid"),
+    );
     let other_id = other.call_id;
     node.fixture
         .backend
@@ -269,7 +272,10 @@ async fn a_pass_leaves_the_entries_it_has_no_time_left_to_handle_to_be_claimed_a
     );
     let states = [node.fixture.call_id, other_id].map(|id| node.fixture.backend.state_of(&id));
     assert_eq!(
-        states.iter().filter(|state| **state == Some(CallState::Admitted)).count(),
+        states
+            .iter()
+            .filter(|state| **state == Some(CallState::Admitted))
+            .count(),
         1,
         "the entry handled is dispatched or ended, the one left is untouched"
     );

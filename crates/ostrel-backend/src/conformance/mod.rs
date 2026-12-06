@@ -220,12 +220,12 @@ pub use notifications::{
     f204_a_dropped_subscription_leaves_the_other_subscriptions_of_its_channels_delivering,
 };
 pub use progress::{
-    f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_after_its_claim,
     f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
     f44_progress_of_an_ended_attempt_is_gone, f105_only_progress_reports_rearm_the_progress_entry,
     f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
     f200_only_the_session_that_holds_the_registration_an_attempt_was_claimed_through_may_renew_or_rehome_it,
     f202_a_session_whose_registration_lease_lapsed_no_longer_holds_an_attempt_claimed_through_it,
+    f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_after_its_claim,
 };
 pub use quotas::{
     f18_a_rate_quota_admits_exactly_its_burst_under_50_parallel_admits,
@@ -275,9 +275,6 @@ pub use invocation_fields::{
     f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
 };
 pub use retrying::{
-    f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim,
-    f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due,
-    f212_a_dispatch_at_or_after_the_deadline_is_stale,
     f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_second,
     f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_one_reaper_dispatches_the_next,
     f38_a_redelivery_returns_the_call_to_the_queue_of_its_group_as_the_next_attempt,
@@ -286,6 +283,9 @@ pub use retrying::{
     f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call,
     f90_a_redelivered_invocation_stays_claimable_until_the_deadline,
     f104_redeliveries_do_not_consume_max_attempts,
+    f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim,
+    f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due,
+    f212_a_dispatch_at_or_after_the_deadline_is_stale,
 };
 pub use stale_continuations::f190_a_continuation_decided_on_a_stale_read_ends_the_attempt_alone;
 pub use superseding::{
@@ -301,9 +301,6 @@ pub use superseding::{
     f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_and_changes_nothing,
 };
 pub use unclaimed_failures::{
-    f213_two_failures_of_one_unclaimed_attempt_of_a_branch_apply_once,
-    f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale,
-    f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale,
     f191_two_failures_of_one_unclaimed_attempt_apply_once,
     f192_a_failure_at_or_after_the_deadline_is_stale,
     f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
@@ -312,6 +309,9 @@ pub use unclaimed_failures::{
     f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state,
     f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatches_it_again,
     f205_the_retries_a_broadcast_spent_finding_a_group_count_against_every_branch,
+    f213_two_failures_of_one_unclaimed_attempt_of_a_branch_apply_once,
+    f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale,
+    f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale,
 };
 
 use crate::{BackendError, BoxError, ManualClockError};

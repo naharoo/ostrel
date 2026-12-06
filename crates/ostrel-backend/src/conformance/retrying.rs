@@ -1242,7 +1242,13 @@ pub async fn f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_create
     ));
 
     backend
-        .ack_expired(ExpiryKind::RetryDue, &[claimed[0].id().clone()])
+        .ack_expired(
+            ExpiryKind::RetryDue,
+            &claimed
+                .iter()
+                .map(|entry| entry.id().clone())
+                .collect::<Vec<_>>(),
+        )
         .await?;
 
     assert_eq!(
@@ -1365,7 +1371,10 @@ pub async fn f212_a_dispatch_at_or_after_the_deadline_is_stale<F: BackendFactory
             backend
                 .dispatch(
                     &call.call_id,
-                    dispatch_to(&group(GROUP), later(call.deadline, Duration::from_secs(3600)))
+                    dispatch_to(
+                        &group(GROUP),
+                        later(call.deadline, Duration::from_secs(3600))
+                    )
                 )
                 .await?,
             Transition::Applied(_)
@@ -1393,7 +1402,10 @@ pub async fn f212_a_dispatch_at_or_after_the_deadline_is_stale<F: BackendFactory
                 &call.call_id,
                 DispatchSpec {
                     attempt: number(2),
-                    ..dispatch_to(&group(GROUP), later(call.deadline, Duration::from_secs(3600)))
+                    ..dispatch_to(
+                        &group(GROUP),
+                        later(call.deadline, Duration::from_secs(3600))
+                    )
                 }
             )
             .await?,

@@ -72,7 +72,11 @@ impl ExpiryState {
     pub(crate) fn ack(&mut self, kind: ExpiryKind, ids: &[ExpiryId]) {
         if let Some(index) = self.indexes.get_mut(&kind) {
             for id in ids {
-                if index.entries.get(id).is_some_and(|scheduled| scheduled.claimed) {
+                if index
+                    .entries
+                    .get(id)
+                    .is_some_and(|scheduled| scheduled.claimed)
+                {
                     index.remove(id);
                 }
             }

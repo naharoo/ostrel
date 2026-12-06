@@ -1351,10 +1351,10 @@ async fn claim_drops_an_invocation_whose_call_has_moved_on() {
 async fn the_deadline_of_a_queued_call_deletes_its_invocation_and_moves_it_to_the_completed_calls()
 {
     let redis = TestRedis::start().await;
-    let clock = std::sync::Arc::new(ostrel_backend::ManualClock::new(
+    let clock = Arc::new(ostrel_backend::ManualClock::new(
         Ts::try_from(5_000_000).unwrap(),
     ));
-    let backend = RedisBackend::connect_with_clock(redis.settings(PREFIX), std::sync::Arc::clone(&clock))
+    let backend = RedisBackend::connect_with_clock(redis.settings(PREFIX), Arc::clone(&clock))
         .await
         .unwrap();
     let call = sample_call_of_a_past_deadline();

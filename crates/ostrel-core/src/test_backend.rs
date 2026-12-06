@@ -1372,7 +1372,12 @@ impl FakeBackend {
     /// Whether a dispatch is stale for Backend time alone: the call is at or past its deadline, or the retry the
     /// dispatched branch waits for is not due yet. A claim moves a retry's entry, so the time it was due before
     /// the claim is the retry's.
-    fn dispatch_is_untimely(&self, state: &FakeState, call_id: CallId, spec: &DispatchSpec) -> bool {
+    fn dispatch_is_untimely(
+        &self,
+        state: &FakeState,
+        call_id: CallId,
+        spec: &DispatchSpec,
+    ) -> bool {
         let now = self.clock.now();
         let Some(stored) = state.admitted.get(&call_id) else {
             return false;
@@ -2441,26 +2446,38 @@ struct NamedBranch {
 }
 
 fn branch_ended_unclaimed(state: &FakeState, resolve: &Resolve) -> Option<NamedBranch> {
-    let (call_id, group, queued_attempt, failed_attempt, outcome) = match (&resolve.reason, &resolve.target)
-    {
-        (
-            ResolveReason::QueueExpired { outcome },
-            ResolveTarget::Attempt(AttemptRef {
-                call_id,
-                branch: Branch::Group(group),
-                attempt,
-            }),
-        ) => (*call_id, group.clone(), Some(*attempt), None, outcome.clone()),
-        (
-            ResolveReason::Fail { outcome },
-            ResolveTarget::Branch {
-                call_id,
-                branch: Branch::Group(group),
-                attempt,
-            },
-        ) => (*call_id, group.clone(), None, Some(*attempt), outcome.clone()),
-        _ => return None,
-    };
+    let (call_id, group, queued_attempt, failed_attempt, outcome) =
+        match (&resolve.reason, &resolve.target) {
+            (
+                ResolveReason::QueueExpired { outcome },
+                ResolveTarget::Attempt(AttemptRef {
+                    call_id,
+                    branch: Branch::Group(group),
+                    attempt,
+                }),
+            ) => (
+                *call_id,
+                group.clone(),
+                Some(*attempt),
+                None,
+                outcome.clone(),
+            ),
+            (
+                ResolveReason::Fail { outcome },
+                ResolveTarget::Branch {
+                    call_id,
+                    branch: Branch::Group(group),
+                    attempt,
+                },
+            ) => (
+                *call_id,
+                group.clone(),
+                None,
+                Some(*attempt),
+                outcome.clone(),
+            ),
+            _ => return None,
+        };
     state
         .admitted
         .get(&call_id)

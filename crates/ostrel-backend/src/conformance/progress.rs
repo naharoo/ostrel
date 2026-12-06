@@ -630,7 +630,13 @@ pub async fn f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_a
         .progress(&[report(claimed_on(&attempt, running.responder.node_id), 40)])
         .await?;
     backend
-        .ack_expired(ExpiryKind::Progress, &[claimed[0].id().clone()])
+        .ack_expired(
+            ExpiryKind::Progress,
+            &claimed
+                .iter()
+                .map(|entry| entry.id().clone())
+                .collect::<Vec<_>>(),
+        )
         .await?;
 
     assert_eq!(

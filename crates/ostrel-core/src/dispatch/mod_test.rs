@@ -400,9 +400,11 @@ async fn the_watchdog_leaves_a_call_at_or_past_its_deadline_to_the_deadline_hand
             .backend
             .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
         let entry = expired(&fixture);
-        let passed = micros_between(fixture.admitted.admitted_at, fixture.admitted.deadline)
-            + past_deadline;
-        local.advance(passed).expect("the test clock stays in range");
+        let passed =
+            micros_between(fixture.admitted.admitted_at, fixture.admitted.deadline) + past_deadline;
+        local
+            .advance(passed)
+            .expect("the test clock stays in range");
         backend_time
             .advance(passed)
             .expect("the test clock stays in range");
