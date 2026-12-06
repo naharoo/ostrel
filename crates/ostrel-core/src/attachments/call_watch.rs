@@ -1,5 +1,7 @@
 //! A party waiting on a call is woken when the call changes, instead of at its next poll.
 
+use std::time::Duration;
+
 use ostrel_backend::Backend;
 use ostrel_backend::types::{Channel, Event, EventStream};
 use ostrel_proto::identifiers::CallId;
@@ -13,16 +15,29 @@ pub struct CallWatch {
 }
 
 impl CallWatch {
-    /// Subscribes to the call's channel. Open it before the first read of the call, so a change between the
-    /// read and the subscription cannot be missed.
+    /// How long a party waits for the Backend to subscribe it before it polls instead: a hint is never worth a
+    /// stalled call.
+    pub const OPEN_BOUND: Duration = Duration::from_millis(250);
+
+    /// Subscribes to the call's channel, for at most [`Self::OPEN_BOUND`]. Open it before the first read of the
+    /// call, so a change between the read and the subscription cannot be missed.
     pub async fn open(backend: &dyn Backend, call_id: CallId) -> Self {
-        let events = backend
-            .subscribe(&[Channel::Call(call_id)])
-            .await
-            .inspect_err(|error| {
+        let subscribed = tokio::time::timeout(
+            Self::OPEN_BOUND,
+            backend.subscribe(&[Channel::Call(call_id)]),
+        )
+        .await;
+        let events = match subscribed {
+            Ok(Ok(events)) => Some(events),
+            Ok(Err(error)) => {
                 tracing::debug!(%error, %call_id, "no notifications for a call a party waits on; it polls");
-            })
-            .ok();
+                None
+            }
+            Err(_elapsed) => {
+                tracing::debug!(%call_id, "the Backend did not subscribe a party in time; it polls");
+                None
+            }
+        };
         Self { call_id, events }
     }
 

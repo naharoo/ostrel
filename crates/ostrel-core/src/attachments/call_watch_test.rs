@@ -123,9 +123,36 @@ async fn a_subscription_that_never_answers_leaves_a_watch_that_polls_instead_of_
     let call_id = CallId::generate();
     let _held = backend.hold_next_subscribe();
 
+    let started = tokio::time::Instant::now();
+
     let mut watch = tokio::time::timeout(BOUND, CallWatch::open(&backend, call_id))
         .await
         .expect("a watch that cannot be opened in time is given up, not waited for");
 
+    assert_eq!(started.elapsed(), CallWatch::OPEN_BOUND);
+
     assert!(is_pending(&mut watch).await, "an unwatched call only polls");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_answered_just_inside_the_bound_is_a_watch_that_resolves() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let gate = backend.hold_next_subscribe();
+    let opening = CallWatch::open(&backend, call_id);
+    let mut opening = std::pin::pin!(opening);
+    tokio::select! {
+        biased;
+        _ = &mut opening => panic!("the watch opened while its subscription was held"),
+        () = gate.entered() => {}
+    }
+    gate.release();
+
+    let mut watch = opening.await;
+    backend
+        .notify(Channel::Call(call_id), changed(call_id))
+        .await
+        .unwrap();
+
+    assert!(!is_pending(&mut watch).await);
 }
