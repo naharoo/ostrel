@@ -6,14 +6,14 @@ use ostrel_backend::types::{
     ResolveTarget, Target,
 };
 use ostrel_backend::{Backend, ManualClock};
-use ostrel_proto::identifiers::{AttemptNumber, CallId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
 use super::super::mod_test::{
     Fixture, dispatchable, dispatcher, first, fixture_with_clocks, group, housekeeping,
 };
-use super::super::{DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome};
+use super::super::{DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome, expire_unclaimed};
 use crate::test_backend::FakeCall;
 use crate::test_support::{backend_clock, local_clock};
 
@@ -607,5 +607,75 @@ async fn a_waiting_call_whose_group_appears_without_credits_is_queued_by_the_wai
             group: "eu".parse().expect("the group name is valid"),
             queue_expires_at: wait_until(&fixture)
         }
+    );
+}
+
+/// The resolutions the core sent since the last read of the calls.
+fn resolutions(fixture: &Fixture) -> Vec<Resolve> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Resolve(resolve) => Some(resolve),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_at_most_once_wait_that_ends_ends_a_call_that_was_never_dispatched() {
+    let (fixture, backend_time) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    backend_time.advance(WAIT).unwrap();
+    fixture.backend.take_calls();
+
+    dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the wait ends");
+
+    assert_eq!(
+        resolutions(&fixture),
+        vec![Resolve {
+            reason: ResolveReason::WaitExpired,
+            target: ResolveTarget::Call(fixture.admitted.call_id),
+            next: Next::Final,
+        }],
+        "the Backend counts no attempt for a call that was never dispatched"
+    );
+}
+
+#[tokio::test]
+async fn an_at_least_once_wait_that_ends_ends_the_first_attempt_queued_for_any_group() {
+    let (fixture, backend_time) = patient(PATIENT_DURABLE).await;
+    waiting(&fixture).await;
+    let attempt = AttemptRef {
+        call_id: fixture.admitted.call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    let (entry, _) = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(attempt.clone()))
+        .expect("the queued invocation has a Queue entry");
+    backend_time.advance(WAIT).unwrap();
+    fixture.backend.take_calls();
+
+    expire_unclaimed(&fixture.backend, &entry, &attempt)
+        .await
+        .expect("the queue expiry ends the call");
+
+    assert_eq!(
+        resolutions(&fixture),
+        vec![Resolve {
+            reason: ResolveReason::QueueExpired {
+                outcome: PreClaimOutcome::NoResponders.outcome(),
+            },
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::Final,
+        }],
+        "the Backend counts the attempt that was queued: one"
     );
 }
