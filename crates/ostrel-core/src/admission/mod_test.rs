@@ -2298,7 +2298,7 @@ async fn an_op_that_sets_a_local_quota_of_its_own_is_limited_by_the_node() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_local_throttle_of_an_op_that_retries_it_is_waited_out_by_the_admission_retry() {
+async fn a_local_throttle_of_an_op_that_retries_it_is_waited_out_for_exactly_its_retry_after() {
     let mut fixture = fixture().await;
     fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
     let mut quota = cluster_quota(
@@ -2309,19 +2309,27 @@ async fn a_local_throttle_of_an_op_that_retries_it_is_waited_out_by_the_admissio
         1,
     );
     quota.ops = vec!["acme.orders.v1.Orders/Persistent".parse().unwrap()];
+    quota.rate_per_second = Some(1.0);
     let pipeline = pipeline_with(&fixture, &[quota]);
     pipeline.admit(fixture.request.clone()).await.unwrap();
+    fixture.backend.take_calls();
     let local = Arc::clone(&fixture.local);
+    let started = tokio::time::Instant::now();
 
     let admitting = pipeline.admit(fixture.request.clone());
     let advancing = async {
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        local.advance(Duration::from_millis(100)).unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        local.advance(Duration::from_secs(1)).unwrap();
     };
     let (admitted, ()) = tokio::join!(admitting, advancing);
 
     admitted.unwrap();
-    assert_eq!(admit_calls(&fixture), 2);
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    assert_eq!(
+        admit_calls(&fixture),
+        1,
+        "only the retry reached the Backend"
+    );
 }
 
 #[tokio::test(start_paused = true)]
