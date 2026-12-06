@@ -661,3 +661,84 @@ async fn the_queue_expiry_of_a_branch_looks_only_at_the_group_of_that_branch() {
 
     assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::NoResponders));
 }
+
+#[tokio::test]
+async fn the_watchdog_dispatches_an_admitted_broadcast_to_its_membership_in_one_dispatch() {
+    let fixture = admitted(|_policy| {}).await;
+    fixture.members(vec![member("eu", 1), member("us", 3)]);
+    let (entry, _) = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(fixture.call_id))
+        .expect("an admitted call has a Dispatch entry");
+
+    let dispatched = fixture
+        .dispatcher()
+        .dispatch_due(&entry, fixture.call_id)
+        .await
+        .expect("the watchdog dispatches the Broadcast");
+
+    let queue_expires_at =
+        Ts::try_from(fixture.admitted_at().await + CLAIM_GRACE_MICROS).expect("valid");
+    assert_eq!(
+        dispatched,
+        Dispatched::Broadcast {
+            groups: vec![name("eu"), name("us")],
+            queue_expires_at,
+        }
+    );
+    assert_eq!(
+        fixture.dispatches(),
+        vec![DispatchSpec {
+            target: Target::Broadcast {
+                groups: vec![name("eu"), name("us")]
+            },
+            attempt: AttemptNumber::FIRST,
+            queue_expires_at,
+            avoid_session: None,
+            collect: Some(CollectRule::All),
+        }]
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(fixture.call_id)),
+        None,
+        "the dispatch removed the entry itself"
+    );
+}
+
+#[tokio::test]
+async fn the_watchdog_acknowledges_a_broadcast_that_was_dispatched_already_and_dispatches_nothing() {
+    let fixture = admitted(|_policy| {}).await;
+    fixture.members(vec![member("eu", 1)]);
+    let (entry, _) = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(fixture.call_id))
+        .expect("an admitted call has a Dispatch entry");
+    fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast is dispatched");
+    fixture.backend.take_calls();
+
+    let dispatched = fixture
+        .dispatcher()
+        .dispatch_due(&entry, fixture.call_id)
+        .await
+        .expect("the watchdog finds the call moved on");
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            FakeCall::AckExpired {
+                kind: ExpiryKind::Dispatch,
+                ids: vec![entry]
+            },
+        ]
+    );
+}

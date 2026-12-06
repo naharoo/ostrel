@@ -25,7 +25,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
-use super::{AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, TransitionReply};
+use super::{AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
     BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, backend_clock, orders_revision,
 };
@@ -793,6 +793,38 @@ async fn the_fake_refuses_a_dispatch_to_anything_but_a_group_or_the_unassigned_q
         "{refused:?}"
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_broadcast_dispatch_with_a_collect_rule_of_a_unicast_call() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    let refused = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                target: Target::Broadcast {
+                    groups: vec!["eu".parse().unwrap()],
+                },
+                collect: Some(CollectRule::All),
+                ..spec("eu", call.deadline)
+            },
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Internal { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+    assert_eq!(
+        backend.take_calls().last(),
+        Some(&FakeCall::Refused(
+            "dispatch of a Broadcast to a call that is not one"
+        ))
+    );
 }
 
 #[tokio::test]
