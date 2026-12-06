@@ -223,7 +223,8 @@ fn a_key_that_fails_to_evaluate_rejects_the_call() {
 }
 
 #[test]
-fn only_the_exact_quotas_go_to_the_backend_each_under_the_hash_of_its_name_and_key_with_the_op_leading_the_name_of_its_own() {
+fn only_the_exact_quotas_go_to_the_backend_each_under_the_hash_of_its_name_and_key_with_the_op_leading_the_name_of_its_own()
+ {
     let applied = resolve(
         &[
             definition(
@@ -341,7 +342,10 @@ fn an_ops_own_quota_is_counted_under_its_op_and_a_cluster_quota_is_shared_by_its
     let party = caller("orders-app", "acme");
     let hashes = |definitions: &[QuotaDefinition], op: &str| {
         let applied = resolve_for(op, definitions, &party).unwrap();
-        applied.iter().map(AppliedQuota::key_hash).collect::<Vec<_>>()
+        applied
+            .iter()
+            .map(AppliedQuota::key_hash)
+            .collect::<Vec<_>>()
     };
 
     let own_create = hashes(&own, "acme.orders.v1.Orders/Create");

@@ -2121,7 +2121,10 @@ async fn two_ops_with_an_own_quota_of_one_name_are_counted_apart_and_sent_with_t
         other => panic!("the first quota is a rate: {other:?}"),
     };
     let (metered, alike) = (per_sku(&sent[0]), per_sku(&sent[1]));
-    assert_eq!(((metered.1, metered.2), (alike.1, alike.2)), ((2.0, 2), (50.0, 5)));
+    assert_eq!(
+        ((metered.1, metered.2), (alike.1, alike.2)),
+        ((2.0, 2), (50.0, 5))
+    );
     assert_ne!(metered.0, alike.0, "one counter for two limits");
 }
 

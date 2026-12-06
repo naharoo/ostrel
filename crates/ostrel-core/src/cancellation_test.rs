@@ -575,26 +575,29 @@ async fn a_key_that_moves_to_another_call_between_the_read_and_the_cancel_leaves
     let gate = fixture.backend.hold_next_call_read();
 
     let party = calling_client();
-    let (answer, successor) = tokio::join!(
-        cancel_by_key_as(&fixture, &party, KEY),
-        async {
-            gate.entered().await;
-            fixture
-                .backend
-                .cancel(CallSelector::CallId(authorised.call_id), cancel_by_key_request())
-                .await
-                .unwrap();
-            let successor = NewCall {
-                dedup: Some(DedupSpec::of(CALLING_SCOPE, KEY, [2; 32])),
-                ..new_call(CallSettings::default(), fixture.clock.now())
-            };
-            fixture.backend.admit(successor.clone()).await.unwrap();
-            gate.release();
-            successor
-        }
-    );
+    let (answer, successor) = tokio::join!(cancel_by_key_as(&fixture, &party, KEY), async {
+        gate.entered().await;
+        fixture
+            .backend
+            .cancel(
+                CallSelector::CallId(authorised.call_id),
+                cancel_by_key_request(),
+            )
+            .await
+            .unwrap();
+        let successor = NewCall {
+            dedup: Some(DedupSpec::of(CALLING_SCOPE, KEY, [2; 32])),
+            ..new_call(CallSettings::default(), fixture.clock.now())
+        };
+        fixture.backend.admit(successor.clone()).await.unwrap();
+        gate.release();
+        successor
+    });
 
-    let CancelResult::Finished { call_id, outcome, .. } = answer.unwrap() else {
+    let CancelResult::Finished {
+        call_id, outcome, ..
+    } = answer.unwrap()
+    else {
         panic!("the cancel finds the call it was authorised for finished");
     };
     assert_eq!(

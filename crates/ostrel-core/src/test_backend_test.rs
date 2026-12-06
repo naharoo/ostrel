@@ -408,7 +408,13 @@ async fn a_delayed_admission_answers_after_its_delay_on_the_runtime_clock() {
 
     let answer = backend.admit(admitted_call()).await.unwrap();
 
-    assert!(matches!(answer, Admission::Admitted { made: Made::New, .. }));
+    assert!(matches!(
+        answer,
+        Admission::Admitted {
+            made: Made::New,
+            ..
+        }
+    ));
     assert_eq!(started.elapsed(), Duration::from_millis(80));
 }
 

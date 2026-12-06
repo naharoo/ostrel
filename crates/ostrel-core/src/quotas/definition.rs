@@ -74,7 +74,7 @@ pub fn applicable_quotas(
         .iter()
         .filter(|quota| quota.ops.iter().any(|glob| glob.matches(&op)))
     {
-        definitions.push(of_cluster(quota)?);
+        definitions.push(cluster_definition(quota)?);
     }
     for quota in &policy.quotas.value {
         definitions.push(of_op(quota)?);
@@ -90,7 +90,8 @@ pub fn applicable_quotas(
     Ok(definitions)
 }
 
-fn of_cluster(quota: &QuotaConfig) -> Result<QuotaDefinition, QuotaDefinitionError> {
+/// The definition a cluster quota of the config states, or why no limiter can hold it.
+pub fn cluster_definition(quota: &QuotaConfig) -> Result<QuotaDefinition, QuotaDefinitionError> {
     let name = &quota.name;
     let terms = match quota.kind {
         QuotaKind::Rate => rate_terms(name, quota.rate_per_second, quota.burst)?,

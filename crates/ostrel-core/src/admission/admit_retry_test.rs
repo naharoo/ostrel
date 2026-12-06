@@ -250,7 +250,8 @@ async fn a_conflict_is_not_retried_and_leaves_the_call_ambiguous() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_admission_the_backend_rejects_as_invalid_is_not_retried_whatever_the_policy_and_says_why() {
+async fn an_admission_the_backend_rejects_as_invalid_is_not_retried_whatever_the_policy_and_says_why()
+ {
     let backend = FakeBackend::new(backend_clock());
     let mut call = new_call();
     call.record.revision = 0;
@@ -466,7 +467,8 @@ fn after(delay: Duration, then: AdmitReply) -> AdmitReply {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_retry_after_that_leaves_exactly_the_time_a_try_needs_is_waited_out_and_the_try_is_answered() {
+async fn a_retry_after_that_leaves_exactly_the_time_a_try_needs_is_waited_out_and_the_try_is_answered()
+ {
     let backend = FakeBackend::new(backend_clock());
     let retry_after = Duration::from_secs(5) - ADMIT_TRY_FLOOR;
     backend.script_admits([
@@ -495,7 +497,8 @@ async fn a_retry_after_that_leaves_exactly_the_time_a_try_needs_is_waited_out_an
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_retry_after_that_leaves_less_than_the_time_a_try_needs_ends_the_call_throttled_without_a_try() {
+async fn a_retry_after_that_leaves_less_than_the_time_a_try_needs_ends_the_call_throttled_without_a_try()
+ {
     let backend = FakeBackend::new(backend_clock());
     let retry_after = Duration::from_secs(5) - ADMIT_TRY_FLOOR + Duration::from_micros(1);
     backend.script_admits([
@@ -524,7 +527,8 @@ async fn a_retry_after_that_leaves_less_than_the_time_a_try_needs_ends_the_call_
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_backoff_that_leaves_less_than_the_time_a_try_needs_ends_an_unavailable_call_without_a_try() {
+async fn a_backoff_that_leaves_less_than_the_time_a_try_needs_ends_an_unavailable_call_without_a_try()
+ {
     let backend = FakeBackend::new(backend_clock());
     backend.script_admits([AdmitReply::NotExecuted, AdmitReply::NotExecuted]);
     let call = new_call();
@@ -544,7 +548,11 @@ async fn a_backoff_that_leaves_less_than_the_time_a_try_needs_ends_an_unavailabl
 
     assert_eq!(
         (admitted, backend.take_calls(), started.elapsed()),
-        (Err(AdmitFailure::Unavailable), admits(&call, 1), Duration::ZERO)
+        (
+            Err(AdmitFailure::Unavailable),
+            admits(&call, 1),
+            Duration::ZERO
+        )
     );
 }
 
