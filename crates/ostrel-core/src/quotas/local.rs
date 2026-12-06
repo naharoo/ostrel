@@ -312,6 +312,20 @@ impl LocalLedger {
         }
     }
 
+    /// Takes the slots of the call that it does not hold yet, though a share is full: the call was let through
+    /// on its record's word and the Backend admitted it, so it runs and counts like any other.
+    pub fn hold_slots_beyond_the_share(&mut self, demand: &[LocalDemand], call_id: CallId) {
+        for wanted in demand {
+            if matches!(wanted.share, Share::Slots(_)) {
+                self.slots
+                    .entry(wanted.key_hash)
+                    .or_default()
+                    .entry(call_id)
+                    .or_insert(Slot { settled: true });
+            }
+        }
+    }
+
     /// Gives back everything the call took, whatever other calls took since.
     pub fn release(&mut self, call_id: CallId) {
         if let Some(pending) = self.pending.remove(&call_id) {
@@ -561,8 +575,8 @@ impl LocalQuotas {
     /// Admits `call` in the Backend once the node's own quotas have room for it. A call a local quota refuses
     /// is answered as the Backend answers a throttled one and never reaches it, except a call that a full share
     /// of slots refuses while a Dedup Record names its key: it reaches the Backend with its rates reserved and
-    /// no slot, because a duplicate is never throttled by concurrency, and a share the node cannot
-    /// enforce is its own error. What the node took is given back where the Backend did not keep the call: all of
+    /// no slot, because a duplicate is never throttled by concurrency, and takes its slots if the Backend then
+    /// admits it, though a share is full; a share the node cannot enforce is its own error. What the node took is given back where the Backend did not keep the call: all of
     /// it for a call that was throttled or provably not admitted, the slots only for a call that attached to
     /// another or conflicted, since it still spent its rate. A call whose admission may have run keeps what it
     /// took, for its resend to find, until its deadline has passed.
@@ -594,10 +608,12 @@ impl LocalQuotas {
             .state()
             .ledger
             .reserve(&demand, call_id, now, call.deadline);
+        let mut let_through = false;
         if let Err(refusal) = &reserved
             && refuses_a_share_of_slots(&demand, refusal)
             && names_a_dedup_record(backend, &call).await
         {
+            let_through = true;
             let rates: Vec<LocalDemand> = demand
                 .iter()
                 .filter(|wanted| matches!(wanted.share, Share::Rate(_)))
@@ -618,7 +634,12 @@ impl LocalQuotas {
         let answer = self.admit_beside_the_sweep(backend, clock, call).await;
         let mut state = self.state();
         match &answer {
-            Ok(Admission::Admitted { .. }) => state.ledger.settle(call_id),
+            Ok(Admission::Admitted { .. }) => {
+                if let_through {
+                    state.ledger.hold_slots_beyond_the_share(&demand, call_id);
+                }
+                state.ledger.settle(call_id);
+            }
             Ok(Admission::Attached { .. } | Admission::Conflict { .. }) => {
                 state.ledger.release_slots(call_id);
             }
