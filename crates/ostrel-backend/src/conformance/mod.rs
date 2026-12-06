@@ -220,6 +220,7 @@ pub use progress::{
     f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
     f44_progress_of_an_ended_attempt_is_gone, f105_only_progress_reports_rearm_the_progress_entry,
     f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
+    f200_only_the_session_that_holds_the_registration_an_attempt_was_claimed_through_may_renew_or_rehome_it,
 };
 pub use quotas::{
     f18_a_rate_quota_admits_exactly_its_burst_under_50_parallel_admits,
@@ -360,6 +361,7 @@ macro_rules! run_conformance {
             f39_every_final_end_of_a_running_call_releases_its_expiry_entries,
             f40_a_resolution_whose_target_has_moved_on_is_stale,
             f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
+            f200_only_the_session_that_holds_the_registration_an_attempt_was_claimed_through_may_renew_or_rehome_it,
             f44_progress_of_an_ended_attempt_is_gone,
             f45_cancelling_an_unclaimed_call_completes_it_cancelled_without_executing,
             f46_cancelling_a_running_call_stops_its_attempt_and_tells_the_attempts_node,

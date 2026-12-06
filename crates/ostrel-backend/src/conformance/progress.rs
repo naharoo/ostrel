@@ -1,15 +1,17 @@
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId};
+use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Progress;
 
+use super::FaultyBackend;
 use super::events::next_event;
 use super::samples::{ATTEMPT_LEASE_TTL, earlier, later, new_call, op, session, unicast_attempt};
 use super::scenarios::{call_with_timers, entries_due_for, ok_result, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState, CancelRequest, Channel,
-    Event, ExpiryKind, ExpirySubject, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    Event, ExpiryKind, ExpirySubject, Next, Registration, Resolve, ResolveReason, ResolveTarget,
+    SessionId, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -64,6 +66,13 @@ pub async fn f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt<F: Ba
     let attempt = running.attempt();
     let first_lease_end = running.invocation.lease_expires_at;
     let resumed_on = NodeId::generate();
+    backend
+        .register(Registration {
+            session_id: session("resumed-session"),
+            node_id: resumed_on,
+            ..running.responder.clone()
+        })
+        .await?;
     let renewed_at = fixture.clock().advance(Duration::from_secs(10))?;
 
     let states = backend
@@ -408,4 +417,132 @@ pub async fn f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping
         "a report of a stopping attempt does not bring back its Progress entry"
     );
     Ok(())
+}
+
+pub async fn f200_only_the_session_that_holds_the_registration_an_attempt_was_claimed_through_may_renew_or_rehome_it<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(
+        &fixture,
+        new_call(&op("acme.orders.v1.Orders/Create"), conformance_start()),
+    )
+    .await?;
+    let attempt = running.attempt();
+    let owner_node = running.responder.node_id;
+    let first_lease_end = running.invocation.lease_expires_at;
+    let before = attempt_records(backend, running.call_id()).await?;
+    fixture.clock().advance(Duration::from_secs(10))?;
+
+    let stranger_node = NodeId::generate();
+    assert_eq!(
+        backend
+            .progress(&[report(
+                heartbeat(&attempt, "stranger-session", stranger_node),
+                50
+            )])
+            .await?,
+        vec![AttemptState::Gone],
+        "a Session that holds no registration of the attempt is told it does not hold the attempt"
+    );
+    assert_eq!(
+        attempt_records(backend, running.call_id()).await?,
+        before,
+        "the attempt keeps its Session, node and lease"
+    );
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?.progress,
+        None,
+        "its report is not recorded"
+    );
+    assert_eq!(
+        entries_due_for(&fixture, running.call_id(), first_lease_end).await?,
+        vec![(
+            ExpiryKind::AttemptLease,
+            ExpirySubject::Attempt(attempt.clone())
+        )],
+        "the lease entry did not move"
+    );
+
+    let foreign_registration = backend
+        .register(Registration {
+            client_id: "client-b".to_owned(),
+            session_id: session("stranger-session"),
+            node_id: stranger_node,
+            ..running.responder.clone()
+        })
+        .await;
+    assert!(
+        matches!(foreign_registration, Err(BackendError::Conflict { .. })),
+        "another client cannot take the registration to rehome the attempt: {foreign_registration:?}"
+    );
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&attempt, "stranger-session", stranger_node)])
+            .await?,
+        vec![AttemptState::Gone]
+    );
+
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&attempt, "responder-session", owner_node)])
+            .await?,
+        vec![AttemptState::Running],
+        "the Session the attempt was claimed on renews it"
+    );
+
+    let resumed_on = NodeId::generate();
+    backend
+        .register(Registration {
+            session_id: session("resumed-session"),
+            node_id: resumed_on,
+            ..running.responder.clone()
+        })
+        .await?;
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&attempt, "resumed-session", resumed_on)])
+            .await?,
+        vec![AttemptState::Running],
+        "the Session that resumed the registration rehomes the attempt"
+    );
+    assert_eq!(
+        backend
+            .progress(&[heartbeat(&attempt, "responder-session", owner_node)])
+            .await?,
+        vec![AttemptState::Gone],
+        "the Session it left no longer holds the registration, nor the attempt"
+    );
+    assert_eq!(
+        attempt_records(backend, running.call_id())
+            .await?
+            .iter()
+            .map(|(session_id, node_id, _)| (session_id.clone(), *node_id))
+            .collect::<Vec<_>>(),
+        vec![(session("resumed-session"), resumed_on)]
+    );
+    Ok(())
+}
+
+async fn attempt_records<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call_id: CallId,
+) -> Result<Vec<(SessionId, NodeId, Ts)>, ConformanceError> {
+    Ok(record_of(backend, &call_id)
+        .await?
+        .branches
+        .iter()
+        .flat_map(|branch| {
+            branch.attempts.iter().map(|attempt| {
+                (
+                    attempt.session_id.clone(),
+                    attempt.node_id,
+                    attempt.lease_expires_at,
+                )
+            })
+        })
+        .collect())
 }
