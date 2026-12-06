@@ -1057,8 +1057,7 @@ mod retries {
     }
 
     #[tokio::test]
-    async fn a_retry_that_does_not_prefer_another_responder_avoids_no_session()
-    {
+    async fn a_retry_that_does_not_prefer_another_responder_avoids_no_session() {
         let fixture = CallFixture::running_with(LONG, |policy| {
             at_least_once(0)(policy);
             retrying(2, &[RetryOn::ResponderLost])(policy);
