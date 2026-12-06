@@ -663,7 +663,7 @@ async fn the_time_an_admission_spent_before_its_first_try_is_not_given_back_to_i
         "{refused:?}"
     );
     assert!(
-        started.elapsed() <= Duration::from_secs(30) - step * 2,
+        started.elapsed() <= Duration::from_secs(10),
         "the call's deadline is 30 s after the first read of the clock and two reads were spent: {:?}",
         started.elapsed()
     );
