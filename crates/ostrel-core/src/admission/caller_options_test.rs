@@ -131,8 +131,9 @@ fn a_timeout_keeps_whole_milliseconds_only() {
 fn a_timeout_under_a_millisecond_is_rejected_where_the_call_could_not_keep_it() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));
 
-    let rejected = [nanos(0, 1), nanos(0, 999_999)]
-        .map(|timeout| tighten(&policy, &options(Some(timeout))).map(|tightened| tightened.timeout));
+    let rejected = [nanos(0, 1), nanos(0, 999_999)].map(|timeout| {
+        tighten(&policy, &options(Some(timeout))).map(|tightened| tightened.timeout)
+    });
 
     assert_eq!(
         rejected,

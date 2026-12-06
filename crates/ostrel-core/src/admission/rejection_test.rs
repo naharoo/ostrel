@@ -588,6 +588,7 @@ fn a_rejection_names_itself_in_the_log() {
         "a metadata key is empty",
         "permission denied",
         "the caller's timeout is not positive",
+        "the caller's timeout is under a millisecond",
         "the caller's wait_for_responder is negative",
         "the op does not take an idempotency key",
         "the op does not select target groups",

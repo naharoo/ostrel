@@ -54,6 +54,7 @@ pub enum Rejection {
     Metadata(MetadataViolation),
     PermissionDenied(Denial),
     TimeoutNotPositive,
+    TimeoutUnderAMillisecond,
     WaitForResponderNegative,
     IdempotencyKeyNotAccepted,
     /// The key of the call is missing where the op requires one, or is not a key.
@@ -101,6 +102,7 @@ impl Rejection {
             | Self::Payload(_)
             | Self::Metadata(_)
             | Self::TimeoutNotPositive
+            | Self::TimeoutUnderAMillisecond
             | Self::WaitForResponderNegative
             | Self::IdempotencyKeyNotAccepted
             | Self::IdempotencyKey(_)
@@ -153,6 +155,7 @@ impl Rejection {
             | Self::PayloadMissing
             | Self::PermissionDenied(_)
             | Self::TimeoutNotPositive
+            | Self::TimeoutUnderAMillisecond
             | Self::WaitForResponderNegative
             | Self::IdempotencyKeyNotAccepted
             | Self::IdempotencyKey(_)
@@ -207,6 +210,9 @@ impl fmt::Display for Rejection {
             Self::Metadata(violation) => write!(f, "{violation}"),
             Self::PermissionDenied(_) => f.write_str("permission denied"),
             Self::TimeoutNotPositive => f.write_str("the caller's timeout is not positive"),
+            Self::TimeoutUnderAMillisecond => {
+                f.write_str("the caller's timeout is under a millisecond")
+            }
             Self::WaitForResponderNegative => {
                 f.write_str("the caller's wait_for_responder is negative")
             }
