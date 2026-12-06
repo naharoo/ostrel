@@ -505,6 +505,65 @@ async fn a_duplicate_of_a_call_that_is_stopping_attaches_and_starts_no_second_ex
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_handler_that_ignores_a_cancel_and_answers_ok_is_what_every_later_reader_gets_and_the_first_caller_keeps_cancelled()
+-> Test {
+    let cluster = cluster_with(options(3)).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let sdk = cluster.client(0).await?;
+    cluster.until_serving(&sdk).await?;
+    let raw = cluster.raw_client(2).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("ignored-cancel");
+    let mut first = raw.invoke();
+    first.send(create_header_frame(&order, "A-1")).await?;
+    let call_id: CallId = accepted_call_id(&mut first).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    first.send(cancel_frame("changed my mind")).await?;
+    let first_final = final_of(&mut first).await?;
+
+    responder.release("held").await?;
+    responder
+        .event("the handler ending", &format!("finished {order}"), GRACE)
+        .await?;
+    let ended = until("the call ending", GRACE, || async {
+        let status = recorded(&cluster, 0, call_id).await.ok()?;
+        (status.state() == WireState::Completed).then_some(status)
+    })
+    .await?;
+    let attached = sdk
+        .attach(call_id, None)
+        .await
+        .map_err(|failure| format!("{failure:?}"))?;
+    let duplicate = accepted(&sdk, create_call(&order, "A-1")?).await?;
+    let duplicate_id = duplicate.call_id();
+    let duplicate_result = bounded("the duplicate ending", GRACE, duplicate.result()).await?;
+
+    let told = first_final
+        .outcome
+        .as_ref()
+        .ok_or("the final frame has no outcome")?;
+    assert_eq!(
+        triple(told),
+        (WireCode::Cancelled, WireExecuted::Unknown, ""),
+        "the caller that cancelled keeps the answer it was given"
+    );
+    assert_eq!(
+        triple(outcome_of(&ended)?),
+        (WireCode::Ok, WireExecuted::Yes, ""),
+        "GetCall reads the answer of the handler that ignored the cancel"
+    );
+    let Attachment::Ended(attached_result) = attached else {
+        return Err("a re-attach to the ended call found it running".into());
+    };
+    assert_eq!(order_of(attached_result)?, order);
+    assert_eq!(duplicate_id, call_id);
+    assert_eq!(order_of(duplicate_result)?, order);
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn two_clients_that_send_the_same_key_hold_it_apart_and_both_run() -> Test {
     let cluster = cluster_with(ClusterOptions {
         extra: Extra {
