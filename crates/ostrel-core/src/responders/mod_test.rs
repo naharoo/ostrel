@@ -2032,12 +2032,15 @@ async fn a_stop_of_an_attempt_another_session_took_over_tells_nothing() {
 }
 
 #[tokio::test]
-async fn a_stop_notice_lost_in_a_gap_changes_only_latency_because_the_heartbeat_still_says_cancel_requested() {
+async fn a_stop_notice_lost_in_a_gap_changes_only_latency_because_the_heartbeat_still_says_cancel_requested()
+ {
     let mut running = running().await;
     let mut notices = running
         .fixture
         .backend
-        .subscribe(&[ostrel_backend::types::Channel::Node(running.fixture.node_id)])
+        .subscribe(&[ostrel_backend::types::Channel::Node(
+            running.fixture.node_id,
+        )])
         .await
         .expect("the fake subscribes");
     let overflow = ostrel_backend::types::INBOX_CAPACITY + 1;

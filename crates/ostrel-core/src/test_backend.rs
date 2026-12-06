@@ -487,7 +487,39 @@ struct FakeState {
 
 struct Subscription {
     channels: Vec<Channel>,
-    inbox: tokio::sync::mpsc::UnboundedSender<Event>,
+    inbox: std::sync::Weak<Mutex<SubscriberInbox>>,
+}
+
+impl Subscription {
+    /// Whether the stream of the subscription is still held.
+    fn is_open(&self) -> bool {
+        self.inbox.strong_count() > 0
+    }
+
+    /// Delivers `event` as an adapter does: an inbox that holds `INBOX_CAPACITY` events drops its oldest, and the
+    /// subscriber is never made to wait. Whether the stream is still held.
+    fn deliver(&self, event: &Event) -> bool {
+        let Some(inbox) = self.inbox.upgrade() else {
+            return false;
+        };
+        let mut inbox = inbox.lock().unwrap_or_else(PoisonError::into_inner);
+        if inbox.events.len() == ostrel_backend::types::INBOX_CAPACITY {
+            inbox.events.pop_front();
+        }
+        inbox.events.push_back(event.clone());
+        if let Some(waker) = inbox.waker.take() {
+            waker.wake();
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct SubscriberInbox {
+    events: VecDeque<Event>,
+    waker: Option<std::task::Waker>,
+    /// Set by `end_subscriptions`, after which the stream yields what it holds and then `None`.
+    ended: bool,
 }
 
 impl FakeState {
@@ -496,26 +528,35 @@ impl FakeState {
     fn publish(&mut self, channel: Channel, event: Event) {
         self.subscriptions.retain(|subscription| {
             if subscription.channels.contains(&channel) {
-                subscription.inbox.send(event.clone()).is_ok()
+                subscription.deliver(&event)
             } else {
-                !subscription.inbox.is_closed()
+                subscription.is_open()
             }
         });
         self.published.push((channel, event));
     }
 }
 
-/// The events of one subscription, in the order they were published.
-struct Inbox(tokio::sync::mpsc::UnboundedReceiver<Event>);
+/// The events of one subscription, in the order they were published. It never ends on its own, as no adapter's
+/// does.
+struct Inbox(Arc<Mutex<SubscriberInbox>>);
 
 impl futures_core::Stream for Inbox {
     type Item = Event;
 
     fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
+        self: std::pin::Pin<&mut Self>,
         context: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Event>> {
-        self.0.poll_recv(context)
+        let mut inbox = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(event) = inbox.events.pop_front() {
+            return std::task::Poll::Ready(Some(event));
+        }
+        if inbox.ended {
+            return std::task::Poll::Ready(None);
+        }
+        inbox.waker = Some(context.waker().clone());
+        std::task::Poll::Pending
     }
 }
 
@@ -538,15 +579,25 @@ impl FakeBackend {
     /// How many subscriptions still have a stream held by a subscriber.
     pub(crate) fn open_subscriptions(&self) -> usize {
         let mut state = self.state();
-        state
-            .subscriptions
-            .retain(|subscription| !subscription.inbox.is_closed());
+        state.subscriptions.retain(Subscription::is_open);
         state.subscriptions.len()
     }
 
-    /// Ends every open subscription, as a Backend whose connection dropped does: each stream yields `None`.
+    /// Ends every open subscription, as only a Backend that shuts down does: each stream yields `None` once it
+    /// has delivered what it holds. No adapter's stream ends while it runs, so a test that calls this is about
+    /// a subscriber's defence, not about the adapters' behaviour.
     pub(crate) fn end_subscriptions(&self) {
-        self.state().subscriptions.clear();
+        let ended = std::mem::take(&mut self.state().subscriptions);
+        for subscription in ended {
+            let Some(inbox) = subscription.inbox.upgrade() else {
+                continue;
+            };
+            let mut inbox = inbox.lock().unwrap_or_else(PoisonError::into_inner);
+            inbox.ended = true;
+            if let Some(waker) = inbox.waker.take() {
+                waker.wake();
+            }
+        }
     }
 
     /// From now every `calls` waits, after it was recorded, until `release_calls`.
@@ -3229,12 +3280,12 @@ impl Backend for FakeBackend {
                 detail: "a subscription needs at least one channel".to_owned(),
             });
         }
-        let (inbox, events) = tokio::sync::mpsc::unbounded_channel();
+        let inbox = Arc::new(Mutex::new(SubscriberInbox::default()));
         state.subscriptions.push(Subscription {
             channels: channels.to_vec(),
-            inbox,
+            inbox: Arc::downgrade(&inbox),
         });
-        Ok(Box::pin(Inbox(events)))
+        Ok(Box::pin(Inbox(inbox)))
     }
 
     async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {

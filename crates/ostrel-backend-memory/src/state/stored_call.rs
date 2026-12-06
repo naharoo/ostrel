@@ -270,7 +270,7 @@ impl StoredCall {
     }
 
     /// A branch of a Broadcast: a call of its own that every rule of a unicast call applies to, named `branch`. It
-/// starts with the `retries` its Broadcast spent before the branches existed.
+    /// starts with the `retries` its Broadcast spent before the branches existed.
     pub(crate) fn new_branch(
         admitted: NewCall,
         snapshot: CallSnapshot,
