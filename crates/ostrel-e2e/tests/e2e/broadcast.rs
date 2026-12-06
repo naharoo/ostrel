@@ -465,6 +465,51 @@ async fn a_cancel_of_a_broadcast_reaches_every_branch() -> Test {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_of_a_broadcast_reaches_every_branch_long_before_the_next_heartbeat() -> Test {
+    let groups = ["east", "north", "south"];
+    let rare_heartbeats = ClusterOptions {
+        timing: Timing {
+            heartbeat_interval: Duration::from_secs(30),
+            lease_ttl: Duration::from_secs(90),
+            ..Timing::default()
+        },
+        ..options(groups.len() + 1)
+    };
+    let (cluster, mut responders) =
+        cluster_of_groups_with(rare_heartbeats, &groups, Notices::ANNOUNCE).await?;
+    let notice = Behaviour::AfterCancelled("held".to_owned()).order_id("cancelled-at-once");
+    let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
+    for responder in &responders {
+        responder
+            .event("the branch starting", &format!("started {notice}"), GRACE)
+            .await?;
+    }
+
+    call.stream.send(cancel_frame("no longer wanted")).await?;
+
+    for responder in &responders {
+        responder
+            .event(
+                "the cancel reaching the branch",
+                &format!("cancelled {notice}"),
+                GRACE,
+            )
+            .await?;
+    }
+    for responder in &mut responders {
+        responder.release("held").await?;
+    }
+    let done = final_of(&mut call.stream).await?;
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Cancelled, WireExecuted::Unknown, ""),
+        "{outcome:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_broadcast_nobody_serves_ends_no_responders_with_nothing_executed() -> Test {
     let cluster = cluster_serving_fanout_with(options(2)).await?;
 
