@@ -1772,7 +1772,7 @@ async fn a_stop_of_an_attempt_that_already_ended_tells_the_session_it_is_gone_an
 async fn a_stop_the_backend_could_not_be_asked_about_is_reported_as_its_error() {
     let mut running = running().await;
     cancel_the_call(&running).await;
-    running.fixture.backend.fail(FailingMethod::Progress, 1);
+    running.fixture.backend.fail(FailingMethod::Call, 1);
 
     let refused = with_sessions!(&running.fixture, |sessions| {
         sessions

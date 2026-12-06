@@ -415,14 +415,17 @@ impl<'a> ResponderSessions<'a> {
         for (attempt, state) in &states {
             if matches!(state, AttemptState::Gone) {
                 held.ended(attempt);
+            } else {
+                held.rebind(attempt);
             }
         }
         Ok(states)
     }
 
     /// What a Session that holds `attempt` is told after the Backend stopped it: the stop it records, or that
-    /// the attempt ended. `None` when the Session does not hold the attempt, which is read nowhere, and when the
-    /// Backend finds it running, which a late notice of a stop that no longer stands says.
+    /// the attempt ended. `None` when the Session does not hold the attempt, which is read nowhere, when another
+    /// Session has taken the attempt over, and when the Backend finds it running, which a late notice of a stop
+    /// that no longer stands says. Reading the call renews no lease: only the responder's own heartbeat does.
     pub async fn stopped_attempt(
         &self,
         instance: &ResponderInstance,
@@ -432,12 +435,35 @@ impl<'a> ResponderSessions<'a> {
         if !held.holds_attempt(attempt) {
             return Ok(None);
         }
-        let states = self
-            .rebind_attempts(instance, held, std::slice::from_ref(attempt))
-            .await?;
-        Ok(states
-            .into_iter()
-            .find(|(_, state)| !matches!(state, AttemptState::Running)))
+        let record = self.backend.call(&attempt.call_id).await?;
+        let live = record.as_ref().and_then(|record| {
+            record
+                .branches
+                .iter()
+                .find(|branch| branch.branch == attempt.branch)
+                .and_then(|branch| {
+                    branch
+                        .attempts
+                        .iter()
+                        .find(|recorded| recorded.attempt == attempt.attempt)
+                })
+                .filter(|recorded| recorded.outcome.is_none())
+        });
+        let Some(live) = live else {
+            held.ended(attempt);
+            return Ok(Some((attempt.clone(), AttemptState::Gone)));
+        };
+        if live.session_id != instance.session_id {
+            return Ok(None);
+        }
+        Ok(live.stopping.as_ref().map(|stopping| {
+            (
+                attempt.clone(),
+                AttemptState::CancelRequested {
+                    reason: stopping.reason.clone(),
+                },
+            )
+        }))
     }
 
     /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each

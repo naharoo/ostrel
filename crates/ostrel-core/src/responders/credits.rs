@@ -14,6 +14,9 @@ use super::settings::Capacity;
 #[derive(Debug, Default)]
 pub struct SessionRegistrations {
     held: BTreeMap<RegId, HeldRegistration>,
+    /// The attempts the Backend re-homed to this Session by a resume or a heartbeat, which no claim of its own
+    /// booked.
+    rebound: Vec<AttemptRef>,
 }
 
 #[derive(Debug)]
@@ -123,16 +126,29 @@ impl SessionRegistrations {
         Ok(())
     }
 
-    /// Whether the Session claimed the attempt and has not seen it end.
+    /// Whether the Session claimed or was re-homed the attempt and has not seen it end.
     pub fn holds_attempt(&self, attempt: &AttemptRef) -> bool {
-        self.held
-            .values()
-            .any(|held| held.in_flight.contains(attempt))
+        self.rebound.contains(attempt)
+            || self
+                .held
+                .values()
+                .any(|held| held.in_flight.contains(attempt))
+    }
+
+    /// Takes an attempt the Backend re-homed to the Session into the ones it holds, unless it already does.
+    pub fn rebind(&mut self, attempt: &AttemptRef) {
+        if !self.holds_attempt(attempt) {
+            self.rebound.push(attempt.clone());
+        }
     }
 
     /// Frees the capacity an ended attempt held, without returning its credit: a responder grants again as
     /// its handlers finish. Whether the Session was holding the attempt.
     pub fn ended(&mut self, attempt: &AttemptRef) -> bool {
+        if let Some(index) = self.rebound.iter().position(|running| running == attempt) {
+            self.rebound.remove(index);
+            return true;
+        }
         self.held
             .values_mut()
             .find_map(|held| {
