@@ -4,7 +4,7 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream, hello};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptHeartbeat, AttemptRef, GrantInvocations, Heartbeat, Register, RegisterFailed,
+    AttemptHeartbeat, AttemptRef, GrantInvocations, Heartbeat, Progress, Register, RegisterFailed,
     Registered, RejectReason as WireReason, Result as WireResult, Resume, SessionClientFrame,
     SessionServerFrame, Welcome, attempt_state, result as wire_result, session_client_frame,
     session_server_frame,
@@ -109,13 +109,36 @@ pub(crate) async fn heartbeat_reporting(
     session: &mut Session,
     attempts: &[AttemptRef],
 ) -> Result<Vec<(AttemptRef, attempt_state::State)>, Box<dyn std::error::Error>> {
+    heartbeat_carrying(session, attempts, None).await
+}
+
+/// Sends a heartbeat in which the handler of `attempt` reports `percent` done, and answers what the node said
+/// of the attempt.
+pub(crate) async fn heartbeat_reporting_progress(
+    session: &mut Session,
+    attempt: &AttemptRef,
+    percent: u32,
+) -> Result<Vec<(AttemptRef, attempt_state::State)>, Box<dyn std::error::Error>> {
+    let report = Progress {
+        percent: Some(percent),
+        message: format!("{percent}% done"),
+        at: None,
+    };
+    heartbeat_carrying(session, std::slice::from_ref(attempt), Some(report)).await
+}
+
+async fn heartbeat_carrying(
+    session: &mut Session,
+    attempts: &[AttemptRef],
+    progress: Option<Progress>,
+) -> Result<Vec<(AttemptRef, attempt_state::State)>, Box<dyn std::error::Error>> {
     session
         .send(frame(session_client_frame::Frame::Heartbeat(Heartbeat {
             in_flight: attempts
                 .iter()
                 .map(|attempt| AttemptHeartbeat {
                     r#ref: Some(attempt.clone()),
-                    progress: None,
+                    progress: progress.clone(),
                 })
                 .collect(),
             regs: Vec::new(),

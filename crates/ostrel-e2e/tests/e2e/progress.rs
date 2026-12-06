@@ -4,8 +4,8 @@
 //!
 //! The handler is a Session written by hand, so a scenario decides every frame it sends; the manual clock moves
 //! the cluster across the interval and the backoff. The nodes read the manual clock as an offset on their own
-//! time, which keeps flowing, so the interval is minutes. The frame that carries a progress report is not read by the
-//! node yet, so no scenario reports progress.
+//! time, which keeps flowing, so the interval is minutes. A heartbeat that carries a progress report re-arms the
+//! interval; one that carries none renews the lease only.
 
 use std::error::Error;
 use std::time::Duration;
@@ -25,8 +25,8 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_sdk::{CallHandle, Completion};
 
 use crate::session::{
-    Answer, Session, billing_registration, frame, grant_credits, heartbeat_reporting, next_frame,
-    open_with_welcome, register, result_frame,
+    Answer, Session, billing_registration, frame, grant_credits, heartbeat_reporting,
+    heartbeat_reporting_progress, next_frame, open_with_welcome, register, result_frame,
 };
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call, issue_call,
@@ -38,6 +38,8 @@ const HALF_THE_INTERVAL: Duration = Duration::from_mins(5);
 const REST_OF_THE_INTERVAL: Duration = Duration::from_mins(6);
 const UNDER_THE_INTERVAL: Duration = Duration::from_mins(8);
 const PAST_THE_INTERVAL: Duration = Duration::from_mins(11);
+const NINE_MINUTES: Duration = Duration::from_mins(9);
+const TWO_MINUTES: Duration = Duration::from_mins(2);
 
 fn asking_for_progress() -> ClusterOptions {
     ClusterOptions {
@@ -192,7 +194,6 @@ async fn a_stopping_attempt_that_answers_before_it_ends_wins_the_call_with_its_r
         return Err("the result was not acknowledged".into());
     };
     let status = recorded(&cluster, 0, call_id).await?;
-    eprintln!("RECORDED {status:?}");
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert_eq!((ack.accepted, ack.retry), (true, false));
@@ -253,5 +254,74 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
     assert_eq!((stalled.count(&started), serving.count(&started)), (1, 1));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_that_reports_within_every_interval_is_never_stopped_and_ends_ok() -> Test {
+    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let (mut session, attempt, handle, call_id) =
+        holding_an_attempt(&cluster, "INV-reporting").await?;
+
+    let mut states = Vec::new();
+    for percent in [25, 50, 75] {
+        cluster.advance_clock(UNDER_THE_INTERVAL).await?;
+        cluster.until_reapers_passed(ExpiryKind::Progress).await?;
+        let reported = heartbeat_reporting_progress(&mut session, &attempt, percent).await?;
+        states.push(reported);
+    }
+    let running = recorded(&cluster, 0, call_id).await?;
+    session
+        .send(result_frame(&attempt, "INV-reporting"))
+        .await?;
+    let session_server_frame::Frame::ResultAck(ack) = next_frame(&mut session).await? else {
+        return Err("the result was not acknowledged".into());
+    };
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    let status = recorded(&cluster, 0, call_id).await?;
+
+    assert_eq!(
+        states,
+        vec![vec![(attempt.clone(), attempt_state::State::Running)]; 3]
+    );
+    assert_eq!(running.state(), WireState::Running);
+    assert_eq!((ack.accepted, ack.retry), (true, false));
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
+    );
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_that_stops_reporting_is_stopped_one_interval_after_its_last_report() -> Test {
+    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let (mut session, attempt, _handle, call_id) =
+        holding_an_attempt(&cluster, "INV-quiet").await?;
+    cluster.advance_clock(UNDER_THE_INTERVAL).await?;
+    let reported = heartbeat_reporting_progress(&mut session, &attempt, 10).await?;
+
+    cluster.advance_clock(NINE_MINUTES).await?;
+    cluster.until_reapers_passed(ExpiryKind::Progress).await?;
+    let within = state_of(&mut session, &attempt).await?;
+    let still_running = recorded(&cluster, 0, call_id).await?;
+    cluster.advance_clock(TWO_MINUTES).await?;
+    cluster.until_reapers_passed(ExpiryKind::Progress).await?;
+    let past = state_of(&mut session, &attempt).await?;
+
+    assert_eq!(
+        reported,
+        vec![(attempt.clone(), attempt_state::State::Running)]
+    );
+    assert_eq!(
+        within,
+        attempt_state::State::Running,
+        "seventeen minutes in, nine since the report, which the interval allows"
+    );
+    assert_eq!(still_running.state(), WireState::Running);
+    assert_eq!(past, attempt_state::State::CancelRequested);
     Ok(())
 }
