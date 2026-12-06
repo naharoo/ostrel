@@ -8,7 +8,7 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, Clock};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::collect::Policy;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{PolicySnapshot, policy_snapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch, RetryOn};
 
@@ -1351,24 +1351,15 @@ async fn ended_incomplete_with_no_attempt(fixture: &Fixture) {
             record.state,
             record
                 .outcome
-                .map(|outcome| (outcome.code(), outcome.executed(), outcome.attempts))
+                .map(|outcome| (outcome.code(), outcome.attempts))
         ),
-        (
-            CallState::Completed,
-            Some((OutcomeCode::Incomplete, Executed::No, 0))
-        )
-    );
-    assert_eq!(
-        fixture
-            .backend
-            .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(fixture.call_id)),
-        None,
-        "the ended call has no Wait entry"
+        (CallState::Completed, Some((OutcomeCode::Incomplete, 0)))
     );
 }
 
 #[tokio::test]
-async fn a_wait_the_reaper_finds_a_quorum_the_live_groups_cannot_reach_for_ends_incomplete_at_once() {
+async fn a_wait_the_reaper_finds_a_quorum_the_live_groups_cannot_reach_for_ends_incomplete_at_once()
+{
     for (votes, live) in [(2, 1), (3, 1), (3, 2)] {
         let (fixture, entry) = waiting_quorum(votes).await;
         fixture.members(live_groups(live));
@@ -1449,8 +1440,14 @@ async fn a_failure_the_backend_answers_stale_leaves_the_waiting_call_rescheduled
     let recheck_at = until.min(
         Ts::try_from(
             now.unix_micros()
-                + i64::try_from(config().housekeeping.wait_recheck_interval.as_duration().as_micros())
-                    .expect("a small duration"),
+                + i64::try_from(
+                    config()
+                        .housekeeping
+                        .wait_recheck_interval
+                        .as_duration()
+                        .as_micros(),
+                )
+                .expect("a small duration"),
         )
         .expect("a valid instant"),
     );

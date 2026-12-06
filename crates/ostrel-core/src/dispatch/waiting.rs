@@ -122,10 +122,16 @@ impl Dispatcher<'_> {
         }
         let call = DispatchableCall::of_record(call_id, &record)?;
         let members = self.backend.members(call.op()).await?;
-        if self.has_usable_group(&call, &members) {
-            return self.dispatch_on(&call, &members).await;
-        }
         let until = call.wait_until();
+        if self.has_usable_group(&call, &members) {
+            return match self.dispatch_on(&call, &members).await? {
+                Dispatched::Stale => {
+                    self.keep_waiting_or_acknowledge(entry, call_id, until, now)
+                        .await
+                }
+                dispatched => Ok(dispatched),
+            };
+        }
         if now < until {
             return self.wait_again(call_id, until, now).await;
         }
@@ -141,6 +147,21 @@ impl Dispatcher<'_> {
                 .selection()
                 .select(members, call.group_limits(), &self.draw)
                 .is_some(),
+        }
+    }
+
+    /// A dispatch the Backend answered stale leaves the entry due: the call is scheduled again if it still
+    /// waits, else the entry is acknowledged.
+    async fn keep_waiting_or_acknowledge(
+        &self,
+        entry: &ExpiryId,
+        call_id: CallId,
+        until: Ts,
+        now: Ts,
+    ) -> Result<Dispatched, DispatchError> {
+        match self.wait_again(call_id, until, now).await? {
+            Dispatched::Stale => self.acknowledge_wait(entry).await,
+            waiting => Ok(waiting),
         }
     }
 

@@ -1610,9 +1610,9 @@ impl FakeBackend {
         if let Some(branch) = branch_ended_unclaimed(&state, resolve) {
             return Ok(resolve_branch(&mut state, &branch, &resolve.next, now));
         }
-        if let (ResolveReason::Fail { .. }, ResolveTarget::Unclaimed { call_id, attempt }) =
+        if let (ResolveReason::Fail { outcome }, ResolveTarget::Unclaimed { call_id, attempt }) =
             (&resolve.reason, &resolve.target)
-            && !unclaimed_attempt_is_failable(&state, call_id, *attempt, now)
+            && !unclaimed_attempt_is_failable(&state, call_id, *attempt, outcome, now)
         {
             return Ok(Transition::Stale);
         }
@@ -2382,11 +2382,13 @@ fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
 }
 
 /// Whether a failure of `attempt` applies to the call: it is the current one of a call that has claimed nothing
-/// and is not queued, whose wait if it waits has ended, and Backend time is before the deadline.
+/// and is not queued, whose wait if it waits has ended unless the failure is `INCOMPLETE`, and Backend time is
+/// before the deadline.
 fn unclaimed_attempt_is_failable(
     state: &FakeState,
     call_id: &CallId,
     attempt: AttemptNumber,
+    outcome: &Outcome,
     now: Ts,
 ) -> bool {
     state.admitted.get(call_id).is_some_and(|stored| {
@@ -2394,7 +2396,8 @@ fn unclaimed_attempt_is_failable(
             stored.state,
             CallState::Admitted | CallState::Waiting | CallState::Backoff
         ) && stored.current_attempt == attempt
-            && stored.wait_until.is_none_or(|until| until <= now)
+            && (outcome.code() == OutcomeCode::Incomplete
+                || stored.wait_until.is_none_or(|until| until <= now))
             && now < stored.call.deadline
     })
 }

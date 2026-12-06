@@ -19,8 +19,8 @@ use super::retrying::{
     fail, number, of_unclaimed, queue_expired, timed_out,
 };
 use super::samples::{
-    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, op, registration,
-    session,
+    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, op,
+    registration, session,
 };
 use super::scenarios::{
     app_error, attempt_outcome, call_outcome, entries_due_for, ok_result, record_of,
@@ -32,8 +32,8 @@ use super::{
 use crate::types::{
     Admission, AttemptPhase, AttemptResult, BranchRecord, CallRecord, CallState, CancelResult,
     Channel, CollectRule, Completion, DecidedOutcome, DedupRecordState, DispatchSpec, Event,
-    EventStream, ExpiryKind, ExpirySubject, Invocation, Made, NewCall, Next, Registration, Target,
-    ResolveReason, Transition,
+    EventStream, ExpiryKind, ExpirySubject, Invocation, Made, NewCall, Next, Registration,
+    ResolveReason, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -2302,7 +2302,10 @@ pub async fn f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_o
     factory: &F,
 ) -> Result<(), ConformanceError> {
     let wait_until = later(conformance_start(), WAIT);
-    for at in [conformance_start(), earlier(wait_until, Duration::from_micros(1))] {
+    for at in [
+        conformance_start(),
+        earlier(wait_until, Duration::from_micros(1)),
+    ] {
         let fixture = ConformanceFixture::new(factory).await?;
         let backend = fixture.backend();
         let call = waiting_broadcast(backend).await?;
