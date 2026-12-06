@@ -110,6 +110,10 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
         ),
         (Rejection::TimeoutNotPositive, RejectReason::InvalidArgument),
         (
+            Rejection::TimeoutUnderAMillisecond,
+            RejectReason::InvalidArgument,
+        ),
+        (
             Rejection::WaitForResponderNegative,
             RejectReason::InvalidArgument,
         ),
@@ -440,6 +444,10 @@ fn every_rejection_tells_the_caller_what_it_is() {
             "the caller's timeout is not positive",
         ),
         (
+            Rejection::TimeoutUnderAMillisecond,
+            "the caller's timeout is under a millisecond",
+        ),
+        (
             Rejection::WaitForResponderNegative,
             "the caller's wait_for_responder is negative",
         ),
@@ -539,6 +547,7 @@ fn a_rejection_names_itself_in_the_log() {
         Rejection::Metadata(MetadataViolation::EmptyKey),
         Rejection::PermissionDenied(Denial::RuleNotSatisfied),
         Rejection::TimeoutNotPositive,
+        Rejection::TimeoutUnderAMillisecond,
         Rejection::WaitForResponderNegative,
         Rejection::IdempotencyKeyNotAccepted,
         Rejection::TargetGroupNotTargeted,

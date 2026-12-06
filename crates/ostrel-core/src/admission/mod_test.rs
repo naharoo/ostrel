@@ -178,6 +178,31 @@ async fn the_node_and_the_reaper_end_a_wait_at_one_instant_whatever_fraction_of_
 }
 
 #[tokio::test]
+async fn the_deadline_is_the_whole_milliseconds_of_the_policy_snapshot_after_the_admission() {
+    for (seconds, nanos) in [(10, 500_000), (10, 999_999), (0, 1_999_999)] {
+        let mut fixture = fixture().await;
+        fixture.request.options.timeout = Some(fractional(seconds, nanos));
+
+        let admitted = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .unwrap();
+
+        let stored = fixture.backend.admitted();
+        let timeout_ms = stored[0].0.record.policy.as_ref().unwrap().timeout_ms;
+        assert_eq!(
+            admitted.deadline.unix_micros() - admitted.admitted_at.unix_micros(),
+            i64::try_from(timeout_ms).unwrap() * 1_000,
+            "{seconds}s {nanos}ns"
+        );
+        assert_eq!(
+            admitted.effective_timeout,
+            Duration::from_millis(timeout_ms)
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_wait_shorter_than_a_millisecond_is_no_wait_for_the_node_as_for_the_reaper() {
     let mut fixture = fixture().await;
     fixture.request.op = "acme.orders.v1.Orders/Patient".to_owned();
@@ -352,6 +377,18 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
                 OutcomeCode::Rejected,
                 RejectReason::InvalidArgument,
                 "the caller's timeout is not positive",
+            ),
+            Vec::new(),
+        ),
+        (
+            "a timeout under a millisecond",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.options.timeout = Some(fractional(0, 999_999));
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                "the caller's timeout is under a millisecond",
             ),
             Vec::new(),
         ),
