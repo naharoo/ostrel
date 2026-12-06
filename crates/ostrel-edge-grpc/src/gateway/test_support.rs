@@ -402,6 +402,7 @@ struct Programmed {
     completions: VecDeque<Result<(), ResultRefused>>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
+    watch_gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
@@ -576,6 +577,13 @@ impl FakeNode {
             Box::pin(Announcements(events)),
         ));
         CallChanges(changes)
+    }
+
+    /// Every watch of a call is held unopened until the returned gate lets one through.
+    pub(crate) fn will_hold_the_watch(&self) -> WatchGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().watch_gate = Some(Arc::clone(&gate));
+        WatchGate(gate)
     }
 
     /// Where the node's listener publishes the cancels of its attempts.
@@ -768,6 +776,10 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().watched.push(call_id);
+                let gate = node.programmed().watch_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
                 node.programmed()
                     .watches
                     .pop_front()
@@ -1125,6 +1137,15 @@ pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
         .with_max_level(tracing::Level::TRACE)
         .finish();
     (logs, tracing::subscriber::set_default(subscriber))
+}
+
+/// Lets the watches a test held open, one at a time.
+pub(crate) struct WatchGate(Arc<tokio::sync::Semaphore>);
+
+impl WatchGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
 }
 
 /// The changes of one call a test announces to the party waiting on it.

@@ -414,3 +414,54 @@ async fn a_party_whose_call_never_announces_a_change_is_read_at_the_poll_interva
     assert_eq!(call.next_frame().await, final_outcome(ended, &[]));
     assert_eq!(started.elapsed(), poll_interval);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_has_its_outcome_is_answered_while_its_watch_is_still_opening() {
+    let call_id = CallId::generate();
+    let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
+    node.will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+        branches: Vec::new(),
+    })));
+    let _held = node.will_hold_the_watch();
+
+    let mut call = serve_call(&node, call_id);
+
+    let answered = tokio::time::timeout(Duration::from_secs(3_600), call.next_frame()).await;
+    assert_eq!(
+        answered.expect("answered with the watch still held"),
+        final_outcome(ok_outcome(), b"the response")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_ended_while_its_watch_opened_is_answered_by_the_read_after_the_watch_is_open() {
+    let call_id = CallId::generate();
+    let poll_interval = Duration::from_hours(1);
+    let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
+    node.will_poll(Ok(Waiting::Poll {
+        after: poll_interval,
+    }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+        branches: Vec::new(),
+    })));
+    let gate = node.will_hold_the_watch();
+    let started = Instant::now();
+
+    let mut call = serve_call(&node, call_id);
+    gate.open_one();
+
+    assert_eq!(
+        call.next_frame().await,
+        final_outcome(ok_outcome(), b"the response")
+    );
+    assert_eq!(
+        started.elapsed(),
+        Duration::ZERO,
+        "the second read came with the open watch, not at the poll interval"
+    );
+    assert_eq!(node.asked().polled.len(), 2);
+}
