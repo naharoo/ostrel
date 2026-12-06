@@ -648,6 +648,40 @@ impl CallFixture {
         fixture
     }
 
+    /// A call other than the fixture's, admitted already, is queued in the group of the fixture and claimed by
+    /// its responder, so that it is running.
+    pub(crate) async fn run_another(&self, call_id: CallId) {
+        self.backend
+            .dispatch(
+                &call_id,
+                DispatchSpec {
+                    target: Target::Group {
+                        branch: Branch::Unicast,
+                        group: group(),
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at: self.deadline,
+                    avoid_session: None,
+                    collect: None,
+                },
+            )
+            .await
+            .expect("the other call is queued");
+        let claimed = self
+            .backend
+            .claim_invocations(ClaimRequest {
+                claim_id: ClaimId::try_from("claim-other").expect("the test claim id is not empty"),
+                reg_id: self.reg_id,
+                session_id: self.session.clone(),
+                node_id: self.node_id,
+                max: 1,
+                lease_ttl: Duration::from_secs(30),
+            })
+            .await
+            .expect("the test claim is answered");
+        assert_eq!(claimed.len(), 1, "the responder claims the other call");
+    }
+
     /// The responder of the fixture claims the one invocation that waits for it, with a lease of 30 s.
     pub(crate) async fn claim(&self, claim_id: &str) {
         let invocations = self

@@ -156,6 +156,7 @@ pub(crate) enum FailingMethod {
     AckExpired,
     Sweep,
     Now,
+    DedupRecord,
 }
 
 /// How the fake answers one `admit`.
@@ -2590,6 +2591,9 @@ impl Backend for FakeBackend {
             scope: scope.to_owned(),
             key: key.to_owned(),
         });
+        if failing(&mut self.state(), FailingMethod::DedupRecord) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         Ok(self
             .state()
             .claims

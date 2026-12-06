@@ -1,11 +1,12 @@
 use std::time::Duration;
 
+use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptProgress, AttemptRecord, AttemptState, CallSelector, CallState, CancelReason,
-    CancelRequest, Channel, DedupSpec, Event, NewCall, SweepKind,
+    AttemptProgress, AttemptRecord, AttemptResult, AttemptState, CallSelector, CallState,
+    CancelReason, CancelRequest, Channel, DedupSpec, Event, Made, NewCall, Next, SweepKind,
 };
 use ostrel_backend::{BackendError, Clock as _};
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
 
 use ostrel_auth::authz::AuthzDefaultRules;
@@ -526,8 +527,7 @@ async fn cancelling_by_key_cancels_the_call_the_callers_own_scope_and_the_key_na
     assert!(
         matches!(&result, CancelResult::Finished { call_id, outcome, .. }
             if call_id == &call.call_id
-                && outcome.code() == OutcomeCode::Cancelled
-                && outcome.executed() == Executed::No),
+                && *outcome == cancelled(call.call_id, Executed::No, 0)),
         "{result:?}"
     );
     assert_eq!(
@@ -710,6 +710,14 @@ async fn a_cluster_that_denies_every_cancel_denies_the_cancel_by_key_too() {
         fixture.backend.state_of(&call.call_id),
         Some(CallState::Admitted)
     );
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Cancel { .. })),
+        "the Backend is never asked to cancel what the cluster's rule denies"
+    );
 }
 
 #[tokio::test]
@@ -721,8 +729,165 @@ async fn a_cancel_by_key_the_backend_did_not_take_is_reported() {
     let refused = cancel_by_key_as(&fixture, &calling_client(), KEY).await;
 
     assert!(
-        matches!(refused, Err(KeyCancelRefused::Backend(_))),
+        matches!(
+            refused,
+            Err(KeyCancelRefused::Backend(BackendError::NotExecuted { .. }))
+        ),
         "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_whose_record_cannot_be_read_is_reported_and_asks_nothing_more() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed(&fixture).await;
+    fixture.backend.fail(FailingMethod::DedupRecord, 1);
+
+    let refused = cancel_by_key_as(&fixture, &calling_client(), KEY).await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(KeyCancelRefused::Backend(BackendError::NotExecuted { .. }))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::DedupRecord {
+            op: op(CREATE),
+            scope: CALLING_SCOPE.to_owned(),
+            key: KEY.to_owned(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_whose_call_cannot_be_read_is_reported_and_cancels_nothing() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    let refused = cancel_by_key_as(&fixture, &calling_client(), KEY).await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(KeyCancelRefused::Backend(BackendError::NotExecuted { .. }))
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Cancel { .. }))
+    );
+    assert_eq!(
+        fixture.backend.state_of(&call.call_id),
+        Some(CallState::Admitted)
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_of_a_call_that_already_finished_answers_its_outcome_and_changes_nothing() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+    fixture.run_another(call.call_id).await;
+    let attempt = AttemptRef {
+        call_id: call.call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    fixture
+        .backend
+        .complete(
+            &attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .expect("the handler answers");
+    let finished = fixture.backend.outcome_of(&call.call_id);
+    fixture.backend.take_calls();
+
+    let replay = cancel_by_key_as(&fixture, &calling_client(), KEY)
+        .await
+        .expect("the replay is answered");
+
+    let expected = Outcome {
+        code: OutcomeCode::Ok.into(),
+        executed: Executed::Yes.into(),
+        attempts: 1,
+        call_id: call.call_id.to_string(),
+        ..Outcome::default()
+    };
+    assert_eq!(finished, Some(expected.clone()));
+    assert!(
+        matches!(&replay, CancelResult::Finished { call_id, outcome, moved }
+            if call_id == &call.call_id && *outcome == expected && moved.made == Made::Replay),
+        "{replay:?}"
+    );
+    assert_eq!(fixture.backend.outcome_of(&call.call_id), Some(expected));
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_of_a_running_call_stops_its_attempt_and_leaves_the_call_running() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+    fixture.run_another(call.call_id).await;
+    fixture.backend.take_calls();
+
+    let result = cancel_by_key_as(&fixture, &calling_client(), KEY)
+        .await
+        .expect("the cancel reaches the call");
+
+    assert!(
+        matches!(&result, CancelResult::Stopping { call_id, .. } if call_id == &call.call_id),
+        "{result:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&call.call_id),
+        Some(CallState::Running)
+    );
+    assert_eq!(fixture.backend.outcome_of(&call.call_id), None);
+    assert_eq!(
+        fixture
+            .backend
+            .attempt_of(&call.call_id)
+            .and_then(|attempt| attempt.stopping)
+            .map(|stopping| stopping.reason),
+        Some(WENT_AWAY.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_client_of_the_same_scope_may_cancel_by_key_a_call_another_client_made() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+    let colleague = caller("billing-app", "acme");
+
+    let result = cancel_by_key_as(&fixture, &colleague, KEY)
+        .await
+        .expect("the cancel reaches the call");
+
+    assert!(
+        matches!(&result, CancelResult::Finished { call_id, outcome, .. }
+            if call_id == &call.call_id && *outcome == cancelled(call.call_id, Executed::No, 0)),
+        "{result:?}"
+    );
+    assert_eq!(
+        fixture.backend.take_calls().last(),
+        Some(&FakeCall::Cancel {
+            selector: key_selector(CALLING_SCOPE, KEY),
+            request: CancelRequest {
+                reason: WENT_AWAY.to_owned(),
+                by: "billing-app".to_owned(),
+            },
+        })
     );
 }
 
