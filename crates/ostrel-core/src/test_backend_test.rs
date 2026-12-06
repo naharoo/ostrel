@@ -9,7 +9,7 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallSelector, CallState, CancelRequest, CancelResult, Capabilities, Channel,
-    ClaimId, ClaimRequest, Completion, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject,
+    ClaimId, ClaimRequest, Completion, DedupRecordState, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject,
     GroupInfo, Invocation, LeaseState, Made, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal,
     Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq,
     SessionId, StateFilter, StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
@@ -2688,4 +2688,223 @@ async fn the_fake_makes_a_call_wait_and_dispatches_a_waiting_call_to_the_unassig
         backend.expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(call.call_id)),
         None
     );
+}
+
+fn failed_with_a_retry(attempt: &AttemptRef, retry_at: Ts) -> (AttemptRef, AttemptResult, Next) {
+    (
+        attempt.clone(),
+        AttemptResult::Failed {
+            detail: "the handler broke".to_owned(),
+            detail_code: String::new(),
+        },
+        Next::RetryAt(retry_at),
+    )
+}
+
+fn cancel_request_by_caller() -> CancelRequest {
+    CancelRequest {
+        reason: "CALLER".to_owned(),
+        by: "orders-app".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn the_fake_does_not_retry_through_a_fail_a_call_whose_attempt_is_queued() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, _registration) = queued(&backend, "eu").await;
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
+
+    let transition = backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders(),
+            },
+            target: ResolveTarget::Call(call.call_id),
+            next: Next::RetryAt(retry_at),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(transition, Transition::Stale);
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Queued));
+}
+
+#[tokio::test]
+async fn the_fake_completes_with_the_pending_outcome_a_stopping_attempt_that_failed_with_a_retry() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = running(&backend).await;
+    backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            cancel_request_by_caller(),
+        )
+        .await
+        .unwrap();
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 5_000_000).unwrap();
+    let (attempt, result, next) = failed_with_a_retry(&attempt, retry_at);
+
+    backend.complete(&attempt, result, next).await.unwrap();
+
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
+    assert_eq!(
+        backend
+            .outcome_of(&call.call_id)
+            .map(|outcome| outcome.code()),
+        Some(OutcomeCode::Cancelled),
+        "the continuation of an attempt that was stopping is ignored"
+    );
+    assert_eq!(
+        backend.expiry_entry(
+            ExpiryKind::RetryDue,
+            &ExpirySubject::Branch {
+                call_id: call.call_id,
+                branch: Branch::Unicast,
+            }
+        ),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_fake_applies_the_lost_lease_of_a_stopping_attempt_with_the_pending_outcome_whatever_the_continuation()
+ {
+    let clock = backend_clock();
+    let later = Ts::try_from(backend_now().unix_micros() + 90_000_000).unwrap();
+
+    for next in [
+        Next::RetryAt(later),
+        Next::Redeliver {
+            queue_expires_at: later,
+        },
+    ] {
+        let backend = FakeBackend::new(Arc::clone(&clock));
+        let (call, attempt) = running(&backend).await;
+        backend
+            .cancel(
+                CallSelector::CallId(call.call_id),
+                cancel_request_by_caller(),
+            )
+            .await
+            .unwrap();
+        clock.advance(LEASE_TTL).unwrap();
+
+        let transition = backend
+            .resolve(Resolve {
+                reason: ResolveReason::AttemptLost,
+                target: ResolveTarget::Attempt(attempt),
+                next: next.clone(),
+            })
+            .await
+            .unwrap();
+
+        assert!(
+            matches!(transition, Transition::Applied(_)),
+            "{next:?}: {transition:?}"
+        );
+        assert_eq!(
+            backend
+                .outcome_of(&call.call_id)
+                .map(|outcome| outcome.code()),
+            Some(OutcomeCode::Cancelled),
+            "{next:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_fake_ends_alone_the_lost_lease_of_an_attempt_that_is_no_longer_the_current_one() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (call, attempt) = running_with_an_attempt_timeout(&backend).await;
+    clock.advance(Duration::from_secs(20)).unwrap();
+    let retry_at = Ts::try_from(backend_now().unix_micros() + 60_000_000).unwrap();
+    backend
+        .resolve(attempt_timed_out(&attempt, Next::StopAndRetryAt(retry_at)))
+        .await
+        .unwrap();
+    clock.advance(LEASE_TTL).unwrap();
+
+    let transition = backend
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptLost,
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::Redeliver {
+                queue_expires_at: call.deadline,
+            },
+        })
+        .await
+        .unwrap();
+
+    assert!(matches!(transition, Transition::Applied(_)), "{transition:?}");
+    assert_eq!(
+        backend.state_of(&call.call_id),
+        Some(CallState::Backoff),
+        "the call waits for the attempt it scheduled"
+    );
+    let record = backend.call(&call.call_id).await.unwrap().unwrap();
+    assert_eq!(record.branches[0].redeliveries, 0);
+    assert_eq!(record.branches[0].current_attempt.get(), 2);
+    assert!(backend.attempt_of(&call.call_id).unwrap().ended_at.is_some());
+}
+
+#[tokio::test]
+async fn the_fake_settles_the_dedup_record_of_a_call_with_the_end_it_had() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+    let registration = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(registration.clone()).await.unwrap();
+    let mut records = Vec::new();
+    for (key, result) in [
+        (
+            "order-ok",
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+        ),
+        (
+            "order-failed",
+            AttemptResult::Failed {
+                detail: String::new(),
+                detail_code: String::new(),
+            },
+        ),
+    ] {
+        let call = NewCall {
+            deadline: dispatchable_call().deadline,
+            ..keyed_call("tenant:acme", key)
+        };
+        backend.admit(call.clone()).await.unwrap();
+        backend
+            .dispatch(&call.call_id, spec("eu", call.deadline))
+            .await
+            .unwrap();
+        let claim_id = format!("claim-{key}");
+        let invocations = backend
+            .claim_invocations(claim(
+                registration.reg_id.clone(),
+                &session,
+                &claim_id,
+                1,
+            ))
+            .await
+            .unwrap();
+        let attempt = invocations.first().unwrap().attempt_ref.clone();
+        backend
+            .complete(&attempt, result, Next::Final)
+            .await
+            .unwrap();
+        records.push(
+            backend
+                .dedup_record(&create_op(), "tenant:acme", key)
+                .await
+                .unwrap(),
+        );
+    }
+
+    assert_eq!(
+        records[0].as_ref().map(|record| record.state),
+        Some(DedupRecordState::Completed { cached: true }),
+        "an OK completes its record"
+    );
+    assert_eq!(records[1], None, "a failure releases its key");
 }
