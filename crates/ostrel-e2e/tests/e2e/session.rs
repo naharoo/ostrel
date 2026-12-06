@@ -4,9 +4,10 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream, hello};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptRef, GrantInvocations, Heartbeat, Register, RegisterFailed, Registered,
-    RejectReason as WireReason, Result as WireResult, Resume, SessionClientFrame,
-    SessionServerFrame, Welcome, result as wire_result, session_client_frame, session_server_frame,
+    AttemptHeartbeat, AttemptRef, GrantInvocations, Heartbeat, Register, RegisterFailed,
+    Registered, RejectReason as WireReason, Result as WireResult, Resume, SessionClientFrame,
+    SessionServerFrame, Welcome, attempt_state, result as wire_result, session_client_frame,
+    session_server_frame,
 };
 use ostrel_sdk::{CallHandle, Client};
 use ostrel_testkit::billing_contract::{self, Invoices, pb as billing};
@@ -55,13 +56,23 @@ pub(crate) async fn open_resuming(
     previous_session_id: &str,
     registrations: Vec<Register>,
 ) -> Result<(Session, Welcome), Box<dyn std::error::Error>> {
+    open_resuming_attempts(raw, previous_session_id, registrations, Vec::new()).await
+}
+
+/// Like [`open_resuming`], reporting `in_flight` attempts as still running on the new Session.
+pub(crate) async fn open_resuming_attempts(
+    raw: &RawClient,
+    previous_session_id: &str,
+    registrations: Vec<Register>,
+    in_flight: Vec<AttemptRef>,
+) -> Result<(Session, Welcome), Box<dyn std::error::Error>> {
     let mut session = raw.session();
     let mut opening = hello();
     if let Some(session_client_frame::Frame::Hello(hello)) = &mut opening.frame {
         hello.resume = Some(Resume {
             previous_session_id: previous_session_id.to_owned(),
             registrations,
-            in_flight: Vec::new(),
+            in_flight,
         });
     }
     session.send(opening).await?;
@@ -88,6 +99,44 @@ pub(crate) async fn heartbeat_acked(
         match session.next(GRACE).await?.and_then(|frame| frame.frame) {
             Some(session_server_frame::Frame::HeartbeatAck(_)) => return Ok(before),
             Some(other) => before.push(other),
+            None => return Err("the session ended".into()),
+        }
+    }
+}
+
+/// Sends a heartbeat reporting `attempts` as running, and answers what the node said of each.
+pub(crate) async fn heartbeat_reporting(
+    session: &mut Session,
+    attempts: &[AttemptRef],
+) -> Result<Vec<(AttemptRef, attempt_state::State)>, Box<dyn std::error::Error>> {
+    session
+        .send(frame(session_client_frame::Frame::Heartbeat(Heartbeat {
+            in_flight: attempts
+                .iter()
+                .map(|attempt| AttemptHeartbeat {
+                    r#ref: Some(attempt.clone()),
+                    progress: None,
+                })
+                .collect(),
+            regs: Vec::new(),
+        })))
+        .await?;
+    loop {
+        match session.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(session_server_frame::Frame::HeartbeatAck(ack)) => {
+                return ack
+                    .attempts
+                    .into_iter()
+                    .map(|state| {
+                        let attempt = state
+                            .r#ref
+                            .clone()
+                            .ok_or("an attempt state without a reference")?;
+                        Ok((attempt, state.state()))
+                    })
+                    .collect();
+            }
+            Some(_) => {}
             None => return Err("the session ended".into()),
         }
     }

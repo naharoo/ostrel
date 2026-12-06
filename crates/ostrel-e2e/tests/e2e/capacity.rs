@@ -15,14 +15,15 @@ use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptRef, CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
-    Register, RejectReason as WireReason, Welcome, session_server_frame,
+    AttemptRef, CallState as WireState, CancelRequest, Executed as WireExecuted,
+    OutcomeCode as WireCode, Register, RejectReason as WireReason, Welcome, attempt_state,
+    cancel_request, session_server_frame,
 };
 use ostrel_sdk::{CallHandle, Client};
 
 use crate::session::{
-    Answer, Session, billing_registration, grant_credits, heartbeat_acked, next_frame, open,
-    open_resuming, refusal, register, result_frame,
+    Answer, Session, billing_registration, grant_credits, heartbeat_acked, heartbeat_reporting,
+    next_frame, open, open_resuming, open_resuming_attempts, refusal, register, result_frame,
 };
 use crate::support::{
     LEASE_TTL, LONGEST_CALL, Test, accepted, invoice_of, issue_call, options, outcome_of, recorded,
@@ -291,6 +292,111 @@ async fn a_resume_that_names_another_clients_registration_is_refused_and_the_own
     assert_eq!(
         invoice_of(bounded("the result", GRACE, handle.result()).await?)?,
         "INV-still-owned"
+    );
+    Ok(())
+}
+
+/// An owner's Session holding one running attempt of a call, and the call's handle.
+async fn running_on_owner(
+    cluster: &Cluster,
+    order: &str,
+) -> Result<(Session, Welcome, AttemptRef, CallHandle, CallId), Box<dyn Error>> {
+    let (mut owner, reg_id, welcome) = registered_without_credit(cluster, "raw", 1).await?;
+    grant_credits(&mut owner, &reg_id, 1).await?;
+    let caller = cluster.client(0).await?;
+    let handle = accepted(&caller, issue_call(order, LONGEST_CALL)?).await?;
+    let attempt = invocation(&mut owner).await?;
+    let call_id = handle.call_id();
+    Ok((owner, welcome, attempt, handle, call_id))
+}
+
+async fn owner_result_is_accepted(
+    owner: &mut Session,
+    attempt: &AttemptRef,
+    handle: CallHandle,
+    invoice: &str,
+) -> Result<(), Box<dyn Error>> {
+    owner.send(result_frame(attempt, invoice)).await?;
+    let session_server_frame::Frame::ResultAck(ack) = next_frame(owner).await? else {
+        return Err("the result was not acknowledged".into());
+    };
+    assert_eq!((ack.accepted, ack.retry), (true, false));
+    assert_eq!(
+        invoice_of(bounded("the result", GRACE, handle.result()).await?)?,
+        invoice
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_by_another_client_naming_a_running_attempt_changes_nothing_and_the_owner_result_is_accepted()
+-> Test {
+    let cluster = cluster_of(capacity(None)?).await?;
+    let (mut owner, welcome, attempt, handle, _call_id) =
+        running_on_owner(&cluster, "foreign-resume").await?;
+    let stranger = cluster.raw_client_as(0, OTHER_CLIENT).await?;
+
+    let (mut stranger_session, welcomed) = open_resuming_attempts(
+        &stranger,
+        &welcome.session_id,
+        Vec::new(),
+        vec![attempt.clone()],
+    )
+    .await?;
+    let acked = heartbeat_acked(&mut stranger_session).await?;
+
+    assert_eq!(welcomed.gone, vec![attempt.clone()]);
+    assert_eq!(acked, Vec::new(), "the stranger's Session stays open");
+    owner_result_is_accepted(&mut owner, &attempt, handle, "INV-foreign-resume").await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_heartbeat_by_another_clients_session_reporting_a_running_attempt_is_answered_gone_and_the_owner_result_is_accepted()
+-> Test {
+    let cluster = cluster_of(capacity(None)?).await?;
+    let (mut owner, _welcome, attempt, handle, _call_id) =
+        running_on_owner(&cluster, "foreign-heartbeat").await?;
+    let stranger = cluster.raw_client_as(0, OTHER_CLIENT).await?;
+    let mut stranger_session = crate::session::open(&stranger).await?;
+
+    let states = heartbeat_reporting(&mut stranger_session, std::slice::from_ref(&attempt)).await?;
+
+    assert_eq!(states, vec![(attempt.clone(), attempt_state::State::Gone)]);
+    owner_result_is_accepted(&mut owner, &attempt, handle, "INV-foreign-heartbeat").await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_of_an_attempt_another_client_claimed_to_resume_still_learns_of_a_cancel_by_its_heartbeat()
+-> Test {
+    let cluster = cluster_of(capacity(None)?).await?;
+    let (mut owner, welcome, attempt, _handle, call_id) =
+        running_on_owner(&cluster, "foreign-cancel").await?;
+    let stranger = cluster.raw_client_as(0, OTHER_CLIENT).await?;
+    let (mut stranger_session, _welcomed) = open_resuming_attempts(
+        &stranger,
+        &welcome.session_id,
+        Vec::new(),
+        vec![attempt.clone()],
+    )
+    .await?;
+    heartbeat_acked(&mut stranger_session).await?;
+
+    cluster
+        .raw_client(0)
+        .await?
+        .cancel(CancelRequest {
+            selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+            reason: "caller gave up".to_owned(),
+            on_behalf_of: String::new(),
+        })
+        .await?;
+
+    let states = heartbeat_reporting(&mut owner, std::slice::from_ref(&attempt)).await?;
+
+    assert_eq!(
+        states,
+        vec![(attempt, attempt_state::State::CancelRequested)],
+        "the owner still holds the attempt and learns of the cancel"
     );
     Ok(())
 }
