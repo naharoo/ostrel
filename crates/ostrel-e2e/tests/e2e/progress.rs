@@ -1,0 +1,256 @@
+//! An attempt of an op that asks for progress that reports none within the interval is told to stop and ends
+//! `RESPONDER_FAILED` with the detail code `PROGRESS_TIMEOUT`, retried or final as its policy says. A heartbeat is
+//! not progress.
+//!
+//! The handler is a Session written by hand, so a scenario decides every frame it sends; the manual clock moves
+//! the cluster across the interval and the backoff. The frame that carries a progress report is not read by the
+//! node yet, so no scenario reports progress.
+
+use std::error::Error;
+use std::time::Duration;
+
+use ostrel_backend::types::ExpiryKind;
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::ConfigOptions;
+use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::warehouse::Behaviour;
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{
+    AttemptRef, CallState as WireState, CancelAck, Executed as WireExecuted,
+    OutcomeCode as WireCode, Result as WireResult, attempt_state, result as wire_result,
+    session_client_frame, session_server_frame,
+};
+use ostrel_sdk::{CallHandle, Completion};
+
+use crate::session::{
+    Answer, Session, billing_registration, frame, grant_credits, heartbeat_reporting, next_frame,
+    open_with_welcome, register, result_frame,
+};
+use crate::support::{
+    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call, issue_call,
+    options, outcome_of, recorded, retry_policy, retrying, triple, watching_reapers,
+};
+
+const PROGRESS_INTERVAL: Duration = Duration::from_mins(1);
+const HALF_THE_INTERVAL: Duration = Duration::from_secs(30);
+const REST_OF_THE_INTERVAL: Duration = Duration::from_secs(31);
+const UNDER_THE_INTERVAL: Duration = Duration::from_secs(59);
+const PAST_THE_INTERVAL: Duration = Duration::from_secs(61);
+
+fn asking_for_progress() -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                op_timeout: Some(LONGEST_CALL),
+                progress_interval: Some(PROGRESS_INTERVAL),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        timing: Timing {
+            lease_ttl: LEASE_TTL,
+            ..Timing::default()
+        },
+        ..options(1)
+    }
+}
+
+/// A Session that holds the attempt of a call it was given and has reported nothing since.
+async fn holding_an_attempt(
+    cluster: &Cluster,
+    invoice: &str,
+) -> Result<(Session, AttemptRef, CallHandle, CallId), Box<dyn Error>> {
+    let (mut session, _welcome) = open_with_welcome(&cluster.raw_client(0).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, billing_registration("raw", "raw")).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    grant_credits(&mut session, &registered.reg_id, 1).await?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let handle = accepted(&caller, issue_call(invoice, LONGEST_CALL)?).await?;
+    let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut session).await?
+    else {
+        return Err("the session was given no invocation".into());
+    };
+    let attempt = invocation
+        .r#ref
+        .ok_or("the invocation has no attempt reference")?;
+    let call_id = handle.call_id();
+    Ok((session, attempt, handle, call_id))
+}
+
+async fn state_of(
+    session: &mut Session,
+    attempt: &AttemptRef,
+) -> Result<attempt_state::State, Box<dyn Error>> {
+    let states = heartbeat_reporting(session, std::slice::from_ref(attempt)).await?;
+    Ok(states
+        .into_iter()
+        .find(|(reported, _state)| reported == attempt)
+        .ok_or("the heartbeat was not answered for the attempt")?
+        .1)
+}
+
+/// Moves the clock across the interval in two steps with a heartbeat between them, and waits for a reaper to
+/// have handled what fell due.
+async fn silent_for_the_interval(
+    cluster: &Cluster,
+    session: &mut Session,
+    attempt: &AttemptRef,
+) -> Result<attempt_state::State, Box<dyn Error>> {
+    cluster.advance_clock(HALF_THE_INTERVAL).await?;
+    let early = state_of(session, attempt).await?;
+    cluster.advance_clock(REST_OF_THE_INTERVAL).await?;
+    cluster.until_reapers_passed(ExpiryKind::Progress).await?;
+    Ok(early)
+}
+
+fn cancel_ack(attempt: &AttemptRef) -> ostrel_proto::ostrel::gateway::v1::SessionClientFrame {
+    frame(session_client_frame::Frame::Result(WireResult {
+        r#ref: Some(attempt.clone()),
+        result: Some(wire_result::Result::Cancelled(CancelAck {})),
+    }))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attempt_that_only_heartbeats_is_told_to_stop_and_ends_its_call_responder_failed_progress_timeout()
+-> Test {
+    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let (mut session, attempt, handle, call_id) =
+        holding_an_attempt(&cluster, "INV-silent").await?;
+
+    let early = silent_for_the_interval(&cluster, &mut session, &attempt).await?;
+    let late = state_of(&mut session, &attempt).await?;
+    let waiting = recorded(&cluster, 0, call_id).await?;
+    session.send(cancel_ack(&attempt)).await?;
+    let session_server_frame::Frame::ResultAck(ack) = next_frame(&mut session).await? else {
+        return Err("the cancel acknowledgement was not answered".into());
+    };
+    let status = until("the call ending", GRACE, || async {
+        let status = recorded(&cluster, 0, call_id).await.ok()?;
+        (status.state() == WireState::Completed).then_some(status)
+    })
+    .await?;
+    drop(handle);
+
+    assert_eq!(early, attempt_state::State::Running);
+    assert_eq!(late, attempt_state::State::CancelRequested);
+    assert_eq!(
+        waiting.state(),
+        WireState::Running,
+        "the call waits for the handler that may still be running"
+    );
+    assert_eq!((ack.accepted, ack.retry), (true, false));
+    let ended = outcome_of(&status)?;
+    assert_eq!(
+        triple(ended),
+        (
+            WireCode::ResponderFailed,
+            WireExecuted::Unknown,
+            "PROGRESS_TIMEOUT"
+        )
+    );
+    assert_eq!(ended.attempts, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attempt_that_is_not_yet_silent_for_the_whole_interval_is_left_running() -> Test {
+    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let (mut session, attempt, _handle, call_id) =
+        holding_an_attempt(&cluster, "INV-in-time").await?;
+
+    cluster.advance_clock(UNDER_THE_INTERVAL).await?;
+    cluster.until_reapers_passed(ExpiryKind::Progress).await?;
+    let state = state_of(&mut session, &attempt).await?;
+
+    assert_eq!(state, attempt_state::State::Running);
+    assert_eq!(
+        recorded(&cluster, 0, call_id).await?.state(),
+        WireState::Running
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopping_attempt_that_answers_before_it_ends_wins_the_call_with_its_result() -> Test {
+    let cluster = cluster_with(watching_reapers(asking_for_progress())).await?;
+    let (mut session, attempt, handle, call_id) = holding_an_attempt(&cluster, "INV-late").await?;
+    cluster.advance_clock(PAST_THE_INTERVAL).await?;
+    cluster.until_reapers_passed(ExpiryKind::Progress).await?;
+    assert_eq!(
+        state_of(&mut session, &attempt).await?,
+        attempt_state::State::CancelRequested
+    );
+
+    session.send(result_frame(&attempt, "INV-late")).await?;
+    let session_server_frame::Frame::ResultAck(ack) = next_frame(&mut session).await? else {
+        return Err("the result was not acknowledged".into());
+    };
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!((ack.accepted, ack.retry), (true, false));
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
+    );
+    let status = recorded(&cluster, 0, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_the_retry_serves_the_call()
+-> Test {
+    let mut cluster_options = retrying(1, retry_policy());
+    cluster_options.extra.options.progress_interval = Some(PROGRESS_INTERVAL);
+    let cluster = cluster_with(watching_reapers(cluster_options)).await?;
+    let stalled = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::AfterCancelledOnFirstAttempt("never".to_owned()).order_id("silent");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    stalled
+        .event("the first attempt starting", &started, GRACE)
+        .await?;
+    let serving = cluster.responder(0, "warehouse", 1)?;
+
+    cluster.advance_clock(PAST_THE_INTERVAL).await?;
+    stalled
+        .event(
+            "the first attempt told to stop",
+            &format!("cancelled {order}"),
+            GRACE,
+        )
+        .await?;
+    let waiting = until("the call backing off", GRACE, || async {
+        let status = recorded(&cluster, 0, call_id).await.ok()?;
+        (status.state() == WireState::Backoff).then_some(status)
+    })
+    .await?;
+    let started_while_waiting = serving.count(&started);
+    cluster.advance_clock(FIRST_BACKOFF).await?;
+    serving.event("the retry starting", &started, GRACE).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(waiting.state(), WireState::Backoff);
+    assert_eq!(started_while_waiting, 0);
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
+    );
+    let status = recorded(&cluster, 0, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 2);
+    assert_eq!((stalled.count(&started), serving.count(&started)), (1, 1));
+    Ok(())
+}

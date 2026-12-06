@@ -28,6 +28,7 @@ mod observability;
 mod operations;
 mod options;
 mod payload_limits;
+mod progress;
 mod protocol;
 mod quotas;
 mod raw;
