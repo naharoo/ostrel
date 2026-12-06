@@ -59,10 +59,7 @@ async fn admitted(tweak: impl FnOnce(&mut PolicySnapshot)) -> Fixture {
     admitted_with(CallSettings::default(), tweak).await
 }
 
-async fn admitted_with(
-    settings: CallSettings,
-    tweak: impl FnOnce(&mut PolicySnapshot),
-) -> Fixture {
+async fn admitted_with(settings: CallSettings, tweak: impl FnOnce(&mut PolicySnapshot)) -> Fixture {
     let backend_time = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&backend_time));
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
@@ -234,9 +231,10 @@ async fn a_broadcast_goes_to_every_group_with_a_live_registration_in_one_dispatc
 }
 
 #[tokio::test]
-async fn a_broadcast_to_groups_advertising_no_credit_is_queued_a_headroom_before_its_deadline_at_the_latest() {
+async fn a_broadcast_that_cannot_retry_to_groups_advertising_no_credit_is_queued_the_minimum_headroom_before_its_deadline_at_the_latest()
+ {
     for (timeout, queued_for) in [
-        (Duration::from_secs(4), Duration::from_millis(3_600)),
+        (Duration::from_secs(4), Duration::from_millis(3_900)),
         (Duration::from_secs(60), Duration::from_secs(5)),
         (Duration::from_millis(500), Duration::from_millis(400)),
     ] {
@@ -260,8 +258,7 @@ async fn a_broadcast_to_groups_advertising_no_credit_is_queued_a_headroom_before
             .expect("the Broadcast is dispatched");
 
         let queue_expires_at = Ts::try_from(
-            fixture.admitted_at().await
-                + i64::try_from(queued_for.as_micros()).expect("fits"),
+            fixture.admitted_at().await + i64::try_from(queued_for.as_micros()).expect("fits"),
         )
         .expect("valid");
         assert_eq!(

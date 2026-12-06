@@ -193,6 +193,17 @@ pub fn retry_headroom(timeout: Duration, attempt_timeout: Option<Duration>) -> D
     attempt_timeout.unwrap_or_else(|| (timeout / 10).max(MINIMUM_HEADROOM))
 }
 
+/// The time an invocation that waits for a credit leaves before the deadline: what a retry needs, a tenth of the
+/// call's timeout and never less than the minimum, where the call may retry, and the minimum alone where it
+/// cannot.
+pub fn queue_headroom(timeout: Duration, retries_allowed: bool) -> Duration {
+    if retries_allowed {
+        (timeout / 10).max(MINIMUM_HEADROOM)
+    } else {
+        MINIMUM_HEADROOM
+    }
+}
+
 fn retry_after(outcome: &Outcome) -> Option<Duration> {
     let after = outcome.retry_after.as_ref()?;
     let seconds = u64::try_from(after.seconds).ok()?;

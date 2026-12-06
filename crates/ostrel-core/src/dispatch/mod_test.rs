@@ -445,7 +445,7 @@ async fn a_group_advertising_no_credit_is_given_the_claim_grace_shortened_to_sta
         let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
             vec![group("eu", 2, 0)],
             remaining,
-            |_| {},
+            retrying,
         ))
         .await;
 
@@ -472,7 +472,7 @@ async fn a_call_whose_time_left_is_no_more_than_the_headroom_ends_overloaded_at_
         let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
             vec![group("eu", 2, 0)],
             remaining,
-            |_| {},
+            retrying,
         ))
         .await;
 
@@ -524,14 +524,21 @@ async fn a_call_whose_group_advertises_credits_is_still_queued_when_its_deadline
     );
 }
 
+/// A call that may retry, whose headroom is a tenth of its timeout.
+fn retrying(admitted: &mut AdmittedCall) {
+    admitted.effective_max_attempts = 3;
+}
+
 /// A call of four seconds that waits two for a responder: its headroom is 400 ms.
 fn four_seconds_waiting_two(admitted: &mut AdmittedCall) {
+    admitted.effective_max_attempts = 3;
     admitted.effective_timeout = Duration::from_secs(4);
     admitted.effective_wait_for_responder = Duration::from_secs(2);
 }
 
 #[tokio::test]
-async fn the_headroom_of_a_call_that_retries_is_a_tenth_of_its_timeout_whatever_its_attempt_timeout() {
+async fn the_headroom_of_a_call_that_retries_is_a_tenth_of_its_timeout_whatever_its_attempt_timeout()
+ {
     for attempt_timeout in [Duration::from_secs(10), Duration::from_secs(30)] {
         for (remaining, expected) in [
             (HEADROOM, None),
@@ -541,7 +548,10 @@ async fn the_headroom_of_a_call_that_retries_is_a_tenth_of_its_timeout_whatever_
             let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
                 vec![group("eu", 2, 0)],
                 remaining,
-                |admitted| admitted.effective_attempt_timeout = Some(attempt_timeout),
+                |admitted| {
+                    retrying(admitted);
+                    admitted.effective_attempt_timeout = Some(attempt_timeout);
+                },
             ))
             .await;
 
@@ -566,12 +576,16 @@ async fn the_headroom_of_a_call_that_retries_is_a_tenth_of_its_timeout_whatever_
 }
 
 #[tokio::test]
-async fn the_headroom_of_a_call_that_cannot_retry_is_the_minimum_so_it_is_queued_nearly_to_its_deadline() {
+async fn the_headroom_of_a_call_that_cannot_retry_is_the_minimum_so_it_is_queued_nearly_to_its_deadline()
+ {
     let minimum = Duration::from_millis(100);
     for (remaining, expected) in [
         (minimum, None),
         (minimum + ONE_MICROSECOND, Some(ONE_MICROSECOND)),
-        (Duration::from_millis(5_050), Some(Duration::from_millis(4_950))),
+        (
+            Duration::from_millis(5_050),
+            Some(Duration::from_millis(4_950)),
+        ),
         (Duration::from_secs(8), Some(CLAIM_GRACE)),
     ] {
         let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
@@ -622,6 +636,7 @@ async fn a_wait_that_ends_later_than_the_shortened_grace_is_queued_for_until_it_
         vec![group("eu", 2, 0)],
         Duration::from_secs(3),
         |admitted| {
+            admitted.effective_max_attempts = 3;
             admitted.effective_timeout = Duration::from_secs(4);
             admitted.effective_wait_for_responder = Duration::from_millis(3_900);
         },
@@ -1602,11 +1617,11 @@ mod retries {
     }
 
     #[tokio::test]
-    async fn a_retry_of_a_call_with_an_attempt_timeout_keeps_that_as_its_headroom() {
-        let attempt_timeout = Duration::from_secs(10);
+    async fn a_retry_of_a_call_with_an_attempt_timeout_keeps_a_tenth_of_the_timeout_as_its_headroom()
+     {
         for (remaining, expected) in [
-            (attempt_timeout, None),
-            (attempt_timeout + ONE_MICROSECOND, Some(ONE_MICROSECOND)),
+            (SHORT_HEADROOM, None),
+            (SHORT_HEADROOM + ONE_MICROSECOND, Some(ONE_MICROSECOND)),
         ] {
             let (fixture, dispatched) =
                 retry_dispatched_with_policy(SHORT, 2, remaining, |policy| {

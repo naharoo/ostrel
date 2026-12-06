@@ -4,7 +4,7 @@ use ostrel_backend::types::{CollectRule, DispatchSpec, GroupInfo, Target, Transi
 use ostrel_proto::identifiers::GroupName;
 
 use super::{DispatchError, DispatchableCall, Dispatched, Dispatcher};
-use crate::node_clock::instant_after;
+use crate::node_clock::{instant_after, instant_before};
 
 impl Dispatcher<'_> {
     /// Sends the one dispatch that makes a branch of every group of the membership `members`, read once by the
@@ -31,7 +31,15 @@ impl Dispatcher<'_> {
                 call_id: call.call_id(),
             },
         )?;
-        let queue_expires_at = call.wait_until().max(claimable_until);
+        let queue_expires_at = if members
+            .iter()
+            .any(|info| info.live_registrations > 0 && info.advertised_credits == 0)
+        {
+            let last_useful = instant_before(call.deadline(), call.queue_headroom()).unwrap_or(now);
+            call.wait_until().max(claimable_until.min(last_useful))
+        } else {
+            call.wait_until().max(claimable_until)
+        };
         let spec = DispatchSpec {
             target: Target::Broadcast {
                 groups: groups.clone(),

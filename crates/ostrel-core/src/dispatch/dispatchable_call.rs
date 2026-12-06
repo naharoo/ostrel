@@ -16,7 +16,7 @@ use std::time::Duration;
 use super::group_selection::{GroupSelection, GroupSelectionError};
 use super::op_of;
 use crate::admission::AdmittedCall;
-use crate::retry_decision::retry_headroom;
+use crate::retry_decision::queue_headroom;
 
 /// What a dispatch is of: a unicast call, a Broadcast that has no branch yet, or one branch of a Broadcast that
 /// backed off for a retry, which goes to its own group alone.
@@ -72,7 +72,7 @@ pub struct DispatchableCall {
     already_waiting: bool,
     avoid_session: Option<SessionId>,
     retries_allowed: bool,
-    retry_headroom: Duration,
+    queue_headroom: Duration,
 }
 
 /// Why a call's attempt cannot be dispatched.
@@ -140,7 +140,7 @@ impl DispatchableCall {
             already_waiting: false,
             avoid_session: None,
             retries_allowed: call.effective_max_attempts > 1,
-            retry_headroom: retry_headroom(call.effective_timeout, call.effective_attempt_timeout),
+            queue_headroom: queue_headroom(call.effective_timeout, call.effective_max_attempts > 1),
         })
     }
 
@@ -211,6 +211,10 @@ impl DispatchableCall {
                 })
         });
         let wait = Duration::from_millis(snapshot.wait_for_responder_ms);
+        let retries_allowed = snapshot
+            .retry
+            .as_ref()
+            .is_some_and(|retry| retry.max_attempts > 1);
         let first_attempt = attempt == AttemptNumber::FIRST;
         let already_waiting = record.state == CallState::Waiting;
         Ok(Self {
@@ -235,13 +239,10 @@ impl DispatchableCall {
             waits: first_attempt && !wait.is_zero(),
             already_waiting,
             avoid_session,
-            retries_allowed: snapshot
-                .retry
-                .as_ref()
-                .is_some_and(|retry| retry.max_attempts > 1),
-            retry_headroom: retry_headroom(
+            retries_allowed,
+            queue_headroom: queue_headroom(
                 Duration::from_millis(snapshot.timeout_ms),
-                snapshot.attempt_timeout_ms.map(Duration::from_millis),
+                retries_allowed,
             ),
         })
     }
@@ -290,9 +291,9 @@ impl DispatchableCall {
         self.avoid_session.as_ref()
     }
 
-    /// How long before the deadline an attempt must start to finish, which a retry and a wait for a credit leave.
-    pub fn retry_headroom(&self) -> Duration {
-        self.retry_headroom
+    /// How long before the deadline an invocation that waits for a credit leaves its queue, so that a retry still has room to run.
+    pub fn queue_headroom(&self) -> Duration {
+        self.queue_headroom
     }
 
     /// Whether the attempt may wait for a live registration when no group is usable.

@@ -257,9 +257,8 @@ impl<'a> Dispatcher<'a> {
 
     /// When an unclaimed invocation leaves its queue: never before the call's wait for a responder is over, and
     /// otherwise a claim grace from now. Advertised credits are approximate, so a group that advertises none is
-    /// given the grace too, shortened so that the invocation leaves its queue a retry headroom before the
-    /// deadline: the call waits for a credit for most of its time and still ends `OVERLOADED`, not
-    /// `DEADLINE_EXCEEDED`. When even the shortened grace is not after now and the wait is over, the attempt
+    /// given the grace too, shortened so that the invocation leaves its queue a headroom before the deadline:
+    /// the call waits for a credit for most of its time and still ends `OVERLOADED`, not `DEADLINE_EXCEEDED`. When even the shortened grace is not after now and the wait is over, the attempt
     /// ends `OVERLOADED` at once and none is returned.
     fn queue_expires_at(
         &self,
@@ -275,7 +274,7 @@ impl<'a> Dispatcher<'a> {
         if selected.advertised_credits > 0 {
             return Ok(Some(call.wait_until().max(claimable_until)));
         }
-        let last_useful = instant_before(call.deadline(), call.retry_headroom()).unwrap_or(now);
+        let last_useful = instant_before(call.deadline(), call.queue_headroom()).unwrap_or(now);
         let expires_at = call.wait_until().max(claimable_until.min(last_useful));
         Ok((expires_at > now).then_some(expires_at))
     }

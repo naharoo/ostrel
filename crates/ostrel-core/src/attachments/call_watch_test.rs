@@ -118,7 +118,8 @@ async fn dropping_a_watch_closes_its_subscription_and_leaves_the_others() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_subscription_that_never_answers_leaves_a_watch_that_polls_instead_of_holding_the_party() {
+async fn a_subscription_that_never_answers_leaves_a_watch_that_polls_instead_of_holding_the_party()
+{
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
     let _held = backend.hold_next_subscribe();
