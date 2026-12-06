@@ -155,6 +155,7 @@ pub(crate) enum FailingMethod {
     ClaimExpired,
     AckExpired,
     Sweep,
+    Now,
 }
 
 /// How the fake answers one `admit`.
@@ -2281,6 +2282,9 @@ impl Backend for FakeBackend {
 
     async fn now(&self) -> Result<Ts> {
         self.record(FakeCall::Now);
+        if failing(&mut self.state(), FailingMethod::Now) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         Ok(self.clock.now())
     }
 

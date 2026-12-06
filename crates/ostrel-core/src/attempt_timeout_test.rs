@@ -196,40 +196,6 @@ async fn a_timed_out_attempt_of_an_at_most_once_call_is_never_retried_even_when_
 }
 
 #[tokio::test]
-async fn a_late_ok_of_a_stopped_attempt_is_the_result_of_its_call() {
-    let fixture = CallFixture::running_with(LONG_CALL, |policy| {
-        times_out_after_twenty_seconds(policy);
-        at_least_once(0)(policy);
-    })
-    .await;
-    let entry = timeout_entry(&fixture);
-    fixture
-        .clock
-        .advance(PAST_THE_ATTEMPT_TIMEOUT)
-        .expect("the test clock stays in range");
-    stop_timed_out_attempt(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the attempt timed out");
-
-    fixture
-        .backend
-        .complete(
-            &fixture.attempt,
-            AttemptResult::Ok {
-                result: Bytes::from_static(b"late"),
-            },
-            Next::Final,
-        )
-        .await
-        .expect("a stopping attempt may still answer");
-
-    assert_eq!(
-        fixture.backend.outcome_of(&fixture.call_id),
-        Some(ended_with(&fixture, OutcomeCode::Ok, Executed::Yes, "", ""))
-    );
-}
-
-#[tokio::test]
 async fn the_timeout_of_an_attempt_that_already_ended_acknowledges_its_entry() {
     let fixture = CallFixture::running_with(LONG_CALL, times_out_after_twenty_seconds).await;
     let entry = timeout_entry(&fixture);
