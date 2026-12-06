@@ -15,6 +15,7 @@ use super::*;
 use crate::attachments::{Attachment, Attachments, Finished};
 use crate::call_authz::CallAuthz;
 use crate::dispatch::GroupDraw;
+use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
 use crate::node_lease::{LEASE_TTL, NodeLease};
 use crate::subscriptions::Subscriptions;
@@ -979,4 +980,100 @@ async fn the_retry_reaper_dispatches_the_attempt_a_due_retry_waited_for() {
 
     assert_eq!((pass.claimed, pass.failed), (1, 0));
     assert_eq!(node.state(), Some(CallState::Queued));
+}
+
+fn counting() -> Arc<Metrics> {
+    Arc::new(Metrics::new(
+        NodeId::generate(),
+        true,
+        &BuildInfo {
+            version: "1.2.3",
+            protocol: "ostrel.gateway.v1",
+        },
+    ))
+}
+
+/// The passes of the reaper of `kind` the metrics have counted, none when no pass was.
+fn passes_over(metrics: &Metrics, kind: &str) -> Option<f64> {
+    metrics
+        .render()
+        .lines()
+        .find(|line| {
+            line.starts_with("ostrel_reaper_passes_total{")
+                && line.contains(&format!("kind=\"{kind}\""))
+        })
+        .and_then(|line| line.rsplit(' ').next())
+        .and_then(|value| value.parse().ok())
+}
+
+#[tokio::test]
+async fn a_pass_is_counted_when_its_entries_are_handled_and_not_when_its_claim_is_answered() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(DISPATCH_GRACE);
+    let metrics = counting();
+    let reapers = node.reapers().measured_by(Arc::clone(&metrics));
+    let handler_read = node.fixture.backend.hold_next_call_read();
+
+    let (counted_while_handling, pass) = tokio::join!(
+        async {
+            handler_read.entered().await;
+            let counted = passes_over(&metrics, "dispatch");
+            handler_read.release();
+            counted
+        },
+        reapers.pass(ExpiryKind::Dispatch)
+    );
+
+    assert_eq!(counted_while_handling, None);
+    assert_eq!(pass.expect("the pass claims").claimed, 1);
+    assert_eq!(passes_over(&metrics, "dispatch"), Some(1.0));
+}
+
+#[tokio::test]
+async fn a_pass_that_found_nothing_due_is_counted_when_it_is_over() {
+    let node = Node::admitted(CallSettings::default()).await;
+    let metrics = counting();
+    let reapers = node.reapers().measured_by(Arc::clone(&metrics));
+
+    let pass = reapers.pass(ExpiryKind::Dispatch).await;
+
+    assert_eq!(pass.expect("the pass claims").claimed, 0);
+    assert_eq!(passes_over(&metrics, "dispatch"), Some(1.0));
+    assert_eq!(passes_over(&metrics, "queue"), None);
+}
+
+#[tokio::test]
+async fn a_pass_whose_claim_failed_is_not_counted_and_the_next_one_is() {
+    let node = Node::admitted(CallSettings::default()).await;
+    let metrics = counting();
+    let reapers = node.reapers().measured_by(Arc::clone(&metrics));
+    node.fixture.backend.fail(FailingMethod::ClaimExpired, 1);
+
+    let failed = reapers.pass(ExpiryKind::Dispatch).await;
+    let after_the_failure = passes_over(&metrics, "dispatch");
+    reapers
+        .pass(ExpiryKind::Dispatch)
+        .await
+        .expect("the next claim is answered");
+
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(after_the_failure, None);
+    assert_eq!(passes_over(&metrics, "dispatch"), Some(1.0));
+}
+
+#[tokio::test]
+async fn a_pass_whose_handler_failed_is_counted_since_it_handled_what_it_could() {
+    let node = Node::admitted(CallSettings::default()).await;
+    node.advance(DISPATCH_GRACE);
+    let metrics = counting();
+    let reapers = node.reapers().measured_by(Arc::clone(&metrics));
+    node.fixture.backend.fail(FailingMethod::Call, 1);
+
+    let pass = reapers
+        .pass(ExpiryKind::Dispatch)
+        .await
+        .expect("the pass claims");
+
+    assert_eq!((pass.claimed, pass.failed), (1, 1));
+    assert_eq!(passes_over(&metrics, "dispatch"), Some(1.0));
 }
