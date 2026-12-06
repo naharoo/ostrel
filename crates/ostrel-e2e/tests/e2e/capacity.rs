@@ -400,3 +400,57 @@ async fn the_owner_of_an_attempt_another_client_claimed_to_resume_still_learns_o
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_goes_to_a_group_with_room_while_the_others_hold_their_limit_though_they_advertise_credits()
+-> Test {
+    const GROUPS: usize = 5;
+    let cluster = cluster_of(capacity(Some(1))?).await?;
+    let raw = cluster.raw_client(0).await?;
+    let mut sessions = Vec::new();
+    for index in 0..GROUPS {
+        let mut session = open(&raw).await?;
+        let registration = Register {
+            capacity: 2,
+            ..billing_registration("raw", &format!("group-{index}"))
+        };
+        let Answer::Registered(registered) = register(&mut session, registration).await? else {
+            return Err("the registration was refused".into());
+        };
+        grant_credits(&mut session, &registered.reg_id, 2).await?;
+        sessions.push(session);
+    }
+    let caller = cluster.client(0).await?;
+
+    let mut holders = Vec::new();
+    for order in 0..GROUPS {
+        let handle = accepted(
+            &caller,
+            issue_call(&format!("order-{order}"), LONGEST_CALL)?,
+        )
+        .await?;
+        until_in(&cluster, 0, handle.call_id(), WireState::Running).await?;
+        let mut given = Vec::new();
+        for (index, session) in sessions.iter_mut().enumerate() {
+            for frame in heartbeat_acked(session).await? {
+                if matches!(frame, session_server_frame::Frame::Invocation(_)) {
+                    given.push(index);
+                }
+            }
+        }
+        assert_eq!(
+            given.len(),
+            1,
+            "call {order} was given to one Session: {given:?}"
+        );
+        holders.push(given[0]);
+    }
+
+    holders.sort_unstable();
+    assert_eq!(
+        holders,
+        (0..GROUPS).collect::<Vec<_>>(),
+        "each call ran in a group of its own, though every group advertised a credit"
+    );
+    Ok(())
+}
