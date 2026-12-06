@@ -259,7 +259,8 @@ impl LocalLedger {
     }
 
     /// The theoretical arrival time of a rate key, none for a key nobody took.
-    pub fn rate_tat(&self, key_hash: [u8; 32]) -> Option<i64> {
+    #[cfg(test)]
+    pub(crate) fn rate_tat(&self, key_hash: [u8; 32]) -> Option<i64> {
         self.rates.get(&key_hash).and_then(RateKey::tat)
     }
 

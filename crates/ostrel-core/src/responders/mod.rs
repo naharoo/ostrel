@@ -213,7 +213,8 @@ impl<'a> ResponderSessions<'a> {
     }
 
     /// Serves the wake requests that wait in `queue` now, and answers how many it served.
-    pub async fn serve_queued_wakes(&self, queue: &mut WakeQueue) -> usize {
+    #[cfg(test)]
+    pub(crate) async fn serve_queued_wakes(&self, queue: &mut WakeQueue) -> usize {
         let mut served = 0;
         while let Ok(ops) = queue.0.try_recv() {
             self.wake_waiting_calls(&ops).await;
