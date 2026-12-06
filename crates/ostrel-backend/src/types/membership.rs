@@ -43,8 +43,9 @@ pub struct GroupInfo {
     /// The sum of the last credits its live registrations advertised; approximate by design.
     pub advertised_credits: u64,
     /// How many attempts of the op run in the group now (those a `group_max_in_flight` counts); approximate by
-    /// design, as the claim is the exact check. An adapter counts it from what it keeps per group, never by reading
-    /// each attempt's call: every dispatch reads it.
+    /// design, as the claim is the exact check. An adapter counts it from what it keeps per group, never by a round
+    /// trip per attempt (the in-process adapter reads its own calls): every dispatch reads it. It may count an attempt whose call has ended until the attempt's
+    /// lease passes, and never counts fewer than the group has: counting one too many only costs a skipped group.
     pub running_attempts: u64,
 }
 

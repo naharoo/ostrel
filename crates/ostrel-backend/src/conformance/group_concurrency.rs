@@ -1479,6 +1479,24 @@ pub async fn f201_members_reports_how_many_attempts_of_the_op_run_in_each_group<
         "another op's attempts in the same group are counted for that op only"
     );
 
+    let cancelled = backend
+        .cancel(by_id(placed.call_id()), cancel_request())
+        .await?;
+    assert!(
+        matches!(cancelled, CancelResult::Stopping { .. }),
+        "a cancel asks the running attempt to stop: {cancelled:?}"
+    );
+    let while_stopping = running_of(place()).await?;
+    assert!(
+        matches!(
+            while_stopping.as_slice(),
+            [(first, 1, running), (second, 1, 0)]
+                if *first == group(GROUP) && *second == group("idle") && *running >= 1
+        ),
+        "an attempt that is stopping still runs, and a group never reports fewer running attempts than it has; \
+         counting one too many only costs a skipped group: {while_stopping:?}"
+    );
+
     backend
         .complete(&placed.attempt(), ok_result("done"), Next::Final)
         .await?;
