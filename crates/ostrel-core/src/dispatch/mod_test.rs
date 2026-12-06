@@ -531,16 +531,53 @@ fn four_seconds_waiting_two(admitted: &mut AdmittedCall) {
 }
 
 #[tokio::test]
-async fn a_first_attempt_of_a_call_with_an_attempt_timeout_keeps_that_as_its_headroom() {
-    let attempt_timeout = Duration::from_secs(10);
+async fn the_headroom_of_a_call_that_retries_is_a_tenth_of_its_timeout_whatever_its_attempt_timeout() {
+    for attempt_timeout in [Duration::from_secs(10), Duration::from_secs(30)] {
+        for (remaining, expected) in [
+            (HEADROOM, None),
+            (HEADROOM + ONE_MICROSECOND, Some(ONE_MICROSECOND)),
+            (Duration::from_secs(8), Some(CLAIM_GRACE)),
+        ] {
+            let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
+                vec![group("eu", 2, 0)],
+                remaining,
+                |admitted| admitted.effective_attempt_timeout = Some(attempt_timeout),
+            ))
+            .await;
+
+            let now = Ts::try_from(
+                fixture.admitted.deadline.unix_micros()
+                    - i64::try_from(remaining.as_micros()).expect("fits"),
+            )
+            .expect("the test instant is valid");
+            let expected = expected.map_or(
+                Dispatched::Failed(PreClaimOutcome::Overloaded),
+                |queued_for| Dispatched::Queued {
+                    group: "eu".parse().expect("the test group name is valid"),
+                    queue_expires_at: expiry_after(now, queued_for),
+                },
+            );
+            assert_eq!(
+                dispatched, expected,
+                "{remaining:?} left, attempt timeout {attempt_timeout:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_headroom_of_a_call_that_cannot_retry_is_the_minimum_so_it_is_queued_nearly_to_its_deadline() {
+    let minimum = Duration::from_millis(100);
     for (remaining, expected) in [
-        (attempt_timeout, None),
-        (attempt_timeout + ONE_MICROSECOND, Some(ONE_MICROSECOND)),
+        (minimum, None),
+        (minimum + ONE_MICROSECOND, Some(ONE_MICROSECOND)),
+        (Duration::from_millis(5_050), Some(Duration::from_millis(4_950))),
+        (Duration::from_secs(8), Some(CLAIM_GRACE)),
     ] {
         let (fixture, dispatched) = Box::pin(dispatched_with_time_left(
             vec![group("eu", 2, 0)],
             remaining,
-            |admitted| admitted.effective_attempt_timeout = Some(attempt_timeout),
+            |admitted| admitted.effective_max_attempts = 1,
         ))
         .await;
 

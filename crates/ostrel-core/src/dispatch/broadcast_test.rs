@@ -56,6 +56,13 @@ struct Fixture {
 
 /// A Broadcast call the Backend admitted, with the policy `tweak` leaves it.
 async fn admitted(tweak: impl FnOnce(&mut PolicySnapshot)) -> Fixture {
+    admitted_with(CallSettings::default(), tweak).await
+}
+
+async fn admitted_with(
+    settings: CallSettings,
+    tweak: impl FnOnce(&mut PolicySnapshot),
+) -> Fixture {
     let backend_time = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&backend_time));
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
@@ -63,7 +70,7 @@ async fn admitted(tweak: impl FnOnce(&mut PolicySnapshot)) -> Fixture {
     let clock = NodeClock::sync(local_clock() as Arc<dyn Clock>, &backend)
         .await
         .expect("the fake Backend answers its time");
-    let mut call = new_call(CallSettings::default(), backend_time.now());
+    let mut call = new_call(settings, backend_time.now());
     if let Some(policy) = call.record.policy.as_mut() {
         policy.dispatch = Dispatch::Broadcast.into();
         policy.collect = Some(collect(Policy::All, 0));
@@ -224,6 +231,48 @@ async fn a_broadcast_goes_to_every_group_with_a_live_registration_in_one_dispatc
             collect: Some(CollectRule::All),
         }]
     );
+}
+
+#[tokio::test]
+async fn a_broadcast_to_groups_advertising_no_credit_is_queued_a_headroom_before_its_deadline_at_the_latest() {
+    for (timeout, queued_for) in [
+        (Duration::from_secs(4), Duration::from_millis(3_600)),
+        (Duration::from_secs(60), Duration::from_secs(5)),
+        (Duration::from_millis(500), Duration::from_millis(400)),
+    ] {
+        let fixture = admitted_with(
+            CallSettings {
+                timeout,
+                ..CallSettings::default()
+            },
+            |_policy| {},
+        )
+        .await;
+        fixture.members(vec![GroupInfo {
+            advertised_credits: 0,
+            ..member("eu", 2)
+        }]);
+
+        let dispatched = fixture
+            .dispatcher()
+            .dispatch(&fixture.call().await)
+            .await
+            .expect("the Broadcast is dispatched");
+
+        let queue_expires_at = Ts::try_from(
+            fixture.admitted_at().await
+                + i64::try_from(queued_for.as_micros()).expect("fits"),
+        )
+        .expect("valid");
+        assert_eq!(
+            dispatched,
+            Dispatched::Broadcast {
+                groups: vec![name("eu")],
+                queue_expires_at,
+            },
+            "{timeout:?} timeout"
+        );
+    }
 }
 
 #[tokio::test]
