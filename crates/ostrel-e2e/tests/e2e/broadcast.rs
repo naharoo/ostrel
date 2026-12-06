@@ -598,13 +598,7 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
         LONGEST_CALL_ON_THE_CLOCK,
     )
     .await?;
-    responders[2]
-        .event(
-            "the first attempt of the south branch",
-            &format!("started {notice}"),
-            GRACE,
-        )
-        .await?;
+    until_started(&responders, &notice).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let started_before = responders[2].count(&format!("started {notice}"));
@@ -616,7 +610,7 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     assert_eq!(
         triple(outcome),
         (WireCode::Ok, WireExecuted::Yes, ""),
-        "{outcome:?}"
+        "{done:?}"
     );
     assert_eq!(outcome.attempts, 4);
     assert_eq!(
