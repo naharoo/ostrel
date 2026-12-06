@@ -1086,9 +1086,12 @@ mod retries {
             .backend
             .take_calls()
             .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::Resolve(resolve) => Some(resolve),
-                _ => None,
+            .filter_map(|call| {
+                if let FakeCall::Resolve(resolve) = call {
+                    Some(resolve)
+                } else {
+                    None
+                }
             })
             .collect();
         assert_eq!(

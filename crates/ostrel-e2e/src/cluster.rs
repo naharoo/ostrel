@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ostrel_backend::types::ExpiryKind;
+use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_sdk::{
     Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
 };
@@ -24,7 +24,7 @@ use crate::node_config::{
 };
 use crate::ports::Ports;
 use crate::raw_client::{RawClient, RawError};
-use crate::reaper_passes::{passes_begun, sweep_passes};
+use crate::reaper_passes::{passes_begun, sweeps_begun};
 use crate::redis::{Redis, RedisUnavailable, Server};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
@@ -213,17 +213,27 @@ impl Cluster {
         Ok(())
     }
 
-    /// Answers once every running node has finished two passes of its sweepers that began after this call, as
-    /// [`Cluster::until_reapers_passed`] does for a reaper. The nodes must log at debug level.
-    pub async fn until_sweeps_passed(&self) -> Result<(), ClusterError> {
-        let wanted: Vec<usize> = self
-            .nodes
-            .iter()
-            .map(|node| sweep_passes(&node.logs.lines()) + 2)
-            .collect();
+    /// Answers once every running node has begun two more passes of its sweeper of `kind` than its counter read
+    /// when this was called, as [`Cluster::until_reapers_passed`] does for a reaper: the first of the two began
+    /// after this call and the second only once it had ended.
+    pub async fn until_sweeps_passed(&self, kind: SweepKind) -> Result<(), ClusterError> {
+        let label = ostrel_core::metrics::sweep_kind_label(kind);
+        let mut wanted = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            wanted.push(match node.pid() {
+                Some(_) => Some(sweeps_begun(&node.metrics().await?, label) + 2),
+                None => None,
+            });
+        }
         for (node, wanted) in self.nodes.iter().zip(wanted) {
-            until("a node's sweepers passing twice", GRACE, || async {
-                (node.pid().is_none() || sweep_passes(&node.logs.lines()) >= wanted).then_some(())
+            let Some(wanted) = wanted else { continue };
+            until("a node's sweeper passing twice", GRACE, || async {
+                match node.metrics().await {
+                    Ok(text) => {
+                        (node.pid().is_none() || sweeps_begun(&text, label) >= wanted).then_some(())
+                    }
+                    Err(_unreachable) => node.pid().is_none().then_some(()),
+                }
             })
             .await?;
         }

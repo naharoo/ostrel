@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use ostrel_backend::types::SweepKind;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -436,10 +437,10 @@ async fn the_housekeeping_sweep_deletes_a_spent_rate_key_and_leaves_one_that_can
     let held = cluster.redis.keys("*quota:rate:*").await?;
 
     cluster.advance_clock(NEARLY).await?;
-    cluster.until_sweeps_passed().await?;
+    cluster.until_sweeps_passed(SweepKind::Quotas).await?;
     let still_throttling = cluster.redis.keys("*quota:rate:*").await?;
     cluster.advance_clock(SLACK * 2).await?;
-    cluster.until_sweeps_passed().await?;
+    cluster.until_sweeps_passed(SweepKind::Quotas).await?;
     let spent = cluster.redis.keys("*quota:rate:*").await?;
 
     assert_eq!(held, still_throttling);

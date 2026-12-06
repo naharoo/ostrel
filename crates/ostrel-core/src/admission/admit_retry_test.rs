@@ -470,7 +470,7 @@ fn after(delay: Duration, then: AdmitReply) -> AdmitReply {
 async fn a_retry_after_that_leaves_exactly_the_time_a_try_needs_is_waited_out_and_the_try_is_answered()
  {
     let backend = FakeBackend::new(backend_clock());
-    let retry_after = Duration::from_secs(5) - ADMIT_TRY_FLOOR;
+    let retry_after = Duration::from_secs(5).saturating_sub(ADMIT_TRY_FLOOR);
     backend.script_admits([
         AdmitReply::Answer(throttled(retry_after)),
         after(ADMIT_TRY_FLOOR, AdmitReply::Apply),
@@ -500,7 +500,8 @@ async fn a_retry_after_that_leaves_exactly_the_time_a_try_needs_is_waited_out_an
 async fn a_retry_after_that_leaves_less_than_the_time_a_try_needs_ends_the_call_throttled_without_a_try()
  {
     let backend = FakeBackend::new(backend_clock());
-    let retry_after = Duration::from_secs(5) - ADMIT_TRY_FLOOR + Duration::from_micros(1);
+    let retry_after =
+        Duration::from_secs(5).saturating_sub(ADMIT_TRY_FLOOR) + Duration::from_micros(1);
     backend.script_admits([
         AdmitReply::Answer(throttled(retry_after)),
         after(ADMIT_TRY_FLOOR, AdmitReply::Apply),
@@ -533,7 +534,8 @@ async fn a_backoff_that_leaves_less_than_the_time_a_try_needs_ends_an_unavailabl
     backend.script_admits([AdmitReply::NotExecuted, AdmitReply::NotExecuted]);
     let call = new_call();
     let started = Instant::now();
-    let until_deadline = backoff(&call.call_id, 1) + ADMIT_TRY_FLOOR - Duration::from_micros(1);
+    let until_deadline =
+        (backoff(&call.call_id, 1) + ADMIT_TRY_FLOOR).saturating_sub(Duration::from_micros(1));
 
     let admitted = admit_with_retries(
         &backend,

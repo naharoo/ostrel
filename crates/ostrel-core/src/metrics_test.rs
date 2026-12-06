@@ -9,7 +9,7 @@ const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
 /// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
-const TABLE: [(&str, &str, &[&str], bool); 23] = [
+const TABLE: [(&str, &str, &[&str], bool); 24] = [
     (
         "ostrel_calls_total",
         "counter",

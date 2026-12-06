@@ -9,7 +9,7 @@ use std::fmt;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
-use ostrel_backend::types::ExpiryKind;
+use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_proto::identifiers::{NodeId, OpId};
 use prometheus_client::encoding::{
     EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text,
@@ -114,6 +114,7 @@ pub struct Metrics {
     attempts: Family<AttemptLabels, Counter>,
     reaper_claims: Family<KindLabels, Counter>,
     reaper_passes: Family<KindLabels, Counter>,
+    sweeper_passes: Family<KindLabels, Counter>,
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
@@ -138,6 +139,7 @@ impl Metrics {
         let backend_errors = Family::default();
         let reaper_claims = Family::default();
         let reaper_passes = Family::default();
+        let sweeper_passes = Family::default();
         let registry_invalid_ops = Gauge::default();
         let build_info = Family::<BuildLabels, Gauge>::default();
         build_info
@@ -189,6 +191,11 @@ impl Metrics {
             reaper_passes.clone(),
         );
         registry.register(
+            "ostrel_sweeper_passes",
+            "Passes of the sweepers of this node, counted as each begins",
+            sweeper_passes.clone(),
+        );
+        registry.register(
             "ostrel_registry_invalid_ops",
             "Ops of the latest revisions that are invalid",
             registry_invalid_ops.clone(),
@@ -208,6 +215,7 @@ impl Metrics {
             attempts,
             reaper_claims,
             reaper_passes,
+            sweeper_passes,
             backend_requests,
             backend_errors,
             registry_invalid_ops,
@@ -256,6 +264,15 @@ impl Metrics {
         self.reaper_passes
             .get_or_create(&KindLabels {
                 kind: expiry_kind_label(kind),
+            })
+            .inc();
+    }
+
+    /// A pass of the sweeper of `kind` began, whether or not anything is left to delete.
+    pub fn sweeper_pass_began(&self, kind: SweepKind) {
+        self.sweeper_passes
+            .get_or_create(&KindLabels {
+                kind: sweep_kind_label(kind),
             })
             .inc();
     }
@@ -313,6 +330,21 @@ impl Metrics {
         prometheus_text::encode(&mut exposition, &self.registry)
             .expect("a String takes every write");
         exposition
+    }
+}
+
+pub fn sweep_kind_label(kind: SweepKind) -> &'static str {
+    match kind {
+        SweepKind::Calls => "calls",
+        SweepKind::Results => "results",
+        SweepKind::Dedup => "dedup",
+        SweepKind::Streams => "streams",
+        SweepKind::Registrations => "registrations",
+        SweepKind::Nodes => "nodes",
+        SweepKind::Revisions => "revisions",
+        SweepKind::Deks => "deks",
+        SweepKind::Audit => "audit",
+        SweepKind::Quotas => "quotas",
     }
 }
 

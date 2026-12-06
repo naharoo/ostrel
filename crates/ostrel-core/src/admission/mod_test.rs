@@ -2111,14 +2111,17 @@ async fn two_ops_with_an_own_quota_of_one_name_are_counted_apart_and_sent_with_t
 
     let sent = sent_quotas(&fixture);
 
-    let per_sku = |checks: &[ostrel_backend::types::QuotaCheck]| match &checks[0] {
-        ostrel_backend::types::QuotaCheck::Rate {
+    let per_sku = |checks: &[ostrel_backend::types::QuotaCheck]| {
+        let ostrel_backend::types::QuotaCheck::Rate {
             key_hash,
             rate_per_second,
             burst,
             ..
-        } => (*key_hash, *rate_per_second, *burst),
-        other => panic!("the first quota is a rate: {other:?}"),
+        } = &checks[0]
+        else {
+            panic!("the first quota is a rate: {:?}", checks[0]);
+        };
+        (*key_hash, *rate_per_second, *burst)
     };
     let (metered, alike) = (per_sku(&sent[0]), per_sku(&sent[1]));
     assert_eq!(
@@ -2531,9 +2534,12 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
     );
     let sent: Vec<_> = calls
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Admit(sent) => Some(sent.quotas),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Admit(sent) = call {
+                Some(sent.quotas)
+            } else {
+                None
+            }
         })
         .collect();
     let rate = ostrel_backend::types::QuotaCheck::Rate {

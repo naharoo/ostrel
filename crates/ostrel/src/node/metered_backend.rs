@@ -319,6 +319,7 @@ impl Backend for MeteredBackend {
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        self.metrics.sweeper_pass_began(kind);
         self.measured("sweep", self.inner.sweep(kind, batch)).await
     }
 

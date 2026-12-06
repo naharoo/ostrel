@@ -52,6 +52,7 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 | `ostrel_backend_errors_total` | counter | method, kind, node |
 | `ostrel_reaper_claims_total` | counter | kind, node |
 | `ostrel_reaper_passes_total` | counter | kind, node |
+| `ostrel_sweeper_passes_total` | counter | kind, node |
 | `ostrel_registry_invalid_ops` | gauge | node |
 | `ostrel_kms_requests_total` | counter | operation, outcome, node |
 | `ostrel_build_info` | gauge | version, protocol, node |
