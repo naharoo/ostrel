@@ -169,7 +169,8 @@ fn every_broken_quota_is_reported_at_the_service_defaults() {
 }
 
 #[test]
-fn a_rate_above_one_call_per_microsecond_breaks_quota_definition_and_one_call_per_microsecond_passes() {
+fn a_rate_above_one_call_per_microsecond_breaks_quota_definition_and_one_call_per_microsecond_passes()
+ {
     assert_eq!(
         messages(vec![rate("fast", Some(1_000_000.0), Some(1))]),
         Vec::<String>::new()
