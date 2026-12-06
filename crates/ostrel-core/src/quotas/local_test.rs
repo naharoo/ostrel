@@ -2164,3 +2164,127 @@ async fn a_duplicate_spends_its_rate_when_the_share_is_full() {
         "the first call and the attach spent the burst of two"
     );
 }
+
+async fn let_through(node: &Node, quotas: &[AppliedQuota], key: &str) -> CallId {
+    match admit_call(node, quotas, an_idempotent_call(node, key)).await {
+        Ok(Admission::Admitted { call_id, .. }) => call_id,
+        other => panic!("the duplicate is admitted as its record was released: {other:?}"),
+    }
+}
+
+async fn end_call(node: &Node, call_id: CallId) {
+    let mut record = node.backend.call(&call_id).await.unwrap().unwrap();
+    record.state = CallState::Completed;
+    node.backend.set_record(call_id, record);
+}
+
+fn sorted(mut calls: Vec<CallId>) -> Vec<CallId> {
+    calls.sort_unstable();
+    calls
+}
+
+#[tokio::test]
+async fn a_call_let_through_a_full_share_and_admitted_holds_a_slot_and_the_next_new_call_is_throttled()
+ {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let first = let_through(&node, &quotas, "order-42").await;
+    node.backend.take_calls();
+
+    let second = let_through(&node, &quotas, "order-42").await;
+
+    assert_eq!(
+        node.quotas.state().ledger.holders(quotas[0].key_hash()),
+        sorted(vec![first, second]),
+        "the call took a slot though the share was full"
+    );
+    let another = admit(&node, &quotas).await;
+    assert_eq!(
+        throttle_of(&another),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+}
+
+#[tokio::test]
+async fn the_slot_of_a_call_let_through_a_full_share_is_given_back_when_the_call_ends() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let first = let_through(&node, &quotas, "order-42").await;
+    let second = let_through(&node, &quotas, "order-42").await;
+
+    end_call(&node, first).await;
+    let while_one_runs = admit(&node, &quotas).await;
+    end_call(&node, second).await;
+    let after_both_ended = admit(&node, &quotas).await;
+
+    assert_eq!(
+        throttle_of(&while_one_runs),
+        Some(throttled("per-client", Duration::ZERO)),
+        "the call let through still runs"
+    );
+    assert!(admitted(&after_both_ended), "{after_both_ended:?}");
+}
+
+#[tokio::test]
+async fn a_round_of_cancelling_and_resending_never_raises_the_running_calls_past_the_share_plus_one()
+ {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let key = quotas[0].key_hash();
+    let first = let_through(&node, &quotas, "order-42").await;
+    let second = let_through(&node, &quotas, "order-42").await;
+
+    end_call(&node, first).await;
+    let third = let_through(&node, &quotas, "order-42").await;
+    end_call(&node, second).await;
+    let fourth = let_through(&node, &quotas, "order-42").await;
+
+    assert_eq!(
+        node.quotas.state().ledger.holders(key),
+        sorted(vec![third, fourth])
+    );
+    let another = admit(&node, &quotas).await;
+    assert_eq!(
+        throttle_of(&another),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+}
+
+#[tokio::test]
+async fn a_call_let_through_a_full_share_holds_a_slot_of_every_slot_quota_it_names() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [
+        local_slots("per-client", "orders-app", 1),
+        local_slots("per-tenant", "acme", 5),
+    ];
+    let first = let_through(&node, &quotas, "order-42").await;
+
+    let second = let_through(&node, &quotas, "order-42").await;
+
+    let state = node.quotas.state();
+    let ledger = &state.ledger;
+    assert_eq!(
+        ledger.holders(quotas[0].key_hash()),
+        sorted(vec![first, second])
+    );
+    assert_eq!(
+        ledger.holders(quotas[1].key_hash()),
+        sorted(vec![first, second])
+    );
+}
+
+#[tokio::test]
+async fn a_call_let_through_a_full_share_that_is_not_admitted_holds_no_slot() {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let first = let_through(&node, &quotas, "order-42").await;
+    node.backend.script_admits([AdmitReply::NotExecuted]);
+
+    let answer = admit_call(&node, &quotas, an_idempotent_call(&node, "order-42")).await;
+
+    assert!(answer.is_err(), "{answer:?}");
+    assert_eq!(
+        node.quotas.state().ledger.holders(quotas[0].key_hash()),
+        vec![first]
+    );
+}
