@@ -27,7 +27,8 @@ The grace is given only where it fits: when `now + claim_grace` reaches or passe
 
 - A call to a group whose responders are all busy, with no wait, now ends `OVERLOADED` after the claim grace (default 5 s) instead of at once. A caller that wants a faster answer lowers `housekeeping.claim_grace`; a retry no longer risks a spurious `OVERLOADED` on one credit.
 - The end-to-end retry scenarios register their responder with one credit again.
-- `PreClaimOutcome::Overloaded` is produced only where an invocation expires unclaimed.
+- `PreClaimOutcome::Overloaded` is produced where an invocation expires unclaimed, and at dispatch where the grace does not fit before the deadline. Its attempt was never queued, so the Backend counts no attempt made, as for `NO_RESPONDERS` at dispatch.
+- A group that advertises credit but sits at its limit is not given this treatment: its invocation is queued, as the claim may find room before the deadline.
 - Selection reads a group's room approximately: two calls dispatched at once may both pick the last group with room, and one waits in its queue until an attempt of the group ends or its queue expiry; the claim holds the limit exactly.
 - `GroupInfo` gains `running_attempts`, and both adapters fill it (the memory Backend from its group places, the Redis `members` script from the group sets).
 - The check names a registration, not a client: past a registration's lease another client may register the same `reg_id` and then hold the attempts claimed through it. The row in `docs/DEFERRED.md` about registration ids says so.
