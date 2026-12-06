@@ -122,7 +122,7 @@ service Orders {
   }
   rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
   rpc PatientDurable(CreateOrder) returns (Order) {
-    option (ostrel.op) = { delivery: AT_LEAST_ONCE, idempotency: { key_header: true }, wait_for_responder: "5s" };
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE, idempotency: { key_field: "sku" }, wait_for_responder: "5s" };
   }
   rpc Reporting(CreateOrder) returns (Order) { option (ostrel.op) = { progress_interval: "5s" }; }
   rpc Persistent(CreateOrder) returns (Order) {

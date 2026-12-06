@@ -95,6 +95,12 @@ pub(crate) enum FakeCall {
         scope: String,
         key: String,
     },
+    Calls(CallFilter),
+    Wait {
+        call_id: CallId,
+        until: Ts,
+        recheck_at: Option<Ts>,
+    },
     Dispatch {
         call_id: CallId,
         spec: DispatchSpec,
@@ -216,6 +222,8 @@ struct StoredCall {
     redeliveries: u32,
     /// How many retries the call scheduled.
     retries: u32,
+    /// When the call's wait for a responder ends, while it waits.
+    wait_until: Option<Ts>,
 }
 
 impl StoredAttempt {
@@ -624,6 +632,7 @@ impl FakeBackend {
                 attempt: None,
                 redeliveries: 0,
                 retries: 0,
+                wait_until: None,
             },
         );
         schedule_call_entry(
@@ -1038,17 +1047,19 @@ impl FakeBackend {
             Some(TransitionReply::Stale) => return Ok(Transition::Stale),
             None => {}
         }
-        let Target::Group {
-            branch: Branch::Unicast,
-            group,
-        } = &spec.target
-        else {
-            drop(state);
-            return self.refused("dispatch to a target other than one group of a unicast call");
+        let group = match &spec.target {
+            Target::Group {
+                branch: Branch::Unicast,
+                group,
+            } => Some(group.clone()),
+            Target::Unassigned { .. } => None,
+            _ => {
+                drop(state);
+                return self.refused("dispatch to a Broadcast or to the group of a branch");
+            }
         };
-        let group = group.clone();
         let Some(stored) = state.admitted.get_mut(&call_id).filter(|stored| {
-            stored.state == CallState::Admitted
+            matches!(stored.state, CallState::Admitted | CallState::Waiting)
                 || (stored.state == CallState::Backoff && stored.current_attempt == spec.attempt)
         }) else {
             return Ok(Transition::Stale);
@@ -1056,11 +1067,15 @@ impl FakeBackend {
         let left = stored.state;
         stored.state = CallState::Queued;
         stored.current_attempt = spec.attempt;
-        stored.queued_in = Some((group, spec.queue_expires_at));
+        stored.wait_until = None;
+        stored.queued_in = group.map(|group| (group, spec.queue_expires_at));
         let attempt = attempt_ref(call_id, spec.attempt);
         state
             .expiry
             .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(call_id)));
+        state
+            .expiry
+            .remove(&(ExpiryKind::Wait, ExpirySubject::Call(call_id)));
         state.expiry.remove(&retry_due_key(call_id));
         schedule_attempt_entry(
             &mut state.expiry,
@@ -1069,6 +1084,39 @@ impl FakeBackend {
             spec.queue_expires_at,
         );
         Ok(Transition::Applied(moved(left, CallState::Queued, None)))
+    }
+
+    /// The end of a wait: it applies only to a call that waits, once Backend time has reached the end of its
+    /// wait and while it is before the deadline, and then ends the call `NO_RESPONDERS`.
+    fn expire_wait(
+        &self,
+        state: MutexGuard<'_, FakeState>,
+        resolve: &Resolve,
+        now: Ts,
+    ) -> Result<Transition> {
+        let ResolveTarget::Call(call_id) = &resolve.target else {
+            drop(state);
+            return self.refused("the end of a wait of something other than a call");
+        };
+        let due = state.admitted.get(call_id).is_some_and(|stored| {
+            stored.state == CallState::Waiting
+                && stored.wait_until.is_some_and(|until| now >= until)
+                && now < stored.call.deadline
+        });
+        drop(state);
+        if !due {
+            return Ok(Transition::Stale);
+        }
+        self.apply_resolve(&Resolve {
+            reason: ResolveReason::Fail {
+                outcome: Outcome {
+                    code: OutcomeCode::NoResponders.into(),
+                    ..Outcome::default()
+                },
+            },
+            target: resolve.target.clone(),
+            next: resolve.next.clone(),
+        })
     }
 
     /// `resolve` of the outcomes the core decides for a call no responder claimed: a pre-claim failure of the
@@ -1083,6 +1131,9 @@ impl FakeBackend {
             }
             Some(TransitionReply::Stale) => return Ok(Transition::Stale),
             None => {}
+        }
+        if matches!(resolve.reason, ResolveReason::WaitExpired) {
+            return self.expire_wait(state, resolve, now);
         }
         if let (
             Next::Redeliver { queue_expires_at },
@@ -1181,7 +1232,7 @@ impl FakeBackend {
             dedup: None,
             admitted_at: stored.admitted_at,
             deadline: stored.call.deadline,
-            wait_until: None,
+            wait_until: stored.wait_until,
             state: stored.state,
             cancel: stored.cancel.clone(),
             collect: None,
@@ -1452,7 +1503,10 @@ fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts
             state.admitted.get(call_id).is_some_and(|stored| {
                 matches!(
                     stored.state,
-                    CallState::Admitted | CallState::Queued | CallState::Backoff
+                    CallState::Admitted
+                        | CallState::Waiting
+                        | CallState::Queued
+                        | CallState::Backoff
                 )
             }),
         ),
@@ -2289,13 +2343,33 @@ impl Backend for FakeBackend {
         }
     }
 
-    async fn wait(
-        &self,
-        _call: &CallId,
-        _until: Ts,
-        _recheck_at: Option<Ts>,
-    ) -> Result<Transition> {
-        self.refused("wait")
+    async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
+        self.record(FakeCall::Wait {
+            call_id: *call,
+            until,
+            recheck_at,
+        });
+        let mut state = self.state();
+        let Some(stored) = state
+            .admitted
+            .get_mut(call)
+            .filter(|stored| matches!(stored.state, CallState::Admitted | CallState::Waiting))
+        else {
+            return Ok(Transition::Stale);
+        };
+        let left = stored.state;
+        stored.state = CallState::Waiting;
+        stored.wait_until = Some(until);
+        state
+            .expiry
+            .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(*call)));
+        schedule_call_entry(
+            &mut state.expiry,
+            ExpiryKind::Wait,
+            *call,
+            recheck_at.unwrap_or(until),
+        );
+        Ok(Transition::Applied(moved(left, CallState::Waiting, None)))
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
@@ -2368,8 +2442,34 @@ impl Backend for FakeBackend {
         Ok(self.stored_record(id))
     }
 
-    async fn calls(&self, _f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {
-        self.refused("calls")
+    async fn calls(&self, f: CallFilter, _page: Page) -> Result<Paged<CallSummary>> {
+        self.record(FakeCall::Calls(f.clone()));
+        let state = self.state();
+        let mut items: Vec<CallSummary> = state
+            .admitted
+            .iter()
+            .filter(|(_, stored)| {
+                f.state.is_none_or(|wanted| wanted.matches(stored.state))
+                    && f.op
+                        .as_ref()
+                        .is_none_or(|op| stored.call.record.op_id == op.to_string())
+            })
+            .filter_map(|(call_id, stored)| {
+                Some(CallSummary {
+                    call_id: *call_id,
+                    op: stored.call.record.op_id.parse().ok()?,
+                    state: stored.state,
+                    tenant: stored.call.record.tenant.clone(),
+                    scope: stored.call.record.scope.clone(),
+                    client_id: stored.call.record.client_id.clone(),
+                    admitted_at: stored.admitted_at,
+                    deadline: stored.call.deadline,
+                    outcome: stored.outcome.clone(),
+                })
+            })
+            .collect();
+        items.sort_by_key(|summary| summary.call_id.to_string());
+        Ok(Paged { items, next: None })
     }
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {

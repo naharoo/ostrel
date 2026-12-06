@@ -12,7 +12,6 @@ use ostrel_registry::op_policy::EffectiveOpPolicy;
 pub enum UnsupportedFeature {
     ExchangePattern(ExchangePattern),
     BroadcastDispatch,
-    WaitForResponder,
     /// The op's policy sets a `progress_interval`, so its attempts are expected to report progress.
     ProgressRequirement,
     Quotas,
@@ -30,7 +29,6 @@ impl fmt::Display for UnsupportedFeature {
                 )
             }
             Self::BroadcastDispatch => f.write_str("BROADCAST dispatch is not supported yet"),
-            Self::WaitForResponder => f.write_str("waiting for responders is not supported yet"),
             Self::ProgressRequirement => f.write_str("progress requirements are not supported yet"),
             Self::Quotas => f.write_str("quotas are not supported yet"),
             Self::PayloadEncryption => f.write_str("payload encryption is not supported yet"),
@@ -50,9 +48,6 @@ pub fn check_supported_semantics(
     }
     if policy.dispatch.value != ostrel_proto::ostrel::Dispatch::Unicast {
         return Err(UnsupportedFeature::BroadcastDispatch);
-    }
-    if !policy.wait_for_responder.value.is_zero() {
-        return Err(UnsupportedFeature::WaitForResponder);
     }
     if policy.progress_interval.value.is_some() {
         return Err(UnsupportedFeature::ProgressRequirement);

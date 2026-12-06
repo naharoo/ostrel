@@ -42,7 +42,7 @@ pub enum Handled {
 #[derive(Debug, thiserror::Error)]
 pub enum ReaperError {
     /// An entry of a kind the core loop never creates, which no node of it can handle: it would need
-    /// a progress interval, a wait for a responder or streams.
+    /// a progress interval or streams.
     #[error("{kind} entries are not part of the core loop")]
     OutsideTheCoreLoop { kind: ExpiryKind },
     #[error(transparent)]
@@ -73,9 +73,10 @@ pub struct Reapers<'a> {
 
 impl<'a> Reapers<'a> {
     /// The expiry kinds the core loop's calls create; a node runs one reaper for each of them.
-    pub const KINDS: [ExpiryKind; 8] = [
+    pub const KINDS: [ExpiryKind; 9] = [
         ExpiryKind::NodeLease,
         ExpiryKind::Dispatch,
+        ExpiryKind::Wait,
         ExpiryKind::AttemptLease,
         ExpiryKind::AttemptTimeout,
         ExpiryKind::StopGrace,
@@ -160,6 +161,9 @@ impl<'a> Reapers<'a> {
             }
             (ExpiryKind::Dispatch, ExpirySubject::Call(call_id)) => {
                 Handled::Dispatched(self.dispatcher.dispatch_due(id, *call_id).await?)
+            }
+            (ExpiryKind::Wait, ExpirySubject::Call(call_id)) => {
+                Handled::Dispatched(self.dispatcher.wait_due(id, *call_id).await?)
             }
             (ExpiryKind::RetryDue, ExpirySubject::Branch { call_id, .. }) => {
                 Handled::Dispatched(self.dispatcher.retry_due(id, *call_id).await?)

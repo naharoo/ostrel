@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AttemptProgress, ExpiryKind, ExpirySubject, GroupInfo, LeaseState, RegRenewal,
+    AttemptProgress, CallFilter, CallState, ExpiryKind, ExpirySubject, GroupInfo, LeaseState,
+    RegRenewal, StateFilter,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
@@ -186,6 +187,43 @@ async fn a_registration_reaches_the_backend_bound_to_the_session_and_its_node() 
     assert_eq!(stored.lease_ttl, LEASE_TTL);
     assert_eq!(credits, 4, "a new registration advertises its capacity");
     assert_eq!(expires_at, registered.lease_expires_at);
+}
+
+#[tokio::test]
+async fn a_registration_looks_for_the_calls_waiting_for_each_of_its_ops_once_the_backend_holds_it()
+{
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .waking_waiting_calls(&config().housekeeping)
+            .register(&fixture.instance, &mut held, request(&[CREATE, LOOKUP]))
+            .await
+            .expect("the registration is accepted")
+    });
+
+    let waiting = |op: &str| {
+        FakeCall::Calls(CallFilter {
+            op: Some(op.parse().expect("the test op is valid")),
+            state: Some(StateFilter::Is(CallState::Waiting)),
+            ..CallFilter::default()
+        })
+    };
+    let calls = fixture.backend.take_calls();
+    let registered = calls
+        .iter()
+        .position(|call| matches!(call, FakeCall::Register(_)))
+        .expect("the registration reaches the Backend");
+    assert_eq!(
+        calls[registered + 1..]
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Calls(_)))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![waiting(CREATE), waiting(LOOKUP)]
+    );
 }
 
 #[tokio::test]

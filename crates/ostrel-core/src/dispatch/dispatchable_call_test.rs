@@ -103,18 +103,24 @@ fn an_admitted_call_dispatches_its_first_attempt_as_soon_as_it_is_admitted() {
 }
 
 #[test]
-fn an_admitted_call_that_waits_for_a_responder_is_not_dispatched_yet() {
-    let call_id = CallId::generate();
+fn an_admitted_call_that_waits_for_a_responder_waits_until_the_end_of_its_wait() {
+    let call = DispatchableCall::admitted(&admitted(CallId::generate(), Duration::from_secs(1)))
+        .expect("a call that waits is dispatchable");
 
-    let refused = DispatchableCall::admitted(&admitted(call_id, Duration::from_secs(1)));
-
+    assert!(call.waits());
     assert_eq!(
-        refused,
-        Err(NotDispatchable::Unsupported {
-            call_id,
-            feature: UnsupportedFeature::Waiting,
-        })
+        call.wait_until(),
+        Ts::try_from(admitted_at().unix_micros() + 1_000_000).expect("the test instant is valid")
     );
+}
+
+#[test]
+fn a_wait_that_outlasts_the_deadline_ends_at_the_deadline() {
+    let call = DispatchableCall::admitted(&admitted(CallId::generate(), Duration::from_secs(60)))
+        .expect("a call that waits is dispatchable");
+
+    assert!(call.waits());
+    assert_eq!(call.wait_until(), deadline());
 }
 
 #[test]
@@ -216,19 +222,32 @@ fn a_record_of_a_broadcast_call_is_not_dispatched_yet() {
 }
 
 #[test]
-fn a_record_that_waits_for_a_responder_is_not_dispatched_yet() {
+fn a_record_that_waits_for_a_responder_waits_until_the_end_of_its_wait() {
     let call_id = CallId::generate();
-    let stored = record(call_id, Some(snapshot(Mode::Any, 1)));
+    let stored = record(call_id, Some(snapshot(Mode::Any, 1_000)));
 
-    let refused = DispatchableCall::of_record(call_id, &stored);
+    let call =
+        DispatchableCall::of_record(call_id, &stored).expect("a record that waits is dispatchable");
 
+    assert!(call.waits());
     assert_eq!(
-        refused,
-        Err(NotDispatchable::Unsupported {
-            call_id,
-            feature: UnsupportedFeature::Waiting,
-        })
+        call.wait_until(),
+        Ts::try_from(stored.admitted_at.unix_micros() + 1_000_000)
+            .expect("the test instant is valid")
     );
+}
+
+#[test]
+fn a_retried_attempt_does_not_wait_again() {
+    let call_id = CallId::generate();
+    let mut stored = record(call_id, Some(snapshot(Mode::Any, 1_000)));
+    stored.branches[0].current_attempt = AttemptNumber::try_from(2).expect("attempt 2 is a number");
+
+    let call =
+        DispatchableCall::of_record(call_id, &stored).expect("a record that waits is dispatchable");
+
+    assert!(!call.waits());
+    assert_eq!(call.wait_until(), stored.admitted_at);
 }
 
 #[test]

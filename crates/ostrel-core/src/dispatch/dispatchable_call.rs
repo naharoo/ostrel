@@ -5,12 +5,15 @@ use ostrel_proto::identifiers::{
     AttemptNumber, Branch, CallId, GroupNameError, OpId, OpIdError, Ts,
 };
 use ostrel_proto::ostrel::Dispatch;
+use std::time::Duration;
 
 use super::group_selection::{GroupSelection, GroupSelectionError};
 use super::op_of;
 use crate::admission::AdmittedCall;
+use crate::node_clock::instant_after;
 
-/// A call whose attempt can be dispatched now: unicast, with its wait for a responder over.
+/// A call whose attempt can be dispatched now: unicast. Its first attempt may wait for a responder until
+/// `wait_until`; a retry never waits, the wait being over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchableCall {
     call_id: CallId,
@@ -18,6 +21,7 @@ pub struct DispatchableCall {
     selection: GroupSelection,
     attempt: AttemptNumber,
     wait_until: Ts,
+    waits: bool,
     avoid_session: Option<SessionId>,
     retries_allowed: bool,
 }
@@ -63,18 +67,18 @@ impl DispatchableCall {
     /// The call the node has just admitted, dispatched by that node. With no wait for a responder, the wait
     /// ends at the admission.
     pub fn admitted(call: &AdmittedCall) -> Result<Self, NotDispatchable> {
-        if !call.effective_wait_for_responder.is_zero() {
-            return Err(NotDispatchable::Unsupported {
-                call_id: call.call_id,
-                feature: UnsupportedFeature::Waiting,
-            });
-        }
+        let wait_until = wait_end(
+            call.admitted_at,
+            call.effective_wait_for_responder,
+            call.deadline,
+        );
         Ok(Self {
             call_id: call.call_id,
             op: call.op.clone(),
             selection: call.selection.clone(),
             attempt: AttemptNumber::FIRST,
-            wait_until: call.admitted_at,
+            wait_until,
+            waits: !call.effective_wait_for_responder.is_zero(),
             avoid_session: None,
             retries_allowed: call.effective_max_attempts > 1,
         })
@@ -103,9 +107,6 @@ impl DispatchableCall {
                     value: snapshot.dispatch,
                 });
             }
-        }
-        if snapshot.wait_for_responder_ms != 0 {
-            return Err(unsupported(UnsupportedFeature::Waiting));
         }
         let pinned =
             pinned_group(&record.init).map_err(|error| NotDispatchable::PinnedGroupNotAGroup {
@@ -138,12 +139,19 @@ impl DispatchableCall {
                     .max_by_key(|made| made.attempt)
                     .map(|made| made.session_id.clone())
             });
+        let wait = Duration::from_millis(snapshot.wait_for_responder_ms);
+        let first_attempt = branch.current_attempt == AttemptNumber::FIRST;
         Ok(Self {
             call_id,
             op,
             selection,
             attempt: branch.current_attempt,
-            wait_until: record.admitted_at,
+            wait_until: if first_attempt {
+                wait_end(record.admitted_at, wait, record.deadline)
+            } else {
+                record.admitted_at
+            },
+            waits: first_attempt && !wait.is_zero(),
             avoid_session,
             retries_allowed: snapshot
                 .retry
@@ -179,10 +187,20 @@ impl DispatchableCall {
         self.avoid_session.as_ref()
     }
 
+    /// Whether the attempt may wait for a live registration when no group is usable.
+    pub fn waits(&self) -> bool {
+        self.waits
+    }
+
     /// When the call stops waiting for a live registration, which its queue expiry never falls before.
     pub fn wait_until(&self) -> Ts {
         self.wait_until
     }
+}
+
+/// The earlier of the end of the wait and the deadline.
+fn wait_end(admitted_at: Ts, wait: Duration, deadline: Ts) -> Ts {
+    instant_after(admitted_at, wait).map_or(deadline, |end| end.min(deadline))
 }
 
 #[cfg(test)]

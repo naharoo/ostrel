@@ -209,6 +209,7 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
         [
             ExpiryKind::NodeLease,
             ExpiryKind::Dispatch,
+            ExpiryKind::Wait,
             ExpiryKind::AttemptLease,
             ExpiryKind::AttemptTimeout,
             ExpiryKind::StopGrace,
@@ -222,13 +223,8 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
             .into_iter()
             .filter(|kind| !Reapers::KINDS.contains(kind))
             .collect::<Vec<_>>(),
-        vec![
-            ExpiryKind::Progress,
-            ExpiryKind::Wait,
-            ExpiryKind::StreamIdle,
-        ],
-        "a progress interval, a wait for a responder and a stream's idle time need policies the core \
-         loop does not serve"
+        vec![ExpiryKind::Progress, ExpiryKind::StreamIdle],
+        "a progress interval and a stream's idle time need policies the core loop does not serve"
     );
 }
 
@@ -616,7 +612,6 @@ async fn every_expiry_kind_outside_the_core_loop_is_refused() {
 
     for (kind, subject) in [
         (ExpiryKind::Progress, attempt),
-        (ExpiryKind::Wait, call.clone()),
         (ExpiryKind::StreamIdle, call),
     ] {
         let entry = Expired::new(id.clone(), kind, subject).expect("the subject matches the kind");

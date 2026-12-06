@@ -27,7 +27,7 @@ async fn patient(op: &str) -> (Fixture, Arc<ManualClock>) {
 }
 
 fn after(at: Ts, by: Duration) -> Ts {
-    Ts::try_from(at.as_micros() + i64::try_from(by.as_micros()).expect("a small duration"))
+    Ts::try_from(at.unix_micros() + i64::try_from(by.as_micros()).expect("a small duration"))
         .expect("the test instant is valid")
 }
 
@@ -37,7 +37,10 @@ fn wait_until(fixture: &Fixture) -> Ts {
 
 fn recheck_after(fixture: &Fixture, until: Ts) -> Ts {
     let now = Ts::try_from(fixture.backend.now_micros()).expect("the test instant is valid");
-    until.min(after(now, housekeeping().wait_recheck_interval.as_duration()))
+    until.min(after(
+        now,
+        housekeeping().wait_recheck_interval.as_duration(),
+    ))
 }
 
 fn wait_entry(fixture: &Fixture) -> Option<(ExpiryId, Ts)> {
@@ -48,7 +51,9 @@ fn wait_entry(fixture: &Fixture) -> Option<(ExpiryId, Ts)> {
 }
 
 async fn waiting(fixture: &Fixture) -> Dispatched {
-    fixture.backend.set_members(&fixture.admitted.op, Vec::new());
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, Vec::new());
     dispatcher(fixture, first())
         .dispatch(&dispatchable(fixture))
         .await
@@ -68,6 +73,9 @@ async fn an_at_most_once_call_with_no_usable_group_waits_until_the_end_of_its_wa
         vec![
             FakeCall::Members {
                 op: fixture.admitted.op.clone()
+            },
+            FakeCall::Call {
+                call_id: fixture.admitted.call_id
             },
             FakeCall::Wait {
                 call_id: fixture.admitted.call_id,
@@ -131,7 +139,10 @@ async fn a_wait_that_a_group_ends_dispatches_the_call_and_removes_the_wait() {
         .await
         .expect("the waiting call is dispatched");
 
-    assert!(matches!(dispatched, Dispatched::Queued { .. }), "{dispatched:?}");
+    assert!(
+        matches!(dispatched, Dispatched::Queued { .. }),
+        "{dispatched:?}"
+    );
     assert_eq!(
         fixture.backend.state_of(&fixture.admitted.call_id),
         Some(CallState::Queued)
@@ -268,7 +279,10 @@ async fn a_registration_for_an_op_dispatches_the_calls_waiting_for_it() {
         .expect("the waiting calls are dispatched");
 
     assert_eq!(dispatched.len(), 1);
-    assert!(matches!(dispatched[0], Dispatched::Queued { .. }), "{dispatched:?}");
+    assert!(
+        matches!(dispatched[0], Dispatched::Queued { .. }),
+        "{dispatched:?}"
+    );
     assert_eq!(
         fixture.backend.state_of(&fixture.admitted.call_id),
         Some(CallState::Queued)

@@ -77,7 +77,6 @@ fn each_policy_feature_beyond_the_core_loop_is_not_supported_yet() {
 
     let checked = [
         with(|policy| policy.dispatch = op_layer(Dispatch::Broadcast)),
-        with(|policy| policy.wait_for_responder = op_layer(ConfigDuration::from_millis(1))),
         with(|policy| policy.progress_interval = op_layer(Some(ConfigDuration::from_secs(5)))),
         with(|policy| {
             policy.quotas = op_layer(vec![Quota {
@@ -96,12 +95,19 @@ fn each_policy_feature_beyond_the_core_loop_is_not_supported_yet() {
         checked,
         [
             Err(UnsupportedFeature::BroadcastDispatch),
-            Err(UnsupportedFeature::WaitForResponder),
             Err(UnsupportedFeature::ProgressRequirement),
             Err(UnsupportedFeature::Quotas),
             Err(UnsupportedFeature::PayloadEncryption),
         ]
     );
+}
+
+#[test]
+fn an_op_that_waits_for_a_responder_is_supported() {
+    let mut policy = builtin_policy();
+    policy.wait_for_responder = op_layer(ConfigDuration::from_millis(1));
+
+    assert_eq!(check(&policy, ExchangePattern::RequestResponse), Ok(()));
 }
 
 #[test]
@@ -151,7 +157,6 @@ fn each_unsupported_feature_is_named_for_the_caller() {
     let names = [
         UnsupportedFeature::ExchangePattern(ExchangePattern::Channel),
         UnsupportedFeature::BroadcastDispatch,
-        UnsupportedFeature::WaitForResponder,
         UnsupportedFeature::ProgressRequirement,
         UnsupportedFeature::Quotas,
         UnsupportedFeature::PayloadEncryption,
@@ -163,7 +168,6 @@ fn each_unsupported_feature_is_named_for_the_caller() {
         [
             "the CHANNEL exchange pattern is not supported yet",
             "BROADCAST dispatch is not supported yet",
-            "waiting for responders is not supported yet",
             "progress requirements are not supported yet",
             "quotas are not supported yet",
             "payload encryption is not supported yet",

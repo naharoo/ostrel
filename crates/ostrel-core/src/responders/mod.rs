@@ -23,7 +23,7 @@ use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 use ostrel_backend::types::{AttemptProgress, Registration, expires_at};
-use ostrel_config::{CapsConfig, QuotaConfig, RespondersConfig};
+use ostrel_config::{CapsConfig, HousekeepingConfig, QuotaConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
@@ -39,6 +39,7 @@ pub use self::result::ReportedResult;
 pub use self::serve_rule::{ServeDenied, authorize_serve};
 pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
+use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
@@ -137,6 +138,7 @@ pub struct ResponderSessions<'a> {
     caps: CapsConfig,
     cluster_quotas: Vec<QuotaConfig>,
     node_id: NodeId,
+    waking: Option<HousekeepingConfig>,
 }
 
 impl<'a> ResponderSessions<'a> {
@@ -167,7 +169,16 @@ impl<'a> ResponderSessions<'a> {
             caps: caps.clone(),
             cluster_quotas: cluster_quotas.to_vec(),
             node_id,
+            waking: None,
         }
+    }
+
+    /// A registration this node accepts dispatches the calls waiting for the responders of its ops at once,
+    /// where otherwise their `Wait` reaper does within a recheck interval.
+    #[must_use]
+    pub fn waking_waiting_calls(mut self, housekeeping: &HousekeepingConfig) -> Self {
+        self.waking = Some(housekeeping.clone());
+        self
     }
 
     /// The leases and heartbeat cadence the node expects of every Session it opens.
@@ -210,6 +221,7 @@ impl<'a> ResponderSessions<'a> {
             .await
             .map_err(RegisterError::Backend)?;
         held.hold(accepted.reg_id, accepted.capacity);
+        self.wake_waiting_calls(&accepted.ops).await;
         Ok(Registered {
             reg_id: accepted.reg_id,
             group: accepted.group,
@@ -217,6 +229,20 @@ impl<'a> ResponderSessions<'a> {
             capacity: accepted.capacity,
             lease_expires_at,
         })
+    }
+
+    /// Dispatches the calls waiting for `ops`. A call it fails to dispatch stays waiting for the `Wait` reaper.
+    async fn wake_waiting_calls(&self, ops: &[OpId]) {
+        let Some(housekeeping) = &self.waking else {
+            return;
+        };
+        let dispatcher =
+            Dispatcher::new(self.backend, self.clock, housekeeping, GroupDraw::UNIFORM);
+        for op in ops {
+            if let Err(error) = dispatcher.dispatch_waiting(op).await {
+                tracing::warn!(%op, %error, "the calls waiting for a registered op were not dispatched; their reaper does");
+            }
+        }
     }
 
     /// Re-binds a reconnecting responder: every registration it names goes to this Session and node, and so

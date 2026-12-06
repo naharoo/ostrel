@@ -428,6 +428,22 @@ async fn an_op_the_latest_revision_does_not_have_is_refused_as_incompatible() {
 }
 
 #[tokio::test]
+async fn an_op_that_waits_for_a_responder_is_served() {
+    let fixture = fixture().await;
+    let held = SessionRegistrations::default();
+
+    let accepted = accept(
+        &fixture,
+        &request(&[PATIENT]),
+        &responder("orders-app"),
+        &held,
+    )
+    .expect("an op that waits for a responder is served");
+
+    assert_eq!(accepted.ops, vec![op(PATIENT)]);
+}
+
+#[tokio::test]
 async fn an_invalid_op_is_refused_as_policy_invalid() {
     let fixture = fixture().await;
     let held = SessionRegistrations::default();
@@ -456,13 +472,6 @@ async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
         &held,
     )
     .expect_err("a server-stream op is not served yet");
-    let waiting = accept(
-        &fixture,
-        &request(&[PATIENT]),
-        &responder("orders-app"),
-        &held,
-    )
-    .expect_err("an op that waits for a responder is not served yet");
     let reporting = accept(
         &fixture,
         &request(&[REPORTING]),
@@ -479,13 +488,6 @@ async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
         }
     );
     assert_eq!(streaming.reason(), RejectReason::Unsupported);
-    assert_eq!(
-        waiting,
-        RegisterRefused::NotYetSupported {
-            op: op(PATIENT),
-            feature: UnsupportedFeature::WaitForResponder,
-        }
-    );
     assert_eq!(
         reporting,
         RegisterRefused::NotYetSupported {

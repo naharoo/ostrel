@@ -36,6 +36,11 @@ pub enum Dispatched {
     Failed(PreClaimOutcome),
     /// No responder could take the attempt, and its call waits for the retry its policy asks for.
     Retried(PreClaimOutcome),
+    /// No group is usable and the call waits for a responder until the instant.
+    Waiting { until: Ts },
+    /// No group is usable and the invocation waits in a queue any group allowed to claim it may claim from,
+    /// until the instant.
+    QueuedUnassigned { queue_expires_at: Ts },
     /// The call has moved on — dispatched, cancelled or finished elsewhere. Nothing changed.
     Stale,
 }
@@ -63,6 +68,7 @@ pub struct Dispatcher<'a> {
     backend: &'a dyn Backend,
     clock: &'a NodeClock,
     claim_grace: Duration,
+    recheck_interval: Duration,
     draw: GroupDraw<'a>,
 }
 
@@ -77,6 +83,7 @@ impl<'a> Dispatcher<'a> {
             backend,
             clock,
             claim_grace: housekeeping.claim_grace.as_duration(),
+            recheck_interval: housekeeping.wait_recheck_interval.as_duration(),
             draw,
         }
     }
@@ -86,7 +93,7 @@ impl<'a> Dispatcher<'a> {
     pub async fn dispatch(&self, call: &DispatchableCall) -> Result<Dispatched, DispatchError> {
         let members = self.backend.members(call.op()).await?;
         let Some(selected) = call.selection().select(&members, &self.draw) else {
-            return self.fail(call, PreClaimOutcome::NoResponders).await;
+            return self.no_group_usable(call).await;
         };
         if selected.advertised_credits == 0 {
             return self.fail(call, PreClaimOutcome::Overloaded).await;

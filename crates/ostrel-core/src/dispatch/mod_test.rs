@@ -242,8 +242,10 @@ async fn the_queue_expiry_never_falls_before_the_wait_of_the_call_ends() {
     fixture
         .backend
         .set_members(&fixture.admitted.op, vec![group("eu", 2, 4)]);
+    let admitted_at = fixture.admitted.admitted_at;
     let admitted_later = AdmittedCall {
-        admitted_at: Ts::try_from(fixture.admitted.admitted_at.unix_micros() + 3_600_000_000)
+        effective_wait_for_responder: Duration::from_secs(60),
+        deadline: Ts::try_from(admitted_at.unix_micros() + 3_600_000_000)
             .expect("the test instant is valid"),
         ..fixture.admitted.clone()
     };
@@ -258,7 +260,8 @@ async fn the_queue_expiry_never_falls_before_the_wait_of_the_call_ends() {
         dispatched,
         Dispatched::Queued {
             group: "eu".parse().expect("the test group name is valid"),
-            queue_expires_at: admitted_later.admitted_at,
+            queue_expires_at: Ts::try_from(admitted_at.unix_micros() + 60_000_000)
+                .expect("the test instant is valid"),
         }
     );
 }

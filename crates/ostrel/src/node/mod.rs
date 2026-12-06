@@ -322,8 +322,8 @@ async fn run(
         let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
             Cancellations::new(backend, CallAuthz::new(latest, cel, authz_defaults)),
         ));
-        let sessions: &'static ResponderSessions<'static> =
-            Box::leak(Box::new(ResponderSessions::new(
+        let sessions: &'static ResponderSessions<'static> = Box::leak(Box::new(
+            ResponderSessions::new(
                 backend,
                 latest,
                 Arc::new(policy),
@@ -334,7 +334,9 @@ async fn run(
                 &config.caps,
                 &config.quotas,
                 node_id,
-            )));
+            )
+            .waking_waiting_calls(&config.housekeeping),
+        ));
         let calls = use_cases::call_use_cases(use_cases::CallParts {
             admission,
             attachments,
@@ -429,6 +431,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     let [
         node_lease,
         dispatch,
+        wait,
         attempt_lease,
         attempt_timeout,
         stop_grace,
@@ -440,6 +443,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         tokio::join!(
             reapers.run_until(node_lease, stop.clone().signal()),
             reapers.run_until(dispatch, stop.clone().signal()),
+            reapers.run_until(wait, stop.clone().signal()),
             reapers.run_until(attempt_lease, stop.clone().signal()),
             reapers.run_until(attempt_timeout, stop.clone().signal()),
             reapers.run_until(stop_grace, stop.clone().signal()),

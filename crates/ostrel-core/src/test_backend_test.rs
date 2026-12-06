@@ -12,7 +12,7 @@ use ostrel_backend::types::{
     ClaimId, ClaimRequest, Completion, DedupSpec, DispatchSpec, Event, ExpiryKind, ExpirySubject,
     GroupInfo, Invocation, LeaseState, Made, NewCall, Next, NodeInfo, Page, RegFilter, RegRenewal,
     Registration, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq,
-    SessionId, StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
+    SessionId, StateFilter, StreamItem, StreamRef, SweepKind, Target, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::{
@@ -94,8 +94,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, delete_contract(&package, Seq::ZERO));
     refuses!(backend, revisions(&package));
     refuses!(backend, registrations(RegFilter::default(), page()));
-    refuses!(backend, wait(&call_id(), Ts::UNIX_EPOCH, None));
-    refuses!(backend, calls(CallFilter::default(), page()));
     refuses!(backend, grant(&stream, 0, 0));
     refuses!(backend, stream_state(&stream));
     refuses!(
@@ -588,7 +586,8 @@ async fn the_fake_dispatches_a_call_only_while_it_is_admitted() {
 }
 
 #[tokio::test]
-async fn the_fake_refuses_a_dispatch_to_anything_but_one_group_of_a_unicast_call() {
+async fn the_fake_refuses_a_dispatch_to_anything_but_a_group_or_the_unassigned_queue_of_a_unicast_call()
+ {
     let backend = FakeBackend::new(backend_clock());
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
@@ -597,8 +596,8 @@ async fn the_fake_refuses_a_dispatch_to_anything_but_one_group_of_a_unicast_call
         .dispatch(
             &call.call_id,
             DispatchSpec {
-                target: Target::Unassigned {
-                    allowed_groups: None,
+                target: Target::Broadcast {
+                    groups: vec!["eu".parse().unwrap()],
                 },
                 ..spec("eu", call.deadline)
             },
@@ -2631,5 +2630,62 @@ async fn the_fake_moves_a_timed_out_attempt_aside_for_its_retry_and_keeps_it_liv
             .map(|_entry| ()),
         Some(()),
         "a stopping attempt still holds its lease"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_makes_a_call_wait_and_dispatches_a_waiting_call_to_the_unassigned_queue() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+    let until = call.deadline;
+
+    let waiting = backend.wait(&call.call_id, until, None).await.unwrap();
+
+    assert!(matches!(waiting, Transition::Applied(_)), "{waiting:?}");
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Waiting));
+    assert_eq!(
+        backend
+            .expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(call.call_id))
+            .map(|(_, due)| due),
+        Some(until)
+    );
+    let listed = backend
+        .calls(
+            CallFilter {
+                state: Some(StateFilter::Is(CallState::Waiting)),
+                ..CallFilter::default()
+            },
+            page(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        listed
+            .items
+            .iter()
+            .map(|summary| summary.call_id)
+            .collect::<Vec<_>>(),
+        vec![call.call_id]
+    );
+
+    let queued = backend
+        .dispatch(
+            &call.call_id,
+            DispatchSpec {
+                target: Target::Unassigned {
+                    allowed_groups: None,
+                },
+                ..spec("eu", call.deadline)
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(queued, Transition::Applied(_)), "{queued:?}");
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Queued));
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::Wait, &ExpirySubject::Call(call.call_id)),
+        None
     );
 }
