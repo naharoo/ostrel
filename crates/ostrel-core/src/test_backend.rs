@@ -1600,7 +1600,7 @@ fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
 }
 
 /// Whether a failure of `attempt` applies to the call: it is the current one of a call that has claimed nothing
-/// and is not queued, and Backend time is before the deadline.
+/// and is not queued, whose wait if it waits has ended, and Backend time is before the deadline.
 fn unclaimed_attempt_is_failable(
     state: &FakeState,
     call_id: &CallId,
@@ -1612,6 +1612,7 @@ fn unclaimed_attempt_is_failable(
             stored.state,
             CallState::Admitted | CallState::Waiting | CallState::Backoff
         ) && stored.current_attempt == attempt
+            && stored.wait_until.is_none_or(|until| until <= now)
             && now < stored.call.deadline
     })
 }

@@ -964,8 +964,8 @@ impl StoredCall {
     }
 
     /// Fails the call's unclaimed `attempt`, which the failing party read as the current one. It applies once: to
-    /// the current attempt of a call with nothing running or queued, before the deadline, whose own handling
-    /// decides from then on.
+    /// the current attempt of a call with nothing running or queued, whose wait if it waits has ended, before the
+    /// deadline, whose own handling decides from then on.
     pub(crate) fn fail_unclaimed(
         &mut self,
         attempt: AttemptNumber,
@@ -977,8 +977,12 @@ impl StoredCall {
             self.branch.state,
             CallState::Admitted | CallState::Waiting | CallState::Backoff
         );
-        let applies =
-            unclaimed && self.branch.current_attempt == attempt && now < self.admitted.deadline;
+        let waiting_still = self.branch.state == CallState::Waiting
+            && self.waiting.is_some_and(|place| now < place.until);
+        let applies = unclaimed
+            && !waiting_still
+            && self.branch.current_attempt == attempt
+            && now < self.admitted.deadline;
         applies.then_some(())?;
         self.fail(source, next, now)
     }

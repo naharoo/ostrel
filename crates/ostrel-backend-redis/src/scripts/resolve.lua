@@ -99,6 +99,9 @@ if kind == 'fail_unclaimed' then
   if call.dispatched or not unclaimed or number ~= call.current_attempt or now >= call.deadline then
     return {'stale'}
   end
+  if call.state == 'WAITING' and call.wait_until and now < call.wait_until then
+    return {'stale'}
+  end
   if upon.kind == 'retry' then
     return retry_unclaimed()
   end
