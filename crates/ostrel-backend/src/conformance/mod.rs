@@ -72,6 +72,8 @@ pub use broadcast::{
     f179_a_broadcast_caches_the_decided_results_together_against_the_size_limit,
     f180_a_branch_still_running_when_the_collect_is_decided_is_decided_as_unknown_with_its_attempt,
     f181_an_incomplete_broadcast_completes_its_dedup_record_when_its_last_branch_ends,
+    f223_a_broadcast_failed_incomplete_before_its_dispatch_ends_incomplete_with_no_branch_and_keeps_its_key,
+    f224_a_broadcast_whose_deadline_comes_before_its_dispatch_ends_incomplete_with_no_branch,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
@@ -535,6 +537,8 @@ macro_rules! run_conformance {
             f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_ends_without_responders,
             f180_a_branch_still_running_when_the_collect_is_decided_is_decided_as_unknown_with_its_attempt,
             f181_an_incomplete_broadcast_completes_its_dedup_record_when_its_last_branch_ends,
+            f223_a_broadcast_failed_incomplete_before_its_dispatch_ends_incomplete_with_no_branch_and_keeps_its_key,
+            f224_a_broadcast_whose_deadline_comes_before_its_dispatch_ends_incomplete_with_no_branch,
             f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
             f182_a_cancel_by_key_executed_twice_or_whose_answer_was_lost_takes_effect_once,
             f183_every_cause_that_stops_an_attempt_tells_the_node_holding_it_its_reason,

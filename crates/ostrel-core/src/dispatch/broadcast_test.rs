@@ -1142,3 +1142,158 @@ async fn the_watchdog_acknowledges_a_broadcast_that_was_dispatched_already_and_d
         ]
     );
 }
+
+fn incomplete() -> Outcome {
+    Outcome {
+        code: OutcomeCode::Incomplete.into(),
+        ..Outcome::default()
+    }
+}
+
+async fn dispatch_quorum_of(
+    votes: u32,
+    members: Vec<GroupInfo>,
+    tweak: impl FnOnce(&mut PolicySnapshot),
+) -> (Fixture, Dispatched) {
+    let fixture = admitted(|snapshot| {
+        snapshot.collect = Some(collect(Policy::Quorum, votes));
+        tweak(snapshot);
+    })
+    .await;
+    fixture.members(members);
+    let dispatched = fixture
+        .dispatcher()
+        .dispatch(&fixture.call().await)
+        .await
+        .expect("the Broadcast is dispatched");
+    (fixture, dispatched)
+}
+
+fn incomplete_at_once(fixture: &Fixture) -> Resolve {
+    Resolve {
+        reason: ResolveReason::Fail {
+            outcome: incomplete(),
+        },
+        target: ResolveTarget::Unclaimed {
+            call_id: fixture.call_id,
+            attempt: AttemptNumber::FIRST,
+        },
+        next: Next::Final,
+    }
+}
+
+#[tokio::test]
+async fn a_quorum_the_snapshot_cannot_reach_ends_incomplete_at_once_and_dispatches_no_branch() {
+    let (fixture, dispatched) = dispatch_quorum_of(2, vec![member("eu", 1)], |_| {}).await;
+
+    assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Incomplete));
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::Resolve(incomplete_at_once(&fixture))],
+        "only the failure of the call is sent: nothing is dispatched"
+    );
+}
+
+#[tokio::test]
+async fn a_quorum_of_exactly_the_live_groups_is_dispatched_to_every_group() {
+    let (fixture, dispatched) =
+        dispatch_quorum_of(2, vec![member("eu", 1), member("us", 1)], |_| {}).await;
+
+    let Dispatched::Broadcast { groups, .. } = dispatched else {
+        panic!("a quorum the snapshot reaches is dispatched: {dispatched:?}");
+    };
+    assert_eq!(groups, vec![name("eu"), name("us")]);
+    assert_eq!(fixture.dispatches().len(), 1);
+}
+
+#[tokio::test]
+async fn a_quorum_below_the_live_groups_is_dispatched_to_every_group() {
+    let (fixture, _dispatched) = dispatch_quorum_of(
+        2,
+        vec![member("eu", 1), member("us", 1), member("ap", 1)],
+        |_| {},
+    )
+    .await;
+
+    let dispatches = fixture.dispatches();
+    assert_eq!(
+        dispatches
+            .iter()
+            .map(|spec| spec.target.clone())
+            .collect::<Vec<_>>(),
+        vec![Target::Broadcast {
+            groups: vec![name("eu"), name("us"), name("ap")]
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_group_with_no_live_registration_does_not_count_towards_a_quorum() {
+    let (fixture, dispatched) =
+        dispatch_quorum_of(2, vec![member("eu", 1), member("us", 0)], |_| {}).await;
+
+    assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Incomplete));
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::Resolve(incomplete_at_once(&fixture))]
+    );
+}
+
+#[tokio::test]
+async fn a_quorum_of_one_with_one_live_group_is_dispatched() {
+    let (fixture, _dispatched) = dispatch_quorum_of(1, vec![member("eu", 1)], |_| {}).await;
+
+    assert_eq!(
+        fixture
+            .dispatches()
+            .into_iter()
+            .map(|spec| spec.collect)
+            .collect::<Vec<_>>(),
+        vec![Some(CollectRule::Quorum(
+            std::num::NonZeroU32::new(1).expect("one")
+        ))]
+    );
+}
+
+#[tokio::test]
+async fn with_no_live_group_a_quorum_follows_the_rule_for_a_call_that_finds_none() {
+    let (fixture, dispatched) = dispatch_quorum_of(2, Vec::new(), |policy| {
+        retrying(3, &[RetryOn::Overloaded])(policy)
+    })
+    .await;
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders),
+        "no group at all is the no-responders rule, not the unreachable quorum"
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::Resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders()
+            },
+            target: ResolveTarget::Unclaimed {
+                call_id: fixture.call_id,
+                attempt: AttemptNumber::FIRST
+            },
+            next: Next::Final,
+        })]
+    );
+}
+
+#[tokio::test]
+async fn a_quorum_the_snapshot_cannot_reach_is_not_retried_though_the_policy_retries_no_responders()
+{
+    let (fixture, dispatched) = dispatch_quorum_of(3, vec![member("eu", 1)], |policy| {
+        retrying(3, &[RetryOn::NoResponders, RetryOn::Overloaded])(policy);
+    })
+    .await;
+
+    assert_eq!(dispatched, Dispatched::Failed(PreClaimOutcome::Incomplete));
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::Resolve(incomplete_at_once(&fixture))]
+    );
+    assert_eq!(fixture.record().await.state, CallState::Completed);
+}

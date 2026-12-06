@@ -15,7 +15,7 @@ use super::events::next_event;
 use super::quotas::{admit_under, slots, throttled};
 use super::retrying::{
     BACKOFF, attempt_moved, by_id, call_moved, cancel_request, claim_one, claimed_of, deadline_of,
-    number, queue_expired, timed_out,
+    fail, number, of_unclaimed, queue_expired, timed_out,
 };
 use super::samples::{
     ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, op, registration,
@@ -2016,5 +2016,136 @@ pub async fn f181_an_incomplete_broadcast_completes_its_dedup_record_when_its_la
         Some(DedupRecordState::Completed { cached: true }),
         "INCOMPLETE at the deadline keeps the record once the last branch ends"
     );
+    Ok(())
+}
+
+/// A keyed Broadcast and a plain one, admitted and not dispatched.
+async fn undispatched<B: Backend>(
+    backend: &FaultyBackend<B>,
+    keyed: bool,
+) -> Result<NewCall, ConformanceError> {
+    let at = backend.now().await?;
+    let call = if keyed {
+        as_broadcast(keyed_with(
+            &alerts(),
+            at,
+            ("scope", "key"),
+            "request",
+            TERMS,
+        ))
+    } else {
+        broadcast_call(at)
+    };
+    backend.admit(call.clone()).await?;
+    Ok(call)
+}
+
+/// The call ended `INCOMPLETE`, executed `NO`, with no attempt and no branch.
+async fn assert_incomplete_with_no_branch<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call: &NewCall,
+    moved: &crate::types::CallMove,
+) -> Result<(), ConformanceError> {
+    let incomplete = of_branch(call.call_id, OutcomeCode::Incomplete, Executed::No, 0);
+    assert_eq!(
+        *moved,
+        call_moved(
+            CallState::Admitted,
+            CallState::Completed,
+            Some(incomplete.clone())
+        )
+    );
+    let record = backend
+        .call(&call.call_id)
+        .await?
+        .ok_or(ConformanceError::Setup {
+            what: "the ended Broadcast has a record",
+        })?;
+    assert_eq!(
+        (
+            record.state,
+            record.outcome,
+            record
+                .branches
+                .iter()
+                .map(|head| (head.branch.clone(), head.outcome.clone()))
+                .collect::<Vec<_>>()
+        ),
+        (
+            CallState::Completed,
+            Some(incomplete.clone()),
+            vec![(Branch::Unicast, Some(incomplete))]
+        ),
+        "no branch of a group was made for a result that cannot count: only the call's own head is listed"
+    );
+    Ok(())
+}
+
+pub async fn f223_a_broadcast_failed_incomplete_before_its_dispatch_ends_incomplete_with_no_branch_and_keeps_its_key<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for keyed in [false, true] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let call = undispatched(backend, keyed).await?;
+        let failed = of_unclaimed(
+            fail(OutcomeCode::Incomplete, ""),
+            call.call_id,
+            1,
+            Next::Final,
+        );
+
+        let Transition::Applied(moved) = backend.resolve(failed.clone()).await? else {
+            return Err(ConformanceError::Setup {
+                what: "an undispatched Broadcast is failed INCOMPLETE",
+            });
+        };
+
+        assert_incomplete_with_no_branch(backend, &call, &moved.call).await?;
+        assert_eq!(
+            backend.resolve(failed).await?,
+            Transition::Stale,
+            "the failure applies once"
+        );
+        assert_eq!(
+            keyed_record_state(backend).await?,
+            keyed.then_some(DedupRecordState::Completed { cached: true }),
+            "a key's record is kept as the one of a Broadcast whose deadline came before its dispatch"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f224_a_broadcast_whose_deadline_comes_before_its_dispatch_ends_incomplete_with_no_branch<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for keyed in [false, true] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let call = undispatched(backend, keyed).await?;
+        fixture.clock().set(call.deadline)?;
+
+        let Transition::Applied(moved) = backend.resolve(deadline_of(call.call_id)).await? else {
+            return Err(ConformanceError::Setup {
+                what: "the deadline applies to an undispatched Broadcast",
+            });
+        };
+
+        assert_incomplete_with_no_branch(backend, &call, &moved.call).await?;
+        assert_eq!(
+            backend.resolve(deadline_of(call.call_id)).await?,
+            Transition::Stale,
+            "the deadline applies once"
+        );
+        assert_eq!(
+            keyed_record_state(backend).await?,
+            keyed.then_some(DedupRecordState::Completed { cached: true }),
+            "a bare INCOMPLETE keeps the record of its key"
+        );
+    }
     Ok(())
 }

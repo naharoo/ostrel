@@ -74,6 +74,13 @@ fn a_pre_claim_outcome_carries_its_code_and_leaves_the_rest_to_the_backend() {
             ..Outcome::default()
         }
     );
+    assert_eq!(
+        PreClaimOutcome::Incomplete.outcome(),
+        Outcome {
+            code: OutcomeCode::Incomplete.into(),
+            ..Outcome::default()
+        }
+    );
 }
 
 #[test]
