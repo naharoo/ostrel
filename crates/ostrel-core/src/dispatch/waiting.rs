@@ -117,7 +117,7 @@ impl Dispatcher<'_> {
         if call.selection().select(&members, &self.draw).is_some() {
             return self.dispatch(&call).await;
         }
-        let until = record.wait_until.unwrap_or(call.wait_until());
+        let until = call.wait_until();
         if now < until {
             return self.wait_again(call_id, until, now).await;
         }
