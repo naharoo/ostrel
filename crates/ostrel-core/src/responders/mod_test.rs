@@ -1328,7 +1328,7 @@ impl std::io::Write for LogBuffer {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0
             .lock()
-            .expect("the buffer is not poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend_from_slice(bytes);
         Ok(bytes.len())
     }
@@ -1340,8 +1340,13 @@ impl std::io::Write for LogBuffer {
 
 impl LogBuffer {
     fn text(&self) -> String {
-        String::from_utf8(self.0.lock().expect("the buffer is not poisoned").clone())
-            .expect("a log is text")
+        String::from_utf8(
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("a log is text")
     }
 }
 

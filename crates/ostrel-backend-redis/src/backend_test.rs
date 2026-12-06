@@ -1001,10 +1001,15 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
 const WAITING_INDEX: &str = "test:calls:waiting:acme.orders.v1.Orders/Create";
 
 async fn waiting_call(redis: &TestRedis, backend: &RedisBackend) -> NewCall {
+    waiting_for(redis, backend, 5_000_000).await
+}
+
+/// A call that waits until `wait_micros` after now.
+async fn waiting_for(redis: &TestRedis, backend: &RedisBackend, wait_micros: i64) -> NewCall {
     let mut call = sample_call();
     call.deadline = Ts::try_from(redis_time_micros(redis).await + 60_000_000).unwrap();
     backend.admit(call.clone()).await.unwrap();
-    let until = Ts::try_from(redis_time_micros(redis).await + 5_000_000).unwrap();
+    let until = Ts::try_from(redis_time_micros(redis).await + wait_micros).unwrap();
     backend.wait(&call.call_id, until, None).await.unwrap();
     call
 }
@@ -1036,8 +1041,8 @@ async fn a_call_is_in_the_waiting_index_of_its_op_from_its_wait_until_it_leaves_
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
     let dispatched = waiting_call(&redis, &backend).await;
-    let ended = waiting_call(&redis, &backend).await;
-    let retried = waiting_call(&redis, &backend).await;
+    let ended = waiting_for(&redis, &backend, 0).await;
+    let retried = waiting_for(&redis, &backend, 0).await;
     let cancelled = waiting_call(&redis, &backend).await;
     let staying = waiting_call(&redis, &backend).await;
     let waiting = |calls: &[&NewCall]| {
