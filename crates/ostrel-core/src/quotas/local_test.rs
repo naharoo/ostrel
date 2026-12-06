@@ -2306,6 +2306,87 @@ async fn a_call_let_through_a_full_share_holds_a_slot_of_every_slot_quota_it_nam
     );
 }
 
+const PAST_THE_CALL_DEADLINE: Duration = Duration::from_secs(60);
+
+#[tokio::test]
+async fn a_call_let_through_a_full_share_whose_answer_was_lost_holds_its_slot_until_it_is_known_ended()
+ {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let key = quotas[0].key_hash();
+    let first = let_through(&node, &quotas, "order-42").await;
+    node.backend
+        .script_admits([AdmitReply::Ambiguous { executed: true }]);
+    let resent = an_idempotent_call(&node, "order-42");
+    let lost = resent.call_id;
+
+    let answer = admit_call(&node, &quotas, resent).await;
+    let next = admit(&node, &quotas).await;
+
+    assert!(
+        matches!(
+            answer,
+            Err(LocalAdmitError::Backend(BackendError::Ambiguous { .. }))
+        ),
+        "{answer:?}"
+    );
+    assert_eq!(
+        node.quotas.state().ledger.holders(key),
+        sorted(vec![first, lost]),
+        "the call whose answer was lost took a slot though the share was full"
+    );
+    assert_eq!(
+        throttle_of(&next),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+
+    end_call(&node, first).await;
+    node.local.advance(PAST_THE_CALL_DEADLINE).unwrap();
+    let while_it_may_run = admit(&node, &quotas).await;
+    end_call(&node, lost).await;
+    let once_it_ended = admit(&node, &quotas).await;
+
+    assert_eq!(
+        throttle_of(&while_it_may_run),
+        Some(throttled("per-client", Duration::ZERO)),
+        "the call whose answer was lost may still run"
+    );
+    assert!(admitted(&once_it_ended), "{once_it_ended:?}");
+}
+
+#[tokio::test]
+async fn a_call_let_through_a_full_share_whose_answer_was_lost_and_was_never_admitted_gives_its_slot_back()
+ {
+    let node = node_of_a_cluster_of(1).await;
+    let quotas = [local_slots("per-client", "orders-app", 1)];
+    let key = quotas[0].key_hash();
+    let first = let_through(&node, &quotas, "order-42").await;
+    node.backend
+        .script_admits([AdmitReply::Ambiguous { executed: false }]);
+    let resent = an_idempotent_call(&node, "order-42");
+    let lost = resent.call_id;
+
+    let answer = admit_call(&node, &quotas, resent).await;
+    let next = admit(&node, &quotas).await;
+
+    assert!(answer.is_err(), "{answer:?}");
+    assert_eq!(
+        node.quotas.state().ledger.holders(key),
+        sorted(vec![first, lost]),
+        "the node cannot tell the call was never admitted"
+    );
+    assert_eq!(
+        throttle_of(&next),
+        Some(throttled("per-client", Duration::ZERO))
+    );
+
+    end_call(&node, first).await;
+    node.local.advance(PAST_THE_CALL_DEADLINE).unwrap();
+    let after = admit(&node, &quotas).await;
+
+    assert!(admitted(&after), "{after:?}");
+}
+
 #[tokio::test]
 async fn a_call_let_through_a_full_share_that_is_not_admitted_holds_no_slot() {
     let node = node_of_a_cluster_of(1).await;
