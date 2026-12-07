@@ -4,7 +4,8 @@ use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
 
-#[cfg(doc)]
+use ostrel_proto::ostrel::gateway::v1::BranchResult;
+
 use crate::BackendError;
 use crate::Result;
 use crate::types::{
@@ -93,6 +94,16 @@ pub trait Backend: Send + Sync + 'static {
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>>;
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>>;
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>>;
+    /// The results of a Broadcast's branches as they stand, readable while the call runs: before the decision the
+    /// branches that are terminal, each with its outcome and, for an `OK`, its response, in the order of the
+    /// dispatch; once the outcome is decided the snapshot it fixed, with every branch, which a branch result that
+    /// arrives later does not change. Empty for a call that is not a dispatched Broadcast; `None` for a call that
+    /// is unknown, has expired, or no longer keeps its result.
+    async fn branch_results(&self, _id: &CallId) -> Result<Option<Vec<BranchResult>>> {
+        Err(BackendError::Invalid {
+            detail: "branch_results is not implemented".to_owned(),
+        })
+    }
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>>;
 
     /// Raises the grant to the given cumulative values; never lowers it.

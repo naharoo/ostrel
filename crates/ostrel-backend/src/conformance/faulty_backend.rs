@@ -7,6 +7,7 @@ use futures_core::Stream;
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
+use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
 use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery};
 use crate::types::{
@@ -222,6 +223,10 @@ impl<B: Backend> Backend for FaultyBackend<B> {
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
         self.deliver(|| self.inner.result(id)).await
+    }
+
+    async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>> {
+        self.deliver(|| self.inner.branch_results(id)).await
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {

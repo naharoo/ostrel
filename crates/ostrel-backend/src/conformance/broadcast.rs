@@ -1,6 +1,16 @@
 //! Broadcast: one branch per group, each a unicast call of its own, and the counting rule of the Collect Policy
 //! that decides the call from the ends of its branches, in the step that ends the branch that decides it.
 
+mod branch_results;
+
+pub use self::branch_results::{
+    f232_the_results_of_the_branches_that_ended_are_readable_while_the_broadcast_runs_in_the_order_of_the_dispatch,
+    f233_a_branch_that_retried_is_read_once_with_its_final_outcome_and_not_while_it_backs_off,
+    f234_once_the_collect_is_decided_the_read_is_the_decided_snapshot_which_a_late_result_does_not_change,
+    f235_a_call_that_is_not_a_dispatched_broadcast_has_no_ended_branch_and_an_unknown_call_has_no_record,
+    f236_a_response_over_the_cached_result_limit_is_read_whole_and_a_branch_end_announces_itself_on_the_call_channel,
+};
+
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::time::Duration;
