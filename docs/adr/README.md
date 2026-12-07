@@ -170,4 +170,5 @@ File names are `NNNN-kebab-case-title.md`.
 | [0147](0147-a-handler-returns-a-handler-error-which-marks-a-declared-error-retryable-or-carries-its-message-or-reports-its-cancellation.md) | A handler returns a `HandlerError`, which marks a declared error retryable, carries its message, or reports its cancellation | Accepted |
 | [0148](0148-an-integer-key-field-is-always-a-key-and-the-call-of-a-header-key-op-takes-the-key-the-caller-gives.md) | An integer key field is always a key, and the call of a header-key op takes the key the caller gives | Accepted |
 | [0149](0149-a-generated-client-is-built-infallibly-from-checked-literals.md) | A generated client is built infallibly from checked literals | Accepted |
+| [0150](0150-a-declared-error-reaches-the-caller-with-its-message-its-retryable-flag-and-the-execution-of-its-outcome.md) | A declared error reaches the caller with its message, its retryable flag and the execution of its outcome | Accepted |
 | [0165](0165-every-path-that-names-a-call-by-its-id-applies-the-listeners-expose-to-the-calls-op.md) | Every path that names a call by its id applies the listener's expose to the call's op | Accepted |

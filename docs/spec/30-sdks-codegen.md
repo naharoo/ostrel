@@ -49,7 +49,10 @@ let res: Result<CreateOrderResponse, CallError<CreateError>> = orders
     .await;
 match res {
     Ok(r) => …,
-    Err(CallError::App(CreateError::InsufficientStock(e))) => …,   // declared, typed
+    Err(CallError::App(declared)) => match declared.error() {      // declared, typed
+        CreateError::InsufficientStock(e) => …,                    // declared.message(), .is_retryable(), .executed() carry the rest
+        …
+    },
     Err(CallError::Ostrel(o)) => match o.code { OutcomeCode::DeadlineExceeded => …, _ => … },
 }
 
