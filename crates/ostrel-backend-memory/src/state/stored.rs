@@ -116,9 +116,9 @@ impl Stored {
         }
     }
 
-    pub(crate) fn branch_results(&self) -> Option<Vec<BranchResult>> {
+    pub(crate) fn branch_results(&self) -> Vec<BranchResult> {
         match self {
-            Self::Unicast(_) => Some(Vec::new()),
+            Self::Unicast(_) => Vec::new(),
             Self::Broadcast(stored) => stored.branch_results(),
         }
     }

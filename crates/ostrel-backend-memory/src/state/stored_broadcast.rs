@@ -76,6 +76,7 @@ struct Done {
 struct Before {
     state: CallState,
     ended: usize,
+    decided: bool,
 }
 
 /// What a transition of the call makes of its branches and of the call itself.
@@ -215,9 +216,9 @@ impl StoredBroadcast {
     }
 
     /// The results of the branches as they stand: none before the dispatch.
-    pub(crate) fn branch_results(&self) -> Option<Vec<BranchResult>> {
+    pub(crate) fn branch_results(&self) -> Vec<BranchResult> {
         match &self.phase {
-            Phase::Head(_) => Some(Vec::new()),
+            Phase::Head(_) => Vec::new(),
             Phase::Dispatched(dispatched) => dispatched.branch_results(),
         }
     }
@@ -544,30 +545,20 @@ impl Dispatched {
     }
 
     /// Before the decision the branches that are terminal, each with its own outcome and the response of its
-    /// winning result; from the decision on the snapshot it fixed. Nothing once the call completed and no longer
-    /// keeps its result.
-    fn branch_results(&self) -> Option<Vec<BranchResult>> {
-        if self
-            .completed
-            .as_ref()
-            .is_some_and(|done| done.result.is_none())
-        {
-            return None;
-        }
+    /// winning result; from the decision on the snapshot it fixed.
+    fn branch_results(&self) -> Vec<BranchResult> {
         if let Some(decided) = &self.decided {
-            return Some(decided.results.clone());
+            return decided.results.clone();
         }
-        Some(
-            self.branches
-                .iter()
-                .filter(|stored| stored.state().is_terminal())
-                .map(|stored| BranchResult {
-                    group: stored.branch().to_string(),
-                    outcome: stored.branch_outcome().cloned(),
-                    payload: stored.winning_result().0,
-                })
-                .collect(),
-        )
+        self.branches
+            .iter()
+            .filter(|stored| stored.state().is_terminal())
+            .map(|stored| BranchResult {
+                group: stored.branch().to_string(),
+                outcome: stored.branch_outcome().cloned(),
+                payload: stored.winning_result().0,
+            })
+            .collect()
     }
 
     /// What a transition starts from, to tell what it changed.
@@ -575,6 +566,7 @@ impl Dispatched {
         Before {
             state: self.state(),
             ended: self.ended_branches(),
+            decided: self.decided.is_some(),
         }
     }
 
@@ -689,6 +681,7 @@ impl Dispatched {
                 Seen::Many { state, .. } => *state,
             },
             ended: ended_before,
+            decided: self.decided.is_some(),
         };
         let mut acc = Effects::default();
         acc.branch(&attempt_ref.branch, effects);
@@ -895,7 +888,10 @@ impl Dispatched {
                 done.expires_at = expires_at;
             }
             acc.call.changed = Some(CallState::Completed);
-        } else if state != before.state || self.ended_branches() > before.ended {
+        } else if state != before.state
+            || self.ended_branches() > before.ended
+            || (self.decided.is_some() && !before.decided)
+        {
             acc.call.changed = Some(state);
         }
     }

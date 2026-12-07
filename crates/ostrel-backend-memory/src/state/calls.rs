@@ -213,7 +213,7 @@ impl CallsState {
     }
 
     pub(crate) fn branch_results(&self, call_id: &CallId, now: Ts) -> Option<Vec<BranchResult>> {
-        self.live(call_id, now).and_then(Stored::branch_results)
+        self.live(call_id, now).map(Stored::branch_results)
     }
 
     /// The calls matching every field of `filter`, by call id, skipping expired ones. A page's cursor is the call

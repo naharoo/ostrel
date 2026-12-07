@@ -98,7 +98,7 @@ pub trait Backend: Send + Sync + 'static {
     /// branches that are terminal, each with its outcome and, for an `OK`, its response, in the order of the
     /// dispatch; once the outcome is decided the snapshot it fixed, with every branch, which a branch result that
     /// arrives later does not change. Empty for a call that is not a dispatched Broadcast; `None` for a call that
-    /// is unknown, has expired, or no longer keeps its result.
+    /// is unknown or has expired.
     async fn branch_results(&self, _id: &CallId) -> Result<Option<Vec<BranchResult>>> {
         Err(BackendError::Invalid {
             detail: "branch_results is not implemented".to_owned(),
