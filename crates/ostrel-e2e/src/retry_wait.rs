@@ -2,8 +2,7 @@
 //!
 //! The nodes of a cluster on a manual clock read it as an offset on their own time, which flows while a
 //! scenario runs, so a wait falls short of the whole by no more than the real time that ran since its state was
-//! written. Calls made at once from several nodes also read their clocks before their Backend steps run in some
-//! other order, so such a wait may exceed the whole by as much.
+//! written. It never exceeds the whole: the Backend applies each call at the latest time any call was given.
 
 use std::time::Duration;
 
@@ -17,18 +16,13 @@ pub enum Wait {
 }
 
 impl Wait {
-    /// The wait `retry_after` is: `Whole` when it falls short of `whole` by no more than `ran` and exceeds it by
-    /// no more than `skew`, and `Other` with its value when it does not.
-    pub fn of(
-        retry_after: Option<Duration>,
-        whole: Duration,
-        ran: Duration,
-        skew: Duration,
-    ) -> Self {
+    /// The wait `retry_after` is: `Whole` when it is at most `whole` and falls short of it by no more than `ran`,
+    /// and `Other` with its value when it does not.
+    pub fn of(retry_after: Option<Duration>, whole: Duration, ran: Duration) -> Self {
         match retry_after {
             None => Self::None,
             Some(wait) if wait.is_zero() => Self::Zero,
-            Some(wait) if wait <= whole + skew && whole.saturating_sub(wait) <= ran => Self::Whole,
+            Some(wait) if wait <= whole && whole.saturating_sub(wait) <= ran => Self::Whole,
             Some(wait) => Self::Other(wait),
         }
     }
