@@ -148,6 +148,7 @@ async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcom
     let started = format!("started {order}");
     let mut call = raw_create(&cluster, &order, 2, LONGEST_CALL).await?;
     until_in(&cluster, call.call_id, WireState::Backoff).await?;
+    cluster.until_credits_advertised(Orders::CREATE, 1).await?;
 
     cluster.advance_clock(FIRST_BACKOFF).await?;
     final_of(&mut call.stream).await?;
