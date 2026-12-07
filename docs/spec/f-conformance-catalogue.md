@@ -76,3 +76,5 @@ F236 a response at and over the cached result limit is read whole, and the end o
 F237 the step that decides a Broadcast's outcome announces `CallChanged` on the call's channel once, whether or not a branch ended in it: the deadline or a cancel with every branch running, an early exit, and a deadline that also ends a queued branch
 F238 a branch read before the decision has the same outcome and response in the decided snapshot and in the stored result, including a branch that a late OK of an older attempt won
 F239 the progress report a Broadcast's record holds is the latest one made by any of its branches, a heartbeat without a report leaves it, and the end of a branch keeps it
+F240 a branch that retries keeps the report it made on the call's record while it backs off and while its retry runs without a report, until the retry's own report replaces it
+F241 a stopping attempt and a branch the decision of a Broadcast stopped still report, and are answered with their stop; the report of an attempt whose branch ended is refused (the heartbeat is answered `Gone`) and the call keeps the report it had
