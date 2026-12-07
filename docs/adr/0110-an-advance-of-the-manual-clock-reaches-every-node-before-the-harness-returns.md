@@ -1,6 +1,6 @@
 # 0110. An advance of the manual clock reaches every node before the harness returns
 
-- Status: Accepted. Amends [0096](0096-the-end-to-end-harness-a-manual-clock-typed-config-and-the-frames-a-scenario-writes.md)
+- Status: Accepted. Amends [0096](0096-the-end-to-end-harness-a-manual-clock-typed-config-and-the-frames-a-scenario-writes.md). Amended by [0131](0131-a-node-moves-its-own-clock-before-the-time-its-scripts-hand-the-backend.md)
 - Date: 2026-12-05
 
 ## Context
