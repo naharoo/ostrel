@@ -27,8 +27,8 @@ pub enum KeyCancelRefused {
     AnonymousParty,
     #[error("{0}")]
     InvalidKey(KeyError),
-    /// The op is not one the listener serves, which the party is told as an `Invoke` of it on that listener
-    /// would tell it.
+    /// The listener does not show the op, which the party is told as an `Invoke` of it on that listener would
+    /// tell it.
     #[error("{0}")]
     Op(Rejection),
     #[error("the party's dedup scope could not be resolved")]
@@ -131,8 +131,9 @@ impl<'a> Cancellations<'a> {
     /// The cancel is sent for the call the rule was applied to, by its call id: if that call ended and its key
     /// went to another call meanwhile, the answer is the finished call's, and the other call is untouched.
     ///
-    /// An op `listener` does not serve is refused exactly as an op nobody knows, before the Backend is read,
-    /// so a cancel never tells which ops exist behind a listener.
+    /// An op `listener` does not show is refused exactly as an op nobody knows, before the Backend is read, so
+    /// a cancel never tells which ops exist behind a listener. An op whose contract became INVALID is still
+    /// shown, so its calls can be cancelled.
     ///
     /// `NotFound` means no live call of the party's scope holds the key, which is also what a cancel sent again
     /// finds once the first one completed a call no responder had claimed: that call ended `CANCELLED` and its

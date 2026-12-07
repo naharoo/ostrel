@@ -13,7 +13,7 @@ use ostrel_registry::op_policy::{EffectiveOpPolicy, SourceLayer};
 
 use crate::admission::caller::Caller;
 use crate::admission::op_expressions::resolve_scope;
-use crate::admission::op_resolution::resolve_op;
+use crate::admission::op_resolution::ensure_visible_on;
 use crate::admission::rejection::Rejection;
 
 /// Why a party may not touch the call it named.
@@ -47,8 +47,8 @@ pub enum NotAuthorized {
 /// Why a party has no dedup scope for an op.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScopeRefused {
-    /// The listener does not serve the op as an `Invoke` on it would: the party is refused as that `Invoke`
-    /// is.
+    /// The listener does not show the op, or the op holds no policy: the party is refused as an `Invoke` of it
+    /// would be.
     Op(Rejection),
     /// The op's scope expression failed for the party.
     Unresolved,
@@ -123,18 +123,27 @@ impl<'a> CallAuthz<'a> {
     }
 
     /// The dedup scope `party` has for the calls of `op` on `listener`, which is also the scope it names a key
-    /// in. The op is resolved as an `Invoke` on the listener resolves it, so an op the listener does not
-    /// serve is refused as one nobody knows.
+    /// in. Of an `Invoke`'s resolution only what hides an op applies: an op the listener does not show is
+    /// refused as one nobody knows. An op that can no longer be called keeps its scope wherever the listener
+    /// shows it, so that a call already made stays reachable; one whose options do not read has none.
     pub fn dedup_scope(
         &self,
         party: &Caller,
         op: &OpId,
         listener: &ListenerConfig,
     ) -> Result<String, ScopeRefused> {
-        let resolved =
-            resolve_op(self.latest, &op.to_string(), listener).map_err(ScopeRefused::Op)?;
-        resolve_scope(&resolved.policy, party, op, self.cel)
-            .map_err(|_unresolved| ScopeRefused::Unresolved)
+        let revision = self
+            .latest
+            .contract(op.package())
+            .ok_or(ScopeRefused::Op(Rejection::UnknownOp))?;
+        let loaded = revision
+            .op(op)
+            .ok_or(ScopeRefused::Op(Rejection::UnknownOp))?;
+        ensure_visible_on(loaded, listener).map_err(ScopeRefused::Op)?;
+        let policy = loaded
+            .policy()
+            .ok_or(ScopeRefused::Op(Rejection::OpInvalid))?;
+        resolve_scope(policy, party, op, self.cel).map_err(|_unresolved| ScopeRefused::Unresolved)
     }
 
     /// What either rule needs of the call and of the party asking about it.
