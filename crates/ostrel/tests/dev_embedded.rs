@@ -285,6 +285,16 @@ async fn an_embedded_node_stops_at_the_next_step_of_its_start_wherever_the_shutd
             0,
             "a port was bound after the node stopped, asked at poll {nth}"
         );
+        let ops_address = logs.port("ops").map(|port| format!("127.0.0.1:{port}"));
+        let served_beyond_ops: Vec<_> = lines
+            .iter()
+            .filter(|line| line["msg"] == "this node serves a port")
+            .filter(|line| ops_address.as_deref() != line["address"].as_str())
+            .collect();
+        assert!(
+            served_beyond_ops.is_empty(),
+            "a control or data port served in a start that was stopped, asked at poll {nth}: {served_beyond_ops:?}"
+        );
         assert!(
             gave_up <= 1 && gave_up >= gave_up_before,
             "{gave_up} leases given up at poll {nth}, after {gave_up_before} at the one before"
