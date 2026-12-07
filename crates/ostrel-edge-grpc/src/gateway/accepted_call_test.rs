@@ -1195,3 +1195,63 @@ async fn a_held_report_wakes_the_stream_at_its_poll_when_the_poll_comes_before_t
     );
     assert_eq!(node.asked().progress_polled.len(), 5);
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_report_of_an_attempt_a_retry_replaced_is_not_sent_again_to_a_stream_that_was_sent_it_and_the_new_attempts_lower_report_is()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_progress(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        Some(found(Some(80), "attempt 1", 10 * SECOND)),
+    )))
+    .will_poll_with_progress(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        Some(found(Some(80), "attempt 1", 11 * SECOND)),
+    )))
+    .will_poll_with_progress(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        Some(found(Some(80), "attempt 1", 12 * SECOND)),
+    )))
+    .will_poll_with_progress(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        Some(found(Some(5), "attempt 2", 13 * SECOND)),
+    )))
+    .will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(80), "attempt 1"))
+    );
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(5), "attempt 2")),
+        "the report the retry left on the record is not resent, and the new attempt's lower percent is sent"
+    );
+    assert_eq!(call.next_frame().await, final_with(Vec::new()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_starts_while_a_retry_has_not_reported_is_sent_the_old_attempts_report_once()
+{
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    for micros in [10 * SECOND, 11 * SECOND, 12 * SECOND] {
+        node.will_poll_with_progress(Ok(polled_with(
+            polling(Duration::from_secs(1)),
+            Some(found(Some(80), "attempt 1", micros)),
+        )));
+    }
+    node.will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(80), "attempt 1"))
+    );
+    assert_eq!(call.next_frame().await, final_with(Vec::new()));
+    assert!(call.next().await.is_none());
+}
