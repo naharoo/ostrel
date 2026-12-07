@@ -21,8 +21,9 @@ use super::*;
 use crate::call_log::CallLog;
 use crate::drive::advancing;
 use crate::example_contract::{
-    CONTENT_HASH, DESCRIPTOR_SET, Orders, OrdersCancelError, OrdersClient, OrdersCreateError,
-    OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersTrackError, PACKAGE, pb,
+    CONTENT_HASH, DESCRIPTOR_SET, Orders, OrdersAmendError, OrdersCancelError, OrdersClient,
+    OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersRestockError,
+    OrdersTrackError, PACKAGE, pb,
 };
 use crate::stall::{Stalled, within};
 
@@ -111,6 +112,28 @@ impl OrdersHandler for Stuck {
     {
         self.started.record(request.order_id);
         std::future::pending()
+    }
+
+    fn amend(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersAmendError>>> + Send
+    {
+        std::future::ready(Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        }))
+    }
+
+    fn restock(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersRestockError>>> + Send
+    {
+        std::future::ready(Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        }))
     }
 }
 

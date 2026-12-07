@@ -10,8 +10,8 @@ use std::time::Duration;
 use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError};
 use ostrel_testkit::billing_contract::{InvoicesHandler, InvoicesIssueError, pb as billing};
 use ostrel_testkit::example_contract::{
-    OrdersCancelError, OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError,
-    OrdersTrackError, pb,
+    OrdersAmendError, OrdersCancelError, OrdersCreateError, OrdersHandler, OrdersMoveError,
+    OrdersReserveError, OrdersRestockError, OrdersTrackError, pb,
 };
 
 use ostrel_testkit::broadcast_contract::{self, Notices, pb as broadcast};
@@ -355,16 +355,19 @@ fn context_of(ctx: &Ctx, order_id: &str) -> String {
     )
 }
 
-/// The error `Orders/Create` declares that the warehouse fails with.
-fn out_of_stock() -> OrdersCreateError {
-    OrdersCreateError::InsufficientStock(pb::InsufficientStock {
-        sku: "A-1".to_owned(),
-        available: 0,
-    })
-}
-
-/// What `Orders/Create` fails with for the call it is given, as the order id scripts it.
-fn create_failure(ctx: &Ctx, order_id: &str) -> Option<HandlerError<OrdersCreateError>> {
+/// What the ops that declare `InsufficientStock` fail with for the call they are given, as the order id scripts
+/// it; `stock` makes the op's own union of the error.
+fn create_failure<E>(
+    ctx: &Ctx,
+    order_id: &str,
+    stock: fn(pb::InsufficientStock) -> E,
+) -> Option<HandlerError<E>> {
+    let out_of_stock = || {
+        HandlerError::from(stock(pb::InsufficientStock {
+            sku: "A-1".to_owned(),
+            available: 0,
+        }))
+    };
     match Behaviour::of(order_id) {
         Behaviour::RetryableOnFirstAttempt if ctx.attempt().get() == 1 => Some(
             out_of_stock()
@@ -554,14 +557,17 @@ impl InvoicesHandler for Warehouse {
     }
 }
 
-impl OrdersHandler for Warehouse {
-    async fn create(
+impl Warehouse {
+    /// What the ops that take an order and answer with it do: the behaviour the order id scripts, then its
+    /// answer or its failure.
+    async fn serve_order<E>(
         &self,
         ctx: Ctx,
         request: pb::CreateOrderRequest,
-    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>> {
+        stock: fn(pb::InsufficientStock) -> E,
+    ) -> Result<pb::CreateOrderResponse, HandlerError<E>> {
         self.behave(&ctx, &request.order_id).await;
-        if let Some(failure) = create_failure(&ctx, &request.order_id) {
+        if let Some(failure) = create_failure(&ctx, &request.order_id, stock) {
             if matches!(Behaviour::of(&request.order_id), Behaviour::ReturnCancelled) {
                 (self.report)("returned cancelled", &request.order_id);
             }
@@ -570,6 +576,35 @@ impl OrdersHandler for Warehouse {
         Ok(pb::CreateOrderResponse {
             order_id: request.order_id,
         })
+    }
+}
+
+impl OrdersHandler for Warehouse {
+    async fn create(
+        &self,
+        ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>> {
+        self.serve_order(ctx, request, OrdersCreateError::InsufficientStock)
+            .await
+    }
+
+    async fn amend(
+        &self,
+        ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersAmendError>> {
+        self.serve_order(ctx, request, OrdersAmendError::InsufficientStock)
+            .await
+    }
+
+    async fn restock(
+        &self,
+        ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersRestockError>> {
+        self.serve_order(ctx, request, OrdersRestockError::InsufficientStock)
+            .await
     }
 
     async fn cancel(

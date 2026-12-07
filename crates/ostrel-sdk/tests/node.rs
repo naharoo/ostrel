@@ -9,8 +9,9 @@ use ostrel_sdk::{CallError, Ctx, HandlerError, OutcomeCode};
 use ostrel_testkit::call_log::CallLog;
 use ostrel_testkit::drive::advancing;
 use ostrel_testkit::example_contract::{
-    DESCRIPTOR_SET, Orders, OrdersCancelError, OrdersClient, OrdersCreateError, OrdersHandler,
-    OrdersMoveError, OrdersReserveError, OrdersTrackError, PACKAGE, pb,
+    DESCRIPTOR_SET, Orders, OrdersAmendError, OrdersCancelError, OrdersClient, OrdersCreateError,
+    OrdersHandler, OrdersMoveError, OrdersReserveError, OrdersRestockError, OrdersTrackError,
+    PACKAGE, pb,
 };
 use ostrel_testkit::node::{Node, Responder};
 use ostrel_testkit::stall::{PATIENCE, within};
@@ -64,6 +65,28 @@ impl OrdersHandler for Warehouse {
     {
         self.0.record(request.order_id);
         std::future::ready(Ok(pb::Acknowledgement {}))
+    }
+
+    fn amend(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersAmendError>>> + Send
+    {
+        std::future::ready(Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        }))
+    }
+
+    fn restock(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersRestockError>>> + Send
+    {
+        std::future::ready(Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        }))
     }
 }
 

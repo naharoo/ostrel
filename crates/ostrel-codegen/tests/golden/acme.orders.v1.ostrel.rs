@@ -16,7 +16,7 @@ use ostrel_sdk::{
 use prost::Message as _;
 
 /// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by.
-pub const CONTENT_HASH: &str = "sha256:0cb6dae648453ecc6bd8501620a77075000a33a0a530f1c1861c124097e4af8d";
+pub const CONTENT_HASH: &str = "sha256:c07b570b84c4a446818e51acb6c1b58ce57bde222e16bf239ba32bf07641f9d8";
 
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";
@@ -92,6 +92,8 @@ pub struct Orders;
 
 impl Orders {
     pub const CREATE: &str = "acme.orders.v1.Orders/Create";
+    pub const AMEND: &str = "acme.orders.v1.Orders/Amend";
+    pub const RESTOCK: &str = "acme.orders.v1.Orders/Restock";
     pub const CANCEL: &str = "acme.orders.v1.Orders/Cancel";
     pub const RESERVE: &str = "acme.orders.v1.Orders/Reserve";
     pub const TRACK: &str = "acme.orders.v1.Orders/Track";
@@ -103,6 +105,8 @@ impl Orders {
 pub struct OrdersClient {
     ostrel: Client,
     create: OpId,
+    amend: OpId,
+    restock: OpId,
     cancel: OpId,
     reserve: OpId,
     track: OpId,
@@ -114,6 +118,8 @@ impl OrdersClient {
         Self {
             ostrel: ostrel.clone(),
             create: ostrel_sdk::op_id!("acme.orders.v1.Orders/Create"),
+            amend: ostrel_sdk::op_id!("acme.orders.v1.Orders/Amend"),
+            restock: ostrel_sdk::op_id!("acme.orders.v1.Orders/Restock"),
             cancel: ostrel_sdk::op_id!("acme.orders.v1.Orders/Cancel"),
             reserve: ostrel_sdk::op_id!("acme.orders.v1.Orders/Reserve"),
             track: ostrel_sdk::op_id!("acme.orders.v1.Orders/Track"),
@@ -125,6 +131,24 @@ impl OrdersClient {
         OrdersCreateCall {
             ostrel: self.ostrel.clone(),
             op: self.create.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn amend(&self, request: crate::pb::CreateOrderRequest) -> OrdersAmendCall {
+        OrdersAmendCall {
+            ostrel: self.ostrel.clone(),
+            op: self.amend.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn restock(&self, request: crate::pb::CreateOrderRequest) -> OrdersRestockCall {
+        OrdersRestockCall {
+            ostrel: self.ostrel.clone(),
+            op: self.restock.clone(),
             request,
             options: CallOptions::default(),
         }
@@ -178,6 +202,18 @@ pub trait OrdersHandler: Send + Sync + 'static {
         request: crate::pb::CreateOrderRequest,
     ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send;
 
+    fn amend(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersAmendError>>> + Send;
+
+    fn restock(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersRestockError>>> + Send;
+
     fn cancel(
         &self,
         ctx: Ctx,
@@ -215,6 +251,14 @@ pub trait OrdersHandler: Send + Sync + 'static {
                 Handler::of(Orders::CREATE, {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_create_dispatch(Arc::clone(&handler), ctx, payload)
+                })?,
+                Handler::of(Orders::AMEND, {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| orders_amend_dispatch(Arc::clone(&handler), ctx, payload)
+                })?,
+                Handler::of(Orders::RESTOCK, {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| orders_restock_dispatch(Arc::clone(&handler), ctx, payload)
                 })?,
                 Handler::of(Orders::CANCEL, {
                     let handler = Arc::clone(&handler);
@@ -383,6 +427,274 @@ fn orders_create_dispatch<H: OrdersHandler>(
         match handler.create(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
             Err(error) => error.into_handled(orders_create_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Orders/Amend` declares.
+#[derive(Debug)]
+pub enum OrdersAmendError {
+    InsufficientStock(crate::pb::InsufficientStock),
+}
+
+impl OrdersAmendError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for OrdersAmendError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InsufficientStock(_) => {
+                formatter.write_str("the op reported `acme.orders.v1.InsufficientStock`")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OrdersAmendError {}
+
+fn orders_amend_error(error: &DeclaredError) -> Result<OrdersAmendError, Interruption> {
+    match error.type_name() {
+        "acme.orders.v1.InsufficientStock" => {
+            crate::pb::InsufficientStock::decode(error.payload())
+                .map(OrdersAmendError::InsufficientStock)
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                    ),
+                })
+        }
+        type_name => Err(Interruption::UndeclaredError {
+            type_name: type_name.to_owned(),
+        }),
+    }
+}
+
+/// The call of `acme.orders.v1.Orders/Amend` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `order_id`, the op's idempotency key field, is empty.
+#[derive(Debug)]
+pub struct OrdersAmendCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::CreateOrderRequest,
+    options: CallOptions,
+}
+
+impl OrdersAmendCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+}
+
+impl IntoFuture for OrdersAmendCall {
+    type Output = Result<crate::pb::CreateOrderResponse, CallError<OrdersAmendError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.order_id.is_empty() {
+                return Err(missing_idempotency_key(Orders::AMEND, "order_id"));
+            }
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                orders_amend_error,
+            )
+        })
+    }
+}
+
+fn orders_amend_reply(error: &OrdersAmendError) -> DeclaredReply {
+    match error {
+        OrdersAmendError::InsufficientStock(error) => {
+            DeclaredReply::new("acme.orders.v1.InsufficientStock", error.encode_to_vec())
+        }
+    }
+}
+
+fn orders_amend_dispatch<H: OrdersHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::CreateOrderRequest::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.CreateOrderRequest`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.amend(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(orders_amend_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Orders/Restock` declares.
+#[derive(Debug)]
+pub enum OrdersRestockError {
+    InsufficientStock(crate::pb::InsufficientStock),
+}
+
+impl OrdersRestockError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for OrdersRestockError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InsufficientStock(_) => {
+                formatter.write_str("the op reported `acme.orders.v1.InsufficientStock`")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OrdersRestockError {}
+
+fn orders_restock_error(error: &DeclaredError) -> Result<OrdersRestockError, Interruption> {
+    match error.type_name() {
+        "acme.orders.v1.InsufficientStock" => {
+            crate::pb::InsufficientStock::decode(error.payload())
+                .map(OrdersRestockError::InsufficientStock)
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                    ),
+                })
+        }
+        type_name => Err(Interruption::UndeclaredError {
+            type_name: type_name.to_owned(),
+        }),
+    }
+}
+
+/// The call of `acme.orders.v1.Orders/Restock` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `order_id`, the op's idempotency key field, is empty.
+#[derive(Debug)]
+pub struct OrdersRestockCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::CreateOrderRequest,
+    options: CallOptions,
+}
+
+impl OrdersRestockCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+}
+
+impl IntoFuture for OrdersRestockCall {
+    type Output = Result<crate::pb::CreateOrderResponse, CallError<OrdersRestockError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.order_id.is_empty() {
+                return Err(missing_idempotency_key(Orders::RESTOCK, "order_id"));
+            }
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.CreateOrderRequest".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                orders_restock_error,
+            )
+        })
+    }
+}
+
+fn orders_restock_reply(error: &OrdersRestockError) -> DeclaredReply {
+    match error {
+        OrdersRestockError::InsufficientStock(error) => {
+            DeclaredReply::new("acme.orders.v1.InsufficientStock", error.encode_to_vec())
+        }
+    }
+}
+
+fn orders_restock_dispatch<H: OrdersHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::CreateOrderRequest::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.CreateOrderRequest`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.restock(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(orders_restock_reply),
         }
     })
 }

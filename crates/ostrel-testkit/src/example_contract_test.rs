@@ -98,6 +98,28 @@ impl OrdersHandler for Warehouse {
     {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
+
+    fn amend(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersAmendError>>> + Send
+    {
+        std::future::ready(Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        }))
+    }
+
+    fn restock(
+        &self,
+        _ctx: Ctx,
+        request: pb::CreateOrderRequest,
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersRestockError>>> + Send
+    {
+        std::future::ready(Ok(pb::CreateOrderResponse {
+            order_id: request.order_id,
+        }))
+    }
 }
 
 struct Pricing;
@@ -141,10 +163,12 @@ fn a_handler_that_implements_the_generated_trait_serves_every_op_of_its_service(
     assert_eq!(
         ops(&handlers),
         [
+            "acme.orders.v1.Orders/Amend",
             "acme.orders.v1.Orders/Cancel",
             "acme.orders.v1.Orders/Create",
             "acme.orders.v1.Orders/Move",
             "acme.orders.v1.Orders/Reserve",
+            "acme.orders.v1.Orders/Restock",
             "acme.orders.v1.Orders/Track",
         ]
     );
@@ -172,7 +196,7 @@ fn the_handlers_of_the_two_services_of_the_contract_are_served_together() {
         )
         .expect("both services belong to one contract");
 
-    assert_eq!(together.ops().count(), 7);
+    assert_eq!(together.ops().count(), 9);
 }
 
 #[test]

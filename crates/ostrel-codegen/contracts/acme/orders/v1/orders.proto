@@ -66,6 +66,27 @@ service Orders {
     };
   }
 
+  // A declared error and an idempotency key field, delivered at least once and retried only when its handler failed:
+  // a retryable declared error is final, and so is an attempt that timed out.
+  rpc Amend(CreateOrderRequest) returns (CreateOrderResponse) {
+    option (ostrel.op) = {
+      delivery: AT_LEAST_ONCE
+      retry: {retry_on: [RESPONDER_FAILED]}
+      errors: ["acme.orders.v1.InsufficientStock"]
+      idempotency: {key_field: "order_id"}
+    };
+  }
+
+  // The same, retried only when its handler reported a retryable error.
+  rpc Restock(CreateOrderRequest) returns (CreateOrderResponse) {
+    option (ostrel.op) = {
+      delivery: AT_LEAST_ONCE
+      retry: {retry_on: [APP_ERROR_RETRYABLE]}
+      errors: ["acme.orders.v1.InsufficientStock"]
+      idempotency: {key_field: "order_id"}
+    };
+  }
+
   rpc Cancel(CancelOrderRequest) returns (Acknowledgement) {
     option deprecated = true;
   }
