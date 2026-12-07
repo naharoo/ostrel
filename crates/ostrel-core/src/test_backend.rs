@@ -745,7 +745,7 @@ impl FakeBackend {
                     .find(|revision| revision.meta.revision == number)
             })
             .expect("the fake corrupts only stored revisions");
-        stored.descriptor_set = bytes::Bytes::from_static(b"garbage");
+        stored.descriptor_set = Bytes::from_static(b"garbage");
     }
 
     /// The next `admit` calls are answered by `replies`, in order; later calls behave normally.
