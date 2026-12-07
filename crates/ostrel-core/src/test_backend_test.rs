@@ -5136,11 +5136,12 @@ async fn ended_outcome(
 #[tokio::test]
 async fn the_fake_reads_no_result_of_a_call_it_does_not_hold() {
     let backend = FakeBackend::new(backend_clock());
+    let unknown = call_id();
 
-    assert_eq!(backend.branch_results(&call_id()).await.unwrap(), None);
+    assert_eq!(backend.branch_results(&unknown).await.unwrap(), None);
     assert_eq!(
         backend.take_calls(),
-        vec![FakeCall::BranchResults { call_id: call_id() }],
+        vec![FakeCall::BranchResults { call_id: unknown }],
         "the read is recorded"
     );
 }

@@ -18,7 +18,8 @@
 //!
 //! A Broadcast is modelled as far as its branches' dispatch, queue expiry and pre-claim failures go: one branch
 //! per group, each backing off, retrying and ending alone. A claimed attempt of a branch, a result, a lease, a
-//! timeout, a cancel and the collect decision are not modelled, and the call keeps no decided outcome.
+//! timeout, a cancel and the collect decision are not modelled, and the call keeps no decided outcome, so
+//! `branch_results` answers the branches that ended as they stand and never a decided snapshot.
 //!
 //! It can drift from the real Backends; the conformance suite is what keeps those honest.
 
@@ -41,7 +42,9 @@ use ostrel_backend::types::{
     StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{
+    BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode,
+};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
 #[cfg(test)]
@@ -306,6 +309,8 @@ struct StoredBranch {
     /// While the branch is `QUEUED`, when its invocation leaves the queue of the group named like the branch.
     queued_until: Option<Ts>,
     attempt: Option<StoredAttempt>,
+    /// The response of the attempt that won the branch; empty for a branch that did not answer.
+    response: Bytes,
 }
 
 impl StoredBranch {
@@ -1477,6 +1482,7 @@ impl FakeBackend {
                         pending_outcome: None,
                         queued_until: Some(spec.queue_expires_at),
                         attempt: None,
+                        response: Bytes::new(),
                     },
                 )
             })
@@ -2172,6 +2178,7 @@ fn complete_branch_attempt(
         return Completion::AlreadyCompleted;
     }
     let reported = outcome_of_result(&result, made.record.stopping.is_some());
+    let reported_wins = reported.wins;
     made.record.outcome = Some(reported.outcome.clone());
     made.record.ended_at = Some(now);
     forget_attempt_entries(state, attempt_ref);
@@ -2191,6 +2198,9 @@ fn complete_branch_attempt(
             .map(|branch| branch.decided_outcome(call_id, &decisive))
             .expect("the branch that answered exists");
         end_branch(state, call_id, group, decided);
+        if reported_wins && let Some(branch) = branch_mut(state, call_id, group) {
+            branch.response = response_of(&result);
+        }
     }
     branch_answered(state, call_id, group, attempt_ref, result)
 }
@@ -3668,6 +3678,22 @@ impl Backend for FakeBackend {
             .admitted
             .get(id)
             .and_then(|stored| stored.result.clone()))
+    }
+
+    async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>> {
+        self.record(FakeCall::BranchResults { call_id: *id });
+        Ok(self.state().admitted.get(id).map(|stored| {
+            stored
+                .branches
+                .iter()
+                .filter(|(_, branch)| branch.state == CallState::Completed)
+                .map(|(group, branch)| BranchResult {
+                    group: group.to_string(),
+                    outcome: branch.outcome.clone(),
+                    payload: branch.response.to_vec(),
+                })
+                .collect()
+        }))
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
