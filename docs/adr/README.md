@@ -157,6 +157,6 @@ File names are `NNNN-kebab-case-title.md`.
 | [0133](0133-the-roadmap-after-m2-rescoped.md) | The roadmap after M2, rescoped | Accepted. Amends [0019](0019-milestones.md) and [0026](0026-workspace-build-and-toolchain.md) |
 | [0134](0134-the-wire-changes-of-the-reliability-milestone-are-made-once.md) | The wire changes of the reliability milestone are made once | Accepted |
 | [0135](0135-a-drain-is-answered-by-a-drained-frame-on-a-session-that-lists-drain_ack.md) | A Drain is answered by a Drained frame on a Session that lists drain_ack | Accepted |
-| [0136](0136-a-cancel-by-key-that-finds-no-call-means-no-call-holds-the-key-now.md) | A cancel by key that finds no call means no call holds the key now | Accepted |
+| [0136](0136-a-not_found-of-a-cancel-by-key-does-not-say-that-the-call-has-ended.md) | A NOT_FOUND of a cancel by key does not say that the call has ended | Accepted |
 | [0137](0137-the-detail-codes-live-in-ostrel-proto-and-an-op-id-or-content-hash-literal-is-checked-at-build-time.md) | The detail codes live in ostrel-proto, and an op id or content hash literal is checked at build time | Accepted |
 | [0142](0142-a-cancel-by-key-is-served-to-a-caller-that-lists-cancel_by_key-and-its-refusals-are-the-statuses-of-a-cancel-by-call-id.md) | A cancel by key is served to a caller that lists cancel_by_key, and its refusals are the statuses of a cancel by call id | Accepted |

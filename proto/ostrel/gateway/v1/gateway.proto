@@ -118,9 +118,11 @@ message CancelRequest {
   string reason = 3;
   string on_behalf_of = 4;
 }
-// Cancels the call the live Dedup Record of (op, the caller's scope, key) names. NOT_FOUND in the answer means that no call holds
-// the key now: a cancel of an unclaimed call completes it and releases its record, so the same cancel sent again finds none. The
-// call this caller cancelled is read by the call_id its first answer carried (CancelResponse.status.call_id), never by the key again.
+// Cancels the call the live Dedup Record of (op, the caller's scope, key) names. NOT_FOUND in the answer means that no call this
+// party may cancel holds the key in its scope now: the key is unused, or held in another scope, or held by a call whose cancel rule
+// refuses the party; the answer does not say which, and a caller must not read it as "the call has ended" (a cancel of an unclaimed
+// call completes it and releases its record, so the same cancel sent again finds none). The call this caller cancelled is read by the
+// call_id its first answer carried (CancelResponse.status.call_id), never by the key again.
 message KeySelector { string op = 1; string idempotency_key = 2; }
 message CancelResponse { CallStatus status = 1; }
 

@@ -1,4 +1,4 @@
-# 0136. A cancel by key that finds no call means no call holds the key now
+# 0136. A NOT_FOUND of a cancel by key does not say that the call has ended
 
 - Status: Accepted
 - Date: 2026-12-07
@@ -9,7 +9,7 @@
 
 ## Decision
 
-`NOT_FOUND` as the answer to a cancel by key means exactly that no call holds the key now, in the scope of the party that asked. It does not say that no call existed. The answer to the first cancel by key carries the call id of the call it cancelled (`CancelResponse.status.call_id`), and a caller that must read what became of that call reads it by that id, through `GetCall` or an attach. The documentation of `KeySelector` and [§17.1](../spec/17-cancellation-detach-attach.md) say so.
+`NOT_FOUND` as the answer to a cancel by key means that no call this party may cancel holds the key in its scope now: the key is unused, or held in another scope, or held by a call whose cancel rule refuses the party, and the answer does not say which. A caller must not read it as "the call has ended", and it does not say that no call existed. The answer to the first cancel by key carries the call id of the call it cancelled (`CancelResponse.status.call_id`), and a caller that must read what became of that call reads it by that id, through `GetCall` or an attach. The documentation of `KeySelector` and [§17.1](../spec/17-cancellation-detach-attach.md) say so.
 
 ## Consequences
 

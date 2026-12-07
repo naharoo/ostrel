@@ -5,7 +5,7 @@
 
 ## Context
 
-The core cancels by key ([ADR 0112](0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md)) and the wire declares the `KeySelector` ([ADR 0134](0134-the-wire-changes-of-the-reliability-milestone-are-made-once.md), [ADR 0136](0136-a-cancel-by-key-that-finds-no-call-means-no-call-holds-the-key-now.md)); the node answered every key selector `UNIMPLEMENTED`. [§30.9](../spec/30-sdks-codegen.md) says a feature is used only if both sides list it, and names `cancel_by_key`. The spec does not say what a caller that does not list it gets, nor the status of each refusal of the core.
+The core cancels by key ([ADR 0112](0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md)) and the wire declares the `KeySelector` ([ADR 0134](0134-the-wire-changes-of-the-reliability-milestone-are-made-once.md), [ADR 0136](0136-a-not_found-of-a-cancel-by-key-does-not-say-that-the-call-has-ended.md)); the node answered every key selector `UNIMPLEMENTED`. [§30.9](../spec/30-sdks-codegen.md) says a feature is used only if both sides list it, and names `cancel_by_key`. The spec does not say what a caller that does not list it gets, nor the status of each refusal of the core.
 
 ## Decision
 

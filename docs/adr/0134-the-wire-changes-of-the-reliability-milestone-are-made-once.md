@@ -17,7 +17,7 @@ Every change is additive, apart from one removal; no existing field is renumbere
 - `Heartbeat.regs` and the message `RegCredits` (with `free_credits`) are removed: [§18](../spec/18-responders.md) gives them no meaning, and neither the node nor the SDK read or wrote them. `Heartbeat` reserves field number `2` and the name `regs`.
 - `expires_in` is required of a token response. The node always sends it and the SDK already refuses a response without it; [§30.3](../spec/30-sdks-codegen.md) says so.
 - `Accepted.attached`, the `branch` and `progress` frames to a caller, `AppError.retryable` and `message`, `Invocation.request_type` and `response_type`, the key selector of `CancelRequest` and `CancelInvocation` stay as declared. Their documentation in the proto and [§23.3](../spec/23-edge-grpc.md) now says what they mean. `Invocation.initial_credits` and `stream` stay unset until streams are built.
-- `Drained` is the one new frame: [ADR 0135](0135-a-drain-is-answered-by-a-drained-frame-on-a-session-that-lists-drain_ack.md). The answer to a cancel by key is decided in [ADR 0136](0136-a-cancel-by-key-that-finds-no-call-means-no-call-holds-the-key-now.md).
+- `Drained` is the one new frame: [ADR 0135](0135-a-drain-is-answered-by-a-drained-frame-on-a-session-that-lists-drain_ack.md). The answer to a cancel by key is decided in [ADR 0136](0136-a-not_found-of-a-cancel-by-key-does-not-say-that-the-call-has-ended.md).
 - Capabilities: `branch` frames are gated by `broadcast`, `progress` frames by `progress` and a cancel by key by `cancel_by_key`, all of [§30.9](../spec/30-sdks-codegen.md). `drain_ack` is new.
 
 ## Consequences
