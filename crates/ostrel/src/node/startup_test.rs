@@ -301,84 +301,132 @@ async fn until_nodes(cluster: &Cluster, nodes: usize) -> Result<(), usize> {
     }
 }
 
+/// Waits, on a condition, until `node` left the cluster, and fails with who is left.
+async fn until_gone(cluster: &Cluster, node: NodeId) {
+    let waiting = async {
+        while cluster.node_ids().await.contains(&node) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+        .await
+        .unwrap_or_else(|_stalled| panic!("{node} never left the cluster"));
+}
+
+/// Who is in the cluster once a start that took a lease and was dropped after whatever the test dropped has
+/// given it up. A leave spawned by the earlier drop runs the same steps as this one and was spawned before
+/// it, so it has finished before this one has: what the earlier drop left in the cluster is what it gave up.
+async fn left_once_the_last_drop_gave_up(cluster: &'static Cluster) -> Vec<NodeId> {
+    let (last, last_node) = cluster.took_a_lease().await;
+    drop(last);
+    until_gone(cluster, last_node).await;
+    cluster.node_ids().await
+}
+
 #[tokio::test]
 async fn a_start_that_is_dropped_after_it_took_its_lease_gives_the_lease_up() {
     let cluster = Cluster::leaked();
-    let lease = cluster.lease();
-    lease.renew().await.expect("the lease is taken");
-    let mut taken = Taken::nothing();
-    taken.lease(lease);
+    let (taken, node) = cluster.took_a_lease().await;
+    let hold = cluster.backend.faults().hold_calls();
 
     drop(taken);
+    arrived(&hold, 1).await;
 
-    assert_eq!(until_nodes(cluster, 0).await, Ok(()));
+    assert_eq!(
+        cluster.node_ids().await,
+        vec![node],
+        "the leave is held, so the node is still there"
+    );
+    hold.release();
+    until_gone(cluster, node).await;
+    assert_eq!(cluster.node_ids().await, Vec::<NodeId>::new());
+    assert_eq!(hold.calls(), 1);
 }
 
 #[tokio::test]
 async fn a_start_that_is_dropped_before_it_took_a_lease_gives_nothing_up() {
     let cluster = Cluster::leaked();
-    let other = cluster.lease();
+    let (other, other_node) = cluster.lease_of();
     other.renew().await.expect("another node's lease is taken");
 
     drop(Taken::nothing());
-    tokio::task::yield_now().await;
 
-    assert_eq!(cluster.nodes().await, 1);
+    assert_eq!(
+        left_once_the_last_drop_gave_up(cluster).await,
+        vec![other_node]
+    );
 }
 
 #[tokio::test]
 async fn a_start_dropped_after_it_handed_its_lease_to_the_drain_gives_nothing_up() {
     let cluster = Cluster::leaked();
-    let lease = cluster.lease();
-    lease.renew().await.expect("the lease is taken");
-    let mut taken = Taken::nothing();
-    taken.lease(lease);
+    let (mut taken, node) = cluster.took_a_lease().await;
     taken.handed_to_drain();
 
     drop(taken);
-    tokio::task::yield_now().await;
 
-    assert_eq!(cluster.nodes().await, 1);
+    assert_eq!(left_once_the_last_drop_gave_up(cluster).await, vec![node]);
 }
 
 #[tokio::test]
 async fn a_start_that_ended_gives_its_lease_up_once() {
     let cluster = Cluster::leaked();
-    let lease = cluster.lease();
-    lease.renew().await.expect("the lease is taken");
-    let mut taken = Taken::nothing();
-    taken.lease(lease);
+    let (taken, node) = cluster.took_a_lease().await;
     cluster.backend.faults().make_unavailable(1);
 
     let ended = ended(taken, Err(bind_failed())).await;
-    tokio::task::yield_now().await;
 
     assert_eq!(
         ended.err().map(|abort| abort.to_string()),
         Some(BIND_FAILED.to_owned())
     );
     assert_eq!(
-        cluster.nodes().await,
-        1,
+        left_once_the_last_drop_gave_up(cluster).await,
+        vec![node],
         "the refused leave was not repeated by the drop of the start"
     );
 }
 
 #[test]
-fn a_start_dropped_where_no_runtime_runs_does_not_panic_and_leaves_the_lease() {
+fn a_start_dropped_where_no_runtime_runs_leaves_the_lease_and_says_so() {
     let cluster = Cluster::leaked();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("a runtime");
-    let lease = cluster.lease();
-    runtime.block_on(async { lease.renew().await.expect("the lease is taken") });
-    let mut taken = Taken::nothing();
-    taken.lease(lease);
+    let (taken, node) = runtime.block_on(cluster.took_a_lease());
+    let logs = Logs::default();
 
-    drop(taken);
+    tracing::subscriber::with_default(logs.logger(), || drop(taken));
 
-    assert_eq!(runtime.block_on(cluster.nodes()), 1);
+    assert_eq!(runtime.block_on(cluster.node_ids()), vec![node]);
+    assert_eq!(
+        logs.messages(),
+        vec!["a start ended where no runtime runs, so its lease is left to expire"]
+    );
+}
+
+#[test]
+fn a_start_dropped_on_a_runtime_that_ends_before_the_leave_ran_leaves_the_lease() {
+    let cluster = Cluster::leaked();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let (taken, node) = runtime.block_on(cluster.took_a_lease());
+    let logs = Logs::default();
+
+    tracing::subscriber::with_default(logs.logger(), || {
+        runtime.block_on(async { drop(taken) });
+    });
+    drop(runtime);
+
+    let reader = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    assert_eq!(reader.block_on(cluster.node_ids()), vec![node]);
+    assert_eq!(logs.messages(), Vec::<String>::new());
 }
 
 #[tokio::test]
