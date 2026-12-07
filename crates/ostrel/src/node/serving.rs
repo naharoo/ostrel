@@ -6,6 +6,8 @@ use std::net::SocketAddr;
 use axum::Router;
 use ostrel_config::HostPort;
 
+use super::drain::Switch;
+
 /// An address a node could not take, which is a start it must abort.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot bind {address}: {source}")]
@@ -22,6 +24,21 @@ pub async fn bound(address: &HostPort) -> Result<tokio::net::TcpListener, BindFa
     tokio::net::TcpListener::bind(&address)
         .await
         .map_err(|source| BindFailed { address, source })
+}
+
+/// Says in the log, from the node's own task, that `listener` starts to be served, and serves `router` on it as
+/// part of `switch`.
+pub fn serve_port(
+    switch: &mut Switch,
+    name: &'static str,
+    listener: tokio::net::TcpListener,
+    router: Router,
+) {
+    if let Ok(address) = listener.local_addr() {
+        tracing::info!(%address, "this node serves a port");
+    }
+    let stop = switch.signal();
+    switch.run(name, serving(listener, router, stop));
 }
 
 /// Serves `router` until `stop`, then lets the connections it still holds close.

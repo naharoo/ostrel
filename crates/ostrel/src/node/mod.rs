@@ -57,7 +57,7 @@ use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
-use self::serving::{BindFailed, serving};
+use self::serving::{BindFailed, serve_port};
 use self::start::Start;
 use self::startup::{Started, Taken, asked_for, ended};
 use crate::backend::BackendOpenError;
@@ -297,51 +297,45 @@ async fn starting(
     unless_asked_to_stop!(shutdown);
     start.announce()?;
     let ops_listener = start.bind(Port::Ops, &config.ops.bind).await?;
-    let stop = ops.signal();
-    ops.run(
+    serve_port(
+        &mut ops,
         "the ops port",
-        serving(
-            ops_listener,
-            ops_port::router(
-                Arc::clone(&readiness),
-                ops_port::Scrape {
-                    metrics: Arc::clone(&metrics),
-                    invalid_ops: Arc::new(|| latest.invalid_op_count()),
-                },
-            ),
-            stop,
+        ops_listener,
+        ops_port::router(
+            Arc::clone(&readiness),
+            ops_port::Scrape {
+                metrics: Arc::clone(&metrics),
+                invalid_ops: Arc::new(|| latest.invalid_op_count()),
+            },
         ),
     );
 
-    if let (Some(_client), Some(control_auth)) = (client.as_ref(), start.control(checked.control)) {
+    let control_port = if let (Some(_client), Some(control_auth)) =
+        (client.as_ref(), start.control(checked.control))
+    {
         let pipeline: &'static ContractPipeline = Box::leak(Box::new(ContractPipeline::new(
             Arc::clone(rules),
             &config.registry.ownership,
         )?));
         unless_asked_to_stop!(shutdown);
         let control_listener = start.bind(Port::Control, &config.control.bind).await?;
-        let stop = ports.signal();
-        ports.run(
-            "the control port",
-            serving(
-                control_listener,
-                control_port::admin_api(
-                    control_port::ContractParts {
-                        pipeline,
-                        backend,
-                        latest,
-                    },
-                    Arc::new(control_auth),
-                    wall_clock(),
-                ),
-                stop,
-            ),
+        let admin_api = control_port::admin_api(
+            control_port::ContractParts {
+                pipeline,
+                backend,
+                latest,
+            },
+            Arc::new(control_auth),
+            wall_clock(),
         );
+        Some((control_listener, admin_api))
     } else {
         tracing::warn!(
             "the control port is not served: `auth.control` configures no control auth to protect it"
         );
-    }
+        None
+    };
+    let mut data_ports = Vec::new();
 
     if let (Some(client), Some(caller_auth)) = (client.as_ref(), caller_auth) {
         let admission: &'static AdmissionPipeline<'static> = Box::leak(Box::new(
@@ -428,16 +422,18 @@ async fn starting(
                 claim_interval: config.housekeeping.poll_interval.as_duration(),
                 stops: stops.clone(),
             };
-            let stop = ports.signal();
-            ports.run(
-                "a data listener",
-                serving(
-                    bound_listener,
-                    data_listener(listener, service, client, config.auth.client.as_ref()),
-                    stop,
-                ),
-            );
+            data_ports.push((
+                bound_listener,
+                data_listener(listener, service, client, config.auth.client.as_ref()),
+            ));
         }
+    }
+
+    if let Some((control_listener, admin_api)) = control_port {
+        serve_port(&mut ports, "the control port", control_listener, admin_api);
+    }
+    for (bound_listener, router) in data_ports {
+        serve_port(&mut ports, "a data listener", bound_listener, router);
     }
 
     unless_asked_to_stop!(shutdown);
