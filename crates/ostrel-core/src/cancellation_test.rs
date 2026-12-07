@@ -1104,3 +1104,29 @@ async fn a_cancel_by_key_of_an_op_the_listener_does_not_expose_is_answered_as_an
         "the Backend is not read for an op the listener hides"
     );
 }
+
+#[tokio::test]
+async fn a_live_record_whose_call_the_backend_cannot_read_is_not_found_and_nothing_is_cancelled() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+    fixture.backend.lose_record(call.call_id);
+
+    let answer = cancel_by_key_as(&fixture, &calling_client(), KEY)
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(answer, CancelResult::NotFound);
+    let calls = fixture.backend.take_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::DedupRecord { .. })),
+        "the record was read, so the lost call is what answered"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Cancel { .. })),
+        "nothing is cancelled for a record whose call cannot be read"
+    );
+}
