@@ -171,6 +171,16 @@ async fn a_duplicate_is_accepted_as_an_attachment_to_the_first_call_and_a_fresh_
     assert!(!fresh.attached);
     assert!(duplicate.attached);
     assert_eq!(duplicate.call_id, fresh.call_id);
+    for frame in [&fresh, &duplicate] {
+        assert_eq!(
+            frame.keepalive_interval,
+            Some(prost_types::Duration {
+                seconds: 2,
+                nanos: 0
+            }),
+            "the interval the admitting node was configured with"
+        );
+    }
     for done in [&first_final, &second_final] {
         let outcome = done
             .outcome

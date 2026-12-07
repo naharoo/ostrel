@@ -17,7 +17,11 @@ use ostrel_proto::ostrel::gateway::v1::{
     Hello, InvokeClientFrame, InvokeServerFrame, SessionClientFrame, SessionServerFrame,
     session_client_frame,
 };
-use ostrel_sdk::{CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
+use ostrel_sdk::{RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
+
+/// What a hand-written caller lists: every optional feature of the protocol a node serves a caller, so that
+/// a scenario sees each frame the node sends to one that can read it.
+const CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 use tokio::sync::{mpsc, oneshot};
 use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::Channel;

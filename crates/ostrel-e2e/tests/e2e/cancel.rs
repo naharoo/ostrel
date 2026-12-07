@@ -10,22 +10,34 @@ use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, CancelRequest, Executed as WireExecuted, GetCallRequest,
+    CallState as WireState, CancelRequest, Executed as WireExecuted, GetCallRequest, KeySelector,
     OutcomeCode as WireCode, cancel_request,
 };
 use ostrel_sdk::{Executed, OutcomeCode};
 use ostrel_testkit::billing_contract::pb as billing;
+use ostrel_testkit::example_contract::Orders;
 use prost::Message as _;
 use tonic::Code;
 
 use crate::support::{
-    LONG_CALL, Test, accepted, accepted_call_id, busy_responder_cluster, cancel_frame,
-    cluster_serving_contracts, cluster_with, failed, final_of, invoice_of, issue_call,
-    issue_header_frame, options, outcome_of, recorded, triple, written,
+    LONG_CALL, Test, accepted, accepted_call_id, accepted_frame, busy_responder_cluster,
+    cancel_frame, cluster_serving_contracts, cluster_with, create_header_frame, failed, final_of,
+    invoice_of, issue_call, issue_header_frame, options, outcome_of, recorded, triple, written,
 };
 
 const OTHER_CLIENT: &str = "e2e-other";
 const OPERATOR_CLIENT: &str = "e2e-operator";
+
+fn cancel_by_key_of(op: &str, key: &str, reason: &str) -> CancelRequest {
+    CancelRequest {
+        selector: Some(cancel_request::Selector::Key(KeySelector {
+            op: op.to_owned(),
+            idempotency_key: key.to_owned(),
+        })),
+        reason: reason.to_owned(),
+        on_behalf_of: String::new(),
+    }
+}
 
 fn cancel_of(call_id: CallId, reason: &str) -> CancelRequest {
     CancelRequest {
@@ -412,5 +424,128 @@ async fn a_cancel_sent_to_one_node_reaches_the_handler_on_another_node_long_befo
         (WireCode::Cancelled, WireExecuted::Unknown, "")
     );
     responder.release("never").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_by_key_cancels_the_callers_own_call_and_the_same_cancel_again_finds_no_call_holding_the_key()
+-> Test {
+    let busy = busy_responder_cluster().await?;
+    let raw = busy.cluster.raw_client(2).await?;
+    let order = Behaviour::Answer.order_id("keyed");
+    let mut queued = raw.invoke();
+    queued.send(create_header_frame(&order)).await?;
+    let accepted = accepted_frame(&mut queued).await?;
+
+    let first = raw
+        .cancel(cancel_by_key_of(Orders::CREATE, &order, "by key"))
+        .await?;
+    let second = raw
+        .cancel(cancel_by_key_of(Orders::CREATE, &order, "by key"))
+        .await;
+    let ended = final_of(&mut queued).await?;
+    let read = recorded(&busy.cluster, 1, accepted.call_id.parse()?).await?;
+
+    assert!(!accepted.attached);
+    assert_eq!(
+        accepted.keepalive_interval,
+        Some(prost_types::Duration {
+            seconds: 2,
+            nanos: 0
+        }),
+        "the interval the node was configured with"
+    );
+    let status = first.status.ok_or("the cancel answered no status")?;
+    assert_eq!(status.call_id, accepted.call_id);
+    assert_eq!(status.state(), WireState::Completed);
+    assert!(status.cancel_requested);
+    assert_eq!(
+        triple(outcome_of(&status)?),
+        (WireCode::Cancelled, WireExecuted::No, "")
+    );
+    let Err(RawError::Status(again)) = second else {
+        return Err(format!("the same cancel answered {second:?}").into());
+    };
+    assert_eq!(
+        (again.code(), again.message()),
+        (Code::NotFound, "unknown call")
+    );
+    assert_eq!(
+        read, status,
+        "the call is read by the id the first answer carried"
+    );
+    assert_eq!(
+        triple(
+            ended
+                .outcome
+                .as_ref()
+                .ok_or("the final frame has no outcome")?
+        ),
+        (WireCode::Cancelled, WireExecuted::No, "")
+    );
+    assert_eq!(busy.responder.count(&format!("started {order}")), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_by_key_cannot_name_another_scopes_call_and_that_call_runs_to_its_end() -> Test {
+    let cluster = cluster_with(ostrel_e2e::cluster::ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                clients: vec![
+                    ConfigOptions::default().clients.remove(0),
+                    ClientSpec::with_secret(OTHER_CLIENT, "other-secret")?,
+                ],
+                authz: Authz {
+                    call: Authz::clients_only(&[CLIENT_ID, OTHER_CLIENT]),
+                    cancel: Some("true".to_owned()),
+                    ..Authz::default()
+                },
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        ..options(2)
+    })
+    .await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let sdk = cluster.client(0).await?;
+    cluster.until_serving(&sdk).await?;
+    let mine = cluster.raw_client(0).await?;
+    let theirs = cluster.raw_client_as(1, OTHER_CLIENT).await?;
+    let order = Behaviour::Gate("scoped".to_owned()).order_id("other-scope");
+    let mut running = mine.invoke();
+    running.send(create_header_frame(&order)).await?;
+    let accepted = accepted_frame(&mut running).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    let stranger = theirs
+        .cancel(cancel_by_key_of(Orders::CREATE, &order, "not mine"))
+        .await;
+    let status = recorded(&cluster, 1, accepted.call_id.parse()?).await?;
+    responder.release("scoped").await?;
+    let ended = final_of(&mut running).await?;
+
+    let Err(RawError::Status(refusal)) = stranger else {
+        return Err(format!("a key of another scope answered {stranger:?}").into());
+    };
+    assert_eq!(
+        (refusal.code(), refusal.message()),
+        (Code::NotFound, "unknown call")
+    );
+    assert_eq!(status.state(), WireState::Running);
+    assert!(!status.cancel_requested);
+    assert_eq!(
+        triple(
+            ended
+                .outcome
+                .as_ref()
+                .ok_or("the final frame has no outcome")?
+        ),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    assert_eq!(responder.count(&format!("started {order}")), 1);
     Ok(())
 }
