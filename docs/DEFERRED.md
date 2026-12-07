@@ -14,7 +14,7 @@ Cheap now and breaking afterwards, because each changes a public type that users
 
 | Item | What is missing, and why it waits | Cost of waiting |
 |---|---|---|
-| Span ids | The call record holds only the caller's trace context and the attempt record has no span id, so the node cannot emit the spans of [§28.1](spec/28-observability.md) with ids allocated in advance. Either store a span id on the call and on each attempt, which changes the Backend port, both adapters and the conformance suite, or derive both from `call_id` and the attempt number, which departs from the spec's wording. [ADR 0085](adr/0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) gives both options and their costs. [§31](spec/31-milestones.md) gives the decision to M3 and the spans themselves to no milestone; until they exist, logs carry no `span_id` and no span is emitted or exported. | Records written before the decision lack ids. |
+| Span ids | The call record holds only the caller's trace context and the attempt record has no span id, so the node cannot emit the spans of [§28.1](spec/28-observability.md) with ids allocated in advance. Either store a span id on the call and on each attempt, which changes the Backend port, both adapters and the conformance suite, or derive both from `call_id` and the attempt number, which departs from the spec's wording. [ADR 0085](adr/0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) gives both options and their costs. [§31](spec/31-milestones.md) gives the decision to M3 and the spans themselves to M6; until they exist, logs carry no `span_id` and no span is emitted or exported. | Records written before the decision lack ids. |
 
 ## M3: streaming
 
@@ -28,7 +28,7 @@ Cheap now and breaking afterwards, because each changes a public type that users
 |---|---|
 | Listener TLS | Refused at startup rather than half served. |
 | User tokens | The data plane rejects every user token, so `ostrel dev` cannot accept unverified user claims as [§5.2](spec/05-binary-subcommands.md) describes. [ADR 0086](adr/0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md). |
-| User attributes in logs | No call carries any attribute until user auth exists. Those in spans come with the spans, which no milestone owns yet. |
+| User attributes in logs | No call carries any attribute until user auth exists. Those in spans come with the spans, in M6. |
 | A quota keyed by `user.subject` | No call carries a user until user auth exists, so no end-to-end or core test can show a positive key from a user; the core pins that a call with no user is rejected when a quota is keyed by `user.subject`, because the key cannot be computed (`a_key_that_reads_the_subject_of_a_user_nobody_identified_rejects_the_call`). The scenario that two users of one client are counted apart is written with the user tokens. |
 | Listener limits | `max_connections`, `max_concurrent_streams_per_connection` and `keepalive` of a listener are parsed and validated, and nothing applies them: a node serves every connection it is offered and sends no HTTP/2 ping. |
 
@@ -38,28 +38,34 @@ Cheap now and breaking afterwards, because each changes a public type that users
 |---|---|
 | The public HTTP+SSE listener | `ostrel-edge-http` is an empty crate, so port 7710 serves nothing and the SSE half of the drain of [§6.5](spec/06-deployment-runtime.md) has nothing to act on. A listener of kind `http` is refused at startup rather than half served. |
 
-## Control plane and security
+## M6: operations
 
 | Item | What is missing, and why it waits |
 |---|---|
 | `ostrel ctl` | [§29.4](spec/29-control-plane.md), whole. It is a usage error today. |
-| The UI | Nothing to enable without a login in `ostrel dev`. |
-| Auditing a malformed `Authorization` header on the control port | Only a token that verified and was rejected is audited. The audit log is M5. |
+| Auditing a malformed `Authorization` header on the control port | Only a token that verified and was rejected is audited. The audit log is M6. |
 | The rest of the metrics of [§28.3](spec/28-observability.md) | The sampled gauges (`calls_in_flight`, `queue_depth`, `registrations`, `responder_free_credits`) and the edge counters (`connections`, `sessions`, `auth_failures`). The metrics for features that arrive later (`stream_items`, `kms`) come with those features. |
+| OTLP export and exemplars | A node configured with either logs a warning that this release does nothing with it. |
+| `log_payloads` | DEBUG payload logging of [§28.2](spec/28-observability.md). |
+| `deploy/examples/` manifests | The spec marks the location `[SD]`. Nothing yet needs them. |
+| One task per reaper and sweeper kind | `Reapers` and `Sweepers` are neither `Send` nor `Sync`, because their function fields are not, so a node interleaves them on one task although [ADR 0077](adr/0077-core-reapers-sweepers-and-the-node-lease.md) describes one task per kind. A blocking section in any of them stops all of them. |
+
+## Security and the UI
+
+| Item | What is missing, and why it waits |
+|---|---|
+| The UI | Nothing to enable without a login in `ostrel dev`. |
 
 ## Not in any milestone
 
 | Item | What is missing |
 |---|---|
 | A cluster quota and an op quota of one name | A contract push refuses the terms of an op's own quotas and a name twice in an op, but cannot refuse an op quota that a cluster quota's glob also names: globs live in the node's config and contracts are pushed separately, so the clash is found at a call, which ends `REJECTED/POLICY_INVALID`, and a push of the clashing contract succeeds. A push that read the cluster's quotas would need the config at the control port. |
-| OTLP export and exemplars | A node configured with either logs a warning that this release does nothing with it. |
-| `log_payloads` | DEBUG payload logging of [§28.2](spec/28-observability.md). |
 | Warming the JWKS caches at startup | Step 7 of [§6.4](spec/06-deployment-runtime.md) is met by a lazy fetch with background retry, but no node warms its caches. `ostrel-auth` has no prefetch. |
 | A pending outcome that is another attempt's end is not replaced at the call deadline | At the call deadline a timer's pending outcome becomes `DEADLINE_EXCEEDED`, and a cancel at or after the deadline replaces nothing, but a pending outcome that is the end of another attempt stays whatever stands first ([ADR 0126](adr/0126-the-call-deadline-ends-the-yielding-of-a-timers-pending-outcome-and-a-cancel-after-it-replaces-nothing.md)). A party of a later own deadline of such a call can therefore read that outcome where the party of the call deadline was told `DEADLINE_EXCEEDED`. |
 | A push does not sync the pushing node | `ContractPipeline::push` syncs the node's latest revisions before it writes and not after, so the node that took a push learns of its revision from the `contracts` notification or the next poll, and a responder that registers in that window is refused `NOT_FOUND`. The testkit's `Node::push` closes it for tests by following the push with a `check`, which syncs. The fix is a sync after a written revision in `ostrel-registry`, after which that follow-up goes. Waiting costs: a script that pushes and serves in one breath can fail now and then. |
 | Admission rejections the end-to-end suite cannot reach | Each needs a contract or a config no scenario has: an op the listener does not expose (`NOT_FOUND`), an op marked invalid (`POLICY_INVALID`), a request from an SDK below the supported window (`SDK_UNSUPPORTED`), and a revision that was removed (a contract is never removed, and `descriptor_hash` is for diagnostics only). The refusals by name other than the idempotency key (quotas, retries, waiting, `AT_LEAST_ONCE`, Broadcast, a progress requirement, payload encryption) have no scenario here, because the work package that lifts each refusal writes the end-to-end test of the op it serves. |
 | `attempts` of an attachment that gave up | The `DEADLINE_EXCEEDED` a node gives a party attached to a running call when that party's own deadline passes carries `attempts: 0`, although [§12](spec/12-outcomes.md) says `attempts` is the attempts made and the call it attached to made one. The end-to-end scenario of an attached duplicate whose deadline passes asserts the code, `executed` and detail code and leaves `attempts` out. The attachment would need the call's attempt count from the read that tells it to give up. |
-| `deploy/examples/` manifests | The spec marks the location `[SD]`. Nothing yet needs them. |
 | A typed answer of a contract push | `Node::push` of `ostrel-testkit` answers the human line `through_control` of `ostrel` returns, and its tests assert that wording. `ostrel` exposes the parsed content hash and diff summary nowhere public, so the typed answer needs `through_control` to return them (and the CLI to print from them). |
 | Sweeping the `IN_FLIGHT` Dedup Records of a lost call | The Redis Backend treats an `IN_FLIGHT` record whose call record is gone, as after a failover that lost it, as absent wherever it reads it, and the next claim of its key replaces it. `sweep(Dedup)` deletes only expired `COMPLETED` records and stored answers, because nothing indexes an `IN_FLIGHT` record by time, so the record of a lost call whose key nobody claims again stays, one small hash each. [§14.4](spec/14-idempotency-dedup.md) says the sweeper checks them too. |
 | A claim a node gave up on hides what it claimed | A reaper's claim that times out while the Backend does not answer is applied once it answers again, and hides the due entries it claimed from every other reaper for the claim hold (30 s), although no node holds them: a call whose responder lived through an outage ends `RESPONDER_LOST` or is redelivered up to 30 s after the Backend is back, and a call with a deadline inside that time ends `DEADLINE_EXCEEDED` first ([ADR 0114](adr/0114-the-node-retries-an-admission-as-the-calls-retry-rule-says-where-the-policy-retries-throttled-or-unavailable.md)). Shortening the hold, or a claim a node can repeat after an ambiguous answer, trades against the time an entry waits when its node dies. |
@@ -83,7 +89,7 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 |---|---|
 | Largest message | 32 MiB is a crate constant because `listeners[]` has no field for it. M5 adds the key. |
 | Token endpoint rate limits | They have no config key, so an operator cannot tune them. |
-| `control.ui.enabled` | It defaults to `true`, which makes `control.public_url` required, in a release that serves no UI. Every fixture has to turn it off. |
+| `control.ui.enabled` | It defaults to `true`, which makes `control.public_url` required, in a release that serves no UI. Every fixture has to turn it off. M6 settles the default. |
 | `ContentHash` in the SDK | `ostrel-sdk` does not re-export it, so a generated stub leaves `CallHeader.descriptor_hash` unset rather than make every user depend on `ostrel-proto` for one log field. |
 | A runtime version check | A stub declares the runtime range it needs, and `ostrel-sdk` has nothing that checks it. |
 | Instance labels per registration | [§18.3](spec/18-responders.md) makes labels part of a registration, and the wire carries them only in the `Hello`, so the labels of a responder's registrations are merged into one set and a label two of them declare is refused. [ADR 0087](adr/0087-one-session-for-every-contract-a-responder-serves.md). |
@@ -105,7 +111,6 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 
 | Item | What is left |
 |---|---|
-| One task per reaper and sweeper kind | `Reapers` and `Sweepers` are neither `Send` nor `Sync`, because their function fields are not, so a node interleaves them on one task although [ADR 0077](adr/0077-core-reapers-sweepers-and-the-node-lease.md) describes one task per kind. A blocking section in any of them stops all of them. |
 | A name for `frame_stream::CallerGone` | It now also covers a responder. Renaming it touches the assertions of the caller edge. |
 | Which registration a build error is about | A responder of several registrations reports `GroupMissing`, a capacity of zero or an unknown op without saying which registration it was declared on. |
 | The embedded node behind a testkit feature | `ostrel-testkit` depends on `ostrel`, so every crate that uses the testkit for contract fixtures alone links the whole node into each of its integration-test binaries, which grows the target directory by gigabytes. Putting the embedded node behind a testkit feature would let those crates link only the fixtures. Until then a crate keeps its testkit-using integration tests in one `tests/` file ([TESTING.md](TESTING.md)). [ADR 0089](adr/0089-testkit-an-embedded-node-a-test-starts-and-drops.md). |
