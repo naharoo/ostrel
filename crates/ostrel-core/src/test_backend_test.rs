@@ -4538,6 +4538,116 @@ fn lost_lease(attempt: &AttemptRef, next: Next) -> Resolve {
     }
 }
 
+fn branch_report(percent: u32) -> Progress {
+    Progress {
+        percent: Some(percent),
+        message: format!("{percent}% done"),
+        at: None,
+    }
+}
+
+impl ClaimedBroadcast {
+    async fn heartbeat_of(
+        &self,
+        group: &str,
+        node_id: NodeId,
+        progress: Option<Progress>,
+    ) -> AttemptState {
+        let states = self
+            .backend
+            .progress(&[AttemptProgress {
+                attempt_ref: self.attempt(&group.parse().unwrap(), 1),
+                session_id: SessionId::try_from(format!("session-{group}")).unwrap(),
+                node_id,
+                lease_ttl: Duration::from_secs(60),
+                progress,
+            }])
+            .await
+            .unwrap();
+        states.into_iter().next().unwrap()
+    }
+
+    async fn reported(&self) -> Option<Progress> {
+        self.backend
+            .call(&self.call.call_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .progress
+    }
+}
+
+#[tokio::test]
+async fn the_fake_renews_a_branch_attempt_and_records_the_latest_report_of_any_branch_on_the_call()
+{
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    let node = NodeId::generate();
+    assert_eq!(fleet.reported().await, None);
+
+    let first = fleet
+        .heartbeat_of("eu", node, Some(branch_report(10)))
+        .await;
+    let eu_report = fleet.reported().await;
+    let second = fleet
+        .heartbeat_of("us", node, Some(branch_report(20)))
+        .await;
+    let us_report = fleet.reported().await;
+    let third = fleet
+        .heartbeat_of("eu", node, Some(branch_report(30)))
+        .await;
+    let eu_again = fleet.reported().await;
+    let bare = fleet.heartbeat_of("us", node, None).await;
+    let after_bare = fleet.reported().await;
+
+    assert_eq!(
+        [first, second, third, bare],
+        [
+            AttemptState::Running,
+            AttemptState::Running,
+            AttemptState::Running,
+            AttemptState::Running
+        ],
+        "a branch's attempt is renewed by its heartbeat"
+    );
+    assert_eq!(eu_report, Some(branch_report(10)));
+    assert_eq!(us_report, Some(branch_report(20)));
+    assert_eq!(eu_again, Some(branch_report(30)));
+    assert_eq!(after_bare, Some(branch_report(30)));
+    let eu_attempt = &fleet.branch(&eu_group()).await.attempts[0];
+    assert_eq!(
+        (
+            eu_attempt.node_id,
+            eu_attempt.lease_expires_at.unix_micros()
+        ),
+        (node, backend_now().unix_micros() + 60_000_000),
+        "the branch's attempt is rehomed and its lease renewed"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_tells_a_heartbeat_of_a_branch_attempt_that_is_not_live_it_is_gone_and_records_no_report()
+ {
+    let fleet = claimed_broadcast(|_policy| {}).await;
+    fleet
+        .backend
+        .complete(
+            &fleet.attempt(&eu_group(), 1),
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"done"),
+            },
+            Next::Final,
+        )
+        .await
+        .unwrap();
+
+    let ended = fleet
+        .heartbeat_of("eu", NodeId::generate(), Some(branch_report(10)))
+        .await;
+
+    assert_eq!(ended, AttemptState::Gone);
+    assert_eq!(fleet.reported().await, None);
+}
+
 #[tokio::test]
 async fn the_fake_runs_each_branch_of_a_broadcast_as_the_attempt_of_the_session_of_its_group() {
     let fleet = claimed_broadcast(|_policy| {}).await;
