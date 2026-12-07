@@ -1,6 +1,6 @@
 # 0135. A Drain is answered by a Drained frame on a Session that lists drain_ack
 
-- Status: Accepted. Amends [0079](0079-grpc-edge-for-responders.md)
+- Status: Accepted. Amends [0079](0079-grpc-edge-for-responders.md). Amended by [0140](0140-a-drain-claims-nothing-more-for-the-session-and-is-answered-once.md)
 - Date: 2026-12-07
 
 ## Context
