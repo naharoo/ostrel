@@ -1130,3 +1130,135 @@ async fn a_live_record_whose_call_the_backend_cannot_read_is_not_found_and_nothi
         "nothing is cancelled for a record whose call cannot be read"
     );
 }
+
+const INVALID_ON_INTERNAL: &str = "acme.orders.v1.Orders/Slow";
+const INVALID_ON_PUBLIC: &str = "acme.orders.v1.Orders/SlowPublic";
+const UNREADABLE_ON_INTERNAL: &str = "acme.orders.v1.Orders/Garbled";
+const UPLOAD: &str = "acme.orders.v1.Orders/Upload";
+const MISSING: &str = "acme.orders.v1.Orders/Missing";
+
+/// A call of `op_text` the Backend holds under `KEY` in the calling Client's scope, not yet claimed.
+async fn keyed_of(fixture: &CallFixture, op_text: &str) -> NewCall {
+    let mut call = NewCall {
+        dedup: Some(DedupSpec::of(CALLING_SCOPE, KEY, [1; 32])),
+        ..new_call(CallSettings::default(), fixture.clock.now())
+    };
+    call.op = op(op_text);
+    call.record.op_id = op_text.to_owned();
+    fixture
+        .backend
+        .admit(call.clone())
+        .await
+        .expect("the keyed call is admitted");
+    fixture.backend.take_calls();
+    call
+}
+
+async fn cancel_op_by_key(
+    fixture: &CallFixture,
+    op_text: &str,
+    key: &str,
+    on: &str,
+) -> Result<CancelResult, KeyCancelRefused> {
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    cancellations(fixture, &cel, &defaults)
+        .cancel_by_key(
+            &calling_client(),
+            &op(op_text),
+            key,
+            &reason(),
+            &listener(on),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_call_of_an_invalid_op_the_listener_exposes_is_cancelled_by_key() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed_of(&fixture, INVALID_ON_INTERNAL).await;
+
+    let result = cancel_op_by_key(&fixture, INVALID_ON_INTERNAL, KEY, "internal")
+        .await
+        .expect("a cancel is not refused because the op can no longer be called");
+
+    assert!(
+        matches!(&result, CancelResult::Finished { call_id, outcome, .. }
+            if call_id == &call.call_id
+                && *outcome == cancelled(call.call_id, Executed::No, 0)),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_invalid_op_the_listener_hides_is_answered_as_an_op_nobody_knows() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed_of(&fixture, INVALID_ON_PUBLIC).await;
+
+    let hidden = cancel_op_by_key(&fixture, INVALID_ON_PUBLIC, KEY, "internal")
+        .await
+        .expect_err("the op is not exposed on the listener");
+    let missing = cancel_op_by_key(&fixture, MISSING, KEY, "internal")
+        .await
+        .expect_err("the op does not exist");
+
+    assert_eq!(hidden.outcome(), missing.outcome());
+    assert_eq!(
+        fixture.backend.state_of(&call.call_id),
+        Some(CallState::Admitted)
+    );
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_op_exposed_only_through_a_label_the_listener_cannot_serve_is_answered_as_an_op_nobody_knows()
+ {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed_of(&fixture, UPLOAD).await;
+
+    let hidden = cancel_op_by_key(&fixture, UPLOAD, KEY, "public")
+        .await
+        .expect_err("the public listener cannot serve a client-streaming op");
+    let missing = cancel_op_by_key(&fixture, MISSING, KEY, "public")
+        .await
+        .expect_err("the op does not exist");
+    let exposed = cancel_op_by_key(&fixture, UPLOAD, KEY, "internal")
+        .await
+        .expect("the internal listener serves it");
+
+    assert_eq!(hidden.outcome(), missing.outcome());
+    assert!(
+        matches!(&exposed, CancelResult::Finished { call_id, .. } if call_id == &call.call_id),
+        "{exposed:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_exposed_op_whose_options_do_not_read_has_no_scope_and_is_refused_as_invalid() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed_of(&fixture, UNREADABLE_ON_INTERNAL).await;
+
+    let refused = cancel_op_by_key(&fixture, UNREADABLE_ON_INTERNAL, KEY, "internal").await;
+
+    assert_eq!(refused, Err(KeyCancelRefused::Op(Rejection::OpInvalid)));
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_malformed_key_is_refused_before_the_op_is_looked_at_so_a_hidden_op_and_a_missing_one_answer_alike()
+ {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+
+    let answers = [
+        cancel_op_by_key(&fixture, INVALID_ON_PUBLIC, "", "internal").await,
+        cancel_op_by_key(&fixture, MISSING, "", "internal").await,
+    ];
+
+    assert_eq!(
+        answers,
+        [
+            Err(KeyCancelRefused::InvalidKey(KeyError::Empty)),
+            Err(KeyCancelRefused::InvalidKey(KeyError::Empty))
+        ]
+    );
+}
