@@ -52,10 +52,10 @@ async fn logs_collect_from_two_streams_into_one_list() {
     assert_eq!(lines, ["from err", "from out"]);
 }
 
-fn node_around(child: Child) -> Node {
+fn node_around(ops: u16, child: Child) -> Node {
     Node {
         child: Mutex::new(child),
-        ports: Ports::allocate().expect("ports are free"),
+        ports: Ports { ops, ..Ports::ANY },
         logs: Logs::default(),
         config_path: PathBuf::new(),
         http: reqwest::Client::new(),
@@ -70,7 +70,7 @@ async fn a_running_node_has_the_pid_of_its_process() {
         .spawn()
         .expect("sleep starts");
     let expected = child.id();
-    let node = node_around(child);
+    let node = node_around(NOTHING_LISTENS, child);
 
     assert_eq!(node.pid(), expected);
     assert!(expected.is_some());
@@ -82,7 +82,7 @@ async fn a_node_that_exited_has_no_pid_although_nobody_waited_for_its_exit() {
         .kill_on_drop(true)
         .spawn()
         .expect("true starts");
-    let node = node_around(child);
+    let node = node_around(NOTHING_LISTENS, child);
 
     let gone = until("the node having no pid", Duration::from_secs(5), || async {
         node.pid().is_none().then_some(())
@@ -115,11 +115,13 @@ async fn a_node_binary_that_does_not_exist_cannot_be_started() {
     );
 }
 
-/// Answers every request on `port` with 200, as another node's ops port does once it is ready.
-async fn foreign_ready_server(port: u16) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+/// Answers every request on a port of its own with 200, as another node's ops port does once it is ready,
+/// and says which port that is.
+async fn foreign_ready_server() -> u16 {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
-        .expect("the port is free");
+        .expect("a port is free");
+    let port = listener.local_addr().expect("an address").port();
     tokio::spawn(async move {
         while let Ok((mut stream, _peer)) = listener.accept().await {
             tokio::spawn(async move {
@@ -135,10 +137,15 @@ async fn foreign_ready_server(port: u16) {
             });
         }
     });
+    port
 }
 
-fn running_node() -> Node {
+/// A port nothing listens on: the one the system keeps for a service no machine of these tests runs.
+const NOTHING_LISTENS: u16 = 1;
+
+fn running_node(ops: u16) -> Node {
     node_around(
+        ops,
         Command::new("sleep")
             .arg("30")
             .kill_on_drop(true)
@@ -150,8 +157,7 @@ fn running_node() -> Node {
 #[tokio::test]
 async fn a_node_is_not_ready_when_another_process_answers_readyz_on_its_ops_port_and_it_has_not_said_it_is()
  {
-    let node = running_node();
-    foreign_ready_server(node.ports.ops).await;
+    let node = running_node(foreign_ready_server().await);
 
     assert_eq!(node.ready_status().await, Some(200));
     assert!(!node.is_ready().await);
@@ -159,7 +165,7 @@ async fn a_node_is_not_ready_when_another_process_answers_readyz_on_its_ops_port
 
 #[tokio::test]
 async fn a_node_that_said_it_is_ready_is_not_ready_while_its_ops_port_does_not_answer() {
-    let node = running_node();
+    let node = running_node(NOTHING_LISTENS);
     node.logs
         .push(r#"{"level":"INFO","msg":"this node is ready"}"#.to_owned());
 
@@ -169,8 +175,7 @@ async fn a_node_that_said_it_is_ready_is_not_ready_while_its_ops_port_does_not_a
 
 #[tokio::test]
 async fn a_node_is_ready_once_it_said_so_and_its_ops_port_answers_readyz_with_200() {
-    let node = running_node();
-    foreign_ready_server(node.ports.ops).await;
+    let node = running_node(foreign_ready_server().await);
     node.logs
         .push(r#"{"level":"INFO","msg":"this node is ready"}"#.to_owned());
 
@@ -179,8 +184,7 @@ async fn a_node_is_ready_once_it_said_so_and_its_ops_port_answers_readyz_with_20
 
 #[tokio::test]
 async fn a_node_that_logged_other_lines_has_not_said_it_is_ready() {
-    let node = running_node();
-    foreign_ready_server(node.ports.ops).await;
+    let node = running_node(foreign_ready_server().await);
     node.logs
         .push(r#"{"level":"INFO","msg":"this node is draining"}"#.to_owned());
 

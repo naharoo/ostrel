@@ -12,8 +12,6 @@ use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
 /// Why a dev node did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum DevNodeError {
-    #[error("no ports to give the dev node: {0}")]
-    Ports(std::io::Error),
     #[error("the config of the dev node cannot be written: {0}")]
     Config(std::io::Error),
     #[error("the dev node cannot be started: {0}")]
@@ -52,24 +50,24 @@ pub struct DevNode {
     child: Child,
     ports: Ports,
     errors: Logs,
+    logs: Logs,
     directory: PathBuf,
 }
 
 impl DevNode {
     /// Starts `binary dev` and returns once its ops port answers `/readyz` with 200.
     pub async fn start(binary: &Path) -> Result<Self, DevNodeError> {
-        let ports = Ports::allocate().map_err(DevNodeError::Ports)?;
         let directory =
             std::env::temp_dir().join(format!("ostrel-e2e-dev-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&directory).map_err(DevNodeError::Config)?;
         let path = directory.join("dev.yaml");
-        std::fs::write(&path, config(ports)).map_err(DevNodeError::Config)?;
+        std::fs::write(&path, config(Ports::ANY)).map_err(DevNodeError::Config)?;
         let mut child = Command::new(binary)
             .arg("--config")
             .arg(&path)
             .arg("dev")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
@@ -78,10 +76,15 @@ impl DevNode {
         if let Some(stderr) = child.stderr.take() {
             errors.collect_from(stderr);
         }
+        let logs = Logs::default();
+        if let Some(stdout) = child.stdout.take() {
+            logs.collect_from(stdout);
+        }
         let mut node = Self {
             child,
-            ports,
+            ports: Ports::ANY,
             errors,
+            logs,
             directory,
         };
         node.until_ready().await?;
@@ -90,13 +93,16 @@ impl DevNode {
 
     async fn until_ready(&mut self) -> Result<(), DevNodeError> {
         let client = reqwest::Client::new();
-        let url = format!("http://127.0.0.1:{}/readyz", self.ports.ops);
+        let logs = self.logs.clone();
         let ready = async {
             loop {
-                if let Ok(answer) = client.get(&url).send().await
-                    && answer.status().as_u16() == 200
-                {
-                    return;
+                if let Some(bound) = Ports::bound_in(&logs.lines(), "dev") {
+                    let url = format!("http://127.0.0.1:{}/readyz", bound.ops);
+                    if let Ok(answer) = client.get(&url).send().await
+                        && answer.status().as_u16() == 200
+                    {
+                        return bound;
+                    }
                 }
                 tokio::time::sleep(POLL_INTERVAL).await;
             }
@@ -104,7 +110,7 @@ impl DevNode {
         if let Some(status) = self.child.try_wait().map_err(DevNodeError::Spawn)? {
             return Err(DevNodeError::Exited(status));
         }
-        bounded("the dev node answering /readyz with 200", GRACE * 3, ready).await?;
+        self.ports = bounded("the dev node answering /readyz with 200", GRACE * 3, ready).await?;
         Ok(())
     }
 

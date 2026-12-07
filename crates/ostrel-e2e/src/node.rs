@@ -13,8 +13,8 @@ use crate::ports::Ports;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR};
 use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
 
-/// How many times a node that exits while it starts is started again on other ports, before the start fails.
-const START_ATTEMPTS: u32 = 3;
+/// The name of the one data listener every node of a cluster has.
+const DATA_LISTENER: &str = "internal";
 
 /// The message a node logs once every port it serves is bound and every condition of its readiness holds.
 const READY_MESSAGE: &str = "this node is ready";
@@ -35,8 +35,6 @@ pub struct Launch {
 /// Why a node did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
-    #[error("no ports to give the node: {0}")]
-    Ports(std::io::Error),
     #[error("the config file cannot be written: {0}")]
     Config(std::io::Error),
     #[error("the node cannot be started: {0}")]
@@ -89,44 +87,29 @@ pub struct Node {
 }
 
 impl Node {
-    /// Starts a node and returns once it answers `/readyz` with 200.
+    /// Starts a node that binds ports of its own choosing and returns once it is ready.
     pub async fn start(launch: &Launch, redis_url: &str) -> Result<Self, StartError> {
-        let mut last = None;
-        for _attempt in 0..START_ATTEMPTS {
-            let ports = Ports::allocate().map_err(StartError::Ports)?;
-            match Self::start_once(launch, redis_url, ports).await {
-                Ok(node) => return Ok(node),
-                Err(exited @ StartError::Exited { .. }) => last = Some(exited),
-                Err(other) => return Err(other),
-            }
-        }
-        Err(last.unwrap_or_else(|| StartError::Spawn(std::io::Error::other("no attempt was made"))))
+        Self::start_on(launch, redis_url, Ports::ANY).await
     }
 
-    /// Starts a node on `ports` once, and says why it did not start: a node that exits while it starts is
-    /// not started again.
+    /// Starts a node whose ports are `binds`, where port zero leaves a port to the node, and says why it did not
+    /// start. A node that exits while it starts is not started again.
     pub async fn start_on(
         launch: &Launch,
         redis_url: &str,
-        ports: Ports,
-    ) -> Result<Self, StartError> {
-        Self::start_once(launch, redis_url, ports).await
-    }
-
-    async fn start_once(
-        launch: &Launch,
-        redis_url: &str,
-        ports: Ports,
+        binds: Ports,
     ) -> Result<Self, StartError> {
         let config = NodeConfig {
             cluster_name: launch.cluster_name.clone(),
-            ports,
+            ports: binds,
             timing: launch.timing,
             control_issuer: launch.control_issuer.clone(),
             control_jwks_uri: launch.control_jwks_uri.clone(),
             extra: launch.extra.clone(),
         };
-        let config_path = launch.dir.join(format!("node-{}.yaml", ports.data));
+        let config_path = launch
+            .dir
+            .join(format!("node-{}.yaml", uuid::Uuid::now_v7()));
         std::fs::write(&config_path, config.render()).map_err(StartError::Config)?;
         let mut command = Command::new(&launch.binary);
         if let Some(level) = &launch.extra.log_level {
@@ -155,7 +138,7 @@ impl Node {
         }
         let mut node = Self {
             child: Mutex::new(child),
-            ports,
+            ports: Ports::ANY,
             logs,
             config_path,
             http: reqwest::Client::new(),
@@ -174,8 +157,11 @@ impl Node {
                     output: self.logs.lines().join("\n"),
                 });
             }
-            if self.is_ready().await {
-                return Ok(());
+            if let Some(bound) = Ports::bound_in(&self.logs.lines(), DATA_LISTENER) {
+                self.ports = bound;
+                if self.is_ready().await {
+                    return Ok(());
+                }
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(StartError::Unready(Stalled {
@@ -187,9 +173,7 @@ impl Node {
         }
     }
 
-    /// Whether the node said it is ready on its own streams and its ops port answers `/readyz` with 200: the
-    /// ports are allocated before the node binds them, so another process can hold the ops port, and its 200
-    /// says nothing of this node. The node says it is ready only after every port it serves is bound.
+    /// Whether the node said it is ready on its own streams and its ops port answers `/readyz` with 200.
     async fn is_ready(&self) -> bool {
         self.said_it_is_ready() && self.ready_status().await == Some(200)
     }

@@ -1,8 +1,5 @@
 //! The loopback ports of one node.
 
-use std::collections::BTreeSet;
-use std::net::TcpListener;
-
 /// The three ports one node binds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ports {
@@ -12,29 +9,30 @@ pub struct Ports {
 }
 
 impl Ports {
-    /// Three distinct ports nothing listens on: all three are held at once, so that they cannot be one port,
-    /// and released together.
-    ///
-    /// Another process may take one before the node binds it, which the node's start notices and answers with
-    /// another allocation: `serve` has no way to report the ports it bound.
-    pub fn allocate() -> std::io::Result<Self> {
-        let held = [bound()?, bound()?, bound()?];
-        let ports = held
-            .iter()
-            .map(|listener| listener.local_addr().map(|address| address.port()))
-            .collect::<Result<Vec<_>, _>>()?;
-        let distinct: BTreeSet<_> = ports.iter().copied().collect();
-        debug_assert_eq!(distinct.len(), ports.len());
-        match ports.as_slice() {
-            [data, control, ops] => Ok(Self {
-                data: *data,
-                control: *control,
-                ops: *ops,
-            }),
-            _other => Err(std::io::Error::other(
-                "three listeners gave other than three ports",
-            )),
-        }
+    /// Every port left to the node: it binds port zero, and logs the ports it was given.
+    pub const ANY: Self = Self {
+        data: 0,
+        control: 0,
+        ops: 0,
+    };
+
+    /// The ports a node logged it bound, once it logged all three: its ops port, its control port and the data
+    /// listener `listener`.
+    pub fn bound_in(lines: &[String], listener: &str) -> Option<Self> {
+        let bound: Vec<Bound> = lines.iter().filter_map(|line| Bound::of(line)).collect();
+        let port_of = |wanted: &dyn Fn(&Bound) -> bool| {
+            bound
+                .iter()
+                .find(|bound| wanted(bound))
+                .map(|bound| bound.port)
+        };
+        Some(Self {
+            data: port_of(&|bound| {
+                bound.kind == "listener" && bound.listener.as_deref() == Some(listener)
+            })?,
+            control: port_of(&|bound| bound.kind == "control")?,
+            ops: port_of(&|bound| bound.kind == "ops")?,
+        })
     }
 
     pub fn all(self) -> [u16; 3] {
@@ -42,8 +40,26 @@ impl Ports {
     }
 }
 
-fn bound() -> std::io::Result<TcpListener> {
-    TcpListener::bind("127.0.0.1:0")
+/// One line a node logged to say which address it bound for which of its ports.
+struct Bound {
+    kind: String,
+    listener: Option<String>,
+    port: u16,
+}
+
+impl Bound {
+    fn of(line: &str) -> Option<Self> {
+        let line: serde_json::Value = serde_json::from_str(line).ok()?;
+        if line["msg"] != "this node bound a port" {
+            return None;
+        }
+        let address: std::net::SocketAddr = line["address"].as_str()?.parse().ok()?;
+        Some(Self {
+            kind: line["port"].as_str()?.to_owned(),
+            listener: line["listener"].as_str().map(str::to_owned),
+            port: address.port(),
+        })
+    }
 }
 
 #[cfg(test)]

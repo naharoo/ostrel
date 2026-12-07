@@ -1,41 +1,4 @@
-use std::collections::BTreeSet;
-use std::net::TcpListener;
-
 use super::*;
-
-#[test]
-fn allocated_ports_are_three_different_ports() {
-    let ports = Ports::allocate().expect("loopback ports are available");
-
-    let distinct: BTreeSet<u16> = ports.all().into_iter().collect();
-    assert_eq!(distinct.len(), 3, "{ports:?}");
-}
-
-#[test]
-fn allocated_ports_are_free_to_bind_once_allocated() {
-    let ports = Ports::allocate().expect("loopback ports are available");
-
-    for port in ports.all() {
-        TcpListener::bind(("127.0.0.1", port)).expect("an allocated port is released");
-    }
-}
-
-#[test]
-fn two_allocations_in_a_row_do_not_hand_out_one_port_twice_while_the_first_is_bound() {
-    let first = Ports::allocate().expect("loopback ports are available");
-    let held: Vec<_> = first
-        .all()
-        .into_iter()
-        .map(|port| TcpListener::bind(("127.0.0.1", port)).expect("the first ports are free"))
-        .collect();
-
-    let second = Ports::allocate().expect("loopback ports are available");
-
-    for port in second.all() {
-        assert!(!first.all().contains(&port), "{port} is handed out twice");
-    }
-    drop(held);
-}
 
 fn line(port: &str, listener: Option<&str>, address: &str) -> String {
     let listener = listener.map_or_else(String::new, |name| format!(r#","listener":"{name}""#));
@@ -79,14 +42,15 @@ fn a_node_that_logged_only_some_of_its_ports_has_not_bound_them_all() {
 }
 
 #[test]
-fn another_listener_s_port_is_not_the_data_port() {
+fn the_data_port_is_the_one_of_the_listener_asked_for() {
     let mut lines = all_three();
     lines.push(line("listener", Some("elsewhere"), "127.0.0.1:7009"));
 
     assert_eq!(
         Ports::bound_in(&lines, "elsewhere").map(|ports| ports.data),
-        None
+        Some(7009)
     );
+    assert_eq!(Ports::bound_in(&lines, "missing"), None);
     assert_eq!(
         Ports::bound_in(&lines, "internal").map(|ports| ports.data),
         Some(7001)

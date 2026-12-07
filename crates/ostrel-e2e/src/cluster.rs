@@ -801,10 +801,9 @@ fn io_error(error: impl std::fmt::Display) -> ClusterError {
 
 /// Runs `ostrel migrate` against the cluster's Redis.
 async fn migrate(launch: &Launch) -> Result<(), ClusterError> {
-    let ports = Ports::allocate()?;
     let config = NodeConfig {
         cluster_name: launch.cluster_name.clone(),
-        ports,
+        ports: Ports::ANY,
         timing: launch.timing,
         control_issuer: launch.control_issuer.clone(),
         control_jwks_uri: launch.control_jwks_uri.clone(),
