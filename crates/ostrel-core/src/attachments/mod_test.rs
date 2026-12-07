@@ -1497,3 +1497,238 @@ async fn a_call_of_an_op_the_node_no_longer_knows_is_looked_up_and_attached_to_a
         );
     }
 }
+
+fn half_done() -> ostrel_proto::ostrel::gateway::v1::Progress {
+    ostrel_proto::ostrel::gateway::v1::Progress {
+        percent: Some(50),
+        message: "half".to_owned(),
+        at: None,
+    }
+}
+
+impl Node {
+    /// The responder of the call's attempt reports `half_done`.
+    async fn reports_half_done(&self) {
+        self.fixture
+            .backend
+            .progress(&[ostrel_backend::types::AttemptProgress {
+                attempt_ref: self.fixture.attempt.clone(),
+                session_id: self.fixture.session.clone(),
+                node_id: self.fixture.node_id,
+                lease_ttl: Duration::from_secs(60),
+                progress: Some(half_done()),
+            }])
+            .await
+            .expect("the responder's heartbeat is accepted");
+    }
+
+    fn reported_now(&self) -> Option<Reported> {
+        Some(Reported {
+            report: half_done(),
+            read_at: self.clock.backend_now().expect("backend time is in range"),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_wake_whose_deadline_transition_is_stale_carries_no_report_though_the_record_holds_one() {
+    let node = Node::running().await;
+    node.reports_half_done().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture
+        .backend
+        .script_resolves([TransitionReply::Stale]);
+
+    let polled = node
+        .attachments()
+        .poll_reporting(&attachment)
+        .await
+        .expect("another node is handling the deadline");
+
+    assert_eq!(
+        polled,
+        (
+            Waiting::Poll {
+                after: POLL_INTERVAL
+            },
+            None
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_wake_that_made_the_deadline_transition_and_still_waits_carries_the_report_of_the_stopping_attempt()
+ {
+    let node = Node::running().await;
+    node.reports_half_done().await;
+    let patient = Attachment::new(
+        node.call_id(),
+        Ts::try_from(node.fixture.deadline.unix_micros() + 3_600_000_000).expect("an instant"),
+    );
+    node.advance(PAST_THE_DEADLINE);
+    node.fixture.backend.take_calls();
+
+    let polled = node
+        .attachments()
+        .poll_reporting(&patient)
+        .await
+        .expect("the deadline transition applies");
+
+    assert_eq!(
+        polled,
+        (
+            Waiting::Poll {
+                after: POLL_INTERVAL
+            },
+            node.reported_now()
+        ),
+        "a party that waits past the call's deadline waits for the stopping attempt, and is sent its last report"
+    );
+    assert_eq!(
+        node.fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: node.call_id()
+            },
+            FakeCall::Resolve(Resolve {
+                reason: ResolveReason::Deadline,
+                target: ResolveTarget::Call(node.call_id()),
+                next: Next::Final,
+            }),
+            FakeCall::Call {
+                call_id: node.call_id()
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_wake_that_made_the_deadline_transition_and_answers_carries_no_report() {
+    let node = Node::running().await;
+    node.reports_half_done().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    node.advance(PAST_THE_DEADLINE);
+
+    let (waiting, progress) = node
+        .attachments()
+        .poll_reporting(&attachment)
+        .await
+        .expect("the deadline transition applies");
+
+    assert!(matches!(waiting, Waiting::Answered(_)), "{waiting:?}");
+    assert_eq!(progress, None);
+}
+
+#[tokio::test]
+async fn a_call_whose_attempt_is_stopping_without_an_answer_for_the_party_carries_its_report() {
+    let node = Node::running().await;
+    node.reports_half_done().await;
+    node.fixture
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::ProgressMissed,
+            target: ResolveTarget::Attempt(node.fixture.attempt.clone()),
+            next: Next::Stop {
+                pending_outcome: Outcome {
+                    code: OutcomeCode::ResponderFailed.into(),
+                    detail_code: "PROGRESS_TIMEOUT".to_owned(),
+                    ..Outcome::default()
+                },
+            },
+        })
+        .await
+        .expect("the Backend stops the attempt");
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+
+    let polled = node
+        .attachments()
+        .poll_reporting(&attachment)
+        .await
+        .expect("the call is in progress");
+
+    assert_eq!(
+        polled,
+        (
+            Waiting::Poll {
+                after: POLL_INTERVAL
+            },
+            node.reported_now()
+        ),
+        "the stopping attempt's party waits for its result and is sent the report the record holds"
+    );
+}
+
+#[tokio::test]
+async fn a_call_a_cancel_stopped_answers_the_party_at_once_and_carries_no_report() {
+    let node = Node::running().await;
+    node.reports_half_done().await;
+    node.fixture
+        .backend
+        .cancel(
+            ostrel_backend::types::CallSelector::CallId(node.call_id()),
+            ostrel_backend::types::CancelRequest {
+                reason: "CALLER".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await
+        .expect("the Backend takes the cancel");
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+
+    let (waiting, progress) = node
+        .attachments()
+        .poll_reporting(&attachment)
+        .await
+        .expect("the call is in progress");
+
+    assert!(matches!(waiting, Waiting::Answered(_)), "{waiting:?}");
+    assert_eq!(progress, None, "the answer follows no report");
+}
+
+#[tokio::test]
+async fn the_report_of_an_attempt_a_retry_replaced_stays_on_the_record_and_is_carried_until_the_new_attempt_reports()
+ {
+    let node = Node::of(
+        CallFixture::running_with(CallSettings::default(), |policy| {
+            policy.progress_interval_ms = Some(1_000);
+        })
+        .await,
+    )
+    .await;
+    node.reports_half_done().await;
+    node.advance(Duration::from_secs(2));
+    let retry_at =
+        Ts::try_from(node.fixture.deadline.unix_micros() - 1_000_000).expect("an instant");
+    node.fixture
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::ProgressMissed,
+            target: ResolveTarget::Attempt(node.fixture.attempt.clone()),
+            next: Next::StopAndRetryAt(retry_at),
+        })
+        .await
+        .expect("the Backend schedules the retry");
+    assert_eq!(
+        node.fixture.backend.state_of(&node.call_id()),
+        Some(CallState::Backoff)
+    );
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+
+    let polled = node
+        .attachments()
+        .poll_reporting(&attachment)
+        .await
+        .expect("the call is in progress");
+
+    assert_eq!(
+        polled,
+        (
+            Waiting::Poll {
+                after: POLL_INTERVAL
+            },
+            node.reported_now()
+        ),
+        "the record keeps the old attempt's report until a new one replaces it"
+    );
+}
