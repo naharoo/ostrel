@@ -128,31 +128,9 @@ async fn ended(
     call: Call,
     whole: Duration,
 ) -> Result<Ended, Box<dyn std::error::Error>> {
-    ended_with(client, call, whole, false).await
-}
-
-/// As [`ended`] for a call made at the same time as others from other nodes. Under the manual clock the
-/// Redis scripts are given the time of the node that sends the call (the `test-clock` seam; a product's scripts
-/// read Redis `TIME`, one time for every node), and each node reads its clock before the Backend applies the
-/// call, in an order of its own, so the wait may also exceed `whole` by the real time that ran.
-async fn ended_among_others(
-    client: &Client,
-    call: Call,
-    whole: Duration,
-) -> Result<Ended, Box<dyn std::error::Error>> {
-    ended_with(client, call, whole, true).await
-}
-
-async fn ended_with(
-    client: &Client,
-    call: Call,
-    whole: Duration,
-    among_others: bool,
-) -> Result<Ended, Box<dyn std::error::Error>> {
     first_call_made();
     let completion = bounded("the call ending", GRACE * 4, client.call(call)).await?;
     let ran = since_the_first_call();
-    let skew = if among_others { ran } else { Duration::ZERO };
     Ok(match completion {
         Completion::Response(_) => ok(),
         other @ (Completion::Declared(_) | Completion::Failed(_)) => {
@@ -161,7 +139,7 @@ async fn ended_with(
                 failure.code(),
                 failure.executed(),
                 failure.detail_code().to_owned(),
-                Wait::of(failure.retry_after(), whole, ran, skew),
+                Wait::of(failure.retry_after(), whole, ran),
             )
         }
     })
@@ -207,14 +185,14 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     let baseline = written_with_every_call_counted(&cluster).await?;
 
     let burst = tokio::join!(
-        ended_among_others(&first, moved("b0")?, WHOLE),
-        ended_among_others(&second, moved("b1")?, WHOLE),
-        ended_among_others(&first, moved("b2")?, WHOLE),
-        ended_among_others(&second, moved("b3")?, WHOLE),
-        ended_among_others(&first, moved("b4")?, WHOLE),
-        ended_among_others(&second, moved("b5")?, WHOLE),
-        ended_among_others(&first, moved("b6")?, WHOLE),
-        ended_among_others(&second, moved("b7")?, WHOLE),
+        ended(&first, moved("b0")?, WHOLE),
+        ended(&second, moved("b1")?, WHOLE),
+        ended(&first, moved("b2")?, WHOLE),
+        ended(&second, moved("b3")?, WHOLE),
+        ended(&first, moved("b4")?, WHOLE),
+        ended(&second, moved("b5")?, WHOLE),
+        ended(&first, moved("b6")?, WHOLE),
+        ended(&second, moved("b7")?, WHOLE),
     );
     let burst = [
         burst.0?, burst.1?, burst.2?, burst.3?, burst.4?, burst.5?, burst.6?, burst.7?,
