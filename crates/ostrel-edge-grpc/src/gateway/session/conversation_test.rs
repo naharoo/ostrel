@@ -1042,7 +1042,7 @@ async fn the_stop_arm_waits_for_ever_once_the_node_publishes_no_more_and_gives_t
 const AUDIT_GROUP: &str = "audit";
 
 fn audit_reg_id() -> RegId {
-    "r_0192f8a4-7b3c-7d2e-9f10-112233445566"
+    "r_0192f8a4-7b3c-7d2e-9f10-223344556677"
         .parse()
         .expect("a registration id")
 }
