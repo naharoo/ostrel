@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use ostrel_proto::identifiers::{CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
 use super::super::cancellation::{of_attempt, timers};
 use super::super::dedup::{TERMS, keyed_with};
@@ -558,7 +558,7 @@ async fn announced_end_of<B: Backend>(
         .unwrap_or_default()
         .into_iter()
         .map(|result| {
-            let code = result.outcome.as_ref().map(|outcome| outcome.code());
+            let code = result.outcome.as_ref().map(Outcome::code);
             (result.group, code.unwrap_or(OutcomeCode::Unspecified))
         })
         .collect())
@@ -567,8 +567,14 @@ async fn announced_end_of<B: Backend>(
 async fn f236_every_other_way_a_branch_ends_announces_it<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
-    let queue_ends = later(conformance_start(), 5 * SECOND);
+    f236_queue_expiry(factory).await?;
+    f236_failure_the_core_decided(factory).await?;
+    f236_lost_attempt(factory).await?;
+    f236_stop_grace(factory).await
+}
 
+async fn f236_queue_expiry<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
+    let queue_ends = later(conformance_start(), 5 * SECOND);
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let fleet = start_call_until(
@@ -595,7 +601,12 @@ async fn f236_every_other_way_a_branch_ends_announces_it<F: BackendFactory>(
         announced_end_of(backend, &mut events, id, "the expiry of a queue").await?,
         vec![("us".to_owned(), OutcomeCode::Overloaded)]
     );
+    Ok(())
+}
 
+async fn f236_failure_the_core_decided<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let fleet = start(&fixture, &["eu", "us"], CollectRule::All).await?;
@@ -625,7 +636,10 @@ async fn f236_every_other_way_a_branch_ends_announces_it<F: BackendFactory>(
         announced_end_of(backend, &mut events, id, "a failure the core decided").await?,
         vec![("eu".to_owned(), OutcomeCode::NoResponders)]
     );
+    Ok(())
+}
 
+async fn f236_lost_attempt<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let fleet = start(&fixture, &["eu", "us"], CollectRule::All).await?;
@@ -654,6 +668,10 @@ async fn f236_every_other_way_a_branch_ends_announces_it<F: BackendFactory>(
         vec![("us".to_owned(), OutcomeCode::ResponderLost)]
     );
 
+    Ok(())
+}
+
+async fn f236_stop_grace<F: BackendFactory>(factory: &F) -> Result<(), ConformanceError> {
     let grace = 5 * SECOND;
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
