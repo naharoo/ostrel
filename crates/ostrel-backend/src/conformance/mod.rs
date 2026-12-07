@@ -186,7 +186,7 @@ pub use fault_tolerance::{
     f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_lease,
     f68_duplicated_method_invocations_have_no_double_effect,
 };
-pub use faults::{Faults, InjectedFault};
+pub use faults::{Faults, Hold, InjectedFault};
 pub use faulty_backend::FaultyBackend;
 pub use fixture::{ConformanceFixture, conformance_start};
 pub use group_concurrency::{
