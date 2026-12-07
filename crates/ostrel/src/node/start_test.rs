@@ -439,7 +439,7 @@ async fn an_address_that_cannot_be_taken_is_a_bind_that_failed_for_every_kind_of
 }
 
 #[derive(Clone, Default)]
-struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl io::Write for Logs {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {

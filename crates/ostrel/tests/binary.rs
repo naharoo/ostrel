@@ -2,7 +2,6 @@
 
 use std::error::Error;
 use std::io::Read as _;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -16,9 +15,8 @@ const P256_D: &str = "vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc";
 const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
 const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
 
-fn free_port() -> Result<u16, Box<dyn Error>> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
-}
+#[path = "common/ports.rs"]
+mod ports;
 
 fn config_file(name: &str, yaml: &str) -> Result<PathBuf, Box<dyn Error>> {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.yaml"));
@@ -128,20 +126,12 @@ fn terminated_before_ready(subcommand: &str, name: &str, yaml: &str) -> Ok {
 
 #[test]
 fn a_node_that_is_sent_sigterm_as_soon_as_it_listens_exits_zero() -> Ok {
-    terminated_before_ready(
-        "serve",
-        "binary-serve-early",
-        &serve_yaml(free_port()?, free_port()?, free_port()?),
-    )
+    terminated_before_ready("serve", "binary-serve-early", &serve_yaml())
 }
 
 #[test]
 fn a_dev_node_that_is_sent_sigterm_as_soon_as_it_listens_exits_zero() -> Ok {
-    terminated_before_ready(
-        "dev",
-        "binary-dev-early",
-        &dev_yaml(free_port()?, free_port()?, free_port()?),
-    )
+    terminated_before_ready("dev", "binary-dev-early", &dev_yaml())
 }
 
 /// What a node writes on its standard output, one JSON line at a time, as it writes it.
@@ -183,9 +173,8 @@ fn signing_keys() -> String {
     )
 }
 
-fn serve_yaml(data: u16, control: u16, ops: u16) -> String {
-    format!(
-        "\
+fn serve_yaml() -> String {
+    "\
 cluster:
   name: test-cluster
 backend:
@@ -193,24 +182,23 @@ backend:
 listeners:
   - name: internal
     kind: grpc
-    bind: 127.0.0.1:{data}
+    bind: 127.0.0.1:0
 control:
-  bind: 127.0.0.1:{control}
+  bind: 127.0.0.1:0
   ui:
     enabled: false
 ops:
-  bind: 127.0.0.1:{ops}
+  bind: 127.0.0.1:0
 auth:
   client:
     issuer: https://ostrel.internal.acme.com
     signing_keys_env: OSTREL_SIGNING_KEYS
 "
-    )
+    .to_owned()
 }
 
-fn dev_yaml(data: u16, control: u16, ops: u16) -> String {
-    format!(
-        "\
+fn dev_yaml() -> String {
+    "\
 cluster:
   name: test-cluster
 backend:
@@ -218,58 +206,31 @@ backend:
 listeners:
   - name: internal
     kind: grpc
-    bind: 127.0.0.1:{data}
+    bind: 127.0.0.1:0
 control:
-  bind: 127.0.0.1:{control}
+  bind: 127.0.0.1:0
   ui:
     enabled: false
 ops:
-  bind: 127.0.0.1:{ops}
+  bind: 127.0.0.1:0
 "
-    )
+    .to_owned()
 }
 
 #[test]
 fn a_node_drains_on_sigterm_and_exits_zero() -> Ok {
-    let ops = free_port()?;
-    let yaml = format!(
-        "\
-cluster:
-  name: test-cluster
-backend:
-  kind: memory
-listeners:
-  - name: internal
-    kind: grpc
-    bind: 127.0.0.1:{}
-control:
-  bind: 127.0.0.1:{}
-  ui:
-    enabled: false
-ops:
-  bind: 127.0.0.1:{ops}
-auth:
-  client:
-    issuer: https://ostrel.internal.acme.com
-    signing_keys_env: OSTREL_SIGNING_KEYS
-",
-        free_port()?,
-        free_port()?,
-    );
-    let path = config_file("binary-serve", &yaml)?;
-    let keys = format!(
-        r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
-    );
-
+    let path = config_file("binary-serve", &serve_yaml())?;
     let mut node = RunningNode(
         Command::new(OSTREL)
             .args(["--config", &path.display().to_string(), "serve"])
-            .env("OSTREL_SIGNING_KEYS", keys)
-            .stdout(Stdio::null())
+            .env("OSTREL_SIGNING_KEYS", signing_keys())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?,
     );
-    let ready = ready_within(ops, Duration::from_secs(20));
+    let logged = logged_lines(node.0.stdout.take().ok_or("the node's stdout was piped")?);
+    let ops = ops_port_when_ready(&logged);
+    let ready = ops.is_some_and(|ops| ready_within(ops, Duration::from_secs(20)));
     let signalled = Command::new("kill")
         .args(["-TERM", &node.0.id().to_string()])
         .status()?;
@@ -287,37 +248,17 @@ auth:
 
 #[test]
 fn a_dev_node_prints_its_banner_first_and_drains_on_sigterm_and_exits_zero() -> Ok {
-    let ops = free_port()?;
-    let yaml = format!(
-        "\
-cluster:
-  name: test-cluster
-backend:
-  kind: memory
-listeners:
-  - name: internal
-    kind: grpc
-    bind: 127.0.0.1:{}
-control:
-  bind: 127.0.0.1:{}
-  ui:
-    enabled: false
-ops:
-  bind: 127.0.0.1:{ops}
-",
-        free_port()?,
-        free_port()?,
-    );
-    let path = config_file("binary-dev", &yaml)?;
-
+    let path = config_file("binary-dev", &dev_yaml())?;
     let mut node = RunningNode(
         Command::new(OSTREL)
             .args(["--config", &path.display().to_string(), "dev"])
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?,
     );
-    let ready = ready_within(ops, Duration::from_secs(20));
+    let logged = logged_lines(node.0.stdout.take().ok_or("the node's stdout was piped")?);
+    let ops = ops_port_when_ready(&logged);
+    let ready = ops.is_some_and(|ops| ready_within(ops, Duration::from_secs(20)));
     let signalled = Command::new("kill")
         .args(["-TERM", &node.0.id().to_string()])
         .status()?;
@@ -342,6 +283,30 @@ ops:
         "the banner is the first thing the node says: {stderr}"
     );
     Ok(())
+}
+
+/// The ports a node logged that it bound by the time it said it is ready, which it says within a minute.
+struct BoundPorts {
+    ops: u16,
+    control: Option<u16>,
+}
+
+fn bound_when_ready(logged: &std::sync::mpsc::Receiver<serde_json::Value>) -> Option<BoundPorts> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (mut ops, mut control) = (None, None);
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        let line = logged.recv_timeout(left).ok()?;
+        ops = ops.or_else(|| ports::port_bound(&line, "ops"));
+        control = control.or_else(|| ports::port_bound(&line, "control"));
+        if line["msg"] == "this node is ready" {
+            return Some(BoundPorts { ops: ops?, control });
+        }
+    }
+    None
+}
+
+fn ops_port_when_ready(logged: &std::sync::mpsc::Receiver<serde_json::Value>) -> Option<u16> {
+    bound_when_ready(logged).map(|bound| bound.ops)
 }
 
 /// Whether the node's ops port says it is ready within `within`.
@@ -400,38 +365,23 @@ fn exit_within(
 
 #[test]
 fn a_node_keeps_answering_after_a_contract_is_pushed_to_it() -> Ok {
-    let (ops, control) = (free_port()?, free_port()?);
-    let yaml = format!(
-        "\
-cluster:
-  name: test-cluster
-backend:
-  kind: memory
-listeners:
-  - name: internal
-    kind: grpc
-    bind: 127.0.0.1:{}
-control:
-  bind: 127.0.0.1:{control}
-  ui:
-    enabled: false
-ops:
-  bind: 127.0.0.1:{ops}
-",
-        free_port()?,
-    );
+    let yaml = dev_yaml();
     let path = config_file("binary-push", &yaml)?;
     let config = path.display().to_string();
     let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     let protos = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../proto");
 
-    let _node = RunningNode(
+    let mut node = RunningNode(
         Command::new(OSTREL)
             .args(["--config", &config, "dev"])
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?,
     );
+    let logged = logged_lines(node.0.stdout.take().ok_or("the node's stdout was piped")?);
+    let BoundPorts { ops, control } =
+        bound_when_ready(&logged).ok_or("the node never said it is ready")?;
+    let control = control.ok_or("the dev node binds a control port")?;
     assert!(
         ready_within(ops, Duration::from_secs(20)),
         "the node never became ready"

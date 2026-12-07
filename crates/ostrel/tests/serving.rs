@@ -4,7 +4,6 @@
 use std::error::Error;
 use std::ffi::OsString;
 use std::io;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -36,12 +35,15 @@ fn secrets() -> SecretSource<'static> {
     }
 }
 
-/// A port nothing is listening on, taken by binding it and letting it go again.
-fn free_port() -> Result<u16, Box<dyn Error>> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
-}
+#[path = "common/captured.rs"]
+mod captured;
+#[path = "common/ports.rs"]
+mod ports;
 
-/// The ports one node of these tests serves.
+use captured::Captured;
+use tracing::instrument::WithSubscriber as _;
+
+/// The ports one node of these tests serves, as the node logged them: every node binds port zero.
 struct Ports {
     data: u16,
     control: u16,
@@ -49,17 +51,23 @@ struct Ports {
 }
 
 impl Ports {
-    fn free() -> Result<Self, Box<dyn Error>> {
+    /// The ports of the node that logged `logs`, once it said it is ready.
+    async fn of_the_ready_node(logs: &Captured) -> Result<Self, Box<dyn Error>> {
+        logs.until_logged("this node is ready").await?;
+        let bound = |port: &'static str| {
+            logs.port(port)
+                .ok_or_else(|| format!("the node did not log its {port} port"))
+        };
         Ok(Self {
-            data: free_port()?,
-            control: free_port()?,
-            ops: free_port()?,
+            ops: bound("ops")?,
+            control: bound("control")?,
+            data: bound("listener")?,
         })
     }
 }
 
 /// A node with the in-memory Backend, client auth, control auth and one gRPC Listener.
-fn config(ports: &Ports) -> String {
+fn config() -> String {
     format!(
         "\
 cluster:
@@ -69,13 +77,13 @@ backend:
 listeners:
   - name: internal
     kind: grpc
-    bind: 127.0.0.1:{data}
+    bind: 127.0.0.1:0
 control:
-  bind: 127.0.0.1:{control}
+  bind: 127.0.0.1:0
   ui:
     enabled: false
 ops:
-  bind: 127.0.0.1:{ops}
+  bind: 127.0.0.1:0
 auth:
   client:
     issuer: https://ostrel.internal.acme.com
@@ -87,10 +95,7 @@ auth:
         audiences: [ostrel]
     roles:
       admin: 'true'
-",
-        data = ports.data,
-        control = ports.control,
-        ops = ports.ops,
+"
     )
 }
 
@@ -150,17 +155,19 @@ async fn ready(url: &str) -> Result<(u16, String), Box<dyn Error>> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() -> Ok {
-    let ports = Ports::free()?;
-    let path = config_file("serving", &config(&ports))?;
+    let path = config_file("serving", &config())?;
     let cli = cli(&path)?;
     let secrets = secrets();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let ops = format!("http://127.0.0.1:{}", ports.ops);
+    let logs = Captured::default();
 
     let serving = serve(&cli, &secrets, async move {
         let _asked = stopped.await;
-    });
+    })
+    .with_subscriber(logger_of(&logs));
     let probing = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let ops = format!("http://127.0.0.1:{}", ports.ops);
         let ready = ready(&format!("{ops}/readyz")).await?;
         let alive = answered(&format!("{ops}/livez")).await?;
         let metrics = answered(&format!("{ops}/metrics")).await?;
@@ -191,9 +198,7 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_refuses_to_start_on_a_listener_this_release_cannot_serve() -> Ok {
-    let ports = Ports::free()?;
-    let with_http = format!(
-        "\
+    let with_http = "\
 cluster:
   name: test-cluster
 backend:
@@ -201,14 +206,12 @@ backend:
 listeners:
   - name: public
     kind: http
-    bind: 127.0.0.1:{}
+    bind: 127.0.0.1:0
 control:
   ui:
     enabled: false
-",
-        ports.data
-    );
-    let path = config_file("serving-http-listener", &with_http)?;
+";
+    let path = config_file("serving-http-listener", with_http)?;
     let cli = cli(&path)?;
     let secrets = secrets();
 
@@ -230,8 +233,7 @@ control:
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_refuses_to_start_a_listener_that_needs_client_auth_the_config_has_not_got() -> Ok {
-    let without_client_auth = format!(
-        "\
+    let without_client_auth = "\
 cluster:
   name: test-cluster
 backend:
@@ -239,14 +241,12 @@ backend:
 listeners:
   - name: internal
     kind: grpc
-    bind: 127.0.0.1:{}
+    bind: 127.0.0.1:0
 control:
   ui:
     enabled: false
-",
-        free_port()?
-    );
-    let path = config_file("serving-no-client-auth", &without_client_auth)?;
+";
+    let path = config_file("serving-no-client-auth", without_client_auth)?;
     let cli = cli(&path)?;
     let secrets = secrets();
 
@@ -282,44 +282,9 @@ async fn a_node_refuses_to_start_on_a_config_it_would_not_check() -> Ok {
     Ok(())
 }
 
-/// The JSON lines a logger wrote to a buffer the test reads back.
-#[derive(Clone, Default)]
-struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl tracing_subscriber::fmt::MakeWriter<'_> for Captured {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self {
-        self.clone()
-    }
-}
-
-impl Captured {
-    fn lines(&self) -> Vec<serde_json::Value> {
-        let bytes = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect()
-    }
+/// A logger that writes the lines of a node to `logs`.
+fn logger_of(logs: &Captured) -> impl tracing::Subscriber + Send + Sync + 'static {
+    ostrel::telemetry::json_subscriber(tracing_subscriber::filter::LevelFilter::INFO, logs.clone())
 }
 
 /// Runs a node of `config`, with `extra` appended to it, until its ops port has answered `/metrics`, and
@@ -328,26 +293,19 @@ async fn scraped_and_logged(
     name: &str,
     extra: &str,
 ) -> Result<(String, Vec<serde_json::Value>), Box<dyn Error>> {
-    use tracing::instrument::WithSubscriber as _;
-
-    let ports = Ports::free()?;
-    let path = config_file(name, &format!("{}{extra}", config(&ports)))?;
+    let path = config_file(name, &format!("{}{extra}", config()))?;
     let cli = cli(&path)?;
     let secrets = secrets();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let ops = format!("http://127.0.0.1:{}", ports.ops);
     let captured = Captured::default();
-    let logger = ostrel::telemetry::json_subscriber(
-        tracing_subscriber::filter::LevelFilter::INFO,
-        captured.clone(),
-    );
 
     let serving = serve(&cli, &secrets, async move {
         let _asked = stopped.await;
     })
-    .with_subscriber(logger);
+    .with_subscriber(logger_of(&captured));
     let scraping = async {
-        answered(&format!("{ops}/readyz")).await?;
+        let ports = Ports::of_the_ready_node(&captured).await?;
+        let ops = format!("http://127.0.0.1:{}", ports.ops);
         let metrics = answered(&format!("{ops}/metrics")).await?;
         let _asked = stop.send(());
         Ok::<_, Box<dyn Error>>(metrics.1)
