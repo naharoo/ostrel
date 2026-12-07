@@ -6,9 +6,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachHeader, CancelRequest, GetCallRequest, cancel_request,
+    AttachHeader, CancelRequest, GetCallRequest, KeySelector, cancel_request,
 };
 
 use crate::backoff::ReconnectBackoff;
@@ -38,7 +38,7 @@ pub const SDK_NAME: &str = "ostrel-rust";
 pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The optional features of the Gateway protocol this caller runtime uses, in the `ostrel-capabilities`
 /// metadata of every rpc.
-pub const CAPABILITIES: &str = "attach,moved,progress";
+pub const CAPABILITIES: &str = "attach,cancel_by_key,moved,progress";
 /// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
 /// in the `ostrel-capabilities` metadata of its rpc.
 pub const RESPONDER_CAPABILITIES: [&str; 2] = ["progress", "resume"];
@@ -220,6 +220,31 @@ impl Client {
         self.gateway
             .cancel(CancelRequest {
                 selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: reason.as_str().to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await
+    }
+
+    /// Asks Ostrel to stop the call that `key` names for `op`, in the scope of the identity this client acts
+    /// as, and answers where it stands afterwards, which carries the call's id.
+    ///
+    /// `NOT_FOUND` says that no call this caller may cancel holds the key now: the key is unused, held in
+    /// another scope, or held by a call this caller may not cancel, and the answer does not say which. It is
+    /// not a statement about whether a call ever existed or has ended. A node that does not serve a cancel by
+    /// key answers `UNIMPLEMENTED`, and the call id from `Accepted` is what to cancel by instead.
+    pub async fn cancel_by_key(
+        &self,
+        op: OpId,
+        key: String,
+        reason: CancelReason,
+    ) -> Result<CallSnapshot, RpcFailed> {
+        self.gateway
+            .cancel(CancelRequest {
+                selector: Some(cancel_request::Selector::Key(KeySelector {
+                    op: op.to_string(),
+                    idempotency_key: key,
+                })),
                 reason: reason.as_str().to_owned(),
                 on_behalf_of: String::new(),
             })

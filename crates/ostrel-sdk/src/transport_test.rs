@@ -402,7 +402,7 @@ async fn an_invoke_carries_its_header_the_caller_s_token_and_the_sdk_it_comes_fr
     assert_eq!(asked.payload, b"the request".to_vec());
     assert_eq!(asked.authorization, format!("Bearer {TOKEN}"));
     assert_eq!(asked.sdk, format!("ostrel-rust/{SDK_VERSION}"));
-    assert_eq!(asked.capabilities, "attach,moved,progress");
+    assert_eq!(asked.capabilities, "attach,cancel_by_key,moved,progress");
     let Ok(Read::Accepted(accepted)) = conversation.read().await else {
         panic!("the node accepted the call");
     };

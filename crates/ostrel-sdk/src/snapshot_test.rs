@@ -135,3 +135,26 @@ fn every_state_a_call_passes_through_is_read_back() -> Result<(), ProtocolViolat
     }
     Ok(())
 }
+
+#[test]
+fn a_status_names_the_call_it_reports() -> Result<(), ProtocolViolation> {
+    let snapshot = CallSnapshot::of(running())?;
+
+    assert_eq!(snapshot.call_id().to_string(), CALL);
+    Ok(())
+}
+
+#[test]
+fn a_status_whose_call_id_is_no_call_id_breaks_the_protocol() {
+    for call_id in ["", "c_not-a-call"] {
+        assert_eq!(
+            CallSnapshot::of(CallStatus {
+                call_id: call_id.to_owned(),
+                ..running()
+            }),
+            Err(ProtocolViolation::StatusCallNotACallId {
+                call_id: call_id.to_owned()
+            })
+        );
+    }
+}

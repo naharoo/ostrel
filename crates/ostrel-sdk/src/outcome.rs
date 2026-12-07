@@ -383,6 +383,8 @@ pub enum ProtocolViolation {
     AppErrorWithoutError,
     #[error("its final frame reports an outcome this sdk cannot read")]
     OutcomeUnreadable,
+    #[error("the gateway reports the status of a call whose id `{call_id}` is no call id")]
+    StatusCallNotACallId { call_id: String },
     #[error("the call `{op}` the gateway reports the status of is of no op id")]
     StatusOpNotAnOpId { op: String },
     #[error("the deadline of the call the gateway reports the status of is no point in time")]
