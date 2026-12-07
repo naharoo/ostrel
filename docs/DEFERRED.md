@@ -90,8 +90,8 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 | Largest message | 32 MiB is a crate constant because `listeners[]` has no field for it. M5 adds the key. |
 | Token endpoint rate limits | They have no config key, so an operator cannot tune them. |
 | `control.ui.enabled` | It defaults to `true`, which makes `control.public_url` required, in a release that serves no UI. Every fixture has to turn it off. M6 settles the default. |
-| `ContentHash` in the SDK | `ostrel-sdk` does not re-export it, so a generated stub leaves `CallHeader.descriptor_hash` unset rather than make every user depend on `ostrel-proto` for one log field. |
-| A runtime version check | A stub declares the runtime range it needs, and `ostrel-sdk` has nothing that checks it. |
+| `ContentHash` in the SDK | `ostrel-sdk` does not re-export it, so a generated stub leaves `CallHeader.descriptor_hash` unset rather than make every user depend on `ostrel-proto` for one log field. M8 re-exports it. |
+| A runtime version check | A stub declares the runtime range it needs, and `ostrel-sdk` has nothing that checks it. M3 builds the check. |
 | Instance labels per registration | [§18.3](spec/18-responders.md) makes labels part of a registration, and the wire carries them only in the `Hello`, so the labels of a responder's registrations are merged into one set and a label two of them declare is refused. [ADR 0087](adr/0087-one-session-for-every-contract-a-responder-serves.md). |
 | An empty quota key applies no quota | [§26.1](spec/26-quotas-capacity.md) says a key that computes to `""` leaves the quota out of the call, and the core does exactly that (`a_call_nobody_identified_is_held_to_no_quota_keyed_by_who_calls`). The consequence is that a party nobody identified, or one whose key expression is empty for a call, is held to no quota that is keyed by who calls: an anonymous caller is not limited by a per-client rate or concurrency quota. It is the spec's `[SD]` and is left as written; M4 decides it in an ADR: callers with no client identity share one counter ([§31](spec/31-milestones.md)). |
 
