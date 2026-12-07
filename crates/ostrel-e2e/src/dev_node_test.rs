@@ -13,7 +13,7 @@ fn ports() -> Ports {
 #[tokio::test]
 async fn a_dev_node_that_exits_while_it_starts_is_reported_at_once_with_what_it_printed() {
     let started = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        Duration::from_secs(10),
         DevNode::start(Path::new("false")),
     )
     .await

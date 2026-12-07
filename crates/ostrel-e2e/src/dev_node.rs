@@ -2,12 +2,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use tokio::process::{Child, Command};
 
 use crate::node::Logs;
 use crate::ports::Ports;
-use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
+use crate::wait::{GRACE, POLL_INTERVAL, Stalled};
 
 /// Why a dev node did not start.
 #[derive(Debug, thiserror::Error)]
@@ -18,8 +19,11 @@ pub enum DevNodeError {
     Spawn(std::io::Error),
     #[error("the dev node did not become ready: {0}")]
     Unready(#[from] Stalled),
-    #[error("the dev node exited with {0} while it started")]
-    Exited(std::process::ExitStatus),
+    #[error("the dev node exited with {status} while it started: {output}")]
+    Exited {
+        status: std::process::ExitStatus,
+        output: String,
+    },
 }
 
 /// The config file of a dev node on `ports`.
@@ -92,26 +96,51 @@ impl DevNode {
     }
 
     async fn until_ready(&mut self) -> Result<(), DevNodeError> {
+        let within = GRACE * 3;
+        let deadline = tokio::time::Instant::now() + within;
         let client = reqwest::Client::new();
-        let logs = self.logs.clone();
-        let ready = async {
-            loop {
-                if let Some(bound) = Ports::bound_in(&logs.lines(), "dev") {
-                    let url = format!("http://127.0.0.1:{}/readyz", bound.ops);
-                    if let Ok(answer) = client.get(&url).send().await
-                        && answer.status().as_u16() == 200
-                    {
-                        return bound;
-                    }
-                }
-                tokio::time::sleep(POLL_INTERVAL).await;
+        loop {
+            if let Some(status) = self.child.try_wait().map_err(DevNodeError::Spawn)? {
+                return Err(self.exited(status).await);
             }
-        };
-        if let Some(status) = self.child.try_wait().map_err(DevNodeError::Spawn)? {
-            return Err(DevNodeError::Exited(status));
+            if let Some(bound) = Ports::bound_in(&self.logs.lines(), "dev") {
+                let url = format!("http://127.0.0.1:{}/readyz", bound.ops);
+                if let Ok(answer) = client
+                    .get(&url)
+                    .timeout(Duration::from_secs(2))
+                    .send()
+                    .await
+                    && answer.status().as_u16() == 200
+                {
+                    self.ports = bound;
+                    return Ok(());
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(DevNodeError::Unready(Stalled {
+                    what: "the dev node answering /readyz with 200",
+                    within,
+                }));
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
-        self.ports = bounded("the dev node answering /readyz with 200", GRACE * 3, ready).await?;
-        Ok(())
+    }
+
+    /// The exit of the node, with everything it printed on either stream.
+    async fn exited(&self, status: std::process::ExitStatus) -> DevNodeError {
+        for stream in [&self.errors, &self.logs] {
+            if let Err(stalled) = stream.completed(GRACE).await {
+                return DevNodeError::Unready(stalled);
+            }
+        }
+        let output = self
+            .errors
+            .lines()
+            .into_iter()
+            .chain(self.logs.lines())
+            .collect::<Vec<_>>()
+            .join("\n");
+        DevNodeError::Exited { status, output }
     }
 
     pub fn data_endpoint(&self) -> String {
