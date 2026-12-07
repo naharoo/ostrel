@@ -22,17 +22,21 @@ Cheap now and breaking afterwards, because each changes a public type that users
 |---|---|
 | Streaming calls on a draining node | Step 4 of the drain in [§6.5](spec/06-deployment-runtime.md) ends them with `STREAM_INTERRUPTED` after `node.stream_drain_grace`, which nothing reads until streams exist. |
 
-## M4: external edge and users
+## M4: users, tenancy and the gRPC edge
+
+| Item | What is missing, and why it waits |
+|---|---|
+| Listener TLS | Refused at startup rather than half served. |
+| User tokens | The data plane rejects every user token, so `ostrel dev` cannot accept unverified user claims as [§5.2](spec/05-binary-subcommands.md) describes. [ADR 0086](adr/0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md). |
+| User attributes in logs | No call carries any attribute until user auth exists. Those in spans come with the spans, which no milestone owns yet. |
+| A quota keyed by `user.subject` | No call carries a user until user auth exists, so no end-to-end or core test can show a positive key from a user; the core pins that a call with no user is rejected when a quota is keyed by `user.subject`, because the key cannot be computed (`a_key_that_reads_the_subject_of_a_user_nobody_identified_rejects_the_call`). The scenario that two users of one client are counted apart is written with the user tokens. |
+| Listener limits | `max_connections`, `max_concurrent_streams_per_connection` and `keepalive` of a listener are parsed and validated, and nothing applies them: a node serves every connection it is offered and sends no HTTP/2 ping. |
+
+## The HTTP edge
 
 | Item | What is missing, and why it waits |
 |---|---|
 | The public HTTP+SSE listener | `ostrel-edge-http` is an empty crate, so port 7710 serves nothing and the SSE half of the drain of [§6.5](spec/06-deployment-runtime.md) has nothing to act on. A listener of kind `http` is refused at startup rather than half served. |
-| Listener TLS | Refused at startup rather than half served. |
-| User tokens | The data plane rejects every user token, so `ostrel dev` cannot accept unverified user claims as [§5.2](spec/05-binary-subcommands.md) describes. [ADR 0086](adr/0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md). |
-| User attributes in logs and spans | No call carries any attribute until user auth exists. |
-| A quota keyed by `user.subject` | No call carries a user until user auth exists, so no end-to-end or core test can show a positive key from a user; the core pins that a call with no user is rejected when a quota is keyed by `user.subject`, because the key cannot be computed (`a_key_that_reads_the_subject_of_a_user_nobody_identified_rejects_the_call`). The scenario that two users of one client are counted apart is written with the HTTP edge. |
-| A cluster quota and an op quota of one name | A contract push refuses the terms of an op's own quotas and a name twice in an op, but cannot refuse an op quota that a cluster quota's glob also names: globs live in the node's config and contracts are pushed separately, so the clash is found at a call, which ends `REJECTED/POLICY_INVALID`, and a push of the clashing contract succeeds. A push that read the cluster's quotas would need the config at the control port. |
-| Tenant on an invocation | Tenancy is M4. |
 
 ## M5: control plane and security
 
@@ -47,6 +51,7 @@ Cheap now and breaking afterwards, because each changes a public type that users
 
 | Item | What is missing |
 |---|---|
+| A cluster quota and an op quota of one name | A contract push refuses the terms of an op's own quotas and a name twice in an op, but cannot refuse an op quota that a cluster quota's glob also names: globs live in the node's config and contracts are pushed separately, so the clash is found at a call, which ends `REJECTED/POLICY_INVALID`, and a push of the clashing contract succeeds. A push that read the cluster's quotas would need the config at the control port. |
 | OTLP export and exemplars | A node configured with either logs a warning that this release does nothing with it. |
 | `log_payloads` | DEBUG payload logging of [§28.2](spec/28-observability.md). |
 | Warming the JWKS caches at startup | Step 7 of [§6.4](spec/06-deployment-runtime.md) is met by a lazy fetch with background retry, but no node warms its caches. `ostrel-auth` has no prefetch. |
@@ -82,14 +87,14 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 | `ContentHash` in the SDK | `ostrel-sdk` does not re-export it, so a generated stub leaves `CallHeader.descriptor_hash` unset rather than make every user depend on `ostrel-proto` for one log field. |
 | A runtime version check | A stub declares the runtime range it needs, and `ostrel-sdk` has nothing that checks it. |
 | Instance labels per registration | [§18.3](spec/18-responders.md) makes labels part of a registration, and the wire carries them only in the `Hello`, so the labels of a responder's registrations are merged into one set and a label two of them declare is refused. [ADR 0087](adr/0087-one-session-for-every-contract-a-responder-serves.md). |
-| An empty quota key applies no quota | [§26.1](spec/26-quotas-capacity.md) says a key that computes to `""` leaves the quota out of the call, and the core does exactly that (`a_call_nobody_identified_is_held_to_no_quota_keyed_by_who_calls`). The consequence is that a party nobody identified, or one whose key expression is empty for a call, is held to no quota that is keyed by who calls: an anonymous caller is not limited by a per-client rate or concurrency quota. It is the spec's `[SD]` and is left as written; the maintainer decides whether an empty key should instead share one counter or refuse the call. |
+| An empty quota key applies no quota | [§26.1](spec/26-quotas-capacity.md) says a key that computes to `""` leaves the quota out of the call, and the core does exactly that (`a_call_nobody_identified_is_held_to_no_quota_keyed_by_who_calls`). The consequence is that a party nobody identified, or one whose key expression is empty for a call, is held to no quota that is keyed by who calls: an anonymous caller is not limited by a per-client rate or concurrency quota. It is the spec's `[SD]` and is left as written; M4 decides it in an ADR: callers with no client identity share one counter ([§31](spec/31-milestones.md)). |
 
 ## Scenarios of the first milestone that are not written
 
 | Item | What is missing, and why it waits |
 |---|---|
 | A drain longer than a node's lease | A node closes every Session and call stream at the start of a drain, so the drain lasts as long as the slowest open connection, and no client the harness has keeps one open: an idle connection, a Session and a call stream all end at once. Streaming calls ([M3](#m3-streaming)) are the first thing that can hold a drain open. |
-| A user token on the data plane | The data plane answers a user token as unsupported until users exist ([M4](#m4-external-edge-and-users)); the scenario of what the caller is told comes with them. |
+| A user token on the data plane | The data plane answers a user token as unsupported until users exist ([M4](#m4-users-tenancy-and-the-grpc-edge)); the scenario of what the caller is told comes with them. |
 | The rate limit of the token endpoint | It has no config key (see the table of gaps below), so a scenario can pin that it exists, not its number. |
 | A half-open link of a caller or a Session | The SDK's reconnect on missed `Keepalive` frames and missed `HeartbeatAck`s needs a relay that stops forwarding without closing, which `Proxy::swallow` does, and shrunk intervals; neither scenario is written. |
 | A frame sent before the `Welcome` | A node refuses only a frame it has already read when it opens the Session; a frame that arrives a moment later reaches the open Session and is answered by its own rule (a second `Hello` is refused as such). No client can order its second frame before the node's read, so no scenario can pin the refusal for certain. `a_frame_a_responder_sent_before_its_welcome_is_refused` in `ostrel-edge-grpc` pins it, with the frame already queued. |
@@ -105,6 +110,6 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 | Which registration a build error is about | A responder of several registrations reports `GroupMissing`, a capacity of zero or an unknown op without saying which registration it was declared on. |
 | The embedded node behind a testkit feature | `ostrel-testkit` depends on `ostrel`, so every crate that uses the testkit for contract fixtures alone links the whole node into each of its integration-test binaries, which grows the target directory by gigabytes. Putting the embedded node behind a testkit feature would let those crates link only the fixtures. Until then a crate keeps its testkit-using integration tests in one `tests/` file ([TESTING.md](TESTING.md)). [ADR 0089](adr/0089-testkit-an-embedded-node-a-test-starts-and-drops.md). |
 | A type for the caller of a call log | `CallLogContext::caller` takes the client id and the tenant as two adjacent `&str`, which a call site can swap without the compiler noticing. Its callers in `ostrel-edge-grpc` read both from `Caller`, whose `client.id` and `tenant` are plain `String`s, so a newtype for each belongs with those identity types in `ostrel-auth` and changes every call site. |
-| A JWKS fetch at startup | The startup sequence of [§6.4](spec/06-deployment-runtime.md) fetches the JWKS of the configured issuers, retried in the background, without blocking readiness. `run` has no such step: the key-set cache of each issuer fetches on the first token it is asked to check, so that token pays the fetch, and a fetch that fails is retried only by the next token. Nothing is lost while no issuer is configured, which is the case of every M1 node. It waits for the user tokens and the external edge of M4, which are the first callers with issuers to warm. |
+| A JWKS fetch at startup | The startup sequence of [§6.4](spec/06-deployment-runtime.md) fetches the JWKS of the configured issuers, retried in the background, without blocking readiness. `run` has no such step: the key-set cache of each issuer fetches on the first token it is asked to check, so that token pays the fetch, and a fetch that fails is retried only by the next token. Nothing is lost while no issuer is configured, which is the case of every M1 node. It waits for the user tokens of M4, which are the first callers with issuers to warm. |
 | A port the serving and binary tests did not pick themselves | `tests/serving.rs` and `tests/binary.rs` take a port by binding `127.0.0.1:0` and letting it go, then name it in a config the node binds from. `serve` has no seam that reports the ports a node bound, as the embedded start has, so another process can take a port between the release and the node's bind. Picking ports with the node binding `:0` needs that seam on `serve`, or a retry of the whole test on `BindFailed`. |
 
