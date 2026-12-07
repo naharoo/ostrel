@@ -459,6 +459,8 @@ pub(crate) struct Asked {
     pub(crate) resumed: Vec<ResumeRequest>,
     pub(crate) deregistered: Vec<RegId>,
     pub(crate) renewed: usize,
+    /// The credits each registration of the Session advertised at each renewal, in order.
+    pub(crate) advertised: Vec<Vec<(RegId, u32)>>,
     pub(crate) rebound: Vec<Vec<AttemptHeartbeat>>,
     pub(crate) claimed: Vec<RegId>,
     /// The op and revision of each invocation the node was asked the types of, in order.
@@ -826,6 +828,14 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().renewed += 1;
+                node.asked().advertised.push(
+                    session
+                        .registrations
+                        .renewals()
+                        .into_iter()
+                        .map(|renewal| (renewal.reg_id, renewal.advertised_credits))
+                        .collect(),
+                );
                 let answer = node
                     .programmed()
                     .renewals

@@ -1521,6 +1521,113 @@ async fn a_session_without_drain_ack_is_still_claimed_for_by_a_grant_that_follow
     assert_eq!(invocation.r#ref, Some(wire_attempt(&attempt)));
 }
 
+fn heartbeat() -> wire::SessionClientFrame {
+    session_frame(Client::Heartbeat(Heartbeat {
+        in_flight: Vec::new(),
+    }))
+}
+
+/// Sends a heartbeat and reads its ack, which renews the leases with the credits the registrations hold.
+async fn renewed(session: &mut ResponderSession) {
+    session.send(heartbeat()).await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::HeartbeatAck(_))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_advertises_the_credits_it_was_granted_until_its_session_drains() {
+    let node = FakeNode::new();
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(2)).await;
+
+    renewed(&mut session).await;
+
+    assert_eq!(node.asked().advertised, vec![vec![(reg_id(), 2)]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_draining_session_advertises_no_credits_at_its_next_renewal() {
+    let node = FakeNode::new();
+    let mut session = acknowledged_session(&node).await;
+    session.send(grant(2)).await;
+    session.send(drain()).await;
+    assert_eq!(session.next_frame().await, drained());
+
+    renewed(&mut session).await;
+
+    assert_eq!(node.asked().advertised, vec![vec![(reg_id(), 0)]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_grant_after_a_drain_adds_no_credit_to_what_is_advertised() {
+    let node = FakeNode::new();
+    let mut session = acknowledged_session(&node).await;
+    session.send(drain()).await;
+    assert_eq!(session.next_frame().await, drained());
+
+    session.send(grant(2)).await;
+    renewed(&mut session).await;
+
+    assert_eq!(node.asked().advertised, vec![vec![(reg_id(), 0)]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_without_drain_ack_advertises_no_credits_after_its_drain_either() {
+    let node = FakeNode::new();
+    let mut session = registered_session(&node).await;
+    session.send(grant(2)).await;
+    session.send(drain()).await;
+    session.send(grant(1)).await;
+
+    renewed(&mut session).await;
+
+    assert_eq!(node.asked().advertised, vec![vec![(reg_id(), 0)]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_register_after_a_drain_is_refused_and_closes_the_session() {
+    let node = FakeNode::new();
+    let mut session = acknowledged_session(&node).await;
+    session.send(drain()).await;
+    assert_eq!(session.next_frame().await, drained());
+    node.will_register(Ok(registration()));
+
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+
+    assert_eq!(
+        refused(&session.closed().await),
+        (
+            Code::InvalidArgument,
+            "a session registers nothing once it has sent its drain"
+        )
+    );
+    assert_eq!(node.asked().registered.len(), 1, "only the first register");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_register_after_a_drain_of_a_session_without_drain_ack_is_refused_the_same() {
+    let node = FakeNode::new();
+    let mut session = registered_session(&node).await;
+    session.send(drain()).await;
+    node.will_register(Ok(registration()));
+
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+
+    assert_eq!(
+        refused(&session.closed().await),
+        (
+            Code::InvalidArgument,
+            "a session registers nothing once it has sent its drain"
+        )
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_invocation_carries_the_types_the_node_declares_for_its_op_and_revision() {
     let node = FakeNode::new();
