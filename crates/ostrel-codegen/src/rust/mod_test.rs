@@ -457,7 +457,7 @@ service Orders {
 #[test]
 fn an_op_that_takes_its_key_from_the_header_lets_its_call_carry_one() {
     let stub = orders_stub(
-        r#"
+        r"
 message M {}
 service Orders {
   rpc Create(M) returns (M) {
@@ -465,7 +465,7 @@ service Orders {
   }
   rpc Cancel(M) returns (M);
 }
-"#,
+",
     );
 
     assert_declares(&stub, "    idempotency_key: Option<String>,\n");

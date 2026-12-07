@@ -364,7 +364,22 @@ fn create_failure(ctx: &Ctx, order_id: &str) -> Option<HandlerError<OrdersCreate
         ),
         Behaviour::Refuse => Some(out_of_stock().with_message(REFUSAL_MESSAGE.to_owned())),
         Behaviour::ReturnCancelled | Behaviour::CancelsUnasked => Some(ctx.cancelled_error()),
-        _other => None,
+        Behaviour::RetryableOnFirstAttempt
+        | Behaviour::Answer
+        | Behaviour::Sleep(_)
+        | Behaviour::Hang
+        | Behaviour::AfterCancelled(_)
+        | Behaviour::AfterCancelledOnFirstAttempt(_)
+        | Behaviour::Gate(_)
+        | Behaviour::PanicAfterGate { .. }
+        | Behaviour::ReportsProgress { .. }
+        | Behaviour::Panic(_)
+        | Behaviour::PanicOnFirstAttempt(_)
+        | Behaviour::DeclaredError
+        | Behaviour::UndeclaredError
+        | Behaviour::UndecodableReply
+        | Behaviour::Fail
+        | Behaviour::ReadContext => None,
     }
 }
 

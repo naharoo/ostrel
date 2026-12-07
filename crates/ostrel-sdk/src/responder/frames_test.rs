@@ -478,7 +478,7 @@ fn an_invocation_keeps_the_errors_its_op_declares_in_order() {
             "acme.orders.v1.InsufficientStock"
         ]
     );
-    assert!(declaring_none.details.declared_errors.is_empty());
+    assert_eq!(declaring_none.details.declared_errors, Vec::<String>::new());
 }
 
 #[test]

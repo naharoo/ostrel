@@ -136,7 +136,7 @@ fn a_context_lists_the_errors_the_op_declares_in_the_order_the_node_sent_them() 
 fn a_context_of_an_op_that_declares_no_error_lists_none() {
     let ctx = built(details()).ctx;
 
-    assert!(ctx.declared_errors().is_empty());
+    assert_eq!(ctx.declared_errors(), [] as [String; 0]);
 }
 
 #[test]

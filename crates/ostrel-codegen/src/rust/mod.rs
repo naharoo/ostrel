@@ -699,6 +699,28 @@ fn signature(header: &str, parameters: &[String], answer: &str) -> Vec<String> {
     lines
 }
 
+/// The methods that turn a declared error into the error a handler returns.
+fn handler_error_methods(error: &str) -> Vec<String> {
+    vec![
+        String::new(),
+        format!("impl {error} {{"),
+        "    /// Marks the error as one the handler vouches the call may try again after."
+            .to_owned(),
+        "    #[must_use]".to_owned(),
+        "    pub fn retryable(self) -> HandlerError<Self> {".to_owned(),
+        "        HandlerError::from(self).retryable()".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        "    /// A human-readable message the caller can read, which the node sanitizes first."
+            .to_owned(),
+        "    #[must_use]".to_owned(),
+        "    pub fn with_message(self, message: String) -> HandlerError<Self> {".to_owned(),
+        "        HandlerError::from(self).with_message(message)".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]
+}
+
 fn declared_error(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     let error = error_of(service, op);
     let mut lines = vec![
@@ -718,26 +740,8 @@ fn declared_error(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<St
         }));
         lines.push("}".to_owned());
     }
-    lines.extend([
-        String::new(),
-        format!("impl {error} {{"),
-        "    /// Marks the error as one the handler vouches the call may try again after."
-            .to_owned(),
-        "    #[must_use]".to_owned(),
-        "    pub fn retryable(self) -> HandlerError<Self> {".to_owned(),
-        "        HandlerError::from(self).retryable()".to_owned(),
-        "    }".to_owned(),
-        String::new(),
-        "    /// A human-readable message the caller can read, which the node sanitizes first."
-            .to_owned(),
-        "    #[must_use]".to_owned(),
-        "    pub fn with_message(self, message: String) -> HandlerError<Self> {".to_owned(),
-        "        HandlerError::from(self).with_message(message)".to_owned(),
-        "    }".to_owned(),
-        "}".to_owned(),
-        String::new(),
-        format!("impl fmt::Display for {error} {{"),
-    ]);
+    lines.extend(handler_error_methods(&error));
+    lines.extend([String::new(), format!("impl fmt::Display for {error} {{")]);
     if op.declared_errors().is_empty() {
         lines.extend([
             "    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {".to_owned(),
@@ -814,6 +818,20 @@ fn decoder(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     lines
 }
 
+/// The method that gives the call of a header-key op its idempotency key.
+fn key_setter() -> Vec<String> {
+    vec![
+        String::new(),
+        "    /// The idempotency key of the call, which the op reads from the call's header."
+            .to_owned(),
+        "    #[must_use]".to_owned(),
+        "    pub fn idempotency_key(mut self, key: String) -> Self {".to_owned(),
+        "        self.options.idempotency_key = Some(key);".to_owned(),
+        "        self".to_owned(),
+        "    }".to_owned(),
+    ]
+}
+
 fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     let call = call_of(service, op);
     let mut lines = vec![format!(
@@ -868,16 +886,7 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         ]);
     }
     if op.takes_key_from_header() {
-        lines.extend([
-            String::new(),
-            "    /// The idempotency key of the call, which the op reads from the call's header."
-                .to_owned(),
-            "    #[must_use]".to_owned(),
-            "    pub fn idempotency_key(mut self, key: String) -> Self {".to_owned(),
-            "        self.options.idempotency_key = Some(key);".to_owned(),
-            "        self".to_owned(),
-            "    }".to_owned(),
-        ]);
+        lines.extend(key_setter());
     }
     lines.extend([
         String::new(),
