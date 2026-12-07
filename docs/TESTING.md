@@ -82,7 +82,7 @@ Test names state the behaviour and the condition, in glossary terms: `admit_reje
 - Deterministic randomness: seed every random source used in a test.
 - Prefer fakes (the in-memory Backend, a fake `KeyProvider`) to mocks. Never mock what you do not own; wrap it behind a port first.
 - Containers: Redis-dependent tests start Redis or Valkey with `testcontainers`. A test that needs a container says so in its name or module, so it can be filtered; every test of `ostrel-backend-redis` may start one. A test that needs Docker fails when the daemon is unreachable; it never skips.
-- A flaky test is a bug. Retries are disabled in the runner; fix the race or the test, never re-run until green.
+- A flaky test is a bug. Retries are disabled in the runner; fix the race or the test, never re-run until green. The rules that make a test deterministic by construction, the checklist to run before committing one, and what to do when one fails once, are in [`.opencode/skills/deterministic-tests/SKILL.md`](../.opencode/skills/deterministic-tests/SKILL.md); they bind every test in the repository.
 - `ostrel-testkit` depends on product crates, so a crate's **unit** tests (`foo_test.rs`) must never use it: they would link a second copy of the crate under test and its types would not match. Crates allowed to dev-depend on it ([`architecture/dependency-rules.toml`](architecture/dependency-rules.toml)) use it from their `tests/` integration tests only. Domain crates test against `ostrel-backend-memory` or local fakes instead.
 - Every file in a crate's `tests/` is its own binary, and a binary that uses the testkit links the whole node. A crate keeps its testkit-using integration tests in one `tests/` file.
 

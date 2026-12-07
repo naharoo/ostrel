@@ -13,13 +13,14 @@ Roadmap work in progress: read `docs/milestones/README.md` before implementing a
 | Why things are as they are | `docs/adr/README.md` |
 | Crate layers and allowed dependencies | `docs/ARCHITECTURE.md`, `docs/architecture/dependency-rules.toml` |
 | How to test | `docs/TESTING.md` |
+| How to write a test that cannot fail intermittently | `.opencode/skills/deterministic-tests/SKILL.md` |
 | How to write code and comments | `docs/CODESTYLE.md` |
 | What is deliberately left for later | `docs/DEFERRED.md` |
 
 ## Rules
 
 1. **Ubiquitous language.** Use `docs/GLOSSARY.md` terms in code, tests, logs, docs and commits. Never use its banned synonyms (provider/worker/callee/server → Responder; broker/store → Backend; scatter → Broadcast). A concept without a term gets one added to the glossary first.
-2. **Test first, always.** Write the test, run it, see it fail, write the code, run until green — fixing the code, never bending the test. Test every illegal argument, violated precondition and unsupported case, asserting that it fails loudly with the exact error. Details: `docs/TESTING.md`.
+2. **Test first, always.** Write the test, run it, see it fail, write the code, run until green — fixing the code, never bending the test. Test every illegal argument, violated precondition and unsupported case, asserting that it fails loudly with the exact error. Details: `docs/TESTING.md`. Every test is deterministic by construction: before writing, changing or reviewing a test, and whenever a test fails once and passes on a rerun, follow `.opencode/skills/deterministic-tests/SKILL.md` (order on conditions never on time, injected clocks, nothing shared or guessed, negatives read only after the opposite had its chance, a race tested by holding it open).
 3. **Clean Architecture.** Dependencies point inward to the domain; adapters translate and hold no business rules; the `ostrel` binary is the only composition root. `just arch` enforces the crate rules. The only abstraction seams are the `Backend`, `Clock` and `KeyProvider` ports.
 4. **SOLID and DRY.** Small single-purpose units, intention-revealing names, newtypes over primitives, typed errors, no flag arguments. Every rule or mapping has one home; extract look-alike code only on the third occurrence. Write as if Robert C. Martin and Martin Fowler review it. Details: `docs/CODESTYLE.md`.
 5. **Comments only for what code cannot say**: a non-obvious invariant, a surprising decision's why, a workaround's reason — once, at the definition site, never repeated at call sites. Never restate code, narrate changes, or cite ephemeral references (spec § numbers, list positions, ADR/milestone numbers, line numbers); use stable names instead (`RESPONDER_LOST`, `ALO_REQUIRES_UNARY`, config keys). Conformance codes (`f28_…`) are allowed in conformance test names.
