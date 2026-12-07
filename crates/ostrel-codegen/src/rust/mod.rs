@@ -921,7 +921,14 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
             op.request_type().full_name()
         ),
         "            completed(".to_owned(),
-        "                self.ostrel.call(self.options.apply(call)).await,".to_owned(),
+        format!(
+            "                self.ostrel.call(self.options.apply(call){}).await,",
+            if op.requires_a_generated_key_in_header() {
+                ".generating_a_missing_key()"
+            } else {
+                ""
+            }
+        ),
         format!("                {},", decoder_of(service, op)),
         "            )".to_owned(),
         "        })".to_owned(),

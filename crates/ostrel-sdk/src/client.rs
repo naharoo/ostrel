@@ -112,6 +112,11 @@ impl Client {
     /// admitted it, so a second submission could run the caller's op twice. The failure says
     /// `UNAVAILABLE` with an execution of `UNKNOWN`, and the caller decides.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
+        if call.names_an_empty_key() {
+            return Err(Failure::interrupted(Interruption::InvalidRequest {
+                detail: format!("the idempotency key of `{}` is empty", call.op()),
+            }));
+        }
         let stream = self
             .gateway
             .invoke(call.header())

@@ -13,7 +13,7 @@ use ostrel_proto::canonical_descriptor_set::{
 use ostrel_proto::identifiers::{ContractPackage, ContractPackageError, OpId, OpIdError};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::{
-    Dispatch, FILE_DESCRIPTOR_SET, Idempotency, OpOptions, group_selection, idempotency,
+    Delivery, Dispatch, FILE_DESCRIPTOR_SET, Idempotency, OpOptions, group_selection, idempotency,
 };
 use prost::Message as _;
 use prost_reflect::prost::DecodeError;
@@ -51,6 +51,7 @@ pub struct Op {
     deprecated: bool,
     key_field: Option<KeyField>,
     key_header: bool,
+    key_required: bool,
     caller_targets_group: bool,
 }
 
@@ -271,6 +272,12 @@ impl Op {
         self.key_header
     }
 
+    /// Whether the op requires a key and reads it from the call's header, so a call that names none is given
+    /// one.
+    pub fn requires_a_generated_key_in_header(&self) -> bool {
+        self.key_header && self.key_required
+    }
+
     /// Whether the caller names the group: `TARGETED` without a target in the op's own policy.
     pub fn caller_targets_group(&self) -> bool {
         self.caller_targets_group
@@ -450,6 +457,7 @@ fn op_of(
         deprecated: is_deprecated(method),
         key_field: key_field(&options, method, &id)?,
         key_header: takes_key_from_header(&options),
+        key_required: options.delivery() == Delivery::AtLeastOnce,
         caller_targets_group: caller_targets_group(&options),
         method: method.name().to_owned(),
         id,

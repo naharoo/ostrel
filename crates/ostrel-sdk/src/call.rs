@@ -27,7 +27,7 @@ pub struct Call {
     timeout: Option<CallTimeout>,
     target_group: Option<GroupName>,
     metadata: BTreeMap<MetadataName, String>,
-    idempotency_key: String,
+    idempotency_key: Option<String>,
     client_request_id: ClientRequestId,
 }
 
@@ -43,7 +43,7 @@ impl Call {
             timeout: None,
             target_group: None,
             metadata: BTreeMap::new(),
-            idempotency_key: String::new(),
+            idempotency_key: None,
             client_request_id: ClientRequestId::generate(),
         }
     }
@@ -82,8 +82,22 @@ impl Call {
     /// op whose key is a request field.
     #[must_use]
     pub fn idempotency_key(mut self, key: String) -> Self {
-        self.idempotency_key = key;
+        self.idempotency_key = Some(key);
         self
+    }
+
+    /// Gives the call a random key unless the caller named one, for an op that requires a key in its header.
+    /// The key is generated here, once, so every submission of this call carries the same one.
+    #[must_use]
+    pub fn generating_a_missing_key(mut self) -> Self {
+        self.idempotency_key
+            .get_or_insert_with(|| Uuid::new_v4().as_hyphenated().to_string());
+        self
+    }
+
+    /// Whether the caller named a key and named it empty, which no node reads as a key.
+    pub(crate) fn names_an_empty_key(&self) -> bool {
+        self.idempotency_key.as_deref() == Some("")
     }
 
     /// One custom metadata entry, which reaches the responder unchanged.
@@ -115,7 +129,7 @@ impl Call {
             op: self.op.to_string(),
             payload: Some(self.request),
             on_behalf_of: self.on_behalf_of.map_or_default(|user| user.0),
-            idempotency_key: self.idempotency_key,
+            idempotency_key: self.idempotency_key.unwrap_or_default(),
             timeout: self.timeout.map(CallTimeout::into_wire),
             wait_for_responder: None,
             max_attempts: 0,

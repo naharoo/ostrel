@@ -1699,7 +1699,7 @@ impl IntoFuture for LedgerPostCall {
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.Total".to_owned());
             completed(
-                self.ostrel.call(self.options.apply(call)).await,
+                self.ostrel.call(self.options.apply(call).generating_a_missing_key()).await,
                 ledger_post_error,
             )
         })
