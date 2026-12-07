@@ -16,7 +16,7 @@ use ostrel_sdk::{
 use prost::Message as _;
 
 /// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by.
-pub const CONTENT_HASH: &str = "sha256:c07b570b84c4a446818e51acb6c1b58ce57bde222e16bf239ba32bf07641f9d8";
+pub const CONTENT_HASH: &str = "sha256:03d9d16f8bb50dbcf6d9a624d4b84598778c579de56c46682bd8ac610fcf0452";
 
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";
@@ -246,7 +246,7 @@ pub trait OrdersHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:c07b570b84c4a446818e51acb6c1b58ce57bde222e16bf239ba32bf07641f9d8"),
+            ostrel_sdk::content_hash!("sha256:03d9d16f8bb50dbcf6d9a624d4b84598778c579de56c46682bd8ac610fcf0452"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Create"), {
                     let handler = Arc::clone(&handler);
@@ -1201,7 +1201,7 @@ pub trait QuotesHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:c07b570b84c4a446818e51acb6c1b58ce57bde222e16bf239ba32bf07641f9d8"),
+            ostrel_sdk::content_hash!("sha256:03d9d16f8bb50dbcf6d9a624d4b84598778c579de56c46682bd8ac610fcf0452"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Quotes/Create"), {
                     let handler = Arc::clone(&handler);
@@ -1488,6 +1488,591 @@ fn quotes_price_dispatch<H: QuotesHandler>(
         match handler.price(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
             Err(error) => error.into_handled(quotes_price_reply),
+        }
+    })
+}
+
+/// The ops of the service `acme.orders.v1.Ledger`, as a responder names the subset it serves.
+pub struct Ledger;
+
+impl Ledger {
+    pub const POST: &str = "acme.orders.v1.Ledger/Post";
+    pub const COUNT: &str = "acme.orders.v1.Ledger/Count";
+    pub const SETTLE: &str = "acme.orders.v1.Ledger/Settle";
+    pub const CLOSE: &str = "acme.orders.v1.Ledger/Close";
+}
+
+/// A caller's client of the service `acme.orders.v1.Ledger`.
+#[derive(Debug, Clone)]
+pub struct LedgerClient {
+    ostrel: Client,
+    post: OpId,
+    count: OpId,
+    settle: OpId,
+    close: OpId,
+}
+
+impl LedgerClient {
+    pub fn new(ostrel: &Client) -> Self {
+        Self {
+            ostrel: ostrel.clone(),
+            post: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Post"),
+            count: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Count"),
+            settle: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Settle"),
+            close: ostrel_sdk::op_id!("acme.orders.v1.Ledger/Close"),
+        }
+    }
+
+    pub fn post(&self, request: crate::pb::Total) -> LedgerPostCall {
+        LedgerPostCall {
+            ostrel: self.ostrel.clone(),
+            op: self.post.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn count(&self, request: crate::pb::Tally) -> LedgerCountCall {
+        LedgerCountCall {
+            ostrel: self.ostrel.clone(),
+            op: self.count.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn settle(&self, request: crate::pb::Receipt) -> LedgerSettleCall {
+        LedgerSettleCall {
+            ostrel: self.ostrel.clone(),
+            op: self.settle.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn close(&self, request: crate::pb::Batch) -> LedgerCloseCall {
+        LedgerCloseCall {
+            ostrel: self.ostrel.clone(),
+            op: self.close.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+}
+
+/// The handler of the service `acme.orders.v1.Ledger`: one method per op, each given what the node
+/// told the responder of the call and answering with the response of the op or an error it
+/// declares.
+pub trait LedgerHandler: Send + Sync + 'static {
+    fn post(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Total,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerPostError>>> + Send;
+
+    fn count(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Tally,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerCountError>>> + Send;
+
+    fn settle(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Receipt,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerSettleError>>> + Send;
+
+    fn close(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::Batch,
+    ) -> impl Future<Output = Result<crate::pb::Total, HandlerError<LedgerCloseError>>> + Send;
+
+    /// The handlers of every op of the service, which `Client::serve` runs.
+    fn handlers(self) -> Result<Handlers, HandlersError>
+    where
+        Self: Sized,
+    {
+        let handler = Arc::new(self);
+        Handlers::for_contract(
+            DESCRIPTOR_SET,
+            ostrel_sdk::content_hash!("sha256:03d9d16f8bb50dbcf6d9a624d4b84598778c579de56c46682bd8ac610fcf0452"),
+            vec![
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Post"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| ledger_post_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Count"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| ledger_count_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Settle"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| ledger_settle_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Close"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, payload| ledger_close_dispatch(Arc::clone(&handler), ctx, payload)
+                }),
+            ],
+        )
+    }
+}
+
+/// The errors `acme.orders.v1.Ledger/Post` declares.
+#[derive(Debug)]
+pub enum LedgerPostError {}
+
+impl LedgerPostError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for LedgerPostError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for LedgerPostError {}
+
+fn ledger_post_error(error: &DeclaredError) -> Result<LedgerPostError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+    })
+}
+
+/// The call of `acme.orders.v1.Ledger/Post` a caller tightens before awaiting it.
+#[derive(Debug)]
+pub struct LedgerPostCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Total,
+    options: CallOptions,
+}
+
+impl LedgerPostCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// The idempotency key of the call, which the op reads from the call's header.
+    #[must_use]
+    pub fn idempotency_key(mut self, key: String) -> Self {
+        self.options.idempotency_key = Some(key);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+}
+
+impl IntoFuture for LedgerPostCall {
+    type Output = Result<crate::pb::Total, CallError<LedgerPostError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Total".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                ledger_post_error,
+            )
+        })
+    }
+}
+
+fn ledger_post_reply(error: &LedgerPostError) -> DeclaredReply {
+    match *error {}
+}
+
+fn ledger_post_dispatch<H: LedgerHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Total::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Total`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.post(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(ledger_post_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Ledger/Count` declares.
+#[derive(Debug)]
+pub enum LedgerCountError {}
+
+impl LedgerCountError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for LedgerCountError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for LedgerCountError {}
+
+fn ledger_count_error(error: &DeclaredError) -> Result<LedgerCountError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+    })
+}
+
+/// The call of `acme.orders.v1.Ledger/Count` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `sequence`, the op's idempotency key field, is empty.
+#[derive(Debug)]
+pub struct LedgerCountCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Tally,
+    options: CallOptions,
+}
+
+impl LedgerCountCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+}
+
+impl IntoFuture for LedgerCountCall {
+    type Output = Result<crate::pb::Total, CallError<LedgerCountError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.sequence.is_none() {
+                return Err(missing_idempotency_key(Ledger::COUNT, "sequence"));
+            }
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Tally".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                ledger_count_error,
+            )
+        })
+    }
+}
+
+fn ledger_count_reply(error: &LedgerCountError) -> DeclaredReply {
+    match *error {}
+}
+
+fn ledger_count_dispatch<H: LedgerHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Tally::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Tally`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.count(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(ledger_count_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Ledger/Settle` declares.
+#[derive(Debug)]
+pub enum LedgerSettleError {}
+
+impl LedgerSettleError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for LedgerSettleError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for LedgerSettleError {}
+
+fn ledger_settle_error(error: &DeclaredError) -> Result<LedgerSettleError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+    })
+}
+
+/// The call of `acme.orders.v1.Ledger/Settle` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `step.sequence`, the op's idempotency key field, is empty.
+#[derive(Debug)]
+pub struct LedgerSettleCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Receipt,
+    options: CallOptions,
+}
+
+impl LedgerSettleCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+}
+
+impl IntoFuture for LedgerSettleCall {
+    type Output = Result<crate::pb::Total, CallError<LedgerSettleError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request.step.is_none() {
+                return Err(missing_idempotency_key(Ledger::SETTLE, "step.sequence"));
+            }
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Receipt".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                ledger_settle_error,
+            )
+        })
+    }
+}
+
+fn ledger_settle_reply(error: &LedgerSettleError) -> DeclaredReply {
+    match *error {}
+}
+
+fn ledger_settle_dispatch<H: LedgerHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Receipt::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Receipt`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.settle(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(ledger_settle_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Ledger/Close` declares.
+#[derive(Debug)]
+pub enum LedgerCloseError {}
+
+impl LedgerCloseError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for LedgerCloseError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl std::error::Error for LedgerCloseError {}
+
+fn ledger_close_error(error: &DeclaredError) -> Result<LedgerCloseError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+    })
+}
+
+/// The call of `acme.orders.v1.Ledger/Close` a caller tightens before awaiting it.
+///
+/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
+/// `entry.counter.sequence`, the op's idempotency key field, is empty.
+#[derive(Debug)]
+pub struct LedgerCloseCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::Batch,
+    options: CallOptions,
+}
+
+impl LedgerCloseCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: UserToken) -> Self {
+        self.options.on_behalf_of = Some(user);
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: CallTimeout) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {
+        self.options.metadata.push((name, value));
+        self
+    }
+}
+
+impl IntoFuture for LedgerCloseCall {
+    type Output = Result<crate::pb::Total, CallError<LedgerCloseError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            if self.request
+                .entry
+                .as_ref()
+                .and_then(|entry| entry.counter.as_ref())
+                .is_none_or(|counter| counter.sequence.is_none())
+            {
+                return Err(missing_idempotency_key(Ledger::CLOSE, "entry.counter.sequence"));
+            }
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.Batch".to_owned());
+            completed(
+                self.ostrel.call(self.options.apply(call)).await,
+                ledger_close_error,
+            )
+        })
+    }
+}
+
+fn ledger_close_reply(error: &LedgerCloseError) -> DeclaredReply {
+    match *error {}
+}
+
+fn ledger_close_dispatch<H: LedgerHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::Batch::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.Batch`: {source}"
+                    ),
+                };
+            }
+        };
+        match handler.close(ctx, request).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(ledger_close_reply),
         }
     })
 }

@@ -637,10 +637,18 @@ fn a_key_field_can_be_empty_unless_it_is_an_integer_with_no_presence_to_lose() {
         ("sfixed64 key = 1;", "key", false),
         ("optional uint32 key = 1;", "key", true),
         ("Inner inner = 2;", "inner.key", true),
+        ("int64 key = 1;", "key", false),
+        ("sint32 key = 1;", "key", false),
+        ("fixed32 key = 1;", "key", false),
+        ("optional sint64 key = 1;", "key", true),
+        ("Optional inner = 2;", "inner.key", true),
+        ("Outer outer = 2;", "outer.inner.key", true),
     ] {
         let contract = contract_of(&format!(
             r#"
 message Inner {{ uint64 key = 1; }}
+message Optional {{ optional uint64 key = 1; }}
+message Outer {{ Optional inner = 1; }}
 message M {{ {declaration} }}
 service Orders {{
   rpc Create(M) returns (M) {{

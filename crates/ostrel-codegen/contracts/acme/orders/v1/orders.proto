@@ -54,6 +54,34 @@ message QuoteResponse {
   uint32 total = 1;
 }
 
+message Counter {
+  optional uint64 sequence = 1;
+}
+
+message Entry {
+  Counter counter = 1;
+}
+
+message Batch {
+  Entry entry = 1;
+}
+
+message Tally {
+  optional uint32 sequence = 1;
+}
+
+message Total {
+  uint32 value = 1;
+}
+
+message Step {
+  uint64 sequence = 1;
+}
+
+message Receipt {
+  Step step = 1;
+}
+
 service Orders {
   // Two declared errors and an idempotency key field the stub checks before it sends, delivered at least once,
   // and retried when no responder was there, when its handler reported a retryable error, when its responder was lost, when its handler failed and when its attempt timed out.
@@ -124,4 +152,35 @@ service Quotes {
 
   // A request type nested in another message.
   rpc Price(Quote.Line) returns (QuoteResponse);
+}
+
+service Ledger {
+  // An idempotency key the caller gives in a header.
+  rpc Post(Total) returns (Total) {
+    option (ostrel.op) = {
+      delivery: AT_LEAST_ONCE
+      idempotency: {key_header: true}
+    };
+  }
+
+  // An optional integer key field: only an absent one is empty.
+  rpc Count(Tally) returns (Total) {
+    option (ostrel.op) = {
+      idempotency: {key_field: "sequence"}
+    };
+  }
+
+  // An integer key field behind a message, which is empty only when the message is absent.
+  rpc Settle(Receipt) returns (Total) {
+    option (ostrel.op) = {
+      idempotency: {key_field: "step.sequence"}
+    };
+  }
+
+  // An optional integer key field behind two messages.
+  rpc Close(Batch) returns (Total) {
+    option (ostrel.op) = {
+      idempotency: {key_field: "entry.counter.sequence"}
+    };
+  }
 }

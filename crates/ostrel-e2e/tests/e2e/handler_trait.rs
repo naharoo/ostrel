@@ -15,8 +15,8 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode,
     cancel_request,
 };
-use ostrel_sdk::{CallError, CallTimeout, Completion, Executed, OutcomeCode};
-use ostrel_testkit::example_contract::{Orders, OrdersClient, OrdersCreateError, pb};
+use ostrel_sdk::{CallError, CallTimeout, Completion, Executed, OutcomeCode, RejectReason};
+use ostrel_testkit::example_contract::{LedgerClient, Orders, OrdersClient, OrdersCreateError, pb};
 use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
@@ -496,5 +496,102 @@ async fn an_op_keyed_by_an_integer_field_accepts_key_zero_and_deduplicates_two_c
         .event("the one execution", "started sequence:0", GRACE)
         .await?;
     assert_eq!(responder.count("started sequence:0"), 1);
+    Ok(())
+}
+
+/// How a call of a generated client ended when it was no response: the code, the reason it was rejected for
+/// and whether its handler ran.
+fn ended_as<R, E: std::fmt::Debug>(
+    result: Result<R, CallError<E>>,
+) -> Result<(OutcomeCode, RejectReason, Executed), Box<dyn Error>> {
+    match result {
+        Err(CallError::Ostrel(failure)) => {
+            Ok((failure.code(), failure.reject_reason(), failure.executed()))
+        }
+        Err(CallError::App(declared)) => Err(format!("the op declared {declared:?}").into()),
+        Ok(_response) => Err("the call answered".into()),
+    }
+}
+
+const REFUSED_LOCALLY: (OutcomeCode, RejectReason, Executed) = (
+    OutcomeCode::Rejected,
+    RejectReason::InvalidArgument,
+    Executed::No,
+);
+/// No responder serves the ledger, so a call that was sent ends there.
+const SENT_AND_UNSERVED: (OutcomeCode, RejectReason, Executed) = (
+    OutcomeCode::NoResponders,
+    RejectReason::Unspecified,
+    Executed::No,
+);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_client_refuses_an_absent_key_of_every_shape_and_sends_a_present_one() -> Test {
+    let cluster = cluster_serving_contracts(3).await?;
+    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let ledger = LedgerClient::new(&caller);
+    let timeout = CallTimeout::try_from(LONG_CALL)?;
+
+    let optional_absent = ledger
+        .count(pb::Tally { sequence: None })
+        .timeout(timeout)
+        .await;
+    let optional_zero = ledger
+        .count(pb::Tally { sequence: Some(0) })
+        .timeout(timeout)
+        .await;
+    let behind_a_message_absent = ledger
+        .settle(pb::Receipt { step: None })
+        .timeout(timeout)
+        .await;
+    let behind_a_message_zero = ledger
+        .settle(pb::Receipt {
+            step: Some(pb::Step { sequence: 0 }),
+        })
+        .timeout(timeout)
+        .await;
+    let two_levels_no_entry = ledger
+        .close(pb::Batch { entry: None })
+        .timeout(timeout)
+        .await;
+    let two_levels_no_counter = ledger
+        .close(pb::Batch {
+            entry: Some(pb::Entry { counter: None }),
+        })
+        .timeout(timeout)
+        .await;
+    let two_levels_no_sequence = ledger
+        .close(pb::Batch {
+            entry: Some(pb::Entry {
+                counter: Some(pb::Counter { sequence: None }),
+            }),
+        })
+        .timeout(timeout)
+        .await;
+    let two_levels_zero = ledger
+        .close(pb::Batch {
+            entry: Some(pb::Entry {
+                counter: Some(pb::Counter { sequence: Some(0) }),
+            }),
+        })
+        .timeout(timeout)
+        .await;
+    let header_key = ledger
+        .post(pb::Total { value: 1 })
+        .idempotency_key("post-1".to_owned())
+        .timeout(timeout)
+        .await;
+
+    assert_eq!(ended_as(optional_absent)?, REFUSED_LOCALLY);
+    assert_eq!(ended_as(optional_zero)?, SENT_AND_UNSERVED);
+    assert_eq!(ended_as(behind_a_message_absent)?, REFUSED_LOCALLY);
+    assert_eq!(ended_as(behind_a_message_zero)?, SENT_AND_UNSERVED);
+    assert_eq!(ended_as(two_levels_no_entry)?, REFUSED_LOCALLY);
+    assert_eq!(ended_as(two_levels_no_counter)?, REFUSED_LOCALLY);
+    assert_eq!(ended_as(two_levels_no_sequence)?, REFUSED_LOCALLY);
+    assert_eq!(ended_as(two_levels_zero)?, SENT_AND_UNSERVED);
+    assert_eq!(ended_as(header_key)?, SENT_AND_UNSERVED);
     Ok(())
 }
