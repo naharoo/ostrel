@@ -262,10 +262,10 @@ async fn a_node_binds_every_port_before_any_of_its_control_and_data_ports_serves
         .max()
         .ok_or("no port was bound")?;
     for address in &bound[1..] {
-        let serves = position_of(&lines, SERVES, address)
+        let serving_at = position_of(&lines, SERVES, address)
             .ok_or_else(|| format!("{address} was bound and never served: {lines:?}"))?;
         assert!(
-            last_bound < serves,
+            last_bound < serving_at,
             "{address} served before every port was bound: {lines:?}"
         );
     }

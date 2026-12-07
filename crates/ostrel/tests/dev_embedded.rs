@@ -241,7 +241,6 @@ fn count_of(lines: &[serde_json::Value], msg: &str) -> usize {
 async fn an_embedded_node_stops_at_the_next_step_of_its_start_wherever_the_shutdown_is_asked_for()
 -> Ok {
     let mut gave_up_before = 0;
-    let mut stops = 0;
     for nth in 1..=MOST_CHECKS {
         let settings = DevSettings::built_in().on_free_ports();
         let (embedding, bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));
@@ -268,10 +267,9 @@ async fn an_embedded_node_stops_at_the_next_step_of_its_start_wherever_the_shutd
                 gave_up, 0,
                 "a node that ran left its lease to its drain, asked at poll {nth}"
             );
-            assert!(stops > 0, "the node was ready at the first poll");
+            assert!(nth > 1, "the node was ready at the first poll");
             return Ok(());
         }
-        stops += 1;
         logs.until_logged(STOPPED).await?;
         let stopped_at = lines
             .iter()
