@@ -14,7 +14,7 @@ Cheap now and breaking afterwards, because each changes a public type that users
 
 | Item | What is missing, and why it waits | Cost of waiting |
 |---|---|---|
-| Span ids | The call record holds only the caller's trace context and the attempt record has no span id, so the node cannot emit the spans of [§28.1](spec/28-observability.md) with ids allocated in advance. Either store a span id on the call and on each attempt, which changes the Backend port, both adapters and the conformance suite, or derive both from `call_id` and the attempt number, which departs from the spec's wording. [ADR 0085](adr/0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) gives both options and their costs. §31 lists spans in no milestone; until they exist, logs carry no `span_id` and no span is emitted or exported. | Records written before the decision lack ids. |
+| Span ids | The call record holds only the caller's trace context and the attempt record has no span id, so the node cannot emit the spans of [§28.1](spec/28-observability.md) with ids allocated in advance. Either store a span id on the call and on each attempt, which changes the Backend port, both adapters and the conformance suite, or derive both from `call_id` and the attempt number, which departs from the spec's wording. [ADR 0085](adr/0085-observability-in-m1-what-is-measured-what-is-logged-and-what-waits.md) gives both options and their costs. [§31](spec/31-milestones.md) gives the decision to M3 and the spans themselves to no milestone; until they exist, logs carry no `span_id` and no span is emitted or exported. | Records written before the decision lack ids. |
 
 ## M3: streaming
 

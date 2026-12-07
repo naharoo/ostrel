@@ -1,6 +1,6 @@
 # 0019. Milestones
 
-- Status: Accepted. Delivery workflow defined in [0040](0040-delivery-workflow.md)
+- Status: Accepted. Delivery workflow defined in [0040](0040-delivery-workflow.md). Amended by [0133](0133-the-roadmap-after-m2-rescoped.md)
 - Date: 2026-12-03
 
 ## Context

@@ -1,6 +1,6 @@
 # 0026. Workspace, build and toolchain
 
-- Status: Accepted
+- Status: Accepted. Amended by [0133](0133-the-roadmap-after-m2-rescoped.md) in when the other SDK directories are created
 - Date: 2026-12-03
 
 ## Context
