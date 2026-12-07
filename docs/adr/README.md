@@ -171,3 +171,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0166](0166-a-node-hears-sigterm-and-sigint-from-before-its-first-startup-step-and-a-signal-during-the-start-stops-it-at-the-next-step.md) | A node hears SIGTERM and SIGINT from before its first startup step, and a signal during the start stops it at the next step | Accepted |
 | [0167](0167-a-node-that-does-not-run-gives-back-the-lease-it-took.md) | A node that does not run gives back the lease it took | Accepted |
 | [0168](0168-a-node-logs-each-address-it-bound-and-the-tests-bind-port-zero-and-read-them.md) | A node logs each address it bound, and the tests bind port zero and read them | Accepted |
+| [0169](0169-a-node-binds-every-port-before-its-control-and-data-ports-serve.md) | A node binds every port before its control and data ports serve | Accepted |

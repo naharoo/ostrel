@@ -10,8 +10,9 @@ The start writes the node's lease before it binds its ports, and only the drain 
 ## Decision
 
 - One place owns what a starting node took and must give back (`Taken`): the lease, noted before it is renewed so that a renewal that failed after it was written is given up too. The end of every start passes through it: a start that was stopped or that aborted gives the lease up and a start that ran leaves it to the drain, which hands it over when the node becomes ready.
+- A start that is dropped (an embedder that puts a timeout around the embedded dev node) or that panics gives the lease up too: `Taken` gives it up when it is dropped and the start neither ran nor ended through the end of the start, by spawning the leave on the runtime the start runs on. A drop where no runtime runs leaves the lease to expire, and says so in the log. A panic in the binary unwinds through `Taken`, but the process exits right after, and the runtime ends with it before the spawned leave is polled: nothing can be done there, so a node that panics while it starts leaves its lease for `LEASE_TTL`, as a killed node does.
 - Giving the lease up is best effort. A Backend that refuses is logged as a warning, and the abort the start reports is the one that happened; the exit code of an abort stays 1, and a stop during the start exits 0.
 
 ## Consequences
 
-No node is left in the cluster by a start that did not run, which `startup_abort` shows end to end on a held port. A Backend that is unreachable keeps the lease until it expires, as it does for a node that is killed.
+No node is left in the cluster by a start that did not run, which `startup_abort` shows end to end on a held port. A start that gave its lease up says so in the log (`this node gave its lease up`). A Backend that is unreachable keeps the lease until it expires, as it does for a node that is killed.
