@@ -2244,3 +2244,180 @@ async fn a_stop_notice_lost_in_a_gap_changes_only_latency_because_the_heartbeat_
         )]
     );
 }
+
+/// The orders contract of the test Backend, whose `Create` answers a `Receipt` where `SERVED_CONTRACT` answers
+/// an `Order`.
+fn receipts() -> String {
+    SERVED_CONTRACT
+        .replace(
+            "rpc Create(CreateOrder) returns (Order)",
+            "rpc Create(CreateOrder) returns (Receipt)",
+        )
+        .replace(
+            "message Order {",
+            "message Receipt { string id = 1; }\nmessage Order {",
+        )
+}
+
+fn revision_number(number: u32) -> RevisionNumber {
+    RevisionNumber::try_from(number).expect("a test revision number")
+}
+
+async fn types_of(fixture: &Fixture, op_id: &str, revision: u32) -> (String, String) {
+    with_sessions!(fixture, |sessions| {
+        let types = sessions
+            .invocation_types(&op(op_id), revision_number(revision))
+            .await;
+        (types.request, types.response)
+    })
+}
+
+#[tokio::test]
+async fn an_invocation_of_the_latest_revision_carries_the_request_and_response_types_of_its_op() {
+    let fixture = fixture().await;
+
+    assert_eq!(
+        types_of(&fixture, CREATE, 1).await,
+        (
+            "acme.orders.v1.CreateOrder".to_owned(),
+            "acme.orders.v1.Order".to_owned()
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_invocation_of_an_older_revision_carries_the_types_of_that_revision_and_not_the_latest()
+{
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .store_revision(orders_revision(&receipts(), 2));
+    fixture
+        .latest
+        .sync(&fixture.backend)
+        .await
+        .expect("the fake Backend lists contracts");
+
+    assert_eq!(
+        types_of(&fixture, CREATE, 1).await,
+        (
+            "acme.orders.v1.CreateOrder".to_owned(),
+            "acme.orders.v1.Order".to_owned()
+        ),
+        "the call was admitted under revision 1"
+    );
+    assert_eq!(
+        types_of(&fixture, CREATE, 2).await,
+        (
+            "acme.orders.v1.CreateOrder".to_owned(),
+            "acme.orders.v1.Receipt".to_owned()
+        ),
+        "a call admitted under the latest revision"
+    );
+}
+
+#[tokio::test]
+async fn an_older_revision_is_read_from_the_backend_once_however_many_invocations_name_it() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .store_revision(orders_revision(&receipts(), 2));
+    fixture
+        .latest
+        .sync(&fixture.backend)
+        .await
+        .expect("the fake Backend lists contracts");
+    fixture.backend.take_calls();
+
+    for _invocation in 0..3 {
+        types_of(&fixture, CREATE, 1).await;
+    }
+
+    let reads = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Revision { .. }))
+        .count();
+    assert_eq!(reads, 1);
+}
+
+#[tokio::test]
+async fn an_invocation_of_the_latest_revision_costs_no_backend_read() {
+    let fixture = fixture().await;
+    fixture.backend.take_calls();
+
+    types_of(&fixture, CREATE, 1).await;
+
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_revision_the_backend_no_longer_holds_is_served_by_the_types_of_the_latest() {
+    let fixture = fixture().await;
+
+    assert_eq!(
+        types_of(&fixture, CREATE, 7).await,
+        (
+            "acme.orders.v1.CreateOrder".to_owned(),
+            "acme.orders.v1.Order".to_owned()
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_invocation_of_an_op_its_revision_does_not_have_carries_no_types() {
+    let fixture = fixture().await;
+
+    assert_eq!(
+        types_of(&fixture, "acme.orders.v1.Orders/Gone", 1).await,
+        (String::new(), String::new())
+    );
+}
+
+#[tokio::test]
+async fn an_invocation_of_an_op_that_is_invalid_carries_no_types() {
+    let fixture = fixture().await;
+
+    assert_eq!(
+        types_of(&fixture, "acme.orders.v1.Orders/Slow", 1).await,
+        (String::new(), String::new())
+    );
+}
+
+#[tokio::test]
+async fn an_invocation_of_a_contract_the_node_does_not_hold_carries_no_types() {
+    let fixture = fixture().await;
+
+    assert_eq!(
+        types_of(&fixture, "acme.billing.v1.Invoices/Issue", 1).await,
+        (String::new(), String::new())
+    );
+}
+
+#[tokio::test]
+async fn an_older_revision_the_backend_could_not_be_read_for_carries_no_types() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .store_revision(orders_revision(&receipts(), 2));
+    fixture
+        .latest
+        .sync(&fixture.backend)
+        .await
+        .expect("the fake Backend lists contracts");
+    fixture.backend.fail(FailingMethod::Revision, 1);
+
+    assert_eq!(
+        types_of(&fixture, CREATE, 1).await,
+        (String::new(), String::new())
+    );
+    assert_eq!(
+        types_of(&fixture, CREATE, 1).await,
+        (
+            "acme.orders.v1.CreateOrder".to_owned(),
+            "acme.orders.v1.Order".to_owned()
+        ),
+        "the failed read is not remembered"
+    );
+}

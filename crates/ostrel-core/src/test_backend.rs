@@ -171,6 +171,7 @@ pub(crate) enum FailingMethod {
     Progress,
     Cancel,
     Call,
+    Revision,
     BranchResults,
     Calls,
     ClaimExpired,
@@ -3483,6 +3484,9 @@ impl Backend for FakeBackend {
             package: package.clone(),
             rev,
         });
+        if failing(&mut self.state(), FailingMethod::Revision) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         Ok(self
             .state()
             .contracts
