@@ -1,6 +1,6 @@
 //! A claimed invocation as its responder reads it.
 
-use ostrel_core::responders::Invocation;
+use ostrel_core::responders::{Invocation, InvocationTypes};
 use ostrel_proto::identifiers::RegId;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
@@ -24,12 +24,12 @@ pub enum UnreadableInvocation {
 /// The invocation of one claimed attempt, as its responder reads it, naming the registration it was claimed
 /// through.
 ///
-/// The fields no claim carries are left unset: `request_type` and `response_type` are not in what the Backend
-/// answers a claim with, and `initial_credits` and `stream` belong to streams, which the core loop does not
-/// serve.
+/// The message types come from the node, which holds the revision the call was admitted under; `initial_credits`
+/// and `stream` belong to streams, which the core loop does not serve, and are left unset.
 pub fn invocation(
     claimed: &Invocation,
     reg_id: RegId,
+    types: &InvocationTypes,
 ) -> Result<wire::SessionServerFrame, UnreadableInvocation> {
     let metadata = CallMetadata::decode(claimed.metadata.clone())
         .map_err(|_undecodable| UnreadableInvocation::Metadata)?;
@@ -60,6 +60,8 @@ pub fn invocation(
                 .and_then(|interval| prost_types::Duration::try_from(interval).ok()),
             attempt_deadline: claimed.attempt_deadline.map(timestamp),
             reg_id: reg_id.to_string(),
+            request_type: types.request.clone(),
+            response_type: types.response.clone(),
             ..wire::Invocation::default()
         })),
     })

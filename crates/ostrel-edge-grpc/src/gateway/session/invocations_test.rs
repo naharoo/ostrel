@@ -10,9 +10,10 @@ use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{CLIENT, attempt_of, forwarded, invocation as claimed, reg_id};
 
 fn delivered(claimed: &Invocation) -> wire::Invocation {
-    let Some(Frame::Invocation(invocation)) = invocation(claimed, reg_id())
-        .expect("the call's own data decodes")
-        .frame
+    let Some(Frame::Invocation(invocation)) =
+        invocation(claimed, reg_id(), &InvocationTypes::default())
+            .expect("the call's own data decodes")
+            .frame
     else {
         panic!("an invocation frame");
     };
@@ -111,7 +112,7 @@ fn an_invocation_whose_call_forwards_an_unreadable_token_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed, reg_id()),
+        invocation(&claimed, reg_id(), &InvocationTypes::default()),
         Err(UnreadableInvocation::ForwardedToken)
     );
 }
@@ -124,7 +125,7 @@ fn an_invocation_whose_calls_custom_metadata_does_not_decode_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed, reg_id()),
+        invocation(&claimed, reg_id(), &InvocationTypes::default()),
         Err(UnreadableInvocation::Metadata)
     );
 }
@@ -137,7 +138,7 @@ fn an_invocation_whose_calls_identities_do_not_decode_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed, reg_id()),
+        invocation(&claimed, reg_id(), &InvocationTypes::default()),
         Err(UnreadableInvocation::Identities)
     );
 }

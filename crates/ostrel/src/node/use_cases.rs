@@ -177,6 +177,9 @@ pub fn responder_use_cases(
                 (session, claimed)
             })
         }),
+        types: Arc::new(move |op, revision| {
+            Box::pin(async move { sessions.invocation_types(&op, revision).await })
+        }),
         complete: Arc::new(move |mut session: Session, attempt, reported| {
             Box::pin(async move {
                 let completed = sessions

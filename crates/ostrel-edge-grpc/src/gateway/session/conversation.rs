@@ -315,20 +315,20 @@ async fn claim(
             return Step::Go(session);
         }
     };
-    let delivered = claimed
-        .iter()
-        .filter_map(|claimed| match invocation(claimed, reg_id) {
-            Ok(frame) => Some(frame),
+    let mut delivered = Vec::with_capacity(claimed.len());
+    for claimed in &claimed {
+        let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
+        match invocation(claimed, reg_id, &types) {
+            Ok(frame) => delivered.push(frame),
             Err(unreadable) => {
                 tracing::warn!(
                     reason = %unreadable,
                     call_id = %claimed.attempt_ref.call_id,
                     "an invocation this node cannot read was not delivered"
                 );
-                None
             }
-        })
-        .collect();
+        }
+    }
     write(sink, delivered, session).await
 }
 

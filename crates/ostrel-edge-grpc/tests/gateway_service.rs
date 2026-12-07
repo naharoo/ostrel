@@ -33,8 +33,8 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    RegisterError, RegisterRefused, ResponderInstance, Resumed, SessionId, SessionTerms,
-    SessionToken,
+    InvocationTypes, RegisterError, RegisterRefused, ResponderInstance, Resumed, SessionId,
+    SessionTerms, SessionToken,
 };
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
@@ -371,6 +371,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         rebind: Arc::new(|session, _attempts| Box::pin(async move { (session, Ok(Vec::new())) })),
         stopped: Arc::new(|session, _attempt| Box::pin(async move { (session, Ok(None)) })),
         claim: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(Vec::new())) })),
+        types: Arc::new(|_op, _revision| Box::pin(async { InvocationTypes::default() })),
         complete: Arc::new(|session, _attempt, _reported| {
             Box::pin(async move { (session, Ok(())) })
         }),
