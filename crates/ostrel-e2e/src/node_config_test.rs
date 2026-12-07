@@ -66,6 +66,21 @@ fn the_default_timing_keeps_a_heartbeat_within_a_third_of_a_lease() {
 }
 
 #[test]
+fn a_listener_exposes_the_labels_the_extra_names_and_its_default_label_otherwise() {
+    let extra = Extra {
+        listener_expose: vec!["elsewhere".to_owned(), "also".to_owned()],
+        ..Extra::default()
+    };
+
+    let named = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+    let default = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    assert_eq!(named.listeners[0].expose, ["elsewhere", "also"]);
+    assert_eq!(default.listeners[0].expose, ["internal"]);
+}
+
+#[test]
 fn extra_sections_are_appended_to_the_file() {
     let extra = Extra {
         auth_lines: vec!["# an auth line".to_owned()],

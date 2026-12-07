@@ -14,6 +14,8 @@ The gRPC listener serves Ostrel's **own fixed service** `ostrel.gateway.v1.Gatew
 
 SDK identification: every RPC carries metadata `ostrel-sdk: <sdk-name>/<semver>` (e.g. `ostrel-java/1.4.2`) and `ostrel-capabilities: <comma-separated list>`; nodes apply the support window ([§30.9](30-sdks-codegen.md)) to every RPC, not only Sessions, and record SDK versions per client for the Control plane. A missing `ostrel-sdk` header is treated as an unknown SDK (allowed, logged) [SD].
 
+Every RPC that names a call by its id (`GetCall`, `Attach`, and `Cancel` by call id) answers a call whose op this listener does not expose exactly as a call that does not exist ([§17](17-cancellation-detach-attach.md)).
+
 Authentication: every RPC carries `authorization: Bearer <client access token>` metadata (unless the listener sets `require_client_auth: false`, in which case user tokens are used as on `CallHeader.on_behalf_of`). Invalid/missing → gRPC status `UNAUTHENTICATED` before any frame is processed. Outcomes of calls are carried **in frames**; the gRPC status of `Invoke`/`Attach` is `OK` whenever a `Final` frame was sent. Transport-level problems use standard gRPC statuses (`UNAVAILABLE` on drain without `Moved`, `RESOURCE_EXHAUSTED` for connection limits, `INVALID_ARGUMENT` for protocol violations such as a missing first `CallHeader`).
 
 ## 23.2 `gateway.proto`
