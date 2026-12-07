@@ -20,8 +20,8 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::{Call, Client, Completion, Executed, OutcomeCode};
 
 use crate::support::{
-    Test, accepted, cluster_serving_shipping_with, cluster_with, failed, move_call, options,
-    route_call, summed, written,
+    Test, Written, accepted, cluster_serving_shipping_with, cluster_with, failed, move_call,
+    options, route_call, summed, written,
 };
 
 const MOVE: &str = "acme.orders.v1.Orders/Move";
@@ -175,6 +175,23 @@ fn throttled(wait: Wait) -> Ended {
     (OutcomeCode::Throttled, Executed::No, String::new(), wait)
 }
 
+/// What the cluster has written once its nodes have counted every call they admitted as ended. A node counts a
+/// call it ended after the caller of the call was answered, so a reading taken at the answer may miss the call.
+async fn written_with_every_call_counted(
+    cluster: &Cluster,
+) -> Result<Written, Box<dyn std::error::Error>> {
+    let settled = until(
+        "the nodes counting every admitted call as ended",
+        GRACE,
+        || async {
+            let read = written(cluster).await.ok()?;
+            (read.ended >= read.admitted).then_some(read)
+        },
+    )
+    .await?;
+    Ok(settled)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_retry_after_and_writes_no_call()
 -> Test {
@@ -187,7 +204,7 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     let _responder = cluster.responder(0, "warehouse", 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
     cluster.until_serving(&first).await?;
-    let baseline = written(&cluster).await?;
+    let baseline = written_with_every_call_counted(&cluster).await?;
 
     let burst = tokio::join!(
         ended_among_others(&first, moved("b0")?, WHOLE),
@@ -202,7 +219,7 @@ async fn a_burst_across_two_nodes_admits_exactly_the_budget_is_throttled_with_a_
     let burst = [
         burst.0?, burst.1?, burst.2?, burst.3?, burst.4?, burst.5?, burst.6?, burst.7?,
     ];
-    let admitted_after_the_burst = written(&cluster).await?;
+    let admitted_after_the_burst = written_with_every_call_counted(&cluster).await?;
     let more = [
         ended(&first, moved("later-0")?, WHOLE).await?,
         ended(&second, moved("later-1")?, WHOLE).await?,
