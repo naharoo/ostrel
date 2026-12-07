@@ -180,7 +180,7 @@ async fn an_embedded_node_on_a_bind_that_is_not_loopback_refuses_to_start_and_bi
 
 /// A shutdown that is not yet asked for when the node starts, and is asked for at the `nth` time the node
 /// looks at it: it wakes itself until then, so that polling it is how a node finds out.
-fn asked_at_poll(nth: u32) -> impl std::future::Future<Output = ()> {
+fn asked_at_poll(nth: u32) -> impl Future<Output = ()> {
     let mut polled = 0_u32;
     std::future::poll_fn(move |cx| {
         polled += 1;

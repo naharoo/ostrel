@@ -16,6 +16,7 @@ pub mod use_cases;
 
 use std::future::Future;
 use std::io::Write;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -58,6 +59,7 @@ use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
 use self::serving::{BindFailed, serving};
 use self::start::Start;
+use self::startup::{Started, Taken, asked_for, ended};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
@@ -154,15 +156,40 @@ pub async fn dev(
 /// The steps are the startup sequence of the deployment-runtime spec, in order: the config, the secrets, the
 /// Backend and its layout, the node's lease, the contracts, the housekeeping, then the ports, then ready. Anything a node cannot do it aborts on, because a node that answers on some of its ports is worse
 /// than one that is not there.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the startup sequence is one ordered list of steps, and splitting it hides the order"
-)]
 async fn run(
     mut start: Start<'_>,
     secrets: &SecretSource<'_>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
+    let mut shutdown = std::pin::pin!(shutdown);
+    let mut taken = Taken::nothing();
+    let outcome = starting(&mut start, secrets, shutdown.as_mut(), &mut taken).await;
+    ended(taken, outcome).await
+}
+
+/// Ends the start with `Started::Stopped` where the shutdown was asked for, which every step of the start
+/// checks once it is taken.
+macro_rules! unless_asked_to_stop {
+    ($shutdown:expr) => {
+        if asked_for(&mut $shutdown) {
+            return Ok(Started::Stopped);
+        }
+    };
+}
+
+/// The startup sequence and, once the node is ready, the node itself until `shutdown` resolves and its
+/// drain.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the startup sequence is one ordered list of steps, and splitting it hides the order"
+)]
+async fn starting(
+    start: &mut Start<'_>,
+    secrets: &SecretSource<'_>,
+    mut shutdown: Pin<&mut impl Future<Output = ()>>,
+    taken: &mut Taken<'static>,
+) -> Result<Started, StartupAbort> {
+    unless_asked_to_stop!(shutdown);
     let readiness = Arc::new(Readiness::starting());
 
     let checked = start.config(secrets)?;
@@ -178,13 +205,16 @@ async fn run(
             name: without_auth.name.clone(),
         });
     }
+    unless_asked_to_stop!(shutdown);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
     readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
+    unless_asked_to_stop!(shutdown);
 
     let opened = start.open_backend(&config.backend, secrets).await?;
     let unmeasured: &'static dyn Backend = Box::leak(opened.backend);
     check_layout(unmeasured.layout_version().await?)?;
+    unless_asked_to_stop!(shutdown);
 
     let clock: &'static NodeClock = Box::leak(Box::new(
         NodeClock::sync(start.local_clock(), unmeasured).await?,
@@ -213,8 +243,10 @@ async fn run(
             started_at: clock.local_now(),
         },
     )));
+    taken.lease(lease);
     lease.renew().await?;
     housekeeping::probe_once(backend, &readiness).await?;
+    unless_asked_to_stop!(shutdown);
 
     let policy = checked.policy.clone();
     let rules: &'static Arc<ContractRules> = Box::leak(Box::new(Arc::new(ContractRules::new(
@@ -229,6 +261,7 @@ async fn run(
         tracing::error!(%failed, "a contract revision this node holds no longer loads");
     }
     readiness.satisfy(ReadinessCheck::ContractsLoaded);
+    unless_asked_to_stop!(shutdown);
 
     let cel: &'static CelCompiler = rules.cel();
     let authz_defaults = Box::leak(Box::new(checked.authz_defaults));
@@ -261,6 +294,7 @@ async fn run(
     let mut ports = Switch::watched_by(Arc::clone(&readiness));
     let mut ops = Switch::new();
 
+    unless_asked_to_stop!(shutdown);
     start.announce()?;
     let ops_listener = start.bind(Port::Ops, &config.ops.bind).await?;
     let stop = ops.signal();
@@ -284,6 +318,7 @@ async fn run(
             Arc::clone(rules),
             &config.registry.ownership,
         )?));
+        unless_asked_to_stop!(shutdown);
         let control_listener = start.bind(Port::Control, &config.control.bind).await?;
         let stop = ports.signal();
         ports.run(
@@ -374,6 +409,7 @@ async fn run(
         let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock());
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
         for listener in &served_listeners {
+            unless_asked_to_stop!(shutdown);
             let bound_listener = start
                 .bind(Port::Listener(&listener.name), &listener.bind)
                 .await?;
@@ -404,6 +440,8 @@ async fn run(
         }
     }
 
+    unless_asked_to_stop!(shutdown);
+    taken.handed_to_drain();
     readiness.satisfy(ReadinessCheck::NotDraining);
     start.ready();
     tracing::info!(%node_id, "this node is ready");
@@ -420,7 +458,7 @@ async fn run(
     .await;
     tracing::info!(?steps, "this node drained");
     ops.flip_and_join().await;
-    Ok(())
+    Ok(Started::Ran)
 }
 
 /// The parts of a node its loops read.
