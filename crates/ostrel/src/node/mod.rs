@@ -429,6 +429,7 @@ async fn starting(
         }
     }
 
+    unless_asked_to_stop!(shutdown);
     if let Some((control_listener, admin_api)) = control_port {
         serve_port(&mut ports, "the control port", control_listener, admin_api);
     }
@@ -436,7 +437,6 @@ async fn starting(
         serve_port(&mut ports, "a data listener", bound_listener, router);
     }
 
-    unless_asked_to_stop!(shutdown);
     taken.handed_to_drain();
     readiness.satisfy(ReadinessCheck::NotDraining);
     start.ready();
