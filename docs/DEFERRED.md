@@ -50,11 +50,12 @@ Cheap now and breaking afterwards, because each changes a public type that users
 | `deploy/examples/` manifests | The spec marks the location `[SD]`. Nothing yet needs them. |
 | One task per reaper and sweeper kind | `Reapers` and `Sweepers` are neither `Send` nor `Sync`, because their function fields are not, so a node interleaves them on one task although [ADR 0077](adr/0077-core-reapers-sweepers-and-the-node-lease.md) describes one task per kind. A blocking section in any of them stops all of them. |
 
-## Security and the UI
+## M7: security and the UI
 
 | Item | What is missing, and why it waits |
 |---|---|
 | The UI | Nothing to enable without a login in `ostrel dev`. |
+| Sweeping the `IN_FLIGHT` Dedup Records of a lost call | The Redis Backend treats an `IN_FLIGHT` record whose call record is gone, as after a failover that lost it, as absent wherever it reads it, and the next claim of its key replaces it. `sweep(Dedup)` deletes only expired `COMPLETED` records and stored answers, because nothing indexes an `IN_FLIGHT` record by time, so the record of a lost call whose key nobody claims again stays, one small hash each. [§14.4](spec/14-idempotency-dedup.md) says the sweeper checks them too. |
 
 ## Not in any milestone
 
@@ -67,7 +68,6 @@ Cheap now and breaking afterwards, because each changes a public type that users
 | Admission rejections the end-to-end suite cannot reach | Each needs a contract or a config no scenario has: an op the listener does not expose (`NOT_FOUND`), an op marked invalid (`POLICY_INVALID`), a request from an SDK below the supported window (`SDK_UNSUPPORTED`), and a revision that was removed (a contract is never removed, and `descriptor_hash` is for diagnostics only). The refusals by name other than the idempotency key (quotas, retries, waiting, `AT_LEAST_ONCE`, Broadcast, a progress requirement, payload encryption) have no scenario here, because the work package that lifts each refusal writes the end-to-end test of the op it serves. |
 | `attempts` of an attachment that gave up | The `DEADLINE_EXCEEDED` a node gives a party attached to a running call when that party's own deadline passes carries `attempts: 0`, although [§12](spec/12-outcomes.md) says `attempts` is the attempts made and the call it attached to made one. The end-to-end scenario of an attached duplicate whose deadline passes asserts the code, `executed` and detail code and leaves `attempts` out. The attachment would need the call's attempt count from the read that tells it to give up. |
 | A typed answer of a contract push | `Node::push` of `ostrel-testkit` answers the human line `through_control` of `ostrel` returns, and its tests assert that wording. `ostrel` exposes the parsed content hash and diff summary nowhere public, so the typed answer needs `through_control` to return them (and the CLI to print from them). |
-| Sweeping the `IN_FLIGHT` Dedup Records of a lost call | The Redis Backend treats an `IN_FLIGHT` record whose call record is gone, as after a failover that lost it, as absent wherever it reads it, and the next claim of its key replaces it. `sweep(Dedup)` deletes only expired `COMPLETED` records and stored answers, because nothing indexes an `IN_FLIGHT` record by time, so the record of a lost call whose key nobody claims again stays, one small hash each. [§14.4](spec/14-idempotency-dedup.md) says the sweeper checks them too. |
 | A claim a node gave up on hides what it claimed | A reaper's claim that times out while the Backend does not answer is applied once it answers again, and hides the due entries it claimed from every other reaper for the claim hold (30 s), although no node holds them: a call whose responder lived through an outage ends `RESPONDER_LOST` or is redelivered up to 30 s after the Backend is back, and a call with a deadline inside that time ends `DEADLINE_EXCEEDED` first ([ADR 0114](adr/0114-the-node-retries-an-admission-as-the-calls-retry-rule-says-where-the-policy-retries-throttled-or-unavailable.md)). Shortening the hold, or a claim a node can repeat after an ambiguous answer, trades against the time an entry waits when its node dies. |
 | The local rate decision after a Backend time that jumped ahead | A node decides a local rate quota at the latest Backend time it has read, and that only moves forward: a reading that jumps ahead and returns leaves the node's rate decisions at the jumped instant until real time catches up. Correcting it needs the node to tell a jump from a late reading. |
 
@@ -79,7 +79,7 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 |---|---|---|
 | A client-auth listener needs an `auth.client` section | A startup abort in `ostrel` | `ostrel-config`'s validation, so `config check` catches it in CI instead of at rollout |
 | Turning an access token into a session token | Re-sequenced in `ostrel`, beside the same two mappings that identify a caller | `ostrel-core`, in the responders |
-| The `payload` key document of `keygen`: its shape, key length, encoding and naming | `ostrel` | `ostrel-crypto`, which is empty |
+| The `payload` key document of `keygen`: its shape, key length, encoding and naming | `ostrel` | `ostrel-crypto`, which is empty until M7, which moves it |
 | Reading the `(ostrel.op)` option, and deprecated-on-the-rpc-or-its-service | Written twice: private to `ostrel-registry`, and again in `ostrel-codegen` | `ostrel-proto` |
 | The list of field names redacted from logs | `ostrel` | `ostrel-core` |
 

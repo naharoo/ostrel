@@ -10,7 +10,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M4 — Users, tenancy and a hardened gRPC edge | decomposed when M3 is accepted | Not started |
 | M5 — The HTTP edge | decomposed when M4 is accepted | Not started |
 | M6 — Operations | decomposed when M5 is accepted | Not started |
-| Security and the UI (not yet rescoped) | decomposed when M6 is accepted | Not started |
+| M7 — Security and the UI | decomposed when M6 is accepted | Not started |
 | Polyglot SDKs (the last milestone) | decomposed when every milestone before it is accepted | Not started |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. A milestone's plan is approved by the maintainer before its first work package starts.
