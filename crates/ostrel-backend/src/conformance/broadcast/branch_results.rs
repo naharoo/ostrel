@@ -1,23 +1,31 @@
 //! The results of a Broadcast's branches as they stand while the call runs: the branches that ended, with the
 //! response of each `OK`, in the order of the dispatch, until the decision fixes the snapshot `Final` carries.
 
+use std::time::Duration;
+
 use ostrel_proto::identifiers::{CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, OutcomeCode};
 
+use super::super::cancellation::{of_attempt, timers};
 use super::super::dedup::{TERMS, keyed_with};
 use super::super::events::next_event;
-use super::super::retrying::{BACKOFF, claim_one};
+use super::super::retrying::{
+    BACKOFF, by_id, cancel_request, claim_one, deadline_of, fail, number, queue_expired, timed_out,
+};
 use super::super::samples::{
-    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, op, registration,
-    session,
+    ATTEMPT_LEASE_TTL, RESULT_RETENTION, claim_request, dispatch_to, earlier, group, later,
+    new_call, op, registration, session,
 };
 use super::super::scenarios::{app_error, ok_result};
 use super::{
-    Fleet, alerts, as_broadcast, branch, broadcast_call, collect_cancelled, of_branch, result_of,
-    retry_branch, start, start_call,
+    Fleet, alerts, as_broadcast, branch, branch_of_group, broadcast_call, collect_cancelled,
+    of_branch, result_of, retry_branch, start, start_call, start_call_until,
 };
 use crate::conformance::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
-use crate::types::{Channel, CollectRule, DedupRecordState, Event, Next};
+use crate::types::{
+    AttemptResult, CallState, Channel, CollectRule, DedupRecordState, Event, Next, Resolve,
+    ResolveReason, ResolveTarget, Transition,
+};
 use crate::{Backend, BackendError};
 
 async fn read<B: Backend>(
@@ -31,6 +39,17 @@ fn ended(fleet_id: CallId, name: &str, payload: &str) -> BranchResult {
     result_of(
         name,
         of_branch(fleet_id, OutcomeCode::Ok, Executed::Yes, 1),
+        payload,
+    )
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+const ONE_MICROSECOND: Duration = Duration::from_micros(1);
+
+fn ended_by(call_id: CallId, name: &str, payload: &str, attempts: u32) -> BranchResult {
+    result_of(
+        name,
+        of_branch(call_id, OutcomeCode::Ok, Executed::Yes, attempts),
         payload,
     )
 }
@@ -82,6 +101,66 @@ pub async fn f232_the_results_of_the_branches_that_ended_are_readable_while_the_
     assert_eq!(
         record.decided_outcome, None,
         "the Broadcast is still undecided, so the read is of branches as they end"
+    );
+    f232_a_stopping_branch_is_read_once_its_attempt_ended(factory).await
+}
+
+async fn f232_a_stopping_branch_is_read_once_its_attempt_ended<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut call = broadcast_call(conformance_start());
+    if let Some(policy) = call.record.policy.as_mut() {
+        policy.attempt_timeout_ms = Some(5_000);
+        policy.progress_interval_ms = Some(5_000);
+    }
+    let fleet = start_call(&fixture, call, &["eu", "us"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), 5 * SECOND))?;
+    let [(_, reason, pending), _] = timers();
+    backend
+        .resolve(of_attempt(
+            reason,
+            &fleet.attempt("eu", 1),
+            Next::Stop {
+                pending_outcome: pending,
+            },
+        ))
+        .await?;
+    let record = fleet.record(backend).await?;
+    assert_eq!(
+        record.decided_outcome, None,
+        "a timer stopping one branch does not decide the Broadcast"
+    );
+    assert_eq!(
+        read(backend, &id).await?,
+        Some(Vec::new()),
+        "a branch whose attempt is still stopping, with its outcome pending, has not ended"
+    );
+
+    fleet
+        .finish(backend, "eu", AttemptResult::Cancelled)
+        .await?;
+    let outcome = branch(&fleet.record(backend).await?, "eu")?.outcome.clone();
+    assert_eq!(
+        outcome
+            .as_ref()
+            .map(|outcome| (outcome.code(), outcome.detail_code.as_str())),
+        Some((OutcomeCode::DeadlineExceeded, "ATTEMPT_TIMEOUT")),
+        "the branch ended with the outcome the timer set"
+    );
+    assert_eq!(
+        read(backend, &id).await?,
+        Some(vec![BranchResult {
+            group: "eu".to_owned(),
+            outcome,
+            payload: Vec::new(),
+        }]),
+        "once its attempt ended the branch is read, once"
     );
     Ok(())
 }
@@ -145,6 +224,103 @@ pub async fn f233_a_branch_that_retried_is_read_once_with_its_final_outcome_and_
             payload: b"again".to_vec(),
         }]),
         "the branch that retried is read once, with its final outcome and the response of its winning attempt"
+    );
+    f233_a_late_result_of_an_older_attempt_that_wins_is_the_response_read(factory).await?;
+    f233_a_redelivered_branch_is_not_read_while_it_is_queued_again(factory).await
+}
+
+async fn f233_a_late_result_of_an_older_attempt_that_wins_is_the_response_read<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let retry_at = later(conformance_start(), 20 * SECOND);
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut call = broadcast_call(conformance_start());
+    if let Some(policy) = call.record.policy.as_mut() {
+        policy.attempt_timeout_ms = Some(10_000);
+    }
+    let fleet = start_call(&fixture, call, &["eu", "us"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), 10 * SECOND))?;
+    backend
+        .resolve(timed_out(
+            &fleet.attempt("eu", 1),
+            Next::StopAndRetryAt(retry_at),
+        ))
+        .await?;
+    assert_eq!(
+        read(backend, &id).await?,
+        Some(Vec::new()),
+        "a branch whose attempt was stopped for a retry has not ended"
+    );
+
+    fleet.finish(backend, "eu", ok_result("late")).await?;
+    let outcome = branch(&fleet.record(backend).await?, "eu")?.outcome.clone();
+    assert_eq!(
+        outcome
+            .as_ref()
+            .map(|outcome| (outcome.code(), outcome.attempts)),
+        Some((OutcomeCode::Ok, 1)),
+        "the older attempt's OK won the branch"
+    );
+    assert_eq!(
+        read(backend, &id).await?,
+        Some(vec![BranchResult {
+            group: "eu".to_owned(),
+            outcome,
+            payload: b"late".to_vec(),
+        }]),
+        "the response read is the winner's, though a retry was waiting"
+    );
+    Ok(())
+}
+
+async fn f233_a_redelivered_branch_is_not_read_while_it_is_queued_again<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+    backend
+        .complete(
+            &fleet.attempt("us", 1),
+            app_error(true),
+            Next::Redeliver {
+                queue_expires_at: fleet.call.deadline,
+            },
+        )
+        .await?;
+    assert_eq!(
+        read(backend, &id).await?,
+        Some(Vec::new()),
+        "a branch queued again for a redelivery has not ended"
+    );
+
+    claim_one(
+        backend,
+        fleet.responder("us")?,
+        "us-second",
+        ATTEMPT_LEASE_TTL,
+    )
+    .await?;
+    backend
+        .complete(
+            &fleet.attempt("us", 2),
+            ok_result("redelivered"),
+            Next::Final,
+        )
+        .await?;
+    assert_eq!(
+        read(backend, &id).await?,
+        Some(vec![ended_by(id, "us", "redelivered", 2)]),
+        "the redelivered branch is read once, with the attempt that won"
     );
     Ok(())
 }
@@ -269,6 +445,32 @@ pub async fn f235_a_call_that_is_not_a_dispatched_broadcast_has_no_ended_branch_
         Some(Vec::new()),
         "nor has a unicast call that ended: its response is its result's"
     );
+    f235_an_expired_call_has_no_record(factory).await
+}
+
+async fn f235_an_expired_call_has_no_record<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu"]).await?;
+    fleet.finish(backend, "eu", ok_result("a")).await?;
+    let expires_at = later(conformance_start(), RESULT_RETENTION);
+
+    fixture.clock().set(earlier(expires_at, ONE_MICROSECOND))?;
+    assert_eq!(
+        read(backend, &id).await?,
+        Some(vec![ended(id, "eu", "a")]),
+        "a completed Broadcast is read until its result retention ends"
+    );
+    fixture.clock().set(expires_at)?;
+    assert_eq!(
+        read(backend, &id).await?,
+        None,
+        "a call that expired has no record to read"
+    );
     Ok(())
 }
 
@@ -308,11 +510,19 @@ pub async fn f236_a_response_over_the_cached_result_limit_is_read_whole_and_a_br
             next_event(&mut events).await?,
             Event::CallChanged {
                 call_id: id,
-                state: crate::types::CallState::Running,
+                state: CallState::Running,
             },
             "the end of a branch that leaves the call running announces the call's change"
         );
         fleet.finish(backend, "us", ok_result(&payload)).await?;
+        assert_eq!(
+            next_event(&mut events).await?,
+            Event::CallChanged {
+                call_id: id,
+                state: CallState::Completed,
+            },
+            "the end of the second branch is announced as the call's completion, and the first end was announced once"
+        );
         let record = backend.dedup_record(&alerts(), "scope", "key").await?;
         assert_eq!(
             record.map(|record| record.state),
@@ -325,5 +535,274 @@ pub async fn f236_a_response_over_the_cached_result_limit_is_read_whole_and_a_br
             "yet the call keeps the results of its branches"
         );
     }
+    f236_every_other_way_a_branch_ends_announces_it(factory).await
+}
+
+/// What a branch end of each kind the call stays `RUNNING` through reads as: the group ended and its code.
+async fn announced_end_of<B: Backend>(
+    backend: &crate::conformance::FaultyBackend<B>,
+    events: &mut crate::types::EventStream,
+    id: CallId,
+    way: &str,
+) -> Result<Vec<(String, OutcomeCode)>, ConformanceError> {
+    assert_eq!(
+        next_event(events).await?,
+        Event::CallChanged {
+            call_id: id,
+            state: CallState::Running,
+        },
+        "{way} ends a branch of a Broadcast that runs on, which announces the call's change"
+    );
+    Ok(read(backend, &id)
+        .await?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|result| {
+            let code = result.outcome.as_ref().map(|outcome| outcome.code());
+            (result.group, code.unwrap_or(OutcomeCode::Unspecified))
+        })
+        .collect())
+}
+
+async fn f236_every_other_way_a_branch_ends_announces_it<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let queue_ends = later(conformance_start(), 5 * SECOND);
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start_call_until(
+        &fixture,
+        broadcast_call(conformance_start()),
+        &["eu", "us"],
+        CollectRule::All,
+        queue_ends,
+    )
+    .await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu"]).await?;
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    fixture.clock().set(queue_ends)?;
+    let expired = backend
+        .resolve(queue_expired(
+            &fleet.attempt("us", 1),
+            OutcomeCode::Overloaded,
+            Next::Final,
+        ))
+        .await?;
+    assert!(matches!(expired, Transition::Applied(_)), "{expired:?}");
+    assert_eq!(
+        announced_end_of(backend, &mut events, id, "the expiry of a queue").await?,
+        vec![("us".to_owned(), OutcomeCode::Overloaded)]
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+    backend
+        .complete(
+            &fleet.attempt("eu", 1),
+            app_error(true),
+            Next::RetryAt(later(conformance_start(), BACKOFF)),
+        )
+        .await?;
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    let failed = backend
+        .resolve(Resolve {
+            reason: fail(OutcomeCode::NoResponders, ""),
+            target: ResolveTarget::Branch {
+                call_id: id,
+                branch: branch_of_group("eu"),
+                attempt: number(2),
+            },
+            next: Next::Final,
+        })
+        .await?;
+    assert!(matches!(failed, Transition::Applied(_)), "{failed:?}");
+    assert_eq!(
+        announced_end_of(backend, &mut events, id, "a failure the core decided").await?,
+        vec![("eu".to_owned(), OutcomeCode::NoResponders)]
+    );
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), ATTEMPT_LEASE_TTL))?;
+    let lost = backend
+        .resolve(of_attempt(
+            ResolveReason::AttemptLost,
+            &fleet.attempt("us", 1),
+            Next::Final,
+        ))
+        .await?;
+    assert!(matches!(lost, Transition::Applied(_)), "{lost:?}");
+    assert_eq!(
+        announced_end_of(
+            backend,
+            &mut events,
+            id,
+            "a lost attempt with nothing left to try"
+        )
+        .await?,
+        vec![("us".to_owned(), OutcomeCode::ResponderLost)]
+    );
+
+    let grace = 5 * SECOND;
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut call = broadcast_call(conformance_start());
+    call.record.stop_grace_ms = 5_000;
+    let fleet = start_call(&fixture, call, &["eu", "us"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+    backend.cancel(by_id(id), cancel_request()).await?;
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    fixture.clock().set(later(conformance_start(), grace))?;
+    let ended = backend
+        .resolve(of_attempt(
+            ResolveReason::StopGraceExpired,
+            &fleet.attempt("eu", 1),
+            Next::Final,
+        ))
+        .await?;
+    assert!(matches!(ended, Transition::Applied(_)), "{ended:?}");
+    assert_eq!(
+        announced_end_of(backend, &mut events, id, "the end of a stop grace").await?,
+        vec![
+            ("eu".to_owned(), OutcomeCode::Cancelled),
+            ("us".to_owned(), OutcomeCode::Cancelled)
+        ]
+    );
+    Ok(())
+}
+
+/// A Broadcast with a running attempt on each of `names`, so that the step under test decides it with no branch
+/// ended.
+async fn alone_and_running<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    names: &[&str],
+    rule: CollectRule,
+) -> Result<Fleet, ConformanceError> {
+    let fleet = start(fixture, names, rule).await?;
+    fleet.claim_all(fixture.backend(), names).await?;
+    Ok(fleet)
+}
+
+async fn announced_running(
+    events: &mut crate::types::EventStream,
+    id: CallId,
+    decision: &str,
+) -> Result<(), ConformanceError> {
+    assert_eq!(
+        next_event(events).await?,
+        Event::CallChanged {
+            call_id: id,
+            state: CallState::Running,
+        },
+        "{decision} announces the call's change"
+    );
+    Ok(())
+}
+
+async fn completes_next(
+    events: &mut crate::types::EventStream,
+    id: CallId,
+    decision: &str,
+) -> Result<(), ConformanceError> {
+    assert_eq!(
+        next_event(events).await?,
+        Event::CallChanged {
+            call_id: id,
+            state: CallState::Completed,
+        },
+        "after {decision} the next change announced is the call's completion, so the decision was announced once"
+    );
+    Ok(())
+}
+
+pub async fn f237_the_step_that_decides_a_broadcast_announces_the_call_once_whether_or_not_a_branch_ended<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = alone_and_running(&fixture, &["eu"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    fixture.clock().set(fleet.call.deadline)?;
+    backend.resolve(deadline_of(id)).await?;
+    let record = fleet.record(backend).await?;
+    assert_eq!(
+        (record.state, record.decided_outcome.is_some()),
+        (CallState::Running, true),
+        "the deadline decided the Broadcast while its only branch is still stopping"
+    );
+    announced_running(&mut events, id, "the deadline with every branch running").await?;
+    fleet
+        .finish(backend, "eu", AttemptResult::Cancelled)
+        .await?;
+    completes_next(&mut events, id, "the deadline with every branch running").await?;
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = alone_and_running(&fixture, &["eu"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    backend.cancel(by_id(id), cancel_request()).await?;
+    let record = fleet.record(backend).await?;
+    assert_eq!(
+        (record.state, record.decided_outcome.is_some()),
+        (CallState::Running, true),
+        "the cancel decided the Broadcast while its only branch is still stopping"
+    );
+    announced_running(&mut events, id, "a cancel with every branch running").await?;
+    fleet
+        .finish(backend, "eu", AttemptResult::Cancelled)
+        .await?;
+    completes_next(&mut events, id, "a cancel with every branch running").await?;
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = alone_and_running(&fixture, &["eu", "us"], CollectRule::FirstOk).await?;
+    let id = fleet.call_id();
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    fleet.finish(backend, "eu", ok_result("e")).await?;
+    announced_running(&mut events, id, "the OK that decides a FIRST_OK Broadcast").await?;
+    fleet
+        .finish(backend, "us", AttemptResult::Cancelled)
+        .await?;
+    completes_next(&mut events, id, "the OK that decides a FIRST_OK Broadcast").await?;
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu"]).await?;
+    let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    fixture.clock().set(fleet.call.deadline)?;
+    backend.resolve(deadline_of(id)).await?;
+    announced_running(
+        &mut events,
+        id,
+        "the deadline that ends a queued branch and stops a running one",
+    )
+    .await?;
+    fleet
+        .finish(backend, "eu", AttemptResult::Cancelled)
+        .await?;
+    completes_next(
+        &mut events,
+        id,
+        "the deadline that ends a queued branch and stops a running one",
+    )
+    .await?;
     Ok(())
 }
