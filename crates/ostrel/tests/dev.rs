@@ -76,7 +76,8 @@ impl Ports {
 }
 
 fn config_file(name: &str, yaml: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("dev-{name}.yaml"));
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("dev-{name}-{}.yaml", std::process::id()));
     std::fs::write(&path, yaml)?;
     Ok(path)
 }

@@ -19,7 +19,8 @@ const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
 mod ports;
 
 fn config_file(name: &str, yaml: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.yaml"));
+    let path =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}.yaml", std::process::id()));
     std::fs::write(&path, yaml)?;
     Ok(path)
 }
@@ -121,6 +122,13 @@ fn terminated_before_ready(subcommand: &str, name: &str, yaml: &str) -> Ok {
         Some(Some(0)),
         "a node that was stopped while it started exits zero, and in time"
     );
+    let rest = rest_of(&logged);
+    assert_eq!(
+        saying(&rest, "this node was stopped while it started")
+            + saying(&rest, "this node drained"),
+        1,
+        "the signal ended the start or drained a ready node, and the node says which: {rest:?}"
+    );
     Ok(())
 }
 
@@ -152,6 +160,20 @@ fn logged_lines(stdout: std::process::ChildStdout) -> std::sync::mpsc::Receiver<
         }
     });
     receiver
+}
+
+/// Every line the node logs from now until its output ends, which is when it exits.
+fn rest_of(logged: &std::sync::mpsc::Receiver<serde_json::Value>) -> Vec<serde_json::Value> {
+    let mut rest = Vec::new();
+    while let Ok(line) = logged.recv_timeout(Duration::from_secs(60)) {
+        rest.push(line);
+    }
+    rest
+}
+
+/// How many of `lines` say `msg`.
+fn saying(lines: &[serde_json::Value], msg: &str) -> usize {
+    lines.iter().filter(|line| ports::says(line, msg)).count()
 }
 
 /// Whether the node logs a line saying `msg` within a minute, reading what it logged as it goes.
@@ -243,6 +265,13 @@ fn a_node_drains_on_sigterm_and_exits_zero() -> Ok {
         Some(Some(0)),
         "a node that drained exits zero, and in time"
     );
+    let rest = rest_of(&logged);
+    assert_eq!(
+        saying(&rest, "this node drained"),
+        1,
+        "the node was ready, so the signal drained it: {rest:?}"
+    );
+    assert_eq!(saying(&rest, "this node was stopped while it started"), 0);
     Ok(())
 }
 
@@ -270,6 +299,12 @@ fn a_dev_node_prints_its_banner_first_and_drains_on_sigterm_and_exits_zero() -> 
         exit.map(|status| status.code()),
         Some(Some(0)),
         "a node that drained exits zero, and in time"
+    );
+    let rest = rest_of(&logged);
+    assert_eq!(
+        saying(&rest, "this node drained"),
+        1,
+        "the node was ready, so the signal drained it: {rest:?}"
     );
     let mut stderr = String::new();
     node.0

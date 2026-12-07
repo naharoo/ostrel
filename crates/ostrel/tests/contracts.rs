@@ -43,7 +43,8 @@ fn orders_proto() -> String {
 }
 
 fn config_file(test: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("contracts-{test}.yaml"));
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("contracts-{test}-{}.yaml", std::process::id()));
     std::fs::write(
         &path,
         "\
