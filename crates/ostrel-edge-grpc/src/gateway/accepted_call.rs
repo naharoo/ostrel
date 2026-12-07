@@ -52,8 +52,7 @@ pub(crate) async fn serve<F>(
     attachment: Attachment,
     mut frames: ClientFrames<F>,
     asked: fn(F) -> Result<Request, ProtocolViolation>,
-    branches: BranchFrames,
-    progress: ProgressFrames,
+    (branches, progress): (BranchFrames, ProgressFrames),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let mut keepalives = interval_at(

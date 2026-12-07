@@ -735,14 +735,14 @@ async fn an_attachment_that_lists_progress_is_sent_the_latest_report_once_the_fi
         .will_poll_with_branches(Ok(Polled {
             branches: Vec::new(),
             waiting: Waiting::Poll {
-                after: std::time::Duration::from_secs(1),
+                after: Duration::from_secs(1),
             },
             progress: Some(reported(70, "joined mid-call")),
         }))
         .will_poll_with_branches(Ok(Polled {
             branches: Vec::new(),
             waiting: Waiting::Poll {
-                after: std::time::Duration::from_secs(1),
+                after: Duration::from_secs(1),
             },
             progress: Some(reported(70, "joined mid-call")),
         }))

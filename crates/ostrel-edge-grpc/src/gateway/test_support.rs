@@ -107,6 +107,15 @@ pub(crate) fn caller_auth() -> CallerAuth {
     )
 }
 
+/// The wake of a party that is sent nothing but the answer to its read.
+fn waiting_only(waiting: Waiting) -> Polled {
+    Polled {
+        branches: Vec::new(),
+        waiting,
+        progress: None,
+    }
+}
+
 /// A clock fixed at the instant the fixtures issue their tokens at.
 pub(crate) fn fixed_clock() -> WallClock {
     Arc::new(|| at(NOW))
@@ -939,11 +948,7 @@ impl FakeNode {
                             .polls
                             .pop_front()
                             .expect("the test programmed a poll")
-                            .map(|waiting| Polled {
-                                branches: Vec::new(),
-                                waiting,
-                                progress: None,
-                            }),
+                            .map(waiting_only),
                     }
                 })
             }),

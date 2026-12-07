@@ -647,10 +647,11 @@ async fn a_caller_that_does_not_list_progress_is_sent_none_while_one_that_lists_
             .await?
             .and_then(|frame| frame.frame)
             .ok_or("the declining stream ended without a final frame")?;
-        match frame {
-            invoke_server_frame::Frame::Keepalive(_) => {}
-            invoke_server_frame::Frame::Final(_) => break,
-            other => declined.push(other),
+        if matches!(frame, invoke_server_frame::Frame::Final(_)) {
+            break;
+        }
+        if !matches!(frame, invoke_server_frame::Frame::Keepalive(_)) {
+            declined.push(frame);
         }
     }
 

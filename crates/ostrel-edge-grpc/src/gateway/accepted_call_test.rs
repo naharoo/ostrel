@@ -72,8 +72,7 @@ fn start_call_listing(
             },
             Box::pin(frames),
             asked_of_invoke,
-            branches,
-            progress,
+            (branches, progress),
             &sink,
         )
         .await;
@@ -809,11 +808,11 @@ fn report(percent: Option<u32>, message: &str) -> Progress {
 }
 
 /// The report a read found at the Backend time `micros`.
-fn found(percent: Option<u32>, message: &str, micros: i64) -> Option<Reported> {
-    Some(Reported {
+fn found(percent: Option<u32>, message: &str, micros: i64) -> Reported {
+    Reported {
         report: report(percent, message),
         read_at: Ts::try_from(micros).expect("an instant"),
-    })
+    }
 }
 
 fn polled_with(waiting: Waiting, progress: Option<Reported>) -> Polled {
@@ -840,7 +839,7 @@ async fn a_caller_that_lists_progress_is_sent_the_report_a_read_found_and_is_rea
     let node = FakeNode::new();
     node.will_poll_with_branches(Ok(polled_with(
         polling(Duration::from_secs(1)),
-        found(Some(40), "exporting", 10 * SECOND),
+        Some(found(Some(40), "exporting", 10 * SECOND)),
     )))
     .will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
 
@@ -864,11 +863,11 @@ async fn a_caller_that_does_not_list_progress_is_sent_none_though_every_read_fou
     let node = FakeNode::new();
     node.will_poll_with_branches(Ok(polled_with(
         polling(Duration::from_secs(1)),
-        found(Some(40), "exporting", 10 * SECOND),
+        Some(found(Some(40), "exporting", 10 * SECOND)),
     )))
     .will_poll_with_branches(Ok(polled_with(
         answered_with(Vec::new()),
-        found(Some(41), "exporting", 20 * SECOND),
+        Some(found(Some(41), "exporting", 20 * SECOND)),
     )));
 
     let (mut call, _conversation) = start_call_listing(
@@ -889,7 +888,7 @@ async fn a_report_is_sent_after_the_branches_of_its_wake_and_before_the_next_rea
     node.will_poll_with_branches(Ok(Polled {
         branches: vec![ended("eu", b"e")],
         waiting: polling(Duration::from_secs(1)),
-        progress: found(Some(10), "a", 10 * SECOND),
+        progress: Some(found(Some(10), "a", 10 * SECOND)),
     }))
     .will_poll_with_branches(Ok(polled_with(
         answered_with(vec![ended("eu", b"e")]),
@@ -914,7 +913,7 @@ async fn the_report_a_stream_already_sent_is_not_sent_again_by_a_later_wake() {
     for micros in [10 * SECOND, 12 * SECOND, 40 * SECOND] {
         node.will_poll_with_branches(Ok(polled_with(
             polling(Duration::from_secs(1)),
-            found(Some(40), "exporting", micros),
+            Some(found(Some(40), "exporting", micros)),
         )));
     }
     node.will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
@@ -934,11 +933,11 @@ async fn a_report_that_changed_after_the_window_is_sent_by_the_wake_that_finds_i
     let node = FakeNode::new();
     node.will_poll_with_branches(Ok(polled_with(
         polling(Duration::from_secs(1)),
-        found(Some(40), "a", 10 * SECOND),
+        Some(found(Some(40), "a", 10 * SECOND)),
     )))
     .will_poll_with_branches(Ok(polled_with(
         polling(Duration::from_secs(1)),
-        found(Some(41), "a", 11 * SECOND),
+        Some(found(Some(41), "a", 11 * SECOND)),
     )))
     .will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
 
@@ -964,19 +963,19 @@ async fn a_report_that_changed_inside_the_window_is_held_and_read_again_when_the
     // The first read opens the stream and the loop reads once more, so the report A is found twice.
     node.will_poll_with_branches(Ok(polled_with(
         polling(poll_interval),
-        found(Some(10), "a", 10 * SECOND),
+        Some(found(Some(10), "a", 10 * SECOND)),
     )))
     .will_poll_with_branches(Ok(polled_with(
         polling(Duration::from_millis(100)),
-        found(Some(10), "a", 10 * SECOND),
+        Some(found(Some(10), "a", 10 * SECOND)),
     )))
     .will_poll_with_branches(Ok(polled_with(
         polling(poll_interval),
-        found(Some(20), "a", 10 * SECOND + 100_000),
+        Some(found(Some(20), "a", 10 * SECOND + 100_000)),
     )))
     .will_poll_with_branches(Ok(polled_with(
         polling(poll_interval),
-        found(Some(30), "a", 11 * SECOND),
+        Some(found(Some(30), "a", 11 * SECOND)),
     )))
     .will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
     let started = Instant::now();
@@ -1006,7 +1005,7 @@ async fn an_answer_is_followed_by_no_report_even_one_the_read_carries() {
     let node = FakeNode::new();
     node.will_poll_with_branches(Ok(polled_with(
         answered_with(Vec::new()),
-        found(Some(99), "late", 10 * SECOND),
+        Some(found(Some(99), "late", 10 * SECOND)),
     )));
 
     let (mut call, _conversation) = start_reporting(&node, call_id);
@@ -1034,7 +1033,7 @@ async fn a_report_whose_frame_could_not_be_sent_ends_the_stream_and_nothing_is_r
     let node = FakeNode::new();
     node.will_poll_with_branches(Ok(polled_with(
         polling(Duration::from_secs(1)),
-        found(Some(10), "a", 10 * SECOND),
+        Some(found(Some(10), "a", 10 * SECOND)),
     )));
 
     let (call, conversation) = start_reporting(&node, call_id);
@@ -1052,7 +1051,7 @@ async fn a_keepalive_resends_no_report() {
     for micros in [10 * SECOND, 10 * SECOND, 15 * SECOND, 20 * SECOND] {
         node.will_poll_with_branches(Ok(polled_with(
             polling(Duration::from_hours(1)),
-            found(Some(10), "a", micros),
+            Some(found(Some(10), "a", micros)),
         )));
     }
 
@@ -1082,7 +1081,7 @@ async fn a_report_with_no_percent_with_zero_and_with_an_empty_message_is_sent_as
     ] {
         node.will_poll_with_branches(Ok(polled_with(
             polling(Duration::from_secs(1)),
-            found(percent, message, micros),
+            Some(found(percent, message, micros)),
         )));
     }
     node.will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));

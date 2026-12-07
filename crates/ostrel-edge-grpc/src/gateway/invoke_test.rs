@@ -722,7 +722,7 @@ async fn a_caller_that_lists_progress_is_sent_the_report_of_its_call_between_its
         .will_poll_with_branches(Ok(Polled {
             branches: Vec::new(),
             waiting: Waiting::Poll {
-                after: std::time::Duration::from_secs(1),
+                after: Duration::from_secs(1),
             },
             progress: Some(reported(40, "exporting")),
         }))

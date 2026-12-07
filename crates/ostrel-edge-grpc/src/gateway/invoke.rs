@@ -113,8 +113,7 @@ async fn converse(
         Attachment::of_caller(&admitted),
         frames,
         asked_of_invoke,
-        branches,
-        progress,
+        (branches, progress),
         sink,
     )
     .instrument(context.span())

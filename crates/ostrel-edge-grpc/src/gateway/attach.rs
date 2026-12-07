@@ -149,8 +149,7 @@ async fn wait(
                 attachment,
                 frames,
                 asked_of_attach,
-                branches,
-                progress,
+                (branches, progress),
                 sink,
             )
             .instrument(

@@ -302,7 +302,7 @@ fn a_progress_frame_carries_the_report_unchanged() {
         Progress {
             percent: Some(40),
             message: "exporting".to_owned(),
-            at: Some(prost_types::Timestamp {
+            at: Some(Timestamp {
                 seconds: 3,
                 nanos: 0,
             }),

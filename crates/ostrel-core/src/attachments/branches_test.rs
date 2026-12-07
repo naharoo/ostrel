@@ -403,7 +403,7 @@ async fn a_party_past_its_own_deadline_gets_no_branch_though_branches_ended() {
     answer(&fleet, "eu", b"e").await;
     let past = Attachment::of_broadcast(
         fleet.call_id,
-        ostrel_proto::identifiers::Ts::try_from(1_i64).expect("a microsecond is an instant"),
+        Ts::try_from(1_i64).expect("a microsecond is an instant"),
     );
 
     let polled = wake(&fleet, &past, &given(&[]))
@@ -718,7 +718,7 @@ async fn a_party_past_its_own_deadline_gets_no_report_though_its_record_holds_on
     let node = Node::of(&fixture.backend).await;
     let impatient = Attachment::new(
         fixture.call_id,
-        ostrel_proto::identifiers::Ts::try_from(1_i64).expect("a microsecond is an instant"),
+        Ts::try_from(1_i64).expect("a microsecond is an instant"),
     );
 
     let polled = attachments(&node, &fixture.backend, &fixture.latest)
