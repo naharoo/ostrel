@@ -9,8 +9,8 @@ use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::AdmissionError;
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, CallWatch, Waiting};
-use ostrel_core::cancellation::{CancelReason, CancelResult};
-use ostrel_proto::identifiers::CallId;
+use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
+use ostrel_proto::identifiers::{CallId, OpId};
 
 /// What a use case answers once it has read the Backend.
 type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -29,6 +29,12 @@ pub type LookUpCall =
 pub type RequestCancel = Arc<
     dyn Fn(Caller, CallId, CancelReason) -> Answer<Result<CancelResult, CallRefused>> + Send + Sync,
 >;
+/// A cancel of the call a party's own dedup scope holds under a key, for an op.
+pub type RequestCancelByKey = Arc<
+    dyn Fn(Caller, OpId, String, CancelReason) -> Answer<Result<CancelResult, KeyCancelRefused>>
+        + Send
+        + Sync,
+>;
 
 /// The call lifecycle as the gRPC listener drives it: one function per use case, so the listener holds
 /// neither the Backend nor the node's own configuration. The composition root binds each of them to
@@ -41,4 +47,5 @@ pub struct CallUseCases {
     pub poll: PollAttachment,
     pub look_up: LookUpCall,
     pub cancel: RequestCancel,
+    pub cancel_by_key: RequestCancelByKey,
 }

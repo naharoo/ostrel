@@ -228,6 +228,9 @@ impl Node {
                 cancel: Arc::new(|_party, _call_id, _reason| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
+                cancel_by_key: Arc::new(|_party, _op, _key, _reason| {
+                    Box::pin(async move { Ok(CancelResult::NotFound) })
+                }),
             },
             responders: responder_use_cases()?,
             authentication: CallerAuthentication::new(

@@ -21,7 +21,9 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, Waiting,
 };
-use ostrel_core::cancellation::{CallMove, CancelReason, CancelResult, Made, Moved};
+use ostrel_core::cancellation::{
+    CallMove, CancelReason, CancelResult, KeyCancelRefused, Made, Moved,
+};
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     AttemptHeartbeat, AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation,
@@ -31,7 +33,9 @@ use ostrel_core::responders::{
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, RegId, Ts};
+use ostrel_proto::identifiers::{
+    AttemptNumber, AttemptRef, Branch, CallId, NodeId, OpId, RegId, Ts,
+};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Hello, Identity, Outcome, OutcomeCode, Register, Resume,
@@ -391,6 +395,7 @@ struct Programmed {
     polls: VecDeque<Result<Waiting, CallRefused>>,
     look_ups: VecDeque<Result<CallLookup, CallRefused>>,
     cancels: VecDeque<Result<CancelResult, CallRefused>>,
+    key_cancels: VecDeque<Result<CancelResult, KeyCancelRefused>>,
     authentications: VecDeque<Result<SessionToken, Rejection>>,
     token_renewals: VecDeque<Result<SessionToken, Unauthenticated>>,
     registers: VecDeque<Result<Registered, RegisterError>>,
@@ -413,6 +418,7 @@ pub(crate) struct Asked {
     pub(crate) polled: Vec<Attachment>,
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
+    pub(crate) cancelled_by_key: Vec<(String, OpId, String, CancelReason)>,
     pub(crate) authenticated: Vec<String>,
     pub(crate) named: Vec<BTreeMap<String, String>>,
     pub(crate) token_renewals: Vec<String>,
@@ -512,6 +518,14 @@ impl FakeNode {
 
     pub(crate) fn will_poll(&self, answer: Result<Waiting, CallRefused>) -> &Self {
         self.programmed().polls.push_back(answer);
+        self
+    }
+
+    pub(crate) fn will_cancel_by_key(
+        &self,
+        answer: Result<CancelResult, KeyCancelRefused>,
+    ) -> &Self {
+        self.programmed().key_cancels.push_back(answer);
         self
     }
 
@@ -846,6 +860,7 @@ impl FakeNode {
         let polling = self.clone();
         let looking_up = self.clone();
         let cancelling = self.clone();
+        let cancelling_by_key = self.clone();
         let watching = self.watching();
         CallUseCases {
             watch: watching,
@@ -903,6 +918,18 @@ impl FakeNode {
                         .cancels
                         .pop_front()
                         .expect("the test programmed a cancel")
+                })
+            }),
+            cancel_by_key: Arc::new(move |party, op, key, reason| {
+                let node = cancelling_by_key.clone();
+                Box::pin(async move {
+                    node.asked()
+                        .cancelled_by_key
+                        .push((party.client.id.clone(), op, key, reason));
+                    node.programmed()
+                        .key_cancels
+                        .pop_front()
+                        .expect("the test programmed a cancel by key")
                 })
             }),
         }
