@@ -629,6 +629,28 @@ async fn a_caller_that_does_not_list_broadcast_is_sent_its_final_alone_and_is_re
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_caller_that_does_not_list_broadcast_is_woken_by_keepalives_after_a_branch_ended_and_is_sent_only_them_before_its_final()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::keeping_alive_every(Duration::from_secs(10));
+    node.will_poll(Ok(polling(Duration::from_hours(1))))
+        .will_poll(Ok(polling(Duration::from_hours(1))))
+        .will_poll(Ok(polling(Duration::from_hours(1))))
+        .will_poll(Ok(answered_with(vec![ended("eu", b"e")])));
+
+    let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Declined);
+
+    assert_eq!(call.next_frame().await, keepalive());
+    assert_eq!(call.next_frame().await, keepalive());
+    assert_eq!(call.next_frame().await, final_with(vec![ended("eu", b"e")]));
+    assert_eq!(
+        node.asked().branch_polled,
+        Vec::new(),
+        "the wakes that followed the end of a branch read the call alone"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_refused_wake_ends_the_stream_with_a_final_that_carries_no_branch_after_the_frames_of_earlier_wakes()
  {
     let call_id = CallId::generate();

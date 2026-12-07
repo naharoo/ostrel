@@ -1417,29 +1417,6 @@ async fn a_caller_attached_to_a_broadcast_in_flight_is_sent_the_branch_that_ende
     Ok(())
 }
 
-/// Two keepalives of a stream, read after it was drained of what it had already been sent, and nothing else.
-/// A stream reads its call after each keepalive it sends, so the read after the first one was made after the
-/// caller of this function knew that east had ended, and the second keepalive says it was made.
-async fn keepalives_after_the_end_of_east(stream: &mut NoticeStream) -> Result<(), Box<dyn Error>> {
-    while let Ok(frame) = stream.next(Duration::from_millis(200)).await {
-        match frame.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => return Err(format!("the declining stream was sent {other:?}").into()),
-        }
-    }
-    for _ in 0..2 {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
-            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
-            other => {
-                return Err(
-                    format!("a keepalive was due on the declining stream, got {other:?}").into(),
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_does_not_list_broadcast_is_sent_the_final_frame_alone_with_every_branch()
 -> Test {
@@ -1465,7 +1442,6 @@ async fn a_caller_that_does_not_list_broadcast_is_sent_the_final_frame_alone_wit
         .await?;
     crate::support::accepted_call_id(&mut observing).await?;
     let seen_by_observer = next_branch(&mut observing).await?;
-    keepalives_after_the_end_of_east(&mut declining).await?;
     responders[1].release("north-held").await?;
     let frames = frames_to_the_end(&mut declining).await?;
 
