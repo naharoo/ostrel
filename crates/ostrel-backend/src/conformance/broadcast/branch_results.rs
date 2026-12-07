@@ -523,6 +523,7 @@ pub async fn f236_a_response_over_the_cached_result_limit_is_read_whole_and_a_br
             },
             "the end of the second branch is announced as the call's completion, and the first end was announced once"
         );
+        nothing_follows(backend, &mut events, id, "the end of the second branch").await?;
         let record = backend.dedup_record(&alerts(), "scope", "key").await?;
         assert_eq!(
             record.map(|record| record.state),
@@ -713,6 +714,27 @@ async fn alone_and_running<B: Backend>(
     Ok(fleet)
 }
 
+/// A notice no step of the call publishes, put on the call's channel after `step`: the next event read is that
+/// notice only if `step` announced nothing after what the test has read.
+async fn nothing_follows<B: Backend>(
+    backend: &crate::conformance::FaultyBackend<B>,
+    events: &mut crate::types::EventStream,
+    id: CallId,
+    step: &str,
+) -> Result<(), ConformanceError> {
+    let marker = Event::CallChanged {
+        call_id: id,
+        state: CallState::Admitted,
+    };
+    backend.notify(Channel::Call(id), marker.clone()).await?;
+    assert_eq!(
+        next_event(events).await?,
+        marker,
+        "{step} announced the call's completion once and nothing after it"
+    );
+    Ok(())
+}
+
 async fn announced_running(
     events: &mut crate::types::EventStream,
     id: CallId,
@@ -729,7 +751,8 @@ async fn announced_running(
     Ok(())
 }
 
-async fn completes_next(
+async fn completes_next<B: Backend>(
+    backend: &crate::conformance::FaultyBackend<B>,
     events: &mut crate::types::EventStream,
     id: CallId,
     decision: &str,
@@ -742,7 +765,7 @@ async fn completes_next(
         },
         "after {decision} the next change announced is the call's completion, so the decision was announced once"
     );
-    Ok(())
+    nothing_follows(backend, events, id, decision).await
 }
 
 pub async fn f237_the_step_that_decides_a_broadcast_announces_the_call_once_whether_or_not_a_branch_ended<
@@ -767,7 +790,13 @@ pub async fn f237_the_step_that_decides_a_broadcast_announces_the_call_once_whet
     fleet
         .finish(backend, "eu", AttemptResult::Cancelled)
         .await?;
-    completes_next(&mut events, id, "the deadline with every branch running").await?;
+    completes_next(
+        backend,
+        &mut events,
+        id,
+        "the deadline with every branch running",
+    )
+    .await?;
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
@@ -785,7 +814,13 @@ pub async fn f237_the_step_that_decides_a_broadcast_announces_the_call_once_whet
     fleet
         .finish(backend, "eu", AttemptResult::Cancelled)
         .await?;
-    completes_next(&mut events, id, "a cancel with every branch running").await?;
+    completes_next(
+        backend,
+        &mut events,
+        id,
+        "a cancel with every branch running",
+    )
+    .await?;
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
@@ -797,7 +832,13 @@ pub async fn f237_the_step_that_decides_a_broadcast_announces_the_call_once_whet
     fleet
         .finish(backend, "us", AttemptResult::Cancelled)
         .await?;
-    completes_next(&mut events, id, "the OK that decides a FIRST_OK Broadcast").await?;
+    completes_next(
+        backend,
+        &mut events,
+        id,
+        "the OK that decides a FIRST_OK Broadcast",
+    )
+    .await?;
 
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
@@ -817,6 +858,7 @@ pub async fn f237_the_step_that_decides_a_broadcast_announces_the_call_once_whet
         .finish(backend, "eu", AttemptResult::Cancelled)
         .await?;
     completes_next(
+        backend,
         &mut events,
         id,
         "the deadline that ends a queued branch and stops a running one",
