@@ -28,7 +28,8 @@ const UNLISTED_ERROR: &str = "acme.shipping.v1.Label";
 const UNDECODABLE: [u8; 3] = [0x00, 0x00, 0x00];
 /// The message of the declared error a refused order fails with.
 pub const REFUSAL_MESSAGE: &str = "the shelf is empty";
-const RETRY_MESSAGE: &str = "the shelf is being recounted";
+/// The message of the retryable declared error a warehouse fails with.
+pub const RETRY_MESSAGE: &str = "the shelf is being recounted";
 
 /// What a handler does with the call it is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,9 @@ pub enum Behaviour {
     /// Answers with the error the op declares. Only the shipping ops can reply this way; any other op
     /// answers.
     DeclaredError,
+    /// Answers with the error the op declares, marked retryable and carrying a message. Only the shipping ops can
+    /// reply this way; any other op answers.
+    RetryableDeclaredError,
     /// Answers with an error type the op does not declare. Only the shipping ops can reply this way.
     UndeclaredError,
     /// Answers with bytes that are no response of the op. Only the shipping ops can reply this way.
@@ -101,6 +105,7 @@ impl Behaviour {
             Self::Panic(marker) => format!("panic:{marker}:{tag}"),
             Self::PanicOnFirstAttempt(marker) => format!("panic-first:{marker}:{tag}"),
             Self::DeclaredError => format!("declared:{tag}"),
+            Self::RetryableDeclaredError => format!("declared-retryable:{tag}"),
             Self::UndeclaredError => format!("undeclared:{tag}"),
             Self::UndecodableReply => format!("undecodable:{tag}"),
             Self::Fail => format!("fail:{tag}"),
@@ -143,6 +148,7 @@ impl Behaviour {
             },
             (Some("panic"), Some(marker)) => Self::Panic(marker.to_owned()),
             (Some("panic-first"), Some(marker)) => Self::PanicOnFirstAttempt(marker.to_owned()),
+            (Some("declared-retryable"), _) => Self::RetryableDeclaredError,
             (Some("declared"), _) => Self::DeclaredError,
             (Some("undeclared"), _) => Self::UndeclaredError,
             (Some("undecodable"), _) => Self::UndecodableReply,
@@ -202,6 +208,7 @@ impl Behaviour {
             | Self::Gate(_)
             | Self::ReportsProgress { .. }
             | Self::DeclaredError
+            | Self::RetryableDeclaredError
             | Self::UndeclaredError
             | Self::UndecodableReply
             | Self::Fail
@@ -230,6 +237,7 @@ impl Behaviour {
             | Self::PanicAfterGate { .. }
             | Self::PanicOnFirstAttempt(_)
             | Self::DeclaredError
+            | Self::RetryableDeclaredError
             | Self::UndeclaredError
             | Self::UndecodableReply
             | Self::Fail
@@ -313,6 +321,7 @@ impl Warehouse {
             Behaviour::Answer
             | Behaviour::PanicOnFirstAttempt(_)
             | Behaviour::DeclaredError
+            | Behaviour::RetryableDeclaredError
             | Behaviour::UndeclaredError
             | Behaviour::UndecodableReply
             | Behaviour::Fail
@@ -376,6 +385,7 @@ fn create_failure(ctx: &Ctx, order_id: &str) -> Option<HandlerError<OrdersCreate
         | Behaviour::Panic(_)
         | Behaviour::PanicOnFirstAttempt(_)
         | Behaviour::DeclaredError
+        | Behaviour::RetryableDeclaredError
         | Behaviour::UndeclaredError
         | Behaviour::UndecodableReply
         | Behaviour::Fail
@@ -398,6 +408,17 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
             }
             .encode_to_vec(),
         )),
+        Behaviour::RetryableDeclaredError => Handled::Declared(
+            DeclaredReply::new(
+                "acme.shipping.v1.CarrierUnavailable",
+                shipping::CarrierUnavailable {
+                    carrier: CARRIER.to_owned(),
+                }
+                .encode_to_vec(),
+            )
+            .retryable()
+            .with_message(RETRY_MESSAGE.to_owned()),
+        ),
         Behaviour::UndeclaredError => Handled::Declared(DeclaredReply::new(
             UNLISTED_ERROR,
             shipping::Label::default().encode_to_vec(),

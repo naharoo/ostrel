@@ -1,6 +1,6 @@
 use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
 use ostrel_proto::identifiers::{GroupName, OpId};
-use ostrel_sdk::{CallError, Client, Ctx, Executed, HandlerError};
+use ostrel_sdk::{CallError, Client, Ctx, Declared, Executed, HandlerError};
 
 use super::*;
 
@@ -77,11 +77,14 @@ fn a_handler_of_the_generated_trait_serves_both_ops() {
 
 #[test]
 fn the_error_dispatch_declares_is_the_union_a_caller_decodes() {
-    let declared: CallError<ShipmentsDispatchError> = CallError::App(
+    let declared: CallError<ShipmentsDispatchError> = CallError::App(Declared::new(
         ShipmentsDispatchError::CarrierUnavailable(pb::CarrierUnavailable {
             carrier: "ups".to_owned(),
         }),
-    );
+        false,
+        String::new(),
+        Executed::Yes,
+    ));
 
     assert_eq!(declared.executed(), Executed::Yes);
 }

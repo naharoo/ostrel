@@ -80,7 +80,7 @@ where
             })
         }),
         Completion::Declared(error) => match declared(&error) {
-            Ok(app) => Err(CallError::App(app)),
+            Ok(app) => Err(CallError::App(error.declared(app))),
             Err(interruption) => Err(interrupted(interruption)),
         },
         Completion::Failed(failure) => Err(CallError::Ostrel(failure)),

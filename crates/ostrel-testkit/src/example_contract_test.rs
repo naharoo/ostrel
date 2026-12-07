@@ -1,5 +1,6 @@
 use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
 use ostrel_proto::identifiers::OpId;
+use ostrel_sdk::Declared;
 
 use super::*;
 
@@ -176,12 +177,15 @@ fn the_handlers_of_the_two_services_of_the_contract_are_served_together() {
 
 #[test]
 fn an_error_a_handler_declares_is_the_union_a_caller_of_the_op_decodes() {
-    let declared: CallError<OrdersCreateError> = CallError::App(
+    let declared: CallError<OrdersCreateError> = CallError::App(Declared::new(
         OrdersCreateError::InsufficientStock(pb::InsufficientStock {
             sku: "sku-1".to_owned(),
             available: 0,
         }),
-    );
+        false,
+        String::new(),
+        ostrel_sdk::Executed::Yes,
+    ));
 
     assert_eq!(declared.executed(), ostrel_sdk::Executed::Yes);
 }

@@ -83,6 +83,63 @@ fn a_final_frame_of_an_app_error_is_the_error_the_op_declares() {
     assert_eq!(declared.payload(), b"the error");
     assert!(declared.is_retryable());
     assert_eq!(declared.message(), "only 2 left");
+    assert_eq!(declared.executed(), Executed::Yes);
+}
+
+fn declared_with(executed: Executed) -> DeclaredError {
+    let completion = Completion::of_final(ended(
+        Outcome {
+            code: OutcomeCode::AppError.into(),
+            executed: executed.into(),
+            app_error: Some(insufficient_stock()),
+            attempts: 1,
+            ..Outcome::default()
+        },
+        &[],
+    ));
+    let Completion::Declared(declared) = completion else {
+        panic!("an app error is a declared error, got {completion:?}");
+    };
+    declared
+}
+
+#[test]
+fn a_declared_error_carries_the_execution_its_outcome_said() {
+    for executed in [Executed::Yes, Executed::No, Executed::Unknown] {
+        assert_eq!(declared_with(executed).executed(), executed);
+    }
+}
+
+#[test]
+fn a_decoded_declared_error_keeps_what_the_wire_carried_and_the_execution_of_its_outcome() {
+    let wire = declared_with(Executed::No);
+
+    let error: CallError<&str> = CallError::App(wire.declared("only 2 left"));
+
+    assert_eq!(error.executed(), Executed::No);
+    let CallError::App(declared) = &error else {
+        panic!("a declared error is CallError::App, got {error:?}");
+    };
+    assert_eq!(declared.error(), &"only 2 left");
+    assert!(declared.is_retryable());
+    assert_eq!(declared.message(), "only 2 left");
+    assert_eq!(declared.executed(), Executed::No);
+    assert_eq!(declared.clone().into_error(), "only 2 left");
+}
+
+#[test]
+fn a_declared_error_built_by_hand_answers_what_it_was_given() {
+    let declared = Declared::new(
+        "out of stock",
+        false,
+        "the shelf is empty".to_owned(),
+        Executed::Yes,
+    );
+
+    assert_eq!(declared.error(), &"out of stock");
+    assert!(!declared.is_retryable());
+    assert_eq!(declared.message(), "the shelf is empty");
+    assert_eq!(declared.executed(), Executed::Yes);
 }
 
 #[test]
@@ -405,10 +462,19 @@ fn every_kind_of_server_frame_reads_back_its_name() {
 }
 
 #[test]
-fn an_error_the_op_declares_means_its_handler_ran() {
-    let declared: CallError<&str> = CallError::App("only 2 left");
+fn an_error_the_op_declares_reports_the_execution_its_outcome_said_and_is_never_a_constant() {
+    for executed in [Executed::Yes, Executed::No, Executed::Unknown] {
+        let declared: CallError<&str> =
+            CallError::App(Declared::new("only 2 left", false, String::new(), executed));
 
-    assert_eq!(declared.executed(), Executed::Yes);
+        assert_eq!(declared.executed(), executed);
+    }
+    let declared: CallError<&str> = CallError::App(Declared::new(
+        "only 2 left",
+        false,
+        String::new(),
+        Executed::Yes,
+    ));
     assert_eq!(
         declared.to_string(),
         "the op reported an error it declares: only 2 left"

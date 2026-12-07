@@ -253,7 +253,7 @@ fn awaiting_a_call_reads_the_result_or_stands_in_for_it_with_an_interruption() {
     assert_declares(
         &stub,
         "        Completion::Declared(error) => match declared(&error) {\n            \
-         Ok(app) => Err(CallError::App(app)),\n            \
+         Ok(app) => Err(CallError::App(error.declared(app))),\n            \
          Err(interruption) => Err(interrupted(interruption)),\n        },",
     );
     assert_declares(

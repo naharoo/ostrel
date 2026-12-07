@@ -10,17 +10,19 @@ use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_e2e::warehouse::{Behaviour, REFUSAL_MESSAGE};
+use ostrel_e2e::warehouse::{Behaviour, CARRIER, REFUSAL_MESSAGE, RETRY_MESSAGE};
 use ostrel_proto::ostrel::gateway::v1::{
     CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode, cancel_request,
 };
-use ostrel_sdk::{Completion, OutcomeCode};
-use ostrel_testkit::example_contract::{OrdersClient, pb};
+use ostrel_sdk::{CallError, CallTimeout, Completion, Executed, OutcomeCode};
+use ostrel_testkit::example_contract::{OrdersClient, OrdersCreateError, pb};
+use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
-    LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with, create_call,
-    options, outcome_of, recorded, retry_policy, retrying, triple, watching_reapers,
+    LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_serving_shipping,
+    cluster_with, create_call, options, outcome_of, recorded, retry_policy, retrying, triple,
+    watching_reapers,
 };
 
 /// How far the first advance goes: under the least the first retry waits.
@@ -90,6 +92,79 @@ async fn a_declared_error_that_is_not_retryable_is_final_at_once_and_its_message
     assert_eq!(triple(ended), (WireCode::AppError, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 1);
     assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_client_reads_a_final_declared_errors_message_flag_and_execution() -> Test {
+    let cluster = cluster_serving_contracts(3).await?;
+    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Refuse.order_id("generated-final");
+
+    let result = OrdersClient::new(&caller)
+        .create(pb::CreateOrderRequest {
+            order_id: order,
+            sku: "A-1".to_owned(),
+            quantity: 1,
+        })
+        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .await;
+
+    let Err(error) = result else {
+        return Err(format!("the call answered {result:?}").into());
+    };
+    assert_eq!(error.executed(), Executed::Yes);
+    let CallError::App(declared) = error else {
+        return Err(format!("the call ended {error:?}").into());
+    };
+    assert_eq!(declared.executed(), Executed::Yes);
+    assert!(!declared.is_retryable());
+    assert_eq!(declared.message(), REFUSAL_MESSAGE);
+    let OrdersCreateError::InsufficientStock(stock) = declared.error() else {
+        return Err(format!("the op declared {declared:?}").into());
+    };
+    assert_eq!(
+        stock,
+        &pb::InsufficientStock {
+            sku: "A-1".to_owned(),
+            available: 0
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_client_reads_a_retryable_declared_error_that_became_final_as_not_executed()
+-> Test {
+    let cluster = cluster_serving_shipping(3).await?;
+    let responder = cluster.shipping_responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let parcel = Behaviour::RetryableDeclaredError.order_id("generated-retryable");
+
+    let result = ShipmentsClient::new(&caller)
+        .dispatch(shipping::Parcel {
+            parcel_id: parcel.clone(),
+        })
+        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .await;
+
+    let Err(error) = result else {
+        return Err(format!("the call answered {result:?}").into());
+    };
+    assert_eq!(error.executed(), Executed::No);
+    let CallError::App(declared) = error else {
+        return Err(format!("the call ended {error:?}").into());
+    };
+    assert_eq!(declared.executed(), Executed::No);
+    assert!(declared.is_retryable());
+    assert_eq!(declared.message(), RETRY_MESSAGE);
+    let ostrel_testkit::shipping_contract::ShipmentsDispatchError::CarrierUnavailable(carrier) =
+        declared.error();
+    assert_eq!(carrier.carrier, CARRIER);
+    assert_eq!(responder.count(&format!("started {parcel}")), 1);
     Ok(())
 }
 
