@@ -199,6 +199,13 @@ async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_ca
         return Err(format!("the call ended {completion:?}").into());
     };
     assert_eq!(failure.code(), OutcomeCode::Cancelled);
+    responder
+        .event(
+            "the cancellation returned",
+            &format!("returned cancelled {order}"),
+            GRACE,
+        )
+        .await?;
     assert_eq!(responder.count(&format!("returned cancelled {order}")), 1);
     let status = recorded(&cluster, 2, call_id).await?;
     let ended = outcome_of(&status)?;
