@@ -1,3 +1,4 @@
+use ostrel_core::responders::{AttemptHeartbeat as ReportedAttempt, ProgressReport};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     AppError, AttemptHeartbeat, CancelAck, Deregister, Failure, GrantInvocations, Heartbeat,
@@ -106,12 +107,15 @@ fn a_heartbeat_reports_the_attempts_its_responder_still_runs() {
             }],
             regs: Vec::new(),
         })),
-        Ok(Asked::Heartbeat(vec![attempt]))
+        Ok(Asked::Heartbeat(vec![ReportedAttempt {
+            attempt,
+            progress: None
+        }]))
     );
 }
 
 #[test]
-fn a_heartbeat_that_carries_progress_reports_its_attempt_as_any_other_does() {
+fn a_heartbeat_that_carries_progress_reports_it_with_its_attempt() {
     let attempt = attempt_of(CallId::generate());
 
     assert_eq!(
@@ -129,8 +133,87 @@ fn a_heartbeat_that_carries_progress_reports_its_attempt_as_any_other_does() {
                 free_credits: 2,
             }],
         })),
-        Ok(Asked::Heartbeat(vec![attempt]))
+        Ok(Asked::Heartbeat(vec![ReportedAttempt {
+            attempt,
+            progress: Some(
+                ProgressReport::new(Some(40), "halfway".to_owned()).expect("a valid report")
+            ),
+        }]))
     );
+}
+
+fn heartbeat_reporting(percent: Option<u32>, message: String) -> Frame {
+    Frame::Heartbeat(Heartbeat {
+        in_flight: vec![AttemptHeartbeat {
+            r#ref: Some(wire_attempt(&attempt_of(CallId::generate()))),
+            progress: Some(Progress {
+                percent,
+                message,
+                at: None,
+            }),
+        }],
+        regs: Vec::new(),
+    })
+}
+
+#[test]
+fn a_heartbeat_whose_progress_percent_is_over_one_hundred_is_refused() {
+    let refusal =
+        asked(heartbeat_reporting(Some(101), String::new())).expect_err("a percent is 0 to 100");
+
+    assert_eq!(
+        refused(&refusal.status()),
+        (
+            Code::InvalidArgument,
+            "the progress report of the heartbeat is not one: a progress percent is 0 to 100, not 101"
+        )
+    );
+}
+
+#[test]
+fn a_heartbeat_whose_progress_message_is_over_the_limit_is_refused() {
+    let refusal = asked(heartbeat_reporting(None, "m".repeat(257)))
+        .expect_err("a message is at most 256 characters");
+
+    assert_eq!(
+        refused(&refusal.status()),
+        (
+            Code::InvalidArgument,
+            "the progress report of the heartbeat is not one: a progress message is at most 256 characters, not 257"
+        )
+    );
+}
+
+#[test]
+fn a_heartbeat_whose_progress_is_at_both_limits_is_asked_for() {
+    assert!(
+        asked(heartbeat_reporting(Some(100), "m".repeat(256))).is_ok(),
+        "100 percent and 256 characters are within the limits"
+    );
+}
+
+#[test]
+fn a_heartbeat_with_one_invalid_report_among_valid_ones_is_refused_whole() {
+    let valid = AttemptHeartbeat {
+        r#ref: Some(wire_attempt(&attempt_of(CallId::generate()))),
+        progress: None,
+    };
+    let invalid = AttemptHeartbeat {
+        r#ref: Some(wire_attempt(&attempt_of(CallId::generate()))),
+        progress: Some(Progress {
+            percent: Some(500),
+            message: String::new(),
+            at: None,
+        }),
+    };
+
+    let refusal = asked(Frame::Heartbeat(Heartbeat {
+        in_flight: vec![valid, invalid],
+        regs: Vec::new(),
+    }))
+    .expect_err("one report is invalid");
+
+    assert_eq!(refusal.status().code(), Code::InvalidArgument);
 }
 
 #[test]

@@ -81,6 +81,7 @@ async fn an_accepted_call_ends_with_the_outcome_it_waited_for() {
     node.will_poll(Ok(Waiting::Answered(Finished {
         outcome: ok_outcome(),
         response: "the response".into(),
+        branches: Vec::new(),
     })));
 
     let mut call = serve_call(&node, call_id);
@@ -156,10 +157,14 @@ async fn a_caller_that_cancels_its_call_waits_for_the_outcome_of_the_cancel() {
     node.will_poll(Ok(Waiting::Poll {
         after: Duration::from_secs(1),
     }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
     .will_cancel(Ok(cancel_finished(call_id, cancelled.clone())))
     .will_poll(Ok(Waiting::Answered(Finished {
         outcome: cancelled.clone(),
         response: "".into(),
+        branches: Vec::new(),
     })));
 
     let mut call = serve_call(&node, call_id);
@@ -318,6 +323,7 @@ async fn a_cancel_the_node_could_not_make_leaves_the_party_waiting() {
     .will_poll(Ok(Waiting::Answered(Finished {
         outcome: ok_outcome(),
         response: "".into(),
+        branches: Vec::new(),
     })));
 
     let mut call = serve_call(&node, call_id);
@@ -340,6 +346,7 @@ async fn the_attachment_of_the_waiting_party_is_the_one_that_is_read() {
     node.will_poll(Ok(Waiting::Answered(Finished {
         outcome: ok_outcome(),
         response: "".into(),
+        branches: Vec::new(),
     })));
 
     let mut call = serve_call(&node, call_id);
@@ -349,4 +356,119 @@ async fn the_attachment_of_the_waiting_party_is_the_one_that_is_read() {
         node.asked().polled,
         vec![Attachment::new(call_id, deadline())]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_party_is_answered_as_soon_as_its_call_changes_and_not_at_the_next_poll() {
+    let call_id = CallId::generate();
+    let cancelled = Outcome {
+        code: OutcomeCode::Cancelled.into(),
+        executed: Executed::Unknown.into(),
+        ..Outcome::default()
+    };
+    let poll_interval = Duration::from_hours(1);
+    let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
+    node.will_poll(Ok(Waiting::Poll {
+        after: poll_interval,
+    }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: cancelled.clone(),
+        response: "".into(),
+        branches: Vec::new(),
+    })));
+    let changes = node.will_watch(call_id);
+    let started = Instant::now();
+
+    let mut call = serve_call(&node, call_id);
+    changes.changed(call_id);
+
+    assert_eq!(call.next_frame().await, final_outcome(cancelled, &[]));
+    assert!(
+        started.elapsed() < poll_interval,
+        "answered after {:?}, which is the poll interval and not the wake",
+        started.elapsed()
+    );
+    assert_eq!(node.asked().watched, vec![call_id]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_party_whose_call_never_announces_a_change_is_read_at_the_poll_interval() {
+    let call_id = CallId::generate();
+    let ended = Outcome {
+        code: OutcomeCode::Ok.into(),
+        executed: Executed::Yes.into(),
+        ..Outcome::default()
+    };
+    let poll_interval = Duration::from_hours(1);
+    let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
+    node.will_poll(Ok(Waiting::Poll {
+        after: poll_interval,
+    }))
+    .will_poll(Ok(Waiting::Poll {
+        after: poll_interval,
+    }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ended.clone(),
+        response: "".into(),
+        branches: Vec::new(),
+    })));
+    let _unused = node.will_watch(call_id);
+    let started = Instant::now();
+
+    let mut call = serve_call(&node, call_id);
+
+    assert_eq!(call.next_frame().await, final_outcome(ended, &[]));
+    assert_eq!(started.elapsed(), poll_interval);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_has_its_outcome_is_answered_while_its_watch_is_still_opening() {
+    let call_id = CallId::generate();
+    let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
+    node.will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+        branches: Vec::new(),
+    })));
+    let _held = node.will_hold_the_watch();
+
+    let mut call = serve_call(&node, call_id);
+
+    let answered = tokio::time::timeout(Duration::from_secs(3_600), call.next_frame()).await;
+    assert_eq!(
+        answered.expect("answered with the watch still held"),
+        final_outcome(ok_outcome(), b"the response")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_ended_while_its_watch_opened_is_answered_by_the_read_after_the_watch_is_open()
+{
+    let call_id = CallId::generate();
+    let poll_interval = Duration::from_hours(1);
+    let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
+    node.will_poll(Ok(Waiting::Poll {
+        after: poll_interval,
+    }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+        branches: Vec::new(),
+    })));
+    let gate = node.will_hold_the_watch();
+    let started = Instant::now();
+
+    let mut call = serve_call(&node, call_id);
+    gate.open_one();
+
+    assert_eq!(
+        call.next_frame().await,
+        final_outcome(ok_outcome(), b"the response")
+    );
+    assert_eq!(
+        started.elapsed(),
+        Duration::ZERO,
+        "the second read came with the open watch, not at the poll interval"
+    );
+    assert_eq!(node.asked().polled.len(), 2);
 }

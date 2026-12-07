@@ -100,6 +100,50 @@ fn a_timeout_of_zero_or_less_is_rejected() {
     );
 }
 
+fn nanos(seconds: i64, nanos: i32) -> prost_types::Duration {
+    prost_types::Duration { seconds, nanos }
+}
+
+#[test]
+fn a_timeout_keeps_whole_milliseconds_only() {
+    let policy = policy_with_timeout(ConfigDuration::from_secs(30));
+
+    let tightened = [
+        nanos(10, 500_000),
+        nanos(10, 999_999),
+        nanos(0, 1_000_000),
+        nanos(0, 1_999_999),
+    ]
+    .map(|timeout| tighten(&policy, &options(Some(timeout))).map(|tightened| tightened.timeout));
+
+    assert_eq!(
+        tightened,
+        [
+            Ok(Duration::from_secs(10)),
+            Ok(Duration::from_secs(10)),
+            Ok(Duration::from_millis(1)),
+            Ok(Duration::from_millis(1)),
+        ]
+    );
+}
+
+#[test]
+fn a_timeout_under_a_millisecond_is_rejected_where_the_call_could_not_keep_it() {
+    let policy = policy_with_timeout(ConfigDuration::from_secs(30));
+
+    let rejected = [nanos(0, 1), nanos(0, 999_999)].map(|timeout| {
+        tighten(&policy, &options(Some(timeout))).map(|tightened| tightened.timeout)
+    });
+
+    assert_eq!(
+        rejected,
+        [
+            Err(Rejection::TimeoutUnderAMillisecond),
+            Err(Rejection::TimeoutUnderAMillisecond)
+        ]
+    );
+}
+
 #[test]
 fn without_a_timeout_the_policy_timeout_is_kept() {
     let policy = policy_with_timeout(ConfigDuration::from_secs(30));

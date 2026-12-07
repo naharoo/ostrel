@@ -71,10 +71,15 @@ impl NodeClock {
     pub async fn follow(&self, backend: &dyn Backend, interval: Duration) {
         let mut ticks = tokio::time::interval_at(Instant::now() + interval, interval);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let follower = Follower::join();
         loop {
-            ticks.tick().await;
-            if let Err(error) = self.refresh(backend).await {
-                tracing::warn!(%error, "backend time could not be read; keeping the previous offset");
+            let asked_for = next_refresh(&mut ticks, &follower).await;
+            match self.refresh(backend).await {
+                Ok(()) => follower.acknowledge(asked_for),
+                Err(error) => {
+                    tracing::warn!(%error, "backend time could not be read; keeping the previous offset");
+                    follower.pause_after_failure().await;
+                }
             }
         }
     }
@@ -84,6 +89,137 @@ impl NodeClock {
             .offset_micros
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a refresh answers: the request it covers, which only a build with `test-clock` ever makes.
+type Requested = u64;
+
+#[cfg(not(feature = "test-clock"))]
+struct Follower;
+
+#[cfg(not(feature = "test-clock"))]
+impl Follower {
+    fn join() -> Self {
+        Self
+    }
+
+    fn acknowledge(&self, _asked_for: Requested) {}
+
+    async fn pause_after_failure(&self) {}
+}
+
+#[cfg(not(feature = "test-clock"))]
+async fn next_refresh(ticks: &mut tokio::time::Interval, _follower: &Follower) -> Requested {
+    ticks.tick().await;
+    0
+}
+
+#[cfg(feature = "test-clock")]
+use forced_refresh::Follower;
+
+#[cfg(feature = "test-clock")]
+async fn next_refresh(ticks: &mut tokio::time::Interval, follower: &Follower) -> Requested {
+    tokio::select! {
+        _ = ticks.tick() => forced_refresh::requested_so_far(),
+        asked_for = forced_refresh::wait_for_request_beyond(follower.covered()) => asked_for,
+    }
+}
+
+/// A process that forces its node clocks to read Backend time at once, and can tell when they have. The
+/// end-to-end harness's own node binary uses it to make a move of its manual clock reach the offset of the
+/// node before the scenario that moved it goes on; `ostrel serve` never calls it.
+#[cfg(feature = "test-clock")]
+pub mod forced_refresh {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use std::time::Duration;
+
+    use tokio::sync::Notify;
+
+    use super::Requested;
+
+    /// How long a clock waits after a read that failed before it reads again for the request still outstanding.
+    const FAILED_READ_DELAY: Duration = Duration::from_secs(1);
+
+    static REQUESTED: AtomicU64 = AtomicU64::new(0);
+    static WAKE: Notify = Notify::const_new();
+    static FOLLOWERS: Mutex<Vec<Arc<AtomicU64>>> = Mutex::new(Vec::new());
+
+    /// A node clock that follows Backend time, with the last request a read of its own covered.
+    pub(super) struct Follower {
+        covered: Arc<AtomicU64>,
+    }
+
+    impl Follower {
+        pub(super) fn join() -> Self {
+            let covered = Arc::new(AtomicU64::new(0));
+            FOLLOWERS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Arc::clone(&covered));
+            Self { covered }
+        }
+
+        pub(super) fn covered(&self) -> Requested {
+            self.covered.load(Ordering::SeqCst)
+        }
+
+        pub(super) fn acknowledge(&self, asked_for: Requested) {
+            self.covered.fetch_max(asked_for, Ordering::SeqCst);
+        }
+
+        pub(super) async fn pause_after_failure(&self) {
+            tokio::time::sleep(FAILED_READ_DELAY).await;
+        }
+    }
+
+    impl Drop for Follower {
+        fn drop(&mut self) {
+            FOLLOWERS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|other| !Arc::ptr_eq(other, &self.covered));
+        }
+    }
+
+    /// Asks every node clock of this process to read Backend time now. The answer is the number of the
+    /// request, which [`refreshed`] reaches once every clock has taken a read that began after it.
+    pub fn request() -> u64 {
+        let number = REQUESTED.fetch_add(1, Ordering::SeqCst) + 1;
+        WAKE.notify_waiters();
+        number
+    }
+
+    /// The number of the last request that a successful read of every node clock covered; zero while no clock
+    /// follows Backend time.
+    pub fn refreshed() -> u64 {
+        FOLLOWERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|covered| covered.load(Ordering::SeqCst))
+            .min()
+            .unwrap_or(0)
+    }
+
+    pub(super) fn requested_so_far() -> Requested {
+        REQUESTED.load(Ordering::SeqCst)
+    }
+
+    /// Waits for a request after the last one a clock covered, whether it was made before or while it waits.
+    pub(super) async fn wait_for_request_beyond(covered: Requested) -> Requested {
+        loop {
+            let woken = WAKE.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            let asked_for = requested_so_far();
+            if asked_for > covered {
+                return asked_for;
+            }
+            woken.await;
+        }
     }
 }
 

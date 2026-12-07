@@ -21,6 +21,9 @@ struct ExpiryIndex {
 struct Scheduled {
     due_at: Ts,
     entry: Expired,
+    /// Whether a claim hides the entry and nothing has moved it since: only then does an acknowledgement
+    /// remove it.
+    claimed: bool,
 }
 
 impl ExpiryIndex {
@@ -31,8 +34,25 @@ impl ExpiryIndex {
     }
 
     fn set_due(&mut self, entry: Expired, due_at: Ts) {
-        let id = entry.id().clone();
-        if let Some(previous) = self.entries.insert(id.clone(), Scheduled { due_at, entry }) {
+        self.insert(Scheduled {
+            due_at,
+            entry,
+            claimed: false,
+        });
+    }
+
+    fn hide_until(&mut self, entry: Expired, hidden_until: Ts) {
+        self.insert(Scheduled {
+            due_at: hidden_until,
+            entry,
+            claimed: true,
+        });
+    }
+
+    fn insert(&mut self, scheduled: Scheduled) {
+        let id = scheduled.entry.id().clone();
+        let due_at = scheduled.due_at;
+        if let Some(previous) = self.entries.insert(id.clone(), scheduled) {
             self.by_due.remove(&(previous.due_at, id.clone()));
         }
         self.by_due.insert((due_at, id));
@@ -55,12 +75,18 @@ impl ExpiryState {
         }
     }
 
-    /// Removes the entries of `kind` with these ids, claimed or not, whose subjects need no action; unknown ids
-    /// are skipped.
+    /// Removes the claimed entries of `kind` with these ids whose subjects need no action. An entry that was
+    /// moved or created again since its claim is left where that put it, and so is an unknown id.
     pub(crate) fn ack(&mut self, kind: ExpiryKind, ids: &[ExpiryId]) {
         if let Some(index) = self.indexes.get_mut(&kind) {
             for id in ids {
-                index.remove(id);
+                if index
+                    .entries
+                    .get(id)
+                    .is_some_and(|scheduled| scheduled.claimed)
+                {
+                    index.remove(id);
+                }
             }
         }
     }
@@ -99,7 +125,7 @@ impl ExpiryState {
             .map(|scheduled| scheduled.entry.clone())
             .collect();
         for entry in &due {
-            index.set_due(entry.clone(), hidden_until);
+            index.hide_until(entry.clone(), hidden_until);
         }
         due
     }

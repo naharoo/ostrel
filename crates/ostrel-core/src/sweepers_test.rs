@@ -73,6 +73,8 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
             SweepKind::Results,
             SweepKind::Registrations,
             SweepKind::Nodes,
+            SweepKind::Dedup,
+            SweepKind::Quotas,
         ]
     );
     assert_eq!(
@@ -81,15 +83,13 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
             .filter(|kind| !SWEPT.contains(kind))
             .collect::<Vec<_>>(),
         vec![
-            SweepKind::Dedup,
             SweepKind::Streams,
             SweepKind::Revisions,
             SweepKind::Deks,
             SweepKind::Audit,
-            SweepKind::Quotas,
         ],
-        "Dedup Records, stream channels, DEKs, audit events and quota keys arrive with the milestones that \
-         create them, and no sweep is given the retention revisions would be measured against"
+        "stream channels, DEKs and audit events arrive with the milestones that create them, \
+         and no sweep is given the retention revisions would be measured against"
     );
 }
 
@@ -287,4 +287,65 @@ fn sweeps(backend: &FakeBackend) -> usize {
         .iter()
         .filter(|call| matches!(call, FakeCall::Sweep { .. }))
         .count()
+}
+
+#[tokio::test]
+async fn a_pass_sweeps_the_dedup_records_and_answers_after_the_calls_and_their_leases() {
+    let fixture = swept().await;
+
+    sweepers(&fixture.backend, shortest()).pass().await;
+
+    let swept_kinds = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Sweep { kind, batch } = call {
+                Some((kind, batch))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    let batch = housekeeping().sweep_batch;
+    assert_eq!(
+        swept_kinds,
+        [
+            (SweepKind::Calls, batch),
+            (SweepKind::Results, batch),
+            (SweepKind::Registrations, batch),
+            (SweepKind::Nodes, batch),
+            (SweepKind::Dedup, batch),
+            (SweepKind::Quotas, batch),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_pass_asks_the_backend_to_sweep_the_spent_rate_keys_and_stale_slots_of_quotas() {
+    let fixture = swept().await;
+
+    sweepers(&fixture.backend, shortest()).pass().await;
+
+    assert!(
+        SWEPT.contains(&SweepKind::Quotas),
+        "the core loop sweeps quota keys"
+    );
+    assert!(fixture.backend.take_calls().contains(&FakeCall::Sweep {
+        kind: SweepKind::Quotas,
+        batch: housekeeping().sweep_batch,
+    }));
+}
+
+#[tokio::test]
+async fn a_quotas_sweep_that_fails_does_not_keep_the_other_families_from_being_swept() {
+    let fixture = swept().await;
+    fixture.backend.fail(FailingMethod::Sweep, 5);
+
+    let pass = sweepers(&fixture.backend, shortest()).pass().await;
+
+    assert_eq!(
+        pass.failed,
+        SWEPT.to_vec().into_iter().take(5).collect::<Vec<_>>()
+    );
 }

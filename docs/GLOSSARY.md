@@ -41,6 +41,11 @@ Rules:
 | **Structural validation** | The checks of a parsed cluster config that span fields or sections (required-if rules, uniqueness, cross-references, value ranges), run without I/O; each broken rule is a **violation** reported at its config key, all of them together. |
 | **Config duration** | A whole number of milliseconds written in the Ostrel duration grammar (`250ms`, `30s`, `1h30m`, `7d`), as in config keys, contract options and the duration headers (`ConfigDuration`). |
 | **Op glob** | A pattern over OpIds in config (`groups.overrides[].ops`, `quotas[].ops`) in which `*` matches any run of characters, including `.` and `/`, e.g. `acme.orders.v1.*`. |
+| **Quota** | A limit on the calls of an op that share a key the quota's CEL expression computes for the call: a **rate** (GCRA) or a **concurrency** limit of calls in flight. The cluster's `quotas` that match the op and the op's own all apply; a call that any one refuses is `THROTTLED`. A quota whose key is empty for the call does not apply to it. |
+| **Exact quota** | A quota the Backend enforces atomically inside `admit` (`mode: exact`, the default). |
+| **Local quota** | A quota each node enforces for its **share** with no Backend round trip (`mode: local`): approximate, and held only by the node's memory. |
+| **Share** | What one node of a cluster of N live nodes may admit of a local quota: its rate divided by N, its burst divided by N and rounded down, its concurrency limit divided by N and rounded up; a burst or a concurrency share is never below one, and a rate share has no floor. |
+| **Local ledger** | What a node keeps of its local quotas in memory: per rate key the arrivals of the calls it admitted, per concurrency key the calls holding a slot, and for each call whose admission is not over what it took, so that it can be given back exactly; `LocalLedger` in code. |
 
 ## Participants
 
@@ -140,6 +145,13 @@ Rules:
 | **Stopping** | State of a running attempt that Ostrel has decided to end (deadline, cancel, attempt/progress timeout, collect satisfied): cancel sent; ends when the handler stops or its lease is lost, optionally bounded by `stop_grace`. |
 | **Outcome** | How an attempt, a branch, or a call ended. |
 | **Pre-claim outcome** | The outcome of an attempt no responder claimed — `NO_RESPONDERS` or `OVERLOADED` — decided at dispatch, at queue expiry or at wait expiry. It is the attempt's outcome, which the retry algorithm then decides on. |
+| **Claim grace** | `housekeeping.claim_grace`: the time an unclaimed invocation waits in its queue at least, because advertised credits are approximate; the queue expiry of a dispatch is never earlier than a claim grace from now. |
+| **Headroom** | The time a retry must leave before a call's deadline to run in: a *retry headroom*. |
+| **Continuation** | What a transition that ends an attempt is told to do next, decided by the core's one retry rule: `Final`, `RetryAt`, `Redeliver`, `Stop`, `StopAndRetryAt` (`Next` in code). The Backend applies it only inside its own transition and only where the attempt is still the one it was decided for. |
+| **Dispatch plan** | What a dispatch is of: a unicast call, a Broadcast that has no branch yet, or one branch of a Broadcast that backed off for a retry (`DispatchPlan` in code). |
+| **Wake** | The dispatch of the calls waiting for an op that a node makes when it accepts a registration of the op, through the Backend's listing of calls by op and state; best effort, the `Wait` reaper being the guarantee. |
+| **Stop notice** | The notification on `Node(node_id)` that an attempt held by one of the node's Sessions must stop; the node reads the call and sends the responder a `CancelInvocation` (`StopNotice` in code). |
+| **Call watch** | The notification subscription a party waiting on a call holds on `Call(call_id)`, which wakes its reads before the poll interval (`CallWatch` in code). |
 | **Queue expiry** | When an unclaimed invocation leaves its queue (`queue_expires_at`), after which its attempt ends with a pre-claim outcome, unless the call's deadline has passed first. |
 | **Wait expiry** | When a waiting call stops waiting for a responder (`wait_until`), after which its attempt ends `NO_RESPONDERS`, unless the call's deadline has passed first. Its `Wait` expiry entry is due at the end of the wait, or earlier at a re-check that makes a reaper look at the call again. |
 | **Executed** | Whether a handler ran: `NO`, `YES`, `UNKNOWN`. |
@@ -196,7 +208,8 @@ Rules:
 | **Sanitized detail** | A human-readable string from a responder as a caller may see it: control characters removed, then cut to 1 KiB at a character boundary, so no stack trace survives. |
 | **Expiry entry** | A record in the backend's claimable expiry index that must cause an action when its time passes; one per `ExpiryKind`. |
 | **Reaper** | Node task that claims due expiry entries of one kind and performs the resulting transition (active expiry). |
-| **Claim ttl** | How long a claimed expiry entry stays hidden from every other reaper (the visibility timeout of the expiry index); an entry whose reaper died comes due again when it passes. |
+| **Claim ttl** | How long a claimed expiry entry stays hidden from every other reaper (the visibility timeout of the expiry index); an entry whose reaper died comes due again when it passes. Prose also calls it the *claim hold*. |
+| **Pass** | One round of a reaper (its claim answered and every entry it claimed handled or left for its claim ttl, whether or not an entry was due) or of a sweeper (its sweep answered); counted per kind by `ostrel_reaper_passes_total` and `ostrel_sweeper_passes_total`. |
 | **Node lease** | Time-bounded liveness of a node, renewed by its own `node_heartbeat` and given up by `node_leave`; its `NodeLease` expiry entry is what makes a node that stopped heartbeating count as dead. |
 | **Stored result** | What a completed call keeps for attachments until `result_retention` has passed since it completed: its final outcome, with the response of an `OK`; `StoredResult` in code, read with `result`. |
 | **Sweeper** | Node task that deletes records past their `expires_at` (passive expiry; an optimization, never needed for correctness). |

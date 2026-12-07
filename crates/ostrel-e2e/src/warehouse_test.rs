@@ -11,7 +11,17 @@ fn every_behaviour_reads_back_from_the_order_id_that_scripts_it() {
         Behaviour::Hang,
         Behaviour::AfterCancelled("after".to_owned()),
         Behaviour::Gate("first".to_owned()),
+        Behaviour::AfterCancelledOnFirstAttempt("held".to_owned()),
         Behaviour::Panic("secret-marker".to_owned()),
+        Behaviour::PanicOnFirstAttempt("first-marker".to_owned()),
+        Behaviour::PanicAfterGate {
+            gate: "held".to_owned(),
+            marker: "late-marker".to_owned(),
+        },
+        Behaviour::ReportsProgress {
+            report: "report".to_owned(),
+            finish: "finish".to_owned(),
+        },
         Behaviour::DeclaredError,
         Behaviour::UndeclaredError,
         Behaviour::UndecodableReply,
@@ -104,4 +114,88 @@ fn a_parcel_that_scripts_a_failure_is_answered_with_an_error_the_handler_cannot_
 #[test]
 fn the_label_of_a_parcel_names_it() {
     assert_eq!(label_number("p-1"), "LBL-p-1");
+}
+
+#[test]
+fn a_handler_scripted_to_panic_on_its_first_attempt_panics_on_that_attempt_only() {
+    let behaviour = Behaviour::PanicOnFirstAttempt("m".to_owned());
+
+    assert_eq!(
+        [1, 2, 3].map(|attempt| behaviour.panics_on_attempt(attempt)),
+        [true, false, false]
+    );
+}
+
+#[test]
+fn a_handler_scripted_to_panic_panics_on_every_attempt() {
+    let behaviour = Behaviour::Panic("m".to_owned());
+
+    assert_eq!(
+        [1, 2, 3].map(|attempt| behaviour.panics_on_attempt(attempt)),
+        [true, true, true]
+    );
+}
+
+#[test]
+fn a_handler_scripted_to_answer_panics_on_no_attempt() {
+    assert!(!Behaviour::Answer.panics_on_attempt(1));
+}
+
+#[test]
+fn the_marker_of_a_panic_on_the_first_attempt_is_kept_whole() {
+    assert_eq!(
+        Behaviour::of("panic-first:a:b:c"),
+        Behaviour::PanicOnFirstAttempt("a".to_owned())
+    );
+}
+
+#[test]
+fn a_handler_scripted_to_wait_for_the_cancel_of_its_first_attempt_does_so_on_that_attempt_only() {
+    let behaviour = Behaviour::AfterCancelledOnFirstAttempt("g".to_owned());
+
+    assert_eq!(
+        [1, 2, 3].map(|attempt| behaviour.waits_for_cancel_on_attempt(attempt)),
+        [true, false, false]
+    );
+    assert!(!Behaviour::Answer.waits_for_cancel_on_attempt(1));
+    assert!(Behaviour::AfterCancelled("g".to_owned()).waits_for_cancel_on_attempt(2));
+}
+
+#[test]
+fn the_gate_of_a_wait_for_the_cancel_of_the_first_attempt_is_kept_whole() {
+    assert_eq!(
+        Behaviour::of("after-cancelled-first:a:b:c"),
+        Behaviour::AfterCancelledOnFirstAttempt("a".to_owned())
+    );
+}
+
+#[test]
+fn an_id_that_scripts_groups_scripts_each_for_the_group_it_names() {
+    let id = Behaviour::by_group(
+        "t-1",
+        &[
+            ("north", &Behaviour::Hang),
+            ("south", &Behaviour::Panic("boom".to_owned())),
+        ],
+    );
+
+    assert_eq!(
+        [
+            Behaviour::of_group(&id, "north"),
+            Behaviour::of_group(&id, "south"),
+            Behaviour::of_group(&id, "east"),
+        ],
+        [
+            Behaviour::Hang,
+            Behaviour::Panic("boom".to_owned()),
+            Behaviour::Answer
+        ]
+    );
+}
+
+#[test]
+fn an_id_that_names_no_group_scripts_every_group_alike() {
+    let id = Behaviour::Hang.order_id("t-1");
+
+    assert_eq!(Behaviour::of_group(&id, "north"), Behaviour::Hang);
 }

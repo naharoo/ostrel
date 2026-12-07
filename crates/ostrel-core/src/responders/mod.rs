@@ -8,6 +8,7 @@
 pub mod completion;
 pub mod credits;
 pub mod detail;
+pub mod heartbeat;
 pub mod registration;
 pub mod responder_contract;
 pub mod result;
@@ -23,13 +24,16 @@ use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 use ostrel_backend::types::{AttemptProgress, Registration, expires_at};
-use ostrel_config::{CapsConfig, QuotaConfig, RespondersConfig};
+use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
+use ostrel_proto::ostrel::gateway::v1::Progress;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
+use tokio::sync::mpsc;
 
 pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
 pub use self::credits::{Granted, SessionRegistrations, UnknownRegistration};
+pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::registration::{
     AcceptedRegistration, RegisterRefused, RegistrationRequest, RegistrationRules,
     accept_registration,
@@ -39,6 +43,7 @@ pub use self::result::ReportedResult;
 pub use self::serve_rule::{ServeDenied, authorize_serve};
 pub use self::session_token::{SessionToken, Unauthenticated};
 pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
+use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
@@ -124,6 +129,24 @@ pub struct Resumed {
     pub attempts: Vec<(AttemptRef, AttemptState)>,
 }
 
+/// How many registrations' wake requests wait for the loop that serves them before further ones are left to the
+/// `Wait` reaper.
+const WAKE_QUEUE_LEN: usize = 64;
+
+/// What a registration asks the wake loop of its node: to dispatch the calls waiting for these ops.
+#[derive(Debug, Clone)]
+pub struct WakeRequests(mpsc::Sender<Vec<OpId>>);
+
+/// The wake requests of the registrations a node accepted, which one loop serves beside the Sessions.
+#[derive(Debug)]
+pub struct WakeQueue(mpsc::Receiver<Vec<OpId>>);
+
+/// The two ends of a node's wake requests.
+pub fn wake_channel() -> (WakeRequests, WakeQueue) {
+    let (requests, queue) = mpsc::channel(WAKE_QUEUE_LEN);
+    (WakeRequests(requests), WakeQueue(queue))
+}
+
 /// The responder use cases of one node. It keeps no Session state: every use case takes the Session's
 /// instance and the registrations it holds.
 pub struct ResponderSessions<'a> {
@@ -135,8 +158,13 @@ pub struct ResponderSessions<'a> {
     authz_defaults: &'a AuthzDefaultRules,
     responders: RespondersConfig,
     caps: CapsConfig,
-    cluster_quotas: Vec<QuotaConfig>,
     node_id: NodeId,
+    waking: Option<Waking>,
+}
+
+struct Waking {
+    housekeeping: HousekeepingConfig,
+    requests: WakeRequests,
 }
 
 impl<'a> ResponderSessions<'a> {
@@ -153,7 +181,6 @@ impl<'a> ResponderSessions<'a> {
         authz_defaults: &'a AuthzDefaultRules,
         responders: &RespondersConfig,
         caps: &CapsConfig,
-        cluster_quotas: &[QuotaConfig],
         node_id: NodeId,
     ) -> Self {
         Self {
@@ -165,8 +192,41 @@ impl<'a> ResponderSessions<'a> {
             authz_defaults,
             responders: responders.clone(),
             caps: caps.clone(),
-            cluster_quotas: cluster_quotas.to_vec(),
             node_id,
+            waking: None,
+        }
+    }
+
+    /// A registration this node accepts dispatches the calls waiting for the responders of its ops at once,
+    /// where otherwise their `Wait` reaper does within a recheck interval.
+    #[must_use]
+    pub fn waking_waiting_calls(
+        mut self,
+        housekeeping: &HousekeepingConfig,
+        requests: WakeRequests,
+    ) -> Self {
+        self.waking = Some(Waking {
+            housekeeping: housekeeping.clone(),
+            requests,
+        });
+        self
+    }
+
+    /// Serves the wake requests that wait in `queue` now, and answers how many it served.
+    #[cfg(test)]
+    pub(crate) async fn serve_queued_wakes(&self, queue: &mut WakeQueue) -> usize {
+        let mut served = 0;
+        while let Ok(ops) = queue.0.try_recv() {
+            self.wake_waiting_calls(&ops).await;
+            served += 1;
+        }
+        served
+    }
+
+    /// Serves the wake requests of `queue` one after the other, for as long as a registration can ask.
+    pub async fn serve_wakes(&self, mut queue: WakeQueue) {
+        while let Some(ops) = queue.0.recv().await {
+            self.wake_waiting_calls(&ops).await;
         }
     }
 
@@ -208,8 +268,19 @@ impl<'a> ResponderSessions<'a> {
                 lease_ttl: self.lease_ttl(),
             })
             .await
-            .map_err(RegisterError::Backend)?;
+            .map_err(|error| match error {
+                BackendError::Conflict { .. } => {
+                    RegisterError::Refused(RegisterRefused::RegIdTaken {
+                        reg_id: accepted.reg_id,
+                    })
+                }
+                other @ (BackendError::NotExecuted { .. }
+                | BackendError::Ambiguous { .. }
+                | BackendError::Invalid { .. }
+                | BackendError::Internal { .. }) => RegisterError::Backend(other),
+            })?;
         held.hold(accepted.reg_id, accepted.capacity);
+        self.ask_for_a_wake(&accepted.ops);
         Ok(Registered {
             reg_id: accepted.reg_id,
             group: accepted.group,
@@ -217,6 +288,36 @@ impl<'a> ResponderSessions<'a> {
             capacity: accepted.capacity,
             lease_expires_at,
         })
+    }
+
+    /// Asks the node's wake loop to dispatch the calls waiting for `ops`, and goes on at once: the registration
+    /// is answered and the Session's heartbeats, results and claims are served while the calls are looked for. A
+    /// request that finds the queue full is dropped, and the `Wait` reaper ends the waits it would have.
+    fn ask_for_a_wake(&self, ops: &[OpId]) {
+        let Some(waking) = &self.waking else {
+            return;
+        };
+        if let Err(error) = waking.requests.0.try_send(ops.to_vec()) {
+            tracing::warn!(%error, "the calls waiting for a registered op were not asked to be dispatched; their reaper does");
+        }
+    }
+
+    /// Dispatches the calls waiting for `ops`. A call it fails to dispatch stays waiting for the `Wait` reaper.
+    async fn wake_waiting_calls(&self, ops: &[OpId]) {
+        let Some(waking) = &self.waking else {
+            return;
+        };
+        let dispatcher = Dispatcher::new(
+            self.backend,
+            self.clock,
+            &waking.housekeeping,
+            GroupDraw::UNIFORM,
+        );
+        for op in ops {
+            if let Err(error) = dispatcher.dispatch_waiting(op).await {
+                tracing::warn!(%op, %error, "the calls waiting for a registered op were not dispatched; their reaper does");
+            }
+        }
     }
 
     /// Re-binds a reconnecting responder: every registration it names goes to this Session and node, and so
@@ -286,25 +387,44 @@ impl<'a> ResponderSessions<'a> {
         Ok(leases)
     }
 
-    /// Renews the attempt leases of the attempts a heartbeat or a resume reports, re-homing each to this
-    /// Session and node. An attempt reported `Gone` has ended and frees the capacity it held.
+    /// Renews the attempt leases of the attempts a resume reports, re-homing each to this Session and node.
     pub async fn rebind_attempts(
         &self,
         instance: &ResponderInstance,
         held: &mut SessionRegistrations,
         attempts: &[AttemptRef],
     ) -> Result<Vec<(AttemptRef, AttemptState)>, BackendError> {
-        if attempts.is_empty() {
+        let reported: Vec<AttemptHeartbeat> = attempts
+            .iter()
+            .map(|attempt| AttemptHeartbeat {
+                attempt: attempt.clone(),
+                progress: None,
+            })
+            .collect();
+        self.heartbeat_attempts(instance, held, &reported).await
+    }
+
+    /// Renews the attempt leases of the attempts a heartbeat reports, re-homing each to this Session and node
+    /// and handing the Backend the progress a handler reported, which alone re-arms an attempt's progress
+    /// expiry. An attempt reported `Gone` has ended and frees the capacity it held.
+    pub async fn heartbeat_attempts(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        reported: &[AttemptHeartbeat],
+    ) -> Result<Vec<(AttemptRef, AttemptState)>, BackendError> {
+        if reported.is_empty() {
             return Ok(Vec::new());
         }
-        let entries: Vec<AttemptProgress> = attempts
+        let attempts: Vec<&AttemptRef> = reported.iter().map(|entry| &entry.attempt).collect();
+        let entries: Vec<AttemptProgress> = reported
             .iter()
-            .map(|attempt| AttemptProgress {
-                attempt_ref: attempt.clone(),
+            .map(|entry| AttemptProgress {
+                attempt_ref: entry.attempt.clone(),
                 session_id: instance.session_id.clone(),
                 node_id: self.node_id,
                 lease_ttl: self.lease_ttl(),
-                progress: None,
+                progress: entry.progress.clone().map(Progress::from),
             })
             .collect();
         let states: Vec<(AttemptRef, AttemptState)> = self
@@ -318,9 +438,55 @@ impl<'a> ResponderSessions<'a> {
         for (attempt, state) in &states {
             if matches!(state, AttemptState::Gone) {
                 held.ended(attempt);
+            } else {
+                held.rebind(attempt);
             }
         }
         Ok(states)
+    }
+
+    /// What a Session that holds `attempt` is told after the Backend stopped it: the stop it records, or that
+    /// the attempt ended. `None` when the Session does not hold the attempt, which is read nowhere, when another
+    /// Session has taken the attempt over, and when the Backend finds it running, which a late notice of a stop
+    /// that no longer stands says. Reading the call renews no lease: only the responder's own heartbeat does.
+    pub async fn stopped_attempt(
+        &self,
+        instance: &ResponderInstance,
+        held: &mut SessionRegistrations,
+        attempt: &AttemptRef,
+    ) -> Result<Option<(AttemptRef, AttemptState)>, BackendError> {
+        if !held.holds_attempt(attempt) {
+            return Ok(None);
+        }
+        let record = self.backend.call(&attempt.call_id).await?;
+        let live = record.as_ref().and_then(|record| {
+            record
+                .branches
+                .iter()
+                .find(|branch| branch.branch == attempt.branch)
+                .and_then(|branch| {
+                    branch
+                        .attempts
+                        .iter()
+                        .find(|recorded| recorded.attempt == attempt.attempt)
+                })
+                .filter(|recorded| recorded.outcome.is_none())
+        });
+        let Some(live) = live else {
+            held.ended(attempt);
+            return Ok(Some((attempt.clone(), AttemptState::Gone)));
+        };
+        if live.session_id != instance.session_id {
+            return Ok(None);
+        }
+        Ok(live.stopping.as_ref().map(|stopping| {
+            (
+                attempt.clone(),
+                AttemptState::CancelRequested {
+                    reason: stopping.reason.clone(),
+                },
+            )
+        }))
     }
 
     /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each
@@ -392,7 +558,6 @@ impl<'a> ResponderSessions<'a> {
             authz_defaults: self.authz_defaults,
             responders: &self.responders,
             caps: &self.caps,
-            cluster_quotas: &self.cluster_quotas,
         }
     }
 

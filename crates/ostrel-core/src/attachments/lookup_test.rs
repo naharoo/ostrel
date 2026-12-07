@@ -3,7 +3,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    BranchRecord, CallRecord, CallState, CancelMark, StoredResult, TtlError, UnsupportedFeature,
+    BranchRecord, CallRecord, CallState, CancelMark, DecidedOutcome, StoredResult, TtlError,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, OpId, Ts};
 use ostrel_proto::ostrel::Dispatch;
@@ -45,6 +45,7 @@ fn record(call_id: CallId, state: CallState) -> CallRecord {
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            queued_group: None,
             branch: Branch::Unicast,
             state,
             current_attempt: AttemptNumber::FIRST,
@@ -121,6 +122,7 @@ fn a_call_in_progress_reports_what_a_status_read_shows() {
                 cancel_requested: true,
                 progress: Some(progress),
                 pending_outcome: Some(pending),
+                pending_branches: Vec::new(),
             }
         }
     );
@@ -144,6 +146,7 @@ fn a_call_nobody_cancelled_reports_no_cancel_and_no_decided_outcome() {
                 cancel_requested: false,
                 progress: None,
                 pending_outcome: None,
+                pending_branches: Vec::new(),
             }
         }
     );
@@ -177,27 +180,142 @@ fn a_terminal_call_without_an_outcome_is_a_record_no_node_can_read() {
     assert_eq!(refused, CallRefused::NoFinalOutcome { call_id });
 }
 
-#[test]
-fn a_broadcast_call_is_refused_by_the_name_of_what_it_needs() {
-    let call_id = CallId::generate();
-    let mut broadcast = record(call_id, CallState::Running);
+fn group(name: &str) -> Branch {
+    Branch::Group(name.parse().expect("a group name"))
+}
+
+fn branch_of(name: &str, state: CallState) -> BranchRecord {
+    BranchRecord {
+        branch: group(name),
+        ..record(CallId::generate(), state).branches.remove(0)
+    }
+}
+
+/// A Broadcast of the groups `east` and `north`, in `state`, with a 30 s timeout.
+fn broadcast(call_id: CallId, state: CallState) -> CallRecord {
+    let mut broadcast = record(call_id, state);
     broadcast
         .init
         .policy
         .as_mut()
         .expect("the test record has a policy snapshot")
         .dispatch = Dispatch::Broadcast.into();
+    broadcast.branches = vec![branch_of("east", state), branch_of("north", state)];
+    broadcast
+}
 
-    let refused = Found::of_record(call_id, Some(&broadcast))
-        .expect_err("the core loop waits on unicast calls only");
+fn branch_result(name: &str, code: OutcomeCode, payload: &[u8]) -> BranchResult {
+    BranchResult {
+        group: name.to_owned(),
+        outcome: Some(of_code(code, Executed::Yes)),
+        payload: payload.to_vec(),
+    }
+}
+
+#[test]
+fn a_broadcast_in_progress_is_found_in_progress_with_nothing_decided() {
+    let call_id = CallId::generate();
+
+    let found = Found::of_record(call_id, Some(&broadcast(call_id, CallState::Running)))
+        .expect("a Broadcast is read like a unicast call");
 
     assert_eq!(
-        refused,
-        CallRefused::NotYetSupported {
-            call_id,
-            feature: UnsupportedFeature::Broadcast,
+        found,
+        Found::InProgress {
+            op: op_id(),
+            progress: InProgress {
+                state: CallState::Running,
+                deadline: ts(NOW_MICROS + 30_000_000),
+                timeout: Duration::from_secs(30),
+                cancel_requested: false,
+                progress: None,
+                pending_outcome: None,
+                pending_branches: Vec::new(),
+            },
         }
     );
+}
+
+#[test]
+fn a_broadcast_whose_outcome_is_decided_is_completed_and_carries_the_outcome_and_the_branches() {
+    let call_id = CallId::generate();
+    let mut deciding = broadcast(call_id, CallState::Running);
+    let branches = vec![
+        branch_result("east", OutcomeCode::Ok, b"east"),
+        branch_result("north", OutcomeCode::Cancelled, b""),
+    ];
+    deciding.decided_outcome = Some(DecidedOutcome {
+        outcome: of_code(OutcomeCode::Ok, Executed::Yes),
+        branches: branches.clone(),
+    });
+
+    let found = Found::of_record(call_id, Some(&deciding)).expect("a decided Broadcast reads");
+
+    let Found::InProgress { progress, .. } = found else {
+        panic!("the call is not terminal yet: {found:?}");
+    };
+    assert_eq!(
+        (
+            progress.state,
+            progress.pending_outcome,
+            progress.pending_branches
+        ),
+        (
+            CallState::Completed,
+            Some(of_code(OutcomeCode::Ok, Executed::Yes)),
+            branches
+        ),
+        "a Broadcast whose outcome is decided is finished for whoever asks, though its branches still stop"
+    );
+}
+
+#[test]
+fn a_unicast_call_carries_no_pending_branches() {
+    let call_id = CallId::generate();
+    let mut stopping = record(call_id, CallState::Running);
+    stopping.branches[0].pending_outcome = Some(of_code(OutcomeCode::Cancelled, Executed::Unknown));
+
+    let found = Found::of_record(call_id, Some(&stopping)).expect("a stopping call reads");
+
+    let Found::InProgress { progress, .. } = found else {
+        panic!("the call is not terminal yet: {found:?}");
+    };
+    assert_eq!(
+        (progress.pending_outcome, progress.pending_branches),
+        (
+            Some(of_code(OutcomeCode::Cancelled, Executed::Unknown)),
+            Vec::new()
+        )
+    );
+}
+
+#[test]
+fn a_terminal_broadcast_is_completed_with_its_outcome() {
+    let call_id = CallId::generate();
+    let ended = CallRecord {
+        outcome: Some(of_code(OutcomeCode::Incomplete, Executed::Yes)),
+        ..broadcast(call_id, CallState::Completed)
+    };
+
+    let found = Found::of_record(call_id, Some(&ended)).expect("a terminal Broadcast reads");
+
+    assert_eq!(
+        found,
+        Found::Completed {
+            op: op_id(),
+            outcome: of_code(OutcomeCode::Incomplete, Executed::Yes),
+            cancel_requested: false,
+        }
+    );
+}
+
+#[test]
+fn a_broadcast_with_no_branch_in_the_record_is_read_all_the_same() {
+    let call_id = CallId::generate();
+    let mut undispatched = broadcast(call_id, CallState::Queued);
+    undispatched.branches.clear();
+
+    assert!(Found::of_record(call_id, Some(&undispatched)).is_ok());
 }
 
 #[test]
@@ -278,6 +396,7 @@ fn a_finished_call_delivers_the_outcome_and_the_response_it_kept() {
         Finished {
             outcome,
             response: Bytes::from_static(b"the order"),
+            branches: Vec::new(),
         }
     );
 }
@@ -335,26 +454,31 @@ fn a_stored_result_without_an_outcome_is_a_record_no_node_can_read() {
 }
 
 #[test]
-fn a_stored_result_of_branches_is_refused_by_the_name_of_what_it_needs() {
+fn a_stored_result_of_branches_delivers_them_with_the_outcome_and_no_response() {
     let call_id = CallId::generate();
-    let outcome = of_code(OutcomeCode::Incomplete, Executed::Unknown);
+    let outcome = of_code(OutcomeCode::Incomplete, Executed::Yes);
+    let branches = vec![
+        branch_result("east", OutcomeCode::Ok, b"east"),
+        branch_result("north", OutcomeCode::ResponderFailed, b""),
+    ];
 
-    let refused = Finished::of_stored(
+    let finished = Finished::of_stored(
         call_id,
         &outcome,
         Some(StoredResult {
             outcome: Some(outcome.clone()),
             payload: Vec::new(),
-            branches: vec![BranchResult::default()],
+            branches: branches.clone(),
         }),
     )
-    .expect_err("the core loop waits on unicast calls only");
+    .expect("a kept result of a Broadcast answers the attachment");
 
     assert_eq!(
-        refused,
-        CallRefused::NotYetSupported {
-            call_id,
-            feature: UnsupportedFeature::Broadcast,
+        finished,
+        Finished {
+            outcome,
+            response: Bytes::new(),
+            branches,
         }
     );
 }
@@ -375,26 +499,6 @@ fn a_call_that_is_not_found_is_rejected_without_naming_a_call() {
             ..Outcome::default()
         },
         "a rejection names no call, as no call of the rejected request exists"
-    );
-}
-
-#[test]
-fn an_attachment_a_call_cannot_take_is_rejected_as_unsupported() {
-    let call_id = CallId::generate();
-    let refused = CallRefused::NotYetSupported {
-        call_id,
-        feature: UnsupportedFeature::Broadcast,
-    };
-
-    assert_eq!(
-        refused.outcome(),
-        Outcome {
-            code: OutcomeCode::Rejected.into(),
-            executed: Executed::No.into(),
-            reject_reason: RejectReason::Unsupported.into(),
-            detail: "Broadcast dispatch".to_owned(),
-            ..Outcome::default()
-        }
     );
 }
 

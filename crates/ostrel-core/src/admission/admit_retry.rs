@@ -1,41 +1,135 @@
 //! The admission of a call in the Backend, with the retries the call's budget allows.
 
 use std::collections::hash_map::DefaultHasher;
+use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_backend::Backend;
-use ostrel_backend::types::{Admission, NewCall};
-use ostrel_proto::identifiers::CallId;
+use ostrel_backend::types::{Admission, DedupRecordState, NewCall};
+use ostrel_backend::{Backend, BackendError};
+use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::ostrel::Delivery;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 use tokio::time::Instant;
 
-/// The longest a retry waits before the next try.
-const BACKOFF_BASE: Duration = Duration::from_millis(50);
+use crate::quotas::local::LocalAdmitError;
+use crate::retry_decision::{BackoffDraw, RetryQuery, RetryRule, retry_at};
 
-/// How many times a call may be admitted.
+/// The shortest a retry ever waits, so a node never spins against a Backend that answers at once.
+pub const BACKOFF_FLOOR: Duration = Duration::from_millis(50);
+
+/// The longest a retry waits, whatever the number of tries made.
+pub const BACKOFF_CAP: Duration = Duration::from_secs(2);
+
+/// The least time a try needs to be answered. A wait that would leave less before the deadline is not taken.
+pub const ADMIT_TRY_FLOOR: Duration = Duration::from_millis(100);
+
+/// How many times a call may be admitted when its policy does not retry `UNAVAILABLE`.
 pub const ADMIT_TRIES: NonZeroU32 = match NonZeroU32::new(3) {
     Some(tries) => tries,
     None => NonZeroU32::MIN,
 };
 
-/// How many times a call may be admitted, and how long they may take together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The retry rule of a call, as its admission follows it: how many tries the call's attempts allow, which
+/// failures it retries and how long it waits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdmissionRetry {
+    rule: RetryRule,
+    timeout: Duration,
+    attempt_timeout: Option<Duration>,
+}
+
+impl AdmissionRetry {
+    pub fn new(rule: RetryRule, timeout: Duration, attempt_timeout: Option<Duration>) -> Self {
+        Self {
+            rule,
+            timeout,
+            attempt_timeout,
+        }
+    }
+
+    /// The rule of the call's policy snapshot; none for a call whose policy has no retry a node can apply.
+    pub fn of_snapshot(snapshot: &PolicySnapshot) -> Option<Self> {
+        let rule = RetryRule::of_snapshot(snapshot.retry.as_ref()?).ok()?;
+        Some(Self::new(
+            rule,
+            Duration::from_millis(snapshot.timeout_ms),
+            snapshot.attempt_timeout_ms.map(Duration::from_millis),
+        ))
+    }
+}
+
+/// How many tries a Backend call gets, and the retry rule the call's own retries follow.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AdmitRetryBudget {
     tries: NonZeroU32,
-    within: Duration,
+    retry: Option<AdmissionRetry>,
 }
 
 impl AdmitRetryBudget {
-    pub fn new(tries: NonZeroU32, within: Duration) -> Self {
-        Self { tries, within }
+    pub fn new(tries: NonZeroU32) -> Self {
+        Self { tries, retry: None }
     }
 
-    /// The budget of a Backend whose commands time out after `command_timeout`: three tries within three
-    /// command timeouts.
-    pub fn of_command_timeout(command_timeout: Duration) -> Option<Self> {
-        Some(Self::new(ADMIT_TRIES, command_timeout.checked_mul(3)?))
+    #[must_use]
+    pub fn following(self, retry: Option<AdmissionRetry>) -> Self {
+        Self { retry, ..self }
     }
+
+    /// How long the node waits before retrying an admission that ended with `outcome` after `retries` retries
+    /// and `elapsed` of the `until_deadline` it has, as the call's retry rule decides it; none when the rule
+    /// does not retry it.
+    fn wait(
+        &self,
+        outcome: &Outcome,
+        retries: u32,
+        call_id: &CallId,
+        (elapsed, until_deadline): (Duration, Duration),
+    ) -> Option<Duration> {
+        let retry = self.retry.as_ref()?;
+        let now = Ts::try_from(i64::try_from(elapsed.as_micros()).ok()?).ok()?;
+        let deadline = Ts::try_from(i64::try_from(until_deadline.as_micros()).ok()?).ok()?;
+        let tries = retries.saturating_add(1);
+        let draw = BackoffDraw {
+            below: &|bound| {
+                let mut hasher = DefaultHasher::new();
+                call_id.hash(&mut hasher);
+                tries.hash(&mut hasher);
+                hasher.finish() % bound
+            },
+        };
+        let at = retry_at(
+            &RetryQuery {
+                rule: &retry.rule,
+                delivery: Delivery::AtMostOnce,
+                outcome,
+                retries,
+                now,
+                deadline,
+                timeout: retry.timeout,
+                attempt_timeout: retry.attempt_timeout,
+            },
+            &draw,
+        )?;
+        let wait = Duration::from_micros(u64::try_from(at.unix_micros() - now.unix_micros()).ok()?);
+        Some(wait.max(BACKOFF_FLOOR))
+    }
+}
+
+/// How the Backend answered the admission of a call it accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmitAnswer {
+    /// The call was admitted, now or by an earlier try of the same call id.
+    New,
+    /// The key the call claims is held by `call_id`, by a request equal to this one.
+    Attached {
+        call_id: CallId,
+        record_state: DedupRecordState,
+    },
+    /// The key the call claims is held by `call_id`, by another request.
+    Conflict { call_id: CallId },
 }
 
 /// Why the admission of a call did not succeed.
@@ -45,42 +139,142 @@ pub enum AdmitFailure {
     Unavailable,
     /// A try may have run: the call ends `INTERNAL/BACKEND_AMBIGUOUS`.
     Ambiguous,
+    /// A quota refused the call, and the policy does not retry it or its `retry_after` ends past the deadline.
+    Throttled {
+        quota: String,
+        retry_after: Duration,
+    },
+    /// The Backend rejected the admission as invalid: it never ran, and sending it again changes nothing. What
+    /// the node built contradicts itself, so the detail is for the node's log only.
+    Invalid { detail: String },
+    /// This node cannot enforce its own share of a quota as the policy defines it: the admission never ran.
+    ShareUnenforceable { detail: String },
     /// The Backend answered with something else than this call's admission.
     Contradicted(Admission),
 }
 
-/// Admits the call, retrying with the same `call_id` while the budget allows.
+/// Admits the call, retrying with the same `call_id` while the budget allows. A throttled admission, and an
+/// unavailable Backend, are retried as the call's retry rule retries them: only while it lists them, the
+/// attempts the call may make are not used up and a retry can finish before the deadline, after the op's
+/// backoff and at least the quota's `retry_after`, and never sooner than the backoff floor. Where the rule
+/// does not retry an unavailable Backend, the call still gets the tries of the budget, each after the node's own
+/// backoff, and stops before a wait would leave a try less than [`ADMIT_TRY_FLOOR`] before the deadline.
 pub async fn admit_with_retries(
     backend: &dyn Backend,
     call: &NewCall,
     budget: AdmitRetryBudget,
     until_deadline: Duration,
-) -> Result<(), AdmitFailure> {
-    let window = budget.within.min(until_deadline);
+) -> Result<AdmitAnswer, AdmitFailure> {
+    admit_through(
+        |call| async { backend.admit(call).await.map_err(LocalAdmitError::Backend) },
+        call,
+        budget,
+        until_deadline,
+    )
+    .await
+}
+
+/// [`admit_with_retries`] for an admission that is more than one Backend call: `attempt` is run for every
+/// try, and answers as `Backend::admit` does.
+pub async fn admit_through<F, Attempt>(
+    attempt: F,
+    call: &NewCall,
+    budget: AdmitRetryBudget,
+    until_deadline: Duration,
+) -> Result<AdmitAnswer, AdmitFailure>
+where
+    F: Fn(NewCall) -> Attempt,
+    Attempt: Future<Output = Result<Admission, LocalAdmitError>>,
+{
     let started = Instant::now();
+    let mut tries = 0_u32;
     let mut failed_tries = 0_u32;
     let mut every_try_proved_not_executed = true;
-    while failed_tries < budget.tries.get() {
-        let remaining = window.saturating_sub(started.elapsed());
-        match tokio::time::timeout(remaining, backend.admit(call.clone())).await {
-            Ok(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => return Ok(()),
+    loop {
+        let remaining = until_deadline.saturating_sub(started.elapsed());
+        tries = tries.saturating_add(1);
+        let delay = match tokio::time::timeout(remaining, attempt(call.clone())).await {
+            Ok(Ok(Admission::Admitted { call_id, .. })) if call_id == call.call_id => {
+                return Ok(AdmitAnswer::New);
+            }
+            Ok(Ok(Admission::Attached {
+                call_id,
+                record_state,
+                ..
+            })) if call.dedup.is_some() => {
+                return Ok(AdmitAnswer::Attached {
+                    call_id,
+                    record_state,
+                });
+            }
+            Ok(Ok(Admission::Conflict { call_id, .. })) if call.dedup.is_some() => {
+                return Ok(AdmitAnswer::Conflict { call_id });
+            }
+            Ok(Ok(Admission::Throttled { quota, retry_after })) => {
+                let ended = Outcome {
+                    code: OutcomeCode::Throttled.into(),
+                    retry_after: prost_types::Duration::try_from(retry_after).ok(),
+                    ..Outcome::default()
+                };
+                let Some(wait) = budget.wait(
+                    &ended,
+                    tries - 1,
+                    &call.call_id,
+                    (started.elapsed(), until_deadline),
+                ) else {
+                    return Err(AdmitFailure::Throttled { quota, retry_after });
+                };
+                tracing::debug!(
+                    call_id = %call.call_id,
+                    %quota,
+                    ?wait,
+                    "the admission was throttled; it is tried again"
+                );
+                wait
+            }
             Ok(Ok(admission)) => return Err(AdmitFailure::Contradicted(admission)),
-            Ok(Err(error)) => {
+            Ok(Err(LocalAdmitError::ShareUnenforceable(unenforceable))) => {
+                return Err(AdmitFailure::ShareUnenforceable {
+                    detail: unenforceable.to_string(),
+                });
+            }
+            Ok(Err(LocalAdmitError::Backend(BackendError::Invalid { detail }))) => {
+                return Err(AdmitFailure::Invalid { detail });
+            }
+            Ok(Err(LocalAdmitError::Backend(error))) => {
                 if !error.proves_not_executed() {
                     every_try_proved_not_executed = false;
                 }
                 if !error.is_retryable() {
                     return Err(AdmitFailure::Ambiguous);
                 }
+                failed_tries += 1;
+                let ended = Outcome {
+                    code: OutcomeCode::Unavailable.into(),
+                    ..Outcome::default()
+                };
+                let by_the_rule = budget.wait(
+                    &ended,
+                    tries - 1,
+                    &call.call_id,
+                    (started.elapsed(), until_deadline),
+                );
+                match by_the_rule {
+                    Some(wait) => wait,
+                    None if failed_tries >= budget.tries.get() => break,
+                    None => {
+                        let wait = backoff(&call.call_id, tries);
+                        let left = until_deadline.saturating_sub(started.elapsed());
+                        if !leaves_time_for_a_try(wait, left) {
+                            break;
+                        }
+                        wait
+                    }
+                }
             }
             Err(_no_answer) => return Err(AdmitFailure::Ambiguous),
-        }
-        failed_tries += 1;
-        let remaining = window.saturating_sub(started.elapsed());
-        if remaining.is_zero() || failed_tries >= budget.tries.get() {
-            break;
-        }
-        tokio::time::sleep(backoff(&call.call_id, failed_tries).min(remaining)).await;
+        };
+        tokio::time::sleep(delay).await;
     }
     if every_try_proved_not_executed {
         Err(AdmitFailure::Unavailable)
@@ -89,15 +283,24 @@ pub async fn admit_with_retries(
     }
 }
 
-/// How long the node waits before the next try: full jitter over the backoff of the failed tries, the same
-/// for the same call. The window saturates at `u64::MAX` microseconds and is never zero, so the jitter always
-/// has a modulus to divide by.
-pub fn backoff(call_id: &CallId, failed_tries: u32) -> Duration {
-    let base = BACKOFF_BASE.saturating_mul(2_u32.saturating_pow(failed_tries.max(1) - 1));
-    let micros = u64::try_from(base.as_micros()).unwrap_or(u64::MAX).max(1);
+/// Whether a wait of `wait` leaves, of the `left` time, the least a try needs to be answered.
+fn leaves_time_for_a_try(wait: Duration, left: Duration) -> bool {
+    left.saturating_sub(wait) >= ADMIT_TRY_FLOOR
+}
+
+/// How long the node waits before the try after `tries` tries: bounded exponential backoff whose window
+/// doubles from twice the floor to the cap, half of it fixed and half of it jittered, the same for the same
+/// call and try, so it is never below the floor.
+pub fn backoff(call_id: &CallId, tries: u32) -> Duration {
+    let window = (BACKOFF_FLOOR * 2)
+        .saturating_mul(2_u32.saturating_pow(tries.max(1) - 1))
+        .min(BACKOFF_CAP);
+    let half = window / 2;
+    let jitter_micros = u64::try_from(half.as_micros()).unwrap_or(u64::MAX);
     let mut hasher = DefaultHasher::new();
     call_id.hash(&mut hasher);
-    Duration::from_micros(hasher.finish() % micros)
+    tries.hash(&mut hasher);
+    half + Duration::from_micros(hasher.finish() % jitter_micros.saturating_add(1))
 }
 
 #[cfg(test)]

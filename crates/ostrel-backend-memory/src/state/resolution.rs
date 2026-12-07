@@ -1,6 +1,6 @@
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{Next, NextError, Resolve, ResolveReason, ResolveTarget, Transition};
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use super::State;
@@ -57,7 +57,8 @@ impl From<ResolveError> for BackendError {
 enum Resolution {
     Deadline(CallId),
     FailCall(CallId, Outcome, Next),
-    FailBranch(CallId, Branch, Outcome, Next),
+    FailUnclaimed(CallId, AttemptNumber, Outcome, Next),
+    FailBranch(CallId, Branch, AttemptNumber, Outcome, Next),
     EndAttempt(AttemptRef, AttemptEnd, Next),
     StopAttempt(AttemptRef, AttemptStop),
     ExpireQueued(AttemptRef, Outcome, Next),
@@ -85,11 +86,15 @@ impl State {
             Resolution::FailCall(call_id, outcome, next) => self
                 .calls
                 .get_mut(&call_id, now)
-                .and_then(|stored| stored.fail(None, &outcome, &next, now)),
-            Resolution::FailBranch(call_id, branch, outcome, next) => self
+                .and_then(|stored| stored.fail(&outcome, &next, now)),
+            Resolution::FailUnclaimed(call_id, attempt, outcome, next) => self
                 .calls
                 .get_mut(&call_id, now)
-                .and_then(|stored| stored.fail(Some(&branch), &outcome, &next, now)),
+                .and_then(|stored| stored.fail_unclaimed(attempt, &outcome, &next, now)),
+            Resolution::FailBranch(call_id, branch, attempt, outcome, next) => self
+                .calls
+                .get_mut(&call_id, now)
+                .and_then(|stored| stored.fail_branch(&branch, attempt, &outcome, &next, now)),
             Resolution::EndAttempt(attempt_ref, end, next) => self
                 .calls
                 .get_mut(&attempt_ref.call_id, now)
@@ -114,7 +119,9 @@ impl State {
 fn call_of(target: &ResolveTarget) -> CallId {
     match target {
         ResolveTarget::Attempt(attempt_ref) => attempt_ref.call_id,
-        ResolveTarget::Branch { call_id, .. } | ResolveTarget::Call(call_id) => *call_id,
+        ResolveTarget::Branch { call_id, .. }
+        | ResolveTarget::Call(call_id)
+        | ResolveTarget::Unclaimed { call_id, .. } => *call_id,
     }
 }
 
@@ -124,9 +131,14 @@ fn parse(resolve: &Resolve) -> Result<Resolution, ResolveError> {
     resolve.next.check_range()?;
     let reason = applied_reason(&resolve.reason)?;
     let target = match &resolve.target {
-        ResolveTarget::Branch { call_id, branch } => Target::Branch(*call_id, branch.clone()),
+        ResolveTarget::Branch {
+            call_id,
+            branch,
+            attempt,
+        } => Target::Branch(*call_id, branch.clone(), *attempt),
         ResolveTarget::Attempt(attempt_ref) => Target::Attempt(attempt_ref.clone()),
         ResolveTarget::Call(call_id) => Target::Call(*call_id),
+        ResolveTarget::Unclaimed { call_id, attempt } => Target::Unclaimed(*call_id, *attempt),
     };
     reason.resolution(target, &resolve.next)
 }
@@ -145,8 +157,9 @@ enum Reason {
 
 enum Target {
     Attempt(AttemptRef),
-    Branch(CallId, Branch),
+    Branch(CallId, Branch, AttemptNumber),
     Call(CallId),
+    Unclaimed(CallId, AttemptNumber),
 }
 
 fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
@@ -197,9 +210,13 @@ impl Reason {
                         final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
                         Resolution::FailCall(call_id, outcome, next.clone())
                     }
-                    Target::Branch(call_id, branch) => {
+                    Target::Unclaimed(call_id, attempt) => {
                         final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
-                        Resolution::FailBranch(call_id, branch, outcome, next.clone())
+                        Resolution::FailUnclaimed(call_id, attempt, outcome, next.clone())
+                    }
+                    Target::Branch(call_id, branch, attempt) => {
+                        final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
+                        Resolution::FailBranch(call_id, branch, attempt, outcome, next.clone())
                     }
                     Target::Attempt(attempt_ref) => {
                         ending(next).ok_or_else(|| wrong_next(ENDING))?;
@@ -253,16 +270,17 @@ impl Reason {
                 final_or_retry(next).ok_or_else(|| wrong_next(FINAL_OR_RETRY))?;
                 Ok(Resolution::ExpireWait(call_id, next.clone()))
             }
-            (Self::Deadline | Self::WaitExpired, Target::Attempt(_) | Target::Branch(..)) => {
-                Err(wrong_target(A_CALL))
-            }
+            (
+                Self::Deadline | Self::WaitExpired,
+                Target::Attempt(_) | Target::Branch(..) | Target::Unclaimed(..),
+            ) => Err(wrong_target(A_CALL)),
             (
                 Self::AttemptLost
                 | Self::StopGraceExpired
                 | Self::AttemptTimedOut
                 | Self::ProgressMissed
                 | Self::QueueExpired(_),
-                Target::Call(_) | Target::Branch(..),
+                Target::Call(_) | Target::Branch(..) | Target::Unclaimed(..),
             ) => Err(wrong_target(AN_ATTEMPT)),
         }
     }

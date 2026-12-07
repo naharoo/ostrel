@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use ostrel_auth::client::{ClientSecret, ClientSecretHash};
 use ostrel_config::{ByteSize, CelExpression, ClusterConfig, ConfigDuration};
+use ostrel_proto::ostrel::Jitter;
 
 use super::*;
 use crate::node_config::{CLIENT_ID, CLIENT_SECRET, CLIENT_SECRET_HASH, Extra, NodeConfig, Timing};
@@ -592,4 +593,441 @@ fn an_interval_of_zero_is_refused() {
 #[test]
 fn a_cluster_reads_redis_time_unless_the_options_ask_for_a_manual_clock() {
     assert!(!ConfigOptions::default().manual_clock);
+}
+
+#[test]
+fn the_size_a_result_may_have_to_be_cached_is_the_op_policy_default_of_the_config() {
+    let options = ConfigOptions {
+        max_cached_result_bytes: Some(1),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(
+        policy.idempotency.max_cached_result_bytes,
+        Some(ByteSize::from_bytes(1))
+    );
+}
+
+#[test]
+fn no_cached_result_size_leaves_the_policy_default_of_the_config() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.idempotency.max_cached_result_bytes, None);
+}
+
+#[test]
+fn the_dedup_scope_a_scenario_names_is_the_op_policy_default_of_the_config() {
+    let options = ConfigOptions {
+        idempotency_scope: Some("\"shared\"".to_owned()),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(
+        policy.idempotency.scope,
+        Some(CelExpression::new("\"shared\""))
+    );
+    assert_eq!(policy.idempotency.max_cached_result_bytes, None);
+}
+
+#[test]
+fn a_dedup_scope_and_a_cached_result_size_share_the_idempotency_default() {
+    let options = ConfigOptions {
+        idempotency_scope: Some("client.id".to_owned()),
+        max_cached_result_bytes: Some(7),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(
+        policy.idempotency.scope,
+        Some(CelExpression::new("client.id"))
+    );
+    assert_eq!(
+        policy.idempotency.max_cached_result_bytes,
+        Some(ByteSize::from_bytes(7))
+    );
+}
+
+#[test]
+fn no_dedup_scope_leaves_the_policy_default_of_the_config() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.idempotency.scope, None);
+}
+
+#[test]
+fn a_cached_result_size_of_zero_is_refused() {
+    let options = ConfigOptions {
+        max_cached_result_bytes: Some(0),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroLimit {
+            limit: "max_cached_result_bytes"
+        })
+    );
+}
+
+fn retrying() -> RetrySpec {
+    RetrySpec {
+        max_attempts: 4,
+        initial: Duration::from_secs(10),
+        multiplier: 2,
+        max: Duration::from_mins(1),
+        jitter: Jitter::Equal,
+        max_redeliveries: Some(1),
+        prefer_different_responder: Some(true),
+    }
+}
+
+#[test]
+fn the_wait_a_scenario_sets_is_the_op_policy_default_of_the_config() {
+    let unset = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+    let options = ConfigOptions {
+        wait_for_responder: Some(Duration::from_mins(10)),
+        ..ConfigOptions::default()
+    };
+
+    let set = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(unset.wait_for_responder, None);
+    assert_eq!(set.wait_for_responder, Some(ConfigDuration::from_secs(600)));
+}
+
+#[test]
+fn the_group_limit_a_scenario_sets_is_the_op_policy_default_of_the_config() {
+    let unset = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+    let options = ConfigOptions {
+        group_max_in_flight: Some(1),
+        ..ConfigOptions::default()
+    };
+
+    let set = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(unset.group_max_in_flight, None);
+    assert_eq!(set.group_max_in_flight, Some(1));
+}
+
+#[test]
+fn a_group_limit_of_zero_makes_no_cluster() {
+    let options = ConfigOptions {
+        group_max_in_flight: Some(0),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroGroupLimit)
+    );
+}
+
+#[test]
+fn a_cluster_with_no_retry_sets_none_of_its_policy_fields() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.retry.max_attempts, None);
+    assert_eq!(policy.max_redeliveries, None);
+}
+
+#[test]
+fn the_retry_a_scenario_sets_is_the_op_policy_default_of_the_config() {
+    let options = ConfigOptions {
+        retry: Some(retrying()),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.retry.max_attempts, Some(4));
+    assert_eq!(
+        policy.retry.backoff.initial,
+        Some(ConfigDuration::from_secs(10))
+    );
+    assert_eq!(policy.retry.backoff.multiplier, Some(2.0));
+    assert_eq!(
+        policy.retry.backoff.max,
+        Some(ConfigDuration::from_secs(60))
+    );
+    assert_eq!(policy.retry.backoff.jitter, Some(Jitter::Equal));
+    assert_eq!(policy.retry.prefer_different_responder, Some(true));
+    assert_eq!(policy.max_redeliveries, Some(1));
+}
+
+#[test]
+fn a_retry_names_no_retry_on_so_that_the_ops_of_a_probe_are_never_retried() {
+    let options = ConfigOptions {
+        retry: Some(retrying()),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.retry.retry_on, Vec::new());
+}
+
+#[test]
+fn a_retry_that_leaves_the_optional_fields_unset_leaves_them_to_the_config() {
+    let options = ConfigOptions {
+        retry: Some(RetrySpec {
+            max_redeliveries: None,
+            prefer_different_responder: None,
+            ..retrying()
+        }),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.max_redeliveries, None);
+    assert_eq!(policy.retry.prefer_different_responder, None);
+}
+
+#[test]
+fn a_retry_beside_the_other_defaults_keeps_them() {
+    let options = ConfigOptions {
+        retry: Some(retrying()),
+        op_timeout: Some(Duration::from_mins(31)),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.timeout, Some(ConfigDuration::from_secs(31 * 60)));
+    assert_eq!(policy.retry.max_attempts, Some(4));
+}
+
+#[test]
+fn a_valid_retry_is_accepted() {
+    let options = ConfigOptions {
+        retry: Some(retrying()),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(options.validate(&Timing::default()), Ok(()));
+}
+
+#[test]
+fn a_retry_with_no_attempt_is_refused() {
+    let options = ConfigOptions {
+        retry: Some(RetrySpec {
+            max_attempts: 0,
+            ..retrying()
+        }),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::RetryWithoutAttempts)
+    );
+}
+
+#[test]
+fn a_backoff_that_starts_at_no_time_at_all_is_refused() {
+    let options = ConfigOptions {
+        retry: Some(RetrySpec {
+            initial: Duration::ZERO,
+            ..retrying()
+        }),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroInterval {
+            name: "retry_backoff_initial"
+        })
+    );
+}
+
+#[test]
+fn a_backoff_multiplier_below_one_is_refused() {
+    let options = ConfigOptions {
+        retry: Some(RetrySpec {
+            multiplier: 0,
+            ..retrying()
+        }),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::BackoffMultiplierBelowOne)
+    );
+}
+
+#[test]
+fn a_backoff_that_ends_before_it_starts_is_refused() {
+    let options = ConfigOptions {
+        retry: Some(RetrySpec {
+            max: Duration::from_secs(5),
+            ..retrying()
+        }),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::BackoffEndsBeforeItStarts {
+            initial: Duration::from_secs(10),
+            max: Duration::from_secs(5)
+        })
+    );
+}
+
+#[test]
+fn the_attempt_timeout_a_scenario_sets_is_the_op_policy_default_attempt_timeout() {
+    let options = ConfigOptions {
+        attempt_timeout: Some(Duration::from_mins(2)),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.attempt_timeout, Some(ConfigDuration::from_secs(120)));
+}
+
+#[test]
+fn no_attempt_timeout_leaves_the_policy_default_of_the_config() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.attempt_timeout, None);
+}
+
+#[test]
+fn an_attempt_timeout_beside_a_retry_keeps_both() {
+    let options = ConfigOptions {
+        attempt_timeout: Some(Duration::from_mins(2)),
+        retry: Some(retrying()),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(policy.attempt_timeout, Some(ConfigDuration::from_secs(120)));
+    assert_eq!(policy.retry.max_attempts, Some(4));
+}
+
+#[test]
+fn an_attempt_timeout_that_is_no_time_at_all_is_refused() {
+    let options = ConfigOptions {
+        attempt_timeout: Some(Duration::ZERO),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroInterval {
+            name: "attempt_timeout"
+        })
+    );
+}
+
+#[test]
+fn a_cluster_that_retries_throttled_calls_names_it_in_the_op_policy_default() {
+    let unset = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+    let options = ConfigOptions {
+        retry_throttled: true,
+        ..ConfigOptions::default()
+    };
+
+    let set = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(unset.retry.retry_on, Vec::new());
+    assert_eq!(
+        set.retry.retry_on,
+        vec![ostrel_proto::ostrel::RetryOn::Throttled]
+    );
+    assert_eq!(set.retry.max_attempts, Some(10));
+}
+
+#[test]
+fn a_cluster_cannot_retry_throttled_calls_beside_a_retry_of_its_own() {
+    let options = ConfigOptions {
+        retry: Some(retrying()),
+        retry_throttled: true,
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::RetryThrottledBesideARetry)
+    );
+}
+
+#[test]
+fn the_progress_interval_a_scenario_sets_is_the_op_policy_default_progress_interval() {
+    let options = ConfigOptions {
+        progress_interval: Some(Duration::from_mins(1)),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(
+        policy.progress_interval,
+        Some(ConfigDuration::from_secs(60))
+    );
+}
+
+#[test]
+fn no_progress_interval_leaves_the_policy_default_of_the_config() {
+    let policy = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+
+    assert_eq!(policy.progress_interval, None);
+}
+
+#[test]
+fn a_progress_interval_beside_an_attempt_timeout_keeps_both() {
+    let options = ConfigOptions {
+        progress_interval: Some(Duration::from_mins(1)),
+        attempt_timeout: Some(Duration::from_mins(2)),
+        ..ConfigOptions::default()
+    };
+
+    let policy = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(
+        policy.progress_interval,
+        Some(ConfigDuration::from_secs(60))
+    );
+    assert_eq!(policy.attempt_timeout, Some(ConfigDuration::from_secs(120)));
+}
+
+#[test]
+fn a_progress_interval_that_is_no_time_at_all_is_refused() {
+    let options = ConfigOptions {
+        progress_interval: Some(Duration::ZERO),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        options.validate(&Timing::default()),
+        Err(OptionsError::ZeroInterval {
+            name: "progress_interval"
+        })
+    );
 }

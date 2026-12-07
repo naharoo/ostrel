@@ -47,12 +47,12 @@ async fn a_finished_call_is_read_and_attached_to_until_its_retention_has_passed_
     handle.result().await;
     let raw = cluster.raw_client(1).await?;
 
-    cluster.advance_clock(Duration::from_mins(14))?;
+    cluster.advance_clock(Duration::from_mins(14)).await?;
     let retained = recorded(&cluster, 1, call_id).await?;
     let mut attaching = raw.attach();
     attaching.send(attach_header_frame(call_id)).await?;
     let attached = final_of(&mut attaching).await?;
-    cluster.advance_clock(Duration::from_mins(2))?;
+    cluster.advance_clock(Duration::from_mins(2)).await?;
     let swept = until("the record swept", Duration::from_secs(20), || async {
         let read = raw
             .get_call(GetCallRequest {

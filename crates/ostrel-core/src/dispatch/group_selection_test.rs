@@ -1,9 +1,10 @@
-use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 
+use ostrel_backend::types::GroupLimits;
 use ostrel_proto::identifiers::{GroupName, GroupNameError};
 use ostrel_proto::ostrel::group_selection::Mode;
-use ostrel_proto::ostrel::internal::v1::policy_snapshot;
+use ostrel_proto::ostrel::internal::v1::policy_snapshot::{self, GroupLimits as WireGroupLimits};
 
 use super::*;
 
@@ -12,6 +13,7 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
         group: name.parse().expect("the test group name is valid"),
         live_registrations,
         advertised_credits,
+        running_attempts: 0,
     }
 }
 
@@ -39,15 +41,219 @@ fn names(candidates: &[&GroupInfo]) -> Vec<String> {
 fn selected(selection: &GroupSelection, members: &[GroupInfo], index: usize) -> Option<String> {
     let draw = move |_bound: NonZeroUsize| index;
     selection
-        .select(members, &GroupDraw { below: &draw })
+        .select(
+            members,
+            &GroupLimits::default(),
+            &GroupDraw { below: &draw },
+        )
         .map(|info| info.group.to_string())
+}
+
+fn running(name: &str, advertised_credits: u64, running_attempts: u64) -> GroupInfo {
+    GroupInfo {
+        running_attempts,
+        ..group(name, 1, advertised_credits)
+    }
+}
+
+fn limits(default_limit: Option<u32>, per_group: &[(&str, u32)]) -> GroupLimits {
+    GroupLimits::parse(Some(&WireGroupLimits {
+        default_limit,
+        per_group: per_group
+            .iter()
+            .map(|(name, limit)| ((*name).to_owned(), *limit))
+            .collect(),
+    }))
+    .expect("the test limits are valid")
+}
+
+fn selected_under(
+    selection: &GroupSelection,
+    members: &[GroupInfo],
+    limits: &GroupLimits,
+    index: usize,
+) -> Option<String> {
+    let draw = move |_bound: NonZeroUsize| index;
+    selection
+        .select(members, limits, &GroupDraw { below: &draw })
+        .map(|info| info.group.to_string())
+}
+
+#[test]
+fn preferred_falls_to_the_next_group_when_the_first_is_at_its_limit() {
+    let members = [running("a", 5, 2), running("b", 5, 0)];
+
+    let chosen = selected_under(&preferred(&["a", "b"]), &members, &limits(Some(2), &[]), 0);
+
+    assert_eq!(chosen, Some("b".to_owned()));
+}
+
+#[test]
+fn a_group_one_under_its_limit_still_has_room() {
+    let members = [running("a", 5, 1), running("b", 5, 0)];
+
+    let chosen = selected_under(&preferred(&["a", "b"]), &members, &limits(Some(2), &[]), 0);
+
+    assert_eq!(chosen, Some("a".to_owned()));
+}
+
+#[test]
+fn a_group_past_its_limit_by_a_stale_count_has_no_room() {
+    let members = [running("a", 5, 3), running("b", 5, 0)];
+
+    let chosen = selected_under(&preferred(&["a", "b"]), &members, &limits(Some(2), &[]), 0);
+
+    assert_eq!(chosen, Some("b".to_owned()));
+}
+
+#[test]
+fn any_never_draws_a_group_at_its_limit_while_another_has_room() {
+    let members = [running("a", 5, 2), running("b", 5, 1), running("c", 5, 2)];
+
+    let draws: Vec<Option<String>> = (0..4)
+        .map(|index| selected_under(&GroupSelection::Any, &members, &limits(Some(2), &[]), index))
+        .collect();
+
+    assert_eq!(draws, vec![Some("b".to_owned()); 4]);
+}
+
+#[test]
+fn every_group_at_its_limit_is_a_candidate_as_it_is_without_credits() {
+    let members = [running("a", 5, 2), running("b", 5, 2)];
+    let limits = limits(Some(2), &[]);
+
+    assert_eq!(
+        names(&GroupSelection::Any.candidates(&members, &limits)),
+        vec!["a", "b"]
+    );
+    assert_eq!(
+        selected_under(&preferred(&["b", "a"]), &members, &limits, 0),
+        Some("b".to_owned())
+    );
+}
+
+#[test]
+fn a_group_at_its_limit_that_advertises_credit_outranks_a_group_with_room_and_no_credit() {
+    let members = [running("a", 5, 2), running("b", 0, 0)];
+
+    for selection in [
+        GroupSelection::Any,
+        preferred(&["b", "a"]),
+        preferred(&["a", "b"]),
+    ] {
+        let candidates = selection.candidates(&members, &limits(Some(2), &[]));
+
+        assert_eq!(names(&candidates), vec!["a"], "{selection:?}");
+    }
+}
+
+#[test]
+fn any_draws_only_among_the_groups_that_advertise_credit_when_none_has_room() {
+    let members = [running("a", 5, 2), running("b", 0, 0), running("c", 1, 2)];
+
+    let draws: Vec<Option<String>> = (0..4)
+        .map(|index| selected_under(&GroupSelection::Any, &members, &limits(Some(2), &[]), index))
+        .collect();
+
+    assert_eq!(
+        draws,
+        vec![
+            Some("a".to_owned()),
+            Some("c".to_owned()),
+            Some("a".to_owned()),
+            Some("c".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn preferred_takes_the_first_group_that_advertises_credit_when_none_has_room() {
+    let members = [running("a", 0, 2), running("b", 3, 2), running("c", 5, 2)];
+
+    assert_eq!(
+        selected_under(
+            &preferred(&["a", "b", "c"]),
+            &members,
+            &limits(Some(2), &[]),
+            0
+        ),
+        Some("b".to_owned())
+    );
+}
+
+#[test]
+fn every_group_without_credit_is_a_candidate_whether_or_not_it_has_room() {
+    let members = [running("a", 0, 2), running("b", 0, 0)];
+
+    for selection in [GroupSelection::Any, preferred(&["a", "b"])] {
+        let candidates = selection.candidates(&members, &limits(Some(2), &[]));
+
+        assert_eq!(names(&candidates), vec!["a", "b"], "{selection:?}");
+    }
+}
+
+#[test]
+fn a_group_with_credit_and_room_still_outranks_one_with_credit_at_its_limit() {
+    let members = [running("a", 5, 2), running("b", 1, 1)];
+
+    let candidates = preferred(&["a", "b"]).candidates(&members, &limits(Some(2), &[]));
+
+    assert_eq!(names(&candidates), vec!["b"]);
+}
+
+#[test]
+fn targeted_ignores_credit_and_room_of_other_groups() {
+    let members = [running("a", 0, 2), running("b", 5, 0)];
+
+    assert_eq!(
+        selected_under(&targeted("a"), &members, &limits(Some(2), &[]), 0),
+        Some("a".to_owned())
+    );
+}
+
+#[test]
+fn a_group_with_room_but_no_credits_is_passed_over_for_one_with_both() {
+    let members = [running("a", 0, 0), running("b", 5, 1)];
+
+    let candidates = GroupSelection::Any.candidates(&members, &limits(Some(2), &[]));
+
+    assert_eq!(names(&candidates), vec!["b"]);
+}
+
+#[test]
+fn a_groups_own_limit_replaces_the_default() {
+    let members = [running("a", 5, 2), running("b", 5, 1)];
+    let limits = limits(Some(1), &[("a", 3)]);
+
+    let candidates = GroupSelection::Any.candidates(&members, &limits);
+
+    assert_eq!(names(&candidates), vec!["a"]);
+}
+
+#[test]
+fn a_group_without_a_limit_never_lacks_room() {
+    let members = [running("a", 5, 1_000), running("b", 5, 2)];
+    let limits = limits(None, &[("b", 2)]);
+
+    let candidates = GroupSelection::Any.candidates(&members, &limits);
+
+    assert_eq!(names(&candidates), vec!["a"]);
+}
+
+#[test]
+fn targeted_selects_its_group_though_the_group_is_at_its_limit() {
+    let members = [running("a", 5, 2), running("b", 5, 0)];
+
+    let chosen = selected_under(&targeted("a"), &members, &limits(Some(2), &[]), 0);
+
+    assert_eq!(chosen, Some("a".to_owned()));
 }
 
 #[test]
 fn any_admits_the_groups_with_a_live_registration_and_credits() {
     let members = [group("eu", 1, 0), group("us", 2, 5), group("ap", 0, 9)];
 
-    let candidates = GroupSelection::Any.candidates(&members);
+    let candidates = GroupSelection::Any.candidates(&members, &GroupLimits::default());
 
     assert_eq!(names(&candidates), vec!["us"]);
 }
@@ -56,7 +262,7 @@ fn any_admits_the_groups_with_a_live_registration_and_credits() {
 fn any_admits_every_live_group_when_no_group_advertises_credits() {
     let members = [group("eu", 1, 0), group("us", 2, 0), group("ap", 0, 0)];
 
-    let candidates = GroupSelection::Any.candidates(&members);
+    let candidates = GroupSelection::Any.candidates(&members, &GroupLimits::default());
 
     assert_eq!(names(&candidates), vec!["eu", "us"]);
 }
@@ -64,20 +270,24 @@ fn any_admits_every_live_group_when_no_group_advertises_credits() {
 #[test]
 fn any_selects_the_candidate_the_draw_names() {
     let members = [group("eu", 1, 4), group("us", 1, 4), group("ap", 0, 4)];
-    let bounds = RefCell::new(Vec::new());
+    let bounds = Mutex::new(Vec::new());
     let draw = |bound: NonZeroUsize| {
-        bounds.borrow_mut().push(bound.get());
+        bounds.lock().unwrap().push(bound.get());
         1
     };
 
-    let group = GroupSelection::Any.select(&members, &GroupDraw { below: &draw });
+    let group = GroupSelection::Any.select(
+        &members,
+        &GroupLimits::default(),
+        &GroupDraw { below: &draw },
+    );
 
     assert_eq!(
         group.map(|info| info.group.to_string()),
         Some("us".to_owned())
     );
     assert_eq!(
-        bounds.into_inner(),
+        bounds.into_inner().unwrap(),
         vec![2],
         "the draw is bounded by the number of candidates"
     );
@@ -103,7 +313,7 @@ fn any_selects_nothing_without_a_live_registration() {
     let lost = [group("eu", 0, 9)];
 
     assert_eq!(
-        GroupSelection::Any.candidates(&none),
+        GroupSelection::Any.candidates(&none, &GroupLimits::default()),
         Vec::<&GroupInfo>::new()
     );
     assert_eq!(selected(&GroupSelection::Any, &none, 0), None);
@@ -142,7 +352,7 @@ fn the_uniform_draw_answers_a_number_below_its_bound() {
 fn preferred_admits_its_groups_in_the_order_they_are_preferred() {
     let members = [group("eu", 1, 5), group("us", 2, 5)];
 
-    let candidates = preferred(&["us", "eu"]).candidates(&members);
+    let candidates = preferred(&["us", "eu"]).candidates(&members, &GroupLimits::default());
 
     assert_eq!(names(&candidates), vec!["us", "eu"]);
 }
@@ -172,7 +382,7 @@ fn preferred_never_selects_a_group_outside_its_order() {
     let members = [group("ap", 3, 9)];
 
     assert_eq!(
-        preferred(&["us", "eu"]).candidates(&members),
+        preferred(&["us", "eu"]).candidates(&members, &GroupLimits::default()),
         Vec::<&GroupInfo>::new()
     );
     assert_eq!(selected(&preferred(&["us", "eu"]), &members, 0), None);
@@ -200,7 +410,11 @@ fn targeted_selects_its_group_even_without_credits() {
     let members = [group("tenant-acme", 1, 0)];
 
     let draw = |_bound: NonZeroUsize| 0;
-    let group = targeted("tenant-acme").select(&members, &GroupDraw { below: &draw });
+    let group = targeted("tenant-acme").select(
+        &members,
+        &GroupLimits::default(),
+        &GroupDraw { below: &draw },
+    );
 
     assert_eq!(group, Some(&group_info(&members, "tenant-acme")));
 }
@@ -299,5 +513,21 @@ fn a_record_that_prefers_something_that_is_not_a_group_name_is_refused() {
             name: "Not A Group".to_owned(),
             error: GroupNameError::InvalidFirstCharacter { character: 'N' },
         })
+    );
+}
+
+#[test]
+fn the_groups_an_invocation_can_be_claimed_from_follow_the_selection() {
+    let eu = GroupName::try_from("eu").expect("a group name");
+    let us = GroupName::try_from("us").expect("a group name");
+
+    assert_eq!(GroupSelection::Any.claimable_from(), None);
+    assert_eq!(
+        GroupSelection::Targeted(eu.clone()).claimable_from(),
+        Some([eu.clone()].as_slice())
+    );
+    assert_eq!(
+        GroupSelection::Preferred(vec![us.clone(), eu.clone()]).claimable_from(),
+        Some([us, eu].as_slice())
     );
 }

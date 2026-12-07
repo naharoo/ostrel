@@ -24,6 +24,7 @@ tonic = { workspace = true, features = ["channel", "codegen"] }
 
 [build-dependencies]
 ostrel-codegen = { path = "../ostrel-codegen" }
+ostrel-proto = { path = "../ostrel-proto" }
 prost-build = { workspace = true }
 protox = { workspace = true }
 

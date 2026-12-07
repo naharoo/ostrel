@@ -7,6 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use super::dedup::{attached, concurrently, idempotent, in_flight, record};
 use super::events::await_event;
 use super::quotas::{admit_under, slots, throttled};
+use super::retrying::of_unclaimed;
 use super::samples::{
     CALL_TIMEOUT, claim_request, dispatch_to, earlier, group, later, new_call, op, registration,
     session, subjects, unicast_attempt,
@@ -730,15 +731,17 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
     assert_no_entry_left(&fixture, &cancelled, "a cancelled waiting call").await?;
 
     let failed = waiting_call(backend).await?;
+    fixture.clock().set(until(&failed))?;
     let internal = decided(OutcomeCode::Internal, "");
     let ended = call_outcome(failed.call_id, OutcomeCode::Internal, Executed::No, 0);
     assert_eq!(
         backend
-            .resolve(Resolve {
-                reason: ResolveReason::Fail { outcome: internal },
-                target: ResolveTarget::Call(failed.call_id),
-                next: Next::Final,
-            })
+            .resolve(of_unclaimed(
+                ResolveReason::Fail { outcome: internal },
+                failed.call_id,
+                1,
+                Next::Final,
+            ))
             .await?,
         moved(
             Made::New,
@@ -746,7 +749,7 @@ pub async fn f153_the_deadline_cancel_and_failure_outrank_the_wait_and_remove_it
             CallState::Completed,
             Some(ended)
         ),
-        "an outcome the core decides ends the waiting call"
+        "an outcome the core decides ends the waiting call once its wait has ended"
     );
     assert_no_entry_left(&fixture, &failed, "a failed waiting call").await
 }

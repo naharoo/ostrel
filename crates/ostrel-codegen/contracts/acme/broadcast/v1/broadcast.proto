@@ -1,0 +1,64 @@
+// A fourth example contract whose ops are Broadcasts, one for each collect policy and one that delivers at
+// least once under the key of its notice, one that retries a failed branch, one that retries a Broadcast that
+// found no group, and one that retries an admission that was throttled. The generator refuses a Broadcast, since the caller runtime cannot make one, so the testkit
+// compiles its messages only and its scenarios call it with raw frames and serve it with handlers written by
+// hand.
+
+syntax = "proto3";
+
+package acme.broadcast.v1;
+
+import "ostrel/options.proto";
+
+message Notice {
+  string notice_id = 1;
+}
+
+message Receipt {
+  string number = 1;
+}
+
+service Notices {
+  rpc Announce(Notice) returns (Receipt) {
+    option (ostrel.op) = {
+      dispatch: BROADCAST
+    };
+  }
+
+  rpc Probe(Notice) returns (Receipt) {
+    option (ostrel.op) = {
+      dispatch: BROADCAST
+      collect: {policy: FIRST_OK}
+    };
+  }
+
+  rpc Confirm(Notice) returns (Receipt) {
+    option (ostrel.op) = {
+      dispatch: BROADCAST
+      collect: {policy: QUORUM, quorum: 2}
+    };
+  }
+
+  rpc Replicate(Notice) returns (Receipt) {
+    option (ostrel.op) = {
+      dispatch: BROADCAST
+      delivery: AT_LEAST_ONCE
+      idempotency: {key_field: "notice_id"}
+      retry: {retry_on: [RESPONDER_FAILED, RESPONDER_LOST]}
+    };
+  }
+
+  rpc Remind(Notice) returns (Receipt) {
+    option (ostrel.op) = {
+      dispatch: BROADCAST
+      retry: {retry_on: [NO_RESPONDERS]}
+    };
+  }
+
+  rpc Alert(Notice) returns (Receipt) {
+    option (ostrel.op) = {
+      dispatch: BROADCAST
+      retry: {retry_on: [THROTTLED]}
+    };
+  }
+}

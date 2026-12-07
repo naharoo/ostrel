@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::responders::{
-    AttemptState, BackendError, InstanceLabelsError, Invocation, LeaseState, RegisterError,
-    Registered, RegistrationError, RegistrationRequest, ReportedResult, ResponderInstance,
-    ResultRefused, ResumeRequest, Resumed, SessionRegistrations, SessionTerms, SessionToken,
-    Unauthenticated,
+    AttemptHeartbeat, AttemptState, BackendError, InstanceLabelsError, Invocation, LeaseState,
+    RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
+    ResponderInstance, ResultRefused, ResumeRequest, Resumed, SessionRegistrations, SessionTerms,
+    SessionToken, Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 
@@ -55,10 +55,20 @@ pub type Deregister =
     Arc<dyn Fn(Session, RegId) -> Answered<Result<(), RegistrationError>> + Send + Sync>;
 pub type RenewRegistrations =
     Arc<dyn Fn(Session) -> Answered<Result<Vec<(RegId, LeaseState)>, BackendError>> + Send + Sync>;
+/// What the Session is told when the Backend stopped one of the attempts of its node: nothing when the Session
+/// does not hold the attempt.
+pub type StoppedAttempt = Arc<
+    dyn Fn(
+            Session,
+            AttemptRef,
+        ) -> Answered<Result<Option<(AttemptRef, AttemptState)>, BackendError>>
+        + Send
+        + Sync,
+>;
 pub type RebindAttempts = Arc<
     dyn Fn(
             Session,
-            Vec<AttemptRef>,
+            Vec<AttemptHeartbeat>,
         ) -> Answered<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>
         + Send
         + Sync,
@@ -87,6 +97,7 @@ pub struct ResponderUseCases {
     pub deregister: Deregister,
     pub renew: RenewRegistrations,
     pub rebind: RebindAttempts,
+    pub stopped: StoppedAttempt,
     pub claim: ClaimInvocations,
     pub complete: CompleteAttempt,
 }

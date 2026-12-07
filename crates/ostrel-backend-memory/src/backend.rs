@@ -186,7 +186,13 @@ impl Backend for MemoryBackend {
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
         let (state, now) = self.lock_at_now()?;
-        Ok(state.membership.members(op, now))
+        let mut groups = state.membership.members(op, now);
+        for info in &mut groups {
+            info.running_attempts = state.places.running(op, &info.group, |held| {
+                state.calls.holds_group_place(held, now)
+            }) as u64;
+        }
+        Ok(groups)
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {

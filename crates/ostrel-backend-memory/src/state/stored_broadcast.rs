@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallMove, CallRecord, CallState, CallSummary, CancelMark, CancelResult, CollectRule,
-    Completion, DecidedOutcome, DedupTerms, Made, Moved, NewCall, Next, QueueGroup, RecordEffect,
-    StoredResult,
+    AttemptRecord, CallMove, CallRecord, CallState, CallSummary, CancelMark, CancelResult,
+    CollectRule, Completion, DecidedOutcome, DedupTerms, Made, Moved, NewCall, Next, QueueGroup,
+    RecordEffect, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
@@ -138,10 +138,7 @@ impl StoredBroadcast {
 
     pub(crate) fn record(&self) -> CallRecord {
         match &self.phase {
-            Phase::Head(head) => CallRecord {
-                branches: Vec::new(),
-                ..head.record()
-            },
+            Phase::Head(head) => head.record(),
             Phase::Dispatched(dispatched) => dispatched.record(),
         }
     }
@@ -244,6 +241,17 @@ impl StoredBroadcast {
         self.branch(branch).is_some()
     }
 
+    /// Whether the undispatched call, or the branch of a dispatched one, backs off for a retry that is not due
+    /// at `now`.
+    pub(crate) fn retry_is_pending(&mut self, branch: &Branch, now: Ts) -> bool {
+        match &self.phase {
+            Phase::Head(head) => head.retry_is_pending(now),
+            Phase::Dispatched(_) => self
+                .branch_mut(branch)
+                .is_some_and(|stored| stored.retry_is_pending(now)),
+        }
+    }
+
     /// Whether the call has not been dispatched and takes a dispatch of `attempt`.
     pub(crate) fn accepts_dispatch_of(&self, attempt: AttemptNumber) -> bool {
         match &self.phase {
@@ -275,6 +283,7 @@ impl StoredBroadcast {
                     self.admitted.clone(),
                     self.snapshot.clone(),
                     Branch::Group(group.clone()),
+                    attempt.get() - 1,
                     base.admitted_at,
                 );
                 invocations.push(branch.queue(
@@ -339,10 +348,17 @@ impl StoredBroadcast {
         }
     }
 
-    /// Fails the call before it was dispatched; a dispatched call fails branch by branch.
-    pub(crate) fn fail(&mut self, source: &Outcome, next: &Next, now: Ts) -> Option<CallEffects> {
+    /// Fails the call's unclaimed attempt before the call was dispatched; a dispatched call fails branch by
+    /// branch.
+    pub(crate) fn fail_unclaimed(
+        &mut self,
+        attempt: AttemptNumber,
+        source: &Outcome,
+        next: &Next,
+        now: Ts,
+    ) -> Option<CallEffects> {
         match &mut self.phase {
-            Phase::Head(head) => head.fail(source, next, now),
+            Phase::Head(head) => head.fail_unclaimed(attempt, source, next, now),
             Phase::Dispatched(_) => None,
         }
     }
@@ -350,12 +366,15 @@ impl StoredBroadcast {
     pub(crate) fn fail_branch(
         &mut self,
         branch: &Branch,
+        attempt: AttemptNumber,
         source: &Outcome,
         next: &Next,
         now: Ts,
     ) -> Option<CallEffects> {
         self.in_branch(branch, now, |stored| {
-            stored.fail(source, next, now).map(|effects| ((), effects))
+            stored
+                .fail_unclaimed(attempt, source, next, now)
+                .map(|effects| ((), effects))
         })
         .map(|((), effects)| effects)
     }
@@ -408,11 +427,12 @@ impl StoredBroadcast {
         &mut self,
         attempt_ref: &AttemptRef,
         renewal: &Renewal,
+        holds: &dyn Fn(&AttemptRecord) -> bool,
         now: Ts,
     ) -> Renewed {
         self.branch_mut(&attempt_ref.branch)
             .map_or(Renewed::Gone, |stored| {
-                stored.renew(attempt_ref, renewal, now)
+                stored.renew(attempt_ref, renewal, holds, now)
             })
     }
 

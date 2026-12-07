@@ -1,6 +1,6 @@
 # 0103. What the cluster and operations scenarios pin where the spec is silent, and the places a node does not follow it
 
-- Status: Accepted
+- Status: Accepted. Amended by [0114](0114-the-node-retries-an-admission-as-the-calls-retry-rule-says-where-the-policy-retries-throttled-or-unavailable.md) on what a long outage does to an attempt whose responder lives
 - Date: 2026-12-05
 
 ## Context

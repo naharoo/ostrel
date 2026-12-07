@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::Branch;
+use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::Dispatch;
 
 use super::*;
@@ -21,20 +21,28 @@ fn a_call_is_stored_by_what_its_policy_dispatches_to() {
 }
 
 #[test]
-fn a_unicast_call_has_one_branch_and_a_broadcast_before_its_dispatch_has_none() {
+fn a_unicast_call_and_a_broadcast_before_its_dispatch_each_have_the_one_unicast_branch() {
     let unicast = admitted(Dispatch::Unicast);
     let broadcast = admitted(Dispatch::Broadcast);
 
     assert!(unicast.engine(&Branch::Unicast).is_some());
     assert!(unicast.engine(&Branch::Group(group("eu"))).is_none());
     assert!(broadcast.engine(&Branch::Unicast).is_none());
-    assert_eq!(broadcast.record().branches, Vec::new());
+    assert_eq!(
+        broadcast
+            .record()
+            .branches
+            .iter()
+            .map(|branch| branch.branch.clone())
+            .collect::<Vec<_>>(),
+        vec![Branch::Unicast]
+    );
     assert_eq!(unicast.state(), CallState::Admitted);
     assert_eq!(broadcast.state(), CallState::Admitted);
 }
 
 #[test]
-fn a_branch_fail_names_the_unicast_branch_only_for_a_unicast_call() {
+fn a_fail_of_a_unicast_call_by_branch_or_as_a_whole_needs_a_live_attempt() {
     let mut unicast = admitted(Dispatch::Unicast);
     let outcome = crate::state::outcomes::of_code(
         ostrel_proto::ostrel::gateway::v1::OutcomeCode::NoResponders,
@@ -42,8 +50,9 @@ fn a_branch_fail_names_the_unicast_branch_only_for_a_unicast_call() {
 
     assert!(
         unicast
-            .fail(
-                Some(&Branch::Group(group("eu"))),
+            .fail_branch(
+                &Branch::Group(group("eu")),
+                AttemptNumber::FIRST,
                 &outcome,
                 &Next::Final,
                 ts(1)
@@ -52,7 +61,15 @@ fn a_branch_fail_names_the_unicast_branch_only_for_a_unicast_call() {
     );
     assert!(
         unicast
-            .fail(Some(&Branch::Unicast), &outcome, &Next::Final, ts(1))
-            .is_some()
+            .fail_branch(
+                &Branch::Unicast,
+                AttemptNumber::FIRST,
+                &outcome,
+                &Next::Final,
+                ts(1)
+            )
+            .is_none(),
+        "the unicast branch of a call no attempt of which is running is failed by naming its attempt"
     );
+    assert!(unicast.fail(&outcome, &Next::Final, ts(1)).is_none());
 }

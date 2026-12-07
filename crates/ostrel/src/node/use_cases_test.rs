@@ -178,7 +178,6 @@ async fn node_with(client: Arc<ClientAuth>) -> Node {
         authz,
         &config.responders,
         &config.caps,
-        &config.quotas,
         NodeId::generate(),
     )));
     Node {

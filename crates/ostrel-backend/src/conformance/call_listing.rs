@@ -4,14 +4,17 @@ use std::time::Duration;
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
-use super::samples::{RESULT_RETENTION, cursor, first_page, later, new_call, op};
-use super::scenarios::{call_outcome, queue, run};
+use super::retrying::number;
+use super::samples::{
+    RESULT_RETENTION, cursor, dispatch_to, first_page, group, later, new_call, op,
+};
+use super::scenarios::{call_outcome, decided, queue, run};
 use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    CallFilter, CallSelector, CallState, CallSummary, CancelRequest, Cursor, NewCall, Page,
-    StateFilter,
+    CallFilter, CallSelector, CallState, CallSummary, CancelRequest, Cursor, NewCall, Next, Page,
+    Resolve, ResolveReason, ResolveTarget, StateFilter,
 };
 use crate::{Backend, BackendError};
 
@@ -304,7 +307,7 @@ pub async fn f130_a_non_terminal_listing_of_one_finds_a_live_call_of_the_op_amon
         .complete(
             &running.attempt(),
             crate::types::AttemptResult::Cancelled,
-            crate::types::Next::Final,
+            Next::Final,
         )
         .await?;
     let found = in_progress().await?;
@@ -406,6 +409,108 @@ pub async fn f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out
     assert!(
         matches!(rejected, Err(BackendError::Invalid { .. })),
         "a cursor that is no call id is invalid: {rejected:?}"
+    );
+    Ok(())
+}
+
+const A_WAIT: Duration = Duration::from_secs(5);
+const BEYOND_ONE_PAGE: usize = 101;
+
+async fn waiting_for_a_responder<B: Backend>(
+    backend: &FaultyBackend<B>,
+    op: &OpId,
+) -> Result<NewCall, ConformanceError> {
+    let call = admit_for(backend, op, "client-a", "tenant-a").await?;
+    backend
+        .wait(&call.call_id, later(conformance_start(), A_WAIT), None)
+        .await?;
+    Ok(call)
+}
+
+pub async fn f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut waiting = Vec::new();
+    for _ in 0..BEYOND_ONE_PAGE {
+        waiting.push(waiting_for_a_responder(backend, &create()).await?.call_id);
+    }
+    let waiting = by_call_id(waiting);
+    let other_op = waiting_for_a_responder(backend, &refund()).await?;
+    admit_for(backend, &create(), "client-a", "tenant-a").await?;
+    let cancelled = waiting_for_a_responder(backend, &create()).await?;
+    cancel(backend, &cancelled).await?;
+    let retried = waiting_for_a_responder(backend, &create()).await?;
+    fixture.clock().set(later(conformance_start(), A_WAIT))?;
+    backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: decided(OutcomeCode::NoResponders, ""),
+            },
+            target: ResolveTarget::Unclaimed {
+                call_id: retried.call_id,
+                attempt: number(1),
+            },
+            next: Next::RetryAt(later(conformance_start(), A_WAIT)),
+        })
+        .await?;
+    let dispatched = waiting_for_a_responder(backend, &create()).await?;
+    backend
+        .dispatch(
+            &dispatched.call_id,
+            dispatch_to(&group("default"), later(conformance_start(), A_WAIT)),
+        )
+        .await?;
+
+    let (first_hundred, last) = waiting
+        .split_at_checked(100)
+        .ok_or(ConformanceError::Setup {
+            what: "a hundred and one waiting calls",
+        })?;
+    let filter = of_op(create(), Some(StateFilter::Is(CallState::Waiting)));
+    let first = backend
+        .calls(filter.clone(), first_page(limit(100)))
+        .await?;
+    assert_eq!(
+        ids(&first.items),
+        first_hundred,
+        "the first page holds the first hundred waiting calls of the op by call id"
+    );
+    let after = first.next.ok_or(ConformanceError::Setup {
+        what: "a hundred and one calls leave a next page",
+    })?;
+    let second = backend
+        .calls(
+            filter.clone(),
+            Page {
+                after: Some(after),
+                limit: limit(100),
+            },
+        )
+        .await?;
+    assert_eq!(
+        (ids(&second.items), second.next),
+        (last.to_vec(), None),
+        "the second page holds the last one: no call that left WAITING, no admitted call, and no other op's"
+    );
+    assert_eq!(
+        ids(&backend
+            .calls(
+                of_op(refund(), Some(StateFilter::Is(CallState::Waiting))),
+                first_page(limit(100))
+            )
+            .await?
+            .items),
+        vec![other_op.call_id],
+        "another op lists its own waiting call"
+    );
+    assert_eq!(
+        all_pages(backend, &filter, 7).await?,
+        waiting,
+        "pages of any size list the same calls"
     );
     Ok(())
 }

@@ -1,6 +1,7 @@
 // A third example contract whose ops set no idempotency key, which a node of this release serves: one op
-// with a declared error, and one pinned to the group a caller names. It is generated with the same
-// generator as the contract of the golden stub.
+// with a declared error, and one pinned to the group a caller names. Each holds a concurrency quota of its own
+// under one name, with another limit. It is generated with the same generator as the contract of the golden
+// stub.
 
 syntax = "proto3";
 
@@ -24,12 +25,14 @@ service Shipments {
   rpc Dispatch(Parcel) returns (Label) {
     option (ostrel.op) = {
       errors: ["acme.shipping.v1.CarrierUnavailable"]
+      quotas: [{name: "per-client", kind: CONCURRENCY, key: "client.id", max_in_flight: 3}]
     };
   }
 
   rpc Route(Parcel) returns (Label) {
     option (ostrel.op) = {
       group_selection: {mode: TARGETED}
+      quotas: [{name: "per-client", kind: CONCURRENCY, key: "client.id", max_in_flight: 5}]
     };
   }
 }

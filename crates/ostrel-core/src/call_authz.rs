@@ -41,6 +41,15 @@ pub enum NotAuthorized {
     ScopeUnresolved { call_id: CallId },
 }
 
+/// Why a party has no dedup scope for an op.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeRefused {
+    /// The node holds no valid policy for the op.
+    UnknownOp,
+    /// The op's scope expression failed for the party.
+    Unresolved,
+}
+
 /// The rules a node applies to a party that names a call it did not necessarily make.
 pub struct CallAuthz<'a> {
     latest: &'a LatestRevisions,
@@ -107,6 +116,16 @@ impl<'a> CallAuthz<'a> {
                 now,
             ),
         )
+    }
+
+    /// The dedup scope `party` has for the calls of `op`, which is also the scope it names a key in.
+    pub fn dedup_scope(&self, party: &Caller, op: &OpId) -> Result<String, ScopeRefused> {
+        let revision = self
+            .latest
+            .contract(op.package())
+            .ok_or(ScopeRefused::UnknownOp)?;
+        let policy = Reading::policy_of(&revision, op).ok_or(ScopeRefused::UnknownOp)?;
+        resolve_scope(policy, party, op, self.cel).map_err(|_unresolved| ScopeRefused::Unresolved)
     }
 
     /// What either rule needs of the call and of the party asking about it.

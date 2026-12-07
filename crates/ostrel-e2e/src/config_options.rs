@@ -10,6 +10,7 @@ use ostrel_auth::client::{
     ClientSecret, KeygenError, SigningKeyStatus, TokenSigningAlgorithm, generate_signing_key,
     hash_client_secret,
 };
+use ostrel_proto::ostrel::Jitter;
 use serde_json::{Value, json};
 
 use crate::node_config::{CLIENT_ID, CLIENT_SECRET, CLIENT_SECRET_HASH, Timing};
@@ -68,6 +69,16 @@ pub enum OptionsError {
     },
     #[error("the interval `{name}` is zero")]
     ZeroInterval { name: &'static str },
+    #[error("a group limit of zero lets no attempt run, which the Backend refuses as invalid")]
+    ZeroGroupLimit,
+    #[error("a retry that allows no attempt makes no call at all")]
+    RetryWithoutAttempts,
+    #[error("a cluster that retries throttled calls names them in the retry it already has")]
+    RetryThrottledBesideARetry,
+    #[error("a backoff multiplier below one makes the delays shrink")]
+    BackoffMultiplierBelowOne,
+    #[error("a backoff of at most {max:?} cannot start at {initial:?}")]
+    BackoffEndsBeforeItStarts { initial: Duration, max: Duration },
 }
 
 /// A client of the registry, and how it authenticates.
@@ -289,6 +300,63 @@ pub struct Limits {
     pub max_response_bytes: Option<u64>,
 }
 
+/// The retry every op of the cluster gets that sets none. It names no `retry_on`: a condition that only an
+/// at-least-once op may retry on would make the registry refuse every other op, so the ops that retry say
+/// what they retry on in their contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetrySpec {
+    /// The attempts a call may make in total, the first included.
+    pub max_attempts: u32,
+    pub initial: Duration,
+    /// A whole number, which is all the scenarios use.
+    pub multiplier: u32,
+    pub max: Duration,
+    pub jitter: Jitter,
+    /// Unset leaves the config's own.
+    pub max_redeliveries: Option<u32>,
+    /// Unset leaves the config's own.
+    pub prefer_different_responder: Option<bool>,
+}
+
+impl RetrySpec {
+    fn validate(&self) -> Result<(), OptionsError> {
+        if self.max_attempts == 0 {
+            return Err(OptionsError::RetryWithoutAttempts);
+        }
+        if self.initial.is_zero() {
+            return Err(OptionsError::ZeroInterval {
+                name: "retry_backoff_initial",
+            });
+        }
+        if self.multiplier == 0 {
+            return Err(OptionsError::BackoffMultiplierBelowOne);
+        }
+        if self.max < self.initial {
+            return Err(OptionsError::BackoffEndsBeforeItStarts {
+                initial: self.initial,
+                max: self.max,
+            });
+        }
+        Ok(())
+    }
+
+    fn lines(&self, yaml: &mut String) {
+        push_line(yaml, 4, "retry:");
+        push_line(yaml, 6, &format!("max_attempts: {}", self.max_attempts));
+        push_line(yaml, 6, "backoff:");
+        push_line(yaml, 8, &format!("initial: {}ms", self.initial.as_millis()));
+        push_line(yaml, 8, &format!("multiplier: {}.0", self.multiplier));
+        push_line(yaml, 8, &format!("max: {}ms", self.max.as_millis()));
+        push_line(yaml, 8, &format!("jitter: {}", self.jitter.as_str_name()));
+        if let Some(prefer) = self.prefer_different_responder {
+            push_line(yaml, 6, &format!("prefer_different_responder: {prefer}"));
+        }
+        if let Some(redeliveries) = self.max_redeliveries {
+            push_line(yaml, 4, &format!("max_redeliveries: {redeliveries}"));
+        }
+    }
+}
+
 /// What a scenario sets on the config of a cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigOptions {
@@ -305,6 +373,32 @@ pub struct ConfigOptions {
     /// The timeout of every op that sets none, which is also the longest a caller can give a call. Unset
     /// leaves the config's own.
     pub op_timeout: Option<Duration>,
+    /// How long an attempt of every op that sets none may run before it is told to stop. Unset leaves the
+    /// config's own, which sets none.
+    pub attempt_timeout: Option<Duration>,
+    /// How long an attempt of every op that sets none may go without reporting progress before it is told to
+    /// stop. Unset leaves the config's own, which asks for none.
+    pub progress_interval: Option<Duration>,
+    /// The largest result a Dedup Record keeps for every op that sets none, so that a duplicate of a larger one
+    /// is told its result expired. Unset leaves the config's own.
+    pub max_cached_result_bytes: Option<u64>,
+    /// The CEL expression that computes the dedup scope of every op that sets none, so that callers of different
+    /// clients can share a key. Unset leaves the config's own, which is each caller's own scope.
+    pub idempotency_scope: Option<String>,
+    /// The retry of every op that sets none. Unset leaves the config's own, which retries nothing.
+    pub retry: Option<RetrySpec>,
+    /// How long a call waits for a responder where no group is usable, for every op that sets none. Unset
+    /// leaves the config's own, which waits for nothing.
+    pub wait_for_responder: Option<Duration>,
+    /// How many attempts of one op run at once in one group, for every op that sets none. Unset leaves the
+    /// config's own, which is no limit.
+    pub group_max_in_flight: Option<u32>,
+    /// Whether every op that sets no `retry_on` retries a `THROTTLED` admission, up to ten attempts half a second
+    /// apart.
+    /// It cannot be set beside `retry`, which has its own `retry` block.
+    pub retry_throttled: bool,
+    /// The attempts those ops may make when `retry_throttled` is set.
+    pub retry_throttled_attempts: u32,
 }
 
 impl Default for ConfigOptions {
@@ -319,6 +413,15 @@ impl Default for ConfigOptions {
             limits: Limits::default(),
             manual_clock: false,
             op_timeout: None,
+            attempt_timeout: None,
+            progress_interval: None,
+            max_cached_result_bytes: None,
+            idempotency_scope: None,
+            retry: None,
+            wait_for_responder: None,
+            group_max_in_flight: None,
+            retry_throttled: false,
+            retry_throttled_attempts: 10,
         }
     }
 }
@@ -333,16 +436,36 @@ impl ConfigOptions {
         }
         self.validate_signing_keys()?;
         self.validate_control_principals()?;
+        if self.retry_throttled && self.retry.is_some() {
+            return Err(OptionsError::RetryThrottledBesideARetry);
+        }
         for (limit, bytes) in [
             ("max_request_bytes", self.limits.max_request_bytes),
             ("max_response_bytes", self.limits.max_response_bytes),
+            ("max_cached_result_bytes", self.max_cached_result_bytes),
         ] {
             if bytes == Some(0) {
                 return Err(OptionsError::ZeroLimit { limit });
             }
         }
+        if self.group_max_in_flight == Some(0) {
+            return Err(OptionsError::ZeroGroupLimit);
+        }
         if self.op_timeout == Some(Duration::ZERO) {
             return Err(OptionsError::ZeroInterval { name: "op_timeout" });
+        }
+        if self.attempt_timeout == Some(Duration::ZERO) {
+            return Err(OptionsError::ZeroInterval {
+                name: "attempt_timeout",
+            });
+        }
+        if self.progress_interval == Some(Duration::ZERO) {
+            return Err(OptionsError::ZeroInterval {
+                name: "progress_interval",
+            });
+        }
+        if let Some(retry) = &self.retry {
+            retry.validate()?;
         }
         validate_timing(timing)
     }
@@ -543,17 +666,77 @@ impl ConfigOptions {
             ("max_request_bytes", self.limits.max_request_bytes),
             ("max_response_bytes", self.limits.max_response_bytes),
         ];
-        if limits.iter().all(|(_name, bytes)| bytes.is_none()) && self.op_timeout.is_none() {
+        if limits.iter().all(|(_name, bytes)| bytes.is_none())
+            && self.op_timeout.is_none()
+            && self.attempt_timeout.is_none()
+            && self.progress_interval.is_none()
+            && self.max_cached_result_bytes.is_none()
+            && self.idempotency_scope.is_none()
+            && self.retry.is_none()
+            && self.wait_for_responder.is_none()
+            && self.group_max_in_flight.is_none()
+            && !self.retry_throttled
+        {
             return String::new();
         }
         let mut yaml = String::from("defaults:\n  op_policy:\n");
         if let Some(timeout) = self.op_timeout {
             push_line(&mut yaml, 4, &format!("timeout: {}ms", timeout.as_millis()));
         }
+        if let Some(timeout) = self.attempt_timeout {
+            push_line(
+                &mut yaml,
+                4,
+                &format!("attempt_timeout: {}ms", timeout.as_millis()),
+            );
+        }
+        if let Some(interval) = self.progress_interval {
+            push_line(
+                &mut yaml,
+                4,
+                &format!("progress_interval: {}ms", interval.as_millis()),
+            );
+        }
         for (name, bytes) in limits {
             if let Some(bytes) = bytes {
                 push_line(&mut yaml, 4, &format!("{name}: {bytes}"));
             }
+        }
+        if self.max_cached_result_bytes.is_some() || self.idempotency_scope.is_some() {
+            push_line(&mut yaml, 4, "idempotency:");
+        }
+        if let Some(bytes) = self.max_cached_result_bytes {
+            push_line(&mut yaml, 6, &format!("max_cached_result_bytes: {bytes}"));
+        }
+        if let Some(scope) = &self.idempotency_scope {
+            push_line(&mut yaml, 6, &format!("scope: {}", yaml_string(scope)));
+        }
+        if let Some(wait) = self.wait_for_responder {
+            push_line(
+                &mut yaml,
+                4,
+                &format!("wait_for_responder: {}ms", wait.as_millis()),
+            );
+        }
+        if let Some(limit) = self.group_max_in_flight {
+            push_line(&mut yaml, 4, &format!("group_max_in_flight: {limit}"));
+        }
+        if let Some(retry) = &self.retry {
+            retry.lines(&mut yaml);
+        }
+        if self.retry_throttled {
+            push_line(&mut yaml, 4, "retry:");
+            push_line(
+                &mut yaml,
+                6,
+                &format!("max_attempts: {}", self.retry_throttled_attempts),
+            );
+            push_line(&mut yaml, 6, "backoff:");
+            push_line(&mut yaml, 8, "initial: 500ms");
+            push_line(&mut yaml, 8, "multiplier: 1.0");
+            push_line(&mut yaml, 8, "max: 500ms");
+            push_line(&mut yaml, 8, "jitter: NONE");
+            push_line(&mut yaml, 6, "retry_on: [THROTTLED]");
         }
         yaml
     }

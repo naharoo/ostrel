@@ -1272,3 +1272,49 @@ pub async fn f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_a
     );
     Ok(())
 }
+
+pub async fn f217_a_cancel_of_a_call_that_holds_the_end_of_another_attempt_as_pending_records_the_cancel_and_keeps_that_outcome<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let (failure, _) = failed_attempt();
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let stopped = keyed_timed_out(&fixture).await?;
+    let call_id = stopped.call_id();
+    let second = stopped.second_attempt_claimed(&fixture).await?;
+    backend
+        .complete(&second.attempt_ref, failure, Next::Final)
+        .await?;
+    let held = branch_of(backend, &call_id).await?.pending_outcome;
+    assert_eq!(
+        held.as_ref().map(|outcome| outcome.code),
+        Some(i32::from(OutcomeCode::ResponderFailed)),
+        "the end of attempt 2 is the pending outcome while attempt 1 stops"
+    );
+
+    assert!(
+        matches!(
+            backend.cancel(by_id(call_id), cancel_request()).await?,
+            CancelResult::Stopping { .. }
+        ),
+        "the call is running on, its attempt 1 stopping"
+    );
+
+    let record = record_of(backend, &call_id).await?;
+    assert!(
+        record.cancel.is_some(),
+        "the cancel is recorded on the call"
+    );
+    assert_eq!(
+        record
+            .branches
+            .into_iter()
+            .map(|branch| branch.pending_outcome)
+            .collect::<Vec<_>>(),
+        vec![held],
+        "the first pending outcome wins: a cancel does not replace the end of another attempt"
+    );
+    Ok(())
+}

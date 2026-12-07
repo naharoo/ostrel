@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_sdk::{
     Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
 };
@@ -23,7 +24,9 @@ use crate::node_config::{
 };
 use crate::ports::Ports;
 use crate::raw_client::{RawClient, RawError};
+use crate::reaper_passes::{passes_over, sweeps_over};
 use crate::redis::{Redis, RedisUnavailable, Server};
+use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
 use crate::shared_clock::{CLOCK_FILE_NAME, CLOCK_FILE_VAR, ClockFile, ClockFileError};
@@ -163,15 +166,130 @@ impl Cluster {
         })
     }
 
-    /// Moves the time of every node, and of the Backend they take their time from, forward by `by`. The
-    /// Backend's own expiries (a deadline, a lease, a wait) see it at once; a timestamp a node computes from
-    /// its own clock sees it when the node next reads Backend time, at most one refresh interval later.
-    pub fn advance_clock(&self, by: Duration) -> Result<(), ClusterError> {
-        Ok(self
-            .clock
-            .as_ref()
-            .ok_or(ClusterError::NoManualClock)?
-            .advance(by)?)
+    /// Moves the time of every node, and of the Backend they take their time from, forward by `by`, and answers
+    /// once every running node has read Backend time again, so that the timestamps a node computes itself, the
+    /// deadline of a call it admits among them, are in the new time as well. A node that exited is not waited
+    /// for; one that starts later reads the moved clock as it starts. The Backend's own expiries follow at once.
+    pub async fn advance_clock(&self, by: Duration) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        clock.advance(by)?;
+        let reached = clock.offset()?;
+        for node in &self.nodes {
+            until("a node reading the advanced clock", GRACE, || async move {
+                match node.pid() {
+                    Some(pid) => (clock.acknowledged(pid)? >= reached).then_some(()),
+                    None => Some(()),
+                }
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Moves the clock by `by` as [`Cluster::advance_clock`] does and answers once `registrations` registrations
+    /// serving `op` hold a lease that ends later than any lease held before the move could. A responder renews its lease by a heartbeat that runs
+    /// on real time, so a scenario that moves the clock by more than a lease in all, between two heartbeats, finds
+    /// the registration lapsed and the call it dispatches next ended `NO_RESPONDERS`.
+    pub async fn advance_clock_renewing(
+        &self,
+        by: Duration,
+        op: &str,
+        registrations: usize,
+    ) -> Result<(), ClusterError> {
+        let before = self.redis.registrations(op).await?;
+        let floor = before
+            .iter()
+            .map(|registration| registration.expires_at)
+            .max()
+            .unwrap_or_default()
+            .saturating_add(u64::try_from(by.as_micros()).unwrap_or(u64::MAX));
+        self.advance_clock(by).await?;
+        let seen = std::sync::Mutex::new(String::new());
+        let waited = until("registrations renewing their lease", GRACE, || async {
+            let listed = self.redis.registrations(op).await.ok()?;
+            *seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = format!("{listed:?}");
+            renewed(&listed, floor, registrations).then_some(())
+        })
+        .await;
+        waited.map_err(|stalled| {
+            let seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ClusterError::Io(std::io::Error::other(format!(
+                "{stalled}; the Backend lists the registrations {seen} for {op}, and {registrations} were to end at {floor} or later"
+            )))
+        })
+    }
+
+    /// The Backend's time in microseconds: the system clock moved by the manual clock's offset, which is what the
+    /// nodes hand the Backend.
+    fn backend_micros(&self) -> Result<u64, ClusterError> {
+        let offset = match &self.clock {
+            Some(clock) => clock.offset()?,
+            None => Duration::ZERO,
+        };
+        let since_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io_error)?;
+        u64::try_from((since_epoch + offset).as_micros()).map_err(io_error)
+    }
+
+    /// Answers once every running node has two more passes of the reaper of `kind` over than its counter read
+    /// when this was called: a node's reaper of one kind runs one pass at a time, so the first of the two may
+    /// have claimed before this call, and the second claimed only once the first was over, after it, and is over
+    /// itself, its claimed entries handled. Whatever was due when this was called, a reaper has had its chance to
+    /// handle and has handled. The counter is read from the node at the call, not from its log.
+    pub async fn until_reapers_passed(&self, kind: ExpiryKind) -> Result<(), ClusterError> {
+        let label = ostrel_core::metrics::expiry_kind_label(kind);
+        let mut wanted = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            wanted.push(match node.pid() {
+                Some(_) => Some(passes_over(&node.metrics().await?, label) + 2),
+                None => None,
+            });
+        }
+        for (node, wanted) in self.nodes.iter().zip(wanted) {
+            let Some(wanted) = wanted else { continue };
+            until("a node's reaper passing twice", GRACE, || async {
+                match node.metrics().await {
+                    Ok(text) => {
+                        (node.pid().is_none() || passes_over(&text, label) >= wanted).then_some(())
+                    }
+                    Err(_unreachable) => node.pid().is_none().then_some(()),
+                }
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Answers once every running node has begun two more passes of its sweeper of `kind` than its counter read
+    /// when this was called, as [`Cluster::until_reapers_passed`] does for a reaper: the first of the two began
+    /// after this call and the second only once it had ended.
+    pub async fn until_sweeps_passed(&self, kind: SweepKind) -> Result<(), ClusterError> {
+        let label = ostrel_core::metrics::sweep_kind_label(kind);
+        let mut wanted = Vec::with_capacity(self.nodes.len());
+        for node in &self.nodes {
+            wanted.push(match node.pid() {
+                Some(_) => Some(sweeps_over(&node.metrics().await?, label) + 2),
+                None => None,
+            });
+        }
+        for (node, wanted) in self.nodes.iter().zip(wanted) {
+            let Some(wanted) = wanted else { continue };
+            until("a node's sweeper passing twice", GRACE, || async {
+                match node.metrics().await {
+                    Ok(text) => {
+                        (node.pid().is_none() || sweeps_over(&text, label) >= wanted).then_some(())
+                    }
+                    Err(_unreachable) => node.pid().is_none().then_some(()),
+                }
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     /// Starts one more node, and answers its index.
@@ -381,6 +499,19 @@ impl Cluster {
         self.responder_with(&self.node(node).data_endpoint(), group, capacity, true)
     }
 
+    /// Starts a responder process that also serves the broadcast contract, which the cluster must have pushed.
+    pub fn broadcast_responder(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.broadcast = true;
+        Ok(ResponderProcess::start(&self.responder_binary, &args)?)
+    }
+
     /// Starts a responder process that reaches the cluster at `endpoint`, such as a proxy's.
     pub fn responder_at(
         &self,
@@ -439,12 +570,14 @@ impl Cluster {
             capacity,
             drain_timeout_ms: 3_000,
             shipping,
+            broadcast: false,
             token_endpoint: None,
         }
     }
 
     /// Waits until a responder serves the orders contract, which a call of an op nobody serves cannot tell
-    /// from a responder that has not registered yet: it asks the cheapest op until it is answered.
+    /// from a responder that has not registered yet: it asks the cheapest op until it is answered, and then
+    /// until the Backend lists a credit for the op again, as [`Cluster::until_credits_advertised`] says.
     pub async fn until_serving(&self, client: &Client) -> Result<(), ClusterError> {
         let probe = billing::IssueRequest {
             order_id: "probe".to_owned(),
@@ -475,6 +608,39 @@ impl Cluster {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             ClusterError::Io(std::io::Error::other(format!(
                 "{stalled}; the last probe ended {last}"
+            )))
+        })?;
+        self.until_credits_advertised(Invoices::ISSUE, 1).await
+    }
+
+    /// Waits until `registrations` registrations serving `op` are listed in the Backend with a lease that is live
+    /// by its clock, and one of them advertises a credit. A responder that served a call advertises the credits it held at its last heartbeat, which is
+    /// zero when that heartbeat followed its claim and not yet the grant that gives the credit back, and a
+    /// dispatch of a call that asked for no wait ends `OVERLOADED` against that zero. No caller can tell the two states apart, so a
+    /// scenario that depends on a responder of one credit waits here after the call that used it and before the
+    /// next dispatch, and one that starts another responder waits until it is listed too.
+    pub async fn until_credits_advertised(
+        &self,
+        op: &str,
+        registrations: usize,
+    ) -> Result<(), ClusterError> {
+        let seen = std::sync::Mutex::new(String::new());
+        let advertised = until("registrations advertising a credit", GRACE, || async {
+            let listed = self.redis.registrations(op).await;
+            let now = self.backend_micros().ok()?;
+            *seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                format!("{listed:?} at {now}");
+            served(&listed.ok()?, registrations, now).then_some(())
+        })
+        .await;
+        advertised.map_err(|stalled| {
+            let seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ClusterError::Io(std::io::Error::other(format!(
+                "{stalled}; the Backend lists the registrations {seen} for {op}, and {registrations} live registrations were to be listed, one advertising a credit"
             )))
         })
     }

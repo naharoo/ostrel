@@ -54,6 +54,7 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     let gates = Gates::default();
     let warehouse = Warehouse {
+        group: args.group.clone(),
         gates: gates.clone(),
         report: Arc::new(|event, order_id| say(&format!("{event} {order_id}"))),
     };
@@ -62,7 +63,12 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     let drain_timeout = Duration::from_millis(args.drain_timeout_ms);
     let serving = client
         .serve(OrdersHandler::handlers(warehouse.clone())?)
-        .only(&[Orders::CANCEL, Orders::MOVE])
+        .only(&[
+            Orders::CANCEL,
+            Orders::CREATE,
+            Orders::MOVE,
+            Orders::RESERVE,
+        ])
         .group(&args.group)
         .capacity(args.capacity)
         .drain_timeout(drain_timeout)
@@ -73,6 +79,15 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     let serving = if args.shipping {
         serving
             .and_serve(warehouse.shipping_handlers()?)
+            .group(&args.group)
+            .capacity(args.capacity)
+            .drain_timeout(drain_timeout)
+    } else {
+        serving
+    };
+    let serving = if args.broadcast {
+        serving
+            .and_serve(warehouse.broadcast_handlers()?)
             .group(&args.group)
             .capacity(args.capacity)
             .drain_timeout(drain_timeout)

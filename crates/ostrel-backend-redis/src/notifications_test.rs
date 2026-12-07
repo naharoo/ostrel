@@ -1161,3 +1161,73 @@ async fn a_pub_sub_connection_that_cannot_be_reopened_is_tried_again_until_it_op
         )
     );
 }
+
+/// The Redis channels under `test:` the pub/sub connections are subscribed to, as Redis itself lists them.
+async fn subscribed_channels(redis: &TestRedis) -> BTreeSet<String> {
+    redis::cmd("PUBSUB")
+        .arg("CHANNELS")
+        .arg("test:*")
+        .query_async::<BTreeSet<String>>(&mut redis.admin().await)
+        .await
+        .unwrap()
+}
+
+async fn until_subscribed_to(redis: &TestRedis, expected: &[&str]) {
+    let expected: BTreeSet<String> = expected.iter().map(|name| (*name).to_owned()).collect();
+    tokio::time::timeout(WAIT, async {
+        while subscribed_channels(redis).await != expected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_elapsed| panic!("Redis never listed exactly {expected:?}"));
+}
+
+#[tokio::test]
+async fn a_dropped_last_subscription_of_a_channel_unsubscribes_it_on_redis() {
+    let redis = TestRedis::start().await;
+    let notifications = open(&redis, "test:").await;
+    let events = notifications
+        .subscribe(&[Channel::Contracts, Channel::Membership])
+        .await
+        .unwrap();
+    until_subscribed_to(&redis, &["test:contracts", "test:membership"]).await;
+
+    drop(events);
+
+    until_subscribed_to(&redis, &[]).await;
+}
+
+#[tokio::test]
+async fn a_dropped_subscription_leaves_a_channel_another_one_holds_subscribed() {
+    let redis = TestRedis::start().await;
+    let notifications = open(&redis, "test:").await;
+    let first = notifications
+        .subscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+    let mut second = notifications
+        .subscribe(&[Channel::Contracts, Channel::Membership])
+        .await
+        .unwrap();
+    until_subscribed_to(&redis, &["test:contracts", "test:membership"]).await;
+
+    drop(first);
+    let marker = notifications
+        .subscribe(&[Channel::Call(call_id())])
+        .await
+        .unwrap();
+    drop(marker);
+    until_subscribed_to(&redis, &["test:contracts", "test:membership"]).await;
+    publish(
+        &redis,
+        "test:contracts",
+        r#"{"event":"ContractsChanged","seq":"9"}"#,
+    )
+    .await;
+
+    assert_eq!(
+        next_event(&mut second).await,
+        Event::ContractsChanged { seq: Seq::from(9) }
+    );
+}

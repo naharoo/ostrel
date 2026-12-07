@@ -4,12 +4,14 @@ use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawClient, RawStream, hello};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptRef, GrantInvocations, Register, RegisterFailed, Registered, RejectReason as WireReason,
-    Result as WireResult, SessionClientFrame, SessionServerFrame, Welcome, result as wire_result,
-    session_client_frame, session_server_frame,
+    AttemptHeartbeat, AttemptRef, GrantInvocations, Heartbeat, Progress, Register, RegisterFailed,
+    Registered, RejectReason as WireReason, Result as WireResult, Resume, SessionClientFrame,
+    SessionServerFrame, Welcome, attempt_state, result as wire_result, session_client_frame,
+    session_server_frame,
 };
 use ostrel_sdk::{CallHandle, Client};
 use ostrel_testkit::billing_contract::{self, Invoices, pb as billing};
+use ostrel_testkit::example_contract::{self, Orders};
 use prost::Message as _;
 
 use crate::support::{LONG_CALL, accepted, issue_call};
@@ -48,6 +50,138 @@ pub(crate) async fn open_with_welcome(
     Ok((session, welcome))
 }
 
+/// Opens a Session that asks to resume `registrations` of the Session `previous_session_id`, and answers the
+/// Welcome. The answers to the registrations follow it.
+pub(crate) async fn open_resuming(
+    raw: &RawClient,
+    previous_session_id: &str,
+    registrations: Vec<Register>,
+) -> Result<(Session, Welcome), Box<dyn std::error::Error>> {
+    open_resuming_attempts(raw, previous_session_id, registrations, Vec::new()).await
+}
+
+/// Like [`open_resuming`], reporting `in_flight` attempts as still running on the new Session.
+pub(crate) async fn open_resuming_attempts(
+    raw: &RawClient,
+    previous_session_id: &str,
+    registrations: Vec<Register>,
+    in_flight: Vec<AttemptRef>,
+) -> Result<(Session, Welcome), Box<dyn std::error::Error>> {
+    let mut session = raw.session();
+    let mut opening = hello();
+    if let Some(session_client_frame::Frame::Hello(hello)) = &mut opening.frame {
+        hello.resume = Some(Resume {
+            previous_session_id: previous_session_id.to_owned(),
+            registrations,
+            in_flight,
+        });
+    }
+    session.send(opening).await?;
+    let answered = next_frame(&mut session).await?;
+    let session_server_frame::Frame::Welcome(welcome) = answered else {
+        return Err(format!("the session was answered {answered:?}, not welcomed").into());
+    };
+    Ok((session, welcome))
+}
+
+/// Sends a heartbeat that reports no attempt and answers the frames the node wrote before it acknowledged it:
+/// the node serves one Session's frames in order, so everything the frames before the heartbeat made it write
+/// is among them.
+pub(crate) async fn heartbeat_acked(
+    session: &mut Session,
+) -> Result<Vec<session_server_frame::Frame>, Box<dyn std::error::Error>> {
+    session
+        .send(frame(session_client_frame::Frame::Heartbeat(
+            Heartbeat::default(),
+        )))
+        .await?;
+    let mut before = Vec::new();
+    loop {
+        match session.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(session_server_frame::Frame::HeartbeatAck(_)) => return Ok(before),
+            Some(other) => before.push(other),
+            None => return Err("the session ended".into()),
+        }
+    }
+}
+
+/// Sends a heartbeat reporting `attempts` as running, and answers what the node said of each.
+pub(crate) async fn heartbeat_reporting(
+    session: &mut Session,
+    attempts: &[AttemptRef],
+) -> Result<Vec<(AttemptRef, attempt_state::State)>, Box<dyn std::error::Error>> {
+    heartbeat_carrying(session, attempts, None).await
+}
+
+/// Sends a heartbeat in which the handler of `attempt` reports `percent` done, and answers what the node said
+/// of the attempt.
+pub(crate) async fn heartbeat_reporting_progress(
+    session: &mut Session,
+    attempt: &AttemptRef,
+    percent: u32,
+) -> Result<Vec<(AttemptRef, attempt_state::State)>, Box<dyn std::error::Error>> {
+    let report = Progress {
+        percent: Some(percent),
+        message: format!("{percent}% done"),
+        at: None,
+    };
+    heartbeat_carrying(session, std::slice::from_ref(attempt), Some(report)).await
+}
+
+async fn heartbeat_carrying(
+    session: &mut Session,
+    attempts: &[AttemptRef],
+    progress: Option<Progress>,
+) -> Result<Vec<(AttemptRef, attempt_state::State)>, Box<dyn std::error::Error>> {
+    session
+        .send(frame(session_client_frame::Frame::Heartbeat(Heartbeat {
+            in_flight: attempts
+                .iter()
+                .map(|attempt| AttemptHeartbeat {
+                    r#ref: Some(attempt.clone()),
+                    progress: progress.clone(),
+                })
+                .collect(),
+            regs: Vec::new(),
+        })))
+        .await?;
+    loop {
+        match session.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(session_server_frame::Frame::HeartbeatAck(ack)) => {
+                return ack
+                    .attempts
+                    .into_iter()
+                    .map(|state| {
+                        let attempt = state
+                            .r#ref
+                            .clone()
+                            .ok_or("an attempt state without a reference")?;
+                        Ok((attempt, state.state()))
+                    })
+                    .collect();
+            }
+            Some(_) => {}
+            None => return Err("the session ended".into()),
+        }
+    }
+}
+
+pub(crate) async fn grant_credits(
+    session: &mut Session,
+    reg_id: &str,
+    n: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    session
+        .send(frame(session_client_frame::Frame::Grant(
+            GrantInvocations {
+                reg_id: reg_id.to_owned(),
+                n,
+            },
+        )))
+        .await?;
+    Ok(())
+}
+
 pub(crate) fn billing_registration(reg_ref: &str, group: &str) -> Register {
     Register {
         reg_ref: reg_ref.to_owned(),
@@ -56,6 +190,18 @@ pub(crate) fn billing_registration(reg_ref: &str, group: &str) -> Register {
         capacity: 1,
         descriptor_set: billing_contract::DESCRIPTOR_SET.to_vec(),
         descriptor_hash: billing_contract::CONTENT_HASH.to_owned(),
+        ..Register::default()
+    }
+}
+
+pub(crate) fn orders_registration(reg_ref: &str, group: &str) -> Register {
+    Register {
+        reg_ref: reg_ref.to_owned(),
+        group: group.to_owned(),
+        ops: vec![Orders::CREATE.to_owned()],
+        capacity: 1,
+        descriptor_set: example_contract::DESCRIPTOR_SET.to_vec(),
+        descriptor_hash: example_contract::CONTENT_HASH.to_owned(),
         ..Register::default()
     }
 }
@@ -104,6 +250,18 @@ pub(crate) fn result_frame(attempt: &AttemptRef, number: &str) -> SessionClientF
         result: Some(wire_result::Result::Payload(
             billing::Invoice {
                 number: number.to_owned(),
+            }
+            .encode_to_vec(),
+        )),
+    }))
+}
+
+pub(crate) fn order_result_frame(attempt: &AttemptRef, order_id: &str) -> SessionClientFrame {
+    frame(session_client_frame::Frame::Result(WireResult {
+        r#ref: Some(attempt.clone()),
+        result: Some(wire_result::Result::Payload(
+            example_contract::pb::CreateOrderResponse {
+                order_id: order_id.to_owned(),
             }
             .encode_to_vec(),
         )),

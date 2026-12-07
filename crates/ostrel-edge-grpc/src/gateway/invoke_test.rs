@@ -175,6 +175,7 @@ async fn the_call_header_becomes_the_admission_the_core_decides_on() {
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "".into(),
+            branches: Vec::new(),
         })));
     let trace = TraceContext {
         traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
@@ -257,6 +258,7 @@ async fn a_header_that_sets_no_option_leaves_the_ops_policy() {
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "".into(),
+            branches: Vec::new(),
         })));
 
     let mut invoke = invoke(&node, header(create())).await;
@@ -316,6 +318,7 @@ async fn an_admitted_call_is_accepted_and_then_final() {
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "the response".into(),
+            branches: Vec::new(),
         })));
 
     let mut invoke = invoke(&node, header(create())).await;
@@ -403,10 +406,14 @@ async fn an_accepted_call_takes_a_cancel_from_its_own_stream() {
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
         .will_cancel(Ok(cancel_stopping(call_id)))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "".into(),
+            branches: Vec::new(),
         })));
 
     let mut invoke = invoke(&node, header(create())).await;
@@ -479,10 +486,14 @@ async fn what_an_invoke_logs_is_in_the_context_of_its_call_and_holds_neither_its
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
         .will_cancel(Err(CallRefused::NotFound { call_id }))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "".into(),
+            branches: Vec::new(),
         })));
     let mut invoke = invoke(
         &node,

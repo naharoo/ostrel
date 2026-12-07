@@ -105,6 +105,43 @@ fn a_listing_of_states_no_terminal_one_among_them_reads_only_the_active_calls() 
 }
 
 #[test]
+fn a_listing_of_the_waiting_calls_of_an_op_reads_the_waiting_index_of_that_op() {
+    let filter = CallFilter {
+        op: Some(create()),
+        state: Some(StateFilter::Is(CallState::Waiting)),
+        ..CallFilter::default()
+    };
+
+    assert_eq!(
+        listing(filter, 100).args(),
+        expected_args("", 101, "waiting", CREATE, None, None, &["WAITING"])
+    );
+}
+
+#[test]
+fn a_listing_of_waiting_calls_that_names_no_op_or_more_states_reads_the_active_calls() {
+    let cases = [
+        CallFilter {
+            state: Some(StateFilter::Is(CallState::Waiting)),
+            ..CallFilter::default()
+        },
+        CallFilter {
+            op: Some(create()),
+            state: Some(StateFilter::NonTerminal),
+            ..CallFilter::default()
+        },
+    ];
+
+    for filter in cases {
+        assert_eq!(
+            listing(filter.clone(), 1).index(),
+            CallIndex::Active,
+            "{filter:?}"
+        );
+    }
+}
+
+#[test]
 fn a_listing_of_completed_calls_reads_every_call() {
     let filter = CallFilter {
         state: Some(StateFilter::Is(CallState::Completed)),

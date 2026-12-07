@@ -35,6 +35,7 @@ fn queued(calls: &mut CallsState, deadline: Ts) -> NewCall {
 
 fn assignment(number: u32, claimed_at: Ts) -> AttemptRecord {
     AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: AttemptNumber::try_from(number).unwrap(),
         group: group("default"),
         reg_id: RegId::generate(),
@@ -78,6 +79,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
             cancel: None,
             collect: None,
             branches: vec![BranchRecord {
+                queued_group: None,
                 branch: Branch::Unicast,
                 state: CallState::Admitted,
                 current_attempt: AttemptNumber::FIRST,
@@ -381,6 +383,10 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
                 forward: Bytes::from_static(b"forward"),
                 trace: call.record.trace.clone().unwrap(),
                 lease_expires_at: ts(140),
+                tenant: call.record.tenant.clone(),
+                declared_errors: Vec::new(),
+                progress_interval: Some(Duration::from_millis(10)),
+                attempt_deadline: Some(ts(20_040)),
             },
             attempt_timeout: Some(Duration::from_millis(20)),
             progress_interval: Some(Duration::from_millis(10)),

@@ -19,7 +19,7 @@ use crate::gateway::authentication::AuthenticatedCaller;
 use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
 };
-use crate::gateway::frames::{attached, final_outcome};
+use crate::gateway::frames::{attached, final_outcome, finished_frame};
 use crate::gateway::status::{ProtocolViolation, parse_call_id, parse_cancel_reason};
 
 /// Serves one `Attach` of a caller the node authenticated: it reads the attach header and waits on the call
@@ -99,8 +99,7 @@ async fn wait(
 ) {
     match (service.calls.attach)(party.clone(), call_id, timeout).await {
         Ok(Attached::Finished(finished)) => {
-            sink.end_with(final_outcome(finished.outcome, &finished.response))
-                .await;
+            sink.end_with(finished_frame(finished)).await;
         }
         Ok(Attached::Waiting(attachment)) => {
             if sink.send(attached(&attachment)).await.is_err() {

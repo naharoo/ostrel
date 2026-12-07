@@ -9,7 +9,7 @@ const OP: &str = "acme.orders.v1.Orders/Create";
 
 /// The table of the metrics spec, row by row: name, type, labels, and whether a node of this release
 /// exposes it. A metric that is not shipped must not be exposed at all, so that nothing is half there.
-const TABLE: [(&str, &str, &[&str], bool); 22] = [
+const TABLE: [(&str, &str, &[&str], bool); 24] = [
     (
         "ostrel_calls_total",
         "counter",
@@ -101,6 +101,18 @@ const TABLE: [(&str, &str, &[&str], bool); 22] = [
     ),
     (
         "ostrel_reaper_claims_total",
+        "counter",
+        &["kind", "node"],
+        true,
+    ),
+    (
+        "ostrel_reaper_passes_total",
+        "counter",
+        &["kind", "node"],
+        true,
+    ),
+    (
+        "ostrel_sweeper_passes_total",
         "counter",
         &["kind", "node"],
         true,
@@ -300,6 +312,8 @@ fn measured() -> (Metrics, NodeId) {
     metrics.call_finished(&finished(OutcomeCode::Ok));
     metrics.attempt_ended(&ended(OutcomeCode::Ok));
     metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
+    metrics.reaper_pass_over(ExpiryKind::Dispatch);
+    metrics.sweeper_pass_began(SweepKind::Quotas);
     metrics.backend_request(
         "admit",
         Duration::from_millis(3),
@@ -534,6 +548,40 @@ fn a_deprecated_call_is_counted_by_op() {
 }
 
 #[test]
+fn every_pass_of_a_reaper_is_counted_as_it_is_over_under_the_name_of_its_kind() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.reaper_pass_over(ExpiryKind::RetryDue);
+    metrics.reaper_pass_over(ExpiryKind::RetryDue);
+    metrics.reaper_pass_over(ExpiryKind::Wait);
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_reaper_passes_total",
+            &[("kind", "retry_due"), ("node", &node)]
+        ),
+        Some(2.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_reaper_passes_total",
+            &[("kind", "wait"), ("node", &node)]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(
+        read.value(
+            "ostrel_reaper_passes_total",
+            &[("kind", "queue"), ("node", &node)]
+        ),
+        None
+    );
+}
+
+#[test]
 fn reaper_claims_add_the_entries_a_pass_claimed_under_the_name_of_their_kind() {
     let node = node();
     let metrics = metrics_of(node);
@@ -709,4 +757,58 @@ fn the_build_info_gauge_is_one_for_this_nodes_version_and_protocol() {
         ),
         Some(1.0)
     );
+}
+
+#[test]
+fn every_pass_of_a_sweeper_is_counted_as_it_begins_under_the_name_of_its_kind() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.sweeper_pass_began(SweepKind::Quotas);
+    metrics.sweeper_pass_began(SweepKind::Quotas);
+    metrics.sweeper_pass_began(SweepKind::Dedup);
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    assert_eq!(
+        [
+            read.value(
+                "ostrel_sweeper_passes_total",
+                &[("kind", "quotas"), ("node", &node)]
+            ),
+            read.value(
+                "ostrel_sweeper_passes_total",
+                &[("kind", "dedup"), ("node", &node)]
+            ),
+            read.value(
+                "ostrel_sweeper_passes_total",
+                &[("kind", "calls"), ("node", &node)]
+            ),
+        ],
+        [Some(2.0), Some(1.0), None]
+    );
+}
+
+#[test]
+fn every_sweep_kind_is_labelled_in_snake_case() {
+    let expected = [
+        (SweepKind::Calls, "calls"),
+        (SweepKind::Results, "results"),
+        (SweepKind::Dedup, "dedup"),
+        (SweepKind::Streams, "streams"),
+        (SweepKind::Registrations, "registrations"),
+        (SweepKind::Nodes, "nodes"),
+        (SweepKind::Revisions, "revisions"),
+        (SweepKind::Deks, "deks"),
+        (SweepKind::Audit, "audit"),
+        (SweepKind::Quotas, "quotas"),
+    ];
+    assert_eq!(expected.len(), SweepKind::ALL.len());
+
+    let labels: Vec<&str> = expected
+        .iter()
+        .map(|(kind, _)| sweep_kind_label(*kind))
+        .collect();
+
+    assert_eq!(labels, expected.map(|(_, label)| label));
 }

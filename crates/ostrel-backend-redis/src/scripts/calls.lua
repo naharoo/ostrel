@@ -44,7 +44,8 @@ local function precedes(a, b)
   return #a < #b
 end
 
--- Calls not completed are few, so a listing of them reads and orders them all.
+-- A listing that is not of one op's waiting calls and matches no completed call reads and orders the calls not
+-- completed; a listing of one op's waiting calls reads that op's index alone.
 if index == 'active' then
   local call_ids = {}
   for _, call_id in ipairs(redis.call('ZRANGE', keys.calls_active(), 0, -1)) do
@@ -66,15 +67,41 @@ if after ~= '' then
   start = '(' .. after
 end
 local offset = 0
+-- Every call, or the calls an op has waiting, which `listed` still checks against the filter.
+local waiting = index == 'waiting'
+local scanned = waiting and keys.calls_waiting(op) or keys.calls()
+
+-- A member of an op's waiting index whose call record is gone is of no use to anyone: nothing else would remove it.
+local function forget_gone(call_ids)
+  local forgotten = 0
+  if waiting then
+    for _, call_id in ipairs(call_ids) do
+      if redis.call('EXISTS', keys.call(call_id)) == 0 then
+        redis.call('ZREM', scanned, call_id)
+        forgotten = forgotten + 1
+      end
+    end
+  end
+  return forgotten
+end
+
 while true do
-  local call_ids = redis.call('ZRANGEBYLEX', keys.calls(), start, '+', 'LIMIT', offset, CHUNK)
+  local call_ids = redis.call('ZRANGEBYLEX', scanned, start, '+', 'LIMIT', offset, CHUNK)
   if #call_ids == 0 then
     return rows
   end
+  local read = {}
+  local full = false
   for _, call_id in ipairs(call_ids) do
+    table.insert(read, call_id)
     if take(call_id) then
-      return rows
+      full = true
+      break
     end
   end
-  offset = offset + CHUNK
+  local forgotten = forget_gone(read)
+  if full then
+    return rows
+  end
+  offset = offset + CHUNK - forgotten
 end

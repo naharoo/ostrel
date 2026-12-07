@@ -25,10 +25,10 @@ use ostrel_config::{
 };
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
-use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
+use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{CallLookup, CallRefused, Finished, Waiting};
 use ostrel_core::cancellation::CancelResult;
-use ostrel_core::dispatch::GroupSelection;
+use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     RegisterError, RegisterRefused, ResponderInstance, Resumed, SessionId, SessionTerms,
     SessionToken,
@@ -207,6 +207,9 @@ impl Node {
                 attach: Arc::new(|_party, call_id, _timeout| {
                     Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
                 }),
+                watch: Arc::new(|call_id| {
+                    Box::pin(async move { ostrel_core::attachments::CallWatch::unwatched(call_id) })
+                }),
                 poll: Arc::new(move |_attachment| {
                     let answer = poll.clone();
                     Box::pin(async move {
@@ -237,6 +240,7 @@ impl Node {
             node_id: NODE.parse()?,
             keepalive_interval: Duration::from_secs(30),
             claim_interval: Duration::from_secs(1),
+            stops: ostrel_core::stop_notices::StopNotices::new(),
         })
     }
 }
@@ -289,6 +293,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         deregister: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(())) })),
         renew: Arc::new(|session| Box::pin(async move { (session, Ok(Vec::new())) })),
         rebind: Arc::new(|session, _attempts| Box::pin(async move { (session, Ok(Vec::new())) })),
+        stopped: Arc::new(|session, _attempt| Box::pin(async move { (session, Ok(None)) })),
         claim: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(Vec::new())) })),
         complete: Arc::new(|session, _attempt, _reported| {
             Box::pin(async move { (session, Ok(())) })
@@ -298,6 +303,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
 
 fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
     Ok(AdmittedCall {
+        plan: DispatchPlan::Unicast,
         call_id,
         op: OP.parse()?,
         revision: 3,
@@ -306,9 +312,11 @@ fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
         effective_timeout: Duration::from_secs(30),
         effective_wait_for_responder: Duration::ZERO,
         effective_max_attempts: 1,
+        effective_attempt_timeout: None,
         attached: false,
         deprecated: false,
         selection: GroupSelection::Any,
+        group_limits: GroupLimits::default(),
     })
 }
 
@@ -457,6 +465,7 @@ async fn an_admitted_call_is_accepted_then_final_and_the_rpc_completes_ok() -> F
         poll: Some(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "the response".into(),
+            branches: Vec::new(),
         })),
         look_up: None,
     };
@@ -570,6 +579,7 @@ async fn a_status_read_answers_the_call_it_names() -> Fixture<()> {
             finished: Finished {
                 outcome: ok_outcome(),
                 response: "the response".into(),
+                branches: Vec::new(),
             },
         }),
         ..Node::default()
@@ -691,6 +701,7 @@ async fn an_invoke_of_a_deprecated_sdk_runs() -> Fixture<()> {
         poll: Some(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "the response".into(),
+            branches: Vec::new(),
         })),
         look_up: None,
     };

@@ -540,6 +540,29 @@ pub async fn f117_claim_takes_only_for_the_claimers_live_registration_and_reject
     Ok(())
 }
 
+/// The record of the first attempt of a unicast call claimed through `r` on `node_id`.
+fn claimed_attempt(
+    call_id: CallId,
+    r: &Registration,
+    node_id: NodeId,
+    (claimed_at, lease_expires_at): (Ts, Ts),
+) -> AttemptRecord {
+    AttemptRecord {
+        client_id: r.client_id.clone(),
+        attempt: unicast_attempt(call_id, 1).attempt,
+        group: group("default"),
+        reg_id: r.reg_id,
+        session_id: r.session_id.clone(),
+        node_id,
+        labels: r.labels.clone(),
+        claimed_at,
+        lease_expires_at,
+        stopping: None,
+        outcome: None,
+        ended_at: None,
+    }
+}
+
 pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_running<
     F: BackendFactory,
 >(
@@ -580,6 +603,10 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
             forward: Bytes::from(call.record.forward.clone()),
             trace: call.record.trace.clone().unwrap_or_default(),
             lease_expires_at,
+            tenant: "tenant-a".to_owned(),
+            declared_errors: Vec::new(),
+            progress_interval: None,
+            attempt_deadline: None,
         }],
         "the invocation carries the call's snapshot, request and identity"
     );
@@ -598,19 +625,12 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
         Some(vec![(
             Branch::Unicast,
             CallState::Running,
-            vec![AttemptRecord {
-                attempt: unicast_attempt(call.call_id, 1).attempt,
-                group: group("default"),
-                reg_id: r.reg_id,
-                session_id: r.session_id.clone(),
-                node_id: claim.node_id,
-                labels: r.labels.clone(),
-                claimed_at,
-                lease_expires_at,
-                stopping: None,
-                outcome: None,
-                ended_at: None,
-            }],
+            vec![claimed_attempt(
+                call.call_id,
+                &r,
+                claim.node_id,
+                (claimed_at, lease_expires_at)
+            )],
         )]),
         "the branch is RUNNING with the claimed attempt, on the claiming node"
     );

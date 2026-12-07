@@ -12,7 +12,9 @@ use super::scenarios::{
     decided, entries_due_for, long_after_deadline, ok_result, queue, record_of, run,
     stopping_record, with_detail_code,
 };
-use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
+use super::{
+    BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
+};
 use crate::types::{
     AttemptProgress, AttemptResult, AttemptState, CallRecord, CallSelector, CallState, CancelMark,
     CancelRequest, CancelResult, Channel, Completion, Event, ExpiryKind, ExpirySubject, NewCall,
@@ -35,7 +37,7 @@ fn by_id(call_id: CallId) -> CallSelector {
     CallSelector::CallId(call_id)
 }
 
-fn of_attempt(reason: ResolveReason, attempt: &AttemptRef, next: Next) -> Resolve {
+pub(super) fn of_attempt(reason: ResolveReason, attempt: &AttemptRef, next: Next) -> Resolve {
     Resolve {
         reason,
         target: ResolveTarget::Attempt(attempt.clone()),
@@ -468,7 +470,7 @@ pub async fn f102_the_first_pending_outcome_wins_except_that_a_cancel_replaces_a
             decided(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT"),
         ),
     ] {
-        a_cancel_replaces_a_timeout_the_deadline_does_not(factory, what, reason, pending).await?;
+        a_cancel_before_the_deadline_replaces_a_timeout(factory, what, reason, pending).await?;
     }
     Ok(())
 }
@@ -579,7 +581,7 @@ async fn the_deadline_after_a_cancel_keeps_cancelled<F: BackendFactory>(
     Ok(())
 }
 
-async fn a_cancel_replaces_a_timeout_the_deadline_does_not<F: BackendFactory>(
+async fn a_cancel_before_the_deadline_replaces_a_timeout<F: BackendFactory>(
     factory: &F,
     what: &str,
     reason: ResolveReason,
@@ -597,8 +599,6 @@ async fn a_cancel_replaces_a_timeout_the_deadline_does_not<F: BackendFactory>(
     backend
         .resolve(of_attempt(reason, &running.attempt(), next))
         .await?;
-    fixture.clock().set(running.call.deadline)?;
-    backend.resolve(deadline_of(running.call_id())).await?;
     let timeout_pending = with_detail_code(
         call_outcome(running.call_id(), pending.code(), Executed::Unknown, 1),
         &pending.detail_code,
@@ -613,7 +613,7 @@ async fn a_cancel_replaces_a_timeout_the_deadline_does_not<F: BackendFactory>(
     assert_eq!(
         pending_outcomes(&record_of(backend, &running.call_id()).await?),
         vec![Some(timeout_pending)],
-        "the deadline does not replace the pending outcome of {what}"
+        "the pending outcome of {what} stands until a cancel or the deadline"
     );
 
     backend
@@ -649,6 +649,386 @@ async fn a_cancel_replaces_a_timeout_the_deadline_does_not<F: BackendFactory>(
         Some(cancelled(running.call_id(), Executed::Unknown, 1)),
         "the call ends CANCELLED after {what}"
     );
+    Ok(())
+}
+
+/// The two timers whose pending outcome a cancel may replace, with the outcome each decides.
+pub(super) fn timers() -> [(&'static str, ResolveReason, Outcome); 2] {
+    [
+        (
+            "an attempt timeout",
+            ResolveReason::AttemptTimedOut,
+            decided(OutcomeCode::DeadlineExceeded, "ATTEMPT_TIMEOUT"),
+        ),
+        (
+            "a missed progress report",
+            ResolveReason::ProgressMissed,
+            decided(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT"),
+        ),
+    ]
+}
+
+/// A running call whose timer has stopped its attempt with `pending`, with the clock at the timer's instant.
+async fn timed_out<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    reason: ResolveReason,
+    pending: &Outcome,
+) -> Result<super::scenarios::Running, ConformanceError> {
+    let backend = fixture.backend();
+    let call = call_with_timers(backend, &create(), Some(5_000), Some(5_000)).await?;
+    let running = run(fixture, short(call)).await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), Duration::from_secs(5)))?;
+    backend
+        .resolve(of_attempt(
+            reason,
+            &running.attempt(),
+            Next::Stop {
+                pending_outcome: pending.clone(),
+            },
+        ))
+        .await?;
+    Ok(running)
+}
+
+async fn the_pending_outcomes<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call_id: CallId,
+) -> Result<Vec<Option<Outcome>>, ConformanceError> {
+    Ok(record_of(backend, &call_id)
+        .await?
+        .branches
+        .iter()
+        .map(|branch| branch.pending_outcome.clone())
+        .collect())
+}
+
+pub async fn f218_a_cancel_at_or_after_the_call_deadline_leaves_deadline_exceeded_where_a_timer_had_stopped_the_attempt<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (what, reason, pending) in timers() {
+        for deadline_applied_first in [true, false] {
+            let fixture = ConformanceFixture::new(factory).await?;
+            let backend = fixture.backend();
+            let running = timed_out(&fixture, reason.clone(), &pending).await?;
+            let mut node_events = backend
+                .subscribe(&[Channel::Node(running.responder.node_id)])
+                .await?;
+            fixture.clock().set(running.call.deadline)?;
+            let deadline_exceeded = call_outcome(
+                running.call_id(),
+                OutcomeCode::DeadlineExceeded,
+                Executed::Unknown,
+                1,
+            );
+            let after = if deadline_applied_first {
+                "after the deadline was applied"
+            } else {
+                "at the deadline instant, before it was applied"
+            };
+            if deadline_applied_first {
+                backend.resolve(deadline_of(running.call_id())).await?;
+                assert_eq!(
+                    the_pending_outcomes(backend, running.call_id()).await?,
+                    vec![Some(deadline_exceeded.clone())],
+                    "the call deadline replaces the pending outcome of {what}, which no cancel has replaced"
+                );
+                fixture.clock().advance(Duration::from_secs(1))?;
+            }
+
+            assert!(
+                matches!(backend
+                    .cancel(by_id(running.call_id()), cancel_request(REASON))
+                    .await?, CancelResult::Stopping { call_id, .. } if call_id == running.call_id()),
+                "a cancel {after} on {what} leaves the call stopping"
+            );
+
+            assert_eq!(
+                the_pending_outcomes(backend, running.call_id()).await?,
+                vec![Some(deadline_exceeded.clone())],
+                "a cancel {after} does not replace the pending outcome of {what}: the call deadline's stands"
+            );
+            assert!(
+                record_of(backend, &running.call_id())
+                    .await?
+                    .cancel
+                    .is_some(),
+                "the cancel {after} is recorded"
+            );
+            await_event(
+                &mut node_events,
+                &Event::CancelAttempt {
+                    attempt: running.attempt(),
+                    reason: REASON.to_owned(),
+                },
+            )
+            .await?;
+            backend
+                .complete(&running.attempt(), AttemptResult::Cancelled, Next::Final)
+                .await?;
+            assert_eq!(
+                record_of(backend, &running.call_id()).await?.outcome,
+                Some(deadline_exceeded),
+                "the call ends DEADLINE_EXCEEDED after {what} and a cancel {after}"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub async fn f219_a_cancel_before_the_call_deadline_replaces_a_timers_pending_outcome_and_the_deadline_then_keeps_it<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (what, reason, pending) in timers() {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let running = timed_out(&fixture, reason, &pending).await?;
+        fixture
+            .clock()
+            .set(earlier(running.call.deadline, ONE_MICROSECOND))?;
+        let cancelled = cancelled(running.call_id(), Executed::Unknown, 1);
+
+        backend
+            .cancel(by_id(running.call_id()), cancel_request(REASON))
+            .await?;
+        assert_eq!(
+            the_pending_outcomes(backend, running.call_id()).await?,
+            vec![Some(cancelled.clone())],
+            "a cancel one microsecond before the deadline replaces the pending outcome of {what}"
+        );
+
+        fixture.clock().set(running.call.deadline)?;
+        backend.resolve(deadline_of(running.call_id())).await?;
+        assert_eq!(
+            the_pending_outcomes(backend, running.call_id()).await?,
+            vec![Some(cancelled.clone())],
+            "the deadline after that cancel keeps CANCELLED over {what}"
+        );
+        backend
+            .complete(&running.attempt(), AttemptResult::Cancelled, Next::Final)
+            .await?;
+        assert_eq!(
+            record_of(backend, &running.call_id()).await?.outcome,
+            Some(cancelled),
+            "the call ends CANCELLED after {what}"
+        );
+    }
+    Ok(())
+}
+
+/// How the attempt a timer stopped ends before any reaper applied the call deadline.
+#[derive(Clone, Copy)]
+enum EndOfAttempt {
+    CancelAcknowledged,
+    StopGraceExpired,
+    LeaseLost,
+}
+
+impl EndOfAttempt {
+    const ALL: [Self; 3] = [
+        Self::CancelAcknowledged,
+        Self::StopGraceExpired,
+        Self::LeaseLost,
+    ];
+
+    fn what(self) -> &'static str {
+        match self {
+            Self::CancelAcknowledged => "a cancel the responder acknowledged",
+            Self::StopGraceExpired => "the stop grace",
+            Self::LeaseLost => "a lost lease",
+        }
+    }
+
+    async fn ends<B: Backend>(
+        self,
+        backend: &FaultyBackend<B>,
+        attempt: &AttemptRef,
+    ) -> Result<(), ConformanceError> {
+        match self {
+            Self::CancelAcknowledged => {
+                backend
+                    .complete(attempt, AttemptResult::Cancelled, Next::Final)
+                    .await?;
+            }
+            Self::StopGraceExpired => {
+                backend
+                    .resolve(of_attempt(
+                        ResolveReason::StopGraceExpired,
+                        attempt,
+                        Next::Final,
+                    ))
+                    .await?;
+            }
+            Self::LeaseLost => {
+                backend
+                    .resolve(of_attempt(ResolveReason::AttemptLost, attempt, Next::Final))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A running call whose timer stopped its attempt with `pending` at five seconds, whose deadline is the instant
+/// the attempt's lease ends, and whose stop grace is over by then, with the clock at the timer's instant.
+async fn timed_out_before_its_deadline<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    reason: ResolveReason,
+    pending: &Outcome,
+) -> Result<super::scenarios::Running, ConformanceError> {
+    let backend = fixture.backend();
+    let mut call = call_with_timers(backend, &create(), Some(5_000), Some(5_000)).await?;
+    call.record.stop_grace_ms = u64::try_from(STOP_GRACE.as_millis()).unwrap_or(u64::MAX);
+    call.deadline = later(conformance_start(), ATTEMPT_LEASE_TTL);
+    let running = run(fixture, call).await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), Duration::from_secs(5)))?;
+    backend
+        .resolve(of_attempt(
+            reason,
+            &running.attempt(),
+            Next::Stop {
+                pending_outcome: pending.clone(),
+            },
+        ))
+        .await?;
+    Ok(running)
+}
+
+/// [`timed_out_before_its_deadline`], with the clock moved to the deadline instant.
+async fn timed_out_at_its_deadline<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    reason: ResolveReason,
+    pending: &Outcome,
+) -> Result<super::scenarios::Running, ConformanceError> {
+    let running = timed_out_before_its_deadline(fixture, reason, pending).await?;
+    fixture.clock().set(running.call.deadline)?;
+    Ok(running)
+}
+
+pub async fn f225_the_end_of_an_attempt_a_timer_stopped_at_or_after_the_call_deadline_completes_the_call_deadline_exceeded_before_the_reaper_ran<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (timer, reason, pending) in timers() {
+        for end in EndOfAttempt::ALL {
+            for after_the_deadline in [false, true] {
+                let fixture = ConformanceFixture::new(factory).await?;
+                let backend = fixture.backend();
+                let running = timed_out_at_its_deadline(&fixture, reason.clone(), &pending).await?;
+                let when = if after_the_deadline {
+                    fixture.clock().advance(Duration::from_secs(1))?;
+                    "after the deadline"
+                } else {
+                    "at the deadline instant"
+                };
+
+                end.ends(backend, &running.attempt()).await?;
+
+                assert_eq!(
+                    record_of(backend, &running.call_id()).await?.outcome,
+                    Some(call_outcome(
+                        running.call_id(),
+                        OutcomeCode::DeadlineExceeded,
+                        Executed::Unknown,
+                        1
+                    )),
+                    "{} ending the attempt {timer} stopped {when}, before the deadline was applied, completes the call DEADLINE_EXCEEDED",
+                    end.what()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn f226_the_end_of_an_attempt_a_timer_stopped_before_the_call_deadline_keeps_the_timers_outcome_and_a_winning_result_after_it_wins<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (timer, reason, pending) in timers() {
+        for end in [
+            EndOfAttempt::CancelAcknowledged,
+            EndOfAttempt::StopGraceExpired,
+        ] {
+            let fixture = ConformanceFixture::new(factory).await?;
+            let backend = fixture.backend();
+            let running = timed_out_before_its_deadline(&fixture, reason.clone(), &pending).await?;
+            let expected = with_detail_code(
+                call_outcome(running.call_id(), pending.code(), Executed::Unknown, 1),
+                &pending.detail_code,
+            );
+            fixture
+                .clock()
+                .set(earlier(running.call.deadline, ONE_MICROSECOND))?;
+
+            end.ends(backend, &running.attempt()).await?;
+
+            assert_eq!(
+                record_of(backend, &running.call_id()).await?.outcome,
+                Some(expected),
+                "{} ending the attempt {timer} stopped one microsecond before the deadline completes the call with the timer's outcome",
+                end.what()
+            );
+        }
+
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let running = timed_out_at_its_deadline(&fixture, reason, &pending).await?;
+        fixture.clock().advance(Duration::from_secs(1))?;
+        backend
+            .complete(&running.attempt(), ok_result("late"), Next::Final)
+            .await?;
+        let outcome = record_of(backend, &running.call_id()).await?.outcome;
+        assert_eq!(
+            outcome.map(|outcome| (outcome.code(), outcome.executed())),
+            Some((OutcomeCode::Ok, Executed::Yes)),
+            "a result that wins after the deadline replaced the outcome {timer} left completes the call OK"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f227_a_cancel_at_or_after_the_call_deadline_of_a_call_with_no_pending_outcome_ends_it_cancelled<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for after_the_deadline in [false, true] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let running = run(&fixture, short(new_call(&create(), conformance_start()))).await?;
+        fixture.clock().set(running.call.deadline)?;
+        if after_the_deadline {
+            fixture.clock().advance(Duration::from_secs(1))?;
+        }
+
+        backend
+            .cancel(by_id(running.call_id()), cancel_request(REASON))
+            .await?;
+        backend
+            .complete(&running.attempt(), AttemptResult::Cancelled, Next::Final)
+            .await?;
+
+        assert_eq!(
+            record_of(backend, &running.call_id()).await?.outcome,
+            Some(cancelled(running.call_id(), Executed::Unknown, 1)),
+            "a cancel {} on a call with no pending outcome ends it CANCELLED",
+            if after_the_deadline {
+                "after its deadline"
+            } else {
+                "at its deadline instant"
+            }
+        );
+    }
     Ok(())
 }
 

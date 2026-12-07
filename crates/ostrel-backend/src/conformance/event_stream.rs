@@ -214,6 +214,13 @@ async fn a_cause_reaches_the_attempts_node<F: BackendFactory>(
         (RESPONDER_SESSION, claimer)
     };
     if listening == Listening::NewNode {
+        backend
+            .register(crate::types::Registration {
+                session_id: session(session_name),
+                node_id: holder,
+                ..running.responder.clone()
+            })
+            .await?;
         assert_eq!(
             backend
                 .progress(&[heartbeat(&attempt, session_name, holder)])

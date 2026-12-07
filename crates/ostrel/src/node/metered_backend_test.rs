@@ -5,7 +5,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::conformance::{FaultyBackend, call_every_method, conformance_start};
 use ostrel_backend::types::{
-    ClaimId, ClaimRequest, DispatchSpec, Registration, ResolveReason, Target,
+    ClaimId, ClaimRequest, DispatchSpec, Registration, ResolveReason, SweepKind, Target,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
@@ -600,6 +600,69 @@ async fn the_entries_a_reaper_claimed_are_counted_by_their_kind() {
     assert_eq!(
         world.total("ostrel_reaper_claims_total", &[("kind", "dispatch")]),
         Some(1.0)
+    );
+}
+
+#[tokio::test]
+async fn a_claim_the_backend_answered_or_refused_counts_no_reaper_pass() {
+    let world = world().await;
+    world.faulty.faults().make_unavailable(1);
+
+    let failed = world
+        .metered
+        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .await;
+    world
+        .metered
+        .claim_expired(ExpiryKind::Dispatch, 10, Duration::from_secs(30))
+        .await
+        .expect("the entries are claimed");
+
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(
+        world.total("ostrel_reaper_passes_total", &[("kind", "dispatch")]),
+        None,
+        "the reaper counts a pass once its entries are handled, which the claim does not know"
+    );
+}
+
+#[tokio::test]
+async fn a_sweep_that_failed_is_not_counted() {
+    let world = world().await;
+    world.faulty.faults().make_unavailable(1);
+
+    let failed = world.metered.sweep(SweepKind::Quotas, 10).await;
+
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(
+        world.total("ostrel_sweeper_passes_total", &[("kind", "quotas")]),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_sweep_is_counted_once_it_is_answered_under_the_name_of_its_kind() {
+    let world = world().await;
+    for _pass in 0..2 {
+        world
+            .metered
+            .sweep(SweepKind::Quotas, 10)
+            .await
+            .expect("the sweep runs");
+    }
+    world
+        .metered
+        .sweep(SweepKind::Dedup, 10)
+        .await
+        .expect("the sweep runs");
+
+    assert_eq!(
+        [
+            world.total("ostrel_sweeper_passes_total", &[("kind", "quotas")]),
+            world.total("ostrel_sweeper_passes_total", &[("kind", "dedup")]),
+            world.total("ostrel_sweeper_passes_total", &[("kind", "calls")]),
+        ],
+        [Some(2.0), Some(1.0), None]
     );
 }
 

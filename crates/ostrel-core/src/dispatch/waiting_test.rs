@@ -1,0 +1,1013 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::types::{
+    CallState, DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, Next, Resolve, ResolveReason,
+    ResolveTarget, Target,
+};
+use ostrel_backend::{Backend, ManualClock};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
+use ostrel_proto::ostrel::Dispatch;
+use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+
+use super::super::mod_test::{
+    Fixture, dispatchable, dispatcher, first, fixture_with_clocks, group, housekeeping,
+};
+use super::super::{DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome, expire_unclaimed};
+use crate::test_backend::FakeCall;
+use crate::test_support::{backend_clock, local_clock};
+
+const PATIENT: &str = "acme.orders.v1.Orders/Patient";
+const PATIENT_DURABLE: &str = "acme.orders.v1.Orders/PatientDurable";
+const PATIENT_PINNED_DURABLE: &str = "acme.orders.v1.Orders/PatientPinnedDurable";
+const PATIENT_ORDERED_DURABLE: &str = "acme.orders.v1.Orders/PatientOrderedDurable";
+const PATIENT_RETRYING: &str = "acme.orders.v1.Orders/PatientRetrying";
+const PATIENT_SINGLE_ATTEMPT: &str = "acme.orders.v1.Orders/PatientSingleAttempt";
+const WAIT: Duration = Duration::from_secs(5);
+
+async fn patient(op: &str) -> (Fixture, Arc<ManualClock>) {
+    let backend_time = backend_clock();
+    let fixture = fixture_with_clocks(op, local_clock(), Arc::clone(&backend_time)).await;
+    (fixture, backend_time)
+}
+
+fn after(at: Ts, by: Duration) -> Ts {
+    Ts::try_from(at.unix_micros() + i64::try_from(by.as_micros()).expect("a small duration"))
+        .expect("the test instant is valid")
+}
+
+fn wait_until(fixture: &Fixture) -> Ts {
+    after(fixture.admitted.admitted_at, WAIT)
+}
+
+fn recheck_after(fixture: &Fixture, until: Ts) -> Ts {
+    let now = Ts::try_from(fixture.backend.now_micros()).expect("the test instant is valid");
+    until.min(after(
+        now,
+        housekeeping().wait_recheck_interval.as_duration(),
+    ))
+}
+
+/// What a dispatch of a waiting call to the group `eu` answers: the invocation waits there until the end of
+/// the wait or a claim grace from now, whichever is later.
+fn queued_in_eu(fixture: &Fixture) -> Dispatched {
+    let now = Ts::try_from(fixture.backend.now_micros()).expect("the test instant is valid");
+    Dispatched::Queued {
+        group: "eu".parse().expect("the group name is valid"),
+        queue_expires_at: wait_until(fixture)
+            .max(after(now, housekeeping().claim_grace.as_duration())),
+    }
+}
+
+fn wait_entry(fixture: &Fixture) -> Option<(ExpiryId, Ts)> {
+    fixture.backend.expiry_entry(
+        ExpiryKind::Wait,
+        &ExpirySubject::Call(fixture.admitted.call_id),
+    )
+}
+
+async fn waiting(fixture: &Fixture) -> Dispatched {
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, Vec::new());
+    dispatcher(fixture, first())
+        .dispatch(&dispatchable(fixture))
+        .await
+        .expect("the call waits")
+}
+
+#[tokio::test]
+async fn an_at_most_once_call_with_no_usable_group_waits_until_the_end_of_its_wait() {
+    let (fixture, _) = patient(PATIENT).await;
+    let until = wait_until(&fixture);
+
+    let dispatched = waiting(&fixture).await;
+
+    assert_eq!(dispatched, Dispatched::Waiting { until });
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Members {
+                op: fixture.admitted.op.clone()
+            },
+            FakeCall::Call {
+                call_id: fixture.admitted.call_id
+            },
+            FakeCall::Wait {
+                call_id: fixture.admitted.call_id,
+                until,
+                recheck_at: Some(recheck_after(&fixture, until)),
+            },
+        ]
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+}
+
+#[tokio::test]
+async fn an_at_least_once_call_with_no_usable_group_is_queued_for_any_group_until_the_end_of_its_wait()
+ {
+    let (fixture, _) = patient(PATIENT_DURABLE).await;
+    let until = wait_until(&fixture);
+
+    let dispatched = waiting(&fixture).await;
+
+    assert_eq!(
+        dispatched,
+        Dispatched::QueuedUnassigned {
+            queue_expires_at: until
+        }
+    );
+    assert_eq!(
+        fixture.backend.take_calls().last(),
+        Some(&FakeCall::Dispatch {
+            call_id: fixture.admitted.call_id,
+            spec: DispatchSpec {
+                target: Target::Unassigned {
+                    allowed_groups: None
+                },
+                attempt: AttemptNumber::FIRST,
+                queue_expires_at: until,
+                avoid_session: None,
+                collect: None,
+            },
+        })
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_wait_that_a_group_ends_dispatches_the_call_and_removes_the_wait() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the waiting call is dispatched");
+
+    assert_eq!(dispatched, queued_in_eu(&fixture));
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    assert_eq!(wait_entry(&fixture), None);
+}
+
+#[tokio::test]
+async fn a_wait_whose_group_leaves_between_the_reapers_two_reads_is_dispatched_on_the_membership_the_reaper_read()
+ {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    fixture
+        .backend
+        .script_members([vec![group("eu", 1, 4)], Vec::new()]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the waiting call is dispatched");
+
+    assert_eq!(dispatched, queued_in_eu(&fixture));
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+    assert_eq!(wait_entry(&fixture), None);
+}
+
+#[tokio::test]
+async fn a_wait_that_is_not_over_and_finds_no_group_is_rescheduled() {
+    let (fixture, backend_time) = patient(PATIENT).await;
+    let until = wait_until(&fixture);
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    backend_time.advance(Duration::from_secs(2)).unwrap();
+    fixture.backend.take_calls();
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the wait is rescheduled");
+
+    assert_eq!(dispatched, Dispatched::Waiting { until });
+    assert_eq!(
+        fixture.backend.take_calls().last(),
+        Some(&FakeCall::Wait {
+            call_id: fixture.admitted.call_id,
+            until,
+            recheck_at: Some(recheck_after(&fixture, until)),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_wait_that_is_over_ends_the_call_no_responders_and_not_before() {
+    let (fixture, backend_time) = patient(PATIENT).await;
+    let until = wait_until(&fixture);
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    backend_time
+        .advance(WAIT.saturating_sub(Duration::from_micros(1)))
+        .unwrap();
+    let before = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the wait is rescheduled");
+    assert_eq!(before, Dispatched::Waiting { until });
+    backend_time.advance(Duration::from_micros(1)).unwrap();
+    fixture.backend.take_calls();
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the wait ends");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        fixture.backend.take_calls().last(),
+        Some(&FakeCall::Resolve(Resolve {
+            reason: ResolveReason::WaitExpired,
+            target: ResolveTarget::Call(fixture.admitted.call_id),
+            next: Next::Final,
+        }))
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .outcome_of(&fixture.admitted.call_id)
+            .map(|outcome| outcome.code),
+        Some(i32::from(OutcomeCode::NoResponders))
+    );
+}
+
+#[tokio::test]
+async fn a_wait_entry_of_a_call_that_moved_on_is_acknowledged_and_changes_nothing() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
+    let racer = dispatcher(&fixture, first());
+    racer
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the first racer dispatches");
+    fixture.backend.take_calls();
+
+    let second = racer
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the second racer finds the call moved on");
+
+    assert_eq!(second, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.admitted.call_id
+            },
+            FakeCall::AckExpired {
+                kind: ExpiryKind::Wait,
+                ids: vec![entry],
+            },
+        ],
+        "the entry of a call that moved on is acknowledged and nothing else is asked"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_wait_entry_that_comes_due_at_the_deadline_is_left_to_the_deadline() {
+    let (fixture, backend_time) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    backend_time.set(fixture.admitted.deadline).unwrap();
+    fixture.backend.take_calls();
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the deadline decides");
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+    assert_eq!(
+        fixture.backend.take_calls().last(),
+        Some(&FakeCall::AckExpired {
+            kind: ExpiryKind::Wait,
+            ids: vec![entry],
+        })
+    );
+    assert_eq!(wait_entry(&fixture), None);
+}
+
+#[tokio::test]
+async fn a_wait_entry_that_comes_due_at_the_deadline_is_left_to_the_deadline_whether_or_not_a_group_has_come()
+ {
+    let (fixture, backend_time) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    registered_group(&fixture);
+    backend_time.set(fixture.admitted.deadline).unwrap();
+    fixture.backend.take_calls();
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the deadline decides");
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.admitted.call_id
+            },
+            FakeCall::Now,
+            FakeCall::AckExpired {
+                kind: ExpiryKind::Wait,
+                ids: vec![entry],
+            },
+        ],
+        "nothing is dispatched or resolved at the deadline"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+}
+
+#[tokio::test]
+async fn a_registration_for_an_op_dispatches_the_calls_waiting_for_it() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the waiting calls are dispatched");
+
+    assert_eq!(dispatched, vec![queued_in_eu(&fixture)]);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_registration_for_an_op_does_not_dispatch_a_waiting_call_at_its_deadline() {
+    let (fixture, backend_time) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
+    backend_time.set(fixture.admitted.deadline).unwrap();
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the waiting calls are read");
+
+    assert_eq!(dispatched, vec![Dispatched::Stale]);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+}
+
+#[tokio::test]
+async fn a_registration_for_an_op_with_no_waiting_call_dispatches_nothing() {
+    let (fixture, _) = patient(PATIENT).await;
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("nothing waits");
+
+    assert_eq!(dispatched, Vec::new());
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Admitted)
+    );
+}
+
+/// Another call like the fixture's, admitted and waiting for a responder until the same instant.
+async fn another_waiting_call(fixture: &Fixture) -> CallId {
+    let mut call = fixture
+        .backend
+        .admitted_call(&fixture.admitted.call_id)
+        .expect("the fixture's call was admitted");
+    call.call_id = CallId::generate();
+    call.record.call_id = call.call_id.to_string();
+    fixture
+        .backend
+        .admit(call.clone())
+        .await
+        .expect("the copy is admitted");
+    fixture
+        .backend
+        .wait(&call.call_id, wait_until(fixture), None)
+        .await
+        .expect("the copy waits");
+    call.call_id
+}
+
+fn registered_group(fixture: &Fixture) {
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
+}
+
+fn dispatch_calls(fixture: &Fixture) -> usize {
+    fixture
+        .backend
+        .take_calls()
+        .iter()
+        .filter(|call| matches!(call, FakeCall::Dispatch { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn a_waiting_call_the_wake_cannot_dispatch_does_not_stop_the_calls_after_it() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let mut ids = vec![fixture.admitted.call_id];
+    for _ in 0..2 {
+        ids.push(another_waiting_call(&fixture).await);
+    }
+    ids.sort_by_key(ToString::to_string);
+    let mut unreadable = fixture
+        .backend
+        .call(&ids[0])
+        .await
+        .expect("the record is read")
+        .expect("the call exists");
+    unreadable
+        .init
+        .policy
+        .as_mut()
+        .expect("the call has a policy")
+        .dispatch = Dispatch::Unspecified.into();
+    fixture.backend.set_record(ids[0], unreadable);
+    registered_group(&fixture);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the wake goes on past the call it cannot dispatch");
+
+    assert_eq!(dispatched.len(), 2, "{dispatched:?}");
+    assert_eq!(
+        ids.iter()
+            .map(|call_id| fixture.backend.state_of(call_id))
+            .collect::<Vec<_>>(),
+        vec![
+            Some(CallState::Waiting),
+            Some(CallState::Queued),
+            Some(CallState::Queued)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_wake_reads_every_page_of_the_calls_waiting_for_an_op() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let mut ids = vec![fixture.admitted.call_id];
+    for _ in 0..101 {
+        ids.push(another_waiting_call(&fixture).await);
+    }
+    registered_group(&fixture);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the waiting calls are dispatched");
+
+    assert_eq!(dispatched.len(), 102, "a hundred and two calls, two pages");
+    assert!(
+        ids.iter()
+            .all(|call_id| fixture.backend.state_of(call_id) == Some(CallState::Queued))
+    );
+}
+
+#[tokio::test]
+async fn a_call_listed_as_waiting_that_is_in_backoff_by_the_time_it_is_read_is_left_alone() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let mut backing_off = fixture
+        .backend
+        .call(&fixture.admitted.call_id)
+        .await
+        .expect("the record is read")
+        .expect("the call exists");
+    backing_off.state = CallState::Backoff;
+    fixture
+        .backend
+        .set_record(fixture.admitted.call_id, backing_off);
+    registered_group(&fixture);
+    fixture.backend.take_calls();
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the wake finds nothing to dispatch");
+
+    assert_eq!(dispatched, Vec::new());
+    assert_eq!(dispatch_calls(&fixture), 0);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+}
+
+#[tokio::test]
+async fn a_listed_call_whose_record_is_gone_is_skipped_and_the_calls_after_it_are_dispatched() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let mut ids = vec![fixture.admitted.call_id];
+    ids.push(another_waiting_call(&fixture).await);
+    ids.sort_by_key(ToString::to_string);
+    fixture.backend.lose_record(ids[0]);
+    registered_group(&fixture);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the wake goes on");
+
+    assert_eq!(dispatched.len(), 1, "{dispatched:?}");
+    assert_eq!(fixture.backend.state_of(&ids[1]), Some(CallState::Queued));
+}
+
+#[tokio::test]
+async fn two_parties_that_read_a_waiting_call_before_either_dispatched_it_queue_one_invocation() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    registered_group(&fixture);
+    let read_before = DispatchableCall::of_record(
+        fixture.admitted.call_id,
+        &fixture
+            .backend
+            .call(&fixture.admitted.call_id)
+            .await
+            .expect("the record is read")
+            .expect("the call exists"),
+    )
+    .expect("the call is dispatchable");
+
+    let first_party = dispatcher(&fixture, first())
+        .dispatch(&read_before)
+        .await
+        .expect("the first party dispatches");
+    let second_party = dispatcher(&fixture, first())
+        .dispatch(&read_before)
+        .await
+        .expect("the second party finds the call moved on");
+
+    assert_eq!(first_party, queued_in_eu(&fixture));
+    assert_eq!(second_party, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_registration_and_the_wait_reaper_dispatch_a_waiting_call_once_whichever_comes_first() {
+    for the_wake_first in [true, false] {
+        let (fixture, _) = patient(PATIENT).await;
+        waiting(&fixture).await;
+        let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+        registered_group(&fixture);
+        fixture.backend.take_calls();
+        let dispatcher = dispatcher(&fixture, first());
+
+        let (woken, reaped) = if the_wake_first {
+            let woken = dispatcher.dispatch_waiting(&fixture.admitted.op).await;
+            let reaped = dispatcher.wait_due(&entry, fixture.admitted.call_id).await;
+            (
+                woken.expect("the wake runs").len(),
+                reaped.expect("the reaper runs"),
+            )
+        } else {
+            let reaped = dispatcher.wait_due(&entry, fixture.admitted.call_id).await;
+            let woken = dispatcher.dispatch_waiting(&fixture.admitted.op).await;
+            (
+                woken.expect("the wake runs").len(),
+                reaped.expect("the reaper runs"),
+            )
+        };
+
+        let queued = usize::from(the_wake_first);
+        assert_eq!(woken, queued, "the wake first: {the_wake_first}");
+        assert_eq!(
+            reaped,
+            if the_wake_first {
+                Dispatched::Stale
+            } else {
+                queued_in_eu(&fixture)
+            },
+            "the wake first: {the_wake_first}"
+        );
+        assert_eq!(
+            dispatch_calls(&fixture),
+            1,
+            "the wake first: {the_wake_first}"
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.admitted.call_id),
+            Some(CallState::Queued)
+        );
+        assert_eq!(wait_entry(&fixture), None);
+    }
+}
+
+/// Housekeeping whose claim grace is `grace`.
+fn housekeeping_with_grace(grace: Duration) -> ostrel_config::HousekeepingConfig {
+    ostrel_config::HousekeepingConfig {
+        claim_grace: ostrel_config::ConfigDuration::from_secs(grace.as_secs()),
+        ..housekeeping()
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_waits_and_finds_the_groups_without_credits_is_queued_until_the_wait_ends_or_a_grace_from_now()
+ {
+    for (grace, queue_expires_at) in [
+        (Duration::from_secs(1), None),
+        (Duration::from_secs(8), Some(Duration::from_secs(8))),
+    ] {
+        let (fixture, _) = patient(PATIENT).await;
+        fixture
+            .backend
+            .set_members(&fixture.admitted.op, vec![group("eu", 1, 0)]);
+        let now = fixture.clock.backend_now().expect("the clock is in range");
+        let expected = queue_expires_at.map_or_else(|| wait_until(&fixture), |by| after(now, by));
+
+        let dispatched = Dispatcher::new(
+            &fixture.backend,
+            &fixture.clock,
+            &housekeeping_with_grace(grace),
+            first(),
+        )
+        .dispatch(&dispatchable(&fixture))
+        .await
+        .expect("the call is dispatched");
+
+        assert_eq!(
+            dispatched,
+            Dispatched::Queued {
+                group: "eu".parse().expect("the group name is valid"),
+                queue_expires_at: expected
+            },
+            "claim grace {grace:?}"
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.admitted.call_id),
+            Some(CallState::Queued)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_call_whose_group_appears_without_credits_is_queued_by_the_wait_reaper() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 0)]);
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the wait ends");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Queued {
+            group: "eu".parse().expect("the group name is valid"),
+            queue_expires_at: wait_until(&fixture)
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_call_whose_wait_is_over_and_whose_group_has_no_credit_is_queued_for_the_claim_grace()
+ {
+    let (fixture, backend_time) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    backend_time.advance(WAIT).unwrap();
+    fixture.local.advance(WAIT).unwrap();
+    fixture
+        .backend
+        .set_members(&fixture.admitted.op, vec![group("eu", 1, 0)]);
+    let now = fixture.clock.backend_now().expect("the clock is in range");
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the wait ends");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Queued {
+            group: "eu".parse().expect("the group name is valid"),
+            queue_expires_at: after(now, housekeeping().claim_grace.as_duration()),
+        }
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+/// The resolutions the core sent since the last read of the calls.
+fn resolutions(fixture: &Fixture) -> Vec<Resolve> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Resolve(resolve) = call {
+                Some(resolve)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_at_most_once_wait_that_ends_ends_a_call_that_was_never_dispatched() {
+    let (fixture, backend_time) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    backend_time.advance(WAIT).unwrap();
+    fixture.backend.take_calls();
+
+    dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the wait ends");
+
+    assert_eq!(
+        resolutions(&fixture),
+        vec![Resolve {
+            reason: ResolveReason::WaitExpired,
+            target: ResolveTarget::Call(fixture.admitted.call_id),
+            next: Next::Final,
+        }],
+        "the Backend counts no attempt for a call that was never dispatched"
+    );
+}
+
+#[tokio::test]
+async fn an_at_least_once_wait_that_ends_ends_the_first_attempt_queued_for_any_group() {
+    let (fixture, backend_time) = patient(PATIENT_DURABLE).await;
+    waiting(&fixture).await;
+    let attempt = AttemptRef {
+        call_id: fixture.admitted.call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    let (entry, _) = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(attempt.clone()))
+        .expect("the queued invocation has a Queue entry");
+    backend_time.advance(WAIT).unwrap();
+    fixture.backend.take_calls();
+
+    expire_unclaimed(&fixture.backend, &entry, &attempt)
+        .await
+        .expect("the queue expiry ends the call");
+
+    assert_eq!(
+        resolutions(&fixture),
+        vec![Resolve {
+            reason: ResolveReason::QueueExpired {
+                outcome: PreClaimOutcome::NoResponders.outcome(),
+            },
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::Final,
+        }],
+        "the Backend counts the attempt that was queued: one"
+    );
+}
+
+fn queue_spec_of(fixture: &Fixture, calls: &[FakeCall]) -> DispatchSpec {
+    calls
+        .iter()
+        .rev()
+        .find_map(|call| {
+            if let FakeCall::Dispatch { call_id, spec } = call
+                && *call_id == fixture.admitted.call_id
+            {
+                Some(spec.clone())
+            } else {
+                None
+            }
+        })
+        .expect("the call was queued")
+}
+
+#[tokio::test]
+async fn an_at_least_once_targeted_call_with_no_usable_group_is_queued_for_the_group_it_is_pinned_to()
+ {
+    let (fixture, _) = patient(PATIENT_PINNED_DURABLE).await;
+    let until = wait_until(&fixture);
+
+    let dispatched = waiting(&fixture).await;
+
+    assert_eq!(
+        dispatched,
+        Dispatched::QueuedUnassigned {
+            queue_expires_at: until
+        }
+    );
+    assert_eq!(
+        queue_spec_of(&fixture, &fixture.backend.take_calls()).target,
+        Target::Group {
+            branch: Branch::Unicast,
+            group: "tenant-acme".parse().expect("the test group name is valid"),
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_at_least_once_preferred_call_with_no_usable_group_is_queued_for_its_preferred_groups_only()
+ {
+    let (fixture, _) = patient(PATIENT_ORDERED_DURABLE).await;
+
+    waiting(&fixture).await;
+
+    assert_eq!(
+        queue_spec_of(&fixture, &fixture.backend.take_calls()).target,
+        Target::Unassigned {
+            allowed_groups: Some(vec![
+                "eu".parse().expect("the group name is valid"),
+                "us".parse().expect("the group name is valid"),
+            ]),
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_wait_that_ends_under_a_policy_that_retries_no_responders_backs_off_for_the_retry() {
+    let (fixture, backend_time) = patient(PATIENT_RETRYING).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    backend_time.advance(WAIT).unwrap();
+    let retry_at = after(
+        Ts::try_from(fixture.backend.now_micros()).expect("the test instant is valid"),
+        Duration::from_secs(1),
+    );
+    fixture.backend.take_calls();
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the wait ends");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Retried(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        resolutions(&fixture),
+        vec![Resolve {
+            reason: ResolveReason::WaitExpired,
+            target: ResolveTarget::Call(fixture.admitted.call_id),
+            next: Next::RetryAt(retry_at),
+        }]
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Backoff)
+    );
+    assert_eq!(fixture.backend.outcome_of(&fixture.admitted.call_id), None);
+}
+
+#[tokio::test]
+async fn a_wait_that_ends_under_a_policy_with_one_attempt_ends_the_call_no_responders() {
+    let (fixture, backend_time) = patient(PATIENT_SINGLE_ATTEMPT).await;
+    waiting(&fixture).await;
+    let (entry, _) = wait_entry(&fixture).expect("a waiting call has a Wait entry");
+    backend_time.advance(WAIT).unwrap();
+    fixture.backend.take_calls();
+
+    let dispatched = dispatcher(&fixture, first())
+        .wait_due(&entry, fixture.admitted.call_id)
+        .await
+        .expect("the wait ends");
+
+    assert_eq!(
+        dispatched,
+        Dispatched::Failed(PreClaimOutcome::NoResponders)
+    );
+    assert_eq!(
+        resolutions(&fixture),
+        vec![Resolve {
+            reason: ResolveReason::WaitExpired,
+            target: ResolveTarget::Call(fixture.admitted.call_id),
+            next: Next::Final,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_node_clock_ahead_of_the_backend_does_not_end_the_wait_of_a_call_it_wakes() {
+    let local = local_clock();
+    let backend_time = backend_clock();
+    let fixture = fixture_with_clocks(PATIENT, Arc::clone(&local), Arc::clone(&backend_time)).await;
+    let until = wait_until(&fixture);
+    waiting(&fixture).await;
+    local.advance(WAIT + Duration::from_secs(1)).unwrap();
+    fixture.backend.take_calls();
+
+    let woken = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the wake goes on");
+
+    assert_eq!(woken, vec![Dispatched::Waiting { until }]);
+    assert_eq!(resolutions(&fixture), Vec::<Resolve>::new());
+    assert_eq!(
+        fixture.backend.state_of(&fixture.admitted.call_id),
+        Some(CallState::Waiting)
+    );
+}
+
+#[tokio::test]
+async fn a_wake_that_finds_no_usable_group_after_the_wait_ended_by_the_nodes_reading_leaves_the_end_to_the_wait_entry()
+ {
+    let local = local_clock();
+    let backend_time = backend_clock();
+    let fixture = fixture_with_clocks(PATIENT, Arc::clone(&local), Arc::clone(&backend_time)).await;
+    let until = wait_until(&fixture);
+    waiting(&fixture).await;
+    backend_time.advance(WAIT).unwrap();
+    local.advance(WAIT).unwrap();
+    fixture.backend.take_calls();
+
+    let woken = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the wake goes on");
+
+    assert_eq!(woken, vec![Dispatched::Waiting { until }]);
+    assert_eq!(resolutions(&fixture), Vec::<Resolve>::new());
+    assert!(wait_entry(&fixture).is_some(), "the entry ends the wait");
+}
+
+#[tokio::test]
+async fn one_wake_of_an_op_reads_ten_pages_and_leaves_the_rest_to_the_wait_reaper() {
+    let (fixture, _) = patient(PATIENT).await;
+    waiting(&fixture).await;
+    let mut ids = vec![fixture.admitted.call_id];
+    for _ in 0..1_004 {
+        ids.push(another_waiting_call(&fixture).await);
+    }
+    registered_group(&fixture);
+
+    let dispatched = dispatcher(&fixture, first())
+        .dispatch_waiting(&fixture.admitted.op)
+        .await
+        .expect("the waiting calls of ten pages are dispatched");
+
+    assert_eq!(dispatched.len(), 1_000, "ten pages of a hundred calls");
+    let still_waiting = ids
+        .iter()
+        .filter(|call_id| fixture.backend.state_of(call_id) == Some(CallState::Waiting))
+        .count();
+    assert_eq!(still_waiting, 5, "the calls after the tenth page wait on");
+}

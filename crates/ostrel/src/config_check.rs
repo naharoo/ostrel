@@ -19,6 +19,7 @@ use ostrel_auth::control::{ControlAuth, ControlRoleError};
 use ostrel_auth::tenancy::{TenancyError, TenantExpression};
 use ostrel_auth::token_issuers::{TokenIssuers, TokenIssuersSetupError};
 use ostrel_config::{ClusterConfig, JwksConfig, LoadError, SecretSource, TokenIssuer, Violation};
+use ostrel_core::quotas::definition::{QuotaDefinitionError, cluster_definition};
 use ostrel_registry::op_policy::{ClusterPolicy, ClusterPolicyProblem};
 use ostrel_registry::pipeline::{Ownership, OwnershipRuleError};
 
@@ -77,6 +78,12 @@ pub enum ConfigProblem {
     KeySetRefresh(#[from] JwksRefreshPolicyError),
     #[error(transparent)]
     Expression(#[from] ExpressionProblem),
+    #[error("{key}: {source}")]
+    Quota {
+        key: String,
+        #[source]
+        source: QuotaDefinitionError,
+    },
     #[error(transparent)]
     Secret(#[from] SecretProblem),
     #[error(transparent)]
@@ -179,6 +186,7 @@ impl CheckedConfig {
             }
         };
         problems.extend(cluster_expression_problems(&config, &cel));
+        problems.extend(cluster_quota_problems(&config));
         if problems.is_empty()
             && let (
                 Some(authz_defaults),
@@ -226,6 +234,22 @@ fn pushed<T, E: Into<ConfigProblem>>(
             None
         }
     }
+}
+
+fn cluster_quota_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {
+    config
+        .quotas
+        .iter()
+        .enumerate()
+        .filter_map(|(index, quota)| {
+            cluster_definition(quota)
+                .err()
+                .map(|source| ConfigProblem::Quota {
+                    key: format!("quotas[{index}]"),
+                    source,
+                })
+        })
+        .collect()
 }
 
 fn structural_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {

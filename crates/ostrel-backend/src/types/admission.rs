@@ -15,9 +15,6 @@ use super::quota::{QuotaTerms, QuotaTermsError};
 /// A feature a call, dispatch or transition may ask for that an adapter does not support yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnsupportedFeature {
-    Broadcast,
-    Retries,
-    Waiting,
     Streams,
     RevisionRetention,
 }
@@ -25,9 +22,6 @@ pub enum UnsupportedFeature {
 impl std::fmt::Display for UnsupportedFeature {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Broadcast => "Broadcast dispatch",
-            Self::Retries => "retries and redelivery",
-            Self::Waiting => "waiting for a live registration",
             Self::Streams => "streams",
             Self::RevisionRetention => "revision retention",
         })
@@ -118,11 +112,6 @@ pub enum CallRecordError {
     GroupLimits {
         call_id: CallId,
         error: GroupLimitsError,
-    },
-    #[error("call {call_id} needs {feature}, which the Backend does not support yet")]
-    Unsupported {
-        call_id: CallId,
-        feature: UnsupportedFeature,
     },
 }
 

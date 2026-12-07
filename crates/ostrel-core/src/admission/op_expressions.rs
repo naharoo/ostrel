@@ -141,7 +141,7 @@ pub fn resolve_scope(
 }
 
 /// Compiles an expression of the policy, as a contract expression when a contract supplied it.
-fn compile(
+pub(crate) fn compile(
     compiler: &CelCompiler,
     expression: &CelExpression,
     source: SourceLayer,

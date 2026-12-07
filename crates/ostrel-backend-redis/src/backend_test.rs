@@ -4,17 +4,29 @@ use std::num::NonZeroU32;
 use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
-    Admission, AppErrorBlob, CallSelector, CancelRequest, CancelResult, Capabilities, Made, NewCall,
+    Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState,
+    CallSummary, CancelRequest, CancelResult, Capabilities, Made, NewCall, Page, Paged,
+    ResolveReason, ResolveTarget, StateFilter,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
-use ostrel_proto::identifiers::{GroupName, NodeId};
+use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 use redis::AsyncCommands;
 
 use super::*;
 use crate::scripts::ScriptName;
-use crate::test_support::{CapturedLog, TestRedis, sample_call};
+use crate::test_support::{CapturedLog, TestRedis, sample_call as sample_call_of_a_past_deadline};
 
 const PREFIX: &str = "test:";
+
+/// The sample call with a deadline far beyond the real time these tests run at, so that nothing dispatches it at
+/// or past its deadline.
+fn sample_call() -> NewCall {
+    NewCall {
+        deadline: Ts::try_from(4_000_000_000_000_000).unwrap(),
+        ..sample_call_of_a_past_deadline()
+    }
+}
 
 async fn connect(redis: &TestRedis) -> RedisBackend {
     RedisBackend::connect(redis.settings(PREFIX)).await.unwrap()
@@ -887,7 +899,7 @@ fn to_default(queue_expires_at: Ts) -> DispatchSpec {
             branch: ostrel_proto::identifiers::Branch::Unicast,
             group: "default".parse().unwrap(),
         },
-        attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+        attempt: AttemptNumber::FIRST,
         queue_expires_at,
         avoid_session: None,
         collect: None,
@@ -907,8 +919,8 @@ fn claim_of(r: &Registration, claim_id: &str, max: u32) -> ClaimRequest {
 
 fn deadline_of(call_id: CallId) -> Resolve {
     Resolve {
-        reason: ostrel_backend::types::ResolveReason::Deadline,
-        target: ostrel_backend::types::ResolveTarget::Call(call_id),
+        reason: ResolveReason::Deadline,
+        target: ResolveTarget::Call(call_id),
         next: Next::Final,
     }
 }
@@ -933,7 +945,7 @@ const QUEUE: &str = "test:q:acme.orders.v1.Orders/Create:default";
 async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_active() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
-    let call = sample_call();
+    let call = sample_call_of_a_past_deadline();
     let call_key = format!("test:call:{}", call.call_id);
     let id = call.call_id.to_string();
 
@@ -993,6 +1005,205 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
         [(id.clone(), admitted_at)]
     );
     assert_eq!(scored(&redis, "test:calls").await, [(id, 0)]);
+}
+
+const WAITING_INDEX: &str = "test:calls:waiting:acme.orders.v1.Orders/Create";
+
+async fn waiting_call(redis: &TestRedis, backend: &RedisBackend) -> NewCall {
+    waiting_for(redis, backend, 5_000_000).await
+}
+
+/// A call that waits until `wait_micros` after now.
+async fn waiting_for(redis: &TestRedis, backend: &RedisBackend, wait_micros: i64) -> NewCall {
+    let mut call = sample_call();
+    call.deadline = Ts::try_from(redis_time_micros(redis).await + 60_000_000).unwrap();
+    backend.admit(call.clone()).await.unwrap();
+    let until = Ts::try_from(redis_time_micros(redis).await + wait_micros).unwrap();
+    backend.wait(&call.call_id, until, None).await.unwrap();
+    call
+}
+
+fn unclaimed_failure(call_id: CallId, next: Next) -> Resolve {
+    Resolve {
+        reason: ResolveReason::Fail {
+            outcome: Outcome {
+                code: OutcomeCode::NoResponders.into(),
+                ..Outcome::default()
+            },
+        },
+        target: ResolveTarget::Unclaimed {
+            call_id,
+            attempt: AttemptNumber::FIRST,
+        },
+        next,
+    }
+}
+
+fn names_of(listed: &[(String, i64)]) -> Vec<String> {
+    let mut names: Vec<String> = listed.iter().map(|(name, _)| name.clone()).collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn a_call_is_in_the_waiting_index_of_its_op_from_its_wait_until_it_leaves_waiting() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let dispatched = waiting_call(&redis, &backend).await;
+    let ended = waiting_for(&redis, &backend, 0).await;
+    let retried = waiting_for(&redis, &backend, 0).await;
+    let cancelled = waiting_call(&redis, &backend).await;
+    let staying = waiting_call(&redis, &backend).await;
+    let waiting = |calls: &[&NewCall]| {
+        let mut ids: Vec<String> = calls.iter().map(|call| call.call_id.to_string()).collect();
+        ids.sort();
+        ids
+    };
+    let all = [&dispatched, &ended, &retried, &cancelled, &staying];
+    assert_eq!(
+        names_of(&scored(&redis, WAITING_INDEX).await),
+        waiting(&all),
+        "every waiting call is in the index of its op"
+    );
+
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&dispatched.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    backend
+        .resolve(unclaimed_failure(ended.call_id, Next::Final))
+        .await
+        .unwrap();
+    let retry_at = Ts::try_from(redis_time_micros(&redis).await + 2_000_000).unwrap();
+    backend
+        .resolve(unclaimed_failure(retried.call_id, Next::RetryAt(retry_at)))
+        .await
+        .unwrap();
+    backend
+        .cancel(
+            CallSelector::CallId(cancelled.call_id),
+            CancelRequest {
+                reason: "no".to_owned(),
+                by: "client".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        names_of(&scored(&redis, WAITING_INDEX).await),
+        waiting(&[&staying]),
+        "a call leaves the index by a dispatch, an end, a retry and a cancel"
+    );
+}
+
+#[tokio::test]
+async fn the_calls_of_an_op_waiting_are_listed_from_their_index_and_one_written_before_it_is_left_to_its_wait_reaper()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let indexed = waiting_call(&redis, &backend).await;
+    let before_the_index = waiting_call(&redis, &backend).await;
+    let filter = CallFilter {
+        op: Some(create()),
+        state: Some(StateFilter::Is(CallState::Waiting)),
+        ..CallFilter::default()
+    };
+    let page = || Page {
+        after: None,
+        limit: NonZeroU32::new(100).unwrap(),
+    };
+    let listed = |listing: Paged<CallSummary>| {
+        let mut ids: Vec<String> = listing
+            .items
+            .iter()
+            .map(|summary| summary.call_id.to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let mut both = vec![
+        indexed.call_id.to_string(),
+        before_the_index.call_id.to_string(),
+    ];
+    both.sort();
+    assert_eq!(
+        listed(backend.calls(filter.clone(), page()).await.unwrap()),
+        both
+    );
+
+    let _: i64 = redis
+        .admin()
+        .await
+        .zrem(WAITING_INDEX, before_the_index.call_id.to_string())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        listed(backend.calls(filter, page()).await.unwrap()),
+        [indexed.call_id.to_string()],
+        "a waiting call with no index entry is not listed"
+    );
+    assert!(
+        scored(&redis, "test:exp:Wait")
+            .await
+            .iter()
+            .any(|(name, _)| *name == before_the_index.call_id.to_string()),
+        "and its Wait entry, which the reaper claims, is still there"
+    );
+}
+
+#[tokio::test]
+async fn listing_the_waiting_calls_of_an_op_forgets_the_index_entries_of_calls_that_are_gone() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let kept = waiting_call(&redis, &backend).await;
+    let lost = waiting_call(&redis, &backend).await;
+    let mut admin = redis.admin().await;
+    let _: i64 = admin
+        .del(format!("test:call:{}", lost.call_id))
+        .await
+        .unwrap();
+    for number in 0..250 {
+        for prefix in ["!ghost-", "~ghost-"] {
+            let _: i64 = admin
+                .zadd(WAITING_INDEX, format!("{prefix}{number:03}"), 0)
+                .await
+                .unwrap();
+        }
+    }
+    let filter = CallFilter {
+        op: Some(create()),
+        state: Some(StateFilter::Is(CallState::Waiting)),
+        ..CallFilter::default()
+    };
+
+    let listed = backend
+        .calls(
+            filter,
+            Page {
+                after: None,
+                limit: NonZeroU32::new(100).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        listed
+            .items
+            .iter()
+            .map(|summary| summary.call_id.to_string())
+            .collect::<Vec<_>>(),
+        [kept.call_id.to_string()],
+        "the call that is gone is not listed, and the ghosts around the live one do not hide it"
+    );
+    assert_eq!(
+        names_of(&scored(&redis, WAITING_INDEX).await),
+        [kept.call_id.to_string()],
+        "the listing removed every member whose call is gone"
+    );
 }
 
 #[tokio::test]
@@ -1187,20 +1398,27 @@ async fn claim_drops_an_invocation_whose_call_has_moved_on() {
     }
 }
 
+#[cfg(feature = "test-clock")]
 #[tokio::test]
 async fn the_deadline_of_a_queued_call_deletes_its_invocation_and_moves_it_to_the_completed_calls()
 {
     let redis = TestRedis::start().await;
-    let backend = connect(&redis).await;
-    let call = sample_call();
+    let clock = Arc::new(ostrel_backend::ManualClock::new(
+        Ts::try_from(5_000_000).unwrap(),
+    ));
+    let backend = RedisBackend::connect_with_clock(redis.settings(PREFIX), Arc::clone(&clock))
+        .await
+        .unwrap();
+    let call = sample_call_of_a_past_deadline();
     let id = call.call_id.to_string();
     backend.admit(call.clone()).await.unwrap();
-    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    let queue_expires_at = Ts::try_from(30_000_000).unwrap();
     backend
         .dispatch(&call.call_id, to_default(queue_expires_at))
         .await
         .unwrap();
 
+    clock.set(call.deadline).unwrap();
     let resolved = backend.resolve(deadline_of(call.call_id)).await.unwrap();
 
     assert!(matches!(resolved, Transition::Applied(_)));
@@ -1261,10 +1479,7 @@ async fn dispatch_and_claim_publish_on_the_channels_of_the_call_and_its_queue() 
             group: default,
         }
     );
-    for state in [
-        ostrel_backend::types::CallState::Queued,
-        ostrel_backend::types::CallState::Running,
-    ] {
+    for state in [CallState::Queued, CallState::Running] {
         assert_eq!(
             next_event(&mut call_events).await,
             Event::CallChanged {
@@ -1783,7 +1998,7 @@ mod test_clock {
                 .await
                 .unwrap()
                 .map(|record| record.state),
-            Some(ostrel_backend::types::CallState::Queued)
+            Some(CallState::Queued)
         );
         assert!(!key_exists(&redis, "test:claim:claim-1").await);
     }
@@ -1879,8 +2094,8 @@ mod test_clock {
         clock.set(Ts::try_from(LIMIT).unwrap()).unwrap();
         let grace_ended = backend
             .resolve(Resolve {
-                reason: ostrel_backend::types::ResolveReason::StopGraceExpired,
-                target: ostrel_backend::types::ResolveTarget::Attempt(attempt),
+                reason: ResolveReason::StopGraceExpired,
+                target: ResolveTarget::Attempt(attempt),
                 next: Next::Final,
             })
             .await
@@ -2339,6 +2554,80 @@ async fn age_attempt_record(redis: &TestRedis, call: &NewCall, attempt: u32) {
 }
 
 #[tokio::test]
+async fn an_attempt_stored_without_an_owning_client_is_held_by_its_own_session_only() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let r = registration("default");
+    backend.register(r.clone()).await.unwrap();
+    backend.admit(call.clone()).await.unwrap();
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    let attempt_ref = backend
+        .claim_invocations(claim_of(&r, "claim-of-the-call", 1))
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .attempt_ref;
+    let key = format!("test:call:{}", call.call_id);
+    let json = hash_field(&redis, &key, "att::1").await.unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        record["client"], "client-a",
+        "a claim records the owning client"
+    );
+    record.as_object_mut().unwrap().remove("client");
+    let _: () = redis
+        .admin()
+        .await
+        .hset(&key, "att::1", record.to_string())
+        .await
+        .unwrap();
+    let heartbeat = |session: &str, node_id| AttemptProgress {
+        attempt_ref: attempt_ref.clone(),
+        session_id: SessionId::try_from(session).unwrap(),
+        node_id,
+        lease_ttl: Duration::from_secs(30),
+        progress: None,
+    };
+
+    let owner = backend
+        .progress(&[heartbeat("s1", r.node_id)])
+        .await
+        .unwrap();
+    backend.deregister(&r.reg_id).await.unwrap();
+    let resumed_on = NodeId::generate();
+    backend
+        .register(Registration {
+            session_id: SessionId::try_from("resumed").unwrap(),
+            node_id: resumed_on,
+            ..r.clone()
+        })
+        .await
+        .unwrap();
+    let resumed = backend
+        .progress(&[heartbeat("resumed", resumed_on)])
+        .await
+        .unwrap();
+    let own_session_again = backend
+        .progress(&[heartbeat("s1", r.node_id)])
+        .await
+        .unwrap();
+
+    assert_eq!(owner, vec![AttemptState::Running]);
+    assert_eq!(
+        resumed,
+        vec![AttemptState::Gone],
+        "no registration rehomes an attempt that records no owner"
+    );
+    assert_eq!(own_session_again, vec![AttemptState::Running]);
+}
+
+#[tokio::test]
 async fn a_result_accepted_before_the_retry_continuations_replays_as_final() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
@@ -2587,6 +2876,40 @@ async fn a_member_whose_call_is_gone_or_ended_does_not_count_and_is_removed_by_t
         scored(&redis, GINFLIGHT).await.len(),
         1,
         "and only the attempt that was just claimed is left in the set"
+    );
+}
+
+#[tokio::test]
+async fn members_counts_the_attempts_of_a_group_by_their_leases_and_reads_no_call_for_it() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    backend.register(registration("default")).await.unwrap();
+    let now = redis_time_micros(&redis).await;
+    let mut admin = redis.admin().await;
+    for (member, score) in [
+        (
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f||1",
+            now + 3_600_000_000,
+        ),
+        (
+            "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e70||1",
+            now + 3_600_000_001,
+        ),
+        ("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e71||1", now - 1),
+    ] {
+        let _: () = admin.zadd(GINFLIGHT, member, score).await.unwrap();
+    }
+
+    let members = backend.members(&create()).await.unwrap();
+
+    assert_eq!(
+        members
+            .iter()
+            .map(|info| (info.group.as_str(), info.running_attempts))
+            .collect::<Vec<_>>(),
+        [("default", 2)],
+        "the members whose lease has not passed are counted from the set alone, whatever their calls hold, and a \
+         member past its lease is not"
     );
 }
 

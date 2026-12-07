@@ -6,9 +6,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AttemptRecord, CallFilter, CallRecord, CallRecordError, CallState, CallSummary, CollectRule,
-    Cursor, DispatchSpec, Invocation, Moved, NewCall, Page, Paged, QueueGroup, StoredResult,
-    Target, check_time_range,
+    AttemptRecord, CallFilter, CallRecord, CallState, CallSummary, CollectRule, Cursor,
+    DispatchSpec, Invocation, Moved, NewCall, Page, Paged, QueueGroup, StoredResult, Target,
+    check_time_range,
 };
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
@@ -21,7 +21,7 @@ use super::queues::QueuedInvocation;
 use super::stored::{Seen, Stored};
 use super::stored_call::StoredCall;
 use super::sweep::{batch_size, count};
-use crate::error::MemoryBackendError;
+use super::time::due_after;
 
 /// Call records with their branches and attempts: a unicast call is a call of one branch, a Broadcast one of a
 /// branch per group.
@@ -51,9 +51,6 @@ impl From<AdmitCallError> for BackendError {
             AdmitCallError::Reused { .. } => Self::Conflict {
                 detail: error.to_string(),
             },
-            AdmitCallError::Snapshot(CallRecordError::Unsupported { feature, .. }) => {
-                MemoryBackendError::Unsupported { feature }.into()
-            }
             AdmitCallError::Snapshot(error) => error.into(),
         }
     }
@@ -289,6 +286,32 @@ impl CallsState {
         count(dropped)
     }
 
+    /// Whether a dispatch is stale for Backend time alone: the call is at or past its deadline, which only the
+    /// deadline handling decides, or the retry the dispatched branch waits for is not due yet.
+    pub(crate) fn dispatch_is_untimely(
+        &mut self,
+        call_id: &CallId,
+        spec: &DispatchSpec,
+        now: Ts,
+    ) -> bool {
+        let Some(stored) = self.calls.get_mut(call_id) else {
+            return false;
+        };
+        if now >= stored.admitted().deadline {
+            return true;
+        }
+        let branch = match &spec.target {
+            Target::Group { branch, .. } => branch.clone(),
+            Target::Broadcast { .. } | Target::Unassigned { .. } => Branch::Unicast,
+        };
+        match stored {
+            Stored::Unicast(_) => stored
+                .engine_mut(&branch)
+                .is_some_and(|engine| engine.retry_is_pending(now)),
+            Stored::Broadcast(broadcast) => broadcast.retry_is_pending(&branch, now),
+        }
+    }
+
     /// Moves an `ADMITTED` or `WAITING` call, or a `BACKOFF` call whose current attempt is the dispatched one, to
     /// `QUEUED` at the dispatched attempt and returns the invocation to enqueue; a Broadcast is given one
     /// invocation per branch, and a branch in `BACKOFF` its next attempt's. Any other call is stale.
@@ -330,7 +353,7 @@ impl CallsState {
             .engine_mut(&attempt_ref.branch)
             .filter(|branch| branch.state() == CallState::Queued)
             .filter(|branch| branch.current_attempt() == *attempt_ref)?;
-        let invocation = invocation(branch, attempt_ref, attempt.lease_expires_at);
+        let invocation = invocation(branch, attempt_ref, &attempt);
         branch.start(attempt);
         Some(StartedAttempt {
             invocation,
@@ -522,7 +545,11 @@ fn unicast_group(call_id: CallId, spec: &DispatchSpec) -> Result<QueueGroup, Que
     }
 }
 
-fn invocation(stored: &StoredCall, attempt_ref: &AttemptRef, lease_expires_at: Ts) -> Invocation {
+fn invocation(
+    stored: &StoredCall,
+    attempt_ref: &AttemptRef,
+    attempt: &AttemptRecord,
+) -> Invocation {
     let admitted = stored.admitted();
     let snapshot = stored.snapshot();
     let record = &admitted.record;
@@ -537,7 +564,16 @@ fn invocation(stored: &StoredCall, attempt_ref: &AttemptRef, lease_expires_at: T
         metadata: Bytes::from(record.metadata.clone()),
         forward: Bytes::from(record.forward.clone()),
         trace: record.trace.clone().unwrap_or_default(),
-        lease_expires_at,
+        lease_expires_at: attempt.lease_expires_at,
+        tenant: record.tenant.clone(),
+        declared_errors: record
+            .policy
+            .as_ref()
+            .map_or_default(|policy| policy.errors.clone()),
+        progress_interval: snapshot.progress_interval,
+        attempt_deadline: snapshot
+            .attempt_timeout
+            .and_then(|timeout| due_after(attempt.claimed_at, timeout)),
     }
 }
 

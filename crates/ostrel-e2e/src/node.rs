@@ -16,6 +16,9 @@ use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
 /// How many times a node that exits while it starts is started again on other ports, before the start fails.
 const START_ATTEMPTS: u32 = 3;
 
+/// The message a node logs once every port it serves is bound and every condition of its readiness holds.
+const READY_MESSAGE: &str = "this node is ready";
+
 /// Everything a node needs that its ports do not decide.
 #[derive(Debug, Clone)]
 pub struct Launch {
@@ -78,7 +81,7 @@ impl Logs {
 
 /// A node process, killed when this value is dropped.
 pub struct Node {
-    child: Child,
+    child: Mutex<Child>,
     pub ports: Ports,
     pub logs: Logs,
     config_path: PathBuf,
@@ -137,7 +140,7 @@ impl Node {
             logs.collect_from(stderr);
         }
         let mut node = Self {
-            child,
+            child: Mutex::new(child),
             ports,
             logs,
             config_path,
@@ -151,13 +154,13 @@ impl Node {
         let within = GRACE * 3;
         let deadline = tokio::time::Instant::now() + within;
         loop {
-            if let Some(status) = self.child.try_wait().map_err(StartError::Spawn)? {
+            if let Some(status) = self.child().try_wait().map_err(StartError::Spawn)? {
                 return Err(StartError::Exited {
                     status,
                     output: self.logs.lines().join("\n"),
                 });
             }
-            if self.ready_status().await == Some(200) {
+            if self.is_ready().await {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
@@ -168,6 +171,20 @@ impl Node {
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
+    }
+
+    /// Whether the node said it is ready on its own streams and its ops port answers `/readyz` with 200: the
+    /// ports are allocated before the node binds them, so another process can hold the ops port, and its 200
+    /// says nothing of this node. The node says it is ready only after every port it serves is bound.
+    async fn is_ready(&self) -> bool {
+        self.said_it_is_ready() && self.ready_status().await == Some(200)
+    }
+
+    fn said_it_is_ready(&self) -> bool {
+        self.logs
+            .lines()
+            .iter()
+            .any(|line| line.contains(READY_MESSAGE))
     }
 
     pub fn config_path(&self) -> &Path {
@@ -219,8 +236,9 @@ impl Node {
 
     /// Ends the node with `SIGKILL`: it gets no chance to drain, give up its lease or say anything.
     pub async fn kill(&mut self) -> std::io::Result<ExitStatus> {
-        self.child.kill().await?;
-        self.child.wait().await
+        let child = self.child();
+        child.kill().await?;
+        child.wait().await
     }
 
     /// Asks the node to drain, as an orchestrator does: `SIGTERM`.
@@ -235,8 +253,7 @@ impl Node {
 
     fn signal(&self, name: &str) -> std::io::Result<()> {
         let pid = self
-            .child
-            .id()
+            .pid()
             .ok_or_else(|| std::io::Error::other("the node has already exited"))?;
         let sent = std::process::Command::new("kill")
             .arg(format!("-{name}"))
@@ -249,16 +266,30 @@ impl Node {
 
     /// The exit of a node that was asked to drain, within `within`.
     pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, Stalled> {
-        let ended = bounded("the node exiting", within, self.child.wait()).await?;
+        let ended = bounded("the node exiting", within, self.child().wait()).await?;
         ended.map_err(|_unwaitable| Stalled {
             what: "the node exiting",
             within,
         })
     }
 
+    /// The process id of the node, until it has exited: a process that exited and was not yet waited for has
+    /// none either.
+    pub fn pid(&self) -> Option<u32> {
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        match child.try_wait() {
+            Ok(None) => child.id(),
+            Ok(Some(_)) | Err(_) => None,
+        }
+    }
+
     /// Whether the node process is still running.
     pub fn is_running(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        matches!(self.child().try_wait(), Ok(None))
+    }
+
+    fn child(&mut self) -> &mut Child {
+        self.child.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

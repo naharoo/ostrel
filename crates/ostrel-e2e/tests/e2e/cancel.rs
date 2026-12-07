@@ -1,8 +1,10 @@
 //! Cancelling a call by its id: what it does to a call that already ended, who may do it, the ways to ask for
 //! it, and a cancel written before the node has said it accepted the call.
 
+use std::time::Duration;
+
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
-use ostrel_e2e::node_config::{CLIENT_ID, Extra};
+use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
 use ostrel_e2e::raw_client::RawError;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
@@ -86,7 +88,10 @@ async fn a_call_cancelled_before_any_claim_stays_cancelled_with_executed_no_when
     assert!(status.cancel_requested);
     let outcome = outcome_of(&status)?;
     assert_eq!(triple(outcome), (WireCode::Cancelled, WireExecuted::No, ""));
-    assert_eq!(outcome.attempts, 0);
+    assert_eq!(
+        outcome.attempts, 1,
+        "the call was dispatched, so its first attempt began, and no responder ever claimed it"
+    );
     assert_eq!(second.status, Some(status.clone()));
     assert_eq!(read, status);
     assert_eq!(busy.responder.count("started answer:queued"), 0);
@@ -321,7 +326,10 @@ async fn a_cancel_written_with_the_header_before_the_call_is_accepted_cancels_it
         .ok_or("the final frame has no outcome")?;
     assert_eq!(triple(outcome), (WireCode::Cancelled, WireExecuted::No, ""));
     assert_eq!(outcome.call_id, call_id.to_string());
-    assert_eq!(outcome.attempts, 0);
+    assert_eq!(
+        outcome.attempts, 1,
+        "the call was dispatched, so its first attempt began, and no responder ever claimed it"
+    );
     assert_eq!(busy.responder.count("started answer:early"), 0);
     Ok(())
 }
@@ -353,5 +361,56 @@ async fn a_cancel_that_names_a_call_no_node_admitted_is_told_the_call_is_unknown
         );
     }
     assert_eq!(written(&cluster).await?, before);
+    Ok(())
+}
+
+/// The heartbeats of a Session are the only other way a handler learns of a cancel, and this cluster's come
+/// far less often than a scenario waits.
+fn with_rare_heartbeats(nodes: usize) -> ostrel_e2e::cluster::ClusterOptions {
+    ostrel_e2e::cluster::ClusterOptions {
+        timing: Timing {
+            heartbeat_interval: Duration::from_mins(5),
+            lease_ttl: Duration::from_mins(15),
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_sent_to_one_node_reaches_the_handler_on_another_node_long_before_its_next_heartbeat()
+-> Test {
+    let cluster = cluster_with(with_rare_heartbeats(3)).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let sdk = cluster.client(0).await?;
+    cluster.until_serving(&sdk).await?;
+    let raw = cluster.raw_client(2).await?;
+    let order = Behaviour::AfterCancelled("never".to_owned()).order_id("fast-path");
+    let mut call = raw.invoke();
+    call.send(issue_header_frame(&order)).await?;
+    let call_id = accepted_call_id(&mut call).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    raw.cancel(cancel_of(call_id, "done with it")).await?;
+
+    responder
+        .event(
+            "the handler seeing the cancel",
+            &format!("cancelled {order}"),
+            GRACE,
+        )
+        .await?;
+    let done = final_of(&mut call).await?;
+    let outcome = done
+        .outcome
+        .as_ref()
+        .ok_or("the final frame has no outcome")?;
+    assert_eq!(
+        triple(outcome),
+        (WireCode::Cancelled, WireExecuted::Unknown, "")
+    );
+    responder.release("never").await?;
     Ok(())
 }

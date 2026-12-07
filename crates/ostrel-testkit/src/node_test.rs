@@ -26,8 +26,31 @@ use crate::stall::{Stalled, within};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
+/// Asks the op the responder serves besides the one under test until it is answered, since a node dispatches a
+/// call at once and refuses it when no responder has registered yet.
+#[expect(
+    deprecated,
+    reason = "Cancel is the only op of the example contract that takes no idempotency key and is not the one under test"
+)]
+async fn until_served(client: &Client) -> TestResult {
+    loop {
+        let probe = OrdersClient::new(client)?
+            .cancel(pb::CancelOrderRequest {
+                order_id: "probe".to_owned(),
+            })
+            .into_future()
+            .await;
+        match probe {
+            Ok(_) => return Ok(()),
+            Err(CallError::Ostrel(failure)) if failure.code() == OutcomeCode::NoResponders => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(other) => return Err(other.into()),
+        }
+    }
+}
+
 const DRIVEN_PATIENCE: Duration = Duration::from_secs(40);
-const STEP: Duration = Duration::from_secs(1);
 
 /// A step that moves the clock at two fifths of real time: the 20 s of the clock's time a call is given
 /// last 50 s of real time for its handler to start, and the heartbeats that renew a responder's 30 s lease,
@@ -110,11 +133,12 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
     let responder = Responder::start(
         client
             .serve(handlers)
-            .only(&[Orders::MOVE])
+            .only(&[Orders::CANCEL, Orders::MOVE])
             .group("warehouse")
             .capacity(1)
             .drain_timeout(Duration::from_millis(100)),
     );
+    within("the responder serving", PATIENCE, until_served(&client)).await??;
     let call = tokio::spawn(
         OrdersClient::new(&client)?
             .r#move(pb::CancelOrderRequest {
@@ -392,17 +416,15 @@ async fn two_nodes_in_one_process_each_serve_their_own_metrics() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_nobody_serves_ends_no_responders_once_the_dispatch_grace_has_passed() -> TestResult
-{
-    let (node, clock) = Node::start_with_manual_clock().await?;
+async fn a_call_nobody_serves_ends_no_responders_at_once_and_not_after_the_dispatch_grace()
+-> TestResult {
+    let (node, _clock) = Node::start_with_manual_clock().await?;
     node.push(PACKAGE, DESCRIPTOR_SET).await?;
     let client = node.client().await?;
 
-    let ended = advancing(
-        &clock,
-        STEP,
+    let ended = within(
         "the call ending",
-        DRIVEN_PATIENCE,
+        PATIENCE,
         OrdersClient::new(&client)?
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),

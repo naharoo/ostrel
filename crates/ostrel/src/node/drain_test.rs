@@ -7,6 +7,7 @@ use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{BackendKind, ClusterConfig, SecretSource};
+use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::node_lease::{LEASE_TTL, NodeLease};
 use ostrel_edge_grpc::gateway::drain::Drain;
@@ -100,7 +101,7 @@ impl Node {
 
     /// Holds a connection open that never closes by itself, which is what a drain waits on.
     fn with_a_connection_that_stays_open(mut self) -> Self {
-        self.listeners.run(std::future::pending());
+        self.listeners.run("a connection", std::future::pending());
         self
     }
 
@@ -122,6 +123,14 @@ impl Node {
             node_id: self.id,
             kind: BackendKind::Memory,
             stop: self.housekeeping.stopper(),
+            metrics: Arc::new(Metrics::new(
+                self.id,
+                false,
+                &BuildInfo {
+                    version: "test",
+                    protocol: "ostrel.gateway.v1",
+                },
+            )),
         });
         tokio::pin!(loops);
         let mut housekeeping = Housekeeping::new(self.housekeeping, loops.as_mut());
@@ -306,4 +315,202 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         Some(&DrainStep::LeftTheCluster { given_up: false }),
         "a node whose Backend refuses its leave reports that it could not give the lease up"
     );
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    fn lines(&self) -> Vec<String> {
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
+}
+
+#[tokio::test]
+async fn a_task_of_a_switch_that_ends_while_the_node_serves_is_logged_as_an_error_with_its_name() {
+    let (logs, _guard) = logging();
+    let mut switch = Switch::new();
+
+    switch.run("the wake loop", async {});
+    assert!(!switch.joined(Duration::MAX).await);
+
+    let lines = logs.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("ERROR"), "{}", lines[0]);
+    assert!(
+        lines[0].contains("a task of this node ended while the node serves"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains("task=\"the wake loop\""), "{}", lines[0]);
+}
+
+#[tokio::test]
+async fn a_task_of_a_switch_that_panics_is_logged_as_an_error_with_its_name() {
+    let (logs, _guard) = logging();
+    let mut switch = Switch::new();
+
+    switch.run("the stop notice follower", async {
+        panic!("a stop notice that cannot be read");
+    });
+    assert!(!switch.joined(Duration::MAX).await);
+
+    let lines: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains("ERROR"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("a task of this node panicked"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains("task=\"the stop notice follower\""),
+        "{}",
+        lines[0]
+    );
+}
+
+#[tokio::test]
+async fn a_task_that_ends_because_its_switch_was_flipped_is_not_logged() {
+    let (logs, _guard) = logging();
+    let mut switch = Switch::new();
+    let stop = switch.signal();
+    switch.run("the wake loop", stop);
+
+    switch.flip();
+    assert!(!switch.joined(Duration::MAX).await);
+
+    assert_eq!(logs.lines(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_task_a_switch_abandons_is_stopped_with_it() {
+    struct Dropped(Option<tokio::sync::oneshot::Sender<()>>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            if let Some(sender) = self.0.take() {
+                let _sent = sender.send(());
+            }
+        }
+    }
+    let (dropped, was_dropped) = tokio::sync::oneshot::channel();
+    let mut switch = Switch::new();
+    let guard = Dropped(Some(dropped));
+    switch.run("a task that never ends", async move {
+        let _held = guard;
+        std::future::pending::<()>().await;
+    });
+    tokio::task::yield_now().await;
+
+    drop(switch);
+
+    assert_eq!(was_dropped.await, Ok(()));
+}
+
+fn a_ready_node() -> Arc<Readiness> {
+    let readiness = Arc::new(Readiness::starting());
+    for check in ReadinessCheck::ALL {
+        readiness.satisfy(check);
+    }
+    readiness.backend_answered(Instant::now());
+    readiness
+}
+
+#[tokio::test]
+async fn a_task_that_ends_while_the_node_serves_makes_the_node_not_ready() {
+    let readiness = a_ready_node();
+    let mut switch = Switch::watched_by(Arc::clone(&readiness));
+
+    switch.run("the wake loop", async {});
+    assert!(!switch.joined(Duration::MAX).await);
+
+    assert_eq!(
+        readiness.failing(Instant::now()),
+        [ReadinessCheck::TasksRunning]
+    );
+}
+
+#[tokio::test]
+async fn a_task_that_panics_makes_the_node_not_ready() {
+    let readiness = a_ready_node();
+    let mut switch = Switch::watched_by(Arc::clone(&readiness));
+
+    switch.run("the stop notice follower", async {
+        panic!("a stop notice that cannot be read");
+    });
+    assert!(!switch.joined(Duration::MAX).await);
+
+    assert_eq!(
+        readiness.failing(Instant::now()),
+        [ReadinessCheck::TasksRunning]
+    );
+}
+
+#[tokio::test]
+async fn a_task_that_ends_because_its_switch_was_flipped_leaves_the_node_ready() {
+    let readiness = a_ready_node();
+    let mut switch = Switch::watched_by(Arc::clone(&readiness));
+    let stop = switch.signal();
+    switch.run("the wake loop", stop);
+
+    switch.flip();
+    assert!(!switch.joined(Duration::MAX).await);
+
+    assert_eq!(readiness.failing(Instant::now()), []);
+}
+
+#[tokio::test]
+async fn tasks_that_are_still_running_leave_the_node_ready() {
+    let readiness = a_ready_node();
+    let mut switch = Switch::watched_by(Arc::clone(&readiness));
+    let stop = switch.signal();
+    switch.run("the wake loop", stop);
+    tokio::task::yield_now().await;
+
+    assert_eq!(readiness.failing(Instant::now()), []);
+    switch.flip();
+    assert!(!switch.joined(Duration::MAX).await);
 }

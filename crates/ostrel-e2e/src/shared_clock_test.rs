@@ -163,3 +163,59 @@ fn an_advance_on_a_file_that_is_gone_is_an_error() {
         Err(ClockFileError::Io(_))
     ));
 }
+
+#[test]
+fn a_process_that_acknowledged_an_offset_is_read_back_with_it_and_no_other_is() {
+    let (_dir, path) = path();
+    let file = ClockFile::create(path).expect("the file is made");
+
+    file.acknowledge(41, HALF_AN_HOUR)
+        .expect("the acknowledgement is written");
+
+    assert_eq!(file.acknowledged(41), Some(HALF_AN_HOUR));
+    assert_eq!(file.acknowledged(42), None);
+}
+
+#[test]
+fn a_later_acknowledgement_of_a_process_replaces_its_earlier_one() {
+    let (_dir, path) = path();
+    let file = ClockFile::create(path).expect("the file is made");
+    file.acknowledge(41, HALF_AN_HOUR)
+        .expect("the acknowledgement is written");
+
+    file.acknowledge(41, HALF_AN_HOUR * 2)
+        .expect("the acknowledgement is written");
+
+    assert_eq!(file.acknowledged(41), Some(HALF_AN_HOUR * 2));
+}
+
+#[test]
+fn an_acknowledgement_that_is_no_offset_is_read_as_none() {
+    let (dir, path) = path();
+    let file = ClockFile::create(path).expect("the file is made");
+    std::fs::write(dir.path().join("clock-ack-41"), "soon").expect("the file is written");
+
+    assert_eq!(file.acknowledged(41), None);
+}
+
+#[test]
+fn a_file_a_cluster_made_is_opened_by_its_path_and_holds_the_offset_it_had() {
+    let (_dir, path) = path();
+    let made = ClockFile::create(path.clone()).expect("the file is made");
+    made.advance(HALF_AN_HOUR).expect("the clock advances");
+
+    let opened = ClockFile::at(path);
+
+    assert_eq!(opened.offset(), Ok(HALF_AN_HOUR));
+}
+
+#[test]
+fn an_acknowledgement_beyond_the_largest_offset_is_refused() {
+    let (_dir, path) = path();
+    let file = ClockFile::create(path).expect("the file is made");
+
+    assert_eq!(
+        file.acknowledge(41, Duration::MAX),
+        Err(ClockFileError::Overflow)
+    );
+}

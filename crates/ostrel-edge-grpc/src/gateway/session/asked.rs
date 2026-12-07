@@ -1,6 +1,8 @@
 //! What a client frame of an open Session asks the node for.
 
-use ostrel_core::responders::{RegistrationRequest, ReportedResult};
+use ostrel_core::responders::{
+    AttemptHeartbeat, ProgressReport, RegistrationRequest, ReportedResult,
+};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::session_client_frame::Frame;
@@ -25,9 +27,8 @@ pub enum Asked {
         reg_id: RegId,
         credits: u32,
     },
-    /// The attempts a heartbeat reports in flight. Its progress is not recorded: progress requirements are
-    /// outside the core loop.
-    Heartbeat(Vec<AttemptRef>),
+    /// The attempts a heartbeat reports in flight, with the progress their handlers reported.
+    Heartbeat(Vec<AttemptHeartbeat>),
     Reported {
         attempt: AttemptRef,
         result: ReportedResult,
@@ -110,8 +111,19 @@ fn reg_id(named: &str) -> Result<RegId, ProtocolViolation> {
     named.parse().map_err(ProtocolViolation::NotARegistration)
 }
 
-fn reported_attempt(heartbeat: &wire::AttemptHeartbeat) -> Result<AttemptRef, ProtocolViolation> {
-    named_attempt(heartbeat.r#ref.as_ref())
+fn reported_attempt(
+    heartbeat: &wire::AttemptHeartbeat,
+) -> Result<AttemptHeartbeat, ProtocolViolation> {
+    let progress = heartbeat
+        .progress
+        .as_ref()
+        .map(|progress| ProgressReport::new(progress.percent, progress.message.clone()))
+        .transpose()
+        .map_err(ProtocolViolation::NotAProgressReport)?;
+    Ok(AttemptHeartbeat {
+        attempt: named_attempt(heartbeat.r#ref.as_ref())?,
+        progress,
+    })
 }
 
 fn named_attempt(named: Option<&wire::AttemptRef>) -> Result<AttemptRef, ProtocolViolation> {

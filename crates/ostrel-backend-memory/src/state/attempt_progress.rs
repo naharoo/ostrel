@@ -1,4 +1,4 @@
-use ostrel_backend::types::{AttemptProgress, AttemptState, CallState, ExpiryKind};
+use ostrel_backend::types::{AttemptProgress, AttemptRecord, AttemptState, CallState, ExpiryKind};
 use ostrel_proto::identifiers::Ts;
 
 use super::State;
@@ -7,7 +7,9 @@ use super::stored_call::{Renewal, Renewed};
 use super::time::{TtlError, expires_at};
 
 impl State {
-    /// Renews the attempts of a heartbeat, one state per entry in order. A lease ttl that cannot become a lease
+    /// Renews the attempts of a heartbeat, one state per entry in order. A Session holds an attempt while it is
+    /// the attempt's Session or holds a registration of the attempt's owning client under the `reg_id` the attempt was
+    /// claimed through. A lease ttl that cannot become a lease
     /// end rejects the whole heartbeat before anything is renewed.
     pub(crate) fn progress(
         &mut self,
@@ -33,11 +35,18 @@ impl State {
             lease_expires_at,
             report: entry.progress.clone(),
         };
+        let membership = &self.membership;
+        let holds = |record: &AttemptRecord| {
+            record.session_id == entry.session_id
+                || membership
+                    .held(&record.reg_id, &entry.session_id, now)
+                    .is_some_and(|registration| registration.client_id == record.client_id)
+        };
         let renewed = self
             .calls
             .get_mut(&attempt_ref.call_id, now)
             .map_or(Renewed::Gone, |stored| {
-                stored.renew(attempt_ref, &renewal, now)
+                stored.renew(attempt_ref, &renewal, &holds, now)
             });
         match renewed {
             Renewed::Gone => AttemptState::Gone,

@@ -1,0 +1,78 @@
+//! A party waiting on a call is woken when the call changes, instead of at its next poll.
+
+use std::time::Duration;
+
+use ostrel_backend::Backend;
+use ostrel_backend::types::{Channel, Event, EventStream};
+use ostrel_proto::identifiers::CallId;
+
+/// The notifications of one call's channel for as long as a party waits on it. A hint only: a Backend that
+/// publishes none, a subscription it refuses or ends, and an event that never arrives leave the party to its
+/// poll, which is what makes it converge.
+pub struct CallWatch {
+    call_id: CallId,
+    events: Option<EventStream>,
+}
+
+impl CallWatch {
+    /// How long a party waits for the Backend to subscribe it before it polls instead: a hint is never worth a
+    /// stalled call.
+    pub const OPEN_BOUND: Duration = Duration::from_millis(250);
+
+    /// Subscribes to the call's channel, for at most [`Self::OPEN_BOUND`]. Open it before the first read of the
+    /// call, so a change between the read and the subscription cannot be missed.
+    pub async fn open(backend: &dyn Backend, call_id: CallId) -> Self {
+        let subscribed = tokio::time::timeout(
+            Self::OPEN_BOUND,
+            backend.subscribe(&[Channel::Call(call_id)]),
+        )
+        .await;
+        let events = match subscribed {
+            Ok(Ok(events)) => Some(events),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, %call_id, "no notifications for a call a party waits on; it polls");
+                None
+            }
+            Err(_elapsed) => {
+                tracing::debug!(%call_id, "the Backend did not subscribe a party in time; it polls");
+                None
+            }
+        };
+        Self { call_id, events }
+    }
+
+    /// A watch fed by `events`, which carry whatever a node learns of calls.
+    pub fn from_events(call_id: CallId, events: EventStream) -> Self {
+        Self {
+            call_id,
+            events: Some(events),
+        }
+    }
+
+    /// A watch that never resolves, for a party that is read at its poll interval alone.
+    pub fn unwatched(call_id: CallId) -> Self {
+        Self {
+            call_id,
+            events: None,
+        }
+    }
+
+    /// Resolves each time the call changed, and stays pending while nothing did or once the subscription
+    /// has ended.
+    pub async fn changed(&mut self) {
+        loop {
+            let Some(events) = self.events.as_mut() else {
+                return std::future::pending().await;
+            };
+            match std::future::poll_fn(|context| events.as_mut().poll_next(context)).await {
+                Some(Event::CallChanged { call_id, .. }) if call_id == self.call_id => return,
+                Some(_) => {}
+                None => self.events = None,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "call_watch_test.rs"]
+mod call_watch_test;

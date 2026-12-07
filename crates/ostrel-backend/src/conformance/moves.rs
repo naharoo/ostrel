@@ -3,6 +3,7 @@ use std::time::Duration;
 use ostrel_proto::identifiers::{AttemptRef, CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
+use super::retrying::of_unclaimed;
 use super::samples::{later, new_call, op};
 use super::scenarios::{
     GROUP, attempt_outcome, call_outcome, call_with_stop_grace, call_with_timers, decided,
@@ -572,11 +573,12 @@ async fn a_failure_the_core_decides_ends_the_call_or_the_attempt<F: BackendFacto
     backend.admit(admitted.clone()).await?;
     assert_eq!(
         backend
-            .resolve(of_call(
+            .resolve(of_unclaimed(
                 ResolveReason::Fail {
                     outcome: decided(OutcomeCode::Unavailable, "")
                 },
                 admitted.call_id,
+                1,
                 Next::Final
             ))
             .await?,

@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_core::node_lease::NodeLease;
@@ -16,6 +17,8 @@ use super::readiness::{Readiness, ReadinessCheck};
 pub struct Switch {
     stop: watch::Sender<bool>,
     tasks: JoinSet<()>,
+    /// Told when a task of the group ends while the node serves.
+    watcher: Option<Arc<Readiness>>,
 }
 
 impl Switch {
@@ -23,6 +26,15 @@ impl Switch {
         Self {
             stop: watch::Sender::new(false),
             tasks: JoinSet::new(),
+            watcher: None,
+        }
+    }
+
+    /// A group whose task that ends or panics before the switch is flipped makes the node not ready.
+    pub fn watched_by(readiness: Arc<Readiness>) -> Self {
+        Self {
+            watcher: Some(readiness),
+            ..Self::new()
         }
     }
 
@@ -38,9 +50,29 @@ impl Switch {
         }
     }
 
-    /// Runs `task` as part of the group.
-    pub fn run(&mut self, task: impl Future<Output = ()> + Send + 'static) {
-        drop(self.tasks.spawn(task));
+    /// Runs `task` as part of the group. A task that ends or panics before the switch is flipped is logged at
+    /// `error` with its `name` when it happens, not when the group is joined.
+    pub fn run(&mut self, name: &'static str, task: impl Future<Output = ()> + Send + 'static) {
+        let flipped = self.stop.subscribe();
+        let watcher = self.watcher.clone();
+        drop(self.tasks.spawn(async move {
+            let mut running = AbortOnDrop(tokio::spawn(task));
+            match (&mut running.0).await {
+                Ok(()) if *flipped.borrow() => {}
+                Ok(()) => {
+                    tracing::error!(
+                        task = name,
+                        "a task of this node ended while the node serves"
+                    );
+                    withdraw_tasks_check(watcher.as_deref());
+                }
+                Err(error) if error.is_panic() => {
+                    tracing::error!(task = name, "a task of this node panicked");
+                    withdraw_tasks_check(watcher.as_deref());
+                }
+                Err(_aborted) => {}
+            }
+        }));
     }
 
     /// Asks every task of the group to stop. They finish what they are doing; [`Switch::joined`] waits.
@@ -63,6 +95,21 @@ impl Switch {
         })
         .await
         .is_err()
+    }
+}
+
+fn withdraw_tasks_check(readiness: Option<&Readiness>) {
+    if let Some(readiness) = readiness {
+        readiness.withdraw(ReadinessCheck::TasksRunning);
+    }
+}
+
+/// A spawned task that stops with whoever waits for it.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

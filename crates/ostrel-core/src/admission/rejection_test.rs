@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ostrel_auth::authz::Denial;
 use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
@@ -11,7 +13,9 @@ use ostrel_registry::schema_validation::PayloadError;
 
 use super::*;
 use crate::admission::custom_metadata::MetadataViolation;
+use crate::admission::idempotency_key::KeyError;
 use crate::policy_snapshot::UnrepresentableDuration;
+use crate::quotas::definition::QuotaDefinitionError;
 use crate::supported_semantics::UnsupportedFeature;
 
 fn missing_value() -> EvaluationError {
@@ -78,7 +82,7 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
             RejectReason::Unsupported,
         ),
         (
-            Rejection::NotYetSupported(UnsupportedFeature::Retries),
+            Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
             RejectReason::Unsupported,
         ),
         (Rejection::PayloadMissing, RejectReason::InvalidArgument),
@@ -105,6 +109,10 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
             RejectReason::PermissionDenied,
         ),
         (Rejection::TimeoutNotPositive, RejectReason::InvalidArgument),
+        (
+            Rejection::TimeoutUnderAMillisecond,
+            RejectReason::InvalidArgument,
+        ),
         (
             Rejection::WaitForResponderNegative,
             RejectReason::InvalidArgument,
@@ -139,6 +147,16 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
         (
             Rejection::ScopeUnresolved(missing_value()),
             RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::QuotaKeyUnresolved(missing_value()),
+            RejectReason::InvalidArgument,
+        ),
+        (
+            Rejection::QuotaDefinition(QuotaDefinitionError::NamedTwice {
+                quota: "per-sku".to_owned(),
+            }),
+            RejectReason::PolicyInvalid,
         ),
         (
             Rejection::DeadlineUnrepresentable,
@@ -220,6 +238,7 @@ fn expression_failures_never_reveal_identity_values() {
         Rejection::TenantUnresolved(TenantUnresolved(missing_value())),
         Rejection::TargetUnresolved(missing_value()),
         Rejection::ScopeUnresolved(missing_value()),
+        Rejection::QuotaKeyUnresolved(missing_value()),
     ]
     .map(|rejection| AdmissionError::from(rejection).outcome().detail);
 
@@ -229,6 +248,7 @@ fn expression_failures_never_reveal_identity_values() {
             "the caller's tenant could not be resolved",
             "the op's target group could not be resolved",
             "the call's dedup scope could not be resolved",
+            "a quota's key could not be computed for the call",
         ]
         .map(str::to_owned)
     );
@@ -269,12 +289,12 @@ fn an_uncompilable_expression_names_the_policy_field() {
 fn a_feature_not_supported_yet_is_named() {
     assert_eq!(
         AdmissionError::from(Rejection::NotYetSupported(
-            UnsupportedFeature::AtLeastOnceDelivery
+            UnsupportedFeature::PayloadEncryption
         ))
         .outcome(),
         rejected(
             RejectReason::Unsupported,
-            "AT_LEAST_ONCE delivery is not supported yet"
+            "payload encryption is not supported yet"
         )
     );
 }
@@ -287,6 +307,27 @@ fn an_unexecuted_admission_ends_the_call_unavailable_without_a_call_id() {
             code: OutcomeCode::Unavailable.into(),
             executed: Executed::No.into(),
             detail: "the backend is unavailable".to_owned(),
+            ..Outcome::default()
+        }
+    );
+}
+
+#[test]
+fn a_throttled_admission_ends_the_call_throttled_with_its_retry_after_and_no_call_id() {
+    assert_eq!(
+        AdmissionError::Throttled {
+            quota: "per-tenant".to_owned(),
+            retry_after: Duration::from_millis(1500),
+        }
+        .outcome(),
+        Outcome {
+            code: OutcomeCode::Throttled.into(),
+            executed: Executed::No.into(),
+            detail: "the quota per-tenant is used up".to_owned(),
+            retry_after: Some(prost_types::Duration {
+                seconds: 1,
+                nanos: 500_000_000
+            }),
             ..Outcome::default()
         }
     );
@@ -379,8 +420,8 @@ fn every_rejection_tells_the_caller_what_it_is() {
             "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
         ),
         (
-            Rejection::NotYetSupported(UnsupportedFeature::Retries),
-            "retries are not supported yet",
+            Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
+            "payload encryption is not supported yet",
         ),
         (Rejection::PayloadMissing, "the call has no request payload"),
         (
@@ -401,6 +442,10 @@ fn every_rejection_tells_the_caller_what_it_is() {
         (
             Rejection::TimeoutNotPositive,
             "the caller's timeout is not positive",
+        ),
+        (
+            Rejection::TimeoutUnderAMillisecond,
+            "the caller's timeout is under a millisecond",
         ),
         (
             Rejection::WaitForResponderNegative,
@@ -439,6 +484,16 @@ fn every_rejection_tells_the_caller_what_it_is() {
         (
             Rejection::ScopeUnresolved(missing_value()),
             "the call's dedup scope could not be resolved",
+        ),
+        (
+            Rejection::QuotaKeyUnresolved(missing_value()),
+            "a quota's key could not be computed for the call",
+        ),
+        (
+            Rejection::QuotaDefinition(QuotaDefinitionError::LimitNotPositive {
+                quota: "slots".to_owned(),
+            }),
+            "quota `slots` is a concurrency quota and allows no call in flight",
         ),
         (
             Rejection::DeadlineUnrepresentable,
@@ -483,7 +538,7 @@ fn a_rejection_names_itself_in_the_log() {
             exchange_pattern: ExchangePattern::StreamRequest,
             dispatch: Dispatch::Unicast,
         },
-        Rejection::NotYetSupported(UnsupportedFeature::Retries),
+        Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
         Rejection::PayloadMissing,
         Rejection::Payload(PayloadError::TooLarge {
             size: 11,
@@ -492,6 +547,7 @@ fn a_rejection_names_itself_in_the_log() {
         Rejection::Metadata(MetadataViolation::EmptyKey),
         Rejection::PermissionDenied(Denial::RuleNotSatisfied),
         Rejection::TimeoutNotPositive,
+        Rejection::TimeoutUnderAMillisecond,
         Rejection::WaitForResponderNegative,
         Rejection::IdempotencyKeyNotAccepted,
         Rejection::TargetGroupNotTargeted,
@@ -503,6 +559,10 @@ fn a_rejection_names_itself_in_the_log() {
             requested: "tenant-acme".parse().unwrap(),
         },
         Rejection::ScopeUnresolved(missing_value()),
+        Rejection::QuotaDefinition(QuotaDefinitionError::LimitNotPositive {
+            quota: "slots".to_owned(),
+        }),
+        Rejection::QuotaKeyUnresolved(missing_value()),
         Rejection::DeadlineUnrepresentable,
     ];
 
@@ -522,12 +582,13 @@ fn a_rejection_names_itself_in_the_log() {
         "the op's authz.call does not compile under the current configuration",
         "the op's result_retention is out of range",
         "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
-        "retries are not supported yet",
+        "payload encryption is not supported yet",
         "the call has no request payload",
         "payload is 11 bytes, over the limit of 10 bytes",
         "a metadata key is empty",
         "permission denied",
         "the caller's timeout is not positive",
+        "the caller's timeout is under a millisecond",
         "the caller's wait_for_responder is negative",
         "the op does not take an idempotency key",
         "the op does not select target groups",
@@ -537,6 +598,8 @@ fn a_rejection_names_itself_in_the_log() {
         "the op's target group is not a group name: group name is empty",
         "target_group tenant-acme is not the op's target group",
         "the call's dedup scope could not be resolved",
+        "quota `slots` is a concurrency quota and allows no call in flight",
+        "a quota's key could not be computed for the call",
         "the call's deadline is out of range",
     ]
     .into_iter()
@@ -544,4 +607,71 @@ fn a_rejection_names_itself_in_the_log() {
     .collect::<Vec<_>>();
 
     assert_eq!(displays, expected);
+}
+
+#[test]
+fn a_key_that_is_wrong_and_a_call_nobody_can_scope_are_rejected_invalid_argument() {
+    assert_eq!(
+        AdmissionError::from(Rejection::IdempotencyKey(KeyError::TooLong { bytes: 300 })).outcome(),
+        rejected(
+            RejectReason::InvalidArgument,
+            "the idempotency key is 300 bytes, over the limit of 256 bytes"
+        )
+    );
+    assert_eq!(
+        AdmissionError::from(Rejection::IdempotencyKey(KeyError::FieldMissing {
+            path: "order_id".to_owned()
+        }))
+        .outcome(),
+        rejected(
+            RejectReason::InvalidArgument,
+            "the idempotency key field order_id is missing or empty"
+        )
+    );
+    assert_eq!(
+        AdmissionError::from(Rejection::IdempotencyScopeAnonymous).outcome(),
+        rejected(
+            RejectReason::InvalidArgument,
+            "the call claims an idempotency key and its caller has no identity to scope it by"
+        )
+    );
+}
+
+#[test]
+fn a_key_held_for_another_request_is_an_idempotency_conflict_that_names_the_call_that_holds_it() {
+    let original = CallId::generate();
+
+    assert_eq!(
+        AdmissionError::IdempotencyConflict { call_id: original }.outcome(),
+        Outcome {
+            code: OutcomeCode::IdempotencyConflict.into(),
+            executed: Executed::No.into(),
+            detail: "the idempotency key is held by another request".to_owned(),
+            call_id: original.to_string(),
+            ..Outcome::default()
+        }
+    );
+}
+
+#[test]
+fn a_result_that_was_not_kept_is_result_expired_with_the_code_the_call_ended_with() {
+    let original = CallId::generate();
+
+    assert_eq!(
+        AdmissionError::ResultExpired {
+            call_id: original,
+            code: OutcomeCode::Ok,
+            executed: Executed::Yes,
+            attempts: 2,
+        }
+        .outcome(),
+        Outcome {
+            code: OutcomeCode::ResultExpired.into(),
+            executed: Executed::Yes.into(),
+            detail_code: "OK".to_owned(),
+            attempts: 2,
+            call_id: original.to_string(),
+            ..Outcome::default()
+        }
+    );
 }

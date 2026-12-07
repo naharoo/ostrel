@@ -5,6 +5,7 @@ use std::time::Duration;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::raw_client::{RawError, RawStream, hello};
 use ostrel_e2e::wait::GRACE;
+use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Executed as WireExecuted, Final, InvokeClientFrame,
     OutcomeCode as WireCode, Register, RejectReason as WireReason, SessionClientFrame,
@@ -18,7 +19,7 @@ use tonic::Code;
 
 use crate::session::{frame, open};
 use crate::support::{
-    Test, accepted_call_id, cluster_serving_contracts, failed, final_of, issue_call,
+    Test, accepted_call_id, cluster_serving_contracts, failed, final_of, invoice_of, issue_call,
     issue_header_frame,
 };
 
@@ -84,13 +85,18 @@ fn refusal_of(
 async fn a_call_stream_that_breaks_the_protocol_ends_with_the_status_it_names_and_the_stream_open_beside_it_ends_with_its_outcome()
 -> Test {
     let cluster = cluster_serving_contracts(1).await?;
+    let mut responder = cluster.responder(0, "warehouse", 4)?;
+    cluster.until_serving(&cluster.client(0).await?).await?;
     let raw = cluster.raw_client(0).await?;
+    let held = |name: &str| Behaviour::Gate("open".to_owned()).order_id(name);
     let mut bystander = raw.invoke();
-    bystander.send(issue_header_frame("bystander")).await?;
+    bystander
+        .send(issue_header_frame(&held("bystander")))
+        .await?;
     accepted_call_id(&mut bystander).await?;
 
     let mut second_header = raw.invoke();
-    second_header.send(issue_header_frame("one")).await?;
+    second_header.send(issue_header_frame(&held("one"))).await?;
     accepted_call_id(&mut second_header).await?;
     second_header.send(issue_header_frame("two")).await?;
     let second_header = status_of(&mut second_header).await?;
@@ -142,12 +148,20 @@ async fn a_call_stream_that_breaks_the_protocol_ends_with_the_status_it_names_an
     );
     assert_eq!(unknown_op, unknown);
     assert_eq!(not_an_op, unknown);
+    responder.release("open").await?;
     let finished = final_of(&mut bystander).await?;
     assert!(
         finished.outcome.is_some(),
         "the stream that was open all along ends with its outcome"
     );
-    serves_on(&cluster).await
+    let after = cluster
+        .client(0)
+        .await?
+        .call(issue_call("after-the-abuse", Duration::from_secs(20))?)
+        .await;
+    assert_eq!(invoice_of(after)?, invoice_number("after-the-abuse"));
+    assert_eq!(cluster.node(0).ready_status().await, Some(200));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

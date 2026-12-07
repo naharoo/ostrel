@@ -16,16 +16,19 @@ pub enum ReadinessCheck {
     SigningKeysLoaded,
     ConfigValid,
     NotDraining,
+    /// No task the node serves with has ended or panicked.
+    TasksRunning,
 }
 
 impl ReadinessCheck {
     /// Every condition, in the order the 503 body lists them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::BackendReachable,
         Self::ContractsLoaded,
         Self::SigningKeysLoaded,
         Self::ConfigValid,
         Self::NotDraining,
+        Self::TasksRunning,
     ];
 
     pub fn name(self) -> &'static str {
@@ -35,6 +38,7 @@ impl ReadinessCheck {
             Self::SigningKeysLoaded => "signing_keys_loaded",
             Self::ConfigValid => "config_valid",
             Self::NotDraining => "not_draining",
+            Self::TasksRunning => "tasks_running",
         }
     }
 }

@@ -107,7 +107,7 @@ async fn readyz_lists_every_check_that_does_not_hold() {
     assert_eq!(answered.content_type, "application/json");
     assert_eq!(
         answered.body,
-        r#"{"failing":["backend_reachable","contracts_loaded","signing_keys_loaded","config_valid","not_draining"]}"#
+        r#"{"failing":["backend_reachable","contracts_loaded","signing_keys_loaded","config_valid","not_draining","tasks_running"]}"#
     );
 }
 
@@ -180,4 +180,15 @@ async fn a_scrape_samples_the_invalid_ops_of_the_registry_as_they_are_then() {
     };
     assert_eq!(value(&first.body), Some("3".to_owned()));
     assert_eq!(value(&second.body), Some("1".to_owned()));
+}
+
+#[tokio::test]
+async fn readyz_names_the_tasks_check_when_a_task_the_node_needs_ended() {
+    let ended = ready();
+    ended.withdraw(ReadinessCheck::TasksRunning);
+
+    let answered = get(ended, READYZ_PATH).await;
+
+    assert_eq!(answered.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answered.body, r#"{"failing":["tasks_running"]}"#);
 }

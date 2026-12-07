@@ -25,7 +25,7 @@ if call.dispatched then
       local attempts = claimed_attempts(view)
       local before = observe(view, attempts)
       if has_live(attempts) then
-        offer_pending(view, attempts, cancelled, false)
+        offer_pending(view, attempts, cancel_stopper(view, cancelled, now), false)
         stop_live_attempts(view, attempts, reason, now)
       else
         complete_branch(view, attempts, cancelled, false, now)
@@ -55,9 +55,6 @@ if not running then
   local outcome = complete_call(call, attempts, cancelled, false, now)
   return {'finished', call_id, outcome_row(outcome), moved_since(call, attempts, before)}
 end
-if call.pending and call.pending.yields_to_cancel then
-  call.pending = nil
-end
-offer_pending(call, attempts, cancelled, false)
+offer_pending(call, attempts, cancel_stopper(call, cancelled, now), false)
 stop_live_attempts(call, attempts, reason, now)
 return {'stopping', call_id, moved_since(call, attempts, before)}

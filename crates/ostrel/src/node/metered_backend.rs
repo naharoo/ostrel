@@ -99,7 +99,9 @@ impl MeteredBackend {
                 ResolveTarget::Attempt(attempt) => {
                     self.measure_end_of(&attempt.call_id, Some(attempt)).await;
                 }
-                ResolveTarget::Branch { call_id, .. } | ResolveTarget::Call(call_id) => {
+                ResolveTarget::Branch { call_id, .. }
+                | ResolveTarget::Call(call_id)
+                | ResolveTarget::Unclaimed { call_id, .. } => {
                     self.measure_end_of(call_id, None).await;
                 }
             }
@@ -316,7 +318,11 @@ impl Backend for MeteredBackend {
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
-        self.measured("sweep", self.inner.sweep(kind, batch)).await
+        let swept = self
+            .measured("sweep", self.inner.sweep(kind, batch))
+            .await?;
+        self.metrics.sweeper_pass_began(kind);
+        Ok(swept)
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {

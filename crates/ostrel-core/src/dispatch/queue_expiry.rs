@@ -1,20 +1,25 @@
 //! The expiry of an invocation nobody claimed.
 
-use ostrel_backend::types::pinned_group;
+use ostrel_backend::types::{CallRecord, pinned_group};
 use ostrel_backend::types::{
     ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::{AttemptRef, CallId, GroupNameError, OpIdError};
+use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, GroupNameError, OpIdError};
 
+use super::group_selection::{GroupSelection, GroupSelectionError};
 use super::op_of;
 use super::pre_claim::PreClaimOutcome;
+use crate::attempt_end::{allows_retries, next_after};
 
 /// What the expiry of an unclaimed invocation did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueExpiry {
     /// The attempt ended with the outcome of an invocation nobody claimed.
     Ended(PreClaimOutcome),
+    /// The attempt ended with the outcome of an invocation nobody claimed, and its call waits for the retry its
+    /// policy asks for.
+    Retried(PreClaimOutcome),
     /// The invocation has moved on, or Backend time has reached the call's deadline, which then decides the
     /// outcome alone. The entry is acknowledged and nothing else changed.
     Stale,
@@ -39,12 +44,18 @@ pub enum QueueExpiryError {
         named: String,
         error: GroupNameError,
     },
+    #[error("the record of call {call_id} has a group selection no node can read: {error}")]
+    Selection {
+        call_id: CallId,
+        error: GroupSelectionError,
+    },
     #[error(transparent)]
     Backend(#[from] BackendError),
 }
 
 /// Ends the attempt of an invocation nobody claimed before its queue expiry, with the pre-claim outcome of the
-/// groups it could have been claimed from. The Backend answers `Stale` once its clock has reached
+/// groups it could have been claimed from: the group whose queue holds it, or, for the unassigned queue, the groups
+/// the call allows. The Backend answers `Stale` once its clock has reached
 /// the call's deadline, which keeps a redelivery whose queue expiry is the deadline from deciding the outcome
 /// twice.
 pub async fn expire_unclaimed(
@@ -68,18 +79,56 @@ pub async fn expire_unclaimed(
             error,
         })?;
     let members = backend.members(&op).await?;
-    let outcome = PreClaimOutcome::unclaimed(&members, pinned.as_ref());
+    let queued_in = record
+        .branches
+        .iter()
+        .find(|branch| branch.branch == attempt.branch)
+        .and_then(|branch| branch.queued_group.clone());
+    let claimable_from = match (queued_in, &attempt.branch) {
+        (Some(group), _) => Some(vec![group]),
+        (None, Branch::Group(group)) => Some(vec![group.clone()]),
+        (None, Branch::Unicast) => unicast_selection(&record, pinned)
+            .map_err(|error| QueueExpiryError::Selection { call_id, error })?
+            .and_then(|selection| selection.claimable_from().map(<[GroupName]>::to_vec)),
+    };
+    let outcome = PreClaimOutcome::unclaimed(&members, claimable_from.as_deref());
+    let next = if allows_retries(&record) {
+        next_after(
+            &record,
+            &attempt.branch,
+            attempt.attempt,
+            &outcome.outcome(),
+            backend.now().await?,
+        )
+    } else {
+        Next::Final
+    };
+    let retried = matches!(next, Next::RetryAt(_));
     let expired = Resolve {
         reason: ResolveReason::QueueExpired {
             outcome: outcome.outcome(),
         },
         target: ResolveTarget::Attempt(attempt.clone()),
-        next: Next::Final,
+        next,
     };
     match backend.resolve(expired).await? {
+        Transition::Applied(_) if retried => Ok(QueueExpiry::Retried(outcome)),
         Transition::Applied(_) => Ok(QueueExpiry::Ended(outcome)),
         Transition::Stale => acknowledge(backend, entry).await,
     }
+}
+
+fn unicast_selection(
+    record: &CallRecord,
+    pinned: Option<GroupName>,
+) -> Result<Option<GroupSelection>, GroupSelectionError> {
+    record
+        .init
+        .policy
+        .as_ref()
+        .and_then(|snapshot| snapshot.group_selection.as_ref())
+        .map(|snapshot| GroupSelection::of_record(snapshot, pinned))
+        .transpose()
 }
 
 async fn acknowledge(

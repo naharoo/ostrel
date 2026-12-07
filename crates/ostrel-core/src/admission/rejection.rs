@@ -1,6 +1,7 @@
 //! Why a call was rejected, and the outcome the caller gets.
 
 use std::fmt;
+use std::time::Duration;
 
 use ostrel_auth::authz::Denial;
 use ostrel_auth::cel::{CompileError, EvaluationError};
@@ -15,7 +16,10 @@ use ostrel_registry::op_policy::PolicyField;
 use ostrel_registry::schema_validation::PayloadError;
 
 use crate::admission::custom_metadata::MetadataViolation;
+use crate::admission::idempotency_key::KeyError;
+use crate::attachments::result_expired_outcome;
 use crate::policy_snapshot::UnrepresentableDuration;
+use crate::quotas::definition::QuotaDefinitionError;
 use crate::supported_semantics::UnsupportedFeature;
 
 /// What a caller whose SDK this release of Ostrel no longer serves is told. Which SDK it was reaches the
@@ -50,8 +54,13 @@ pub enum Rejection {
     Metadata(MetadataViolation),
     PermissionDenied(Denial),
     TimeoutNotPositive,
+    TimeoutUnderAMillisecond,
     WaitForResponderNegative,
     IdempotencyKeyNotAccepted,
+    /// The key of the call is missing where the op requires one, or is not a key.
+    IdempotencyKey(KeyError),
+    /// The call claims an idempotency key and its caller has no identity that defines a dedup scope.
+    IdempotencyScopeAnonymous,
     TargetGroupNotTargeted,
     TargetGroupMissing,
     TargetGroupInvalid(GroupNameError),
@@ -61,6 +70,11 @@ pub enum Rejection {
         requested: GroupName,
     },
     ScopeUnresolved(EvaluationError),
+    /// A quota that applies to the call cannot be enforced as written.
+    QuotaDefinition(QuotaDefinitionError),
+    QuotaKeyUnresolved(EvaluationError),
+    /// A node's own share of a quota cannot be enforced as the quota is defined.
+    AdmissionInvalid(String),
     DeadlineUnrepresentable,
 }
 
@@ -76,7 +90,9 @@ impl Rejection {
             Self::SdkUnsupported => RejectReason::SdkUnsupported,
             Self::OpInvalid
             | Self::ExpressionUncompilable { .. }
-            | Self::PolicyUnrepresentable(_) => RejectReason::PolicyInvalid,
+            | Self::PolicyUnrepresentable(_)
+            | Self::QuotaDefinition(_)
+            | Self::AdmissionInvalid(_) => RejectReason::PolicyInvalid,
             Self::ListenerUnsupported { .. } | Self::NotYetSupported(_) => {
                 RejectReason::Unsupported
             }
@@ -86,8 +102,11 @@ impl Rejection {
             | Self::Payload(_)
             | Self::Metadata(_)
             | Self::TimeoutNotPositive
+            | Self::TimeoutUnderAMillisecond
             | Self::WaitForResponderNegative
             | Self::IdempotencyKeyNotAccepted
+            | Self::IdempotencyKey(_)
+            | Self::IdempotencyScopeAnonymous
             | Self::TargetGroupNotTargeted
             | Self::TargetGroupMissing
             | Self::TargetGroupInvalid(_)
@@ -95,6 +114,7 @@ impl Rejection {
             | Self::TargetNotAGroup(_)
             | Self::TargetGroupMismatch { .. }
             | Self::ScopeUnresolved(_)
+            | Self::QuotaKeyUnresolved(_)
             | Self::DeadlineUnrepresentable => RejectReason::InvalidArgument,
             Self::PermissionDenied(_) => RejectReason::PermissionDenied,
         }
@@ -104,6 +124,7 @@ impl Rejection {
     pub fn detail(&self) -> String {
         match self {
             Self::Payload(error) => error.to_string(),
+            Self::AdmissionInvalid(detail) => detail.clone(),
             Self::Metadata(violation) => violation.to_string(),
             Self::TargetGroupInvalid(error) | Self::TargetNotAGroup(error) => error.to_string(),
             Self::ExpressionUncompilable { field, .. } => format!(
@@ -134,13 +155,18 @@ impl Rejection {
             | Self::PayloadMissing
             | Self::PermissionDenied(_)
             | Self::TimeoutNotPositive
+            | Self::TimeoutUnderAMillisecond
             | Self::WaitForResponderNegative
             | Self::IdempotencyKeyNotAccepted
+            | Self::IdempotencyKey(_)
+            | Self::IdempotencyScopeAnonymous
             | Self::TargetGroupNotTargeted
             | Self::TargetGroupMissing
             | Self::TargetUnresolved(_)
             | Self::TargetGroupMismatch { .. }
             | Self::ScopeUnresolved(_)
+            | Self::QuotaDefinition(_)
+            | Self::QuotaKeyUnresolved(_)
             | Self::DeadlineUnrepresentable => self.to_string(),
         }
     }
@@ -184,12 +210,19 @@ impl fmt::Display for Rejection {
             Self::Metadata(violation) => write!(f, "{violation}"),
             Self::PermissionDenied(_) => f.write_str("permission denied"),
             Self::TimeoutNotPositive => f.write_str("the caller's timeout is not positive"),
+            Self::TimeoutUnderAMillisecond => {
+                f.write_str("the caller's timeout is under a millisecond")
+            }
             Self::WaitForResponderNegative => {
                 f.write_str("the caller's wait_for_responder is negative")
             }
             Self::IdempotencyKeyNotAccepted => {
                 f.write_str("the op does not take an idempotency key")
             }
+            Self::IdempotencyKey(error) => write!(f, "{error}"),
+            Self::IdempotencyScopeAnonymous => f.write_str(
+                "the call claims an idempotency key and its caller has no identity to scope it by",
+            ),
             Self::TargetGroupNotTargeted => f.write_str("the op does not select target groups"),
             Self::TargetGroupMissing => f.write_str("the op requires a target group"),
             Self::TargetGroupInvalid(error) => write!(f, "{error}"),
@@ -201,6 +234,11 @@ impl fmt::Display for Rejection {
                 write!(f, "target_group {requested} is not the op's target group")
             }
             Self::ScopeUnresolved(_) => f.write_str("the call's dedup scope could not be resolved"),
+            Self::QuotaDefinition(error) => write!(f, "{error}"),
+            Self::QuotaKeyUnresolved(_) => {
+                f.write_str("a quota's key could not be computed for the call")
+            }
+            Self::AdmissionInvalid(detail) => f.write_str(detail),
             Self::DeadlineUnrepresentable => f.write_str("the call's deadline is out of range"),
         }
     }
@@ -213,10 +251,30 @@ pub enum AdmissionError {
     Rejected(Rejection),
     #[error("the backend is unavailable")]
     Unavailable,
+    #[error("the quota {quota} is used up")]
+    Throttled {
+        quota: String,
+        retry_after: Duration,
+    },
     #[error("the backend did not confirm the admission")]
     BackendAmbiguous { call_id: CallId },
     #[error("the backend contradicted the admission")]
     BackendContradicted { call_id: CallId },
+    /// The Backend found the admission invalid, which the node built from values it validated: nothing was
+    /// admitted, and the caller is shown nothing of why.
+    #[error("the backend found the admission invalid")]
+    BackendRefused,
+    /// Another request holds the key; `call_id` is the call it was made for.
+    #[error("the idempotency key is held by call {call_id} for another request")]
+    IdempotencyConflict { call_id: CallId },
+    /// The call that holds the key finished, and its result is not the one the Dedup Record kept.
+    #[error("call {call_id} finished and its result was not kept")]
+    ResultExpired {
+        call_id: CallId,
+        code: OutcomeCode,
+        executed: Executed,
+        attempts: u32,
+    },
 }
 
 impl From<UnsupportedFeature> for Rejection {
@@ -254,6 +312,13 @@ impl AdmissionError {
                 detail: "the backend is unavailable".to_owned(),
                 ..Outcome::default()
             },
+            Self::Throttled { quota, retry_after } => Outcome {
+                code: OutcomeCode::Throttled.into(),
+                executed: Executed::No.into(),
+                detail: format!("the quota {quota} is used up"),
+                retry_after: prost_types::Duration::try_from(*retry_after).ok(),
+                ..Outcome::default()
+            },
             Self::BackendAmbiguous { call_id } => Outcome {
                 code: OutcomeCode::Internal.into(),
                 executed: Executed::Unknown.into(),
@@ -270,6 +335,25 @@ impl AdmissionError {
                 call_id: call_id.to_string(),
                 ..Outcome::default()
             },
+            Self::BackendRefused => Outcome {
+                code: OutcomeCode::Internal.into(),
+                executed: Executed::No.into(),
+                detail: "internal error".to_owned(),
+                ..Outcome::default()
+            },
+            Self::IdempotencyConflict { call_id } => Outcome {
+                code: OutcomeCode::IdempotencyConflict.into(),
+                executed: Executed::No.into(),
+                detail: "the idempotency key is held by another request".to_owned(),
+                call_id: call_id.to_string(),
+                ..Outcome::default()
+            },
+            Self::ResultExpired {
+                call_id,
+                code,
+                executed,
+                attempts,
+            } => result_expired_outcome(*call_id, *code, *executed, *attempts),
         }
     }
 }

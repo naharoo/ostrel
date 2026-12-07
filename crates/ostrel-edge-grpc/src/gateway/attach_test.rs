@@ -1,13 +1,11 @@
 use std::time::Duration;
 
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
-use ostrel_core::attachments::{
-    Attached, Attachment, CallRefused, Finished, UnsupportedFeature, Waiting,
-};
+use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished, Waiting};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachClientFrame, AttachHeader, CancelCall, InvokeServerFrame, attach_client_frame,
-    invoke_server_frame::Frame,
+    AttachClientFrame, AttachHeader, BranchResult, CancelCall, InvokeServerFrame,
+    attach_client_frame, invoke_server_frame::Frame,
 };
 use tonic::Code;
 
@@ -194,6 +192,7 @@ async fn an_attachment_to_a_running_call_is_accepted_and_then_final() {
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "the response".into(),
+            branches: Vec::new(),
         })));
 
     let mut attach = attach(&node, header(to_call(call_id))).await;
@@ -220,6 +219,7 @@ async fn an_attachment_to_a_finished_call_gets_its_final_at_once() {
     node.will_attach(Ok(Attached::Finished(Finished {
         outcome: ok_outcome(),
         response: "the response".into(),
+        branches: Vec::new(),
     })));
 
     let mut attach = attach(&node, header(to_call(call_id))).await;
@@ -229,6 +229,31 @@ async fn an_attachment_to_a_finished_call_gets_its_final_at_once() {
         final_outcome(ok_outcome(), b"the response"),
         "a finished call needs no accepted frame"
     );
+    assert!(attach.ended().await, "the rpc completes OK after its final");
+}
+
+#[tokio::test]
+async fn an_attachment_to_a_finished_broadcast_gets_its_final_with_the_branches() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    let branches = vec![BranchResult {
+        group: "east".to_owned(),
+        outcome: Some(ok_outcome()),
+        payload: b"east".to_vec(),
+    }];
+    node.will_attach(Ok(Attached::Finished(Finished {
+        outcome: ok_outcome(),
+        response: Vec::new().into(),
+        branches: branches.clone(),
+    })));
+
+    let mut attach = attach(&node, header(to_call(call_id))).await;
+    let frame = attach.next_frame().await;
+
+    let Some(Frame::Final(ending)) = frame.frame else {
+        panic!("a finished call ends with a final frame, got {frame:?}");
+    };
+    assert_eq!(ending.branches, branches);
     assert!(attach.ended().await, "the rpc completes OK after its final");
 }
 
@@ -256,27 +281,6 @@ async fn a_refused_party_and_an_unknown_call_are_answered_alike() {
 }
 
 #[tokio::test]
-async fn an_attachment_to_a_call_the_core_loop_cannot_wait_on_names_what_it_needs() {
-    let call_id = CallId::generate();
-    let node = FakeNode::new();
-    node.will_attach(Err(CallRefused::NotYetSupported {
-        call_id,
-        feature: UnsupportedFeature::Broadcast,
-    }));
-
-    let mut attach = attach(&node, header(to_call(call_id))).await;
-    let frame = attach.next_frame().await;
-
-    let Some(Frame::Final(ending)) = frame.frame else {
-        panic!("a refused attach ends with a final frame, got {frame:?}");
-    };
-    assert_eq!(
-        ending.outcome.expect("an outcome").detail,
-        "Broadcast dispatch"
-    );
-}
-
-#[tokio::test]
 async fn an_attachment_waits_the_timeout_its_header_asks_for() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
@@ -284,6 +288,7 @@ async fn an_attachment_waits_the_timeout_its_header_asks_for() {
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "".into(),
+            branches: Vec::new(),
         })));
 
     let mut attach = attach(
@@ -388,10 +393,17 @@ async fn an_attachment_takes_a_cancel_from_its_own_stream() {
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
         .will_cancel(Ok(cancel_stopping(call_id)))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "".into(),
+            branches: Vec::new(),
         })));
 
     let mut attach = attach(&node, header(to_call(call_id))).await;
@@ -470,10 +482,14 @@ async fn what_an_attach_logs_is_in_the_context_of_the_call_it_waits_on() {
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
         .will_cancel(Err(CallRefused::NotFound { call_id }))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "".into(),
+            branches: Vec::new(),
         })));
     let mut attach = attach(&node, header(to_call(call_id))).await;
     attach.next_frame().await;

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use ostrel_core::admission::AdmittedCall;
-use ostrel_core::attachments::Attachment;
+use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::node_clock::system_time;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -52,6 +52,15 @@ pub fn final_outcome(outcome: Outcome, response: &[u8]) -> InvokeServerFrame {
         outcome: Some(outcome),
         payload: response.to_vec(),
         branches: Vec::new(),
+    }))
+}
+
+/// The last frame of a call that finished: its outcome, its response and the branches of a Broadcast.
+pub fn finished_frame(finished: Finished) -> InvokeServerFrame {
+    frame(Frame::Final(Final {
+        outcome: Some(finished.outcome),
+        payload: finished.response.to_vec(),
+        branches: finished.branches,
     }))
 }
 

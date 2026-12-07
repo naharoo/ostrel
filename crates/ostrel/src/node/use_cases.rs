@@ -37,6 +37,7 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         attach: Arc::new(move |party, call_id, timeout| {
             Box::pin(async move { attachments.attach(&party, call_id, timeout).await })
         }),
+        watch: Arc::new(move |call_id| Box::pin(async move { attachments.watch(call_id).await })),
         poll: Arc::new(move |attachment| {
             Box::pin(async move { attachments.poll(&attachment).await })
         }),
@@ -131,9 +132,17 @@ pub fn responder_use_cases(
         rebind: Arc::new(move |mut session: Session, attempts| {
             Box::pin(async move {
                 let rebound = sessions
-                    .rebind_attempts(&session.instance, &mut session.registrations, &attempts)
+                    .heartbeat_attempts(&session.instance, &mut session.registrations, &attempts)
                     .await;
                 (session, rebound)
+            })
+        }),
+        stopped: Arc::new(move |mut session: Session, attempt| {
+            Box::pin(async move {
+                let told = sessions
+                    .stopped_attempt(&session.instance, &mut session.registrations, &attempt)
+                    .await;
+                (session, told)
             })
         }),
         claim: Arc::new(move |mut session: Session, reg_id| {

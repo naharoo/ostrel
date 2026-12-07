@@ -4,14 +4,12 @@ use ostrel_proto::identifiers::{AttemptRef, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::events::{await_event, next_event};
-use super::samples::{
-    ATTEMPT_LEASE_TTL, claim_request, earlier, group, later, new_call, op, registration, session,
-    unicast_attempt,
-};
+use super::retrying::of_unclaimed;
+use super::samples::{ATTEMPT_LEASE_TTL, earlier, later, new_call, op, session, unicast_attempt};
 use super::scenarios::{
-    CallOutcome, GROUP, Running, attempt_outcome, call_outcome, call_with_stop_grace,
-    call_with_timers, completed_record, decided, entries_due_for, long_after_deadline, ok_result,
-    queue, record_of, run, stopping_record, with_detail_code,
+    CallOutcome, Running, attempt_outcome, call_outcome, call_with_stop_grace, call_with_timers,
+    completed_record, decided, entries_due_for, long_after_deadline, ok_result, record_of, run,
+    stopping_record, with_detail_code,
 };
 use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
@@ -714,7 +712,6 @@ pub async fn f122_a_failure_the_core_decides_completes_the_call_or_ends_the_atte
     factory: &F,
 ) -> Result<(), ConformanceError> {
     a_failure_completes_an_admitted_call(factory).await?;
-    a_failure_completes_a_queued_call_and_deletes_its_invocation(factory).await?;
     a_failure_ends_a_running_attempt_and_its_call(factory).await?;
     a_failure_of_a_running_call_becomes_its_pending_outcome(factory).await
 }
@@ -743,7 +740,7 @@ async fn a_failure_completes_an_admitted_call<F: BackendFactory>(
 
     assert!(matches!(
         backend
-            .resolve(of_call(failure, admitted.call_id, Next::Final))
+            .resolve(of_unclaimed(failure, admitted.call_id, 1, Next::Final))
             .await?,
         Transition::Applied(_)
     ));
@@ -766,53 +763,6 @@ async fn a_failure_completes_an_admitted_call<F: BackendFactory>(
         entries_due_for(&fixture, admitted.call_id, long_after_deadline(&admitted)).await?,
         Vec::new(),
         "the completed call has no Dispatch or CallDeadline entry left"
-    );
-    Ok(())
-}
-
-async fn a_failure_completes_a_queued_call_and_deletes_its_invocation<F: BackendFactory>(
-    factory: &F,
-) -> Result<(), ConformanceError> {
-    let fixture = ConformanceFixture::new(factory).await?;
-    let backend = fixture.backend();
-    let queued = new_call(&create(), conformance_start());
-    queue(backend, &queued).await?;
-    let responder = registration(
-        &session("s1"),
-        NodeId::generate(),
-        &group(GROUP),
-        &[create()],
-    );
-    backend.register(responder.clone()).await?;
-
-    let overloaded = fail(OutcomeCode::Overloaded, "");
-    assert!(matches!(
-        backend
-            .resolve(of_call(overloaded, queued.call_id, Next::Final))
-            .await?,
-        Transition::Applied(_)
-    ));
-    assert_eq!(
-        record_of(backend, &queued.call_id).await?.outcome,
-        Some(call_outcome(
-            queued.call_id,
-            OutcomeCode::Overloaded,
-            Executed::No,
-            1
-        )),
-        "a queued call completes after its unclaimed attempt"
-    );
-    assert_eq!(
-        backend
-            .claim_invocations(claim_request(&responder, "claim-1", 10))
-            .await?,
-        Vec::new(),
-        "its invocation was deleted"
-    );
-    assert_eq!(
-        entries_due_for(&fixture, queued.call_id, long_after_deadline(&queued)).await?,
-        Vec::new(),
-        "and its Queue and CallDeadline entries"
     );
     Ok(())
 }

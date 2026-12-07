@@ -6,6 +6,7 @@
 //! converge without one.
 
 pub mod attachment;
+mod call_watch;
 pub mod lookup;
 mod waiting;
 
@@ -17,18 +18,26 @@ use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
+pub use self::call_watch::CallWatch;
 use self::lookup::Found;
-pub use self::lookup::{
-    CallLookup, CallRefused, CallState, Finished, InProgress, TtlError, UnsupportedFeature,
-};
+pub(crate) use self::lookup::result_expired_outcome;
+pub use self::lookup::{CallLookup, CallRefused, CallState, Finished, InProgress, TtlError};
 use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
 use crate::call_deadline::{DeadlineReached, reach_deadline};
 use crate::node_clock::NodeClock;
+/// What a watch is built from, for a node whose events do not come from a Backend.
+pub use ostrel_backend::types::{
+    CallState as BackendCallState, Event as BackendEvent, EventStream,
+};
 
 /// What a party that asked to wait on a call got.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value per attach of one call, which an outcome is the size of"
+)]
 pub enum Attached {
     /// The call had already finished: its outcome, with the response it kept.
     Finished(Finished),
@@ -71,6 +80,12 @@ impl<'a> Attachments<'a> {
             authz,
             poll_interval: housekeeping.poll_interval.as_duration(),
         }
+    }
+
+    /// A watch of the call, to open before the first read of it: it resolves each time the Backend announces a
+    /// change of the call, so the party reads it at once instead of at its next poll.
+    pub async fn watch(&self, call_id: CallId) -> CallWatch {
+        CallWatch::open(self.backend, call_id).await
     }
 
     /// Attaches a party to the call: it gets the outcome at once if the call has finished, else an attachment
@@ -193,7 +208,9 @@ impl<'a> Attachments<'a> {
     async fn answer(&self, call_id: CallId, step: &Step) -> Result<Option<Finished>, CallRefused> {
         Ok(match step {
             Step::Completed(outcome) => Some(self.finished(call_id, outcome).await?),
-            Step::Decided(outcome) => Some(Finished::of_outcome(outcome.clone())),
+            Step::Decided { outcome, branches } => {
+                Some(Finished::of_decision(outcome.clone(), branches.clone()))
+            }
             Step::GaveUp => Some(Finished::of_outcome(gave_up(call_id))),
             Step::Poll { .. } | Step::ReachDeadline => None,
         })

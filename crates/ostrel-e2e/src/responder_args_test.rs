@@ -9,6 +9,7 @@ fn args() -> ResponderArgs {
         capacity: 4,
         drain_timeout_ms: 2_500,
         shipping: true,
+        broadcast: true,
         token_endpoint: None,
     }
 }
@@ -106,6 +107,31 @@ fn a_shipping_flag_that_is_not_a_boolean_is_refused() {
         ResponderArgs::parse(line),
         Err(ArgsError::NotABoolean {
             flag: "--shipping",
+            value: "maybe".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_responder_serves_no_broadcast_when_the_command_line_does_not_ask() {
+    let line: Vec<String> = args().to_args().into_iter().take(12).collect();
+
+    assert_eq!(
+        ResponderArgs::parse(line).map(|parsed| parsed.broadcast),
+        Ok(false)
+    );
+}
+
+#[test]
+fn a_broadcast_flag_that_is_not_a_boolean_is_refused() {
+    let mut line = args().to_args();
+    line.truncate(12);
+    line.extend(["--broadcast".to_owned(), "maybe".to_owned()]);
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::NotABoolean {
+            flag: "--broadcast",
             value: "maybe".to_owned()
         })
     );

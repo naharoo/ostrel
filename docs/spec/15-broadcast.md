@@ -10,7 +10,7 @@ At dispatch, after the optional wait ([§11.5](11-call-lifecycle.md): node-drive
 
 ## 15.3 Branch execution
 
-Each branch behaves like a unicast call pinned to its group: own attempts, leases, retries ([§13](13-retries-redelivery.md)), redelivery (ALO), attempt timeouts, queue expiry (`OVERLOADED`/`NO_RESPONDERS` for that branch). Branch failures never retry other branches.
+Each branch behaves like a unicast call pinned to its group: own attempts, leases, retries ([§13](13-retries-redelivery.md); the retries the Broadcast spent finding a group before its branches existed count against every branch, so a branch never exceeds `max_attempts` attempts in all), redelivery (ALO), attempt timeouts, queue expiry (`OVERLOADED`/`NO_RESPONDERS` for that branch). Branch failures never retry other branches.
 
 ## 15.4 Collect policies
 
@@ -26,7 +26,7 @@ Cancellation of remaining branches is cooperative ([§17](17-cancellation-detach
 
 At the call deadline, non-terminal branches get `DEADLINE_EXCEEDED` and cancel requests ([§11.9](11-call-lifecycle.md) applies per branch).
 
-**What the Backend stores** ([ADR 0108](../adr/0108-a-broadcast-is-a-call-of-branches-each-a-unicast-call-and-the-backend-counts-its-collect-policy.md)). The decided outcome fixes the call's code, `executed` (YES if any branch YES, else UNKNOWN if any UNKNOWN, else NO), `attempts` (the sum of the branches') and the results of the branches as they stand: each branch in the order of the dispatch with its outcome if it is terminal and else the outcome it takes when its attempts end, with the response of a winning `OK`. A branch cancelled by the collect ends `CANCELLED` with detail code `COLLECT_SATISFIED`. A Broadcast whose deadline comes before its dispatch ends `INCOMPLETE`, executed NO, with no branch: a Broadcast caller never gets a bare `DEADLINE_EXCEEDED`. The `max_cached_result_bytes` limit is compared with what the results of the decided snapshot count together.
+**What the Backend stores** ([ADR 0108](../adr/0108-a-broadcast-is-a-call-of-branches-each-a-unicast-call-and-the-backend-counts-its-collect-policy.md)). The decided outcome fixes the call's code, `executed` (YES if any branch YES, else UNKNOWN if any UNKNOWN, else NO), `attempts` (the sum of the branches') and the results of the branches as they stand: each branch in the order of the dispatch with its outcome if it is terminal and else the outcome it takes when its attempts end, with the response of a winning `OK`. A branch cancelled by the collect ends `CANCELLED` with detail code `COLLECT_SATISFIED`. A Broadcast whose deadline comes before its dispatch ends `INCOMPLETE`, executed NO, with no branch: a Broadcast caller never gets a bare `DEADLINE_EXCEEDED`. A `QUORUM(n)` Broadcast whose membership snapshot at dispatch has fewer than `n` groups with a live registration ends `INCOMPLETE` the same way, at once: no branch is dispatched for a result that cannot count, it is not retried, and a key's Dedup Record is kept as for a Broadcast whose deadline came before its dispatch; this holds as well for a call that waits, which the `Wait` reaper or the registration wake ends at once when live groups appear but fewer than `n`; with no live group at all the call waits or ends as any call that finds none [SD] ([ADR 0129](../adr/0129-a-quorum-the-membership-snapshot-cannot-reach-ends-the-broadcast-incomplete-at-dispatch.md)). The `max_cached_result_bytes` limit is compared with what the results of the decided snapshot count together.
 
 ## 15.5 Delivery to callers
 

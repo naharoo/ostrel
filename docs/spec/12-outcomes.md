@@ -50,7 +50,7 @@ Legend — *Level*: A = attempt-level (produced by a responder attempt), C = cal
 
 ## 12.3 REJECTED reasons
 
-`UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `NOT_FOUND` (unknown op, not exposed on this listener, unknown call_id), `PAYLOAD_TOO_LARGE`, `UNSUPPORTED` (exchange pattern/dispatch/content type not supported on this listener), `POLICY_INVALID` (op marked INVALID, [§7.3](07-configuration.md)), `INCOMPATIBLE_CONTRACT` (registration only), `SDK_UNSUPPORTED` (SDK below support window, [§30.9](30-sdks-codegen.md)).
+`UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `NOT_FOUND` (unknown op, not exposed on this listener, unknown call_id), `PAYLOAD_TOO_LARGE`, `UNSUPPORTED` (exchange pattern/dispatch/content type not supported on this listener), `POLICY_INVALID` (op marked INVALID, [§7.3](07-configuration.md); a policy value or expression the node cannot apply; a quota that cannot be enforced, [§26](26-quotas-capacity.md)), `INCOMPATIBLE_CONTRACT` (registration only), `SDK_UNSUPPORTED` (SDK below support window, [§30.9](30-sdks-codegen.md)).
 
 ## 12.4 Application errors
 

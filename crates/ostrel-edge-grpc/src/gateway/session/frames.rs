@@ -17,7 +17,7 @@ use crate::gateway::frames::{DRAINING, timestamp, wire_duration};
 
 /// The optional features of the Gateway protocol this release serves on a Session. A responder uses one only
 /// where its own `Hello` listed it too.
-const CAPABILITIES: [&str; 1] = ["resume"];
+const CAPABILITIES: [&str; 2] = ["progress", "resume"];
 
 /// What a node tells a responder about the Session it just opened, with the attempts of a resume that have
 /// already ended.
@@ -73,6 +73,14 @@ pub fn heartbeat_ack(
             .iter()
             .map(|(attempt, state)| attempt_state(attempt, state))
             .collect(),
+    }))
+}
+
+/// The stop of an attempt, which the responder's handler is told at once.
+pub fn cancel_invocation(attempt: &AttemptRef, reason: &str) -> wire::SessionServerFrame {
+    frame(Frame::Cancel(wire::CancelInvocation {
+        r#ref: Some(wire_attempt(attempt)),
+        reason: reason.to_owned(),
     }))
 }
 

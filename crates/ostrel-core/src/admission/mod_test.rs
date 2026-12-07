@@ -4,22 +4,30 @@ use std::time::Duration;
 
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Clock;
+use ostrel_backend::types::{
+    Admission, CallState, DedupRecordState, DedupSpec, DispatchSpec, ExpiryId, ExpiryKind,
+    ExpirySubject, GroupInfo, Made, NewCall, Target,
+};
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason, TraceContext,
 };
 use ostrel_registry::latest_revisions::LatestRevisions;
+use prost_reflect::{DynamicMessage, Value};
 
 use super::*;
+use crate::admission::request_hash::request_hash;
+use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
-use crate::test_backend::{FakeBackend, FakeCall};
+use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
-    BACKEND_AHEAD, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token, authz_defaults,
-    backend_clock, cel_compiler, client_auth, config, create_order_payload, listener, local_clock,
-    op, orders_revision, synced_revisions, system_time, tenant_expression,
+    BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
+    authz_defaults, backend_clock, cel_compiler, client_auth, config, create_order_payload,
+    keyed_message, listener, local_clock, op, orders_revision, synced_revisions, system_time,
+    tenant_expression,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -34,6 +42,7 @@ type RejectionCase = (
 
 struct Fixture {
     backend: FakeBackend,
+    local: Arc<ostrel_backend::ManualClock>,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
     cel: CelCompiler,
@@ -62,6 +71,7 @@ async fn fixture() -> Fixture {
     };
     Fixture {
         backend,
+        local,
         latest,
         clock,
         cel: cel_compiler(),
@@ -126,6 +136,96 @@ async fn a_call_is_admitted_with_its_deadline_from_backend_time() {
     assert_eq!(admitted.deadline.unix_micros(), expected_deadline);
     assert_eq!(admitted.effective_timeout, Duration::from_secs(30));
     assert_eq!(admitted.revision, 1);
+}
+
+fn fractional(seconds: i64, nanos: i32) -> prost_types::Duration {
+    prost_types::Duration { seconds, nanos }
+}
+
+/// What the admitting node and the reaper of a `Dispatch` entry, which knows the call only through its record,
+/// each take the end of the call's wait for a responder to be.
+async fn wait_ends_by_each_reading(fixture: &Fixture) -> (DispatchableCall, DispatchableCall) {
+    let admitted = pipeline(fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+    let mut record = fixture
+        .backend
+        .call(&admitted.call_id)
+        .await
+        .unwrap()
+        .expect("the admitted call has a record");
+    record.state = CallState::Admitted;
+    record.wait_until = None;
+    (
+        DispatchableCall::admitted(&admitted).unwrap(),
+        DispatchableCall::of_record(admitted.call_id, &record).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn the_node_and_the_reaper_end_a_wait_at_one_instant_whatever_fraction_of_a_millisecond_the_caller_asked()
+ {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Patient".to_owned();
+    fixture.request.options.timeout = Some(fractional(10, 500_000));
+    fixture.request.options.wait_for_responder = Some(fractional(2, 400_000));
+
+    let (by_the_node, by_the_reaper) = wait_ends_by_each_reading(&fixture).await;
+
+    assert_eq!(by_the_node.wait_until(), by_the_reaper.wait_until());
+    assert_eq!(by_the_node.deadline(), by_the_reaper.deadline());
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_that_asks_for_progress_is_admitted() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Reporting".to_owned();
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("an op that asks for progress is served");
+
+    assert_eq!(admitted.op.to_string(), "acme.orders.v1.Orders/Reporting");
+}
+
+#[tokio::test]
+async fn the_deadline_is_the_whole_milliseconds_of_the_policy_snapshot_after_the_admission() {
+    for (seconds, nanos) in [(10, 500_000), (10, 999_999), (0, 1_999_999)] {
+        let mut fixture = fixture().await;
+        fixture.request.options.timeout = Some(fractional(seconds, nanos));
+
+        let admitted = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .unwrap();
+
+        let stored = fixture.backend.admitted();
+        let timeout_ms = stored[0].0.record.policy.as_ref().unwrap().timeout_ms;
+        assert_eq!(
+            admitted.deadline.unix_micros() - admitted.admitted_at.unix_micros(),
+            i64::try_from(timeout_ms).unwrap() * 1_000,
+            "{seconds}s {nanos}ns"
+        );
+        assert_eq!(
+            admitted.effective_timeout,
+            Duration::from_millis(timeout_ms)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_wait_shorter_than_a_millisecond_is_no_wait_for_the_node_as_for_the_reaper() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Patient".to_owned();
+    fixture.request.options.wait_for_responder = Some(fractional(0, 400_000));
+
+    let (by_the_node, by_the_reaper) = wait_ends_by_each_reading(&fixture).await;
+
+    assert!(!by_the_reaper.waits());
+    assert_eq!(by_the_node.waits(), by_the_reaper.waits());
+    assert_eq!(by_the_node.wait_until(), by_the_reaper.wait_until());
 }
 
 #[tokio::test]
@@ -230,18 +330,6 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             Vec::new(),
         ),
         (
-            "a progress requirement the core does not support yet",
-            Box::new(|fixture: &mut Fixture| {
-                fixture.request.op = "acme.orders.v1.Orders/Reporting".to_owned();
-            }),
-            rejected(
-                OutcomeCode::Rejected,
-                RejectReason::Unsupported,
-                "progress requirements are not supported yet",
-            ),
-            Vec::new(),
-        ),
-        (
             "a payload over the op's limit",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.op = "acme.orders.v1.Orders/Small".to_owned();
@@ -294,6 +382,18 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             Vec::new(),
         ),
         (
+            "a timeout under a millisecond",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.options.timeout = Some(fractional(0, 999_999));
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                "the caller's timeout is under a millisecond",
+            ),
+            Vec::new(),
+        ),
+        (
             "a target group the op does not select",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.options.target_group = Some("tenant-acme".parse().unwrap());
@@ -333,8 +433,11 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
 }
 
 #[tokio::test]
-async fn the_admission_writes_to_the_backend_once() {
+async fn the_admission_writes_the_call_and_then_dispatches_it() {
     let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
     fixture.backend.take_calls();
 
     pipeline(&fixture)
@@ -343,8 +446,10 @@ async fn the_admission_writes_to_the_backend_once() {
         .unwrap();
 
     let calls = fixture.backend.take_calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 3, "{calls:?}");
     assert!(matches!(calls[0], FakeCall::Admit(_)));
+    assert_eq!(calls[1], FakeCall::Members { op: op(CREATE) });
+    assert!(matches!(calls[2], FakeCall::Dispatch { .. }));
 }
 
 #[tokio::test]
@@ -392,6 +497,9 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Register(_)
             | FakeCall::Renew { .. }
             | FakeCall::Deregister { .. }
+            | FakeCall::DedupRecord { .. }
+            | FakeCall::Calls(_)
+            | FakeCall::Wait { .. }
             | FakeCall::Dispatch { .. }
             | FakeCall::ClaimInvocations(_)
             | FakeCall::Complete { .. }
@@ -403,6 +511,9 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::ClaimExpired { .. }
             | FakeCall::AckExpired { .. }
             | FakeCall::Sweep { .. }
+            | FakeCall::Subscribe(_)
+            | FakeCall::Unsubscribe(_)
+            | FakeCall::Notify { .. }
             | FakeCall::Refused(_) => None,
         })
         .collect::<Vec<_>>();
@@ -458,56 +569,14 @@ async fn a_backend_that_admits_without_its_reply_ends_the_call_internal_with_the
 }
 
 #[tokio::test]
-async fn a_local_quota_of_the_cluster_is_not_supported_yet() {
-    let mut fixture = fixture().await;
-    fixture.request.op = "acme.orders.v1.Orders/Create".to_owned();
-
-    let pipeline = AdmissionPipeline::new(
-        &fixture.backend,
-        &fixture.latest,
-        &fixture.clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
-        &fixture.cel,
-        &config().metadata,
-        &housekeeping(),
-        &[QuotaConfig {
-            name: "per-tenant".to_owned(),
-            ops: vec!["acme.orders.*".parse().unwrap()],
-            kind: QuotaKind::Rate,
-            key: CelExpression::new("tenant"),
-            rate_per_second: Some(10.0),
-            burst: Some(10),
-            max_in_flight: None,
-            mode: QuotaMode::default(),
-        }],
-        fixture.request.node_id,
-    );
-
-    let outcome = pipeline
-        .admit(fixture.request.clone())
-        .await
-        .map_err(|error| error.outcome())
-        .unwrap_err();
-
-    assert_eq!(
-        outcome,
-        rejected(
-            OutcomeCode::Rejected,
-            RejectReason::Unsupported,
-            "quotas are not supported yet"
-        )
-    );
-}
-
-#[tokio::test]
 async fn an_admission_the_backend_contradicts_ends_the_call_internal() {
     let fixture = fixture().await;
     fixture
         .backend
         .script_admits(vec![crate::test_backend::AdmitReply::Answer(
-            ostrel_backend::types::Admission::Throttled {
-                quota: "per-tenant".to_owned(),
-                retry_after: Duration::from_secs(1),
+            Admission::Admitted {
+                call_id: CallId::generate(),
+                made: Made::New,
             },
         )]);
 
@@ -520,6 +589,141 @@ async fn an_admission_the_backend_contradicts_ends_the_call_internal() {
     assert_eq!(outcome.code, i32::from(OutcomeCode::Internal));
     assert_eq!(outcome.executed, i32::from(Executed::Unknown));
     assert!(outcome.call_id.starts_with("c_"));
+}
+
+fn admit_calls(fixture: &Fixture) -> usize {
+    fixture
+        .backend
+        .take_calls()
+        .iter()
+        .filter(|call| matches!(call, FakeCall::Admit(_)))
+        .count()
+}
+
+fn throttle(retry_after: Duration) -> crate::test_backend::AdmitReply {
+    crate::test_backend::AdmitReply::Answer(Admission::Throttled {
+        quota: "per-tenant".to_owned(),
+        retry_after,
+    })
+}
+
+#[tokio::test]
+async fn a_throttled_admission_of_an_op_that_does_not_retry_it_ends_the_call_throttled() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([throttle(Duration::from_secs(1))]);
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Throttled.into(),
+            executed: Executed::No.into(),
+            detail: "the quota per-tenant is used up".to_owned(),
+            retry_after: Some(prost_types::Duration {
+                seconds: 1,
+                nanos: 0
+            }),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(fixture.backend.admitted(), Vec::new());
+    assert_eq!(admit_calls(&fixture), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_throttled_admission_of_an_op_that_retries_it_is_admitted_after_the_retry_after() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    fixture.backend.script_admits([
+        throttle(Duration::from_secs(3)),
+        throttle(Duration::from_secs(2)),
+    ]);
+    let started = Instant::now();
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.backend.admitted().len(), 1);
+    assert_eq!(fixture.backend.admitted()[0].0.call_id, admitted.call_id);
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(5),
+        "each wait is the retry_after, the backoff being the shorter"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_op_that_retries_unavailable_is_admitted_after_more_than_three_unexecuted_tries() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::NotExecuted; 6]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.backend.admitted().len(), 1);
+    assert_eq!(fixture.backend.admitted()[0].0.call_id, admitted.call_id);
+    assert_eq!(admit_calls(&fixture), 7);
+}
+
+/// A clock that moves by `step` each time it is read, so that the time an admission spends before it first
+/// asks the Backend is the time it read.
+struct SteppingClock {
+    micros: std::sync::atomic::AtomicI64,
+    step: Duration,
+}
+
+impl Clock for SteppingClock {
+    fn now(&self) -> Ts {
+        let step = i64::try_from(self.step.as_micros()).unwrap();
+        let read = self
+            .micros
+            .fetch_add(step, std::sync::atomic::Ordering::SeqCst);
+        Ts::try_from(read).unwrap()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_an_admission_spent_before_its_first_try_is_not_given_back_to_its_retries() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    let step = Duration::from_secs(10);
+    let local = Arc::new(SteppingClock {
+        micros: std::sync::atomic::AtomicI64::new(LOCAL_START_MICROS),
+        step,
+    });
+    fixture.clock = NodeClock::sync(local as Arc<dyn Clock>, &fixture.backend)
+        .await
+        .unwrap();
+    fixture
+        .backend
+        .script_admits(vec![crate::test_backend::AdmitReply::NotExecuted; 1000]);
+    let started = Instant::now();
+
+    let refused = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+    assert!(
+        matches!(refused, Err(AdmissionError::Unavailable)),
+        "{refused:?}"
+    );
+    assert!(
+        started.elapsed() <= Duration::from_secs(10),
+        "the call's deadline is 30 s after the first read of the clock and two reads were spent: {:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -895,4 +1099,1798 @@ async fn a_call_the_pipeline_refuses_is_not_timed() {
         ),
         None
     );
+}
+
+fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupInfo {
+    GroupInfo {
+        group: name.parse().unwrap(),
+        live_registrations,
+        advertised_credits,
+        running_attempts: 0,
+    }
+}
+
+fn dispatches_of(calls: Vec<FakeCall>) -> Vec<FakeCall> {
+    calls
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Dispatch { .. }))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    fixture.backend.take_calls();
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let queue_expires_at = Ts::try_from(admitted.admitted_at.unix_micros() + 5_000_000).unwrap();
+    let calls = fixture.backend.take_calls();
+    assert!(
+        matches!(calls.first(), Some(FakeCall::Admit(_))),
+        "{calls:?}"
+    );
+    assert_eq!(
+        calls.get(1..),
+        Some(
+            &[
+                FakeCall::Members { op: op(CREATE) },
+                FakeCall::Dispatch {
+                    call_id: admitted.call_id,
+                    spec: DispatchSpec {
+                        target: Target::Group {
+                            branch: Branch::Unicast,
+                            group: "eu".parse().unwrap(),
+                        },
+                        attempt: AttemptNumber::FIRST,
+                        queue_expires_at,
+                        avoid_session: None,
+                        collect: None,
+                    },
+                },
+            ][..]
+        )
+    );
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn an_admitted_call_without_a_responder_ends_no_responders_at_once() {
+    let fixture = fixture().await;
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Completed)
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .outcome_of(&admitted.call_id)
+            .map(|outcome| outcome.code),
+        Some(i32::from(OutcomeCode::NoResponders))
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(admitted.call_id)),
+        None,
+        "the dispatch took the call out of ADMITTED, which removes the watchdog entry"
+    );
+}
+
+#[tokio::test]
+async fn a_dispatch_that_fails_after_the_admission_leaves_the_call_to_the_watchdog_and_the_caller_accepted()
+ {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    fixture.backend.fail(FailingMethod::Members, 1);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted whatever the dispatch did");
+
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Admitted)
+    );
+    let (entry, _) = fixture
+        .backend
+        .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(admitted.call_id))
+        .expect("the call keeps its watchdog entry");
+    let reaper = Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        &housekeeping(),
+        GroupDraw { below: &|_bound| 0 },
+    );
+    let dispatched = reaper
+        .dispatch_due(&entry, admitted.call_id)
+        .await
+        .expect("the watchdog dispatches the call the admitting node could not");
+    assert!(
+        matches!(dispatched, Dispatched::Queued { .. }),
+        "{dispatched:?}"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_dispatch_the_backend_never_applied_leaves_the_admitted_call_to_the_watchdog() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    fixture
+        .backend
+        .script_dispatches([TransitionReply::NotExecuted]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted whatever the dispatch did");
+
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Admitted)
+    );
+    assert!(
+        fixture
+            .backend
+            .expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(admitted.call_id))
+            .is_some(),
+        "the call keeps its watchdog entry"
+    );
+}
+
+#[tokio::test]
+async fn a_dispatch_the_backend_finds_stale_after_the_admission_is_not_tried_again() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    fixture.backend.script_dispatches([TransitionReply::Stale]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("a stale dispatch is not a failure");
+
+    assert_eq!(
+        dispatches_of(fixture.backend.take_calls()).len(),
+        1,
+        "{:?}",
+        admitted.call_id
+    );
+}
+
+#[tokio::test]
+async fn a_reaper_that_dispatches_a_call_its_admitting_node_dispatched_starts_no_second_invocation()
+{
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+    fixture.backend.take_calls();
+    let reaper = Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        &housekeeping(),
+        GroupDraw { below: &|_bound| 0 },
+    );
+
+    let dispatched = reaper
+        .dispatch(&DispatchableCall::admitted(&admitted).unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn the_watchdog_finds_nothing_to_do_for_a_call_its_admitting_node_dispatched() {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+    fixture.backend.take_calls();
+    let entry = ExpiryId::try_from("entry-1").unwrap();
+    let reaper = Dispatcher::new(
+        &fixture.backend,
+        &fixture.clock,
+        &housekeeping(),
+        GroupDraw { below: &|_bound| 0 },
+    );
+
+    let dispatched = reaper.dispatch_due(&entry, admitted.call_id).await.unwrap();
+
+    assert_eq!(dispatched, Dispatched::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: admitted.call_id
+            },
+            FakeCall::AckExpired {
+                kind: ExpiryKind::Dispatch,
+                ids: vec![entry],
+            },
+        ],
+        "one read and the acknowledgement of its entry, and no second dispatch"
+    );
+}
+
+const KEYED: &str = "acme.orders.v1.Keyed";
+
+fn keyed_op(name: &str) -> String {
+    format!("{KEYED}/{name}")
+}
+
+/// A fixture whose Backend holds the keyed contract, with a request for `name` that carries `payload`.
+async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
+    let backend = FakeBackend::new(backend_clock());
+    backend.store_revision(orders_revision(KEYED_CONTRACT, 1));
+    let latest = synced_revisions(&backend).await;
+    let local = local_clock();
+    let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+        .await
+        .unwrap();
+    let request = AdmissionRequest {
+        op: keyed_op(name),
+        listener: listener("internal"),
+        client_token: Some(access_token("orders-app", system_time(start()))),
+        user_token: None,
+        payload: Some(payload),
+        type_name: None,
+        metadata: BTreeMap::new(),
+        options: CallOptions::default(),
+        node_id: NodeId::generate(),
+        trace: TraceContext::default(),
+    };
+    Fixture {
+        backend,
+        local,
+        latest,
+        clock,
+        cel: cel_compiler(),
+        request,
+    }
+}
+
+fn reservation_message(id: &str) -> DynamicMessage {
+    let mut request = keyed_message("Reservation");
+    request.set_field_by_name("reservation_id", Value::String(id.to_owned()));
+    request.set_field_by_name("sku", Value::String("A-1".to_owned()));
+    request
+}
+
+fn reservation(id: &str) -> Vec<u8> {
+    prost::Message::encode_to_vec(&reservation_message(id))
+}
+
+fn stamped() -> Vec<u8> {
+    let mut request = keyed_message("Stamped");
+    request.set_field_by_name("sku", Value::String("A-1".to_owned()));
+    prost::Message::encode_to_vec(&request)
+}
+
+fn header_key(fixture: &mut Fixture, key: &str) {
+    fixture.request.options.idempotency_key = Some(key.to_owned());
+}
+
+/// The one call the Backend admitted.
+fn stored_call(fixture: &Fixture) -> NewCall {
+    let mut stored = fixture.backend.admitted();
+    assert_eq!(stored.len(), 1, "one call was written");
+    stored.remove(0).0
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_that_reads_its_key_from_a_field_claims_the_key_in_the_callers_scope() {
+    let fixture = keyed_fixture("Reserve", reservation("res-1")).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let call = stored_call(&fixture);
+    assert_eq!(
+        call.dedup,
+        Some(DedupSpec::of(
+            "tenant:acme",
+            "res-1",
+            request_hash(&reservation_message("res-1"))
+        ))
+    );
+    assert_eq!(call.record.idempotency_key, "res-1");
+    assert_eq!(call.record.scope, "tenant:acme");
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_that_reads_its_key_from_the_header_claims_the_key_the_caller_sent() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let call = stored_call(&fixture);
+    assert_eq!(
+        call.dedup.map(|spec| spec.key_hash),
+        Some(ostrel_backend::types::dedup_hash("stamp-1"))
+    );
+    assert_eq!(call.record.idempotency_key, "stamp-1");
+}
+
+#[tokio::test]
+async fn a_backend_that_finds_the_admission_invalid_ends_the_call_internal_and_shows_the_caller_nothing()
+ {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([crate::test_backend::AdmitReply::Invalid {
+            detail: "the record of call 1 names revision 0".to_owned(),
+        }]);
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Internal.into(),
+            executed: Executed::No.into(),
+            detail: "internal error".to_owned(),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(admit_calls(&fixture), 1);
+}
+
+#[tokio::test]
+async fn a_call_of_a_header_op_that_sends_no_key_claims_nothing_and_runs_as_any_call_does() {
+    let fixture = keyed_fixture("Stamp", stamped()).await;
+    fixture
+        .backend
+        .set_members(&op(&keyed_op("Stamp")), vec![group("eu", 2, 4)]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(stored_call(&fixture).dedup, None);
+    assert!(!admitted.attached);
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+#[tokio::test]
+async fn a_key_the_caller_sends_to_an_op_that_reads_a_field_is_ignored_and_the_field_is_the_key() {
+    let mut fixture = keyed_fixture("Reserve", reservation("res-1")).await;
+    header_key(&mut fixture, "something else");
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let call = stored_call(&fixture);
+    assert_eq!(call.record.idempotency_key, "res-1");
+    assert_eq!(
+        call.dedup.map(|spec| spec.key_hash),
+        Some(ostrel_backend::types::dedup_hash("res-1"))
+    );
+}
+
+#[tokio::test]
+async fn an_op_whose_scope_is_the_cluster_claims_its_keys_in_that_scope_for_every_client() {
+    let mut fixture = keyed_fixture("Shared", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let call = stored_call(&fixture);
+    assert_eq!(call.record.scope, "shared");
+    assert_eq!(
+        call.dedup.map(|spec| spec.scope_hash),
+        Some(ostrel_backend::types::dedup_hash("shared"))
+    );
+}
+
+/// One illegal shape of a key: what it is, the op, its request, the key the caller sent and what it is told.
+type KeyCase = (
+    &'static str,
+    &'static str,
+    Vec<u8>,
+    Option<String>,
+    &'static str,
+);
+
+#[tokio::test]
+async fn every_illegal_shape_of_a_key_is_rejected_and_writes_nothing() {
+    let too_long = "k".repeat(257);
+    let cases: Vec<KeyCase> = vec![
+        (
+            "a key field that is empty",
+            "Reserve",
+            reservation(""),
+            None,
+            "the idempotency key field reservation_id is missing or empty",
+        ),
+        (
+            "a key field that is too long",
+            "Reserve",
+            reservation(&too_long),
+            None,
+            "the idempotency key is 257 bytes, over the limit of 256 bytes",
+        ),
+        (
+            "a key field with a control character",
+            "Reserve",
+            reservation("a\nb"),
+            None,
+            "the idempotency key holds a character that does not print",
+        ),
+        (
+            "a header key that is too long",
+            "Stamp",
+            stamped(),
+            Some(too_long.clone()),
+            "the idempotency key is 257 bytes, over the limit of 256 bytes",
+        ),
+        (
+            "a header key with a control character",
+            "Stamp",
+            stamped(),
+            Some("a\u{7f}b".to_owned()),
+            "the idempotency key holds a character that does not print",
+        ),
+    ];
+
+    for (what, name, payload, header, detail) in cases {
+        let mut fixture = keyed_fixture(name, payload).await;
+        fixture.request.options.idempotency_key = header;
+
+        let outcome = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .map_err(|error| error.outcome())
+            .unwrap_err();
+
+        assert_eq!(
+            outcome,
+            rejected(OutcomeCode::Rejected, RejectReason::InvalidArgument, detail),
+            "{what}"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_claims_a_key_and_has_no_scope_is_rejected_and_one_that_claims_none_is_not() {
+    let mut claiming = keyed_fixture("Anonymous", stamped()).await;
+    header_key(&mut claiming, "stamp-1");
+    let free = keyed_fixture("Anonymous", stamped()).await;
+
+    let rejected_outcome = pipeline(&claiming)
+        .admit(claiming.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+    let admitted = pipeline(&free).admit(free.request.clone()).await;
+
+    assert_eq!(
+        rejected_outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the call claims an idempotency key and its caller has no identity to scope it by"
+        )
+    );
+    assert_eq!(claiming.backend.admitted(), Vec::new());
+    assert!(admitted.is_ok(), "{admitted:?}");
+    assert_eq!(stored_call(&free).dedup, None);
+}
+
+#[tokio::test]
+async fn a_key_sent_to_an_op_that_takes_none_is_still_rejected_by_name() {
+    let mut fixture = keyed_fixture("Plain", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the op does not take an idempotency key"
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_snapshot_of_a_keyed_call_carries_the_window_the_scope_and_the_cached_result_limit() {
+    let mut tight = keyed_fixture("Tight", stamped()).await;
+    header_key(&mut tight, "stamp-1");
+    let default = keyed_fixture("Reserve", reservation("res-1")).await;
+
+    pipeline(&tight).admit(tight.request.clone()).await.unwrap();
+    pipeline(&default)
+        .admit(default.request.clone())
+        .await
+        .unwrap();
+
+    let idempotency = |fixture: &Fixture| {
+        stored_call(fixture)
+            .record
+            .policy
+            .and_then(|policy| policy.idempotency)
+            .map(|idempotency| (idempotency.window_ms, idempotency.max_cached_result_bytes))
+    };
+    assert_eq!(idempotency(&tight), Some((60_000, 8)));
+    assert_eq!(idempotency(&default), Some((3_600_000, 262_144)));
+}
+
+/// A call the Backend admitted earlier, which `Attached` and `Conflict` name.
+fn original() -> CallId {
+    CallId::generate()
+}
+
+fn script_admission(fixture: &Fixture, admission: Admission) {
+    fixture
+        .backend
+        .script_admits([crate::test_backend::AdmitReply::Answer(admission)]);
+}
+
+fn nothing_else_was_done(fixture: &Fixture) {
+    let calls = fixture.backend.take_calls();
+    assert!(
+        calls
+            .iter()
+            .all(|call| matches!(call, FakeCall::Admit(_) | FakeCall::Call { .. })),
+        "an attach, a cached answer and a conflict dispatch nothing: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Members { .. } | FakeCall::Dispatch { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_call_in_flight_attaches_to_it_with_its_own_deadline_and_dispatches_nothing()
+ {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+
+    let attached = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert!(attached.attached);
+    assert_eq!(attached.call_id, first);
+    assert_eq!(
+        attached.deadline,
+        Ts::try_from(attached.admitted_at.unix_micros() + 30_000_000).unwrap(),
+        "the attachment waits as long as a call of the op would"
+    );
+    nothing_else_was_done(&fixture);
+    assert_eq!(fixture.backend.admitted(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_completed_call_whose_result_was_cached_attaches_to_it() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: true },
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+
+    let attached = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert!(attached.attached);
+    assert_eq!(attached.call_id, first);
+    nothing_else_was_done(&fixture);
+}
+
+#[tokio::test]
+async fn an_attach_the_backend_answers_again_after_a_lost_reply_is_the_same_attachment() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::InFlight,
+            made: Made::Replay,
+        },
+    );
+    fixture.backend.take_calls();
+
+    let attached = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert!(attached.attached);
+    assert_eq!(attached.call_id, first);
+    nothing_else_was_done(&fixture);
+}
+
+#[tokio::test]
+async fn a_call_the_backend_admitted_anew_is_not_an_attachment() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert!(!admitted.attached);
+}
+
+#[tokio::test]
+async fn another_request_under_the_same_key_is_an_idempotency_conflict_naming_the_first_call() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Conflict {
+            call_id: first,
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::IdempotencyConflict { call_id: first }
+    );
+    nothing_else_was_done(&fixture);
+}
+
+/// A request for the op `SharedOpen`, whose keys are the cluster's, from `client_id` with the key `stamp-1`.
+async fn shared_request(client_id: &str) -> (Fixture, AdmissionRequest) {
+    let mut fixture = keyed_fixture("SharedOpen", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let request = AdmissionRequest {
+        client_token: Some(access_token(client_id, system_time(start()))),
+        ..fixture.request.clone()
+    };
+    (fixture, request)
+}
+
+#[tokio::test]
+async fn two_clients_of_one_scope_claim_the_same_key_and_the_second_attaches_to_the_first_call() {
+    let (fixture, first_request) = shared_request("orders-app").await;
+    let second_request = AdmissionRequest {
+        client_token: Some(access_token("billing-app", system_time(start()))),
+        ..first_request.clone()
+    };
+    let first = pipeline(&fixture).admit(first_request).await.unwrap();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first.call_id,
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        },
+    );
+
+    let second = pipeline(&fixture).admit(second_request).await.unwrap();
+
+    assert!(!first.attached);
+    assert!(second.attached);
+    assert_eq!(second.call_id, first.call_id);
+    let offered: Vec<NewCall> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Admit(call) = call {
+                Some(call)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(offered.len(), 2, "both were offered to the Backend");
+    let claims: Vec<_> = offered
+        .iter()
+        .map(|call| {
+            call.dedup.as_ref().map(|spec| {
+                (
+                    spec.scope_hash,
+                    spec.key_hash,
+                    spec.request_hash,
+                    call.record.client_id.clone(),
+                )
+            })
+        })
+        .collect();
+    let scope = ostrel_backend::types::dedup_hash("shared");
+    let key = ostrel_backend::types::dedup_hash("stamp-1");
+    let hash = offered[0]
+        .dedup
+        .as_ref()
+        .map(|spec| spec.request_hash)
+        .unwrap();
+    assert_eq!(
+        claims,
+        vec![
+            Some((scope, key, hash, "orders-app".to_owned())),
+            Some((scope, key, hash, "billing-app".to_owned())),
+        ],
+        "the two clients name one key in one scope for one request"
+    );
+}
+
+#[tokio::test]
+async fn a_second_client_of_the_scope_with_another_request_conflicts_and_is_told_the_first_call() {
+    let (fixture, first_request) = shared_request("orders-app").await;
+    let first = pipeline(&fixture)
+        .admit(first_request.clone())
+        .await
+        .unwrap();
+    let mut other = keyed_message("Stamped");
+    other.set_field_by_name("sku", Value::String("B-2".to_owned()));
+    let second_request = AdmissionRequest {
+        client_token: Some(access_token("billing-app", system_time(start()))),
+        payload: Some(prost::Message::encode_to_vec(&other)),
+        ..first_request
+    };
+    script_admission(
+        &fixture,
+        Admission::Conflict {
+            call_id: first.call_id,
+            made: Made::New,
+        },
+    );
+
+    let error = pipeline(&fixture).admit(second_request).await.unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::IdempotencyConflict {
+            call_id: first.call_id
+        }
+    );
+    let stored = fixture.backend.admitted();
+    let hashes: Vec<_> = stored
+        .iter()
+        .filter_map(|(call, _)| call.dedup.as_ref().map(|spec| spec.request_hash))
+        .collect();
+    assert_eq!(hashes.len(), 1, "the conflicting call was not written");
+}
+
+/// The record of the call `first`, finished with `outcome`, as the Backend keeps it.
+async fn finished_call(fixture: &Fixture, first: CallId, outcome: Outcome) {
+    let stored = pipeline(fixture)
+        .admit(AdmissionRequest {
+            options: CallOptions::default(),
+            ..fixture.request.clone()
+        })
+        .await
+        .unwrap();
+    let mut record = fixture
+        .backend
+        .call(&stored.call_id)
+        .await
+        .unwrap()
+        .expect("the call has a record");
+    record.state = CallState::Completed;
+    record.outcome = Some(outcome);
+    fixture.backend.set_record(first, record);
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_completed_call_whose_result_was_not_cached_is_result_expired() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    finished_call(
+        &fixture,
+        first,
+        Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            call_id: first.to_string(),
+            ..Outcome::default()
+        },
+    )
+    .await;
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: false },
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::ResultExpired {
+            call_id: first,
+            code: OutcomeCode::Ok,
+            executed: Executed::Yes,
+            attempts: 1,
+        }
+    );
+    nothing_else_was_done(&fixture);
+}
+
+#[tokio::test]
+async fn a_result_that_was_not_cached_of_a_call_with_no_record_is_a_backend_contradiction() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: false },
+            made: Made::New,
+        },
+    );
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::BackendContradicted { call_id: first }
+    );
+}
+
+#[tokio::test]
+async fn a_result_that_was_not_cached_of_a_call_the_backend_cannot_read_is_ambiguous_and_names_it()
+{
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: false },
+            made: Made::New,
+        },
+    );
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, AdmissionError::BackendAmbiguous { call_id: first });
+}
+
+#[tokio::test]
+async fn a_result_that_was_not_cached_of_a_call_that_has_no_outcome_is_a_backend_contradiction() {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original();
+    fixture
+        .backend
+        .set_members(&op(&keyed_op("Stamp")), vec![group("eu", 2, 4)]);
+    let stored = pipeline(&fixture)
+        .admit(AdmissionRequest {
+            options: CallOptions::default(),
+            ..fixture.request.clone()
+        })
+        .await
+        .unwrap();
+    let record = fixture
+        .backend
+        .call(&stored.call_id)
+        .await
+        .unwrap()
+        .expect("the call has a record");
+    assert_eq!(record.outcome, None);
+    fixture.backend.set_record(first, record);
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first,
+            record_state: DedupRecordState::Completed { cached: false },
+            made: Made::New,
+        },
+    );
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::BackendContradicted { call_id: first }
+    );
+}
+
+#[tokio::test]
+async fn a_call_of_an_at_least_once_header_op_that_sends_no_key_is_rejected_as_invalid() {
+    let fixture = keyed_fixture("Durable", stamped()).await;
+    fixture.backend.take_calls();
+
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Rejected.into(),
+            executed: Executed::No.into(),
+            reject_reason: RejectReason::InvalidArgument.into(),
+            detail: "an AT_LEAST_ONCE op needs the idempotency key in the header of the call"
+                .to_owned(),
+            ..Outcome::default()
+        }
+    );
+    assert!(
+        fixture.backend.admitted().is_empty(),
+        "no call is written for a rejected one"
+    );
+}
+
+#[tokio::test]
+async fn a_call_of_an_at_least_once_header_op_that_sends_a_key_is_admitted_with_it() {
+    let mut fixture = keyed_fixture("Durable", stamped()).await;
+    header_key(&mut fixture, "durable-1");
+    fixture
+        .backend
+        .set_members(&op(&keyed_op("Durable")), vec![group("eu", 2, 4)]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(stored_call(&fixture).record.idempotency_key, "durable-1");
+    assert_eq!(
+        fixture.backend.state_of(&admitted.call_id),
+        Some(CallState::Queued)
+    );
+}
+
+fn pipeline_with<'a>(fixture: &'a Fixture, quotas: &[QuotaConfig]) -> AdmissionPipeline<'a> {
+    AdmissionPipeline::new(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.clock,
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &fixture.cel,
+        &config().metadata,
+        &housekeeping(),
+        quotas,
+        fixture.request.node_id,
+    )
+}
+
+fn cluster_quota(
+    name: &str,
+    kind: QuotaKind,
+    key: &str,
+    mode: QuotaMode,
+    limit: u32,
+) -> QuotaConfig {
+    QuotaConfig {
+        name: name.to_owned(),
+        ops: vec!["acme.orders.v1.Orders/Create".parse().unwrap()],
+        kind,
+        key: CelExpression::new(key),
+        rate_per_second: (kind == QuotaKind::Rate).then_some(10.0),
+        burst: (kind == QuotaKind::Rate).then_some(limit),
+        max_in_flight: (kind == QuotaKind::Concurrency).then_some(limit),
+        mode,
+    }
+}
+
+fn sent_quotas(fixture: &Fixture) -> Vec<Vec<ostrel_backend::types::QuotaCheck>> {
+    fixture
+        .backend
+        .admitted()
+        .into_iter()
+        .map(|(call, _admitted_at)| call.quotas)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_op_with_quotas_is_served_and_its_quotas_go_to_the_backend_keyed_by_the_call() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Metered".to_owned();
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        sent_quotas(&fixture),
+        vec![vec![
+            ostrel_backend::types::QuotaCheck::Rate {
+                name: "per-sku".to_owned(),
+                key_hash: ostrel_backend::types::quota_key_hash(
+                    "o29:acme.orders.v1.Orders/Metered7:per-sku",
+                    "A-1"
+                ),
+                rate_per_second: 2.0,
+                burst: 2,
+            },
+            ostrel_backend::types::QuotaCheck::Concurrency {
+                name: "per-client".to_owned(),
+                key_hash: ostrel_backend::types::quota_key_hash(
+                    "o29:acme.orders.v1.Orders/Metered10:per-client",
+                    "orders-app"
+                ),
+                max_in_flight: 3,
+            },
+        ]]
+    );
+}
+
+#[tokio::test]
+async fn two_ops_with_an_own_quota_of_one_name_are_counted_apart_and_sent_with_their_own_limits() {
+    let mut fixture = fixture().await;
+    for op in ["Metered", "MeteredAlike"] {
+        fixture.request.op = format!("acme.orders.v1.Orders/{op}");
+        pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .unwrap();
+    }
+
+    let sent = sent_quotas(&fixture);
+
+    let per_sku = |checks: &[ostrel_backend::types::QuotaCheck]| {
+        let ostrel_backend::types::QuotaCheck::Rate {
+            key_hash,
+            rate_per_second,
+            burst,
+            ..
+        } = &checks[0]
+        else {
+            panic!("the first quota is a rate: {:?}", checks[0]);
+        };
+        (*key_hash, *rate_per_second, *burst)
+    };
+    let (metered, alike) = (per_sku(&sent[0]), per_sku(&sent[1]));
+    assert_eq!(
+        ((metered.1, metered.2), (alike.1, alike.2)),
+        ((2.0, 2), (50.0, 5))
+    );
+    assert_ne!(metered.0, alike.0, "one counter for two limits");
+}
+
+#[tokio::test]
+async fn the_quotas_of_the_cluster_precede_those_of_the_op_and_a_cluster_quota_of_other_ops_is_not_sent()
+ {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Metered".to_owned();
+    let mut cluster = cluster_quota(
+        "cluster-rate",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Exact,
+        7,
+    );
+    cluster.ops = vec!["acme.orders.v1.Orders/Metered".parse().unwrap()];
+    let mut elsewhere = cluster_quota(
+        "elsewhere",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Exact,
+        7,
+    );
+    elsewhere.ops = vec!["acme.billing.*".parse().unwrap()];
+
+    pipeline_with(&fixture, &[elsewhere, cluster])
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let names: Vec<String> = sent_quotas(&fixture)[0]
+        .iter()
+        .map(|check| check.name().to_owned())
+        .collect();
+    assert_eq!(names, ["cluster-rate", "per-sku", "per-client"]);
+}
+
+#[tokio::test]
+async fn a_quota_whose_key_is_empty_for_the_call_is_not_sent() {
+    let fixture = fixture().await;
+    let quotas = [
+        cluster_quota("blank", QuotaKind::Rate, "\"\"", QuotaMode::Exact, 5),
+        cluster_quota(
+            "per-client",
+            QuotaKind::Concurrency,
+            "client.id",
+            QuotaMode::Exact,
+            5,
+        ),
+    ];
+
+    pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let names: Vec<String> = sent_quotas(&fixture)[0]
+        .iter()
+        .map(|check| check.name().to_owned())
+        .collect();
+    assert_eq!(names, ["per-client"]);
+}
+
+#[tokio::test]
+async fn a_throttled_call_ends_throttled_naming_the_quota_the_backend_named_and_nothing_is_dispatched()
+ {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .script_admits([crate::test_backend::AdmitReply::Answer(
+            Admission::Throttled {
+                quota: "per-client".to_owned(),
+                retry_after: Duration::from_millis(1500),
+            },
+        )]);
+    let quotas = [cluster_quota(
+        "per-client",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Exact,
+        1,
+    )];
+
+    let outcome = pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Throttled.into(),
+            executed: Executed::No.into(),
+            detail: "the quota per-client is used up".to_owned(),
+            retry_after: Some(prost_types::Duration {
+                seconds: 1,
+                nanos: 500_000_000
+            }),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(fixture.backend.admitted(), Vec::new());
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Dispatch { .. })),
+        "a throttled call is dispatched nowhere"
+    );
+}
+
+#[tokio::test]
+async fn a_local_quota_is_enforced_by_the_node_before_the_backend_and_is_not_sent_to_it() {
+    let fixture = fixture().await;
+    let quotas = [cluster_quota(
+        "local-rate",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Local,
+        2,
+    )];
+    let pipeline = pipeline_with(&fixture, &quotas);
+
+    let first = pipeline.admit(fixture.request.clone()).await;
+    let second = pipeline.admit(fixture.request.clone()).await;
+    let third = pipeline
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert!(first.is_ok() && second.is_ok());
+    assert_eq!(
+        third,
+        Outcome {
+            code: OutcomeCode::Throttled.into(),
+            executed: Executed::No.into(),
+            detail: "the quota local-rate is used up".to_owned(),
+            retry_after: Some(prost_types::Duration {
+                seconds: 0,
+                nanos: 100_000_000
+            }),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!(
+        admit_calls(&fixture),
+        2,
+        "the third never reached the Backend"
+    );
+    assert_eq!(sent_quotas(&fixture), vec![Vec::new(), Vec::new()]);
+}
+
+#[tokio::test]
+async fn an_op_that_sets_a_local_quota_of_its_own_is_limited_by_the_node() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/MeteredLocally".to_owned();
+    let pipeline = pipeline(&fixture);
+
+    let first = pipeline.admit(fixture.request.clone()).await;
+    let second = pipeline
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome().code())
+        .unwrap_err();
+
+    assert!(first.is_ok());
+    assert_eq!(second, OutcomeCode::Throttled);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_local_throttle_of_an_op_that_retries_it_is_waited_out_for_exactly_its_retry_after() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    let mut quota = cluster_quota(
+        "local-rate",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Local,
+        1,
+    );
+    quota.ops = vec!["acme.orders.v1.Orders/Persistent".parse().unwrap()];
+    quota.rate_per_second = Some(1.0);
+    let pipeline = pipeline_with(&fixture, &[quota]);
+    pipeline.admit(fixture.request.clone()).await.unwrap();
+    fixture.backend.take_calls();
+    let local = Arc::clone(&fixture.local);
+    let started = Instant::now();
+
+    let admitting = pipeline.admit(fixture.request.clone());
+    let advancing = async {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        local.advance(Duration::from_secs(1)).unwrap();
+    };
+    let (admitted, ()) = tokio::join!(admitting, advancing);
+
+    admitted.unwrap();
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    assert_eq!(
+        admit_calls(&fixture),
+        1,
+        "only the retry reached the Backend"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_local_share_the_node_cannot_enforce_ends_the_call_policy_invalid_and_is_never_retried() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Persistent".to_owned();
+    for _node in 0..1000 {
+        fixture
+            .backend
+            .node_heartbeat(
+                &ostrel_backend::types::NodeInfo {
+                    node_id: ostrel_proto::identifiers::NodeId::generate(),
+                    version: "test".to_owned(),
+                    started_at: fixture.clock.backend_now().unwrap(),
+                },
+                Duration::from_hours(1),
+            )
+            .await
+            .unwrap();
+    }
+    let mut quota = cluster_quota(
+        "local-rate",
+        QuotaKind::Rate,
+        "client.id",
+        QuotaMode::Local,
+        1,
+    );
+    quota.ops = vec!["acme.orders.v1.Orders/Persistent".parse().unwrap()];
+    quota.rate_per_second = Some(0.00002);
+    fixture.backend.take_calls();
+
+    let outcome = pipeline_with(&fixture, &[quota])
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::PolicyInvalid,
+            "the share of quota `local-rate` cannot be enforced: a burst at this rate spans more than a year"
+        )
+    );
+    assert_eq!(admit_calls(&fixture), 0);
+}
+
+#[tokio::test]
+async fn a_quota_key_that_cannot_be_computed_rejects_the_call_before_the_backend_sees_it() {
+    let fixture = fixture().await;
+    let quotas = [cluster_quota(
+        "per-team",
+        QuotaKind::Rate,
+        "client.labels['team']",
+        QuotaMode::Exact,
+        1,
+    )];
+
+    let outcome = pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "a quota's key could not be computed for the call"
+        )
+    );
+    assert_eq!(admit_calls(&fixture), 0);
+}
+
+#[tokio::test]
+async fn a_quota_the_cluster_and_the_op_both_name_makes_the_policy_invalid_and_writes_nothing() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Metered".to_owned();
+    let mut clash = cluster_quota("per-sku", QuotaKind::Rate, "client.id", QuotaMode::Exact, 1);
+    clash.ops = vec!["acme.orders.v1.Orders/Metered".parse().unwrap()];
+
+    let outcome = pipeline_with(&fixture, &[clash])
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+
+    assert_eq!(
+        outcome,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::PolicyInvalid,
+            "quota `per-sku` is named twice for one call"
+        )
+    );
+    assert_eq!(admit_calls(&fixture), 0);
+}
+
+#[tokio::test]
+async fn a_call_refused_before_its_quotas_are_checked_takes_no_local_rate_and_sends_no_quota() {
+    let mut fixture = fixture().await;
+    fixture.request.op = "acme.orders.v1.Orders/Create".to_owned();
+    let quotas = [
+        cluster_quota(
+            "local-rate",
+            QuotaKind::Rate,
+            "client.id",
+            QuotaMode::Local,
+            1,
+        ),
+        cluster_quota(
+            "exact-rate",
+            QuotaKind::Rate,
+            "client.id",
+            QuotaMode::Exact,
+            5,
+        ),
+    ];
+    let pipeline = pipeline_with(&fixture, &quotas);
+    let valid = fixture.request.clone();
+    let without_payload = AdmissionRequest {
+        payload: None,
+        ..valid.clone()
+    };
+    fixture.backend.take_calls();
+
+    let refused = pipeline.admit(without_payload).await;
+    let refused_calls = fixture.backend.take_calls();
+    let admitted = pipeline.admit(valid).await;
+
+    assert_eq!(
+        refused.map_err(|error| error.outcome()).unwrap_err(),
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the call has no request payload"
+        )
+    );
+    assert!(
+        !refused_calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Admit(_))),
+        "no quota was sent for a call that never reached them"
+    );
+    assert!(
+        admitted.is_ok(),
+        "the local burst of one was not spent by the refused call: {admitted:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_holds_no_local_slot()
+{
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let on_stamp = |mut quota: QuotaConfig| {
+        quota.ops = vec![keyed_op("Stamp").parse().unwrap()];
+        quota
+    };
+    let quotas = [
+        on_stamp(cluster_quota(
+            "per-tenant",
+            QuotaKind::Rate,
+            "client.id",
+            QuotaMode::Exact,
+            5,
+        )),
+        on_stamp(cluster_quota(
+            "per-client",
+            QuotaKind::Concurrency,
+            "client.id",
+            QuotaMode::Local,
+            1,
+        )),
+    ];
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: original(),
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        },
+    );
+    fixture.backend.take_calls();
+    let pipeline = pipeline_with(&fixture, &quotas);
+
+    let attached = pipeline.admit(fixture.request.clone()).await.unwrap();
+    let next = pipeline.admit(fixture.request.clone()).await.unwrap();
+
+    assert_eq!((attached.attached, next.attached), (true, false));
+    let calls = fixture.backend.take_calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Call { .. })),
+        "the attach held no slot, so the next call found the quota below its limit and read no record"
+    );
+    let sent: Vec<_> = calls
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Admit(sent) = call {
+                Some(sent.quotas)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let rate = ostrel_backend::types::QuotaCheck::Rate {
+        name: "per-tenant".to_owned(),
+        key_hash: ostrel_backend::types::quota_key_hash("c10:per-tenant", "orders-app"),
+        rate_per_second: 10.0,
+        burst: 5,
+    };
+    assert_eq!(sent, vec![vec![rate.clone()], vec![rate]]);
+}
+
+const BOUNDED: &str = "acme.orders.v1.Orders/Bounded";
+const BOUNDED_THROTTLED: &str = "acme.orders.v1.Orders/BoundedThrottled";
+
+fn throttled_outcome(retry_after: Duration) -> Outcome {
+    Outcome {
+        code: OutcomeCode::Throttled.into(),
+        executed: Executed::No.into(),
+        detail: "the quota per-tenant is used up".to_owned(),
+        retry_after: Some(prost_types::Duration {
+            seconds: i64::try_from(retry_after.as_secs()).unwrap(),
+            nanos: i32::try_from(retry_after.subsec_nanos()).unwrap(),
+        }),
+        ..Outcome::default()
+    }
+}
+
+/// Admits the fixture's call with the Backend answering every try as scripted, and answers what became of the
+/// call, the Backend tries it took and how long it took.
+async fn admission_that_ends(
+    mut fixture: Fixture,
+    op: &str,
+    max_attempts: Option<u32>,
+    timeout: Option<Duration>,
+    replies: Vec<crate::test_backend::AdmitReply>,
+) -> (Outcome, usize, Duration) {
+    fixture.request.op = op.to_owned();
+    fixture.request.options.max_attempts = max_attempts;
+    fixture.request.options.timeout = timeout.map(|timeout| prost_types::Duration {
+        seconds: i64::try_from(timeout.as_secs()).unwrap(),
+        nanos: i32::try_from(timeout.subsec_nanos()).unwrap(),
+    });
+    fixture.backend.script_admits(replies);
+    let started = Instant::now();
+    let outcome = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap_err();
+    (outcome, admit_calls(&fixture), started.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_allows_one_attempt_is_told_throttled_at_once_by_an_op_that_retries_it() {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED,
+        Some(1),
+        None,
+        vec![throttle(Duration::ZERO); 5],
+    )
+    .await;
+
+    assert_eq!(outcome, throttled_outcome(Duration::ZERO));
+    assert_eq!((tries, waited), (1, Duration::ZERO));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_op_that_allows_three_attempts_is_tried_three_times_with_its_own_backoff_and_ends_throttled()
+ {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED_THROTTLED,
+        None,
+        None,
+        vec![throttle(Duration::ZERO); 5],
+    )
+    .await;
+
+    assert_eq!(outcome, throttled_outcome(Duration::ZERO));
+    assert_eq!(
+        (tries, waited),
+        (3, Duration::from_secs(3)),
+        "a second of backoff before the second try and two before the third"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_allows_two_attempts_is_tried_twice() {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED_THROTTLED,
+        Some(2),
+        None,
+        vec![throttle(Duration::ZERO); 5],
+    )
+    .await;
+
+    assert_eq!(outcome, throttled_outcome(Duration::ZERO));
+    assert_eq!((tries, waited), (2, Duration::from_secs(1)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_cannot_allow_more_attempts_than_the_op_does() {
+    let (_outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED_THROTTLED,
+        Some(9),
+        None,
+        vec![throttle(Duration::ZERO); 9],
+    )
+    .await;
+
+    assert_eq!((tries, waited), (3, Duration::from_secs(3)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_after_longer_than_the_backoff_is_waited_out() {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED_THROTTLED,
+        Some(2),
+        None,
+        vec![throttle(Duration::from_secs(5)); 5],
+    )
+    .await;
+
+    assert_eq!(outcome, throttled_outcome(Duration::from_secs(5)));
+    assert_eq!((tries, waited), (2, Duration::from_secs(5)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_could_not_finish_before_the_deadline_is_not_made() {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED_THROTTLED,
+        None,
+        Some(Duration::from_secs(10)),
+        vec![throttle(Duration::from_millis(9_500)); 5],
+    )
+    .await;
+
+    assert_eq!(outcome, throttled_outcome(Duration::from_millis(9_500)));
+    assert_eq!(
+        (tries, waited),
+        (1, Duration::ZERO),
+        "a tenth of the timeout must be left after the wait, and half a second is not"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unavailable_backend_is_tried_as_many_times_as_the_call_has_attempts_and_ends_unavailable()
+ {
+    let (outcome, tries, waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED,
+        None,
+        None,
+        vec![crate::test_backend::AdmitReply::NotExecuted; 6],
+    )
+    .await;
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            code: OutcomeCode::Unavailable.into(),
+            executed: Executed::No.into(),
+            detail: "the backend is unavailable".to_owned(),
+            ..Outcome::default()
+        }
+    );
+    assert_eq!((tries, waited), (3, Duration::from_secs(3)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_allows_one_attempt_is_told_unavailable_after_the_tries_a_backend_call_gets()
+{
+    let (outcome, tries, _waited) = admission_that_ends(
+        fixture().await,
+        BOUNDED,
+        Some(1),
+        None,
+        vec![crate::test_backend::AdmitReply::NotExecuted; 6],
+    )
+    .await;
+
+    assert_eq!(outcome.code, i32::from(OutcomeCode::Unavailable));
+    assert_eq!(
+        tries, 3,
+        "the three tries every Backend call gets are not retries of the call"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_admitted_after_a_throttle_keeps_every_attempt_the_caller_allowed() {
+    let mut fixture = fixture().await;
+    fixture.request.op = BOUNDED_THROTTLED.to_owned();
+    fixture.request.options.max_attempts = Some(2);
+    fixture.backend.script_admits([throttle(Duration::ZERO)]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .unwrap();
+
+    assert_eq!(admitted.effective_max_attempts, 2);
+    let sent: Vec<NewCall> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Admit(sent) = call {
+                Some(sent)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(sent.len(), 2, "one throttled try and the admitted one");
+    for call in &sent {
+        assert_eq!(
+            call.record
+                .policy
+                .as_ref()
+                .and_then(|policy| policy.retry.as_ref())
+                .map(|retry| retry.max_attempts),
+            Some(2),
+            "the record the Backend counts retries against is not reduced by the tries of the admission"
+        );
+    }
 }

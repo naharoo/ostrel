@@ -132,6 +132,53 @@ fn a_failure_of_a_call_brings_its_outcome_and_stops_for_its_code() {
 }
 
 #[test]
+fn a_failure_of_an_unclaimed_attempt_names_the_attempt_it_is_for() {
+    let resolve = Resolve {
+        reason: fail(OutcomeCode::NoResponders, ""),
+        target: ResolveTarget::Unclaimed {
+            call_id: call_id(),
+            attempt: AttemptNumber::try_from(3).unwrap(),
+        },
+        next: Next::Final,
+    };
+
+    assert_eq!(
+        args_of(&resolve),
+        expected_args(
+            "fail_unclaimed",
+            ("", "3"),
+            ("NO_RESPONDERS", &details(""), ""),
+            "NO_RESPONDERS"
+        )
+    );
+}
+
+#[test]
+fn only_a_failure_applies_to_an_unclaimed_attempt() {
+    for reason in [ResolveReason::Deadline, ResolveReason::WaitExpired] {
+        let resolve = Resolve {
+            reason,
+            target: ResolveTarget::Unclaimed {
+                call_id: call_id(),
+                attempt: AttemptNumber::FIRST,
+            },
+            next: Next::Final,
+        };
+
+        assert!(
+            matches!(
+                Resolving::new(&resolve),
+                Err(ResolveError::WrongTarget {
+                    expected: A_CALL,
+                    ..
+                })
+            ),
+            "{resolve:?}"
+        );
+    }
+}
+
+#[test]
 fn an_attempt_ended_without_its_result_did_execute_or_not_unknowably() {
     let cases = [
         (
@@ -356,6 +403,7 @@ fn a_deadline_applies_to_a_call_and_not_to_one_of_its_branches() {
         target: ResolveTarget::Branch {
             call_id: call_id(),
             branch: Branch::Group("blue".parse().unwrap()),
+            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
         },
         next: Next::Final,
     };
@@ -381,6 +429,7 @@ fn the_failure_of_a_branch_is_sent_with_its_branch_and_its_continuation() {
         target: ResolveTarget::Branch {
             call_id: call_id(),
             branch: Branch::Group("blue".parse().unwrap()),
+            attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
         },
         next: Next::RetryAt(ts(5)),
     };

@@ -29,6 +29,7 @@ mod faults;
 mod faulty_backend;
 mod fixture;
 mod group_concurrency;
+mod invocation_fields;
 mod membership;
 mod meta;
 mod moves;
@@ -43,7 +44,9 @@ mod results;
 mod retrying;
 mod samples;
 mod scenarios;
+mod stale_continuations;
 mod superseding;
+mod unclaimed_failures;
 mod waiting;
 
 use std::time::Duration;
@@ -69,11 +72,18 @@ pub use broadcast::{
     f179_a_broadcast_caches_the_decided_results_together_against_the_size_limit,
     f180_a_branch_still_running_when_the_collect_is_decided_is_decided_as_unknown_with_its_attempt,
     f181_an_incomplete_broadcast_completes_its_dedup_record_when_its_last_branch_ends,
+    f223_a_broadcast_failed_incomplete_before_its_dispatch_ends_incomplete_with_no_branch_and_keeps_its_key,
+    f224_a_broadcast_whose_deadline_comes_before_its_dispatch_ends_incomplete_with_no_branch,
+    f228_the_deadline_makes_the_branch_of_a_broadcast_a_timer_stopped_deadline_exceeded,
+    f229_a_cancel_before_the_deadline_replaces_the_pending_outcome_a_timer_set_on_a_branch,
+    f230_a_cancel_at_or_after_the_deadline_leaves_a_branch_a_timer_stopped_deadline_exceeded,
+    f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_other_failure_waits_for_the_end_of_the_wait,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
     f130_a_non_terminal_listing_of_one_finds_a_live_call_of_the_op_among_completed_ones,
     f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
+    f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
 };
 pub use cancel_by_key::{
     f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
@@ -86,6 +96,11 @@ pub use cancellation::{
     f89_an_ignored_cancel_ends_at_the_stop_grace_when_configured_and_never_otherwise,
     f102_the_first_pending_outcome_wins_except_that_a_cancel_replaces_a_timeout,
     f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_running_call,
+    f218_a_cancel_at_or_after_the_call_deadline_leaves_deadline_exceeded_where_a_timer_had_stopped_the_attempt,
+    f219_a_cancel_before_the_call_deadline_replaces_a_timers_pending_outcome_and_the_deadline_then_keeps_it,
+    f225_the_end_of_an_attempt_a_timer_stopped_at_or_after_the_call_deadline_completes_the_call_deadline_exceeded_before_the_reaper_ran,
+    f226_the_end_of_an_attempt_a_timer_stopped_before_the_call_deadline_keeps_the_timers_outcome_and_a_winning_result_after_it_wins,
+    f227_a_cancel_at_or_after_the_call_deadline_of_a_call_with_no_pending_outcome_ends_it_cancelled,
 };
 pub use claim::{
     f26_claim_returns_at_most_max_invocations_oldest_first,
@@ -129,6 +144,7 @@ pub use dedup::{
     f143_dedup_record_reads_the_record_of_an_op_scope_and_key_and_sweep_deletes_the_expired,
     f144_a_lost_answer_and_a_duplicated_admit_make_one_call,
     f145_a_completed_record_attaches_with_its_cached_flag_by_the_size_of_the_result,
+    f196_a_duplicate_of_a_call_in_backoff_or_waiting_for_a_responder_attaches_and_starts_nothing,
 };
 pub use dispatch::{
     f25_dispatch_queues_the_call_and_publishes_enqueued,
@@ -178,6 +194,7 @@ pub use group_concurrency::{
     f169_an_attempt_whose_lease_has_passed_does_not_count_and_a_renewed_lease_does,
     f170_a_time_beyond_the_backend_time_range_is_invalid_and_writes_nothing,
     f171_the_next_attempt_ending_without_winning_while_an_older_one_stops_keeps_every_place_truthful,
+    f201_members_reports_how_many_attempts_of_the_op_run_in_each_group,
 };
 pub use membership::{
     f10_register_is_idempotent_by_reg_id,
@@ -211,11 +228,18 @@ pub use notifications::{
     f64_every_documented_event_is_published,
     f65_a_call_completes_end_to_end_by_polling_with_notifications_dropped,
     f128_notify_publishes_on_its_channel_and_unsubscribe_stops_delivery,
+    f204_a_dropped_subscription_leaves_the_other_subscriptions_of_its_channels_delivering,
 };
 pub use progress::{
     f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
     f44_progress_of_an_ended_attempt_is_gone, f105_only_progress_reports_rearm_the_progress_entry,
     f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
+    f200_only_the_session_that_holds_the_registration_an_attempt_was_claimed_through_may_renew_or_rehome_it,
+    f202_a_session_whose_registration_lease_lapsed_no_longer_holds_an_attempt_claimed_through_it,
+    f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_after_its_claim,
+    f220_a_client_that_registers_the_lapsed_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it,
+    f221_a_client_that_registers_the_deregistered_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it,
+    f222_the_client_that_owns_a_lapsed_reg_id_registers_it_again_and_holds_its_attempts,
 };
 pub use quotas::{
     f18_a_rate_quota_admits_exactly_its_burst_under_50_parallel_admits,
@@ -227,6 +251,7 @@ pub use quotas::{
     f147_admit_rejects_quota_terms_it_cannot_enforce,
     f148_a_lost_answer_never_consumes_a_quota_twice,
     f149_sweep_deletes_the_rate_state_that_cannot_throttle_any_more,
+    f199_a_keyed_call_refused_by_a_full_concurrency_key_writes_no_call_no_record_and_no_answer,
 };
 pub use resolution::{
     f40_a_resolution_whose_target_has_moved_on_is_stale,
@@ -258,6 +283,11 @@ pub use continuations::{
     f159_a_continuation_whose_answer_was_lost_and_is_sent_again_takes_effect_once,
     f161_a_continuation_a_transition_does_not_take_is_invalid_or_stale,
 };
+pub use invocation_fields::{
+    f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
+    f207_an_invocation_of_a_call_without_them_carries_none_of_them,
+    f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
+};
 pub use retrying::{
     f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_second,
     f37_a_retry_ends_the_attempt_and_the_call_waits_in_backoff_until_one_reaper_dispatches_the_next,
@@ -267,7 +297,11 @@ pub use retrying::{
     f85_a_retry_due_with_no_usable_group_retries_again_or_ends_the_call,
     f90_a_redelivered_invocation_stays_claimable_until_the_deadline,
     f104_redeliveries_do_not_consume_max_attempts,
+    f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim,
+    f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due,
+    f212_a_dispatch_at_or_after_the_deadline_is_stale,
 };
+pub use stale_continuations::f190_a_continuation_decided_on_a_stale_read_ends_the_attempt_alone;
 pub use superseding::{
     f35_a_late_completion_of_an_older_attempt_wins_if_it_is_first,
     f77_a_non_current_attempts_failure_cancel_or_retryable_error_does_not_end_the_call,
@@ -279,6 +313,21 @@ pub use superseding::{
     f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
     f162_a_pre_claim_failure_of_a_call_in_backoff_retries_again_or_waits_for_the_stopping_attempt,
     f163_a_continuation_time_beyond_the_backend_time_range_is_invalid_and_changes_nothing,
+    f217_a_cancel_of_a_call_that_holds_the_end_of_another_attempt_as_pending_records_the_cancel_and_keeps_that_outcome,
+};
+pub use unclaimed_failures::{
+    f191_two_failures_of_one_unclaimed_attempt_apply_once,
+    f192_a_failure_at_or_after_the_deadline_is_stale,
+    f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
+    f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
+    f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended,
+    f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state,
+    f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatches_it_again,
+    f205_the_retries_a_broadcast_spent_finding_a_group_count_against_every_branch,
+    f213_two_failures_of_one_unclaimed_attempt_of_a_branch_apply_once,
+    f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale,
+    f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale,
+    f216_a_branch_names_the_group_whose_queue_holds_its_invocation_until_it_is_claimed_or_expires,
 };
 
 use crate::{BackendError, BoxError, ManualClockError};
@@ -346,6 +395,11 @@ macro_rules! run_conformance {
             f39_every_final_end_of_a_running_call_releases_its_expiry_entries,
             f40_a_resolution_whose_target_has_moved_on_is_stale,
             f43_progress_renews_the_attempt_lease_and_rehomes_the_attempt,
+            f200_only_the_session_that_holds_the_registration_an_attempt_was_claimed_through_may_renew_or_rehome_it,
+            f202_a_session_whose_registration_lease_lapsed_no_longer_holds_an_attempt_claimed_through_it,
+            f220_a_client_that_registers_the_lapsed_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it,
+            f221_a_client_that_registers_the_deregistered_reg_id_of_another_does_not_hold_the_attempts_claimed_through_it,
+            f222_the_client_that_owns_a_lapsed_reg_id_registers_it_again_and_holds_its_attempts,
             f44_progress_of_an_ended_attempt_is_gone,
             f45_cancelling_an_unclaimed_call_completes_it_cancelled_without_executing,
             f46_cancelling_a_running_call_stops_its_attempt_and_tells_the_attempts_node,
@@ -391,10 +445,16 @@ macro_rules! run_conformance {
             f122_a_failure_the_core_decides_completes_the_call_or_ends_the_attempt,
             f123_progress_rejects_an_unusable_lease_and_never_rearms_a_stopping_attempt,
             f124_cancel_rejects_a_long_reason_and_keeps_the_first_cancel_of_a_running_call,
+            f218_a_cancel_at_or_after_the_call_deadline_leaves_deadline_exceeded_where_a_timer_had_stopped_the_attempt,
+            f219_a_cancel_before_the_call_deadline_replaces_a_timers_pending_outcome_and_the_deadline_then_keeps_it,
+            f225_the_end_of_an_attempt_a_timer_stopped_at_or_after_the_call_deadline_completes_the_call_deadline_exceeded_before_the_reaper_ran,
+            f226_the_end_of_an_attempt_a_timer_stopped_before_the_call_deadline_keeps_the_timers_outcome_and_a_winning_result_after_it_wins,
+            f227_a_cancel_at_or_after_the_call_deadline_of_a_call_with_no_pending_outcome_ends_it_cancelled,
             f125_a_declared_error_is_returned_readable_and_a_malformed_one_is_refused,
             f126_a_queue_expiry_completes_the_queued_call_with_the_cores_outcome,
             f127_a_completed_call_keeps_its_result_for_its_result_retention,
             f128_notify_publishes_on_its_channel_and_unsubscribe_stops_delivery,
+            f204_a_dropped_subscription_leaves_the_other_subscriptions_of_its_channels_delivering,
             f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
             f130_a_non_terminal_listing_of_one_finds_a_live_call_of_the_op_among_completed_ones,
             f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
@@ -421,6 +481,7 @@ macro_rules! run_conformance {
             f20_a_concurrency_slot_of_a_missing_or_terminal_call_is_pruned_and_never_released_by_time,
             f21_a_throttled_admit_writes_nothing_and_a_later_refusal_leaves_the_earlier_quotas_unconsumed,
             f23_a_dedup_attach_consumes_rate_and_not_concurrency,
+            f199_a_keyed_call_refused_by_a_full_concurrency_key_writes_no_call_no_record_and_no_answer,
             f146_a_rate_quota_follows_gcra_exactly_at_the_burst_and_the_steady_rate,
             f147_admit_rejects_quota_terms_it_cannot_enforce,
             f148_a_lost_answer_never_consumes_a_quota_twice,
@@ -456,9 +517,11 @@ macro_rules! run_conformance {
             f87_a_non_current_stopping_attempt_answers_cancel_requested_can_win_and_ends_only_itself,
             f88_a_cancel_or_the_deadline_while_the_next_attempt_waits_leaves_the_call_running_until_the_stopping_attempt_ends,
             f96_two_stopping_attempts_at_the_deadline_complete_the_call_when_the_last_ends,
+            f217_a_cancel_of_a_call_that_holds_the_end_of_another_attempt_as_pending_records_the_cancel_and_keeps_that_outcome,
             f101_a_non_winning_end_of_the_next_attempt_waits_for_the_stopping_one_which_can_still_win,
             f160_a_call_in_backoff_or_with_a_live_stopping_attempt_holds_its_slot_and_keeps_its_record_in_flight,
             f28_group_max_in_flight_is_enforced_exactly_across_parallel_claimers,
+            f201_members_reports_how_many_attempts_of_the_op_run_in_each_group,
             f30_the_unassigned_queue_is_claimable_by_any_group_once,
             f71_the_group_in_flight_set_returns_to_what_runs_after_every_end_of_an_attempt,
             f91_two_ops_of_one_registration_are_limited_each_by_its_own_limit,
@@ -484,6 +547,12 @@ macro_rules! run_conformance {
             f92_a_waiting_broadcast_is_rescheduled_from_waiting_to_waiting_and_ends_without_responders,
             f180_a_branch_still_running_when_the_collect_is_decided_is_decided_as_unknown_with_its_attempt,
             f181_an_incomplete_broadcast_completes_its_dedup_record_when_its_last_branch_ends,
+            f223_a_broadcast_failed_incomplete_before_its_dispatch_ends_incomplete_with_no_branch_and_keeps_its_key,
+            f224_a_broadcast_whose_deadline_comes_before_its_dispatch_ends_incomplete_with_no_branch,
+            f228_the_deadline_makes_the_branch_of_a_broadcast_a_timer_stopped_deadline_exceeded,
+            f229_a_cancel_before_the_deadline_replaces_the_pending_outcome_a_timer_set_on_a_branch,
+            f230_a_cancel_at_or_after_the_deadline_leaves_a_branch_a_timer_stopped_deadline_exceeded,
+            f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_other_failure_waits_for_the_end_of_the_wait,
             f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
             f182_a_cancel_by_key_executed_twice_or_whose_answer_was_lost_takes_effect_once,
             f183_every_cause_that_stops_an_attempt_tells_the_node_holding_it_its_reason,
@@ -493,6 +562,28 @@ macro_rules! run_conformance {
             f187_an_attempt_stopped_for_a_retry_and_a_retry_before_a_claim_publish_their_changes,
             f188_waiting_and_the_unassigned_queue_publish_the_changes_they_make,
             f189_a_broadcast_publishes_its_dispatch_its_decision_and_the_cancel_of_its_branches,
+            f190_a_continuation_decided_on_a_stale_read_ends_the_attempt_alone,
+            f191_two_failures_of_one_unclaimed_attempt_apply_once,
+            f192_a_failure_at_or_after_the_deadline_is_stale,
+            f203_an_undispatched_broadcast_backs_off_for_a_retry_that_dispatches_it_again,
+            f205_the_retries_a_broadcast_spent_finding_a_group_count_against_every_branch,
+            f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
+            f207_an_invocation_of_a_call_without_them_carries_none_of_them,
+            f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
+            f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_after_its_claim,
+            f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim,
+            f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due,
+            f212_a_dispatch_at_or_after_the_deadline_is_stale,
+            f213_two_failures_of_one_unclaimed_attempt_of_a_branch_apply_once,
+            f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale,
+            f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale,
+            f216_a_branch_names_the_group_whose_queue_holds_its_invocation_until_it_is_claimed_or_expires,
+            f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
+            f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
+            f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
+            f196_a_duplicate_of_a_call_in_backoff_or_waiting_for_a_responder_attaches_and_starts_nothing,
+            f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended,
+            f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

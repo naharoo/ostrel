@@ -64,6 +64,14 @@ fn expiry_of(
     Ok(SystemTime::try_from(expires_at)?)
 }
 
+fn step(what: &str, error: &RawError) -> Box<dyn std::error::Error> {
+    format!("{what}: {error}").into()
+}
+
+fn at<T>(what: &str, result: Result<T, RawError>) -> Result<T, Box<dyn std::error::Error>> {
+    result.map_err(|error| step(what, &error))
+}
+
 async fn closed_unauthenticated(
     session: &mut Session,
 ) -> Result<(Code, String), Box<dyn std::error::Error>> {
@@ -95,7 +103,7 @@ async fn a_session_renewed_before_its_token_expires_outlives_it_and_one_that_was
     .await?;
     let fresh = cluster.raw_client(0).await?;
 
-    renewed.send(reauth(fresh.token())).await?;
+    at("the renewal", renewed.send(reauth(fresh.token())).await)?;
     let renewal = next_frame(&mut renewed).await?;
     let session_server_frame::Frame::ReauthOk(ok) = renewal else {
         return Err(format!("the renewal was answered {renewal:?}").into());
@@ -107,9 +115,18 @@ async fn a_session_renewed_before_its_token_expires_outlives_it_and_one_that_was
         || async { (SystemTime::now() > expires_at).then_some(()) },
     )
     .await?;
-    renewed.send(heartbeat()).await?;
-    forgotten.send(heartbeat()).await?;
-    let alive = renewed.next(GRACE).await?;
+    at(
+        "the heartbeat of the renewed session",
+        renewed.send(heartbeat()).await,
+    )?;
+    match forgotten.send(heartbeat()).await {
+        Ok(()) | Err(RawError::Closed) => {}
+        Err(other) => return Err(step("the heartbeat of the forgotten session", &other)),
+    }
+    let alive = at(
+        "the answer of the renewed session",
+        renewed.next(GRACE).await,
+    )?;
     let closed = closed_unauthenticated(&mut forgotten).await?;
 
     assert!(
@@ -123,6 +140,29 @@ async fn a_session_renewed_before_its_token_expires_outlives_it_and_one_that_was
         ),
         "the renewed session answers"
     );
+    assert_eq!(
+        closed,
+        (
+            Code::Unauthenticated,
+            "the session is no longer authenticated".to_owned()
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_token_expires_is_closed_unauthenticated_though_its_responder_sends_nothing()
+-> Test {
+    let cluster = cluster_with(short_lived_tokens(1)?).await?;
+    let (mut silent, welcome) = open_with_welcome(&cluster.raw_client(0).await?).await?;
+    let expires_at = expiry_of(&welcome)?;
+    until("the token expired", TOKEN_LIFETIME + GRACE, || async {
+        (SystemTime::now() > expires_at).then_some(())
+    })
+    .await?;
+
+    let closed = closed_unauthenticated(&mut silent).await?;
+
     assert_eq!(
         closed,
         (

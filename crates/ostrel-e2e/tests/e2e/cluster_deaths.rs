@@ -18,33 +18,20 @@ use crate::support::{
 };
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_whose_admitting_node_dies_before_it_is_dispatched_is_dispatched_by_another_node_and_ends_ok()
--> Test {
+async fn a_call_whose_admitting_node_dies_right_after_accepting_it_runs_once_and_ends_ok() -> Test {
     let mut cluster = cluster_serving_contracts(3).await?;
     let in_front_of_caller = Proxy::start(vec![cluster.data_address(0)]).await?;
     let responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client_of(&in_front_of_caller.endpoint()).await?;
     cluster.until_serving(&caller).await?;
-    let handle = accepted(&caller, issue_call("o-undispatched", LONG_CALL)?).await?;
-    let started_before_the_death = responder.count("started o-undispatched");
+    let handle = accepted(&caller, issue_call("o-after-accept", LONG_CALL)?).await?;
 
     cluster.nodes[0].kill().await?;
     in_front_of_caller.point_at(vec![cluster.data_address(2)]);
-    let dispatch_grace = cluster.timing().dispatch_grace;
-    let reaper_interval = cluster.timing().reaper_interval;
-    let completion = bounded(
-        "the call ending",
-        dispatch_grace + reaper_interval + GRACE,
-        handle.result(),
-    )
-    .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
-    assert_eq!(
-        started_before_the_death, 0,
-        "the call was dispatched before its node died"
-    );
-    assert_eq!(invoice_of(completion)?, invoice_number("o-undispatched"));
-    assert_eq!(responder.count("started o-undispatched"), 1);
+    assert_eq!(invoice_of(completion)?, invoice_number("o-after-accept"));
+    assert_eq!(responder.count("started o-after-accept"), 1);
     Ok(())
 }
 

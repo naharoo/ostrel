@@ -55,7 +55,7 @@ fn op_without_quotas_passes() {
 fn quotas_at_their_minimums_pass() {
     let mut local = concurrency("local", Some(1));
     local.mode = quota::Mode::Local.into();
-    let mut exact = rate("exact", Some(f64::MIN_POSITIVE), Some(1));
+    let mut exact = rate("exact", Some(1e-7), Some(1));
     exact.mode = quota::Mode::Exact.into();
 
     assert_eq!(quota_violations(vec![exact, local]), []);
@@ -165,5 +165,58 @@ fn every_broken_quota_is_reported_at_the_service_defaults() {
                 "quota `in-flight`: `CONCURRENCY` requires `max_in_flight` of at least 1, not 0"
             ),
         ]
+    );
+}
+
+#[test]
+fn a_rate_above_one_call_per_microsecond_breaks_quota_definition_and_one_call_per_microsecond_passes()
+ {
+    assert_eq!(
+        messages(vec![rate("fast", Some(1_000_000.0), Some(1))]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        messages(vec![rate("faster", Some(1_000_000.5), Some(1))]),
+        ["quota `faster`: a rate may not exceed one call per microsecond"]
+    );
+}
+
+#[test]
+fn a_burst_that_spans_more_than_a_year_at_its_rate_breaks_quota_definition_and_a_year_passes() {
+    assert_eq!(
+        messages(vec![rate("year", Some(1.0), Some(31_622_400))]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        messages(vec![rate("longer", Some(1.0), Some(31_622_401))]),
+        ["quota `longer`: a burst at this rate spans more than a year"]
+    );
+}
+
+#[test]
+fn a_rate_that_is_not_a_number_above_zero_is_reported_once_not_also_as_out_of_range() {
+    assert_eq!(
+        messages(vec![rate("none", Some(0.0), Some(1))]),
+        ["quota `none`: `RATE` requires a finite `rate_per_second` greater than 0, not 0"]
+    );
+}
+
+#[test]
+fn a_quota_named_twice_in_an_op_breaks_quota_definition_once() {
+    assert_eq!(
+        messages(vec![
+            concurrency("slots", Some(1)),
+            rate("per-tenant", Some(1.0), Some(1)),
+            concurrency("slots", Some(2)),
+            concurrency("slots", Some(3)),
+        ]),
+        ["quota `slots` is named twice in the op"]
+    );
+    assert_eq!(
+        messages(vec![
+            concurrency("slots", Some(1)),
+            concurrency("more-slots", Some(2)),
+        ]),
+        Vec::<String>::new()
     );
 }

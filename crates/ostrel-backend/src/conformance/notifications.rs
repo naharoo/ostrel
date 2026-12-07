@@ -379,3 +379,46 @@ pub async fn f128_notify_publishes_on_its_channel_and_unsubscribe_stops_delivery
     await_event(&mut resubscribed, &Event::ContractsChanged { seq: seq(2) }).await?;
     Ok(())
 }
+
+pub async fn f204_a_dropped_subscription_leaves_the_other_subscriptions_of_its_channels_delivering<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call_id = CallId::generate();
+    let other_call_id = CallId::generate();
+    let dropped = backend
+        .subscribe(&[Channel::Call(call_id), Channel::Call(other_call_id)])
+        .await?;
+    let mut kept = backend.subscribe(&[Channel::Call(call_id)]).await?;
+    drop(dropped);
+
+    backend
+        .notify(
+            Channel::Call(call_id),
+            call_changed(call_id, CallState::Running),
+        )
+        .await?;
+    assert_eq!(
+        next_event(&mut kept).await?,
+        call_changed(call_id, CallState::Running),
+        "a subscription of the channel still delivers after another one of it was dropped"
+    );
+
+    drop(kept);
+    let mut later = backend.subscribe(&[Channel::Call(call_id)]).await?;
+    backend
+        .notify(
+            Channel::Call(call_id),
+            call_changed(call_id, CallState::Completed),
+        )
+        .await?;
+    assert_eq!(
+        next_event(&mut later).await?,
+        call_changed(call_id, CallState::Completed),
+        "a channel whose subscriptions all dropped delivers to the next one"
+    );
+    Ok(())
+}

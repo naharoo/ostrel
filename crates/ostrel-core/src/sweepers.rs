@@ -10,16 +10,20 @@ use ostrel_config::HousekeepingConfig;
 use crate::jitter::{IntervalJitter, jittered};
 
 /// The record families the core loop's calls leave behind: a terminal call and the result it kept once their
-/// retention has passed, and the registrations and nodes whose leases ran out.
+/// retention has passed, the registrations and nodes whose leases ran out, the Dedup Records and the answers to
+/// duplicates whose window or deadline has passed, and the rate keys that can no longer throttle and the
+/// concurrency slots of calls that ended.
 ///
-/// Dedup Records, stream channels, DEKs, audit events and quota keys arrive with the milestones that create
-/// them. Revisions are not swept at all: `sweep` is not given the retention they would be measured against,
-/// and both Backends refuse the kind.
-pub const SWEPT: [SweepKind; 4] = [
+/// Stream channels, DEKs and audit events arrive with the milestones that create them. Revisions are not
+/// swept at all: `sweep` is not given the retention they would be measured against, and both Backends refuse
+/// the kind.
+pub const SWEPT: [SweepKind; 6] = [
     SweepKind::Calls,
     SweepKind::Results,
     SweepKind::Registrations,
     SweepKind::Nodes,
+    SweepKind::Dedup,
+    SweepKind::Quotas,
 ];
 
 /// How much longer a node waits between sweeps on a Backend that expires its own records.

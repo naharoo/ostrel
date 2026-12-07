@@ -339,3 +339,21 @@ fn the_claim_ids_of_one_registration_on_two_sessions_never_meet() {
         "a resumed Session counts its claims from zero, and the Backend keeps the claims of the one before"
     );
 }
+
+#[test]
+fn a_session_holds_an_attempt_from_its_claim_until_it_ends_and_never_one_it_did_not_claim() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).unwrap();
+    let (claimed, other) = (attempt(), attempt());
+    assert!(!held.holds_attempt(&claimed), "nothing claimed yet");
+
+    held.claimed(&reg_id, [claimed.clone()]).unwrap();
+
+    assert!(held.holds_attempt(&claimed));
+    assert!(!held.holds_attempt(&other));
+    assert!(held.ended(&claimed));
+    assert!(
+        !held.holds_attempt(&claimed),
+        "an ended attempt is not held"
+    );
+}

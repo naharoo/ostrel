@@ -14,8 +14,9 @@ use ostrel_auth::client::{
 };
 use ostrel_auth::tenancy::TenantExpression;
 use ostrel_backend::types::{
-    CallRecord, ClaimId, ClaimRequest, DispatchSpec, ExpiryId, ExpiryKind, ExpirySubject, NewCall,
-    Registration, Revision, RevisionMeta, RevisionNumber, SessionId, Target,
+    BranchRecord, CallRecord, CallState, ClaimId, ClaimRequest, CollectRule, DispatchSpec,
+    ExpiryId, ExpiryKind, ExpirySubject, NewCall, Registration, Revision, RevisionMeta,
+    RevisionNumber, SessionId, Target,
 };
 use ostrel_backend::{Backend as _, Clock as _, ManualClock};
 use ostrel_config::{
@@ -26,11 +27,11 @@ use ostrel_proto::canonical_descriptor_set::canonicalize;
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
 };
-use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::group_selection;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
+use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, RetryOn};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
@@ -121,7 +122,140 @@ service Orders {
     option (ostrel.op) = { group_selection: { mode: PREFERRED, preferred: ["eu", "us"] } };
   }
   rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
+  rpc PatientDurable(CreateOrder) returns (Order) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE, idempotency: { key_field: "sku" }, wait_for_responder: "5s" };
+  }
+  rpc PatientPinnedDurable(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      delivery: AT_LEAST_ONCE, idempotency: { key_field: "sku" }, wait_for_responder: "5s",
+      group_selection: { mode: TARGETED, target: "'tenant-' + tenant" }
+    };
+  }
+  rpc PatientOrderedDurable(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      delivery: AT_LEAST_ONCE, idempotency: { key_field: "sku" }, wait_for_responder: "5s",
+      group_selection: { mode: PREFERRED, preferred: ["eu", "us"] }
+    };
+  }
+  rpc PatientRetrying(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      wait_for_responder: "5s",
+      retry: {
+        max_attempts: 3, retry_on: [NO_RESPONDERS],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };
+  }
+  rpc PatientSingleAttempt(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      wait_for_responder: "5s",
+      retry: {
+        max_attempts: 1, retry_on: [NO_RESPONDERS],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };
+  }
   rpc Reporting(CreateOrder) returns (Order) { option (ostrel.op) = { progress_interval: "5s" }; }
+  rpc Persistent(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      retry: {
+        max_attempts: 10, retry_on: [THROTTLED, UNAVAILABLE],
+        backoff: { initial: "1s", multiplier: 2.0, max: "1s", jitter: NONE }
+      }
+    };
+  }
+  rpc Bounded(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      retry: {
+        max_attempts: 3, retry_on: [THROTTLED, UNAVAILABLE],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };
+  }
+  rpc BoundedThrottled(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      retry: {
+        max_attempts: 3, retry_on: [THROTTLED],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };
+  }
+  rpc Metered(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      quotas: [
+        { name: "per-sku", kind: RATE, key: "request.sku", rate_per_second: 2.0, burst: 2 },
+        { name: "per-client", kind: CONCURRENCY, key: "client.id", max_in_flight: 3 }
+      ]
+    };
+  }
+  rpc MeteredAlike(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      quotas: [{ name: "per-sku", kind: RATE, key: "request.sku", rate_per_second: 50.0, burst: 5 }]
+    };
+  }
+  rpc MeteredLocally(CreateOrder) returns (Order) {
+    option (ostrel.op) = {
+      quotas: [{ name: "per-sku", kind: RATE, key: "request.sku", rate_per_second: 10.0, burst: 1, mode: LOCAL }]
+    };
+  }
+}
+"#;
+
+/// The `acme.orders.v1` ops that claim an idempotency key, one for every way a call can name it. `Shared`
+/// scopes its keys to the whole cluster, `Anonymous` computes no scope at all and `Tight` keeps its record for
+/// a window of a minute and its cached result to 8 bytes.
+pub(crate) const KEYED_CONTRACT: &str = r#"
+message Reservation { string reservation_id = 1; string sku = 2; }
+message Stamped { string sku = 1; }
+message Sequenced { uint64 sequence = 1; }
+message Ticketed { optional uint32 ticket = 1; string sku = 2; }
+message Filed { bytes digest = 1; }
+message Deep { message Inner { string ref = 1; } Inner inner = 1; }
+message DeepNumbered { message Inner { uint32 count = 1; } Inner inner = 1; }
+message Tagged { string tag = 1; map<string, string> labels = 2; repeated uint32 numbers = 3; }
+message Numbered { int32 small = 1; sint64 wide = 2; uint32 tiny = 3; sfixed32 fixed = 4; }
+message Scalars {
+  enum Level { ZERO = 0; ONE = 1; }
+  message Part { string name = 1; }
+  double d = 1; float f = 2; int32 i32 = 3; int64 i64 = 4; uint32 u32 = 5; uint64 u64 = 6;
+  sint32 s32 = 7; sint64 s64 = 8; fixed32 x32 = 9; fixed64 x64 = 10; sfixed32 sx32 = 11;
+  sfixed64 sx64 = 12; bool flag = 13; bytes raw = 14; Level level = 15;
+  repeated sint32 signed = 16; repeated string names = 17; repeated Part parts = 18; Part part = 19;
+  repeated double doubles = 20;
+}
+message Order { string id = 1; }
+service Keyed {
+  rpc Reserve(Reservation) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "reservation_id" } }; }
+  rpc Stamp(Stamped) returns (Order) { option (ostrel.op) = { idempotency: { key_header: true } }; }
+  rpc Sequence(Sequenced) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "sequence" } }; }
+  rpc Ticket(Ticketed) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "ticket" } }; }
+  rpc File(Filed) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "digest" } }; }
+  rpc Nested(Deep) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "inner.ref" } }; }
+  rpc Shared(Stamped) returns (Order) {
+    option (ostrel.op) = { idempotency: { key_header: true, scope: "'shared'" } };
+  }
+  rpc SharedOpen(Stamped) returns (Order) {
+    option (ostrel.op) = {
+      idempotency: { key_header: true, scope: "'shared'" }, authz: { call: "true" }
+    };
+  }
+  rpc Anonymous(Stamped) returns (Order) {
+    option (ostrel.op) = { idempotency: { key_header: true, scope: "''" } };
+  }
+  rpc Tight(Stamped) returns (Order) {
+    option (ostrel.op) = { idempotency: { key_header: true, window: "1m", max_cached_result_bytes: 8 } };
+  }
+  rpc Unscoped(Stamped) returns (Order) {
+    option (ostrel.op) = { idempotency: { key_header: true, scope: "user.subject" } };
+  }
+  rpc Numbered(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "small" } }; }
+  rpc Wide(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "wide" } }; }
+  rpc Tiny(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "tiny" } }; }
+  rpc Fixed(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "fixed" } }; }
+  rpc Plain(Stamped) returns (Order);
+  rpc Durable(Stamped) returns (Order) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE, idempotency: { key_header: true } };
+  }
 }
 "#;
 
@@ -240,6 +374,17 @@ pub(crate) fn orders_revision(body: &str, number: u32) -> Revision {
         },
         descriptor_set: Bytes::from(canonical.into_bytes()),
     }
+}
+
+/// An empty message of the `acme.orders.v1` type `name`, of the keyed contract.
+pub(crate) fn keyed_message(name: &str) -> prost_reflect::DynamicMessage {
+    let revision = orders_revision(KEYED_CONTRACT, 1);
+    let pool = prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref())
+        .expect("test descriptor set decodes");
+    let message = pool
+        .get_message_by_name(&format!("acme.orders.v1.{name}"))
+        .expect("the keyed contract declares the message");
+    prost_reflect::DynamicMessage::new(message)
 }
 
 /// The request payload of a `CreateOrder` with `quantity` items of the SKU `A-1`, encoded.
@@ -428,6 +573,13 @@ pub(crate) fn authz_defaults() -> AuthzDefaultRules {
         .expect("test authz defaults compile")
 }
 
+/// The authz defaults of the test cluster, except that every client may serve.
+pub(crate) fn authz_defaults_serving_every_client() -> AuthzDefaultRules {
+    let mut authz = config().auth.authz;
+    authz.default_serve = ostrel_config::CelExpression::new("true");
+    AuthzDefaultRules::compile(&cel_compiler(), &authz).expect("test authz defaults compile")
+}
+
 /// The settings of a test call that the lifecycle after its admission reads from its record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CallSettings {
@@ -510,17 +662,87 @@ impl CallFixture {
         fixture
     }
 
+    /// A call the Backend admitted, nothing dispatched yet, whose policy snapshot `tweak` changed.
+    pub(crate) async fn admitted_with(
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        let fixture = Self::new_with(settings, tweak).await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// A call whose invocation waits unclaimed, whose policy snapshot `tweak` changed.
+    pub(crate) async fn queued_with(
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        let fixture = Self::new_with(settings, tweak).await;
+        fixture.enqueue().await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
     /// A call whose attempt a responder claimed and still holds.
     pub(crate) async fn running(settings: CallSettings) -> Self {
-        let fixture = Self::new(settings).await;
+        Self::running_with(settings, |_policy| {}).await
+    }
+
+    /// A running call whose policy snapshot `tweak` changed before the call was admitted.
+    pub(crate) async fn running_with(
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        let fixture = Self::new_with(settings, tweak).await;
         fixture.enqueue().await;
-        let invocations = fixture
+        fixture.claim("claim-1").await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// A call other than the fixture's, admitted already, is queued in the group of the fixture and claimed by
+    /// its responder, so that it is running.
+    pub(crate) async fn run_another(&self, call_id: CallId) {
+        self.backend
+            .dispatch(
+                &call_id,
+                DispatchSpec {
+                    target: Target::Group {
+                        branch: Branch::Unicast,
+                        group: group(),
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at: self.deadline,
+                    avoid_session: None,
+                    collect: None,
+                },
+            )
+            .await
+            .expect("the other call is queued");
+        let claimed = self
             .backend
             .claim_invocations(ClaimRequest {
-                claim_id: ClaimId::try_from("claim-1").expect("the test claim id is not empty"),
-                reg_id: fixture.reg_id,
-                session_id: fixture.session.clone(),
-                node_id: fixture.node_id,
+                claim_id: ClaimId::try_from("claim-other").expect("the test claim id is not empty"),
+                reg_id: self.reg_id,
+                session_id: self.session.clone(),
+                node_id: self.node_id,
+                max: 1,
+                lease_ttl: Duration::from_secs(30),
+            })
+            .await
+            .expect("the test claim is answered");
+        assert_eq!(claimed.len(), 1, "the responder claims the other call");
+    }
+
+    /// The responder of the fixture claims the one invocation that waits for it, with a lease of 30 s.
+    pub(crate) async fn claim(&self, claim_id: &str) {
+        let invocations = self
+            .backend
+            .claim_invocations(ClaimRequest {
+                claim_id: ClaimId::try_from(claim_id).expect("the test claim id is not empty"),
+                reg_id: self.reg_id,
+                session_id: self.session.clone(),
+                node_id: self.node_id,
                 max: 1,
                 lease_ttl: Duration::from_secs(30),
             })
@@ -531,8 +753,15 @@ impl CallFixture {
             1,
             "the responder claims the queued invocation"
         );
-        fixture.backend.take_calls();
-        fixture
+    }
+
+    /// The attempt `number` of the call.
+    pub(crate) fn attempt_number(&self, number: u32) -> AttemptRef {
+        AttemptRef {
+            call_id: self.call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::try_from(number).expect("a test attempt number is not zero"),
+        }
     }
 
     /// The entry of `kind` about the call, while the expiry index holds one.
@@ -557,6 +786,10 @@ impl CallFixture {
     }
 
     async fn new(settings: CallSettings) -> Self {
+        Self::new_with(settings, |_policy| {}).await
+    }
+
+    async fn new_with(settings: CallSettings, tweak: impl FnOnce(&mut PolicySnapshot)) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
         backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
@@ -574,11 +807,14 @@ impl CallFixture {
                 ops: vec![op(CREATE)],
                 capacity: 1,
                 labels: BTreeMap::new(),
-                lease_ttl: Duration::from_secs(30),
+                lease_ttl: Duration::from_secs(600),
             })
             .await
             .expect("the test registration is accepted");
-        let call = new_call(settings, clock.now());
+        let mut call = new_call(settings, clock.now());
+        if let Some(policy) = call.record.policy.as_mut() {
+            tweak(policy);
+        }
         let call_id = call.call_id;
         let deadline = call.deadline;
         backend
@@ -619,6 +855,197 @@ impl CallFixture {
             )
             .await
             .expect("the test call is queued");
+    }
+}
+
+/// A Broadcast of `Create` to `eu` and `us`, collected `ALL`, whose branches a Session of each group claimed.
+pub(crate) struct BroadcastFixture {
+    pub(crate) backend: FakeBackend,
+    pub(crate) latest: Arc<LatestRevisions>,
+    pub(crate) clock: Arc<ManualClock>,
+    pub(crate) call_id: CallId,
+    pub(crate) deadline: Ts,
+}
+
+impl BroadcastFixture {
+    /// Both branches running, for a call whose policy snapshot `tweak` changed before it was admitted.
+    pub(crate) async fn running(
+        settings: CallSettings,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        let clock = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&clock));
+        backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+        let latest = synced_revisions(&backend).await;
+        let mut call = new_call(settings, clock.now());
+        if let Some(policy) = call.record.policy.as_mut() {
+            policy.dispatch = Dispatch::Broadcast.into();
+            tweak(policy);
+        }
+        let call_id = call.call_id;
+        let deadline = call.deadline;
+        backend
+            .admit(call)
+            .await
+            .expect("the test call is admitted");
+        backend
+            .dispatch(
+                &call_id,
+                DispatchSpec {
+                    target: Target::Broadcast {
+                        groups: vec![group_named("eu"), group_named("us")],
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at: deadline,
+                    avoid_session: None,
+                    collect: Some(CollectRule::All),
+                },
+            )
+            .await
+            .expect("the test Broadcast is queued");
+        for name in ["eu", "us"] {
+            let session = Self::session(name);
+            let reg_id = RegId::generate();
+            backend
+                .register(Registration {
+                    reg_id,
+                    client_id: "orders-app".to_owned(),
+                    session_id: session.clone(),
+                    node_id: NodeId::generate(),
+                    group: group_named(name),
+                    ops: vec![op(CREATE)],
+                    capacity: 1,
+                    labels: BTreeMap::new(),
+                    lease_ttl: Duration::from_secs(600),
+                })
+                .await
+                .expect("the test registration is accepted");
+            let claimed = backend
+                .claim_invocations(ClaimRequest {
+                    claim_id: ClaimId::try_from(format!("claim-{name}"))
+                        .expect("the test claim id is not empty"),
+                    reg_id,
+                    session_id: session,
+                    node_id: NodeId::generate(),
+                    max: 1,
+                    lease_ttl: Duration::from_secs(30),
+                })
+                .await
+                .expect("the test claim is answered");
+            assert_eq!(
+                claimed.len(),
+                1,
+                "the Session of {name} claims its own branch"
+            );
+        }
+        backend.take_calls();
+        Self {
+            backend,
+            latest,
+            clock,
+            call_id,
+            deadline,
+        }
+    }
+
+    /// The Session of the group's responder.
+    pub(crate) fn session(group: &str) -> SessionId {
+        SessionId::try_from(format!("session-{group}")).expect("the test session id is not empty")
+    }
+
+    /// The attempt `number` of the branch of `group`.
+    pub(crate) fn attempt(&self, group: &str, number: u32) -> AttemptRef {
+        AttemptRef {
+            call_id: self.call_id,
+            branch: Branch::Group(group_named(group)),
+            attempt: AttemptNumber::try_from(number).expect("a test attempt number is not zero"),
+        }
+    }
+
+    /// The call's record, as every node reads it.
+    pub(crate) async fn record(&self) -> CallRecord {
+        self.backend
+            .call(&self.call_id)
+            .await
+            .expect("the fake Backend answers the record")
+            .expect("the test call has a record")
+    }
+
+    /// The branch of `group`, as the Backend records it.
+    pub(crate) async fn branch(&self, group: &str) -> BranchRecord {
+        self.record()
+            .await
+            .branches
+            .into_iter()
+            .find(|branch| branch.branch == Branch::Group(group_named(group)))
+            .expect("the record has the branch")
+    }
+
+    /// What of the branch of `group` a continuation that touches another branch would change: its state, its
+    /// current attempt, its retries and redeliveries, and whether its attempts are live and not stopping.
+    pub(crate) async fn standing(&self, group: &str) -> (CallState, u32, u32, u32, bool) {
+        let branch = self.branch(group).await;
+        (
+            branch.state,
+            branch.current_attempt.get(),
+            branch.retries,
+            branch.redeliveries,
+            branch
+                .attempts
+                .iter()
+                .all(|made| made.ended_at.is_none() && made.stopping.is_none()),
+        )
+    }
+
+    /// The attempt-lease entry of the attempt, while the expiry index holds one.
+    pub(crate) fn lease_entry(&self, attempt: &AttemptRef) -> Option<(ExpiryId, Ts)> {
+        self.entry_of(ExpiryKind::AttemptLease, attempt)
+    }
+
+    pub(crate) fn entry_of(
+        &self,
+        kind: ExpiryKind,
+        attempt: &AttemptRef,
+    ) -> Option<(ExpiryId, Ts)> {
+        self.backend
+            .expiry_entry(kind, &ExpirySubject::Attempt(attempt.clone()))
+    }
+}
+
+/// What the branch that was not touched looks like: running its first attempt, never retried or redelivered.
+pub(crate) const UNTOUCHED_BRANCH: (CallState, u32, u32, u32, bool) =
+    (CallState::Running, 1, 0, 0, true);
+
+pub(crate) fn group_named(name: &str) -> GroupName {
+    name.parse().expect("the test group name is valid")
+}
+
+/// The policy of an `AT_LEAST_ONCE` op that allows `max_redeliveries` redeliveries.
+pub(crate) fn at_least_once(max_redeliveries: u32) -> impl FnOnce(&mut PolicySnapshot) {
+    move |policy| {
+        policy.delivery = Delivery::AtLeastOnce.into();
+        policy.max_redeliveries = max_redeliveries;
+    }
+}
+
+/// The policy of an op that retries the outcomes of `retry_on` up to `max_attempts` attempts, waiting one
+/// second, then two, and so on, without jitter.
+pub(crate) fn retrying(
+    max_attempts: u32,
+    retry_on: &[RetryOn],
+) -> impl FnOnce(&mut PolicySnapshot) + '_ {
+    move |policy| {
+        policy.retry = Some(policy_snapshot::Retry {
+            max_attempts,
+            backoff: Some(policy_snapshot::Backoff {
+                initial_ms: 1000,
+                multiplier: 2.0,
+                max_ms: 30_000,
+                jitter: Jitter::None.into(),
+            }),
+            retry_on: retry_on.iter().map(|value| i32::from(*value)).collect(),
+            prefer_different_responder: false,
+        });
     }
 }
 
@@ -692,4 +1119,12 @@ pub(crate) fn backend_clock() -> Arc<ManualClock> {
 
 pub(crate) fn system_time(ts: Ts) -> SystemTime {
     crate::node_clock::system_time(ts)
+}
+
+/// The next event of a subscription, or `None` once the Backend ended it. A subscription with nothing to
+/// deliver stays pending, which tests bound with the clock.
+pub(crate) async fn next_event(
+    events: &mut ostrel_backend::types::EventStream,
+) -> Option<ostrel_backend::types::Event> {
+    std::future::poll_fn(|context| events.as_mut().poll_next(context)).await
 }

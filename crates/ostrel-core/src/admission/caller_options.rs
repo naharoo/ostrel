@@ -40,7 +40,11 @@ pub fn tighten_caller_options(
             let timeout = non_negative(timeout)
                 .filter(|timeout| !timeout.is_zero())
                 .ok_or(Rejection::TimeoutNotPositive)?;
-            timeout.min(policy.timeout.value.as_duration())
+            let whole_milliseconds = Duration::from_millis(milliseconds(timeout));
+            if whole_milliseconds.is_zero() {
+                return Err(Rejection::TimeoutUnderAMillisecond);
+            }
+            whole_milliseconds.min(policy.timeout.value.as_duration())
         }
         None => policy.timeout.value.as_duration(),
     };

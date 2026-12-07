@@ -23,10 +23,12 @@ local keys = {
   regs = function() return key('regs') end,
   members = function(op) return key('members:' .. op) end,
   expiry = function(kind) return key('exp:' .. kind) end,
+  expiry_held = function(kind) return key('exp:held:' .. kind) end,
   call = function(call_id) return key('call:' .. call_id) end,
   result = function(call_id) return key('call:' .. call_id .. ':result') end,
   calls = function() return key('calls') end,
   calls_active = function() return key('calls:active') end,
+  calls_waiting = function(op) return key('calls:waiting:' .. op) end,
   calls_done = function() return key('calls:done') end,
   calls_expiry = function() return key('calls:expiry') end,
   results_expiry = function() return key('results:expiry') end,
@@ -164,6 +166,12 @@ local STOPPED_TIMERS = {'AttemptTimeout', 'Progress'}
 local ATTEMPT_ENTRIES = {'AttemptLease', 'AttemptTimeout', 'Progress', 'StopGrace'}
 -- The expiry entries about a call itself, none of which a completed call needs.
 local CALL_ENTRIES = {'Dispatch', 'Wait', 'CallDeadline'}
+
+-- The `Wait` entry of a call and its place among the calls its op has waiting, which a wake of the op lists.
+local function stop_waiting(call_id, op)
+  redis.call('ZREM', keys.expiry('Wait'), call_id)
+  redis.call('ZREM', keys.calls_waiting(op), call_id)
+end
 
 local function remove_entries(kinds, id)
   for _, kind in ipairs(kinds) do
@@ -418,6 +426,13 @@ local function running_in_group(op, group, now)
   return held
 end
 
+-- How many attempts of `op` run in `group` by their leases alone: the members of its set whose lease has not passed.
+-- One command for the whole set, whatever its size, where `running_in_group` reads every member's call; for the
+-- count a selection reads, which the claim's exact count corrects.
+local function leased_in_group(op, group, now)
+  return redis.call('ZCOUNT', keys.ginflight(op, group), '(' .. digits(now), '+inf')
+end
+
 -- Whether the call executed: YES when a responder's result won it; else UNKNOWN when one of its attempts may have
 -- run its handler, a live attempt included, and NO when none did.
 local function call_executed(won, attempts)
@@ -599,6 +614,7 @@ local function finish_call(call, outcome, completes_record, now, payload, result
     set_native_expiry(result, expires_at)
   end
   remove_entries(CALL_ENTRIES, call.id)
+  redis.call('ZREM', keys.calls_waiting(call.op), call.id)
   redis.call('ZREM', keys.calls_active(), call.id)
   redis.call('ZADD', keys.calls_done(), now, call.id)
   publish_call_changed(call.id, 'COMPLETED')
@@ -608,7 +624,7 @@ end
 -- Returns the outcome.
 local function complete_call(call, attempts, source, won, now, payload, result_size)
   local outcome = complete_branch(call, attempts, source, won, now, payload, result_size)
-  finish_call(call, outcome, won, now, payload, result_size)
+  finish_call(call, outcome, won or outcome.code == 'INCOMPLETE', now, payload, result_size)
   return outcome
 end
 
@@ -632,6 +648,27 @@ local function offer_pending(call, attempts, source, yields_to_cancel)
   end
   call.pending = pending
   redis.call('HSET', call.key, branch_field(call.branch, 'pending'), cjson.encode(pending))
+end
+
+-- A pending outcome set by an attempt or progress timeout stops yielding to a cancel at the call deadline and becomes
+-- the `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied yet.
+local function end_yielding_at_deadline(call, attempts, now)
+  if call.pending and call.pending.yields_to_cancel and now >= call.deadline then
+    call.pending = nil
+    offer_pending(call, attempts, {code = 'DEADLINE_EXCEEDED'}, false)
+  end
+end
+
+-- What a cancel offers as the pending outcome of a call or branch with a live attempt: a pending outcome a timer set
+-- yields to it, unless the call deadline has come, which makes it the `DEADLINE_EXCEEDED` the deadline decides.
+local function cancel_stopper(call, cancelled, now)
+  if call.pending and call.pending.yields_to_cancel then
+    call.pending = nil
+    if now >= call.deadline then
+      return {code = 'DEADLINE_EXCEEDED'}
+    end
+  end
+  return cancelled
 end
 
 -- Marks the live attempt stopping for `reason`, or gives it the later reason if it is stopping already, and tells its
@@ -673,9 +710,10 @@ local function back_off(call, at)
   local following, retries = call.current_attempt + 1, call.retries + 1
   set_branch_state(call, 'BACKOFF')
   redis.call('HSET', call.key, branch_field(call.branch, 'begun'), digits(call.begun),
-    branch_field(call.branch, 'current_attempt'), digits(following), branch_field(call.branch, 'retries'), digits(retries))
+    branch_field(call.branch, 'current_attempt'), digits(following), branch_field(call.branch, 'retries'), digits(retries),
+    branch_field(call.branch, 'retry_due'), digits(at))
   redis.call('ZREM', keys.expiry('Dispatch'), call.id)
-  redis.call('ZREM', keys.expiry('Wait'), call.id)
+  stop_waiting(call.id, call.op)
   redis.call('ZADD', keys.expiry('RetryDue'), digits(at), branch_id(call))
   call.current_attempt, call.retries = following, retries
   announce_state(call, 'BACKOFF')
@@ -742,6 +780,7 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
     ends_branch(call, attempts, source, true, now, payload, result_size)
     return
   end
+  end_yielding_at_deadline(call, attempts, now)
   if call.pending then
     if not has_live(attempts) then
       ends_branch(call, attempts, call.pending, false, now)

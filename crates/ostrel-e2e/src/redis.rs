@@ -1,5 +1,6 @@
 //! The Redis server of a test cluster, in a container that goes when the value does.
 
+use crate::registration_credits::{Registration, parse_number, registration_key};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage};
@@ -79,13 +80,24 @@ impl Redis {
 
     /// The keys that hold a call record or its result, which only an admitted call writes.
     pub async fn call_record_keys(&self) -> Result<Vec<String>, RedisUnavailable> {
+        self.keys("*call:*").await
+    }
+
+    /// The ids of the nodes the cluster holds a record of: a node's record goes when its lease has run out and a
+    /// sweep has passed.
+    pub async fn node_ids(&self) -> Result<Vec<String>, RedisUnavailable> {
+        Ok(crate::node_records::node_ids(&self.keys("*node:*").await?))
+    }
+
+    /// The keys that match `pattern`, sorted.
+    pub async fn keys(&self, pattern: &str) -> Result<Vec<String>, RedisUnavailable> {
         let mut scanned = self
             .container
             .exec(ExecCommand::new([
                 self.server.cli(),
                 "--scan",
                 "--pattern",
-                "*call:*",
+                pattern,
             ]))
             .await?;
         let stdout = scanned.stdout_to_vec().await?;
@@ -95,6 +107,76 @@ impl Redis {
             .collect();
         keys.sort();
         Ok(keys)
+    }
+
+    /// The names of the groups with a registration that serves `op`, which the cluster has not yet seen
+    /// expire.
+    pub async fn registered_groups(&self, op: &str) -> Result<Vec<String>, RedisUnavailable> {
+        let mut entries = Vec::new();
+        for key in self.keys(&format!("*members:{op}")).await? {
+            let mut listed = self
+                .container
+                .exec(ExecCommand::new([
+                    self.server.cli(),
+                    "ZRANGE",
+                    key.as_str(),
+                    "0",
+                    "-1",
+                ]))
+                .await?;
+            let stdout = listed.stdout_to_vec().await?;
+            entries.extend(String::from_utf8_lossy(&stdout).lines().map(str::to_owned));
+        }
+        Ok(crate::registered_groups::group_names(&entries))
+    }
+
+    /// The credits and the lease of each registration that serves `op`, which the cluster has not yet seen
+    /// removed: what its responder held at the last heartbeat, which `members` then reports, and until when.
+    pub async fn registrations(&self, op: &str) -> Result<Vec<Registration>, RedisUnavailable> {
+        let mut registrations = Vec::new();
+        for members_key in self.keys(&format!("*members:{op}")).await? {
+            for entry in self.zset_entries(&members_key).await? {
+                let Some(key) = registration_key(&members_key, op, &entry) else {
+                    continue;
+                };
+                let credits = self.hget(&key, "advertised_credits").await?;
+                let expires_at = self.hget(&key, "expires_at").await?;
+                if let (Some(credits), Some(expires_at)) = (credits, expires_at) {
+                    registrations.push(Registration {
+                        credits,
+                        expires_at,
+                    });
+                }
+            }
+        }
+        Ok(registrations)
+    }
+
+    async fn hget(&self, key: &str, field: &str) -> Result<Option<u64>, RedisUnavailable> {
+        let mut read = self
+            .container
+            .exec(ExecCommand::new([self.server.cli(), "HGET", key, field]))
+            .await?;
+        let stdout = read.stdout_to_vec().await?;
+        Ok(parse_number(&String::from_utf8_lossy(&stdout)))
+    }
+
+    async fn zset_entries(&self, key: &str) -> Result<Vec<String>, RedisUnavailable> {
+        let mut listed = self
+            .container
+            .exec(ExecCommand::new([
+                self.server.cli(),
+                "ZRANGE",
+                key,
+                "0",
+                "-1",
+            ]))
+            .await?;
+        let stdout = listed.stdout_to_vec().await?;
+        Ok(String::from_utf8_lossy(&stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Makes every command hang, as a server that is alive but unreachable behind a partition does.

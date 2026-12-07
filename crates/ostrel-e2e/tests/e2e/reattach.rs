@@ -61,7 +61,9 @@ async fn a_call_whose_connection_broke_before_accepted_is_never_submitted_again_
     cluster.until_serving(&direct).await?;
     let caller = cluster.client_through(&cutter.endpoint(), 0).await?;
     relay.swallow_next(Rpc::Invoke, Direction::ToClient, "Accepted")?;
-    let order = Behaviour::Answer.order_id("unaccepted");
+    // Held, so that the call cannot end before the cut: an answer that reached the caller before its
+    // `Accepted` would be a protocol violation, not a broken connection.
+    let order = Behaviour::Gate("held".to_owned()).order_id("unaccepted");
     let admitted_before = written(&cluster).await?.admitted;
 
     let (started, cut) = tokio::join!(caller.start(issue_call(&order, LONG_CALL)?), async {
@@ -85,7 +87,8 @@ async fn a_call_whose_connection_broke_before_accepted_is_never_submitted_again_
         .ok_or("the call that was never accepted started")?;
     assert_eq!(
         (failure.code(), failure.executed(), failure.detail_code()),
-        (OutcomeCode::Unavailable, Executed::Unknown, "")
+        (OutcomeCode::Unavailable, Executed::Unknown, ""),
+        "{failure:?}"
     );
     assert!(
         matches!(

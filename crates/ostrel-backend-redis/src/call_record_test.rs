@@ -74,6 +74,7 @@ fn attempt_row_with(stopping: Value, outcome: Value, ended_at: Value) -> Value {
         stopping,
         outcome,
         ended_at,
+        text("client-a"),
     ])
 }
 
@@ -91,7 +92,17 @@ fn branch_row_pending(state: &str, outcome: Value, attempts: Vec<Value>, pending
         outcome,
         Value::Array(attempts),
         pending,
+        no_outcome(),
     ])
+}
+
+fn queued_branch_row(group: &str) -> Value {
+    let Value::Array(mut fields) = branch_row("QUEUED", no_outcome(), Vec::new()) else {
+        unreachable!("a branch row is an array")
+    };
+    fields.pop();
+    fields.push(texts(&[group]));
+    Value::Array(fields)
 }
 
 fn call_reply(record: &CallRecordInit, state: &str, outcome: Value, branch: Value) -> Value {
@@ -167,6 +178,7 @@ fn record_of(record: &CallRecordInit, state: CallState, branch: BranchRecord) ->
 
 fn unicast_branch(state: CallState) -> BranchRecord {
     BranchRecord {
+        queued_group: None,
         branch: Branch::Unicast,
         state,
         current_attempt: AttemptNumber::FIRST,
@@ -209,6 +221,50 @@ fn reads_an_admitted_call_with_its_unicast_branch() {
 }
 
 #[test]
+fn reads_the_group_whose_queue_holds_the_invocation_of_a_queued_branch() {
+    let record = sample_call().record;
+
+    let stored = stored_call(call_reply(
+        &record,
+        "QUEUED",
+        no_outcome(),
+        queued_branch_row("eu"),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        stored,
+        Some(record_of(
+            &record,
+            CallState::Queued,
+            BranchRecord {
+                queued_group: Some("eu".parse().expect("the group name is valid")),
+                ..unicast_branch(CallState::Queued)
+            }
+        ))
+    );
+}
+
+#[test]
+fn a_branch_row_whose_queued_group_is_not_a_group_name_is_unexpected() {
+    let record = sample_call().record;
+
+    let error = stored_call(call_reply(
+        &record,
+        "QUEUED",
+        no_outcome(),
+        queued_branch_row("Not A Group"),
+    ))
+    .unwrap_err();
+
+    assert_unexpected(
+        &error,
+        "ostrel_proto::identifiers::group::GroupName",
+        "bulk-string('\"Not A Group\"')",
+    );
+}
+
+#[test]
 fn reads_the_claimed_attempts_of_a_branch() {
     let record = sample_call().record;
 
@@ -221,6 +277,7 @@ fn reads_the_claimed_attempts_of_a_branch() {
     .unwrap();
 
     let attempt = AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: AttemptNumber::FIRST,
         group: "default".parse().unwrap(),
         reg_id: REG.parse().unwrap(),

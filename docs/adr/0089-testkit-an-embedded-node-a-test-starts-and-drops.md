@@ -1,6 +1,6 @@
 # 0089. Testkit: an embedded node a test starts and drops, on its own clock and ports
 
-- Status: Accepted. Amended by [0091](0091-an-embedded-dev-node-refuses-a-public-bind-itself.md)
+- Status: Accepted. Amended by [0091](0091-an-embedded-dev-node-refuses-a-public-bind-itself.md) and [0111](0111-the-node-that-admits-a-call-dispatches-it-and-the-watchdog-is-for-the-node-that-died.md)
 - Date: 2026-12-05
 
 ## Context

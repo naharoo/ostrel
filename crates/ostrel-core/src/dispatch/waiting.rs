@@ -1,0 +1,278 @@
+//! A call that finds no usable group: it waits for a responder where its policy lets it, and the reaper of its
+//! `Wait` entry and the registration of a responder end the wait.
+
+use std::num::NonZeroU32;
+
+use ostrel_backend::types::{
+    CallFilter, CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Page,
+    Resolve, ResolveReason, ResolveTarget, StateFilter, Target, Transition,
+};
+use ostrel_proto::identifiers::{Branch, CallId, OpId, Ts};
+use ostrel_proto::ostrel::Delivery;
+
+use super::group_selection::GroupSelection;
+use super::{
+    DispatchError, DispatchPlan, DispatchableCall, Dispatched, Dispatcher, PreClaimOutcome,
+};
+use crate::attempt_end::next_after;
+use crate::node_clock::instant_after;
+
+/// How many waiting calls of one op a registration reads at a time.
+const WAITING_PAGE: u32 = 100;
+
+/// How many pages of waiting calls one wake of one op reads: a thousand calls.
+const WAKE_PAGES: usize = 10;
+
+fn first_page() -> Page {
+    Page {
+        after: None,
+        limit: NonZeroU32::new(WAITING_PAGE).unwrap_or(NonZeroU32::MIN),
+    }
+}
+
+impl Dispatcher<'_> {
+    /// What a call does when its op has no group it can go to: a call that already waits goes on waiting, as only
+    /// the end of its wait, which the Backend checks against its own time, ends it; otherwise it ends its attempt
+    /// `NO_RESPONDERS` where its wait is over or it never waits, waits queued for any group it is allowed to go to where it is delivered
+    /// at least once, and else waits for a responder until the end of its wait.
+    pub(super) async fn no_group_usable(
+        &self,
+        call: &DispatchableCall,
+    ) -> Result<Dispatched, DispatchError> {
+        if call.is_waiting() {
+            return Ok(Dispatched::Waiting {
+                until: call.wait_until(),
+            });
+        }
+        let now = self.backend_now(call)?;
+        if !call.waits() || now >= call.wait_until() {
+            return self.fail(call, PreClaimOutcome::NoResponders).await;
+        }
+        let Some(record) = self.backend.call(&call.call_id()).await? else {
+            return Ok(Dispatched::Stale);
+        };
+        if delivered_at_least_once(&record) && !matches!(call.plan(), DispatchPlan::Broadcast(_)) {
+            self.queue_for_any_group(call).await
+        } else {
+            self.wait(call, now).await
+        }
+    }
+
+    async fn queue_for_any_group(
+        &self,
+        call: &DispatchableCall,
+    ) -> Result<Dispatched, DispatchError> {
+        let queue_expires_at = call.wait_until();
+        let target = match call.selection() {
+            GroupSelection::Targeted(group) => Target::Group {
+                branch: Branch::Unicast,
+                group: group.clone(),
+            },
+            GroupSelection::Any => Target::Unassigned {
+                allowed_groups: None,
+            },
+            GroupSelection::Preferred(groups) => Target::Unassigned {
+                allowed_groups: Some(groups.clone()),
+            },
+        };
+        let spec = DispatchSpec {
+            target,
+            attempt: call.attempt(),
+            queue_expires_at,
+            avoid_session: call.avoid_session().cloned(),
+            collect: None,
+        };
+        match self.backend.dispatch(&call.call_id(), spec).await? {
+            Transition::Applied(_) => Ok(Dispatched::QueuedUnassigned { queue_expires_at }),
+            Transition::Stale => Ok(Dispatched::Stale),
+        }
+    }
+
+    /// Makes the call wait, with its `Wait` entry due at the next check: a recheck interval from now, and never
+    /// after the end of the wait.
+    async fn wait(&self, call: &DispatchableCall, now: Ts) -> Result<Dispatched, DispatchError> {
+        let until = call.wait_until();
+        let recheck_at =
+            instant_after(now, self.recheck_interval).map_or(until, |at| at.min(until));
+        match self
+            .backend
+            .wait(&call.call_id(), until, Some(recheck_at))
+            .await?
+        {
+            Transition::Applied(_) => Ok(Dispatched::Waiting { until }),
+            Transition::Stale => Ok(Dispatched::Stale),
+        }
+    }
+
+    /// The `Wait` reaper: dispatches a waiting call once a group is usable, reschedules it while its wait lasts
+    /// and ends it `NO_RESPONDERS` where it is over. At the deadline the deadline decides, so the entry is only
+    /// acknowledged.
+    pub async fn wait_due(
+        &self,
+        entry: &ExpiryId,
+        call_id: CallId,
+    ) -> Result<Dispatched, DispatchError> {
+        let record = self.backend.call(&call_id).await?;
+        let Some(record) = record.filter(|record| record.state == CallState::Waiting) else {
+            return self.acknowledge_wait(entry).await;
+        };
+        let now = self.backend.now().await?;
+        if now >= record.deadline {
+            return self.acknowledge_wait(entry).await;
+        }
+        let call = DispatchableCall::of_record(call_id, &record)?;
+        let members = self.backend.members(call.op()).await?;
+        let until = call.wait_until();
+        if self.has_usable_group(&call, &members) {
+            let dispatched = self.dispatch_on(&call, &members).await?;
+            if dispatched == Dispatched::Stale {
+                return self
+                    .keep_waiting_or_acknowledge(entry, call_id, until, now)
+                    .await;
+            }
+            return Ok(dispatched);
+        }
+        if now < until {
+            return self.wait_again(call_id, until, now).await;
+        }
+        self.end_wait(&call, &record, now).await
+    }
+
+    /// Whether the call has a group to go to: any group with a live registration for a Broadcast, which goes
+    /// to all of them, else the group its selection draws.
+    fn has_usable_group(&self, call: &DispatchableCall, members: &[GroupInfo]) -> bool {
+        match call.plan() {
+            DispatchPlan::Broadcast(_) => members.iter().any(|info| info.live_registrations > 0),
+            DispatchPlan::Unicast | DispatchPlan::Branch(_) => call
+                .selection()
+                .select(members, call.group_limits(), &self.draw)
+                .is_some(),
+        }
+    }
+
+    /// A dispatch the Backend answered stale leaves the entry due: the call is scheduled again if it still
+    /// waits, else the entry is acknowledged.
+    async fn keep_waiting_or_acknowledge(
+        &self,
+        entry: &ExpiryId,
+        call_id: CallId,
+        until: Ts,
+        now: Ts,
+    ) -> Result<Dispatched, DispatchError> {
+        let rescheduled = self.wait_again(call_id, until, now).await?;
+        if rescheduled == Dispatched::Stale {
+            return self.acknowledge_wait(entry).await;
+        }
+        Ok(rescheduled)
+    }
+
+    async fn wait_again(
+        &self,
+        call_id: CallId,
+        until: Ts,
+        now: Ts,
+    ) -> Result<Dispatched, DispatchError> {
+        let recheck_at =
+            instant_after(now, self.recheck_interval).map_or(until, |at| at.min(until));
+        match self.backend.wait(&call_id, until, Some(recheck_at)).await? {
+            Transition::Applied(_) => Ok(Dispatched::Waiting { until }),
+            Transition::Stale => Ok(Dispatched::Stale),
+        }
+    }
+
+    /// The wait is over: the attempt ends `NO_RESPONDERS`, which the retry rule of the call's policy may turn
+    /// into a retry.
+    async fn end_wait(
+        &self,
+        call: &DispatchableCall,
+        record: &CallRecord,
+        now: Ts,
+    ) -> Result<Dispatched, DispatchError> {
+        let outcome = PreClaimOutcome::NoResponders;
+        let next = if call.retries_allowed() {
+            next_after(
+                record,
+                &call.branch(),
+                call.attempt(),
+                &outcome.outcome(),
+                now,
+            )
+        } else {
+            Next::Final
+        };
+        let retried = matches!(next, Next::RetryAt(_));
+        let ended = Resolve {
+            reason: ResolveReason::WaitExpired,
+            target: ResolveTarget::Call(call.call_id()),
+            next,
+        };
+        match self.backend.resolve(ended).await? {
+            Transition::Applied(_) if retried => Ok(Dispatched::Retried(outcome)),
+            Transition::Applied(_) => Ok(Dispatched::Failed(outcome)),
+            Transition::Stale => Ok(Dispatched::Stale),
+        }
+    }
+
+    /// Dispatches the calls waiting for a responder of `op`, which a registration for the op has just made
+    /// possible, reading at most ten pages of them; the `Wait` reaper is the guarantee for the rest.
+    /// A call that cannot be dispatched here, or that another node dispatched first, is left alone, and the
+    /// calls after it are still dispatched.
+    pub async fn dispatch_waiting(&self, op: &OpId) -> Result<Vec<Dispatched>, DispatchError> {
+        let filter = CallFilter {
+            op: Some(op.clone()),
+            client_id: None,
+            tenant: None,
+            state: Some(StateFilter::Is(CallState::Waiting)),
+        };
+        let mut dispatched = Vec::new();
+        let mut page = first_page();
+        for _ in 0..WAKE_PAGES {
+            let listed = self.backend.calls(filter.clone(), page.clone()).await?;
+            for summary in &listed.items {
+                match self.wake(summary.call_id).await {
+                    Ok(Some(woken)) => dispatched.push(woken),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(call_id = %summary.call_id, %error, "a waiting call was not dispatched; its reaper does");
+                    }
+                }
+            }
+            let Some(after) = listed.next else {
+                return Ok(dispatched);
+            };
+            page.after = Some(after);
+        }
+        Ok(dispatched)
+    }
+
+    /// Dispatches one call a listing found waiting, unless it is gone or no longer waits.
+    async fn wake(&self, call_id: CallId) -> Result<Option<Dispatched>, DispatchError> {
+        let Some(record) = self.backend.call(&call_id).await? else {
+            return Ok(None);
+        };
+        if record.state != CallState::Waiting {
+            return Ok(None);
+        }
+        let call = DispatchableCall::of_record(call_id, &record)?;
+        self.dispatch(&call).await.map(Some)
+    }
+
+    async fn acknowledge_wait(&self, entry: &ExpiryId) -> Result<Dispatched, DispatchError> {
+        self.backend
+            .ack_expired(ExpiryKind::Wait, std::slice::from_ref(entry))
+            .await?;
+        Ok(Dispatched::Stale)
+    }
+}
+
+fn delivered_at_least_once(record: &CallRecord) -> bool {
+    record
+        .init
+        .policy
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.delivery == i32::from(Delivery::AtLeastOnce))
+}
+
+#[cfg(test)]
+#[path = "waiting_test.rs"]
+mod waiting_test;

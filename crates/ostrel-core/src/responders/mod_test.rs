@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AttemptProgress, ExpiryKind, ExpirySubject, GroupInfo, LeaseState, RegRenewal,
+    AttemptProgress, CallFilter, CallState, ExpiryKind, ExpirySubject, GroupInfo, LeaseState,
+    RegRenewal, StateFilter,
 };
-use ostrel_backend::{Clock, ManualClock};
+use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, Progress};
 
 use super::*;
 use crate::responders::credits::{Granted, UnknownRegistration};
@@ -15,8 +16,9 @@ use crate::responders::registration::RegistrationRequest;
 use crate::responders::result::ReportedResult;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults, backend_clock, cel_compiler,
-    client_auth, config, local_clock, op, orders_revision, synced_revisions, system_time,
+    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults,
+    authz_defaults_serving_every_client, backend_clock, cel_compiler, client_auth, config,
+    local_clock, new_call, op, orders_revision, synced_revisions, system_time,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -35,7 +37,11 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
-    let backend = FakeBackend::new(backend_clock());
+    fixture_on(backend_clock()).await
+}
+
+async fn fixture_on(backend_time: Arc<ManualClock>) -> Fixture {
+    let backend = FakeBackend::new(backend_time);
     backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
     let clock = NodeClock::sync(local_clock() as Arc<dyn Clock>, &backend)
@@ -102,7 +108,6 @@ fn sessions<'a>(
         defaults,
         &responders(),
         &caps(),
-        &cluster.quotas,
         fixture.node_id,
     )
 }
@@ -112,6 +117,16 @@ macro_rules! with_sessions {
     ($fixture:expr, |$sessions:ident| $body:block) => {{
         let cel = cel_compiler();
         let defaults = authz_defaults();
+        let $sessions = sessions($fixture, &cel, &defaults);
+        $body
+    }};
+}
+
+/// Like `with_sessions!`, for a cluster whose every client may serve.
+macro_rules! with_sessions_any_client_serves {
+    ($fixture:expr, |$sessions:ident| $body:block) => {{
+        let cel = cel_compiler();
+        let defaults = authz_defaults_serving_every_client();
         let $sessions = sessions($fixture, &cel, &defaults);
         $body
     }};
@@ -186,6 +201,223 @@ async fn a_registration_reaches_the_backend_bound_to_the_session_and_its_node() 
     assert_eq!(stored.lease_ttl, LEASE_TTL);
     assert_eq!(credits, 4, "a new registration advertises its capacity");
     assert_eq!(expires_at, registered.lease_expires_at);
+}
+
+#[tokio::test]
+async fn a_registration_looks_for_the_calls_waiting_for_each_of_its_ops_once_the_backend_holds_it()
+{
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE, LOOKUP]))
+            .await
+            .expect("the registration is accepted");
+        assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+    });
+
+    let waiting = |op: &str| {
+        FakeCall::Calls(CallFilter {
+            op: Some(op.parse().expect("the test op is valid")),
+            state: Some(StateFilter::Is(CallState::Waiting)),
+            ..CallFilter::default()
+        })
+    };
+    let calls = fixture.backend.take_calls();
+    let registered = calls
+        .iter()
+        .position(|call| matches!(call, FakeCall::Register(_)))
+        .expect("the registration reaches the Backend");
+    assert_eq!(
+        calls[registered + 1..]
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Calls(_)))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![waiting(CREATE), waiting(LOOKUP)]
+    );
+}
+
+fn listings(fixture: &Fixture) -> Vec<CallFilter> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Calls(filter) = call {
+                Some(filter)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn waiting_for(op: &str) -> CallFilter {
+    CallFilter {
+        op: Some(op.parse().expect("the test op is valid")),
+        state: Some(StateFilter::Is(CallState::Waiting)),
+        ..CallFilter::default()
+    }
+}
+
+#[tokio::test]
+async fn a_registration_is_answered_before_the_calls_waiting_for_its_ops_are_looked_for() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE, LOOKUP]))
+            .await
+            .expect("the registration is accepted");
+
+        assert_eq!(
+            listings(&fixture),
+            Vec::new(),
+            "the registration looked for no waiting call"
+        );
+        assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+        assert_eq!(
+            listings(&fixture),
+            vec![waiting_for(CREATE), waiting_for(LOOKUP)],
+            "the loop that serves the request looks for the calls of each op, in order"
+        );
+    });
+}
+
+#[tokio::test]
+async fn a_registration_is_answered_and_a_heartbeat_served_while_a_wake_is_held_open() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+    fixture.backend.hold_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        let first = sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted");
+        held.grant_more(&first.reg_id, 3)
+            .expect("the Session holds it");
+        let mut wake = std::pin::pin!(sessions.serve_queued_wakes(&mut queue));
+        let mut listed = Vec::new();
+        while listed.is_empty() {
+            tokio::select! {
+                biased;
+                served = &mut wake => panic!("the wake served {served} while its listing is held"),
+                () = tokio::task::yield_now() => listed = listings(&fixture),
+            }
+        }
+        assert_eq!(
+            listed,
+            vec![waiting_for(CREATE)],
+            "the wake is held at its listing"
+        );
+
+        let second = sessions
+            .register(&fixture.instance, &mut held, request(&[LOOKUP]))
+            .await
+            .expect("a second registration is accepted while the wake is held");
+        let leases = sessions
+            .renew(&fixture.instance, &mut held)
+            .await
+            .expect("the heartbeat is served while the wake is held");
+
+        assert_eq!(second.ops, vec![op(LOOKUP)]);
+        assert_eq!(
+            leases,
+            vec![
+                (
+                    first.reg_id,
+                    LeaseState::Ok {
+                        expires_at: lease_end(&fixture)
+                    }
+                ),
+                (
+                    second.reg_id,
+                    LeaseState::Ok {
+                        expires_at: lease_end(&fixture)
+                    }
+                ),
+            ]
+        );
+        fixture.backend.release_calls();
+        assert_eq!(
+            wake.await,
+            2,
+            "both requests are served once it is released"
+        );
+    });
+}
+
+#[tokio::test]
+async fn a_wake_goes_on_to_the_next_op_when_the_listing_of_one_fails() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE, LOOKUP]))
+            .await
+            .expect("the registration is accepted");
+        fixture.backend.fail(FailingMethod::Calls, 1);
+        fixture.backend.take_calls();
+
+        assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+
+        assert_eq!(
+            listings(&fixture),
+            vec![waiting_for(CREATE), waiting_for(LOOKUP)],
+            "the failed listing of the first op does not stop the second's"
+        );
+    });
+}
+
+#[tokio::test]
+async fn a_registration_dispatches_the_call_waiting_for_its_op() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let call = new_call(CallSettings::default(), backend_now(&fixture));
+    fixture
+        .backend
+        .admit(call.clone())
+        .await
+        .expect("the call is admitted");
+    fixture
+        .backend
+        .wait(&call.call_id, call.deadline, None)
+        .await
+        .expect("the call waits");
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted");
+        assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+    });
+
+    assert_eq!(
+        fixture.backend.state_of(&call.call_id),
+        Some(CallState::Queued),
+        "the registration of a responder for its op queued the waiting call"
+    );
 }
 
 #[tokio::test]
@@ -306,6 +538,182 @@ async fn a_resume_rebinds_the_registration_to_the_new_session_and_node() {
     assert_eq!(resumed_held.count(), 1);
 }
 
+/// A node where `orders-app` registered `CREATE` on `session-1`.
+async fn registered_by_the_owner() -> (Fixture, Registered) {
+    let owner = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions_any_client_serves!(&owner, |sessions| {
+        sessions
+            .register(&owner.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    (owner, registered)
+}
+
+/// A Session of another client than the one that owns the registration.
+fn stranger() -> ResponderInstance {
+    instance("session-2", "billing-app")
+}
+
+fn resume_of(reg_id: RegId, request: RegistrationRequest) -> ResumeRequest {
+    ResumeRequest {
+        registrations: vec![RegistrationRequest {
+            reg_id: Some(reg_id.to_string()),
+            ..request
+        }],
+        in_flight: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_resume_that_names_another_clients_registration_is_refused_and_the_owner_keeps_it() {
+    let (fixture, registered) = registered_by_the_owner().await;
+    let before = fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds it");
+    let mut held = SessionRegistrations::default();
+
+    let resumed = with_sessions_any_client_serves!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &stranger(),
+                &mut held,
+                resume_of(registered.reg_id, request(&[CREATE])),
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+
+    assert_eq!(
+        resumed.registrations,
+        vec![Err(RegisterRefused::RegIdTaken {
+            reg_id: registered.reg_id
+        })]
+    );
+    assert_eq!(held.count(), 0, "the stranger's Session holds nothing");
+    assert_eq!(
+        fixture.backend.registration(&registered.reg_id),
+        Some(before),
+        "the registration is as the owner left it"
+    );
+}
+
+#[tokio::test]
+async fn a_register_that_names_another_clients_reg_id_is_refused_the_same_way() {
+    let (fixture, registered) = registered_by_the_owner().await;
+    let mut held = SessionRegistrations::default();
+
+    let refused = with_sessions_any_client_serves!(&fixture, |sessions| {
+        sessions
+            .register(
+                &stranger(),
+                &mut held,
+                RegistrationRequest {
+                    reg_id: Some(registered.reg_id.to_string()),
+                    ..request(&[CREATE])
+                },
+            )
+            .await
+            .expect_err("the reg_id belongs to another client")
+    });
+
+    assert!(
+        matches!(
+            &refused,
+            RegisterError::Refused(RegisterRefused::RegIdTaken { reg_id })
+                if *reg_id == registered.reg_id
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_foreign_registration_in_a_resume_does_not_keep_the_registrations_after_it_from_being_re_bound()
+ {
+    let (fixture, registered) = registered_by_the_owner().await;
+    let mut held = SessionRegistrations::default();
+
+    let resumed = with_sessions_any_client_serves!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &stranger(),
+                &mut held,
+                ResumeRequest {
+                    registrations: vec![
+                        RegistrationRequest {
+                            reg_id: Some(registered.reg_id.to_string()),
+                            ..request(&[CREATE])
+                        },
+                        request(&[LOOKUP]),
+                    ],
+                    in_flight: Vec::new(),
+                },
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+
+    assert_eq!(
+        resumed.registrations[0],
+        Err(RegisterRefused::RegIdTaken {
+            reg_id: registered.reg_id
+        })
+    );
+    assert!(resumed.registrations[1].is_ok());
+    assert_eq!(held.count(), 1);
+}
+
+#[tokio::test]
+async fn the_owner_still_re_binds_its_registration_after_a_foreign_resume_was_refused() {
+    let (fixture, registered) = registered_by_the_owner().await;
+    let mut stranger_held = SessionRegistrations::default();
+    with_sessions_any_client_serves!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &stranger(),
+                &mut stranger_held,
+                resume_of(registered.reg_id, request(&[CREATE])),
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+    let owner_again = instance("session-3", "orders-app");
+    let mut held = SessionRegistrations::default();
+
+    let resumed = with_sessions_any_client_serves!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &owner_again,
+                &mut held,
+                resume_of(registered.reg_id, request(&[CREATE])),
+            )
+            .await
+            .expect("the resume is carried out")
+    });
+
+    assert_eq!(
+        resumed.registrations.len(),
+        1,
+        "one answer for the one registration"
+    );
+    assert_eq!(
+        resumed.registrations[0]
+            .as_ref()
+            .expect("the owner's registration is re-bound")
+            .reg_id,
+        registered.reg_id
+    );
+    let (stored, _, _) = fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds it");
+    assert_eq!(stored.session_id, owner_again.session_id);
+    assert_eq!(stored.client_id, "orders-app");
+}
+
 #[tokio::test]
 async fn a_resume_refuses_one_registration_without_refusing_the_others() {
     let fixture = fixture().await;
@@ -350,7 +758,10 @@ struct Running {
 }
 
 async fn running() -> Running {
-    let fixture = fixture().await;
+    running_on(fixture().await).await
+}
+
+async fn running_on(fixture: Fixture) -> Running {
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions
@@ -656,6 +1067,7 @@ async fn the_credits_a_renewal_reports_are_the_ones_the_membership_returns() {
             group: "eu".parse().unwrap(),
             live_registrations: 1,
             advertised_credits: 3,
+            running_attempts: 0,
         }]
     );
 }
@@ -886,9 +1298,157 @@ async fn a_heartbeat_never_carries_a_progress_report() {
     assert_eq!(reports.len(), 1);
     assert_eq!(
         reports[0].progress, None,
-        "progress reports are not carried yet"
+        "a heartbeat without a report carries none"
     );
     assert_eq!(reports[0].lease_ttl, LEASE_TTL);
+}
+
+fn progress_entries(fixture: &Fixture) -> Vec<AttemptProgress> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Progress(entries) = call {
+                Some(entries)
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .collect()
+}
+
+fn report_of(percent: u32, message: &str) -> ProgressReport {
+    ProgressReport::new(Some(percent), message.to_owned()).expect("the test report is valid")
+}
+
+#[tokio::test]
+async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_attempt_it_names() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    let reported = AttemptHeartbeat {
+        attempt: running.attempt.clone(),
+        progress: Some(report_of(40, "four tenths")),
+    };
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .heartbeat_attempts(&running.fixture.instance, &mut running.held, &[reported])
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    assert_eq!(
+        states,
+        vec![(running.attempt.clone(), AttemptState::Running)]
+    );
+    let entries = progress_entries(&running.fixture);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].attempt_ref, running.attempt);
+    assert_eq!(entries[0].session_id, running.fixture.instance.session_id);
+    assert_eq!(entries[0].node_id, running.fixture.node_id);
+    assert_eq!(entries[0].lease_ttl, LEASE_TTL);
+    assert_eq!(
+        entries[0].progress,
+        Some(Progress {
+            percent: Some(40),
+            message: "four tenths".to_owned(),
+            at: None
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_heartbeat_entry_without_a_report_carries_none_beside_one_that_has_it() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    let other = AttemptRef {
+        attempt: AttemptNumber::try_from(2).expect("two is an attempt number"),
+        ..running.attempt.clone()
+    };
+    let entries = [
+        AttemptHeartbeat {
+            attempt: other.clone(),
+            progress: None,
+        },
+        AttemptHeartbeat {
+            attempt: running.attempt.clone(),
+            progress: Some(report_of(7, "")),
+        },
+    ];
+
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .heartbeat_attempts(&running.fixture.instance, &mut running.held, &entries)
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    let sent = progress_entries(&running.fixture);
+    assert_eq!(
+        sent.iter()
+            .map(|entry| (entry.attempt_ref.clone(), entry.progress.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (other, None),
+            (
+                running.attempt.clone(),
+                Some(Progress {
+                    percent: Some(7),
+                    message: String::new(),
+                    at: None
+                })
+            )
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_heartbeat_with_no_entries_reaches_no_backend() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .heartbeat_attempts(&running.fixture.instance, &mut running.held, &[])
+            .await
+            .expect("there is nothing to renew")
+    });
+
+    assert_eq!(states, Vec::new());
+    assert_eq!(running.fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_attempt_a_report_names_that_the_backend_finds_gone_is_answered_gone() {
+    let mut running = running().await;
+    running
+        .fixture
+        .backend
+        .deregister(&running.reg_id)
+        .await
+        .expect("the fake forgets the registration");
+    let ended = AttemptRef {
+        attempt: AttemptNumber::try_from(2).expect("two is an attempt number"),
+        ..running.attempt.clone()
+    };
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .heartbeat_attempts(
+                &running.fixture.instance,
+                &mut running.held,
+                &[AttemptHeartbeat {
+                    attempt: ended.clone(),
+                    progress: Some(report_of(1, "")),
+                }],
+            )
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    assert_eq!(states, vec![(ended, AttemptState::Gone)]);
 }
 
 #[tokio::test]
@@ -1100,5 +1660,587 @@ async fn a_result_the_node_could_not_record_keeps_the_capacity_its_attempt_holds
             refused: 4
         }),
         "the attempt is still in flight, so its capacity stays held"
+    );
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8(
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("a log is text")
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_registration_that_finds_the_wake_queue_full_is_answered_and_the_request_is_logged_and_dropped()
+ {
+    let fixture = fixture().await;
+    fixture.backend.take_calls();
+    let log = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.clone())
+        .with_ansi(false)
+        .finish();
+    let _installed = tracing::subscriber::set_default(subscriber);
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        for _ in 0..WAKE_QUEUE_LEN {
+            let mut held = SessionRegistrations::default();
+            sessions
+                .register(&fixture.instance, &mut held, request(&[CREATE]))
+                .await
+                .expect("the registration is accepted");
+        }
+        assert_eq!(
+            log.text(),
+            "",
+            "nothing was dropped while the queue had room"
+        );
+        let mut held = SessionRegistrations::default();
+
+        let beyond = sessions
+            .register(&fixture.instance, &mut held, request(&[LOOKUP]))
+            .await
+            .expect("the registration is accepted although its wake request is dropped");
+
+        assert_eq!(beyond.ops, vec![op(LOOKUP)]);
+        assert!(
+            log.text()
+                .contains("were not asked to be dispatched; their reaper does"),
+            "{}",
+            log.text()
+        );
+        assert_eq!(
+            sessions.serve_queued_wakes(&mut queue).await,
+            WAKE_QUEUE_LEN,
+            "the full queue holds what it held, and the request that did not fit is not in it"
+        );
+        assert!(
+            listings(&fixture)
+                .iter()
+                .all(|filter| *filter == waiting_for(CREATE)),
+            "no call of the dropped request's op was looked for"
+        );
+    });
+}
+
+#[tokio::test]
+async fn the_wake_loop_goes_on_serving_requests_after_the_first() {
+    let fixture = fixture().await;
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let (requests, queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests.clone());
+        requests
+            .0
+            .send(vec![op(CREATE)])
+            .await
+            .expect("the queue is open");
+        requests
+            .0
+            .send(vec![op(LOOKUP)])
+            .await
+            .expect("the queue is open");
+        let mut serving = std::pin::pin!(sessions.serve_wakes(queue));
+        let mut listed = Vec::new();
+
+        while listed.len() < 2 {
+            tokio::select! {
+                biased;
+                () = &mut serving => panic!("the loop ended after {} listings: a node's loop runs until it is stopped", listed.len()),
+                () = tokio::task::yield_now() => listed.extend(listings(&fixture)),
+            }
+        }
+
+        assert_eq!(listed, vec![waiting_for(CREATE), waiting_for(LOOKUP)]);
+        requests
+            .0
+            .send(vec![op(CREATE)])
+            .await
+            .expect("the queue is open");
+        while listed.len() < 3 {
+            tokio::select! {
+                biased;
+                () = &mut serving => panic!("the loop ended while it waits for a request"),
+                () = tokio::task::yield_now() => listed.extend(listings(&fixture)),
+            }
+        }
+        assert_eq!(
+            listed[2],
+            waiting_for(CREATE),
+            "a request that comes later is served too"
+        );
+    });
+}
+
+fn stopped(running: &Running) -> crate::stop_notices::StopNotice {
+    crate::stop_notices::StopNotice {
+        attempt: running.attempt.clone(),
+        reason: "CANCEL".to_owned(),
+    }
+}
+
+async fn cancel_the_call(running: &Running) {
+    running
+        .fixture
+        .backend
+        .cancel(
+            ostrel_backend::types::CallSelector::CallId(running.call_id),
+            ostrel_backend::types::CancelRequest {
+                reason: "changed my mind".to_owned(),
+                by: "orders-app".to_owned(),
+            },
+        )
+        .await
+        .expect("the cancel is carried out");
+}
+
+#[tokio::test]
+async fn a_stop_of_an_attempt_the_session_holds_is_reported_with_the_backends_reason() {
+    let mut running = running().await;
+    cancel_the_call(&running).await;
+    let notice = stopped(&running);
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(
+                &running.fixture.instance,
+                &mut running.held,
+                &notice.attempt,
+            )
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(
+        told,
+        Some((
+            running.attempt.clone(),
+            AttemptState::CancelRequested {
+                reason: "changed my mind".to_owned()
+            }
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_stop_of_an_attempt_another_session_holds_reads_nothing_and_tells_nothing() {
+    let running = running().await;
+    cancel_the_call(&running).await;
+    let mut elsewhere = SessionRegistrations::default();
+    running.fixture.backend.take_calls();
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&running.fixture.instance, &mut elsewhere, &running.attempt)
+            .await
+            .expect("an attempt that is not held is ignored")
+    });
+
+    assert_eq!(told, None);
+    assert_eq!(running.fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_stop_notice_for_an_attempt_the_backend_finds_running_tells_nothing() {
+    let mut running = running().await;
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+            )
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(told, None);
+}
+
+#[tokio::test]
+async fn a_stop_of_an_attempt_that_already_ended_tells_the_session_it_is_gone_and_frees_its_capacity()
+ {
+    let mut running = running().await;
+    let gone = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    running
+        .held
+        .claimed(&running.reg_id, [gone.clone()])
+        .expect("the Session holds the registration");
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&running.fixture.instance, &mut running.held, &gone)
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(told, Some((gone.clone(), AttemptState::Gone)));
+    assert!(!running.held.holds_attempt(&gone));
+}
+
+#[tokio::test]
+async fn a_stop_the_backend_could_not_be_asked_about_is_reported_as_its_error() {
+    let mut running = running().await;
+    cancel_the_call(&running).await;
+    running.fixture.backend.fail(FailingMethod::Call, 1);
+
+    let refused = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+            )
+            .await
+            .expect_err("the Backend refused the read")
+    });
+
+    assert!(
+        matches!(refused, BackendError::NotExecuted { .. }),
+        "{refused:?}"
+    );
+    assert!(running.held.holds_attempt(&running.attempt));
+}
+
+#[tokio::test]
+async fn a_resumed_attempt_is_told_its_stop_at_once() {
+    let running = running().await;
+    let reconnected = instance("session-2", "orders-app");
+    let mut resumed_held = SessionRegistrations::default();
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .resume(
+                &reconnected,
+                &mut resumed_held,
+                ResumeRequest {
+                    registrations: Vec::new(),
+                    in_flight: vec![running.attempt.clone()],
+                },
+            )
+            .await
+            .expect("the resume is carried out");
+    });
+    cancel_the_call(&running).await;
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&reconnected, &mut resumed_held, &running.attempt)
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(
+        told,
+        Some((
+            running.attempt.clone(),
+            AttemptState::CancelRequested {
+                reason: "changed my mind".to_owned()
+            }
+        ))
+    );
+}
+
+#[tokio::test]
+async fn an_attempt_a_heartbeat_reports_running_is_held_by_the_session_that_reports_it() {
+    let running = running().await;
+    let reconnected = instance("session-2", "orders-app");
+    let mut reporting = SessionRegistrations::default();
+
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &reconnected,
+                &mut reporting,
+                std::slice::from_ref(&running.attempt),
+            )
+            .await
+            .expect("the heartbeat is answered");
+    });
+
+    assert!(reporting.holds_attempt(&running.attempt));
+}
+
+#[tokio::test]
+async fn an_attempt_a_resume_reports_gone_is_not_held() {
+    let running = running().await;
+    let reconnected = instance("session-2", "orders-app");
+    let mut resumed_held = SessionRegistrations::default();
+    let gone = AttemptRef {
+        call_id: CallId::generate(),
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .resume(
+                &reconnected,
+                &mut resumed_held,
+                ResumeRequest {
+                    registrations: Vec::new(),
+                    in_flight: vec![gone.clone()],
+                },
+            )
+            .await
+            .expect("the resume is carried out");
+    });
+    running.fixture.backend.take_calls();
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&reconnected, &mut resumed_held, &gone)
+            .await
+            .expect("an attempt that is not held is ignored")
+    });
+
+    assert!(!resumed_held.holds_attempt(&gone));
+    assert_eq!(told, None);
+    assert_eq!(running.fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_resumed_session_is_never_told_the_stop_of_an_attempt_it_did_not_resume() {
+    let running = running().await;
+    let reconnected = instance("session-2", "orders-app");
+    let mut resumed_held = SessionRegistrations::default();
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .resume(
+                &reconnected,
+                &mut resumed_held,
+                ResumeRequest {
+                    registrations: Vec::new(),
+                    in_flight: Vec::new(),
+                },
+            )
+            .await
+            .expect("the resume is carried out");
+    });
+    cancel_the_call(&running).await;
+    running.fixture.backend.take_calls();
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(&reconnected, &mut resumed_held, &running.attempt)
+            .await
+            .expect("an attempt that is not held is ignored")
+    });
+
+    assert_eq!(told, None);
+    assert_eq!(running.fixture.backend.take_calls(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_attempt_rebound_and_claimed_by_the_same_session_ends_once() {
+    let mut running = running().await;
+
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &running.fixture.instance,
+                &mut running.held,
+                std::slice::from_ref(&running.attempt),
+            )
+            .await
+            .expect("the heartbeat is answered");
+    });
+
+    assert!(running.held.ended(&running.attempt));
+    assert!(!running.held.holds_attempt(&running.attempt));
+}
+
+#[tokio::test]
+async fn delivering_a_stop_notice_renews_no_lease_and_reports_no_heartbeat() {
+    let backend_time = backend_clock();
+    let mut running = running_on(fixture_on(Arc::clone(&backend_time)).await).await;
+    cancel_the_call(&running).await;
+    let lease_before = running
+        .fixture
+        .backend
+        .attempt_of(&running.call_id)
+        .expect("the attempt is claimed")
+        .lease_expires_at;
+    backend_time
+        .advance(Duration::from_secs(5))
+        .expect("the test clock stays in range");
+    running.fixture.backend.take_calls();
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+            )
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(
+        told,
+        Some((
+            running.attempt.clone(),
+            AttemptState::CancelRequested {
+                reason: "changed my mind".to_owned()
+            }
+        ))
+    );
+    let record = running
+        .fixture
+        .backend
+        .attempt_of(&running.call_id)
+        .expect("the attempt is claimed");
+    assert_eq!(record.lease_expires_at, lease_before);
+    assert!(
+        !running
+            .fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Progress(_))),
+        "a notice reports nothing to the Backend"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_of_an_attempt_another_session_took_over_tells_nothing() {
+    let mut running = running().await;
+    let other = instance("session-2", "orders-app");
+    let mut taking_over = SessionRegistrations::default();
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &other,
+                &mut taking_over,
+                std::slice::from_ref(&running.attempt),
+            )
+            .await
+            .expect("the heartbeat is answered");
+    });
+    cancel_the_call(&running).await;
+
+    let told = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .stopped_attempt(
+                &running.fixture.instance,
+                &mut running.held,
+                &running.attempt,
+            )
+            .await
+            .expect("the attempt is read")
+    });
+
+    assert_eq!(told, None);
+    assert_eq!(
+        running
+            .fixture
+            .backend
+            .attempt_of(&running.call_id)
+            .expect("the attempt is claimed")
+            .session_id,
+        other.session_id
+    );
+}
+
+#[tokio::test]
+async fn a_stop_notice_lost_in_a_gap_changes_only_latency_because_the_heartbeat_still_says_cancel_requested()
+ {
+    let mut running = running().await;
+    let mut notices = running
+        .fixture
+        .backend
+        .subscribe(&[ostrel_backend::types::Channel::Node(
+            running.fixture.node_id,
+        )])
+        .await
+        .expect("the fake subscribes");
+    let overflow = ostrel_backend::types::INBOX_CAPACITY + 1;
+    cancel_the_call(&running).await;
+    for _ in 0..overflow {
+        running
+            .fixture
+            .backend
+            .notify(
+                ostrel_backend::types::Channel::Node(running.fixture.node_id),
+                ostrel_backend::types::Event::CancelAttempt {
+                    attempt: AttemptRef {
+                        call_id: CallId::generate(),
+                        branch: Branch::Unicast,
+                        attempt: AttemptNumber::FIRST,
+                    },
+                    reason: "another call".to_owned(),
+                },
+            )
+            .await
+            .expect("the fake publishes");
+    }
+    let mut delivered = Vec::new();
+    while delivered.len() < ostrel_backend::types::INBOX_CAPACITY {
+        delivered.push(crate::test_support::next_event(&mut notices).await);
+    }
+
+    let states = with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .rebind_attempts(
+                &running.fixture.instance,
+                &mut running.held,
+                std::slice::from_ref(&running.attempt),
+            )
+            .await
+            .expect("the heartbeat is answered")
+    });
+
+    assert!(
+        delivered.iter().all(|event| !matches!(
+            event,
+            Some(ostrel_backend::types::Event::CancelAttempt { attempt, .. }) if *attempt == running.attempt
+        )),
+        "the notice of the cancel fell out of the bounded inbox"
+    );
+    assert_eq!(
+        states,
+        vec![(
+            running.attempt.clone(),
+            AttemptState::CancelRequested {
+                reason: "changed my mind".to_owned()
+            }
+        )]
     );
 }

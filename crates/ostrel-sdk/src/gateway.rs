@@ -84,16 +84,19 @@ impl RpcFailed {
 
 /// Whether an rpc the gateway refused with `code` is worth another attempt, which decides whether a
 /// re-attach waits and tries again or reports the refusal to the caller.
+///
+/// The gateway never answers `CANCELLED`: the client reports it for a connection that was dropped under an
+/// rpc, as a node that restarts does, so it is as worth another attempt as `UNAVAILABLE`.
 pub(crate) fn is_transient(code: Code) -> bool {
     match code {
-        Code::Unknown
+        Code::Cancelled
+        | Code::Unknown
         | Code::DeadlineExceeded
         | Code::ResourceExhausted
         | Code::Aborted
         | Code::Internal
         | Code::Unavailable => true,
         Code::Ok
-        | Code::Cancelled
         | Code::InvalidArgument
         | Code::NotFound
         | Code::AlreadyExists

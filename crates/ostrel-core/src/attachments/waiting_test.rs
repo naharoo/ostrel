@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::CallState;
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::attachments::attachment::Attachment;
@@ -32,11 +32,34 @@ fn running(pending_outcome: Option<Outcome>) -> Found {
             state: CallState::Running,
             deadline: call_deadline(),
             timeout: CALL_TIMEOUT,
-            cancel_requested: pending_outcome.is_some(),
+            cancel_requested: false,
             progress: None,
             pending_outcome,
+            pending_branches: Vec::new(),
         },
     }
+}
+
+/// A running call whose caller asked for a cancel, with the outcome it holds meanwhile.
+fn cancelled_running(pending_outcome: Option<Outcome>) -> Found {
+    let Found::InProgress { op, progress } = running(pending_outcome) else {
+        unreachable!("a running call is in progress")
+    };
+    Found::InProgress {
+        op,
+        progress: InProgress {
+            cancel_requested: true,
+            ..progress
+        },
+    }
+}
+
+/// The attachment of a party that joined the call late, whose own deadline is `after` the call's.
+fn outliving_the_call_by(after: Duration) -> Attachment {
+    Attachment::new(
+        CallId::generate(),
+        ts(NOW_MICROS + 30_000_000 + i64::try_from(after.as_micros()).expect("fits")),
+    )
 }
 
 fn op_id() -> OpId {
@@ -94,7 +117,10 @@ fn an_attachment_takes_the_outcome_its_call_already_decided() {
 
     assert_eq!(
         step,
-        Step::Decided(cancelled()),
+        Step::Decided {
+            outcome: cancelled(),
+            branches: Vec::new()
+        },
         "a party waiting on a cancelled call stops waiting for the handler to stop"
     );
 }
@@ -184,7 +210,374 @@ fn an_attachment_takes_a_decided_outcome_before_making_the_deadline_transition()
 
     assert_eq!(
         step,
-        Step::Decided(cancelled()),
+        Step::Decided {
+            outcome: cancelled(),
+            branches: Vec::new()
+        },
         "the first outcome decided for the call is the one every party gets"
+    );
+}
+
+#[test]
+fn an_attachment_takes_the_outcome_and_the_branches_a_broadcast_already_decided() {
+    let branches = vec![BranchResult {
+        group: "east".to_owned(),
+        outcome: Some(cancelled()),
+        payload: b"east".to_vec(),
+    }];
+    let found = Found::InProgress {
+        op: op_id(),
+        progress: InProgress {
+            state: CallState::Running,
+            deadline: call_deadline(),
+            timeout: CALL_TIMEOUT,
+            cancel_requested: false,
+            progress: None,
+            pending_outcome: Some(cancelled()),
+            pending_branches: branches.clone(),
+        },
+    };
+
+    let step = step(&found, &of_the_caller(), now(), POLL_INTERVAL);
+
+    assert_eq!(
+        step,
+        Step::Decided {
+            outcome: cancelled(),
+            branches
+        }
+    );
+}
+
+fn stopped_by(code: OutcomeCode, detail_code: &str) -> Outcome {
+    Outcome {
+        code: code.into(),
+        executed: Executed::Unknown.into(),
+        detail_code: detail_code.to_owned(),
+        ..Outcome::default()
+    }
+}
+
+#[test]
+fn an_attachment_keeps_waiting_for_the_attempt_a_timer_stopped() {
+    let timers = [
+        stopped_by(OutcomeCode::DeadlineExceeded, "ATTEMPT_TIMEOUT"),
+        stopped_by(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT"),
+    ];
+
+    let steps = timers.map(|timer| {
+        step(
+            &running(Some(timer)),
+            &of_the_caller(),
+            now(),
+            POLL_INTERVAL,
+        )
+    });
+
+    assert_eq!(
+        steps,
+        [
+            Step::Poll {
+                after: POLL_INTERVAL
+            },
+            Step::Poll {
+                after: POLL_INTERVAL
+            },
+        ],
+        "the handler may still answer, and its answer is the outcome of the call"
+    );
+}
+
+const DEADLINE: fn() -> Outcome = || stopped_by(OutcomeCode::DeadlineExceeded, "");
+
+fn timers_and_ends_of_other_attempts() -> [Outcome; 6] {
+    [
+        stopped_by(OutcomeCode::NoResponders, ""),
+        stopped_by(OutcomeCode::Overloaded, ""),
+        stopped_by(OutcomeCode::ResponderFailed, ""),
+        stopped_by(OutcomeCode::ResponderLost, ""),
+        stopped_by(OutcomeCode::ResponderFailed, "ATTEMPT_TIMEOUT"),
+        stopped_by(OutcomeCode::DeadlineExceeded, "PROGRESS_TIMEOUT"),
+    ]
+}
+
+#[test]
+fn a_party_whose_deadline_is_the_calls_takes_the_outcome_of_a_call_deadline_at_once() {
+    let step = step(
+        &running(Some(DEADLINE())),
+        &of_the_caller(),
+        now(),
+        POLL_INTERVAL,
+    );
+
+    assert_eq!(
+        step,
+        Step::Decided {
+            outcome: DEADLINE(),
+            branches: Vec::new()
+        }
+    );
+}
+
+#[test]
+fn a_party_whose_deadline_is_after_the_calls_keeps_waiting_through_the_deadline_stop() {
+    let attachment = outliving_the_call_by(Duration::from_secs(50));
+
+    let steps = [
+        now(),
+        call_deadline(),
+        ts(NOW_MICROS + 30_000_001),
+        ts(NOW_MICROS + 79_000_000),
+    ]
+    .map(|at| step(&running(Some(DEADLINE())), &attachment, at, POLL_INTERVAL));
+
+    assert_eq!(
+        steps,
+        [
+            Step::Poll {
+                after: POLL_INTERVAL
+            },
+            Step::Poll {
+                after: POLL_INTERVAL
+            },
+            Step::Poll {
+                after: POLL_INTERVAL
+            },
+            Step::Poll {
+                after: POLL_INTERVAL
+            },
+        ],
+        "the stopping attempt may still answer, within the party's own deadline"
+    );
+}
+
+#[test]
+fn a_party_whose_deadline_is_after_the_calls_gives_up_at_its_own_deadline_first() {
+    let attachment = outliving_the_call_by(Duration::from_secs(50));
+    let own_deadline = ts(NOW_MICROS + 80_000_000);
+
+    let steps = [
+        ts(NOW_MICROS + 79_999_999),
+        own_deadline,
+        ts(NOW_MICROS + 80_000_001),
+    ]
+    .map(|at| step(&running(Some(DEADLINE())), &attachment, at, POLL_INTERVAL));
+
+    assert_eq!(
+        steps,
+        [
+            Step::Poll {
+                after: Duration::from_micros(1)
+            },
+            Step::GaveUp,
+            Step::GaveUp
+        ]
+    );
+}
+
+#[test]
+fn a_party_whose_deadline_is_after_the_calls_takes_the_final_outcome_the_call_ends_with() {
+    let attachment = outliving_the_call_by(Duration::from_secs(50));
+    let late_ok = Outcome {
+        code: OutcomeCode::Ok.into(),
+        executed: Executed::Yes.into(),
+        ..Outcome::default()
+    };
+    let found = Found::Completed {
+        op: op_id(),
+        outcome: late_ok.clone(),
+        cancel_requested: false,
+    };
+
+    let step = step(
+        &found,
+        &attachment,
+        ts(NOW_MICROS + 31_000_000),
+        POLL_INTERVAL,
+    );
+
+    assert_eq!(step, Step::Completed(late_ok));
+}
+
+#[test]
+fn a_party_whose_deadline_is_after_the_calls_makes_the_deadline_transition_when_nothing_is_decided_yet()
+ {
+    let attachment = outliving_the_call_by(Duration::from_secs(50));
+
+    let step = step(&running(None), &attachment, call_deadline(), POLL_INTERVAL);
+
+    assert_eq!(step, Step::ReachDeadline);
+}
+
+#[test]
+fn a_party_whose_deadline_is_the_calls_is_answered_the_deadline_where_a_timer_or_another_attempts_end_is_pending()
+ {
+    for pending in timers_and_ends_of_other_attempts() {
+        let steps = [
+            ts(NOW_MICROS + 29_999_999),
+            call_deadline(),
+            ts(NOW_MICROS + 30_000_001),
+        ]
+        .map(|at| {
+            step(
+                &running(Some(pending.clone())),
+                &of_the_caller(),
+                at,
+                POLL_INTERVAL,
+            )
+        });
+
+        assert_eq!(
+            steps,
+            [
+                Step::Poll {
+                    after: Duration::from_micros(1)
+                },
+                Step::GaveUp,
+                Step::GaveUp
+            ],
+            "{pending:?}: the party waits for the handler until the deadline, and is then answered the call deadline's own outcome, not the timer's"
+        );
+    }
+}
+
+#[test]
+fn a_party_whose_deadline_is_after_the_calls_keeps_waiting_where_a_timer_or_another_attempts_end_is_pending()
+ {
+    let attachment = outliving_the_call_by(Duration::from_secs(50));
+    for pending in timers_and_ends_of_other_attempts() {
+        let steps = [now(), ts(NOW_MICROS + 30_000_001)].map(|at| {
+            step(
+                &running(Some(pending.clone())),
+                &attachment,
+                at,
+                POLL_INTERVAL,
+            )
+        });
+
+        assert_eq!(
+            steps,
+            [
+                Step::Poll {
+                    after: POLL_INTERVAL
+                },
+                Step::Poll {
+                    after: POLL_INTERVAL
+                }
+            ],
+            "{pending:?}"
+        );
+    }
+}
+
+#[test]
+fn a_party_whose_deadline_came_before_the_calls_gives_up_alone_whatever_is_pending() {
+    let early = Attachment::new(CallId::generate(), ts(NOW_MICROS + 10_000_000));
+    for pending in [
+        None,
+        Some(stopped_by(OutcomeCode::ResponderFailed, "PROGRESS_TIMEOUT")),
+    ] {
+        let step = step(
+            &running(pending.clone()),
+            &early,
+            ts(NOW_MICROS + 10_000_000),
+            POLL_INTERVAL,
+        );
+
+        assert_eq!(step, Step::GaveUp, "{pending:?}");
+    }
+}
+
+#[test]
+fn every_party_takes_the_outcome_a_cancelled_call_holds_whatever_it_is_and_whatever_its_own_deadline()
+ {
+    let parties = [
+        of_the_caller(),
+        outliving_the_call_by(Duration::from_secs(50)),
+        Attachment::new(CallId::generate(), ts(NOW_MICROS + 10_000_000)),
+    ];
+    for outcome in timers_and_ends_of_other_attempts() {
+        for party in &parties {
+            let step = step(
+                &cancelled_running(Some(outcome.clone())),
+                party,
+                now(),
+                POLL_INTERVAL,
+            );
+
+            assert_eq!(
+                step,
+                Step::Decided {
+                    outcome: outcome.clone(),
+                    branches: Vec::new()
+                },
+                "{outcome:?}, party deadline {:?}",
+                party.deadline()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_call_that_has_decided_nothing_yet_is_waited_on_like_any_other() {
+    let step = step(
+        &cancelled_running(None),
+        &of_the_caller(),
+        now(),
+        POLL_INTERVAL,
+    );
+
+    assert_eq!(
+        step,
+        Step::Poll {
+            after: POLL_INTERVAL
+        }
+    );
+}
+
+#[test]
+fn an_attachment_keeps_waiting_for_every_pending_outcome_but_a_cancel_and_the_call_deadline() {
+    for outcome in timers_and_ends_of_other_attempts() {
+        let step = step(
+            &running(Some(outcome.clone())),
+            &of_the_caller(),
+            now(),
+            POLL_INTERVAL,
+        );
+
+        assert_eq!(
+            step,
+            Step::Poll {
+                after: POLL_INTERVAL
+            },
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn an_attachment_takes_a_decided_broadcast_outcome_whatever_it_is() {
+    let decided = stopped_by(OutcomeCode::NoResponders, "");
+    let found = Found::InProgress {
+        op: op_id(),
+        progress: InProgress {
+            state: CallState::Completed,
+            deadline: call_deadline(),
+            timeout: CALL_TIMEOUT,
+            cancel_requested: false,
+            progress: None,
+            pending_outcome: Some(decided.clone()),
+            pending_branches: Vec::new(),
+        },
+    };
+
+    let step = step(&found, &of_the_caller(), now(), POLL_INTERVAL);
+
+    assert_eq!(
+        step,
+        Step::Decided {
+            outcome: decided,
+            branches: Vec::new()
+        }
     );
 }

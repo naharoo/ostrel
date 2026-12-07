@@ -9,7 +9,7 @@ use std::fmt;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
-use ostrel_backend::types::ExpiryKind;
+use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_proto::identifiers::{NodeId, OpId};
 use prometheus_client::encoding::{
     EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text,
@@ -113,6 +113,8 @@ pub struct Metrics {
     call_duration: HistogramFamily<CallOutcomeLabels>,
     attempts: Family<AttemptLabels, Counter>,
     reaper_claims: Family<KindLabels, Counter>,
+    reaper_passes: Family<KindLabels, Counter>,
+    sweeper_passes: Family<KindLabels, Counter>,
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
@@ -136,6 +138,8 @@ impl Metrics {
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
         let backend_errors = Family::default();
         let reaper_claims = Family::default();
+        let reaper_passes = Family::default();
+        let sweeper_passes = Family::default();
         let registry_invalid_ops = Gauge::default();
         let build_info = Family::<BuildLabels, Gauge>::default();
         build_info
@@ -182,6 +186,16 @@ impl Metrics {
             reaper_claims.clone(),
         );
         registry.register(
+            "ostrel_reaper_passes",
+            "Passes of the reapers of this node that are over: the claim was answered and the entries it claimed were handled",
+            reaper_passes.clone(),
+        );
+        registry.register(
+            "ostrel_sweeper_passes",
+            "Passes of the sweepers of this node that the Backend answered",
+            sweeper_passes.clone(),
+        );
+        registry.register(
             "ostrel_registry_invalid_ops",
             "Ops of the latest revisions that are invalid",
             registry_invalid_ops.clone(),
@@ -200,6 +214,8 @@ impl Metrics {
             call_duration,
             attempts,
             reaper_claims,
+            reaper_passes,
+            sweeper_passes,
             backend_requests,
             backend_errors,
             registry_invalid_ops,
@@ -239,6 +255,25 @@ impl Metrics {
                 op: ended.op.to_string(),
                 group: self.group_label.then(|| ended.group.to_string()),
                 outcome: ended.outcome.as_str_name(),
+            })
+            .inc();
+    }
+
+    /// A pass of the reaper of `kind` is over: its claim was answered and every entry it claimed was handled or
+    /// left for its claim ttl, whether or not anything was due.
+    pub fn reaper_pass_over(&self, kind: ExpiryKind) {
+        self.reaper_passes
+            .get_or_create(&KindLabels {
+                kind: expiry_kind_label(kind),
+            })
+            .inc();
+    }
+
+    /// A pass of the sweeper of `kind` was answered, whether or not anything is left to delete.
+    pub fn sweeper_pass_began(&self, kind: SweepKind) {
+        self.sweeper_passes
+            .get_or_create(&KindLabels {
+                kind: sweep_kind_label(kind),
             })
             .inc();
     }
@@ -299,7 +334,22 @@ impl Metrics {
     }
 }
 
-fn expiry_kind_label(kind: ExpiryKind) -> &'static str {
+pub fn sweep_kind_label(kind: SweepKind) -> &'static str {
+    match kind {
+        SweepKind::Calls => "calls",
+        SweepKind::Results => "results",
+        SweepKind::Dedup => "dedup",
+        SweepKind::Streams => "streams",
+        SweepKind::Registrations => "registrations",
+        SweepKind::Nodes => "nodes",
+        SweepKind::Revisions => "revisions",
+        SweepKind::Deks => "deks",
+        SweepKind::Audit => "audit",
+        SweepKind::Quotas => "quotas",
+    }
+}
+
+pub fn expiry_kind_label(kind: ExpiryKind) -> &'static str {
     match kind {
         ExpiryKind::NodeLease => "node_lease",
         ExpiryKind::Dispatch => "dispatch",

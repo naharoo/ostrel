@@ -58,7 +58,7 @@ fn state_poisoned_says_the_state_may_be_inconsistent() {
 #[test]
 fn an_unsupported_feature_is_an_internal_backend_error_that_is_not_retried() {
     let error = BackendError::from(MemoryBackendError::Unsupported {
-        feature: UnsupportedFeature::Broadcast,
+        feature: UnsupportedFeature::Streams,
     });
 
     let BackendError::Internal { source } = &error else {
@@ -67,7 +67,7 @@ fn an_unsupported_feature_is_an_internal_backend_error_that_is_not_retried() {
     assert_eq!(
         source.downcast_ref::<MemoryBackendError>(),
         Some(&MemoryBackendError::Unsupported {
-            feature: UnsupportedFeature::Broadcast
+            feature: UnsupportedFeature::Streams
         })
     );
     assert!(!error.is_retryable());
@@ -76,12 +76,6 @@ fn an_unsupported_feature_is_an_internal_backend_error_that_is_not_retried() {
 #[test]
 fn unsupported_names_the_feature() {
     let named = [
-        (UnsupportedFeature::Broadcast, "Broadcast dispatch"),
-        (UnsupportedFeature::Retries, "retries and redelivery"),
-        (
-            UnsupportedFeature::Waiting,
-            "waiting for a live registration",
-        ),
         (UnsupportedFeature::Streams, "streams"),
         (UnsupportedFeature::RevisionRetention, "revision retention"),
     ];

@@ -62,7 +62,7 @@ end
 
 -- The registration this claim is for, and how many attempts of each op already run in its group, counted when a
 -- limit first asks and kept up to date as this claim starts attempts.
-local registration = redis.call('HMGET', keys.reg(reg_id), 'session', 'expires_at', 'group', 'ops', 'labels')
+local registration = redis.call('HMGET', keys.reg(reg_id), 'session', 'expires_at', 'group', 'ops', 'labels', 'client')
 local claimer_group = registration[3]
 local running = {}
 
@@ -148,7 +148,7 @@ local function start_attempt(head, group, labels)
   redis.call('DEL', keys.inv(head.inv_id))
   redis.call('ZREM', keys.expiry('Queue'), id)
   local timers = redis.call('HMGET', call, 'attempt_timeout', 'progress_interval')
-  local attempt = cjson.encode({group = group, reg_id = reg_id, session = session, node = node_id, labels = labels,
+  local attempt = cjson.encode({group = group, reg_id = reg_id, client = registration[6] or '', session = session, node = node_id, labels = labels,
     claimed_at = digits(now), lease_expires_at = digits(lease_expires_at)})
   redis.call('HSET', call, 'state', 'RUNNING', branch_field(head.branch, 'state'), 'RUNNING',
     attempt_field(head.branch, head.attempt), attempt)

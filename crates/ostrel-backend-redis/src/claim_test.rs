@@ -4,7 +4,7 @@ use bytes::Bytes;
 use ostrel_backend::types::{ClaimId, RevisionNumber, SessionId};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
-use ostrel_proto::ostrel::internal::v1::CallRecordInit;
+use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use prost::Message as _;
 
 use super::*;
@@ -153,8 +153,79 @@ fn a_claimed_invocation_carries_its_call_and_the_claims_lease() {
                 baggage: String::new(),
             },
             lease_expires_at: ts(31_000),
+            tenant: call.record.tenant,
+            declared_errors: Vec::new(),
+            progress_interval: None,
+            attempt_deadline: None,
         }]
     );
+}
+
+fn claimed_with_lease_ending_at(rows: Vec<Value>, micros: i64) -> Value {
+    Value::Array(vec![
+        text("claimed"),
+        Value::Int(micros),
+        Value::Array(rows),
+    ])
+}
+
+fn with_policy(adjust: impl FnOnce(&mut PolicySnapshot)) -> CallRecordInit {
+    let mut record = sample_call().record;
+    adjust(record.policy.get_or_insert_with(PolicySnapshot::default));
+    record
+}
+
+#[test]
+fn a_claimed_invocation_carries_the_declared_errors_and_the_progress_interval_of_its_policy() {
+    let record = with_policy(|policy| {
+        policy.errors = vec![
+            "acme.orders.v1.OutOfStock".to_owned(),
+            "acme.orders.v1.Gone".to_owned(),
+        ];
+        policy.progress_interval_ms = Some(10_000);
+    });
+
+    let claimed = invocations(claimed(vec![claimed_row(&record, 1)])).unwrap();
+
+    assert_eq!(
+        (
+            claimed[0].declared_errors.clone(),
+            claimed[0].progress_interval
+        ),
+        (
+            vec![
+                "acme.orders.v1.OutOfStock".to_owned(),
+                "acme.orders.v1.Gone".to_owned()
+            ],
+            Some(Duration::from_secs(10))
+        )
+    );
+}
+
+#[test]
+fn the_deadline_of_a_claimed_attempt_is_the_claim_plus_the_attempt_timeout() {
+    let record = with_policy(|policy| policy.attempt_timeout_ms = Some(20_000));
+
+    let claimed = invocations(claimed_with_lease_ending_at(
+        vec![claimed_row(&record, 1)],
+        31_000_000,
+    ))
+    .unwrap();
+
+    assert_eq!(claimed[0].attempt_deadline, Some(ts(21_000_000)));
+}
+
+#[test]
+fn a_claimed_attempt_of_a_call_without_an_attempt_timeout_has_no_deadline() {
+    let record = with_policy(|policy| policy.attempt_timeout_ms = None);
+
+    let claimed = invocations(claimed_with_lease_ending_at(
+        vec![claimed_row(&record, 1)],
+        31_000_000,
+    ))
+    .unwrap();
+
+    assert_eq!(claimed[0].attempt_deadline, None);
 }
 
 #[test]

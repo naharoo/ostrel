@@ -1,15 +1,16 @@
 use std::time::Duration;
 
-use ostrel_core::admission::AdmittedCall;
-use ostrel_core::attachments::Attachment;
-use ostrel_core::dispatch::GroupSelection;
+use ostrel_core::admission::{AdmittedCall, GroupLimits};
+use ostrel_core::attachments::{Attachment, Finished};
+use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, OutcomeCode};
 
 use super::*;
 
 fn admitted() -> AdmittedCall {
     AdmittedCall {
+        plan: DispatchPlan::Unicast,
         call_id: CallId::generate(),
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
         revision: 7,
@@ -18,9 +19,11 @@ fn admitted() -> AdmittedCall {
         effective_timeout: Duration::from_secs(30),
         effective_wait_for_responder: Duration::ZERO,
         effective_max_attempts: 1,
+        effective_attempt_timeout: None,
         attached: false,
         deprecated: true,
         selection: GroupSelection::Any,
+        group_limits: GroupLimits::default(),
     }
 }
 
@@ -68,6 +71,7 @@ fn accepted_carries_what_the_admission_decided() {
 #[test]
 fn accepted_says_when_a_call_joined_an_existing_one() {
     let joined = AdmittedCall {
+        plan: DispatchPlan::Unicast,
         attached: true,
         ..admitted()
     };
@@ -162,6 +166,32 @@ fn a_final_frame_of_a_call_without_a_response_carries_no_payload() {
             payload: Vec::new(),
             branches: Vec::new(),
         }))
+    );
+}
+
+#[test]
+fn a_final_frame_of_a_finished_call_carries_its_outcome_response_and_branches() {
+    let branches = vec![BranchResult {
+        group: "east".to_owned(),
+        outcome: Some(outcome()),
+        payload: b"east".to_vec(),
+    }];
+
+    let frame = finished_frame(Finished {
+        outcome: outcome(),
+        response: b"the response".to_vec().into(),
+        branches: branches.clone(),
+    });
+
+    assert_eq!(
+        frame,
+        InvokeServerFrame {
+            frame: Some(Frame::Final(Final {
+                outcome: Some(outcome()),
+                payload: b"the response".to_vec(),
+                branches,
+            }))
+        }
     );
 }
 

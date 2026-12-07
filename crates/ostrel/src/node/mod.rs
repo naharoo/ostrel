@@ -36,8 +36,9 @@ use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
-use ostrel_core::responders::ResponderSessions;
+use ostrel_core::responders::{ResponderSessions, wake_channel};
 use ostrel_core::sdk_support::SupportWindow;
+use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::Drain;
@@ -249,28 +250,33 @@ async fn run(
         node_id,
         kind: opened.kind,
         stop: switch.stopper(),
+        metrics: Arc::clone(&metrics),
     });
     tokio::pin!(loops);
     let mut housekeeping = Housekeeping::new(switch, loops);
 
     let streams = Drain::new();
-    let mut ports = Switch::new();
+    readiness.satisfy(ReadinessCheck::TasksRunning);
+    let mut ports = Switch::watched_by(Arc::clone(&readiness));
     let mut ops = Switch::new();
 
     start.announce()?;
     let ops_listener = start.bind(Port::Ops, &config.ops.bind).await?;
     let stop = ops.signal();
-    ops.run(serving(
-        ops_listener,
-        ops_port::router(
-            Arc::clone(&readiness),
-            ops_port::Scrape {
-                metrics: Arc::clone(&metrics),
-                invalid_ops: Arc::new(|| latest.invalid_op_count()),
-            },
+    ops.run(
+        "the ops port",
+        serving(
+            ops_listener,
+            ops_port::router(
+                Arc::clone(&readiness),
+                ops_port::Scrape {
+                    metrics: Arc::clone(&metrics),
+                    invalid_ops: Arc::new(|| latest.invalid_op_count()),
+                },
+            ),
+            stop,
         ),
-        stop,
-    ));
+    );
 
     if let (Some(_client), Some(control_auth)) = (client.as_ref(), start.control(checked.control)) {
         let pipeline: &'static ContractPipeline = Box::leak(Box::new(ContractPipeline::new(
@@ -279,19 +285,22 @@ async fn run(
         )?));
         let control_listener = start.bind(Port::Control, &config.control.bind).await?;
         let stop = ports.signal();
-        ports.run(serving(
-            control_listener,
-            control_port::admin_api(
-                control_port::ContractParts {
-                    pipeline,
-                    backend,
-                    latest,
-                },
-                Arc::new(control_auth),
-                wall_clock(),
+        ports.run(
+            "the control port",
+            serving(
+                control_listener,
+                control_port::admin_api(
+                    control_port::ContractParts {
+                        pipeline,
+                        backend,
+                        latest,
+                    },
+                    Arc::new(control_auth),
+                    wall_clock(),
+                ),
+                stop,
             ),
-            stop,
-        ));
+        );
     } else {
         tracing::warn!(
             "the control port is not served: `auth.control` configures no control auth to protect it"
@@ -322,8 +331,9 @@ async fn run(
         let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
             Cancellations::new(backend, CallAuthz::new(latest, cel, authz_defaults)),
         ));
-        let sessions: &'static ResponderSessions<'static> =
-            Box::leak(Box::new(ResponderSessions::new(
+        let (wake_requests, wake_queue) = wake_channel();
+        let sessions: &'static ResponderSessions<'static> = Box::leak(Box::new(
+            ResponderSessions::new(
                 backend,
                 latest,
                 Arc::new(policy),
@@ -332,9 +342,29 @@ async fn run(
                 authz_defaults,
                 &config.responders,
                 &config.caps,
-                &config.quotas,
                 node_id,
-            )));
+            )
+            .waking_waiting_calls(&config.housekeeping, wake_requests),
+        ));
+        let waking = ports.signal();
+        ports.run("the wake loop", async move {
+            tokio::select! {
+                () = sessions.serve_wakes(wake_queue) => {}
+                () = waking => {}
+            }
+        });
+        let stops = StopNotices::new();
+        if backend.capabilities().notifications {
+            let following = stops.clone();
+            let retry_after = config.housekeeping.poll_interval.as_duration();
+            let stop = ports.signal();
+            ports.run("the stop notice follower", async move {
+                tokio::select! {
+                    () = follow_stops(backend, node_id, &following, retry_after) => {}
+                    () = stop => {}
+                }
+            });
+        }
         let calls = use_cases::call_use_cases(use_cases::CallParts {
             admission,
             attachments,
@@ -359,13 +389,17 @@ async fn run(
                 node_id,
                 keepalive_interval: config.housekeeping.invoke_keepalive_interval.as_duration(),
                 claim_interval: config.housekeeping.poll_interval.as_duration(),
+                stops: stops.clone(),
             };
             let stop = ports.signal();
-            ports.run(serving(
-                bound_listener,
-                data_listener(listener, service, client, config.auth.client.as_ref()),
-                stop,
-            ));
+            ports.run(
+                "a data listener",
+                serving(
+                    bound_listener,
+                    data_listener(listener, service, client, config.auth.client.as_ref()),
+                    stop,
+                ),
+            );
         }
     }
 
@@ -399,6 +433,7 @@ struct Loops<'a> {
     node_id: NodeId,
     kind: BackendKind,
     stop: Stopper,
+    metrics: Arc<Metrics>,
 }
 
 /// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
@@ -418,30 +453,40 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         node_id,
         kind,
         stop,
+        metrics,
     } = loops;
     let reapers = Reapers::new(
         backend,
         Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
-    );
+    )
+    .measured_by(metrics);
     let sweepers = Sweepers::new(backend, &config.housekeeping, IntervalJitter::UNIFORM);
     let [
         node_lease,
         dispatch,
+        wait,
         attempt_lease,
+        attempt_timeout,
+        progress,
         stop_grace,
         queue,
         call_deadline,
+        retry_due,
     ] = Reapers::KINDS;
     let reaping = async {
         tokio::join!(
             reapers.run_until(node_lease, stop.clone().signal()),
             reapers.run_until(dispatch, stop.clone().signal()),
+            reapers.run_until(wait, stop.clone().signal()),
             reapers.run_until(attempt_lease, stop.clone().signal()),
+            reapers.run_until(attempt_timeout, stop.clone().signal()),
+            reapers.run_until(progress, stop.clone().signal()),
             reapers.run_until(stop_grace, stop.clone().signal()),
             reapers.run_until(queue, stop.clone().signal()),
             reapers.run_until(call_deadline, stop.clone().signal()),
+            reapers.run_until(retry_due, stop.clone().signal()),
         );
     };
     tokio::join!(

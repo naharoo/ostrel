@@ -26,6 +26,7 @@ use crate::test_support::{
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const PINNED: &str = "acme.orders.v1.Orders/Pinned";
+const ORDERED: &str = "acme.orders.v1.Orders/Ordered";
 
 /// A node whose call waits in the queue of `eu`, unclaimed.
 struct Fixture {
@@ -42,6 +43,7 @@ fn group(name: &str, live_registrations: u32, advertised_credits: u64) -> GroupI
         group: name.parse().expect("the test group name is valid"),
         live_registrations,
         advertised_credits,
+        running_attempts: 0,
     }
 }
 
@@ -61,7 +63,8 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
         .expect("the fake Backend answers its time");
     let cel = cel_compiler();
     let node_id = NodeId::generate();
-    let admitted = AdmissionPipeline::new(
+    backend.fail(FailingMethod::Members, 1);
+    let pipeline = AdmissionPipeline::new(
         &backend,
         &latest,
         &clock,
@@ -71,8 +74,8 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
         &config().housekeeping,
         &[],
         node_id,
-    )
-    .admit(AdmissionRequest {
+    );
+    let admitted = Box::pin(pipeline.admit(AdmissionRequest {
         op: op.to_owned(),
         listener: listener("internal"),
         client_token: Some(access_token(
@@ -86,7 +89,7 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
         options: CallOptions::default(),
         node_id,
         trace: TraceContext::default(),
-    })
+    }))
     .await
     .expect("the test call is admitted");
     backend.set_members(&admitted.op, vec![group(group_name, 2, 4)]);
@@ -206,6 +209,127 @@ async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
             FakeCall::Resolve(expiry(fixture.call_id, OutcomeCode::NoResponders)),
         ]
     );
+}
+
+async fn expired_with(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueExpiry {
+    fixture.backend.set_members(&fixture.op, members);
+    expire_unclaimed(&fixture.backend, &fixture.entry, &fixture.attempt)
+        .await
+        .expect("the queue expiry ends the attempt")
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_is_classified_against_the_group_it_waits_in_for_a_call_that_may_go_to_any_group()
+ {
+    for (members, outcome, why) in [
+        (
+            vec![group("eu", 0, 0), group("us", 3, 9)],
+            PreClaimOutcome::NoResponders,
+            "eu lost its registrations while us, which can never take the invocation, has some",
+        ),
+        (
+            vec![group("eu", 2, 4), group("us", 0, 0)],
+            PreClaimOutcome::Overloaded,
+            "eu has registrations that did not take it, whatever the others have",
+        ),
+        (
+            vec![group("eu", 2, 0), group("us", 3, 9)],
+            PreClaimOutcome::Overloaded,
+            "eu has registrations that did not take it, and so do the others",
+        ),
+        (
+            vec![group("eu", 0, 0), group("us", 0, 0)],
+            PreClaimOutcome::NoResponders,
+            "no group has a registration",
+        ),
+    ] {
+        let fixture = queued_in(CREATE, "eu").await;
+
+        let expired = expired_with(&fixture, members).await;
+
+        assert_eq!(expired, QueueExpiry::Ended(outcome), "{why}");
+    }
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_is_classified_against_the_group_it_waits_in_for_a_call_that_prefers_groups()
+ {
+    for (members, outcome, why) in [
+        (
+            vec![group("eu", 0, 0), group("us", 2, 0), group("ap", 3, 9)],
+            PreClaimOutcome::NoResponders,
+            "us, which the call prefers but the invocation does not wait in, and ap, which it does not prefer, cannot take it",
+        ),
+        (
+            vec![group("eu", 0, 0), group("us", 0, 0), group("ap", 3, 9)],
+            PreClaimOutcome::NoResponders,
+            "a group outside the list has registrations, which can never claim the invocation",
+        ),
+        (
+            vec![group("eu", 1, 0), group("us", 0, 0), group("ap", 3, 9)],
+            PreClaimOutcome::Overloaded,
+            "the group it waits in has registrations that did not take it",
+        ),
+    ] {
+        let fixture = queued_in(ORDERED, "eu").await;
+
+        let expired = expired_with(&fixture, members).await;
+
+        assert_eq!(expired, QueueExpiry::Ended(outcome), "{why}");
+    }
+}
+
+/// The record of the fixture's call as it reads for an invocation of the unassigned queue, which waits in no
+/// group's queue.
+async fn in_the_unassigned_queue(fixture: &Fixture) {
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the call has a record");
+    for branch in &mut record.branches {
+        branch.queued_group = None;
+    }
+    fixture.backend.set_record(fixture.call_id, record);
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_of_the_unassigned_queue_is_classified_against_the_groups_that_may_claim_it()
+ {
+    for (op, members, outcome, why) in [
+        (
+            CREATE,
+            vec![group("eu", 0, 0), group("us", 2, 9)],
+            PreClaimOutcome::Overloaded,
+            "any group may claim an invocation of a call that goes to any group",
+        ),
+        (
+            CREATE,
+            vec![group("eu", 0, 0), group("us", 0, 0)],
+            PreClaimOutcome::NoResponders,
+            "no group has a registration",
+        ),
+        (
+            ORDERED,
+            vec![group("eu", 0, 0), group("us", 2, 0), group("ap", 3, 9)],
+            PreClaimOutcome::Overloaded,
+            "a group the call prefers has registrations",
+        ),
+        (
+            ORDERED,
+            vec![group("eu", 0, 0), group("us", 0, 0), group("ap", 3, 9)],
+            PreClaimOutcome::NoResponders,
+            "only a group outside the list has registrations, which cannot claim it",
+        ),
+    ] {
+        let fixture = queued_in(op, "eu").await;
+        in_the_unassigned_queue(&fixture).await;
+
+        let expired = expired_with(&fixture, members).await;
+
+        assert_eq!(expired, QueueExpiry::Ended(outcome), "{why}");
+    }
 }
 
 #[tokio::test]
@@ -398,5 +522,75 @@ async fn a_queue_expiry_of_a_record_whose_op_is_not_an_op_id_is_refused() {
                     && *error == OpIdError::MissingMethodSeparator
         ),
         "{refused:?}"
+    );
+}
+
+fn long_call() -> crate::test_support::CallSettings {
+    crate::test_support::CallSettings {
+        timeout: Duration::from_secs(120),
+        ..crate::test_support::CallSettings::default()
+    }
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_the_policy_retries_sends_its_call_to_backoff() {
+    use crate::test_support::{CallFixture, retrying};
+    use ostrel_proto::ostrel::RetryOn;
+
+    let fixture = CallFixture::queued_with(long_call(), retrying(2, &[RetryOn::Overloaded])).await;
+    fixture
+        .backend
+        .set_members(&crate::test_support::op(CREATE), vec![group("eu", 2, 4)]);
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::Queue)
+        .expect("a queued invocation has a Queue entry");
+    let now = fixture.clock.now();
+
+    let expired = expire_unclaimed(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the expiry is handled");
+
+    assert_eq!(expired, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
+    assert!(
+        fixture
+            .backend
+            .take_calls()
+            .contains(&FakeCall::Resolve(Resolve {
+                reason: ResolveReason::QueueExpired {
+                    outcome: PreClaimOutcome::Overloaded.outcome(),
+                },
+                target: ResolveTarget::Attempt(fixture.attempt.clone()),
+                next: Next::RetryAt(
+                    Ts::try_from(now.unix_micros() + 1_000_000).expect("the test instant is valid")
+                ),
+            }))
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Backoff)
+    );
+}
+
+#[tokio::test]
+async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
+    use crate::test_support::{CallFixture, retrying};
+    use ostrel_proto::ostrel::RetryOn;
+
+    let fixture = CallFixture::queued_with(long_call(), retrying(2, &[RetryOn::Throttled])).await;
+    fixture
+        .backend
+        .set_members(&crate::test_support::op(CREATE), Vec::new());
+    let (entry, _) = fixture
+        .attempt_entry(ExpiryKind::Queue)
+        .expect("a queued invocation has a Queue entry");
+
+    let expired = expire_unclaimed(&fixture.backend, &entry, &fixture.attempt)
+        .await
+        .expect("the expiry is handled");
+
+    assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::NoResponders));
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Completed)
     );
 }

@@ -3,13 +3,16 @@
 use std::time::Duration;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
-use ostrel_e2e::node_config::Timing;
+use ostrel_e2e::config_options::ConfigOptions;
+use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
+use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
 
 use crate::support::{
-    Test, accepted, cluster_serving_contracts, cluster_with, invoice_of, issue_call, options,
+    Test, accepted, cluster_serving_contracts, cluster_with, create_call, invoice_of, issue_call,
+    options, outcome_of, recorded, triple,
 };
 
 /// Shorter than the time a node waits for the answer of one Backend command.
@@ -53,6 +56,13 @@ fn short_lease() -> ClusterOptions {
         timing: Timing {
             lease_ttl: Duration::from_secs(6),
             ..Timing::default()
+        },
+        extra: Extra {
+            options: ConfigOptions {
+                op_timeout: Some(LONG_CALL_TIMEOUT),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
         },
         ..options(3)
     }
@@ -122,5 +132,86 @@ async fn a_redis_that_stops_answering_for_longer_than_a_lease_takes_every_nodes_
     assert_eq!(alive_while_paused, Some(200));
     assert_eq!(invoice_of(served)?, invoice_number("after-the-outage"));
     assert_eq!(responder.count("started after-the-outage"), 1);
+    Ok(())
+}
+
+/// How long a claim of a reaper hides the entry it claimed from every other reaper. A claim that a node sent
+/// into the outage and gave up on is applied by the Backend once it answers again, and hides the entries that
+/// were due by then although no node holds them.
+const REAPER_CLAIM_HOLD: Duration = Duration::from_secs(30);
+
+/// Pauses Redis until every node is not ready, keeps it paused for four leases and lets it answer again.
+async fn outage_longer_than_a_lease(cluster: &Cluster) -> Test {
+    let lease_ttl = cluster.timing().lease_ttl;
+    cluster.redis.pause().await?;
+    until_every_node_is(cluster, false).await?;
+    tokio::time::sleep(lease_ttl * 4).await;
+    cluster.redis.unpause().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_at_most_once_call_whose_responder_lives_through_an_outage_longer_than_a_lease_ends_responder_lost_once_the_reapers_run_again()
+-> Test {
+    let cluster = cluster_with(short_lease()).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("o-outage-amo");
+    let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    outage_longer_than_a_lease(&cluster).await?;
+    let call_id = handle.call_id();
+    let ended = until("the call ended", REAPER_CLAIM_HOLD + GRACE * 2, || async {
+        let status = recorded(&cluster, 1, call_id).await.ok()?;
+        status.outcome.is_some().then_some(status)
+    })
+    .await;
+    responder.release("held").await?;
+    let status = ended?;
+
+    assert_eq!(
+        triple(outcome_of(&status)?),
+        (WireCode::ResponderLost, WireExecuted::Unknown, "")
+    );
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_at_least_once_call_whose_responder_lives_through_an_outage_longer_than_a_lease_is_redelivered_once_the_reapers_run_again_and_ends_ok_with_two_attempts()
+-> Test {
+    let cluster = cluster_with(short_lease()).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("o-outage-alo");
+    let handle = accepted(&caller, create_call(&order, LONG_CALL_TIMEOUT)?).await?;
+    let started = format!("started {order}");
+    responder
+        .event("the first attempt starting", &started, GRACE)
+        .await?;
+
+    outage_longer_than_a_lease(&cluster).await?;
+    until(
+        "the redelivered attempt starting",
+        REAPER_CLAIM_HOLD + GRACE * 2,
+        || async { (responder.count(&started) == 2).then_some(()) },
+    )
+    .await?;
+    responder.release("held").await?;
+    let call_id = handle.call_id();
+    let ended = until("the call ended", GRACE * 2, || async {
+        let status = recorded(&cluster, 1, call_id).await.ok()?;
+        status.outcome.is_some().then_some(status)
+    })
+    .await?;
+
+    let outcome = outcome_of(&ended)?;
+    assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(outcome.attempts, 2);
     Ok(())
 }

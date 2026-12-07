@@ -101,7 +101,6 @@ fn accept_with(
     caps: &CapsConfig,
     responders: &RespondersConfig,
 ) -> Result<AcceptedRegistration, RegisterRefused> {
-    let cluster = config();
     let cel = cel_compiler();
     let policy = cluster_policy();
     accept_registration(
@@ -115,7 +114,6 @@ fn accept_with(
             authz_defaults: &crate::test_support::authz_defaults(),
             responders,
             caps,
-            cluster_quotas: &cluster.quotas,
         },
         SystemTime::UNIX_EPOCH,
     )
@@ -428,6 +426,22 @@ async fn an_op_the_latest_revision_does_not_have_is_refused_as_incompatible() {
 }
 
 #[tokio::test]
+async fn an_op_that_waits_for_a_responder_is_served() {
+    let fixture = fixture().await;
+    let held = SessionRegistrations::default();
+
+    let accepted = accept(
+        &fixture,
+        &request(&[PATIENT]),
+        &responder("orders-app"),
+        &held,
+    )
+    .expect("an op that waits for a responder is served");
+
+    assert_eq!(accepted.ops, vec![op(PATIENT)]);
+}
+
+#[tokio::test]
 async fn an_invalid_op_is_refused_as_policy_invalid() {
     let fixture = fixture().await;
     let held = SessionRegistrations::default();
@@ -456,20 +470,6 @@ async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
         &held,
     )
     .expect_err("a server-stream op is not served yet");
-    let waiting = accept(
-        &fixture,
-        &request(&[PATIENT]),
-        &responder("orders-app"),
-        &held,
-    )
-    .expect_err("an op that waits for a responder is not served yet");
-    let reporting = accept(
-        &fixture,
-        &request(&[REPORTING]),
-        &responder("orders-app"),
-        &held,
-    )
-    .expect_err("an op that asks its handlers for progress is not served yet");
 
     assert_eq!(
         streaming,
@@ -479,27 +479,22 @@ async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
         }
     );
     assert_eq!(streaming.reason(), RejectReason::Unsupported);
-    assert_eq!(
-        waiting,
-        RegisterRefused::NotYetSupported {
-            op: op(PATIENT),
-            feature: UnsupportedFeature::WaitForResponder,
-        }
-    );
-    assert_eq!(
-        reporting,
-        RegisterRefused::NotYetSupported {
-            op: op(REPORTING),
-            feature: UnsupportedFeature::ProgressRequirement,
-        }
-    );
-    assert_eq!(reporting.reason(), RejectReason::Unsupported);
-    assert_eq!(
-        reporting.violations(),
-        vec![format!(
-            "{REPORTING}: progress requirements are not supported yet"
-        )]
-    );
+}
+
+#[tokio::test]
+async fn an_op_that_asks_for_progress_is_served() {
+    let fixture = fixture().await;
+    let held = SessionRegistrations::default();
+
+    let accepted = accept(
+        &fixture,
+        &request(&[REPORTING]),
+        &responder("orders-app"),
+        &held,
+    )
+    .expect("an op that asks its handlers for progress is served");
+
+    assert_eq!(accepted.ops, vec![op(REPORTING)]);
 }
 
 #[tokio::test]
@@ -527,6 +522,21 @@ async fn an_op_the_responder_may_not_serve_refuses_the_whole_registration() {
         refused.violations(),
         vec![format!("{GUARDED}: permission denied")],
         "the detail never says which rule failed"
+    );
+}
+
+#[test]
+fn a_reg_id_another_client_holds_is_refused_as_a_permission_denied_that_says_why() {
+    let reg_id = RegId::generate();
+
+    let refused = RegisterRefused::RegIdTaken { reg_id };
+
+    assert_eq!(refused.reason(), RejectReason::PermissionDenied);
+    assert_eq!(
+        refused.violations(),
+        vec![format!(
+            "registration {reg_id} is live and belongs to another client or defines another group or other ops, and only its owner re-binds it as it was defined"
+        )]
     );
 }
 

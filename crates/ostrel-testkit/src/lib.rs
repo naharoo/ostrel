@@ -1,6 +1,7 @@
 //! Test utilities shared across the workspace.
 
 pub mod billing_contract;
+pub mod broadcast_contract;
 pub mod call_log;
 pub mod drive;
 pub mod example_contract;

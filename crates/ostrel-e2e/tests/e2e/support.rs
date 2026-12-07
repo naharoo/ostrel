@@ -4,16 +4,18 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::metrics;
-use ostrel_e2e::node_config::Timing;
+use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawStream, call_header};
 use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::wait::GRACE;
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::Jitter;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachClientFrame, AttachHeader, CallStatus, CancelCall, Executed as WireExecuted, Final,
-    GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome, OutcomeCode as WireCode,
+    Accepted, AttachClientFrame, AttachHeader, CallStatus, CancelCall, Executed as WireExecuted,
+    Final, GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome, OutcomeCode as WireCode,
     attach_client_frame, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_sdk::{Attachment, Call, CallHandle, CallTimeout, Client, Completion, Failure};
@@ -78,6 +80,51 @@ pub(crate) async fn cluster_serving_shipping_with(
         .await?;
     assert_eq!(pushed.status, 200, "{:?}", pushed.body);
     Ok(cluster)
+}
+
+/// A cluster started as `options` say, with the broadcast contract pushed too, on every node.
+pub(crate) async fn cluster_serving_broadcast_with(
+    options: ClusterOptions,
+) -> Result<Cluster, Box<dyn Error>> {
+    let cluster = cluster_with(options).await?;
+    let pushed = cluster
+        .push_everywhere(
+            0,
+            ostrel_testkit::broadcast_contract::PACKAGE,
+            ostrel_testkit::broadcast_contract::DESCRIPTOR_SET,
+        )
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    Ok(cluster)
+}
+
+/// Waits until the Backend lists every one of `groups` among the members of `op`, which a Broadcast reads once
+/// when it is dispatched and cannot tell from a group that serves nothing.
+pub(crate) async fn until_groups_serve(
+    cluster: &Cluster,
+    op: &str,
+    groups: &[&str],
+) -> Result<(), Box<dyn Error>> {
+    let mut wanted: Vec<String> = groups.iter().map(|group| (*group).to_owned()).collect();
+    wanted.sort();
+    let seen = std::sync::Mutex::new(String::new());
+    let registered = ostrel_e2e::wait::until("the groups registering", GRACE, || async {
+        let listed = cluster.redis.registered_groups(op).await;
+        if let Ok(mut last) = seen.lock() {
+            *last = format!("{listed:?}");
+        }
+        (listed.ok()? == wanted).then_some(())
+    })
+    .await;
+    if let Err(stalled) = registered {
+        let last = seen
+            .lock()
+            .map_or_else(|_poisoned| String::new(), |last| last.clone());
+        return Err(
+            format!("{stalled}; the Backend lists {last}, and {wanted:?} was wanted").into(),
+        );
+    }
+    Ok(())
 }
 
 /// An `Orders/Move` call that behaves as `behaviour` says.
@@ -270,6 +317,20 @@ pub(crate) fn issue_header_frame(order_id: &str) -> InvokeClientFrame {
     }
 }
 
+/// The header frame of an `Orders/Create` call for `order_id` that may run for as long as any call can.
+pub(crate) fn create_header_frame(order_id: &str) -> InvokeClientFrame {
+    let request = example_contract::pb::CreateOrderRequest {
+        order_id: order_id.to_owned(),
+        sku: "A-1".to_owned(),
+        quantity: 1,
+    };
+    let mut header = call_header(Orders::CREATE, request.encode_to_vec());
+    header.timeout = prost_types::Duration::try_from(LONGEST_CALL).ok();
+    InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Header(header)),
+    }
+}
+
 /// A `Cancel` frame of the caller's own stream.
 pub(crate) fn cancel_frame(reason: &str) -> InvokeClientFrame {
     InvokeClientFrame {
@@ -288,6 +349,19 @@ pub(crate) async fn accepted_call_id<Out>(
             Some(invoke_server_frame::Frame::Accepted(accepted)) => {
                 return Ok(accepted.call_id.parse()?);
             }
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => return Err(format!("the stream answered {other:?} before Accepted").into()),
+        }
+    }
+}
+
+/// The `Accepted` frame the node writes next, skipping the keepalives before it.
+pub(crate) async fn accepted_frame<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<Accepted, Box<dyn Error>> {
+    loop {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Accepted(accepted)) => return Ok(accepted),
             Some(invoke_server_frame::Frame::Keepalive(_)) => {}
             other => return Err(format!("the stream answered {other:?} before Accepted").into()),
         }
@@ -343,4 +417,67 @@ pub(crate) async fn per_node(
         ));
     }
     Ok(values)
+}
+
+/// The first backoff of the retries of a [`retrying`] cluster: with equal jitter, the first retry waits at
+/// least half of it and at most all of it. The nodes read the manual clock as an offset on their own time, which
+/// flows while a scenario runs, so a backoff is minutes: the seconds a scenario takes cannot cross its bounds.
+pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
+/// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
+pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
+/// The longest call of a [`retrying`] cluster.
+pub(crate) const LONGEST_CALL: Duration = Duration::from_hours(1);
+
+/// The retry the nodes of a [`retrying`] cluster apply: four attempts, a backoff of ten minutes doubling up to
+/// half an hour with equal jitter, one redelivery, and a retry that prefers another responder.
+pub(crate) fn retry_policy() -> RetrySpec {
+    RetrySpec {
+        max_attempts: 4,
+        initial: FIRST_BACKOFF,
+        multiplier: 2,
+        max: Duration::from_mins(30),
+        jitter: Jitter::Equal,
+        max_redeliveries: Some(1),
+        prefer_different_responder: Some(true),
+    }
+}
+
+/// A cluster on a manual clock whose ops retry as `retry` says. `Orders/Create` retries on `NO_RESPONDERS`,
+/// `RESPONDER_LOST` and `RESPONDER_FAILED`, as its contract says; the ops of the other contracts retry on
+/// nothing.
+pub(crate) fn retrying(nodes: usize, retry: RetrySpec) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                op_timeout: Some(LONGEST_CALL),
+                retry: Some(retry),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        timing: Timing {
+            lease_ttl: LEASE_TTL,
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
+
+/// `options` with the nodes logging what their reapers do, which is what `Cluster::until_reapers_passed` reads.
+pub(crate) fn watching_reapers(mut options: ClusterOptions) -> ClusterOptions {
+    options.extra.log_level = Some("debug".to_owned());
+    options
+}
+
+/// An `Orders/Create` call of `order_id`, which behaves as the order id scripts.
+pub(crate) fn create_call(order_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
+    let request = example_contract::pb::CreateOrderRequest {
+        order_id: order_id.to_owned(),
+        sku: "A-1".to_owned(),
+        quantity: 1,
+    };
+    Ok(Call::of(Orders::CREATE.parse()?, request.encode_to_vec())
+        .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
+        .timeout(CallTimeout::try_from(timeout)?))
 }

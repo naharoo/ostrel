@@ -3,8 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    ClaimId, ClaimRequest, Completion, DispatchSpec, ExpiryKind, ExpirySubject, NewCall,
-    Registration, Target,
+    CallSelector, CancelRequest, ClaimId, ClaimRequest, Completion, DispatchSpec, ExpiryKind,
+    ExpirySubject, NewCall, Registration, Resolve, ResolveReason, ResolveTarget, Target,
+    Transition,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId, RegId, Ts};
 use ostrel_proto::ostrel::Dispatch;
@@ -13,14 +14,17 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 
-use ostrel_backend::BackendError;
+use ostrel_backend::{BackendError, ManualClock};
 
 use super::*;
 use crate::responders::result::{INVALID_RESPONSE, UNDECLARED_ERROR};
-use crate::test_backend::{CompleteReply, FailingMethod, FakeBackend};
+use crate::test_backend::{CompleteReply, FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    LOCAL_START_MICROS, SERVED_CONTRACT, backend_clock, orders_revision, synced_revisions,
+    BroadcastFixture, CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, UNTOUCHED_BRANCH,
+    backend_clock, orders_revision, synced_revisions,
 };
+use ostrel_backend::types::CallState;
+use ostrel_proto::ostrel::{Delivery, Jitter, RetryOn};
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const OUT_OF_STOCK: &str = "acme.orders.v1.OutOfStock";
@@ -29,6 +33,7 @@ const LEASE_TTL: Duration = Duration::from_secs(30);
 
 /// A node whose responder claimed the attempt of one call of `Create`.
 struct Fixture {
+    clock: Arc<ManualClock>,
     backend: FakeBackend,
     latest: Arc<LatestRevisions>,
     session: SessionId,
@@ -76,7 +81,8 @@ async fn fixture() -> Fixture {
 }
 
 async fn fixture_of(call: NewCall) -> Fixture {
-    let backend = FakeBackend::new(backend_clock());
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
     backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
     let reg_id = RegId::generate();
@@ -135,6 +141,7 @@ async fn fixture_of(call: NewCall) -> Fixture {
         .clone();
     backend.take_calls();
     Fixture {
+        clock,
         backend,
         latest,
         session,
@@ -320,10 +327,24 @@ async fn a_handler_failure_reaches_the_caller_sanitized() {
     assert_eq!(outcome.executed, i32::from(Executed::Unknown));
 }
 
+async fn cancel_by_caller(fixture: &Fixture) {
+    fixture
+        .backend
+        .cancel(
+            CallSelector::CallId(fixture.call_id),
+            CancelRequest {
+                reason: "CALLER".to_owned(),
+                by: "orders-app".to_owned(),
+            },
+        )
+        .await
+        .expect("the running call is asked to stop");
+}
+
 #[tokio::test]
 async fn an_acknowledged_cancel_ends_a_stopping_attempt_cancelled() {
     let fixture = fixture().await;
-    fixture.backend.stop_attempt(&fixture.call_id, "CANCELLED");
+    cancel_by_caller(&fixture).await;
 
     complete(&fixture, ReportedResult::Cancelled)
         .await
@@ -345,6 +366,228 @@ async fn a_cancel_a_responder_never_needed_to_acknowledge_fails_its_attempt() {
     let outcome = outcome_of(&fixture).expect("the attempt ended");
     assert_eq!(outcome.code, i32::from(OutcomeCode::ResponderFailed));
     assert_eq!(outcome.detail_code, "UNREQUESTED_CANCEL");
+}
+
+#[tokio::test]
+async fn a_cancel_nobody_asked_for_is_retried_by_the_policy_of_an_at_least_once_call() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    let next = retry_one_second_from_now(&fixture);
+
+    complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    assert!(
+        fixture.backend.take_calls().iter().any(|call| matches!(
+            call,
+            FakeCall::Complete {
+                result: AttemptResult::Cancelled,
+                next: sent,
+                ..
+            } if *sent == next
+        )),
+        "the retry rule is asked about RESPONDER_FAILED"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Backoff)
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_nobody_asked_for_is_not_retried_where_the_policy_does_not_retry_a_failure() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtLeastOnce,
+        &[RetryOn::AppErrorRetryable],
+    ))
+    .await;
+
+    complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
+    let outcome = outcome_of(&fixture).expect("the call ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::ResponderFailed));
+    assert_eq!(outcome.detail_code, "UNREQUESTED_CANCEL");
+}
+
+#[tokio::test]
+async fn a_cancel_nobody_asked_for_is_never_retried_by_an_at_most_once_call() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtMostOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+
+    complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
+    let outcome = outcome_of(&fixture).expect("the call ended");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::ResponderFailed));
+    assert_eq!(outcome.detail_code, "UNREQUESTED_CANCEL");
+}
+
+fn call_with_an_attempt_timeout(retry_on: &[RetryOn]) -> NewCall {
+    let mut call = retrying_call(2, Delivery::AtLeastOnce, retry_on);
+    call.record
+        .policy
+        .as_mut()
+        .expect("the test call has a policy")
+        .attempt_timeout_ms = Some(10_000);
+    call
+}
+
+async fn timed_out_with(fixture: &Fixture, next: Next) {
+    fixture.clock.advance(Duration::from_secs(11)).unwrap();
+    let applied = fixture
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptTimedOut,
+            target: ResolveTarget::Attempt(fixture.attempt.clone()),
+            next,
+        })
+        .await
+        .expect("the timeout is resolved");
+    assert!(matches!(applied, Transition::Applied(_)), "{applied:?}");
+}
+
+async fn acknowledged_cancel_is_final_with(fixture: &Fixture, outcome: OutcomeCode) {
+    complete(fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    assert!(
+        fixture.backend.take_calls().iter().any(|call| matches!(
+            call,
+            FakeCall::Complete {
+                next: Next::Final,
+                ..
+            }
+        )),
+        "the acknowledgement is sent with a final continuation"
+    );
+    assert_eq!(
+        fixture
+            .backend
+            .outcome_of(&fixture.call_id)
+            .map(|call| (call.code, call.executed)),
+        Some((i32::from(outcome), i32::from(Executed::Unknown))),
+        "the call ends with the outcome that was pending"
+    );
+    assert_eq!(
+        outcome_of(fixture).map(|attempt| attempt.code),
+        Some(i32::from(OutcomeCode::Cancelled)),
+        "and the attempt with the cancel it acknowledged"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Completed)
+    );
+}
+
+#[tokio::test]
+async fn the_acknowledgement_of_a_cancel_that_was_asked_for_is_final_whatever_the_policy() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    cancel_by_caller(&fixture).await;
+
+    acknowledged_cancel_is_final_with(&fixture, OutcomeCode::Cancelled).await;
+}
+
+#[tokio::test]
+async fn the_acknowledgement_of_a_stop_the_deadline_asked_for_is_final_whatever_the_policy() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    fixture.clock.advance(Duration::from_secs(3_600)).unwrap();
+    let applied = fixture
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::Deadline,
+            target: ResolveTarget::Call(fixture.call_id),
+            next: Next::Final,
+        })
+        .await
+        .expect("the deadline is resolved");
+    assert!(matches!(applied, Transition::Applied(_)), "{applied:?}");
+
+    acknowledged_cancel_is_final_with(&fixture, OutcomeCode::DeadlineExceeded).await;
+}
+
+#[tokio::test]
+async fn the_acknowledgement_of_the_stop_of_a_timed_out_attempt_that_is_not_retried_is_final() {
+    let fixture = fixture_of(call_with_an_attempt_timeout(&[RetryOn::ResponderFailed])).await;
+    timed_out_with(
+        &fixture,
+        Next::Stop {
+            pending_outcome: Outcome {
+                code: OutcomeCode::DeadlineExceeded.into(),
+                ..Outcome::default()
+            },
+        },
+    )
+    .await;
+
+    acknowledged_cancel_is_final_with(&fixture, OutcomeCode::DeadlineExceeded).await;
+}
+
+#[tokio::test]
+async fn the_acknowledgement_of_the_stop_of_a_timed_out_attempt_that_is_retried_is_final_and_the_retry_stays()
+ {
+    let fixture = fixture_of(call_with_an_attempt_timeout(&[RetryOn::AttemptTimeout])).await;
+    let retry_at =
+        Ts::try_from(fixture.backend.now_micros() + 12_000_000).expect("the test instant is valid");
+    timed_out_with(&fixture, Next::StopAndRetryAt(retry_at)).await;
+
+    complete(&fixture, ReportedResult::Cancelled)
+        .await
+        .expect("the result is recorded");
+
+    assert!(
+        fixture.backend.take_calls().iter().any(|call| matches!(
+            call,
+            FakeCall::Complete {
+                next: Next::Final,
+                ..
+            }
+        )),
+        "the acknowledgement is sent with a final continuation"
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Backoff),
+        "the retry the timeout scheduled is still scheduled"
+    );
+    assert_eq!(fixture.backend.outcome_of(&fixture.call_id), None);
 }
 
 #[tokio::test]
@@ -518,28 +761,179 @@ async fn a_backend_failure_no_repetition_fixes_does_not_ask_for_a_retry() {
     );
 }
 
+/// A call of `Create` that allows `max_attempts` attempts, waits one second before the first retry and
+/// retries the outcomes of `retry_on`.
+fn retrying_call(max_attempts: u32, delivery: Delivery, retry_on: &[RetryOn]) -> NewCall {
+    let mut call = new_call(max_attempts, 1024);
+    let policy = call
+        .record
+        .policy
+        .as_mut()
+        .expect("the test call has a policy");
+    policy.delivery = delivery.into();
+    policy.retry = Some(policy_snapshot::Retry {
+        max_attempts,
+        backoff: Some(policy_snapshot::Backoff {
+            initial_ms: 1000,
+            multiplier: 2.0,
+            max_ms: 30_000,
+            jitter: Jitter::None.into(),
+        }),
+        retry_on: retry_on.iter().map(|value| i32::from(*value)).collect(),
+        prefer_different_responder: false,
+    });
+    call
+}
+
+fn retry_one_second_from_now(fixture: &Fixture) -> Next {
+    Next::RetryAt(
+        Ts::try_from(fixture.backend.now_micros() + 1_000_000).expect("the test instant is valid"),
+    )
+}
+
 #[tokio::test]
-async fn a_call_whose_policy_allows_a_second_attempt_is_refused_by_name() {
-    let fixture = fixture_of(new_call(2, 1024)).await;
+async fn a_declared_error_that_is_retryable_is_completed_with_the_retry_of_the_policy() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtMostOnce,
+        &[RetryOn::AppErrorRetryable],
+    ))
+    .await;
+    let next = retry_one_second_from_now(&fixture);
 
-    let refused = complete(&fixture, ReportedResult::Cancelled)
-        .await
-        .expect_err("retries are not decided yet");
+    let accepted = complete(
+        &fixture,
+        ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload: encoded(OUT_OF_STOCK, "sku", "A-1"),
+            retryable: true,
+            message: String::new(),
+        },
+    )
+    .await;
 
+    assert_eq!(accepted, Ok(()));
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete { next: sent, .. } if *sent == next
+    )));
     assert_eq!(
-        refused,
-        ResultRefused::NotYetSupported {
-            call_id: fixture.call_id,
-            feature: UnsupportedFeature::Retries,
-        }
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Backoff)
     );
+}
+
+#[tokio::test]
+async fn a_declared_error_that_is_not_retryable_is_completed_final_whatever_the_policy() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtMostOnce,
+        &[RetryOn::AppErrorRetryable],
+    ))
+    .await;
+
+    complete(
+        &fixture,
+        ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload: encoded(OUT_OF_STOCK, "sku", "A-1"),
+            retryable: false,
+            message: String::new(),
+        },
+    )
+    .await
+    .expect("the result is accepted");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
     assert_eq!(
-        refused.ack(),
-        ResultAck {
-            accepted: false,
-            retry: false
-        }
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Completed)
     );
+}
+
+#[tokio::test]
+async fn a_failure_of_an_at_least_once_call_is_completed_with_the_retry_of_the_policy() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    let next = retry_one_second_from_now(&fixture);
+
+    complete(
+        &fixture,
+        ReportedResult::Failure {
+            detail: "boom".to_owned(),
+            detail_code: "BOOM".to_owned(),
+        },
+    )
+    .await
+    .expect("the result is accepted");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete { next: sent, .. } if *sent == next
+    )));
+}
+
+#[tokio::test]
+async fn a_failure_of_an_at_most_once_call_is_never_retried() {
+    let fixture = fixture_of(retrying_call(
+        2,
+        Delivery::AtMostOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+
+    complete(
+        &fixture,
+        ReportedResult::Failure {
+            detail: "boom".to_owned(),
+            detail_code: "BOOM".to_owned(),
+        },
+    )
+    .await
+    .expect("the result is accepted");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn a_response_is_never_retried() {
+    let fixture = fixture_of(retrying_call(
+        3,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed, RetryOn::AppErrorRetryable],
+    ))
+    .await;
+
+    complete(
+        &fixture,
+        ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+    )
+    .await
+    .expect("the result is accepted");
+
+    assert!(fixture.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete {
+            next: Next::Final,
+            ..
+        }
+    )));
 }
 
 #[tokio::test]
@@ -662,7 +1056,7 @@ async fn a_contract_the_node_no_longer_holds_asks_the_responder_to_deliver_the_r
 #[tokio::test]
 async fn a_cancel_acknowledgement_needs_no_schema() {
     let fixture = fixture().await;
-    fixture.backend.stop_attempt(&fixture.call_id, "CANCELLED");
+    cancel_by_caller(&fixture).await;
     let latest = Arc::new(LatestRevisions::new(crate::test_support::rules()));
 
     let accepted = complete_attempt(
@@ -703,16 +1097,6 @@ fn two_refusals_are_equal_only_when_they_hold_the_same_thing() {
     assert_ne!(
         ResultRefused::SchemaUnavailable { call_id },
         ResultRefused::SchemaUnavailable { call_id: other }
-    );
-    assert_ne!(
-        ResultRefused::NotYetSupported {
-            call_id,
-            feature: UnsupportedFeature::Retries
-        },
-        ResultRefused::NotYetSupported {
-            call_id,
-            feature: UnsupportedFeature::Broadcast
-        }
     );
     assert_ne!(
         backend(),
@@ -766,4 +1150,394 @@ async fn a_call_whose_op_is_invalid_asks_the_responder_to_deliver_the_result_aga
             call_id: fixture.call_id
         }
     );
+}
+
+/// The call of `fixture` as it is once its first attempt timed out and a retry dispatched the second, which a
+/// responder of the same Session claimed: the first is stopping and no longer current, the second is live.
+/// `retries` is how many retries the call has scheduled.
+async fn after_a_timeout_and_a_retry(fixture: &Fixture, retries: u32) -> AttemptRef {
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers")
+        .expect("the call exists");
+    let second_number = AttemptNumber::try_from(2).expect("attempt 2 is a number");
+    let branch = &mut record.branches[0];
+    let mut first = branch.attempts[0].clone();
+    first.stopping = Some(ostrel_backend::types::StoppingMark {
+        reason: "ATTEMPT_TIMEOUT".to_owned(),
+        since: first.claimed_at,
+    });
+    let second = AttemptRecord {
+        client_id: "client-a".to_owned(),
+        attempt: second_number,
+        stopping: None,
+        ..first.clone()
+    };
+    branch.attempts = vec![first, second];
+    branch.current_attempt = second_number;
+    branch.retries = retries;
+    fixture.backend.set_record(fixture.call_id, record);
+    AttemptRef {
+        attempt: second_number,
+        ..fixture.attempt.clone()
+    }
+}
+
+fn accepted_final(fixture: &Fixture) -> CompleteReply {
+    CompleteReply::Answer(Box::new(Completion::Accepted {
+        is_final: true,
+        moved: ostrel_backend::types::Moved {
+            made: ostrel_backend::types::Made::New,
+            call: ostrel_backend::types::CallMove {
+                left: CallState::Running,
+                entered: CallState::Completed,
+                outcome: Some(Outcome {
+                    call_id: fixture.call_id.to_string(),
+                    ..Outcome::default()
+                }),
+            },
+            attempts: Vec::new(),
+        },
+    }))
+}
+
+async fn complete_second(
+    fixture: &Fixture,
+    second: &AttemptRef,
+    reported: ReportedResult,
+) -> Result<(), ResultRefused> {
+    complete_attempt(
+        &fixture.backend,
+        &fixture.latest,
+        &fixture.session,
+        second,
+        reported,
+    )
+    .await
+}
+
+fn sent_with(fixture: &Fixture, attempt: &AttemptRef) -> Vec<Next> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Complete {
+                attempt: sent_for,
+                next,
+                ..
+            } = call
+                && sent_for == *attempt
+            {
+                Some(next)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_response_of_the_retry_that_answers_first_is_completed_final_and_asks_the_backend_nothing_else()
+ {
+    let fixture = fixture_of(retrying_call(
+        3,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    let second = after_a_timeout_and_a_retry(&fixture, 1).await;
+    fixture.backend.script_completes([accepted_final(&fixture)]);
+
+    let accepted = complete_second(&fixture, &second, ReportedResult::Response(Vec::new())).await;
+
+    assert_eq!(accepted, Ok(()));
+    let calls = fixture.backend.take_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter_map(|call| {
+                if let FakeCall::Complete { attempt, next, .. } = call {
+                    Some((attempt.clone(), next.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>(),
+        vec![(second.clone(), Next::Final)]
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, FakeCall::Resolve(_))),
+        "nothing is resolved for the stopping first attempt: {calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failure_of_the_retry_with_attempts_left_is_retried_again_while_the_first_attempt_stops()
+{
+    let fixture = fixture_of(retrying_call(
+        3,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    let second = after_a_timeout_and_a_retry(&fixture, 1).await;
+    let retry_at =
+        Ts::try_from(fixture.backend.now_micros() + 2_000_000).expect("the test instant is valid");
+    fixture.backend.script_completes([accepted_final(&fixture)]);
+
+    complete_second(
+        &fixture,
+        &second,
+        ReportedResult::Failure {
+            detail: "boom".to_owned(),
+            detail_code: "BOOM".to_owned(),
+        },
+    )
+    .await
+    .expect("the failure is recorded");
+
+    assert_eq!(sent_with(&fixture, &second), vec![Next::RetryAt(retry_at)]);
+}
+
+#[tokio::test]
+async fn a_failure_of_the_last_attempt_is_final_for_its_attempt_and_the_call_waits_for_the_stopping_one()
+ {
+    let fixture = fixture_of(retrying_call(
+        3,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    let second = after_a_timeout_and_a_retry(&fixture, 2).await;
+    fixture.backend.script_completes([accepted_final(&fixture)]);
+
+    complete_second(
+        &fixture,
+        &second,
+        ReportedResult::Failure {
+            detail: "boom".to_owned(),
+            detail_code: "BOOM".to_owned(),
+        },
+    )
+    .await
+    .expect("the failure is recorded");
+
+    assert_eq!(sent_with(&fixture, &second), vec![Next::Final]);
+}
+
+#[tokio::test]
+async fn a_failure_of_an_attempt_that_is_no_longer_the_current_one_is_final_for_it_while_the_retry_is_live()
+ {
+    let fixture = fixture_of(retrying_call(
+        3,
+        Delivery::AtLeastOnce,
+        &[RetryOn::ResponderFailed],
+    ))
+    .await;
+    after_a_timeout_and_a_retry(&fixture, 1).await;
+    fixture.backend.script_completes([accepted_final(&fixture)]);
+
+    complete(
+        &fixture,
+        ReportedResult::Failure {
+            detail: "boom".to_owned(),
+            detail_code: "BOOM".to_owned(),
+        },
+    )
+    .await
+    .expect("the failure is recorded");
+
+    assert_eq!(sent_with(&fixture, &fixture.attempt), vec![Next::Final]);
+}
+
+mod holding_a_branchs_attempt {
+    use super::*;
+
+    async fn record_with_two_branches(fixture: &Fixture) -> CallRecord {
+        let mut record = fixture
+            .backend
+            .call(&fixture.call_id)
+            .await
+            .expect("the record is read")
+            .expect("the call exists");
+        let claimed = record.branches[0].clone();
+        record.branches = ["east", "west"]
+            .into_iter()
+            .map(|name| BranchRecord {
+                branch: Branch::Group(name.parse().expect("the test group name is valid")),
+                attempts: if name == "east" {
+                    claimed.attempts.clone()
+                } else {
+                    Vec::new()
+                },
+                ..claimed.clone()
+            })
+            .collect();
+        record
+    }
+
+    fn of_branch(fixture: &Fixture, name: &str) -> AttemptRef {
+        AttemptRef {
+            call_id: fixture.call_id,
+            branch: Branch::Group(name.parse().expect("the test group name is valid")),
+            attempt: AttemptNumber::FIRST,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_holds_the_attempt_of_the_branch_it_claimed() {
+        let fixture = fixture().await;
+        let record = record_with_two_branches(&fixture).await;
+
+        assert!(holds_attempt(
+            &record,
+            &fixture.session,
+            &of_branch(&fixture, "east")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_session_does_not_hold_the_attempt_of_a_branch_it_never_claimed() {
+        let fixture = fixture().await;
+        let record = record_with_two_branches(&fixture).await;
+
+        assert!(!holds_attempt(
+            &record,
+            &fixture.session,
+            &of_branch(&fixture, "west")
+        ));
+    }
+
+    #[tokio::test]
+    async fn another_session_does_not_hold_the_attempt_of_a_branch() {
+        let fixture = fixture().await;
+        let record = record_with_two_branches(&fixture).await;
+
+        assert!(!holds_attempt(
+            &record,
+            &session("session-2"),
+            &of_branch(&fixture, "east")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_unicast_attempt_is_not_held_in_a_record_of_group_branches() {
+        let fixture = fixture().await;
+        let record = record_with_two_branches(&fixture).await;
+
+        assert!(!holds_attempt(&record, &fixture.session, &fixture.attempt));
+    }
+}
+
+fn retries_a_failure_of_two_attempts(policy: &mut PolicySnapshot) {
+    policy.delivery = Delivery::AtLeastOnce.into();
+    policy.retry = Some(policy_snapshot::Retry {
+        max_attempts: 2,
+        backoff: Some(policy_snapshot::Backoff {
+            initial_ms: 1000,
+            multiplier: 2.0,
+            max_ms: 30_000,
+            jitter: Jitter::None.into(),
+        }),
+        retry_on: vec![i32::from(RetryOn::ResponderFailed)],
+        prefer_different_responder: false,
+    });
+}
+
+fn a_failure() -> ReportedResult {
+    ReportedResult::Failure {
+        detail: "the handler threw".to_owned(),
+        detail_code: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_failure_reported_for_one_branch_is_retried_for_that_branch_alone() {
+    let fleet =
+        BroadcastFixture::running(CallSettings::default(), retries_a_failure_of_two_attempts).await;
+    let attempt = fleet.attempt("eu", 1);
+    let retry_at =
+        Ts::try_from(fleet.backend.now_micros() + 1_000_000).expect("the test instant is valid");
+
+    let accepted = complete_attempt(
+        &fleet.backend,
+        &fleet.latest,
+        &BroadcastFixture::session("eu"),
+        &attempt,
+        a_failure(),
+    )
+    .await;
+
+    assert_eq!(accepted, Ok(()));
+    assert!(
+        fleet.backend.take_calls().iter().any(|call| matches!(
+            call,
+            FakeCall::Complete { attempt: sent, next, .. }
+                if *sent == attempt && *next == Next::RetryAt(retry_at)
+        )),
+        "the continuation names the branch"
+    );
+    assert_eq!(
+        fleet.standing("eu").await,
+        (CallState::Backoff, 2, 1, 0, false)
+    );
+    assert_eq!(fleet.standing("us").await, UNTOUCHED_BRANCH);
+}
+
+#[tokio::test]
+async fn a_failure_reported_for_one_branch_that_the_policy_does_not_retry_ends_that_branch_alone() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    let attempt = fleet.attempt("us", 1);
+
+    let accepted = complete_attempt(
+        &fleet.backend,
+        &fleet.latest,
+        &BroadcastFixture::session("us"),
+        &attempt,
+        a_failure(),
+    )
+    .await;
+
+    assert_eq!(accepted, Ok(()));
+    assert!(fleet.backend.take_calls().iter().any(|call| matches!(
+        call,
+        FakeCall::Complete { attempt: sent, next, .. }
+            if *sent == attempt && *next == Next::Final
+    )));
+    let us = fleet.branch("us").await;
+    assert_eq!(
+        (
+            us.state,
+            us.outcome.map(|outcome| (outcome.code, outcome.attempts))
+        ),
+        (
+            CallState::Completed,
+            Some((i32::from(OutcomeCode::ResponderFailed), 1))
+        )
+    );
+    assert_eq!(fleet.standing("eu").await, UNTOUCHED_BRANCH);
+    assert_eq!(fleet.record().await.state, CallState::Running);
+}
+
+#[tokio::test]
+async fn a_result_reported_by_the_session_of_another_branch_is_refused_and_changes_nothing() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+
+    let refused = complete_attempt(
+        &fleet.backend,
+        &fleet.latest,
+        &BroadcastFixture::session("us"),
+        &fleet.attempt("eu", 1),
+        a_failure(),
+    )
+    .await;
+
+    assert_eq!(refused, Err(ResultRefused::UnknownAttempt));
+    assert_eq!(fleet.standing("eu").await, UNTOUCHED_BRANCH);
+    assert_eq!(fleet.standing("us").await, UNTOUCHED_BRANCH);
 }

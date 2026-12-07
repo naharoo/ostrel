@@ -8,7 +8,7 @@ An op is **idempotent** iff `idempotency.source` is set. Dedup applies only to `
 
 - **`key_field`**: the key is read from the decoded request at the dotted path. `string`/`bytes` MUST be non-empty; integer fields: if declared `optional`, presence is required; otherwise any value (including 0) is accepted [SD]. Missing/empty → `REJECTED/INVALID_ARGUMENT`. Canonical string form: strings as-is (UTF-8), bytes as base64url without padding, integers in decimal. A caller-supplied out-of-band key is ignored (warning logged at DEBUG). The generated stub refuses to send a request whose key field is missing/empty (client-side check, [§30.6](30-sdks-codegen.md)).
 - **`key_header`**: the key comes from the call header (`idempotency_key` in gRPC `CallHeader`; `Idempotency-Key` HTTP header). For `AT_LEAST_ONCE` ops the key is REQUIRED (`REJECTED/INVALID_ARGUMENT` if missing) — the SDKs auto-generate a random key (UUIDv4) per logical call when the application doesn't supply one, and reuse it on SDK-level resubmissions. For `AT_MOST_ONCE` ops the key is optional (no key ⇒ no dedup).
-- Key constraints: 1–256 bytes after canonicalization, printable [SD].
+- Key constraints: 1–256 bytes after canonicalization, printable [SD]: a Unicode control character, a line or paragraph separator and a bidirectional control do not print, a space and a letter of any script do ([ADR 0112](../adr/0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md)). A key field behind an absent message is missing.
 
 ## 14.3 Scope
 
@@ -22,7 +22,7 @@ has(user.subject) ? "user:" + user.issuer + "|" + user.subject
 
 (`user.issuer` is an automatic attribute set to the validated `iss`, [§25.3](25-auth.md), so equal `sub` values from different IdPs never share a scope.)
 
-The default puts each end user in their own scope (so users of the same tenant cannot see, attach to or cancel each other's calls), falls back to the tenant for service-to-service calls, then to the client. Examples of explicit scopes: `"tenant"` (whole tenant shares keys), `"client.id"`. An empty scope result means **anonymous**: for idempotent ops → `REJECTED/INVALID_ARGUMENT`; attach and cancel by anonymous callers → `REJECTED/PERMISSION_DENIED`. The scope is stored in every call record (for non-idempotent ops computed with the default expression) and used by attach/cancel authorization ([§17](17-cancellation-detach-attach.md)).
+The default puts each end user in their own scope (so users of the same tenant cannot see, attach to or cancel each other's calls), falls back to the tenant for service-to-service calls, then to the client. Examples of explicit scopes: `"tenant"` (whole tenant shares keys), `"client.id"`. An empty scope result means **anonymous**: for a call of an idempotent op that claims a key → `REJECTED/INVALID_ARGUMENT` (a call that claims none is admitted); attach and cancel by anonymous callers → `REJECTED/PERMISSION_DENIED`. The scope is stored in every call record (for non-idempotent ops computed with the default expression) and used by attach/cancel authorization ([§17](17-cancellation-detach-attach.md)).
 
 ## 14.4 Dedup record
 

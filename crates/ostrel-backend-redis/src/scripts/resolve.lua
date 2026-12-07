@@ -57,6 +57,9 @@ if kind == 'deadline' then
         local view_before = observe(view, view_attempts)
         local ended = {code = 'DEADLINE_EXCEEDED'}
         if has_live(view_attempts) then
+          if view.pending and view.pending.yields_to_cancel then
+            view.pending = nil
+          end
           offer_pending(view, view_attempts, ended, false)
           stop_live_attempts(view, view_attempts, reason, now)
         else
@@ -75,11 +78,49 @@ if kind == 'deadline' then
   if has_live(attempts) then
     redis.call('HSET', call.key, 'deadline_applied', '1')
     redis.call('ZREM', keys.expiry('CallDeadline'), call_id)
+    if call.pending and call.pending.yields_to_cancel then
+      call.pending = nil
+    end
   end
   return end_call(false)
 end
+-- The failure of a Broadcast's branch before any claim applies once, as a call's does: to the attempt its branch
+-- backs off for, before the deadline. The unicast branch of a call is failed as the call is.
+if kind == 'fail_branch' and branch ~= UNICAST then
+  if not call.dispatched or call.decided or call.state ~= 'BACKOFF' or number ~= call.current_attempt
+    or now >= call.deadline then
+    return {'stale'}
+  end
+  if upon.kind == 'retry' then
+    return retry_unclaimed()
+  end
+  return end_call(false)
+end
+if kind == 'fail_branch' then
+  kind = 'fail_call'
+end
+-- A failure of the call as a whole applies to a running call; a call no attempt of which was claimed is failed
+-- by `fail_unclaimed`, which names the attempt.
 if kind == 'fail_call' then
   if call.dispatched and branch == UNICAST then
+    return {'stale'}
+  end
+  if branch == '' and (call.dispatched or not has_live(attempts)) then
+    return {'stale'}
+  end
+  if upon.kind == 'retry' then
+    return retry_unclaimed()
+  end
+  return end_call(false)
+end
+-- The failure of an attempt nobody claimed applies once: to the call's current attempt while the call is admitted,
+-- waiting or backing off, and before the deadline, from which the deadline handling decides.
+if kind == 'fail_unclaimed' then
+  local unclaimed = call.state == 'ADMITTED' or call.state == 'WAITING' or call.state == 'BACKOFF'
+  if call.dispatched or not unclaimed or number ~= call.current_attempt or now >= call.deadline then
+    return {'stale'}
+  end
+  if call.state == 'WAITING' and call.wait_until and now < call.wait_until and source.code ~= 'INCOMPLETE' then
     return {'stale'}
   end
   if upon.kind == 'retry' then

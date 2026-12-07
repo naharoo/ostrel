@@ -168,7 +168,8 @@ pub(crate) fn state(fields: &mut Fields) -> Result<CallState> {
     call_state(&name).ok_or_else(|| fields.unexpected("a call state", &text_value(&name)))
 }
 
-/// Reads `branch, state, current_attempt, retries, redeliveries, [outcome], [attempt…], [pending outcome]`.
+/// Reads `branch, state, current_attempt, retries, redeliveries, [outcome], [attempt…], [pending outcome],
+/// [queued group]`.
 fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
     let branch = row.parse()?;
     let state = state(&mut row)?;
@@ -183,6 +184,14 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         .map(attempt)
         .collect::<Result<_>>()?;
     let pending_outcome = call_outcome(row.nested()?, call_id)?;
+    let mut group_field = row.nested()?;
+    let queued_group = if group_field.is_empty() {
+        None
+    } else {
+        let group = group_field.parse()?;
+        group_field.finish()?;
+        Some(group)
+    };
     row.finish()?;
     Ok(BranchRecord {
         branch,
@@ -193,11 +202,12 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         pending_outcome,
         outcome,
         attempts,
+        queued_group,
     })
 }
 
 /// Reads `attempt, group, reg_id, session, node, [label, value, …], claimed_at, lease_expires_at, [stopping],
-/// [outcome], [ended_at]`.
+/// [outcome], [ended_at], client`.
 fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let attempt = row.attempt_number()?;
     let group = row.parse()?;
@@ -216,11 +226,13 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let stopping = stopping_mark(row.nested()?)?;
     let outcome = read_outcome(row.nested()?)?;
     let ended_at = optional_ts(row.nested()?)?;
+    let client_id = row.text()?;
     row.finish()?;
     Ok(AttemptRecord {
         attempt,
         group,
         reg_id,
+        client_id,
         session_id,
         node_id,
         labels,

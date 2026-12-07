@@ -10,16 +10,17 @@ use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 
+use super::cancellation::{of_attempt, timers};
 use super::dedup::{TERMS, concurrently, keyed_with, record};
 use super::events::next_event;
 use super::quotas::{admit_under, slots, throttled};
 use super::retrying::{
     BACKOFF, attempt_moved, by_id, call_moved, cancel_request, claim_one, claimed_of, deadline_of,
-    number, queue_expired, timed_out,
+    fail, number, of_unclaimed, queue_expired, timed_out,
 };
 use super::samples::{
-    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, op, registration,
-    session,
+    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, op,
+    registration, session,
 };
 use super::scenarios::{
     app_error, attempt_outcome, call_outcome, entries_due_for, ok_result, record_of,
@@ -31,8 +32,8 @@ use super::{
 use crate::types::{
     Admission, AttemptPhase, AttemptResult, BranchRecord, CallRecord, CallState, CancelResult,
     Channel, CollectRule, Completion, DecidedOutcome, DedupRecordState, DispatchSpec, Event,
-    EventStream, ExpiryKind, ExpirySubject, Invocation, Made, NewCall, Next, Registration, Resolve,
-    ResolveTarget, Target, Transition,
+    EventStream, ExpiryKind, ExpirySubject, Invocation, Made, NewCall, Next, Registration,
+    ResolveReason, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -44,7 +45,7 @@ fn alerts() -> OpId {
 }
 
 /// A new call of [`alerts`] whose policy dispatches to every group.
-fn broadcast_call(at: Ts) -> NewCall {
+pub(super) fn broadcast_call(at: Ts) -> NewCall {
     let mut call = new_call(&alerts(), at);
     if let Some(policy) = call.record.policy.as_mut() {
         policy.dispatch = Dispatch::Broadcast.into();
@@ -81,7 +82,11 @@ fn branch_of_group(name: &str) -> Branch {
     Branch::Group(group(name))
 }
 
-fn broadcast_to(names: &[&str], rule: Option<CollectRule>, queue_expires_at: Ts) -> DispatchSpec {
+pub(super) fn broadcast_to(
+    names: &[&str],
+    rule: Option<CollectRule>,
+    queue_expires_at: Ts,
+) -> DispatchSpec {
     DispatchSpec {
         target: Target::Broadcast {
             groups: names.iter().map(|name| group(name)).collect(),
@@ -187,6 +192,18 @@ async fn start_call<B: Backend>(
     names: &[&str],
     rule: CollectRule,
 ) -> Result<Fleet, ConformanceError> {
+    let queue_until = call.deadline;
+    start_call_until(fixture, call, names, rule, queue_until).await
+}
+
+/// `start_call` with the invocations of the branches leaving their queues at `queue_until`.
+async fn start_call_until<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    call: NewCall,
+    names: &[&str],
+    rule: CollectRule,
+    queue_until: Ts,
+) -> Result<Fleet, ConformanceError> {
     let backend = fixture.backend();
     backend.admit(call.clone()).await?;
     let mut responders = Vec::new();
@@ -201,10 +218,7 @@ async fn start_call<B: Backend>(
         responders.push(((*name).to_owned(), responder));
     }
     let dispatched = backend
-        .dispatch(
-            &call.call_id,
-            broadcast_to(names, Some(rule), call.deadline),
-        )
+        .dispatch(&call.call_id, broadcast_to(names, Some(rule), queue_until))
         .await?;
     assert!(
         matches!(dispatched, Transition::Applied(_)),
@@ -681,6 +695,7 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         pending_outcome: None,
         outcome: None,
         attempts: Vec::new(),
+        queued_group: Some(group(name)),
     };
     let record = fleet.record(backend).await?;
     assert_eq!(record.state, CallState::Queued);
@@ -1432,7 +1447,15 @@ pub async fn f176_dispatch_rejects_the_targets_a_broadcast_cannot_take<F: Backen
     }
     let record = record_of(backend, &call.call_id).await?;
     assert_eq!(record.state, CallState::Admitted, "nothing was written");
-    assert_eq!(record.branches, Vec::new());
+    assert_eq!(
+        record
+            .branches
+            .iter()
+            .map(|branch| (branch.branch.clone(), branch.state, branch.attempts.len()))
+            .collect::<Vec<_>>(),
+        vec![(Branch::Unicast, CallState::Admitted, 0)],
+        "the call is still the one branch it was admitted as"
+    );
     assert_eq!(record.collect, None);
 
     f176_after_a_dispatch(backend, &call).await
@@ -1761,13 +1784,21 @@ pub async fn f83_a_broadcast_waits_backend_driven_and_a_reaper_dispatches_it_whe
     let id = call.call_id;
     let record = record_of(backend, &id).await?;
     assert_eq!(
-        (record.state, record.wait_until, record.branches),
+        (
+            record.state,
+            record.wait_until,
+            record
+                .branches
+                .iter()
+                .map(|branch| (branch.branch.clone(), branch.state))
+                .collect::<Vec<_>>()
+        ),
         (
             CallState::Waiting,
             Some(later(conformance_start(), WAIT)),
-            Vec::new()
+            vec![(Branch::Unicast, CallState::Waiting)]
         ),
-        "a Broadcast waits as a call does, with no branch"
+        "a Broadcast waits as a call does, as the one branch it is until its dispatch"
     );
 
     fixture.clock().set(later(conformance_start(), WAIT))?;
@@ -1871,19 +1902,29 @@ pub async fn f180_a_branch_still_running_when_the_collect_is_decided_is_decided_
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let fleet = start(&fixture, &["eu", "us", "ap"], quorum(2)?).await?;
+    let queue_until = later(conformance_start(), Duration::from_secs(2));
+    let fleet = start_call_until(
+        &fixture,
+        broadcast_call(backend.now().await?),
+        &["eu", "us", "ap"],
+        quorum(2)?,
+        queue_until,
+    )
+    .await?;
     let id = fleet.call_id();
     fleet.claim(backend, "ap", "first").await?;
+    fixture.clock().set(queue_until)?;
     for name in ["eu", "us"] {
         let ended = backend
-            .resolve(Resolve {
-                reason: super::retrying::fail(OutcomeCode::NoResponders, ""),
-                target: ResolveTarget::Branch {
+            .resolve(queue_expired(
+                &AttemptRef {
                     call_id: id,
                     branch: branch_of_group(name),
+                    attempt: number(1),
                 },
-                next: Next::Final,
-            })
+                OutcomeCode::NoResponders,
+                Next::Final,
+            ))
             .await?;
         assert!(matches!(ended, Transition::Applied(_)), "{ended:?}");
     }
@@ -1976,5 +2017,354 @@ pub async fn f181_an_incomplete_broadcast_completes_its_dedup_record_when_its_la
         Some(DedupRecordState::Completed { cached: true }),
         "INCOMPLETE at the deadline keeps the record once the last branch ends"
     );
+    Ok(())
+}
+
+/// A keyed Broadcast and a plain one, admitted and not dispatched.
+async fn undispatched<B: Backend>(
+    backend: &FaultyBackend<B>,
+    keyed: bool,
+) -> Result<NewCall, ConformanceError> {
+    let at = backend.now().await?;
+    let call = if keyed {
+        as_broadcast(keyed_with(
+            &alerts(),
+            at,
+            ("scope", "key"),
+            "request",
+            TERMS,
+        ))
+    } else {
+        broadcast_call(at)
+    };
+    backend.admit(call.clone()).await?;
+    Ok(call)
+}
+
+/// The call ended `INCOMPLETE`, executed `NO`, with no attempt and no branch.
+async fn assert_incomplete_with_no_branch<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call: &NewCall,
+    moved: &crate::types::CallMove,
+) -> Result<(), ConformanceError> {
+    let incomplete = of_branch(call.call_id, OutcomeCode::Incomplete, Executed::No, 0);
+    assert_eq!(
+        *moved,
+        call_moved(
+            CallState::Admitted,
+            CallState::Completed,
+            Some(incomplete.clone())
+        )
+    );
+    let record = backend
+        .call(&call.call_id)
+        .await?
+        .ok_or(ConformanceError::Setup {
+            what: "the ended Broadcast has a record",
+        })?;
+    assert_eq!(
+        (
+            record.state,
+            record.outcome,
+            record
+                .branches
+                .iter()
+                .map(|head| (head.branch.clone(), head.outcome.clone()))
+                .collect::<Vec<_>>()
+        ),
+        (
+            CallState::Completed,
+            Some(incomplete.clone()),
+            vec![(Branch::Unicast, Some(incomplete))]
+        ),
+        "no branch of a group was made for a result that cannot count: only the call's own head is listed"
+    );
+    Ok(())
+}
+
+pub async fn f223_a_broadcast_failed_incomplete_before_its_dispatch_ends_incomplete_with_no_branch_and_keeps_its_key<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for keyed in [false, true] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let call = undispatched(backend, keyed).await?;
+        let failed = of_unclaimed(
+            fail(OutcomeCode::Incomplete, ""),
+            call.call_id,
+            1,
+            Next::Final,
+        );
+
+        let Transition::Applied(moved) = backend.resolve(failed.clone()).await? else {
+            return Err(ConformanceError::Setup {
+                what: "an undispatched Broadcast is failed INCOMPLETE",
+            });
+        };
+
+        assert_incomplete_with_no_branch(backend, &call, &moved.call).await?;
+        assert_eq!(
+            backend.resolve(failed).await?,
+            Transition::Stale,
+            "the failure applies once"
+        );
+        assert_eq!(
+            keyed_record_state(backend).await?,
+            keyed.then_some(DedupRecordState::Completed { cached: true }),
+            "a key's record is kept as the one of a Broadcast whose deadline came before its dispatch"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f224_a_broadcast_whose_deadline_comes_before_its_dispatch_ends_incomplete_with_no_branch<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for keyed in [false, true] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let call = undispatched(backend, keyed).await?;
+        fixture.clock().set(call.deadline)?;
+
+        let Transition::Applied(moved) = backend.resolve(deadline_of(call.call_id)).await? else {
+            return Err(ConformanceError::Setup {
+                what: "the deadline applies to an undispatched Broadcast",
+            });
+        };
+
+        assert_incomplete_with_no_branch(backend, &call, &moved.call).await?;
+        assert_eq!(
+            backend.resolve(deadline_of(call.call_id)).await?,
+            Transition::Stale,
+            "the deadline applies once"
+        );
+        assert_eq!(
+            keyed_record_state(backend).await?,
+            keyed.then_some(DedupRecordState::Completed { cached: true }),
+            "a bare INCOMPLETE keeps the record of its key"
+        );
+    }
+    Ok(())
+}
+
+/// A Broadcast to one group, collected by all, whose deadline is twenty seconds after the start and whose only
+/// branch a timer stopped at five seconds with `pending`: the clock stands at the timer's instant.
+async fn timed_out_branch<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+    reason: ResolveReason,
+    pending: &Outcome,
+) -> Result<Fleet, ConformanceError> {
+    let backend = fixture.backend();
+    let mut call = broadcast_call(backend.now().await?);
+    call.deadline = later(conformance_start(), Duration::from_secs(20));
+    if let Some(policy) = call.record.policy.as_mut() {
+        policy.attempt_timeout_ms = Some(5_000);
+        policy.progress_interval_ms = Some(5_000);
+    }
+    let fleet = start_call(fixture, call, &["eu"], CollectRule::All).await?;
+    fleet.claim(backend, "eu", "first").await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), Duration::from_secs(5)))?;
+    backend
+        .resolve(of_attempt(
+            reason,
+            &fleet.attempt("eu", 1),
+            Next::Stop {
+                pending_outcome: pending.clone(),
+            },
+        ))
+        .await?;
+    Ok(fleet)
+}
+
+/// What the decided snapshot of the call lists for its only branch, and the code of the decided outcome.
+async fn decided_of_the_only_branch<B: Backend>(
+    backend: &FaultyBackend<B>,
+    fleet: &Fleet,
+) -> Result<(OutcomeCode, Vec<BranchResult>), ConformanceError> {
+    let record = fleet.record(backend).await?;
+    let decided = record.decided_outcome.ok_or(ConformanceError::Setup {
+        what: "the Broadcast is decided",
+    })?;
+    Ok((decided.outcome.code(), decided.branches))
+}
+
+pub async fn f228_the_deadline_makes_the_branch_of_a_broadcast_a_timer_stopped_deadline_exceeded<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (timer, reason, pending) in timers() {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let fleet = timed_out_branch(&fixture, reason, &pending).await?;
+        let id = fleet.call_id();
+        fixture.clock().set(fleet.call.deadline)?;
+
+        backend.resolve(deadline_of(id)).await?;
+
+        assert_eq!(
+            decided_of_the_only_branch(backend, &fleet).await?,
+            (
+                OutcomeCode::Incomplete,
+                vec![result_of(
+                    "eu",
+                    of_branch(id, OutcomeCode::DeadlineExceeded, Executed::Unknown, 1),
+                    ""
+                )]
+            ),
+            "the deadline replaces the pending outcome of {timer} on the branch, as it does a unicast call's"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f229_a_cancel_before_the_deadline_replaces_the_pending_outcome_a_timer_set_on_a_branch<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (timer, reason, pending) in timers() {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let fleet = timed_out_branch(&fixture, reason, &pending).await?;
+        let id = fleet.call_id();
+        fixture
+            .clock()
+            .set(earlier(fleet.call.deadline, Duration::from_micros(1)))?;
+
+        backend.cancel(by_id(id), cancel_request()).await?;
+
+        assert_eq!(
+            decided_of_the_only_branch(backend, &fleet).await?,
+            (
+                OutcomeCode::Cancelled,
+                vec![result_of(
+                    "eu",
+                    of_branch(id, OutcomeCode::Cancelled, Executed::Unknown, 1),
+                    ""
+                )]
+            ),
+            "a cancel one microsecond before the deadline replaces the pending outcome of {timer} on the branch"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f230_a_cancel_at_or_after_the_deadline_leaves_a_branch_a_timer_stopped_deadline_exceeded<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (timer, reason, pending) in timers() {
+        for after_the_deadline in [false, true] {
+            let fixture = ConformanceFixture::new(factory).await?;
+            let backend = fixture.backend();
+            let fleet = timed_out_branch(&fixture, reason.clone(), &pending).await?;
+            let id = fleet.call_id();
+            fixture.clock().set(fleet.call.deadline)?;
+            if after_the_deadline {
+                fixture.clock().advance(SECOND)?;
+            }
+
+            backend.cancel(by_id(id), cancel_request()).await?;
+
+            assert_eq!(
+                decided_of_the_only_branch(backend, &fleet).await?,
+                (
+                    OutcomeCode::Cancelled,
+                    vec![result_of(
+                        "eu",
+                        of_branch(id, OutcomeCode::DeadlineExceeded, Executed::Unknown, 1),
+                        ""
+                    )]
+                ),
+                "a cancel {} replaces nothing of the pending outcome of {timer} on the branch: the deadline's stands",
+                if after_the_deadline {
+                    "after the deadline"
+                } else {
+                    "at the deadline instant"
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+pub async fn f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_other_failure_waits_for_the_end_of_the_wait<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let wait_until = later(conformance_start(), WAIT);
+    for at in [
+        conformance_start(),
+        earlier(wait_until, Duration::from_micros(1)),
+    ] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let call = waiting_broadcast(backend).await?;
+        fixture.clock().set(at)?;
+        let before = record_of(backend, &call.call_id).await?;
+
+        assert_eq!(
+            backend
+                .resolve(of_unclaimed(
+                    fail(OutcomeCode::NoResponders, ""),
+                    call.call_id,
+                    1,
+                    Next::Final
+                ))
+                .await?,
+            Transition::Stale,
+            "a failure that is not INCOMPLETE would end the wait early"
+        );
+        assert_eq!(record_of(backend, &call.call_id).await?, before);
+
+        let failed = of_unclaimed(
+            fail(OutcomeCode::Incomplete, ""),
+            call.call_id,
+            1,
+            Next::Final,
+        );
+        let Transition::Applied(moved) = backend.resolve(failed.clone()).await? else {
+            return Err(ConformanceError::Setup {
+                what: "a waiting Broadcast is failed INCOMPLETE",
+            });
+        };
+        let incomplete = of_branch(call.call_id, OutcomeCode::Incomplete, Executed::No, 0);
+        assert_eq!(
+            moved.call,
+            call_moved(
+                CallState::Waiting,
+                CallState::Completed,
+                Some(incomplete.clone())
+            ),
+            "a quorum the live groups cannot reach ends the Broadcast while it waits, at {at:?}"
+        );
+        let record = record_of(backend, &call.call_id).await?;
+        assert_eq!(
+            (record.state, record.outcome),
+            (CallState::Completed, Some(incomplete))
+        );
+        assert_eq!(
+            backend.resolve(failed).await?,
+            Transition::Stale,
+            "the failure applies once"
+        );
+        fixture.clock().set(wait_until)?;
+        assert_eq!(
+            backend
+                .claim_expired(ExpiryKind::Wait, 10, Duration::from_secs(30))
+                .await?,
+            Vec::new(),
+            "the ended call has no Wait entry left"
+        );
+    }
     Ok(())
 }

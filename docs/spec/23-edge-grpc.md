@@ -97,7 +97,7 @@ message Detach {}
 
 message InvokeServerFrame {
   oneof frame {
-    Accepted accepted = 1;       // first server frame after admission (absent for REJECTED/THROTTLED → Final directly)
+    Accepted accepted = 1;       // first server frame after admission (absent when the call ends at admission: REJECTED/THROTTLED/IDEMPOTENCY_CONFLICT/RESULT_EXPIRED/UNAVAILABLE/INTERNAL → Final directly)
     Item item = 2;               // responder → caller items
     Credits credits = 3;         // grants for caller → responder items
     Progress progress = 4;
@@ -271,7 +271,7 @@ message GoAway { string reason = 1; google.protobuf.Duration reconnect_after = 2
 
 ## 23.3 Frame rules
 
-1. `Invoke`: the first client frame MUST be `header`. For `REQUEST_RESPONSE` the payload MUST be in the header. The node replies `Accepted` (or `Final` for REJECTED/THROTTLED/IDEMPOTENCY_CONFLICT). For `REQUEST_RESPONSE`, the client may then only send `cancel` or `detach`; any other frame → stream error `INVALID_ARGUMENT`.
+1. `Invoke`: the first client frame MUST be `header`. For `REQUEST_RESPONSE` the payload MUST be in the header. The node replies `Accepted` (or `Final` for REJECTED/THROTTLED/IDEMPOTENCY_CONFLICT/RESULT_EXPIRED, and for the admission ends [§11.1](11-call-lifecycle.md) names: UNAVAILABLE and INTERNAL). For `REQUEST_RESPONSE`, the client may then only send `cancel` or `detach`; any other frame → stream error `INVALID_ARGUMENT`.
 2. Items carry contiguous `seq` from 1 per direction (if `CallHeader.payload` is present for `STREAM_REQUEST`/`CHANNEL`, it is item 1). The node assigns nothing; SDKs number items.
 3. Credits are additive. The node never sends more items than granted (items and bytes). Initial grants: caller → node via `CallHeader.initial_credits` (default policy `window_items`/`window_bytes`); node → caller (`Credits`) mirrors the responder's grants.
 4. `Final` is always the last server frame; the server then completes the RPC with status OK.

@@ -1,11 +1,13 @@
 use std::time::Duration;
 
+use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::TtlError;
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::admission::AdmittedCall;
+use crate::dispatch::DispatchPlan;
 use crate::dispatch::GroupSelection;
 
 const NOW_MICROS: i64 = 1_800_000_000_000_000;
@@ -61,6 +63,7 @@ fn an_attachment_keeps_the_call_it_waits_on_and_the_deadline_it_was_given() {
 #[test]
 fn the_attachment_of_the_caller_a_call_was_admitted_for_has_the_calls_own_deadline() {
     let admitted = AdmittedCall {
+        plan: DispatchPlan::Unicast,
         call_id: CallId::generate(),
         op: "acme.orders.v1.Orders/Create"
             .parse()
@@ -71,9 +74,11 @@ fn the_attachment_of_the_caller_a_call_was_admitted_for_has_the_calls_own_deadli
         effective_timeout: Duration::from_secs(30),
         effective_wait_for_responder: Duration::ZERO,
         effective_max_attempts: 1,
+        effective_attempt_timeout: None,
         attached: false,
         deprecated: false,
         selection: GroupSelection::Any,
+        group_limits: GroupLimits::default(),
     };
 
     let attachment = Attachment::of_caller(&admitted);

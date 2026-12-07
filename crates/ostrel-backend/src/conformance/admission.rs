@@ -39,6 +39,7 @@ fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
             pending_outcome: None,
             outcome: None,
             attempts: Vec::new(),
+            queued_group: None,
         }],
         decided_outcome: None,
         progress: None,
@@ -267,6 +268,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
                 pending_outcome: None,
                 outcome: Some(deadline_exceeded),
                 attempts: Vec::new(),
+                queued_group: None,
             }],
             expires_at: Some(later(call.deadline, RESULT_RETENTION)),
             ..admitted_record(&call, conformance_start())

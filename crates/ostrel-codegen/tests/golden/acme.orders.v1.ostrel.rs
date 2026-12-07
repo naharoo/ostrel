@@ -16,7 +16,7 @@ use ostrel_sdk::{
 use prost::Message as _;
 
 /// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by.
-pub const CONTENT_HASH: &str = "sha256:9e15f0a3eb3a695ea48b711c2297a50bd368a2adeb8441558003d2213795e86d";
+pub const CONTENT_HASH: &str = "sha256:b7aae53efe168ed6907576ce797b040e612ddfce19b704ac27e99a5d4fca6c05";
 
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";

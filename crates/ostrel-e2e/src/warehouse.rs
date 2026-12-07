@@ -14,6 +14,7 @@ use ostrel_testkit::example_contract::{
     OrdersTrackError, pb,
 };
 
+use ostrel_testkit::broadcast_contract::{self, Notices, pb as broadcast};
 use ostrel_testkit::shipping_contract::{self, Shipments, pb as shipping};
 use prost::Message as _;
 
@@ -38,10 +39,20 @@ pub enum Behaviour {
     /// Says `cancelled` once the call is cancelled, and answers once the named gate is released, so that
     /// a scenario decides when the answer of a call that was cancelled arrives.
     AfterCancelled(String),
+    /// Says `cancelled` once the first attempt of a call is cancelled or stopped, and answers once the named gate
+    /// is released; every other attempt answers at once.
+    AfterCancelledOnFirstAttempt(String),
     /// Answers once the named gate is released.
     Gate(String),
+    /// Panics with the marker once the named gate is released.
+    PanicAfterGate { gate: String, marker: String },
+    /// Reports its progress once the `report` gate is released, then answers once the `finish` gate is released,
+    /// or says `cancelled` and returns if the attempt is stopped first.
+    ReportsProgress { report: String, finish: String },
     /// Panics with the named marker.
     Panic(String),
+    /// Panics with the named marker on the first attempt of a call, and answers on every other.
+    PanicOnFirstAttempt(String),
     /// Answers with the error the op declares. Only the shipping ops can reply this way; any other op
     /// answers.
     DeclaredError,
@@ -62,8 +73,16 @@ impl Behaviour {
             Self::Sleep(duration) => format!("sleep:{}:{tag}", duration.as_millis()),
             Self::Hang => format!("hang:{tag}"),
             Self::AfterCancelled(name) => format!("after-cancelled:{name}:{tag}"),
+            Self::AfterCancelledOnFirstAttempt(name) => {
+                format!("after-cancelled-first:{name}:{tag}")
+            }
             Self::Gate(name) => format!("gate:{name}:{tag}"),
+            Self::PanicAfterGate { gate, marker } => format!("panic-gate:{gate}:{marker}:{tag}"),
+            Self::ReportsProgress { report, finish } => {
+                format!("reports:{report}:{finish}:{tag}")
+            }
             Self::Panic(marker) => format!("panic:{marker}:{tag}"),
+            Self::PanicOnFirstAttempt(marker) => format!("panic-first:{marker}:{tag}"),
             Self::DeclaredError => format!("declared:{tag}"),
             Self::UndeclaredError => format!("undeclared:{tag}"),
             Self::UndecodableReply => format!("undecodable:{tag}"),
@@ -80,8 +99,28 @@ impl Behaviour {
             }),
             (Some("hang"), _) => Self::Hang,
             (Some("after-cancelled"), Some(name)) => Self::AfterCancelled(name.to_owned()),
+            (Some("after-cancelled-first"), Some(name)) => {
+                Self::AfterCancelledOnFirstAttempt(name.to_owned())
+            }
             (Some("gate"), Some(name)) => Self::Gate(name.to_owned()),
+            (Some("panic-gate"), Some(gate)) => Self::PanicAfterGate {
+                gate: gate.to_owned(),
+                marker: parts
+                    .next()
+                    .and_then(|rest| rest.split(':').next())
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            (Some("reports"), Some(report)) => Self::ReportsProgress {
+                report: report.to_owned(),
+                finish: parts
+                    .next()
+                    .and_then(|rest| rest.split(':').next())
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
             (Some("panic"), Some(marker)) => Self::Panic(marker.to_owned()),
+            (Some("panic-first"), Some(marker)) => Self::PanicOnFirstAttempt(marker.to_owned()),
             (Some("declared"), _) => Self::DeclaredError,
             (Some("undeclared"), _) => Self::UndeclaredError,
             (Some("undecodable"), _) => Self::UndecodableReply,
@@ -91,13 +130,90 @@ impl Behaviour {
     }
 }
 
+const BY_GROUP: &str = "by-group";
+
+impl Behaviour {
+    /// The id that scripts each of `scripts` for the group it names, tagged so that its start can be told from
+    /// another's: a Broadcast reaches every group with the one id, and a group the id does not name answers.
+    /// Neither `;` nor `=` may appear in a group or the tag.
+    pub fn by_group(tag: &str, scripts: &[(&str, &Behaviour)]) -> String {
+        let segments: Vec<String> = scripts
+            .iter()
+            .map(|(group, behaviour)| format!("{group}={}", behaviour.order_id(tag)))
+            .collect();
+        format!("{BY_GROUP};{}", segments.join(";"))
+    }
+
+    /// The behaviour `order_id` scripts for a responder of `group`: what [`Behaviour::by_group`] scripted for
+    /// it, or what [`Behaviour::of`] reads from an id that names no group.
+    pub fn of_group(order_id: &str, group: &str) -> Self {
+        let Some(segments) = order_id
+            .strip_prefix(BY_GROUP)
+            .and_then(|rest| rest.strip_prefix(';'))
+        else {
+            return Self::of(order_id);
+        };
+        segments
+            .split(';')
+            .filter_map(|segment| segment.split_once('='))
+            .find_map(|(named, script)| (named == group).then(|| Self::of(script)))
+            .unwrap_or(Self::Answer)
+    }
+}
+
+impl Behaviour {
+    /// Whether a handler scripted this way panics on attempt number `attempt` of a call.
+    pub fn panics_on_attempt(&self, attempt: u32) -> bool {
+        match self {
+            Self::Panic(_) | Self::PanicAfterGate { .. } => true,
+            Self::PanicOnFirstAttempt(_marker) => attempt == 1,
+            Self::Answer
+            | Self::Sleep(_)
+            | Self::Hang
+            | Self::AfterCancelled(_)
+            | Self::AfterCancelledOnFirstAttempt(_)
+            | Self::Gate(_)
+            | Self::ReportsProgress { .. }
+            | Self::DeclaredError
+            | Self::UndeclaredError
+            | Self::UndecodableReply
+            | Self::Fail => false,
+        }
+    }
+}
+
+impl Behaviour {
+    /// Whether a handler scripted this way waits for the cancel of attempt number `attempt` of a call before it
+    /// answers.
+    pub fn waits_for_cancel_on_attempt(&self, attempt: u32) -> bool {
+        match self {
+            Self::AfterCancelled(_name) => true,
+            Self::AfterCancelledOnFirstAttempt(_name) => attempt == 1,
+            Self::Answer
+            | Self::Sleep(_)
+            | Self::Hang
+            | Self::Gate(_)
+            | Self::ReportsProgress { .. }
+            | Self::Panic(_)
+            | Self::PanicAfterGate { .. }
+            | Self::PanicOnFirstAttempt(_)
+            | Self::DeclaredError
+            | Self::UndeclaredError
+            | Self::UndecodableReply
+            | Self::Fail => false,
+        }
+    }
+}
+
 /// Says that a handler started or ended, in a way the test that started this responder can read.
 pub type Report = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
-/// A warehouse that serves the ops of the orders and billing contracts a node of this release admits: the
-/// ones that set no idempotency key.
+/// A warehouse that serves the ops of the orders and billing contracts. An op that sets an idempotency key reads
+/// it from the `order_id` that also scripts what the handler does, so a duplicate repeats the same script.
 #[derive(Clone)]
 pub struct Warehouse {
+    /// The group the responder serves in, which the id of a Broadcast may script a behaviour for.
+    pub group: String,
     pub gates: Gates,
     pub report: Report,
 }
@@ -109,24 +225,52 @@ impl Warehouse {
     )]
     async fn behave(&self, ctx: &Ctx, order_id: &str) {
         (self.report)("started", order_id);
-        match Behaviour::of(order_id) {
+        let behaviour = Behaviour::of_group(order_id, &self.group);
+        if let Behaviour::PanicOnFirstAttempt(marker) = &behaviour
+            && behaviour.panics_on_attempt(ctx.attempt().get())
+        {
+            panic!("{marker}");
+        }
+        let waits_for_cancel = behaviour.waits_for_cancel_on_attempt(ctx.attempt().get());
+        match behaviour {
             Behaviour::Sleep(duration) => tokio::time::sleep(duration).await,
             Behaviour::Hang => std::future::pending().await,
-            Behaviour::AfterCancelled(name) => {
-                let stopped = ctx.cancelled().await;
-                (self.report)("cancelled", order_id);
-                (self.report)("stopped", &format!("{order_id}: {stopped}"));
-                self.gates.wait(&name).await;
+            Behaviour::AfterCancelled(name) | Behaviour::AfterCancelledOnFirstAttempt(name) => {
+                if waits_for_cancel {
+                    self.wait_for_the_cancel(ctx, order_id, &name).await;
+                }
             }
             Behaviour::Gate(name) => self.gates.wait(&name).await,
+            Behaviour::ReportsProgress { report, finish } => {
+                self.gates.wait(&report).await;
+                if ctx.progress(Some(50), "half way").is_err() {
+                    (self.report)("progress refused", order_id);
+                }
+                tokio::select! {
+                    () = self.gates.wait(&finish) => {}
+                    _stopped = ctx.cancelled() => (self.report)("cancelled", order_id),
+                }
+            }
             Behaviour::Panic(marker) => panic!("{marker}"),
+            Behaviour::PanicAfterGate { gate, marker } => {
+                self.gates.wait(&gate).await;
+                panic!("{marker}");
+            }
             Behaviour::Answer
+            | Behaviour::PanicOnFirstAttempt(_)
             | Behaviour::DeclaredError
             | Behaviour::UndeclaredError
             | Behaviour::UndecodableReply
             | Behaviour::Fail => {}
         }
         (self.report)("finished", order_id);
+    }
+
+    async fn wait_for_the_cancel(&self, ctx: &Ctx, order_id: &str, gate: &str) {
+        let stopped = ctx.cancelled().await;
+        (self.report)("cancelled", order_id);
+        (self.report)("stopped", &format!("{order_id}: {stopped}"));
+        self.gates.wait(gate).await;
     }
 }
 
@@ -157,14 +301,23 @@ pub fn shipping_reply(parcel_id: &str) -> Handled {
         | Behaviour::Sleep(_)
         | Behaviour::Hang
         | Behaviour::AfterCancelled(_)
+        | Behaviour::AfterCancelledOnFirstAttempt(_)
         | Behaviour::Gate(_)
-        | Behaviour::Panic(_) => Handled::Response(
+        | Behaviour::ReportsProgress { .. }
+        | Behaviour::Panic(_)
+        | Behaviour::PanicAfterGate { .. }
+        | Behaviour::PanicOnFirstAttempt(_) => Handled::Response(
             shipping::Label {
                 number: label_number(parcel_id),
             }
             .encode_to_vec(),
         ),
     }
+}
+
+/// The number of the receipt the warehouse issues for a notice.
+pub fn receipt_number(notice_id: &str) -> String {
+    format!("RCPT-{notice_id}")
 }
 
 /// The number of the invoice the warehouse issues for an order.
@@ -191,6 +344,51 @@ impl Warehouse {
             shipping_contract::DESCRIPTOR_SET,
             shipping_contract::CONTENT_HASH,
             handlers,
+        )
+    }
+
+    /// The handlers of the broadcast ops, which answer with a receipt for the notice they are given once the
+    /// behaviour its id scripts has run.
+    pub fn broadcast_handlers(&self) -> Result<Handlers, HandlersError> {
+        let handlers = [
+            Notices::ANNOUNCE,
+            Notices::PROBE,
+            Notices::CONFIRM,
+            Notices::REPLICATE,
+            Notices::REMIND,
+            Notices::ALERT,
+        ]
+        .into_iter()
+        .map(|op| {
+            let warehouse = self.clone();
+            Handler::of(op, move |ctx, payload| {
+                let warehouse = warehouse.clone();
+                Box::pin(async move { warehouse.notify(ctx, payload).await })
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+        Handlers::new(
+            broadcast_contract::DESCRIPTOR_SET,
+            broadcast_contract::CONTENT_HASH,
+            handlers,
+        )
+    }
+
+    async fn notify(&self, ctx: Ctx, payload: Vec<u8>) -> Handled {
+        let notice = match broadcast::Notice::decode(payload.as_slice()) {
+            Ok(notice) => notice,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!("the request is no notice: {source}"),
+                };
+            }
+        };
+        self.behave(&ctx, &notice.notice_id).await;
+        Handled::Response(
+            broadcast::Receipt {
+                number: receipt_number(&notice.notice_id),
+            }
+            .encode_to_vec(),
         )
     }
 

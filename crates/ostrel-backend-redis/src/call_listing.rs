@@ -24,12 +24,13 @@ impl From<ListCallsError> for BackendError {
     }
 }
 
-/// The index a listing reads: every call, or only the calls not completed, which a listing that matches no
-/// terminal state needs alone.
+/// The index a listing reads: every call, only the calls not completed, which a listing that matches no terminal
+/// state needs alone, or only the calls an op has waiting for a responder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallIndex {
     All,
     Active,
+    Waiting,
 }
 
 impl CallIndex {
@@ -37,6 +38,7 @@ impl CallIndex {
         match self {
             Self::All => "all",
             Self::Active => "active",
+            Self::Waiting => "waiting",
         }
     }
 }
@@ -88,7 +90,11 @@ impl CallListing {
     }
 
     fn index(&self) -> CallIndex {
-        if self.matches_a_terminal_state() {
+        if self.filter.op.is_some()
+            && self.filter.state == Some(StateFilter::Is(CallState::Waiting))
+        {
+            CallIndex::Waiting
+        } else if self.matches_a_terminal_state() {
             CallIndex::All
         } else {
             CallIndex::Active

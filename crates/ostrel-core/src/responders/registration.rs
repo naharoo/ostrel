@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::{CelCompiler, ClientIdentity};
-use ostrel_config::{CapsConfig, QuotaConfig, RespondersConfig};
+use ostrel_config::{CapsConfig, RespondersConfig};
 use ostrel_proto::identifiers::{
     ContractPackage, GroupName, GroupNameError, IdError, OpId, OpIdError, RegId,
 };
@@ -55,7 +55,6 @@ pub struct RegistrationRules<'a> {
     pub authz_defaults: &'a AuthzDefaultRules,
     pub responders: &'a RespondersConfig,
     pub caps: &'a CapsConfig,
-    pub cluster_quotas: &'a [QuotaConfig],
 }
 
 /// Why a registration was refused. The responder is told the reason and the violations, and never which
@@ -107,6 +106,12 @@ pub enum RegisterRefused {
         op: OpId,
         denial: Box<ServeDenied>,
     },
+    /// The Backend holds a live registration under this id that this client cannot re-bind: it belongs to
+    /// another client, or the request defines another group or other ops than it was registered with. The
+    /// Backend does not say which, and answers the same either way.
+    RegIdTaken {
+        reg_id: RegId,
+    },
 }
 
 impl RegisterRefused {
@@ -126,7 +131,7 @@ impl RegisterRefused {
             Self::OpNotInLatest { .. } | Self::Contract(_) | Self::Incompatible(_) => {
                 RejectReason::IncompatibleContract
             }
-            Self::ServeDenied { .. } => RejectReason::PermissionDenied,
+            Self::ServeDenied { .. } | Self::RegIdTaken { .. } => RejectReason::PermissionDenied,
         }
     }
 
@@ -158,6 +163,9 @@ impl RegisterRefused {
             }
             Self::TwoContracts { first, second } => vec![format!(
                 "the ops of one registration belong to one contract, not to both {first} and {second}"
+            )],
+            Self::RegIdTaken { reg_id } => vec![format!(
+                "registration {reg_id} is live and belongs to another client or defines another group or other ops, and only its owner re-binds it as it was defined"
             )],
             Self::Capacity(error) => vec![error.to_string()],
             Self::TooManyRegistrations { held, max } => vec![format!(
@@ -209,7 +217,7 @@ pub fn accept_registration(
             .ok_or_else(|| RegisterRefused::UnknownContract {
                 package: package.clone(),
             })?;
-    let policies = servable_ops(&revision, &ops, rules.cluster_quotas)?;
+    let policies = servable_ops(&revision, &ops)?;
     for (op, policy) in &policies {
         authorize_serve(
             policy,
@@ -307,7 +315,6 @@ fn room_for(
 fn servable_ops(
     revision: &LoadedRevision,
     ops: &[OpId],
-    cluster_quotas: &[QuotaConfig],
 ) -> Result<BTreeMap<OpId, EffectiveOpPolicy>, RegisterRefused> {
     let mut policies = BTreeMap::new();
     for op in ops {
@@ -316,12 +323,12 @@ fn servable_ops(
         let OpValidity::Valid(valid) = loaded.validity() else {
             return Err(RegisterRefused::OpInvalid { op: op.clone() });
         };
-        check_supported_semantics(op, valid.policy(), pattern, cluster_quotas).map_err(
-            |feature| RegisterRefused::NotYetSupported {
+        check_supported_semantics(valid.policy(), pattern).map_err(|feature| {
+            RegisterRefused::NotYetSupported {
                 op: op.clone(),
                 feature,
-            },
-        )?;
+            }
+        })?;
         policies.insert(op.clone(), valid.policy().clone());
     }
     Ok(policies)

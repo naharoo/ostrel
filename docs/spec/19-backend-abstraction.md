@@ -60,7 +60,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>>;
         // RegRenewal{reg_id, advertised_credits}; LeaseState::Ok{expires_at} | Gone
     async fn deregister(&self, reg_id: &RegId) -> Result<()>;
-    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;    // GroupInfo{group, live_registrations, advertised_credits}
+    async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>>;    // GroupInfo{group, live_registrations, advertised_credits, running_attempts}; the running attempts of the op in the group, approximate (the claim is exact) and counted from what the adapter keeps for the group, never by a round trip per attempt (the in-process adapter reads its own calls): an adapter may count an attempt whose call has ended until its lease passes, and never counts fewer than the group has, because counting one too many only costs a skipped group
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>>;
 
     // ── call state machine (§11–§17) ──────────────────────────────────────
@@ -90,6 +90,8 @@ pub trait Backend: Send + Sync + 'static {
         // Target::Group{branch, group} | Unassigned{allowed_groups} | Broadcast{groups}
         // from BACKOFF the spec's attempt MUST equal the branch's current_attempt (already advanced by
         // RetryAt/StopAndRetryAt), else the dispatch is Stale; otherwise sets current_attempt = attempt.
+        // A dispatch is also Stale at or after the call's deadline by Backend time, which only the deadline handling
+        // decides, and from BACKOFF before the time the retry was scheduled for (ADR 0116) [SD].
         // `avoid_session`: a claim by that Session skips the invocation while it is younger than 1 s of Backend time
         // enqueues invocation(s), Queue expiry entries; removes Dispatch/Wait/RetryDue
         // entries; notifies queue channels
@@ -122,6 +124,12 @@ pub trait Backend: Send + Sync + 'static {
         // node/reaper-produced outcomes, each with core-computed Next:
         // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, WaitExpired, Deadline,
         //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, Fail{outcome}}
+        //   Fail of an attempt no responder has claimed targets the call and the attempt number the failing party read
+        //   (ResolveTarget::Unclaimed): applied only to the current attempt of an ADMITTED, WAITING or BACKOFF call while
+        //   Backend time is before its deadline, and for a WAITING call once Backend time has reached its `wait_until`,
+        //   otherwise Stale (ADR 0116). The same Fail of an attempt no responder has claimed, of a branch of a Broadcast
+        //   (ResolveTarget::Branch), names the branch and the attempt it backs off for and applies under the same
+        //   conditions, to a branch in BACKOFF only [SD]
         //   WaitExpired targets a call and takes Next::Final: once Backend time has reached its `wait_until` and is
         //   before its deadline, a WAITING call completes NO_RESPONDERS, executed NO; otherwise Stale
         //   QueueExpired carries the core's OVERLOADED or NO_RESPONDERS (§11.5 step 4), so `next` can depend on it
@@ -138,6 +146,7 @@ pub trait Backend: Send + Sync + 'static {
         // Transition::Applied(Moved)
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
         // renews attempt leases, records progress, re-homes session/node; returns RUNNING|CANCEL_REQUESTED{reason}|GONE
+        // a Session renews or re-homes only an attempt it holds: its own, or one claimed through a live registration it holds that belongs to the client the attempt was claimed for; to any other Session the attempt is GONE and nothing changes [SD]
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
         // CancelRequest{reason, by}. No live attempt → queued invocations deleted, COMPLETED(CANCELLED,
         // executed per §12.5); live attempts → cancel flag, every running attempt marked stopping with
@@ -222,6 +231,8 @@ pub struct Invocation {
     pub metadata: Bytes /* encoded CallMetadata, maybe encrypted */, pub forward: Bytes /* encoded ForwardBlob, maybe encrypted */,
     pub trace: TraceContext,
     pub lease_expires_at: Ts,
+    pub tenant: String, pub declared_errors: Vec<String>,
+    pub progress_interval: Option<Duration>, pub attempt_deadline: Option<Ts> /* its own claim + attempt_timeout */,
 }
 pub enum ExpiryKind {
     NodeLease, Dispatch, AttemptLease, AttemptTimeout, Progress, StopGrace,
@@ -262,7 +273,8 @@ Transitions that change call state publish `CallChanged` on `Call(call_id)`; dis
 ## 19.4 Expiry claiming
 
 - `claim_expired(kind, batch, claim_ttl)` atomically selects up to `batch` entries with `expires_at ≤ now` and re-schedules each to `now + claim_ttl` (hidden while being processed). It returns `Expired{id, kind, subject}`. The kind fixes what the subject is: a node (`NodeLease`), a call (`Dispatch`, `Wait`, `CallDeadline`, `StreamIdle`), a call/branch (`RetryDue`) or an attempt (`AttemptLease`, `AttemptTimeout`, `Progress`, `StopGrace`, and `Queue`, whose invocation is identified by its attempt).
-- The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on).
+- The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on). `ack_expired` removes an entry only while the claim that hid it still holds it: an entry a transition moved or created again since the claim (a progress report, the next backoff) is left where that put it, because its subject still needs it (ADR 0123) [SD].
+- A reaper pass starts handling an entry only within half of `claim_ttl` after its claim, by the node's monotonic clock; the entries it has no time left for come due again after the hold, for any node's next pass, neither acknowledged nor lost (ADR 0123) [SD].
 - If a node dies mid-processing, the entry reappears after `claim_ttl` [SD: 30 s] and another node handles it. Transitions are idempotent/stale-checked, so double handling is harmless.
 
 ## 19.5 Errors
@@ -271,7 +283,7 @@ Transitions that change call state publish `CallChanged` on `Call(call_id)`; dis
 - `NotExecuted`: the adapter can prove the operation had no effect (e.g. no connection, command never written to the socket).
 - `Ambiguous`: timeout or connection loss after sending; the operation may or may not have executed.
 
-Since every mutating method is idempotent ([§19.1](19-backend-abstraction.md) rule 3), nodes retry both kinds with jittered backoff (max 3 tries within `3 × backend.redis.command_timeout`, capped by the call deadline [SD]) using the **same** identifiers (`call_id`, `claim_id`, attempt refs). If retries are exhausted: for `admit`, see [§11.1](11-call-lifecycle.md) (`UNAVAILABLE` only if the last error is `NotExecuted`, else `INTERNAL/BACKEND_AMBIGUOUS` with the call_id); for `dispatch`, the `Dispatch` watchdog finishes the job; for `claim_invocations`, any invocations claimed but never delivered simply hit their attempt lease (`RESPONDER_LOST`/redelivery) — acceptable because they never reached a handler, and for AT_MOST_ONCE the attempt's `executed` is recorded as `UNKNOWN` conservatively.
+Since every mutating method is idempotent ([§19.1](19-backend-abstraction.md) rule 3), nodes retry both kinds with jittered backoff (max 3 tries within `3 × backend.redis.command_timeout`, capped by the call deadline [SD]) using the **same** identifiers (`call_id`, `claim_id`, attempt refs); a call whose policy lists `UNAVAILABLE` keeps retrying its `admit` for as long as its retry rule allows (its `max_attempts`, its backoff and the headroom before its deadline) ([§13.3](13-retries-redelivery.md), [ADR 0114](../adr/0114-the-node-retries-an-admission-as-the-calls-retry-rule-says-where-the-policy-retries-throttled-or-unavailable.md)). If retries are exhausted: for `admit`, see [§11.1](11-call-lifecycle.md) (`UNAVAILABLE` only if the last error is `NotExecuted`, else `INTERNAL/BACKEND_AMBIGUOUS` with the call_id); for `dispatch`, the `Dispatch` watchdog finishes the job; for `claim_invocations`, any invocations claimed but never delivered simply hit their attempt lease (`RESPONDER_LOST`/redelivery) — acceptable because they never reached a handler, and for AT_MOST_ONCE the attempt's `executed` is recorded as `UNKNOWN` conservatively.
 
 ## 19.6 Conformance suite
 

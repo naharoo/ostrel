@@ -17,17 +17,20 @@ use ostrel_config::{
 };
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
-use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
-use ostrel_core::attachments::{Attached, Attachment, CallLookup, CallRefused, CallState, Waiting};
+use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
+use ostrel_core::attachments::{
+    Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, Waiting,
+};
 use ostrel_core::cancellation::{CallMove, CancelReason, CancelResult, Made, Moved};
-use ostrel_core::dispatch::GroupSelection;
+use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation, LeaseState,
-    RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
+    AttemptHeartbeat, AttemptState, BackendError, Capacity, InstanceLabelsError, Invocation,
+    LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest, ReportedResult,
     ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
     SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
+use ostrel_core::stop_notices::StopNotices;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -50,9 +53,9 @@ use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
     AuthenticateSession, ClaimInvocations, CompleteAttempt, Deregister as DeregisterUseCase,
     NameInstance, RebindAttempts, Register as RegisterUseCase, RenewRegistrations,
-    RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session,
+    RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
 };
-use crate::gateway::use_cases::CallUseCases;
+use crate::gateway::use_cases::{CallUseCases, WatchCall};
 use crate::oauth::test_support::{NOW, at, client_auth};
 
 /// The Client every fixture authenticates as.
@@ -184,6 +187,7 @@ pub(crate) fn deadline() -> Ts {
 /// A call the admission admitted, with the policy of the fixtures.
 pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
     AdmittedCall {
+        plan: DispatchPlan::Unicast,
         call_id,
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
         revision: 3,
@@ -192,9 +196,11 @@ pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
         effective_timeout: Duration::from_secs(30),
         effective_wait_for_responder: Duration::ZERO,
         effective_max_attempts: 1,
+        effective_attempt_timeout: None,
         attached: false,
         deprecated: false,
         selection: GroupSelection::Any,
+        group_limits: GroupLimits::default(),
     }
 }
 
@@ -360,6 +366,10 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
             ..TraceContext::default()
         },
         lease_expires_at: deadline(),
+        tenant: String::new(),
+        declared_errors: Vec::new(),
+        progress_interval: None,
+        attempt_deadline: None,
     }
 }
 
@@ -390,6 +400,9 @@ struct Programmed {
     rebindings: VecDeque<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>,
     claims: VecDeque<Result<Vec<Invocation>, RegistrationError>>,
     completions: VecDeque<Result<(), ResultRefused>>,
+    stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
+    watches: VecDeque<CallWatch>,
+    watch_gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
@@ -407,9 +420,11 @@ pub(crate) struct Asked {
     pub(crate) resumed: Vec<ResumeRequest>,
     pub(crate) deregistered: Vec<RegId>,
     pub(crate) renewed: usize,
-    pub(crate) rebound: Vec<Vec<AttemptRef>>,
+    pub(crate) rebound: Vec<Vec<AttemptHeartbeat>>,
     pub(crate) claimed: Vec<RegId>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
+    pub(crate) stopped: Vec<AttemptRef>,
+    pub(crate) watched: Vec<CallId>,
 }
 
 /// A node whose use cases answer what a test programmed and remember what they were asked.
@@ -447,6 +462,7 @@ pub(crate) struct FakeNode {
     programmed: Arc<Mutex<Programmed>>,
     asked: Arc<Mutex<Asked>>,
     drain: Arc<Drain>,
+    stops: StopNotices,
     keepalive_interval: Duration,
     claim_interval: Duration,
 }
@@ -457,6 +473,7 @@ impl Default for FakeNode {
             programmed: Arc::default(),
             asked: Arc::default(),
             drain: Arc::new(Drain::new()),
+            stops: StopNotices::new(),
             keepalive_interval: HousekeepingConfig::default()
                 .invoke_keepalive_interval
                 .as_duration(),
@@ -544,6 +561,36 @@ impl FakeNode {
         self
     }
 
+    pub(crate) fn will_stop(
+        &self,
+        answer: Result<Option<(AttemptRef, AttemptState)>, BackendError>,
+    ) -> &Self {
+        self.programmed().stops.push_back(answer);
+        self
+    }
+
+    /// The next call a party waits on is watched through the returned handle, which announces its changes.
+    pub(crate) fn will_watch(&self, call_id: CallId) -> CallChanges {
+        let (changes, events) = tokio::sync::mpsc::unbounded_channel();
+        self.programmed().watches.push_back(CallWatch::from_events(
+            call_id,
+            Box::pin(Announcements(events)),
+        ));
+        CallChanges(changes)
+    }
+
+    /// Every watch of a call is held unopened until the returned gate lets one through.
+    pub(crate) fn will_hold_the_watch(&self) -> WatchGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().watch_gate = Some(Arc::clone(&gate));
+        WatchGate(gate)
+    }
+
+    /// Where the node's listener publishes the cancels of its attempts.
+    pub(crate) fn stop_notices(&self) -> &StopNotices {
+        &self.stops
+    }
+
     pub(crate) fn will_claim(&self, answer: Result<Vec<Invocation>, RegistrationError>) -> &Self {
         self.programmed().claims.push_back(answer);
         self
@@ -581,6 +628,7 @@ impl FakeNode {
             responders: self.responder_use_cases(),
             authentication: CallerAuthentication::new(listener(), caller_auth(), fixed_clock()),
             drain: self.drain.signal(),
+            stops: self.stops.clone(),
             sdks: support_window(),
             node_id: node_id(),
             keepalive_interval: self.keepalive_interval,
@@ -601,6 +649,7 @@ impl FakeNode {
             deregister: self.deregistering(),
             renew: self.renewing(),
             rebind: self.rebinding(),
+            stopped: self.stopping(),
             claim: self.claiming(),
             complete: self.completing(),
         }
@@ -721,6 +770,36 @@ impl FakeNode {
         })
     }
 
+    fn watching(&self) -> WatchCall {
+        let node = self.clone();
+        Arc::new(move |call_id| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().watched.push(call_id);
+                let gate = node.programmed().watch_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
+                node.programmed()
+                    .watches
+                    .pop_front()
+                    .unwrap_or_else(|| CallWatch::unwatched(call_id))
+            })
+        })
+    }
+
+    fn stopping(&self) -> StoppedAttempt {
+        let node = self.clone();
+        Arc::new(move |session, attempt| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().stopped.push(attempt);
+                let answer = node.programmed().stops.pop_front().unwrap_or(Ok(None));
+                (session, answer)
+            })
+        })
+    }
+
     fn claiming(&self) -> ClaimInvocations {
         let node = self.clone();
         Arc::new(move |session, reg_id| {
@@ -762,7 +841,9 @@ impl FakeNode {
         let polling = self.clone();
         let looking_up = self.clone();
         let cancelling = self.clone();
+        let watching = self.watching();
         CallUseCases {
+            watch: watching,
             admit: Arc::new(move |request| {
                 let node = admitting.clone();
                 Box::pin(async move {
@@ -1056,4 +1137,42 @@ pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
         .with_max_level(tracing::Level::TRACE)
         .finish();
     (logs, tracing::subscriber::set_default(subscriber))
+}
+
+/// Lets the watches a test held open, one at a time.
+pub(crate) struct WatchGate(Arc<tokio::sync::Semaphore>);
+
+impl WatchGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// The changes of one call a test announces to the party waiting on it.
+pub(crate) struct CallChanges(
+    tokio::sync::mpsc::UnboundedSender<ostrel_core::attachments::BackendEvent>,
+);
+
+impl CallChanges {
+    pub(crate) fn changed(&self, call_id: CallId) {
+        self.0
+            .send(ostrel_core::attachments::BackendEvent::CallChanged {
+                call_id,
+                state: ostrel_core::attachments::BackendCallState::Completed,
+            })
+            .expect("the party is still watching");
+    }
+}
+
+struct Announcements(tokio::sync::mpsc::UnboundedReceiver<ostrel_core::attachments::BackendEvent>);
+
+impl futures_core::Stream for Announcements {
+    type Item = ostrel_core::attachments::BackendEvent;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(context)
+    }
 }

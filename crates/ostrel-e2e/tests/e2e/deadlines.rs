@@ -74,10 +74,12 @@ async fn a_result_that_arrives_just_before_the_deadline_ends_the_call_ok_and_the
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    cluster.advance_clock(FIVE_SECONDS_BEFORE_THE_DEADLINE)?;
+    cluster
+        .advance_clock(FIVE_SECONDS_BEFORE_THE_DEADLINE)
+        .await?;
     responder.release("held").await?;
     let completion = bounded("the result", GRACE, handle.result()).await?;
-    cluster.advance_clock(Duration::from_secs(10))?;
+    cluster.advance_clock(Duration::from_secs(10)).await?;
 
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
     let status = until("the call read back", GRACE + CLOCK_REFRESH, || async {
@@ -106,7 +108,9 @@ async fn a_result_that_arrives_after_the_deadline_is_recorded_as_the_outcome_and
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    cluster.advance_clock(CALL_TIMEOUT + Duration::from_secs(1))?;
+    cluster
+        .advance_clock(CALL_TIMEOUT + Duration::from_secs(1))
+        .await?;
     let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
     responder.release("held").await?;
     responder
@@ -159,7 +163,7 @@ async fn a_party_that_attached_with_a_shorter_deadline_gets_deadline_exceeded_wh
         return Err("the call that was still running had ended".into());
     };
 
-    cluster.advance_clock(Duration::from_secs(61))?;
+    cluster.advance_clock(Duration::from_secs(61)).await?;
     let joined_ending = bounded(
         "the attachment's deadline",
         GRACE + CLOCK_REFRESH,
@@ -177,6 +181,52 @@ async fn a_party_that_attached_with_a_shorter_deadline_gets_deadline_exceeded_wh
     let completion = bounded("the result", GRACE, handle.result()).await?;
     assert_eq!(invoice_of(completion)?, invoice_number(&order));
     assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_party_that_attached_with_a_deadline_after_the_calls_keeps_waiting_and_gets_the_late_ok()
+-> Test {
+    let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("outliving");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    cluster
+        .advance_clock(FIVE_SECONDS_BEFORE_THE_DEADLINE)
+        .await?;
+    let attacher = cluster.client(2).await?;
+    let Attachment::Running(joined) = attacher
+        .attach(
+            call_id,
+            Some(CallTimeout::try_from(Duration::from_mins(5))?),
+        )
+        .await
+        .map_err(|failure| format!("{failure:?}"))?
+    else {
+        return Err("the call that was still running had ended".into());
+    };
+
+    cluster.advance_clock(Duration::from_secs(6)).await?;
+    let callers_ending =
+        bounded("the call deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
+    cluster.advance_clock(Duration::from_mins(1)).await?;
+    let call_while_stopping = state_of(&cluster, call_id).await?;
+    responder.release("held").await?;
+    let joined_ending = bounded("the late result", GRACE, joined.result()).await?;
+
+    let failure = failed(callers_ending)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    assert_eq!(call_while_stopping, WireState::Running);
+    assert_eq!(invoice_of(joined_ending)?, invoice_number(&order));
     Ok(())
 }
 
@@ -200,7 +250,7 @@ async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_w
     let mut heartbeats = through_relay.count(Rpc::Session, Direction::ToNode, "Heartbeat")?;
 
     for _step in 0..STEPS {
-        cluster.advance_clock(STEP)?;
+        cluster.advance_clock(STEP).await?;
         heartbeats = through_relay
             .until_count(
                 "a heartbeat of the responder after the clock moved",
@@ -223,5 +273,54 @@ async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_w
     let outcome = outcome_of(&status)?;
     assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(outcome.attempts, 1);
+    Ok(())
+}
+
+/// The heartbeats of a Session are the only other way a handler learns of a deadline, and this cluster's come
+/// far less often than a scenario waits.
+fn on_a_manual_clock_with_rare_heartbeats(nodes: usize) -> ClusterOptions {
+    ClusterOptions {
+        timing: Timing {
+            heartbeat_interval: Duration::from_mins(5),
+            lease_ttl: Duration::from_hours(3),
+            ..Timing::default()
+        },
+        ..on_a_manual_clock(nodes, Duration::from_hours(3))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_deadline_reaches_the_handler_on_another_node_long_before_its_next_heartbeat() -> Test {
+    let cluster = cluster_with(on_a_manual_clock_with_rare_heartbeats(3)).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::AfterCancelled("never".to_owned()).order_id("deadline-fast-path");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster
+        .advance_clock(CALL_TIMEOUT + Duration::from_secs(1))
+        .await?;
+
+    responder
+        .event(
+            "the handler told to stop",
+            &format!("cancelled {order}"),
+            GRACE + CLOCK_REFRESH,
+        )
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    let status = recorded(&cluster, 2, call_id).await?;
+    assert_eq!(outcome_of(&status)?.attempts, 1);
+    responder.release("never").await?;
     Ok(())
 }

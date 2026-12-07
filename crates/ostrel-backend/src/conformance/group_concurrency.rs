@@ -1440,3 +1440,84 @@ async fn f171_older_attempt_wins<B: Backend>(
     );
     Ok(())
 }
+
+pub async fn f201_members_reports_how_many_attempts_of_the_op_run_in_each_group<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let idle = registration(
+        &session("idle-session"),
+        NodeId::generate(),
+        &group("idle"),
+        &[place()],
+    );
+    backend.register(idle).await?;
+    let placed = run(&fixture, new_call(&place(), conformance_start())).await?;
+    let amended = run(&fixture, new_call(&amend(), conformance_start())).await?;
+
+    let running_of = |op: OpId| async move {
+        Ok::<_, ConformanceError>(
+            backend
+                .members(&op)
+                .await?
+                .into_iter()
+                .map(|info| (info.group, info.live_registrations, info.running_attempts))
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        running_of(place()).await?,
+        vec![(group(GROUP), 1, 1), (group("idle"), 1, 0)],
+        "a group counts the attempts of the op that run in it, and a group with none counts none"
+    );
+    assert_eq!(
+        running_of(amend()).await?,
+        vec![(group(GROUP), 1, 1)],
+        "another op's attempts in the same group are counted for that op only"
+    );
+
+    let cancelled = backend
+        .cancel(by_id(placed.call_id()), cancel_request())
+        .await?;
+    assert!(
+        matches!(cancelled, CancelResult::Stopping { .. }),
+        "a cancel asks the running attempt to stop: {cancelled:?}"
+    );
+    let while_stopping = running_of(place()).await?;
+    assert!(
+        matches!(
+            while_stopping.as_slice(),
+            [(first, 1, running), (second, 1, 0)]
+                if *first == group(GROUP) && *second == group("idle") && *running >= 1
+        ),
+        "an attempt that is stopping still runs, and a group never reports fewer running attempts than it has; \
+         counting one too many only costs a skipped group: {while_stopping:?}"
+    );
+
+    backend
+        .complete(&placed.attempt(), ok_result("done"), Next::Final)
+        .await?;
+    assert_eq!(
+        running_of(place()).await?,
+        vec![(group(GROUP), 1, 0), (group("idle"), 1, 0)],
+        "an attempt that ended is no longer running"
+    );
+    assert_eq!(
+        running_of(amend()).await?,
+        vec![(group(GROUP), 1, 1)],
+        "and the other op's attempt still is"
+    );
+
+    backend
+        .complete(&amended.attempt(), ok_result("done"), Next::Final)
+        .await?;
+    assert_eq!(
+        running_of(amend()).await?,
+        vec![(group(GROUP), 1, 0)],
+        "and so is the other op's once it ends"
+    );
+    Ok(())
+}

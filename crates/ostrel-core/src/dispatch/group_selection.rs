@@ -2,7 +2,7 @@
 
 use std::num::NonZeroUsize;
 
-use ostrel_backend::types::GroupInfo;
+use ostrel_backend::types::{GroupInfo, GroupLimits};
 use ostrel_proto::identifiers::{GroupName, GroupNameError};
 use ostrel_proto::ostrel::group_selection::Mode;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
@@ -21,7 +21,7 @@ pub enum GroupSelection {
 /// Which of a call's candidate groups `ANY` selection takes: a draw answering a number below the bound it is
 /// given. A number at or above the bound wraps, so no draw selects outside the candidates.
 pub struct GroupDraw<'a> {
-    pub below: &'a dyn Fn(NonZeroUsize) -> usize,
+    pub below: &'a (dyn Fn(NonZeroUsize) -> usize + Sync),
 }
 
 impl GroupDraw<'static> {
@@ -50,6 +50,16 @@ impl GroupSelection {
         match self {
             Self::Targeted(group) => Some(group),
             Self::Any | Self::Preferred(_) => None,
+        }
+    }
+
+    /// The groups an invocation of the call can be claimed from: the group a TARGETED call is pinned to, the
+    /// groups a PREFERRED call lists, and every group (`None`) for any other.
+    pub fn claimable_from(&self) -> Option<&[GroupName]> {
+        match self {
+            Self::Targeted(group) => Some(std::slice::from_ref(group)),
+            Self::Preferred(groups) => Some(groups),
+            Self::Any => None,
         }
     }
 
@@ -84,9 +94,16 @@ impl GroupSelection {
         }
     }
 
-    /// The groups the selection admits, in the order it prefers them: those with a live registration and
-    /// advertised credits, or every group with a live registration when none advertises credits.
-    pub fn candidates<'m>(&self, members: &'m [GroupInfo]) -> Vec<&'m GroupInfo> {
+    /// The groups the selection admits, in the order it prefers them: those with a live registration, advertised
+    /// credits and room under the call's `group_max_in_flight`; when none has both, those with a live
+    /// registration and advertised credits, whose invocation waits in the queue until a slot frees; and when
+    /// none advertises credit, every group with a live registration. The running count is approximate, so a
+    /// group it reports full may have room by now: the claim stays the exact check.
+    pub fn candidates<'m>(
+        &self,
+        members: &'m [GroupInfo],
+        limits: &GroupLimits,
+    ) -> Vec<&'m GroupInfo> {
         let live: Vec<&GroupInfo> = match self {
             Self::Any => members.iter().filter(|info| is_live(info)).collect(),
             Self::Preferred(order) => order
@@ -99,25 +116,30 @@ impl GroupSelection {
                 .into_iter()
                 .collect(),
         };
-        let with_credits: Vec<&GroupInfo> = live
+        let with_credit: Vec<&GroupInfo> = live
             .iter()
             .copied()
             .filter(|info| info.advertised_credits > 0)
             .collect();
-        if with_credits.is_empty() {
-            live
-        } else {
-            with_credits
-        }
+        let usable: Vec<&GroupInfo> = with_credit
+            .iter()
+            .copied()
+            .filter(|info| has_room(info, limits))
+            .collect();
+        [usable, with_credit, live]
+            .into_iter()
+            .find(|tier| !tier.is_empty())
+            .unwrap_or_default()
     }
 
     /// The group the call goes to: for `ANY` the candidate the draw names, otherwise the first candidate.
     pub fn select<'m>(
         &self,
         members: &'m [GroupInfo],
+        limits: &GroupLimits,
         draw: &GroupDraw<'_>,
     ) -> Option<&'m GroupInfo> {
-        let candidates = self.candidates(members);
+        let candidates = self.candidates(members, limits);
         let bound = NonZeroUsize::new(candidates.len())?;
         let index = match self {
             Self::Any => (draw.below)(bound) % bound,
@@ -125,6 +147,12 @@ impl GroupSelection {
         };
         candidates.get(index).copied()
     }
+}
+
+fn has_room(info: &GroupInfo, limits: &GroupLimits) -> bool {
+    limits
+        .limit_of(&info.group)
+        .is_none_or(|limit| info.running_attempts < u64::from(limit.get()))
 }
 
 fn is_live(info: &GroupInfo) -> bool {

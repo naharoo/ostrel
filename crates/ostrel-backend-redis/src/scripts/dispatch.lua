@@ -3,8 +3,18 @@ local attempt, queue_expires_at, avoid, allowed_groups = tonumber(ARGV[4]), ARGV
 local mode, collect = ARGV[8], ARGV[9]
 local now = backend_now()
 local call = load_call(call_id, now)
-if not call then
+if not call or now >= call.deadline then
   return {'stale'}
+end
+
+-- Whether the branch backs off for a retry that is not due yet. The entry's own time is not the retry's once a
+-- reaper has claimed it, so the retry's time is kept on the call.
+local function retry_pending(view)
+  if view.state ~= 'BACKOFF' then
+    return false
+  end
+  local due = tonumber(redis.call('HGET', view.key, branch_field(view.branch, 'retry_due')))
+  return due ~= nil and due > now
 end
 
 if mode == 'one' then
@@ -15,8 +25,11 @@ if mode == 'one' then
   if left ~= 'ADMITTED' and left ~= 'WAITING' and not (left == 'BACKOFF' and call.current_attempt == attempt) then
     return {'stale'}
   end
+  if retry_pending(call) then
+    return {'stale'}
+  end
   redis.call('ZREM', keys.expiry('Dispatch'), call_id)
-  redis.call('ZREM', keys.expiry('Wait'), call_id)
+  stop_waiting(call_id, call.op)
   cancel_retry(call)
   enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups)
   return {'applied', {'new', left, 'QUEUED', {}, {}}}
@@ -31,8 +44,11 @@ if mode == 'broadcast' then
   if call.dispatched or (left ~= 'ADMITTED' and left ~= 'WAITING' and not (left == 'BACKOFF' and call.current_attempt == attempt)) then
     return {'stale'}
   end
+  if retry_pending(call) then
+    return {'stale'}
+  end
   redis.call('ZREM', keys.expiry('Dispatch'), call_id)
-  redis.call('ZREM', keys.expiry('Wait'), call_id)
+  stop_waiting(call_id, call.op)
   cancel_retry(call)
   local names = {}
   for i = 1, tonumber(ARGV[10]) do
@@ -43,7 +59,7 @@ if mode == 'broadcast' then
   for _, name in ipairs(names) do
     local view = {id = call_id, key = call.key, op = call.op, branch = name, dispatched = true,
       current_attempt = attempt, begun = 0}
-    redis.call('HSET', call.key, branch_field(name, 'retries'), '0', branch_field(name, 'redeliveries'), '0')
+    redis.call('HSET', call.key, branch_field(name, 'retries'), string.format('%d', attempt - 1), branch_field(name, 'redeliveries'), '0')
     enqueue_invocation(view, name, attempt, queue_expires_at, now, avoid, nil)
   end
   redis.call('HSET', call.key, 'state', 'QUEUED')
@@ -64,7 +80,7 @@ if call.decided then
   return {'stale'}
 end
 local view = load_call(call_id, now, branch)
-if view.state ~= 'BACKOFF' or view.current_attempt ~= attempt then
+if view.state ~= 'BACKOFF' or view.current_attempt ~= attempt or retry_pending(view) then
   return {'stale'}
 end
 cancel_retry(view)

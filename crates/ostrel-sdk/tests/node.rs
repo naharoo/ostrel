@@ -5,7 +5,7 @@ use std::error::Error;
 use std::future::{Future, IntoFuture};
 use std::time::Duration;
 
-use ostrel_sdk::Ctx;
+use ostrel_sdk::{CallError, Ctx, OutcomeCode};
 use ostrel_testkit::call_log::CallLog;
 use ostrel_testkit::drive::advancing;
 use ostrel_testkit::example_contract::{
@@ -13,7 +13,7 @@ use ostrel_testkit::example_contract::{
     OrdersMoveError, OrdersReserveError, OrdersTrackError, PACKAGE, pb,
 };
 use ostrel_testkit::node::{Node, Responder};
-use ostrel_testkit::stall::PATIENCE;
+use ostrel_testkit::stall::{PATIENCE, within};
 
 struct Warehouse(CallLog<String>);
 
@@ -73,10 +73,11 @@ async fn a_generated_call_reaches_the_handler_served_on_a_node_with_a_manual_clo
     let responder = Responder::start(
         client
             .serve(handlers)
-            .only(&[Orders::MOVE])
+            .only(&[Orders::CANCEL, Orders::MOVE])
             .group("warehouse")
             .capacity(1),
     );
+    within("the responder serving", PATIENCE, until_served(&client)).await??;
 
     let request = pb::CancelOrderRequest {
         order_id: "o-1".to_owned(),
@@ -95,4 +96,28 @@ async fn a_generated_call_reaches_the_handler_served_on_a_node_with_a_manual_clo
     responder.stop().await?;
     node.shutdown().await?;
     Ok(())
+}
+
+/// Asks the op the responder serves besides the one under test until it is answered, since a node dispatches a
+/// call at once and refuses it when no responder has registered yet.
+#[expect(
+    deprecated,
+    reason = "Cancel is the only op of the example contract that takes no idempotency key and is not the one under test"
+)]
+async fn until_served(client: &ostrel_sdk::Client) -> Result<(), Box<dyn Error>> {
+    loop {
+        let probe = OrdersClient::new(client)?
+            .cancel(pb::CancelOrderRequest {
+                order_id: "probe".to_owned(),
+            })
+            .into_future()
+            .await;
+        match probe {
+            Ok(_) => return Ok(()),
+            Err(CallError::Ostrel(failure)) if failure.code() == OutcomeCode::NoResponders => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(other) => return Err(other.into()),
+        }
+    }
 }

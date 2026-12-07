@@ -38,6 +38,7 @@ fn queued() -> StoredCall {
 /// A call whose first attempt was claimed at 100 on `node_id`, leased until 200.
 fn claimed(node_id: NodeId) -> AttemptRecord {
     AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: AttemptNumber::FIRST,
         group: group("default"),
         reg_id: RegId::generate(),
@@ -219,6 +220,7 @@ fn an_ok_completes_the_call_and_ends_its_attempt() {
     assert_eq!(
         only_attempt(&stored),
         AttemptRecord {
+            client_id: "client-a".to_owned(),
             outcome: Some(of(OutcomeCode::Ok, Executed::Yes)),
             ended_at: Some(ts(150)),
             ..claimed_attempt
@@ -649,6 +651,7 @@ fn missed_progress_is_due_a_progress_interval_after_the_latest_report() {
     stored.renew(
         &attempt_ref,
         &renewal(node_id, 600, Some(report())),
+        &|_| true,
         ts(150),
     );
 
@@ -997,26 +1000,94 @@ fn a_cancel_replaces_a_pending_timeout_outcome_and_forwards_its_reason() {
     );
 }
 
-#[test]
-fn the_deadline_does_not_replace_a_pending_timeout_outcome() {
-    let (mut stored, _node) = running_with(timers(None, Some(1), 0));
+fn stopped_by_a_timer(
+    timers: impl FnOnce(&mut NewCall),
+    stop: fn(Followed) -> AttemptStop,
+) -> (StoredCall, NodeId) {
+    let (mut stored, node_id) = running_with(timers);
     let attempt_ref = first(&stored);
     stored.stop_attempt(
         &attempt_ref,
-        &AttemptStop::ProgressMissed(Followed::Pending(decided(
+        &stop(Followed::Pending(decided(
             OutcomeCode::ResponderFailed,
             "PROGRESS_TIMEOUT",
         ))),
         ts(1_100),
     );
+    (stored, node_id)
+}
+
+#[test]
+fn the_deadline_replaces_a_pending_timeout_outcome_with_its_own() {
+    let (mut stored, _node) =
+        stopped_by_a_timer(timers(None, Some(1), 0), AttemptStop::ProgressMissed);
 
     stored.stop_at_deadline(ts(10_000));
 
     assert_eq!(
         branch(&stored).pending_outcome,
-        Some(with_detail_code(
-            call_level(&stored, OutcomeCode::ResponderFailed, Executed::Unknown, 1),
-            "PROGRESS_TIMEOUT"
+        Some(call_level(
+            &stored,
+            OutcomeCode::DeadlineExceeded,
+            Executed::Unknown,
+            1
+        ))
+    );
+}
+
+#[test]
+fn a_cancel_at_the_deadline_instant_leaves_deadline_exceeded_where_a_timer_stopped_the_attempt() {
+    let (mut stored, node_id) =
+        stopped_by_a_timer(timers(None, Some(1), 0), AttemptStop::ProgressMissed);
+    let attempt_ref = first(&stored);
+
+    let (_result, effects) = stored.cancel(mark(10_000), ts(10_000));
+
+    assert_eq!(effects, forwarded(&attempt_ref, node_id, REASON));
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::DeadlineExceeded,
+            Executed::Unknown,
+            1
+        ))
+    );
+    assert_eq!(stored.record().cancel, Some(mark(10_000)));
+}
+
+#[test]
+fn a_cancel_one_microsecond_before_the_deadline_replaces_the_pending_outcome_of_a_timer() {
+    let (mut stored, _node) =
+        stopped_by_a_timer(timers(None, Some(1), 0), AttemptStop::ProgressMissed);
+
+    stored.cancel(mark(9_999), ts(9_999));
+    stored.stop_at_deadline(ts(10_000));
+
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::Cancelled,
+            Executed::Unknown,
+            1
+        ))
+    );
+}
+
+#[test]
+fn a_cancel_at_the_deadline_instant_of_a_call_with_no_pending_outcome_decides_cancelled() {
+    let (mut stored, _node) = running();
+
+    stored.cancel(mark(10_000), ts(10_000));
+
+    assert_eq!(
+        branch(&stored).pending_outcome,
+        Some(call_level(
+            &stored,
+            OutcomeCode::Cancelled,
+            Executed::Unknown,
+            1
         ))
     );
 }
@@ -1083,7 +1154,12 @@ fn renewing_a_live_attempt_moves_its_lease_session_and_node() {
     let claimed_attempt = only_attempt(&stored);
     let resumed_on = NodeId::generate();
 
-    let renewed = stored.renew(&first(&stored), &renewal(resumed_on, 400, None), ts(150));
+    let renewed = stored.renew(
+        &first(&stored),
+        &renewal(resumed_on, 400, None),
+        &|_| true,
+        ts(150),
+    );
 
     assert_eq!(
         renewed,
@@ -1096,6 +1172,7 @@ fn renewing_a_live_attempt_moves_its_lease_session_and_node() {
     assert_eq!(
         only_attempt(&stored),
         AttemptRecord {
+            client_id: "client-a".to_owned(),
             session_id: session("s9"),
             node_id: resumed_on,
             lease_expires_at: ts(400),
@@ -1112,6 +1189,7 @@ fn a_progress_report_is_recorded_and_rearms_the_progress_interval() {
     let renewed = stored.renew(
         &first(&stored),
         &renewal(node_id, 400, Some(report())),
+        &|_| true,
         ts(150),
     );
 
@@ -1130,7 +1208,12 @@ fn a_progress_report_is_recorded_and_rearms_the_progress_interval() {
 fn a_heartbeat_does_not_rearm_the_progress_interval() {
     let (mut stored, node_id) = running_with(timers(None, Some(1), 0));
 
-    let renewed = stored.renew(&first(&stored), &renewal(node_id, 400, None), ts(150));
+    let renewed = stored.renew(
+        &first(&stored),
+        &renewal(node_id, 400, None),
+        &|_| true,
+        ts(150),
+    );
 
     assert_eq!(
         renewed,
@@ -1149,6 +1232,7 @@ fn a_report_of_a_call_without_a_progress_interval_rearms_nothing() {
     let renewed = stored.renew(
         &first(&stored),
         &renewal(node_id, 400, Some(report())),
+        &|_| true,
         ts(150),
     );
 
@@ -1170,6 +1254,7 @@ fn a_stopping_attempt_is_asked_to_cancel_and_its_progress_is_not_rearmed() {
     let renewed = stored.renew(
         &first(&stored),
         &renewal(node_id, 400, Some(report())),
+        &|_| true,
         ts(150),
     );
 
@@ -1190,7 +1275,12 @@ fn an_attempt_whose_lease_ended_is_gone_and_not_renewed() {
     let (mut stored, node_id) = running();
     let before = stored.record();
 
-    let renewed = stored.renew(&first(&stored), &renewal(node_id, 400, None), ts(200));
+    let renewed = stored.renew(
+        &first(&stored),
+        &renewal(node_id, 400, None),
+        &|_| true,
+        ts(200),
+    );
 
     assert_eq!(renewed, Renewed::Gone);
     assert_eq!(stored.record(), before);
@@ -1205,13 +1295,19 @@ fn an_ended_or_unknown_attempt_is_gone() {
         stored.renew(
             &attempt(call_id(&stored), 2),
             &renewal(node_id, 400, None),
+            &|_| true,
             ts(150)
         ),
         Renewed::Gone
     );
     stored.complete_result(&attempt_ref, reported(ok()), &Next::Final, ts(150));
     assert_eq!(
-        stored.renew(&attempt_ref, &renewal(node_id, 400, None), ts(160)),
+        stored.renew(
+            &attempt_ref,
+            &renewal(node_id, 400, None),
+            &|_| true,
+            ts(160)
+        ),
         Renewed::Gone
     );
 }
@@ -1914,6 +2010,7 @@ fn retried_and_running() -> (StoredCall, NodeId, NodeId) {
         ts(QUEUE_EXPIRES_AT),
     );
     stored.start(AttemptRecord {
+        client_id: "client-a".to_owned(),
         attempt: number(2),
         claimed_at: ts(61_000),
         lease_expires_at: ts(900_000),

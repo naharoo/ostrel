@@ -170,6 +170,15 @@ pub struct Invocation {
     pub forward: Bytes,
     pub trace: TraceContext,
     pub lease_expires_at: Ts,
+    pub tenant: String,
+    /// The error types the op declares, in the order its policy lists them.
+    pub declared_errors: Vec<String>,
+    /// How soon after its claim or its last report an attempt must report progress; absent without a progress
+    /// requirement.
+    pub progress_interval: Option<Duration>,
+    /// When the attempt times out: its own claim plus the attempt timeout, so a redelivery counts from its claim;
+    /// absent without an attempt timeout.
+    pub attempt_deadline: Option<Ts>,
 }
 
 /// What a responder reported for an attempt.
@@ -365,8 +374,20 @@ pub enum ResolveReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveTarget {
     Attempt(AttemptRef),
-    Branch { call_id: CallId, branch: Branch },
+    /// The attempt of a branch of a Broadcast that no responder has claimed, as the failing party read it to be
+    /// the branch's current one.
+    Branch {
+        call_id: CallId,
+        branch: Branch,
+        attempt: AttemptNumber,
+    },
     Call(CallId),
+    /// The attempt of a call that no responder has claimed, as the failing party read it to be the call's
+    /// current one.
+    Unclaimed {
+        call_id: CallId,
+        attempt: AttemptNumber,
+    },
 }
 
 /// A heartbeat entry for one in-flight attempt, re-homing it to the reporting Session and node.
@@ -490,6 +511,9 @@ pub struct BranchRecord {
     pub pending_outcome: Option<Outcome>,
     pub outcome: Option<Outcome>,
     pub attempts: Vec<AttemptRecord>,
+    /// The group whose queue holds the branch's invocation while it waits to be claimed. `None` once it is
+    /// claimed or its queue expiry has ended it, and for an invocation in the op's unassigned queue.
+    pub queued_group: Option<GroupName>,
 }
 
 /// A claimed attempt.
@@ -498,6 +522,9 @@ pub struct AttemptRecord {
     pub attempt: AttemptNumber,
     pub group: GroupName,
     pub reg_id: RegId,
+    /// The client that owned the registration when the attempt was claimed; only a registration of that client
+    /// holds the attempt. Empty for an attempt stored before owners were recorded, which no registration holds.
+    pub client_id: String,
     pub session_id: SessionId,
     pub node_id: NodeId,
     /// The responder instance's labels.

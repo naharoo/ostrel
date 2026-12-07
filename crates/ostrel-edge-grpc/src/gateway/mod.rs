@@ -23,6 +23,7 @@ use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::CallRefused;
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
+use ostrel_core::stop_notices::StopNotices;
 use ostrel_proto::identifiers::{CallId, NodeId};
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -70,6 +71,9 @@ pub struct GatewayService {
     /// (`housekeeping.poll_interval`), which is what makes a responder with credits prompt without a
     /// notification, and what bounds how long a Session whose access token ran out stays open.
     pub claim_interval: Duration,
+    /// The cancels of this node's attempts, which an open Session sends its responder at once instead of with
+    /// its next heartbeat answer.
+    pub stops: StopNotices,
 }
 
 /// The Gateway service as a gRPC server, which the composition root serves on the Listener's port.

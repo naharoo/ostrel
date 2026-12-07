@@ -250,6 +250,7 @@ impl StoredCall {
             pending_outcome: None,
             outcome: None,
             attempts: Vec::new(),
+            queued_group: None,
         };
         Self {
             admitted,
@@ -269,15 +270,18 @@ impl StoredCall {
         }
     }
 
-    /// A branch of a Broadcast: a call of its own that every rule of a unicast call applies to, named `branch`.
+    /// A branch of a Broadcast: a call of its own that every rule of a unicast call applies to, named `branch`. It
+    /// starts with the `retries` its Broadcast spent before the branches existed.
     pub(crate) fn new_branch(
         admitted: NewCall,
         snapshot: CallSnapshot,
         branch: Branch,
+        retries: u32,
         now: Ts,
     ) -> Self {
         let mut stored = Self::new(admitted, snapshot, now);
         stored.branch.branch = branch;
+        stored.branch.retries = retries;
         stored
     }
 
@@ -313,6 +317,14 @@ impl StoredCall {
         )
     }
 
+    /// The group whose queue holds the branch's invocation, if it waits in one.
+    fn queued_group(&self) -> Option<GroupName> {
+        match &self.queued_in.as_ref()?.group {
+            QueueGroup::Group(group) => Some(group.clone()),
+            QueueGroup::Unassigned => None,
+        }
+    }
+
     /// The branch with its attempts, as a call record lists it.
     pub(crate) fn branch_record(&self) -> BranchRecord {
         BranchRecord {
@@ -321,6 +333,7 @@ impl StoredCall {
                 .iter()
                 .map(|attempt| attempt.record.clone())
                 .collect(),
+            queued_group: self.queued_group(),
             ..self.branch.clone()
         }
     }
@@ -377,6 +390,7 @@ impl StoredCall {
                     .iter()
                     .map(|attempt| attempt.record.clone())
                     .collect(),
+                queued_group: self.queued_group(),
                 ..self.branch.clone()
             }],
             ..self.record.clone()
@@ -499,6 +513,11 @@ impl StoredCall {
             group,
             attempt_ref: self.current_attempt(),
         }
+    }
+
+    /// Whether the call backs off for a retry that is not due at `now`.
+    pub(crate) fn retry_is_pending(&self, now: Ts) -> bool {
+        self.branch.state == CallState::Backoff && self.retry_due.is_some_and(|due| due > now)
     }
 
     /// Whether a dispatch of `attempt` applies: to a call that is `ADMITTED` or `WAITING`, or to one in `BACKOFF`
@@ -831,6 +850,7 @@ impl StoredCall {
             self.complete(source, decider, now, &mut effects);
             return effects;
         }
+        self.end_yielding_at_deadline(now);
         if let Some(pending) = self.branch.pending_outcome.clone() {
             if !self.has_live_attempt() {
                 self.complete(&pending, Decider::Other, now, &mut effects);
@@ -856,6 +876,15 @@ impl StoredCall {
             }
         }
         effects
+    }
+
+    /// A pending outcome a timer set stops yielding to a cancel at the call deadline, and becomes the
+    /// `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied yet.
+    fn end_yielding_at_deadline(&mut self, now: Ts) {
+        if self.pending_yields_to_cancel && now >= self.admitted.deadline {
+            self.branch.pending_outcome = None;
+            self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
+        }
     }
 
     fn attempt_index(&self, attempt_ref: &AttemptRef) -> Option<usize> {
@@ -956,11 +985,39 @@ impl StoredCall {
             return None;
         }
         self.deadline_applied = true;
+        if self.pending_yields_to_cancel {
+            self.branch.pending_outcome = None;
+        }
         self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
         Some(CallEffects {
             deadline_handled: true,
             ..self.stop_live_attempts(DEADLINE, now)
         })
+    }
+
+    /// Fails the call's unclaimed `attempt`, which the failing party read as the current one. It applies once: to
+    /// the current attempt of a call with nothing running or queued, whose wait if it waits has ended unless the
+    /// failure is `INCOMPLETE`, before the deadline, whose own handling decides from then on.
+    pub(crate) fn fail_unclaimed(
+        &mut self,
+        attempt: AttemptNumber,
+        source: &Outcome,
+        next: &Next,
+        now: Ts,
+    ) -> Option<CallEffects> {
+        let unclaimed = matches!(
+            self.branch.state,
+            CallState::Admitted | CallState::Waiting | CallState::Backoff
+        );
+        let waiting_still = self.branch.state == CallState::Waiting
+            && source.code() != OutcomeCode::Incomplete
+            && self.waiting.is_some_and(|place| now < place.until);
+        let applies = unclaimed
+            && !waiting_still
+            && self.branch.current_attempt == attempt
+            && now < self.admitted.deadline;
+        applies.then_some(())?;
+        self.fail(source, next, now)
     }
 
     pub(crate) fn fail(&mut self, source: &Outcome, next: &Next, now: Ts) -> Option<CallEffects> {
@@ -999,10 +1056,17 @@ impl StoredCall {
             }
             let reason = mark.reason.clone();
             self.record.cancel = Some(mark);
-            if self.pending_yields_to_cancel {
+            let stopper = if self.pending_yields_to_cancel {
                 self.branch.pending_outcome = None;
-            }
-            self.offer_pending(&of_code(OutcomeCode::Cancelled), PendingKind::Firm);
+                if now >= self.admitted.deadline {
+                    OutcomeCode::DeadlineExceeded
+                } else {
+                    OutcomeCode::Cancelled
+                }
+            } else {
+                OutcomeCode::Cancelled
+            };
+            self.offer_pending(&of_code(stopper), PendingKind::Firm);
             let effects = self.stop_live_attempts(&reason, now);
             let moved = self.moved_since(&before);
             return (CancelResult::Stopping { call_id, moved }, effects);
@@ -1076,17 +1140,19 @@ impl StoredCall {
     }
 
     /// Renews a live attempt's lease and moves it to the reporting Session and node, recording the progress
-    /// report it carries. An attempt whose lease has ended by Backend time is gone, though nothing ended it yet.
+    /// report it carries. An attempt whose lease has ended by Backend time, or that the reporting Session does
+    /// not hold (`holds` says which attempts it holds), is gone to that Session, though nothing ended it.
     pub(crate) fn renew(
         &mut self,
         attempt_ref: &AttemptRef,
         renewal: &Renewal,
+        holds: &dyn Fn(&AttemptRecord) -> bool,
         now: Ts,
     ) -> Renewed {
         let progress_interval = self.snapshot.progress_interval;
         let Some(attempt) = self
             .live_attempt_mut(attempt_ref)
-            .filter(|attempt| attempt.record.lease_expires_at > now)
+            .filter(|attempt| attempt.record.lease_expires_at > now && holds(&attempt.record))
         else {
             return Renewed::Gone;
         };

@@ -1,6 +1,7 @@
 //! The reapers of one node: the loops that claim due expiry entries and make the transition each calls for.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{Expired, ExpiryKind, ExpirySubject};
@@ -9,19 +10,29 @@ use ostrel_config::HousekeepingConfig;
 use tracing::{Instrument as _, Span};
 
 use crate::attempt_lease::{AttemptLeaseEnded, lease_lost};
+use crate::attempt_timeout::{TimedOutAttempt, stop_timed_out_attempt};
 use crate::call_deadline::{DeadlineReached, deadline_due};
 use crate::call_log::CallLogContext;
 use crate::dispatch::{
     DispatchError, Dispatched, Dispatcher, QueueExpiry, QueueExpiryError, expire_unclaimed,
 };
 use crate::jitter::{IntervalJitter, jittered};
+use crate::metrics::Metrics;
 use crate::node_lease::node_lost;
+use crate::progress_timeout::{SilentAttempt, stop_silent_attempt};
 use crate::stop_grace::{StopGraceEnded, give_up_stopping};
 
 /// How long a claimed entry stays hidden from every other reaper while the node that claimed it handles it.
 /// It bounds how long an entry waits when the node handling it dies, so it is kept well above the time any
 /// handler needs and well below the shortest call deadline an operator would set.
+///
+/// A pass handles its entries one after another, so it stops starting new ones once half of the hold has passed
+/// since its claim, by the node's monotonic clock: the entry in hand finishes well inside the hold, and the
+/// rest come due again for the next pass of any node rather than being handled by two at once.
 pub const CLAIM_TTL: Duration = Duration::from_secs(30);
+
+/// How long after its claim a pass still starts handling an entry.
+pub const HANDLING_WINDOW: Duration = Duration::from_secs(CLAIM_TTL.as_secs() / 2);
 
 /// What a reaper's handler made of one due entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +42,8 @@ pub enum Handled {
     DeadlineReached(DeadlineReached),
     StopGraceEnded(StopGraceEnded),
     AttemptLeaseEnded(AttemptLeaseEnded),
+    AttemptTimedOut(TimedOutAttempt),
+    SilentAttemptStopped(SilentAttempt),
     /// The lease of a node that stopped heartbeating was given up.
     NodeLost,
 }
@@ -39,8 +52,7 @@ pub enum Handled {
 /// claim ttl and another reaper tries it.
 #[derive(Debug, thiserror::Error)]
 pub enum ReaperError {
-    /// An entry of a kind the core loop never creates, which no node of it can handle: it would need
-    /// attempt timeouts, a progress interval, a wait for a responder, retries or streams.
+    /// An entry of a kind the core loop never creates, which no node of it can handle: it would need streams.
     #[error("{kind} entries are not part of the core loop")]
     OutsideTheCoreLoop { kind: ExpiryKind },
     #[error(transparent)]
@@ -51,11 +63,13 @@ pub enum ReaperError {
     Backend(#[from] BackendError),
 }
 
-/// What one pass of one reaper did. Every entry it claimed was handled, except the `failed` ones.
+/// What one pass of one reaper did. Every entry it claimed was handled, except the `failed` ones and the
+/// `deferred` ones, which the claim hold brings back for another pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReaperPass {
     pub kind: ExpiryKind,
     pub claimed: usize,
+    pub deferred: usize,
     pub failed: usize,
 }
 
@@ -67,17 +81,22 @@ pub struct Reapers<'a> {
     batch: u32,
     interval: Duration,
     jitter: IntervalJitter<'a>,
+    metrics: Option<Arc<Metrics>>,
 }
 
 impl<'a> Reapers<'a> {
     /// The expiry kinds the core loop's calls create; a node runs one reaper for each of them.
-    pub const KINDS: [ExpiryKind; 6] = [
+    pub const KINDS: [ExpiryKind; 10] = [
         ExpiryKind::NodeLease,
         ExpiryKind::Dispatch,
+        ExpiryKind::Wait,
         ExpiryKind::AttemptLease,
+        ExpiryKind::AttemptTimeout,
+        ExpiryKind::Progress,
         ExpiryKind::StopGrace,
         ExpiryKind::Queue,
         ExpiryKind::CallDeadline,
+        ExpiryKind::RetryDue,
     ];
 
     pub fn new(
@@ -92,7 +111,15 @@ impl<'a> Reapers<'a> {
             batch: housekeeping.reaper_batch,
             interval: housekeeping.reaper_interval.as_duration(),
             jitter,
+            metrics: None,
         }
+    }
+
+    /// Counts every pass in `metrics` once it is over.
+    #[must_use]
+    pub fn measured_by(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = Some(metrics);
+        self
     }
 
     /// Runs a pass of `kind` every jittered reaper interval until `stop` resolves.
@@ -124,8 +151,14 @@ impl<'a> Reapers<'a> {
             .backend
             .claim_expired(kind, self.batch, CLAIM_TTL)
             .await?;
+        let claimed_at = tokio::time::Instant::now();
         let mut failed = 0;
+        let mut deferred = 0;
         for entry in &due {
+            if claimed_at.elapsed() >= HANDLING_WINDOW {
+                deferred += 1;
+                continue;
+            }
             let not_handled = async {
                 if let Err(error) = self.handle(entry).await {
                     tracing::warn!(%error, ?entry, "a due entry was not handled; it comes due again");
@@ -137,9 +170,15 @@ impl<'a> Reapers<'a> {
             .await;
             failed += usize::from(not_handled);
         }
+        if deferred == 0
+            && let Some(metrics) = &self.metrics
+        {
+            metrics.reaper_pass_over(kind);
+        }
         Ok(ReaperPass {
             kind,
             claimed: due.len(),
+            deferred,
             failed,
         })
     }
@@ -157,6 +196,12 @@ impl<'a> Reapers<'a> {
             (ExpiryKind::Dispatch, ExpirySubject::Call(call_id)) => {
                 Handled::Dispatched(self.dispatcher.dispatch_due(id, *call_id).await?)
             }
+            (ExpiryKind::Wait, ExpirySubject::Call(call_id)) => {
+                Handled::Dispatched(self.dispatcher.wait_due(id, *call_id).await?)
+            }
+            (ExpiryKind::RetryDue, ExpirySubject::Branch { call_id, branch }) => {
+                Handled::Dispatched(self.dispatcher.retry_due(id, *call_id, branch).await?)
+            }
             (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)) => {
                 Handled::DeadlineReached(deadline_due(self.backend, id, *call_id).await?)
             }
@@ -165,6 +210,12 @@ impl<'a> Reapers<'a> {
             }
             (ExpiryKind::AttemptLease, ExpirySubject::Attempt(attempt)) => {
                 Handled::AttemptLeaseEnded(lease_lost(self.backend, id, attempt).await?)
+            }
+            (ExpiryKind::AttemptTimeout, ExpirySubject::Attempt(attempt)) => {
+                Handled::AttemptTimedOut(stop_timed_out_attempt(self.backend, id, attempt).await?)
+            }
+            (ExpiryKind::Progress, ExpirySubject::Attempt(attempt)) => {
+                Handled::SilentAttemptStopped(stop_silent_attempt(self.backend, id, attempt).await?)
             }
             (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)) => {
                 Handled::StopGraceEnded(give_up_stopping(self.backend, id, attempt).await?)

@@ -3,14 +3,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptResult, CallRecord, CallState, CancelReason, ExpiryKind, Next, Resolve, ResolveReason,
-    ResolveTarget, TtlError, UnsupportedFeature,
+    AttemptResult, BranchRecord, CallRecord, CallState, CancelReason, DecidedOutcome, ExpiryKind,
+    Next, Resolve, ResolveReason, ResolveTarget, Transition, TtlError,
 };
 use ostrel_backend::{BackendError, Clock, ManualClock};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
-use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::identifiers::{Branch, CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
 use super::*;
 use ostrel_auth::authz::AuthzDefaultRules;
@@ -235,6 +235,7 @@ async fn attaching_to_a_finished_call_delivers_its_outcome_and_response() {
         Attached::Finished(Finished {
             outcome: ok(node.call_id()),
             response: Bytes::from_static(b"the order"),
+            branches: Vec::new(),
         })
     );
     assert_eq!(
@@ -247,6 +248,38 @@ async fn attaching_to_a_finished_call_delivers_its_outcome_and_response() {
                 call_id: node.call_id()
             },
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_client_of_the_scope_of_a_call_reads_the_result_another_client_made_it_produce() {
+    let node = Node::running().await;
+    node.fixture
+        .backend
+        .complete(
+            &node.fixture.attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"the order"),
+            },
+            Next::Final,
+        )
+        .await
+        .expect("the responder's result completes the call");
+    let colleague = caller("billing-app", "acme");
+
+    let attached = node
+        .attachments()
+        .attach(&colleague, node.call_id(), None)
+        .await
+        .expect("a client of the same scope may attach");
+
+    assert_eq!(
+        attached,
+        Attached::Finished(Finished {
+            outcome: ok(node.call_id()),
+            response: Bytes::from_static(b"the order"),
+            branches: Vec::new(),
+        })
     );
 }
 
@@ -284,8 +317,7 @@ async fn attaching_to_a_finished_call_that_keeps_no_result_reports_result_expire
     );
 }
 
-#[tokio::test]
-async fn a_lookup_of_a_broadcast_call_is_refused_by_the_name_of_what_it_needs() {
+async fn node_of_a_broadcast(decided: Option<DecidedOutcome>) -> Node {
     let node = Node::running().await;
     let mut record = node.fixture.record().await;
     record
@@ -294,20 +326,71 @@ async fn a_lookup_of_a_broadcast_call_is_refused_by_the_name_of_what_it_needs() 
         .as_mut()
         .expect("the test record has a policy snapshot")
         .dispatch = Dispatch::Broadcast.into();
+    record.branches = ["east", "north"]
+        .map(|group| BranchRecord {
+            branch: Branch::Group(group.parse().expect("a group name")),
+            ..record.branches[0].clone()
+        })
+        .to_vec();
+    record.decided_outcome = decided;
     node.fixture.backend.set_record(node.call_id(), record);
+    node
+}
 
-    let refused = node
+fn east_decided() -> DecidedOutcome {
+    DecidedOutcome {
+        outcome: ok(CallId::generate()),
+        branches: vec![BranchResult {
+            group: "east".to_owned(),
+            outcome: Some(ok(CallId::generate())),
+            payload: b"east".to_vec(),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn a_lookup_of_a_broadcast_in_progress_reports_its_state_with_nothing_decided() {
+    let node = node_of_a_broadcast(None).await;
+
+    let found = node
         .attachments()
         .look_up(&calling_client(), node.call_id())
         .await
-        .expect_err("the core loop waits on unicast calls only");
+        .expect("a Broadcast is looked up like a unicast call");
+
+    let CallLookup::InProgress { progress, .. } = found else {
+        panic!("the Broadcast has not finished: {found:?}");
+    };
+    assert_eq!(
+        (
+            progress.state,
+            progress.pending_outcome,
+            progress.pending_branches
+        ),
+        (CallState::Running, None, Vec::new())
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_to_a_broadcast_whose_outcome_is_decided_gets_it_with_the_branches_before_the_call_completes()
+ {
+    let decided = east_decided();
+    let node = node_of_a_broadcast(Some(decided.clone())).await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+
+    let waiting = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("a decided Broadcast answers an attachment");
 
     assert_eq!(
-        refused,
-        CallRefused::NotYetSupported {
-            call_id: node.call_id(),
-            feature: UnsupportedFeature::Broadcast,
-        }
+        waiting,
+        Waiting::Answered(Finished {
+            outcome: decided.outcome,
+            response: Bytes::new(),
+            branches: decided.branches,
+        })
     );
 }
 
@@ -332,6 +415,7 @@ async fn a_lookup_reports_the_state_of_a_call_in_progress() {
                 cancel_requested: false,
                 progress: None,
                 pending_outcome: None,
+                pending_branches: Vec::new(),
             }
         }
     );
@@ -419,6 +503,7 @@ async fn an_attachment_whose_own_deadline_passes_leaves_its_call_untouched() {
                 ..Outcome::default()
             },
             response: Bytes::new(),
+            branches: Vec::new(),
         })
     );
     assert_eq!(
@@ -472,6 +557,7 @@ async fn an_attachment_at_the_call_deadline_makes_the_transition_itself() {
                 ..Outcome::default()
             },
             response: Bytes::new(),
+            branches: Vec::new(),
         }),
         "the attachment gets the outcome the deadline decided, not one it made up"
     );
@@ -590,6 +676,7 @@ async fn an_attachment_waits_for_the_result_of_its_call() {
         Finished {
             outcome: ok(node.call_id()),
             response: Bytes::from_static(b"the order"),
+            branches: Vec::new(),
         }
     );
 }
@@ -627,6 +714,7 @@ async fn an_attachment_of_a_cancelled_call_gets_its_outcome_without_waiting_for_
                 ..Outcome::default()
             },
             response: Bytes::new(),
+            branches: Vec::new(),
         })
     );
     assert_eq!(
@@ -634,6 +722,263 @@ async fn an_attachment_of_a_cancelled_call_gets_its_outcome_without_waiting_for_
         Some(CallState::Running),
         "the handler is still stopping while the party waiting already has the outcome"
     );
+}
+
+/// An attachment of a party that joined late, whose own time runs `after` past the call's deadline.
+fn outliving_the_call(node: &Node, after: Duration) -> Attachment {
+    Attachment::new(
+        node.call_id(),
+        Ts::try_from(
+            node.fixture.deadline.unix_micros() + i64::try_from(after.as_micros()).expect("fits"),
+        )
+        .expect("the test instant is valid"),
+    )
+}
+
+async fn pending_of_the_call(node: &Node) -> Outcome {
+    node.fixture
+        .backend
+        .call(&node.call_id())
+        .await
+        .expect("the fake answers the record")
+        .expect("the call has a record")
+        .branches
+        .into_iter()
+        .find_map(|branch| branch.pending_outcome)
+        .expect("the call holds a pending outcome")
+}
+
+fn answered(outcome: Outcome) -> Waiting {
+    Waiting::Answered(Finished {
+        outcome,
+        response: Bytes::new(),
+        branches: Vec::new(),
+    })
+}
+
+#[tokio::test]
+async fn a_party_whose_deadline_is_after_the_calls_waits_through_the_deadline_stop_and_takes_the_late_ok()
+ {
+    let node = Node::running().await;
+    let caller = Attachment::new(node.call_id(), node.fixture.deadline);
+    let late = outliving_the_call(&node, Duration::from_secs(50));
+    node.advance(PAST_THE_DEADLINE);
+
+    let caller_answer = node
+        .attachments()
+        .poll(&caller)
+        .await
+        .expect("the caller is answered");
+    let pending_before_the_result = pending_of_the_call(&node).await;
+    let late_while_stopping = node
+        .attachments()
+        .poll(&late)
+        .await
+        .expect("the call is read");
+    node.fixture
+        .backend
+        .complete(
+            &node.fixture.attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"the order"),
+            },
+            Next::Final,
+        )
+        .await
+        .expect("the stopping attempt's result completes the call");
+    let late_after = node
+        .attachments()
+        .poll(&late)
+        .await
+        .expect("the call is read");
+
+    assert_eq!(caller_answer, answered(pending_before_the_result),);
+    assert_eq!(
+        late_while_stopping,
+        Waiting::Poll {
+            after: POLL_INTERVAL
+        },
+        "the stopping attempt may still answer within the party's own time"
+    );
+    assert_eq!(
+        late_after,
+        Waiting::Answered(Finished {
+            outcome: ok(node.call_id()),
+            response: Bytes::from_static(b"the order"),
+            branches: Vec::new(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_party_whose_deadline_is_after_the_calls_takes_the_failure_the_stopping_attempt_ends_with()
+ {
+    let node = Node::running().await;
+    let late = outliving_the_call(&node, Duration::from_secs(50));
+    node.advance(PAST_THE_DEADLINE);
+    node.attachments()
+        .poll(&late)
+        .await
+        .expect("the deadline transition is made");
+    node.fixture
+        .backend
+        .complete(&node.fixture.attempt, AttemptResult::Cancelled, Next::Final)
+        .await
+        .expect("the stopping attempt ends without a result");
+
+    let waiting = node
+        .attachments()
+        .poll(&late)
+        .await
+        .expect("the call is read");
+
+    let outcome = node
+        .fixture
+        .backend
+        .outcome_of(&node.call_id())
+        .expect("the call has its final outcome");
+    assert_eq!(outcome.code, i32::from(OutcomeCode::DeadlineExceeded));
+    assert_eq!(waiting, answered(outcome));
+}
+
+#[tokio::test]
+async fn a_party_whose_deadline_is_after_the_calls_gives_up_at_its_own_deadline_while_the_call_stops()
+ {
+    let node = Node::running().await;
+    let late = outliving_the_call(&node, Duration::from_secs(10));
+    node.advance(PAST_THE_DEADLINE);
+    let before = node
+        .attachments()
+        .poll(&late)
+        .await
+        .expect("the call is read");
+    node.advance(Duration::from_secs(10));
+
+    let after = node
+        .attachments()
+        .poll(&late)
+        .await
+        .expect("the party gives up");
+
+    assert_eq!(
+        before,
+        Waiting::Poll {
+            after: POLL_INTERVAL
+        }
+    );
+    assert_eq!(after, answered(gave_up(node.call_id())));
+}
+
+#[tokio::test]
+async fn a_cancel_through_the_node_answers_at_once_a_party_that_waited_on_a_pending_outcome_nobody_cancelled()
+ {
+    let node = Node::of(
+        CallFixture::running_with(CallSettings::default(), |policy| {
+            policy.progress_interval_ms = Some(1_000);
+        })
+        .await,
+    )
+    .await;
+    node.advance(Duration::from_secs(2));
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    let pending = Outcome {
+        code: OutcomeCode::ResponderFailed.into(),
+        executed: Executed::Unknown.into(),
+        attempts: 1,
+        call_id: node.call_id().to_string(),
+        detail_code: "PROGRESS_TIMEOUT".to_owned(),
+        ..Outcome::default()
+    };
+    let stopped = node
+        .fixture
+        .backend
+        .resolve(Resolve {
+            reason: ResolveReason::ProgressMissed,
+            target: ResolveTarget::Attempt(node.fixture.attempt.clone()),
+            next: Next::Stop {
+                pending_outcome: Outcome {
+                    code: OutcomeCode::ResponderFailed.into(),
+                    detail_code: "PROGRESS_TIMEOUT".to_owned(),
+                    ..Outcome::default()
+                },
+            },
+        })
+        .await
+        .expect("the Backend stops the attempt");
+    let waiting_before = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the call is in progress");
+
+    Cancellations::new(
+        &node.fixture.backend,
+        CallAuthz::new(&node.fixture.latest, &node.cel, &node.defaults),
+    )
+    .cancel(
+        &calling_client(),
+        node.call_id(),
+        &CancelReason::try_from("the caller went away").expect("the test reason is short enough"),
+    )
+    .await
+    .expect("the cancel is recorded");
+    let after = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the call's outcome is decided");
+
+    assert!(matches!(stopped, Transition::Applied(_)), "{stopped:?}");
+    assert_eq!(
+        waiting_before,
+        Waiting::Poll {
+            after: POLL_INTERVAL
+        },
+        "nobody has cancelled, and the party waits for the stopping attempt"
+    );
+    assert_eq!(after, answered(pending));
+    assert_eq!(
+        node.fixture.backend.state_of(&node.call_id()),
+        Some(CallState::Running),
+        "the attempt is still stopping"
+    );
+}
+
+#[tokio::test]
+async fn a_party_that_cancelled_is_answered_the_pending_outcome_of_another_attempts_end_at_once() {
+    let node = Node::running().await;
+    let attachment = Attachment::new(node.call_id(), node.fixture.deadline);
+    let mut record = node
+        .fixture
+        .backend
+        .call(&node.call_id())
+        .await
+        .expect("the fake answers the record")
+        .expect("the call has a record");
+    let pending = Outcome {
+        code: OutcomeCode::ResponderFailed.into(),
+        executed: Executed::Unknown.into(),
+        attempts: 2,
+        call_id: node.call_id().to_string(),
+        ..Outcome::default()
+    };
+    for branch in &mut record.branches {
+        branch.pending_outcome = Some(pending.clone());
+    }
+    record.cancel = Some(ostrel_backend::types::CancelMark {
+        requested_at: node.fixture.deadline,
+        reason: "the caller went away".to_owned(),
+        by: "orders-app".to_owned(),
+    });
+    node.fixture.backend.set_record(node.call_id(), record);
+
+    let waiting = node
+        .attachments()
+        .poll(&attachment)
+        .await
+        .expect("the call's outcome is decided");
+
+    assert_eq!(waiting, answered(pending));
 }
 
 #[tokio::test]
@@ -836,6 +1181,7 @@ async fn a_lookup_of_a_finished_call_delivers_the_response_it_kept() {
             finished: Finished {
                 outcome: ok(node.call_id()),
                 response: Bytes::from_static(b"the order"),
+                branches: Vec::new(),
             }
         }
     );
@@ -866,4 +1212,44 @@ async fn an_attachment_a_party_already_holds_is_read_without_the_rules_again() {
         }],
         "a read of a call a party already waits on costs one read and no rule"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_of_a_call_wakes_on_the_notification_the_backend_publishes_for_that_call_alone() {
+    let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
+    let call_id = node.call_id();
+    let mut watch = node.attachments().watch(call_id).await;
+    node.fixture
+        .backend
+        .notify(
+            ostrel_backend::types::Channel::Call(CallId::generate()),
+            ostrel_backend::types::Event::CallChanged {
+                call_id: CallId::generate(),
+                state: ostrel_backend::types::CallState::Completed,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), watch.changed())
+            .await
+            .is_err(),
+        "a notice that names another call wakes nothing"
+    );
+
+    node.fixture
+        .backend
+        .notify(
+            ostrel_backend::types::Channel::Call(call_id),
+            ostrel_backend::types::Event::CallChanged {
+                call_id,
+                state: ostrel_backend::types::CallState::Completed,
+            },
+        )
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(1), watch.changed())
+        .await
+        .expect("the call changed");
 }

@@ -11,8 +11,6 @@ use ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::*;
-use crate::MemoryBackendError;
-use crate::error::UnsupportedFeature;
 use crate::state::calls::AdmitCallError;
 use crate::state::test_support::{
     DEDUP_WINDOW_MS, MAX_CACHED_RESULT_BYTES, RESULT_RETENTION_MS, create, group, idempotent_call,
@@ -35,13 +33,6 @@ fn with_policy(change: impl FnOnce(&mut PolicySnapshot)) -> NewCall {
 
 fn rejection(call: &NewCall) -> CallSnapshotError {
     CallSnapshot::parse(call).unwrap_err()
-}
-
-fn unsupported(call: &NewCall, feature: UnsupportedFeature) -> CallSnapshotError {
-    CallSnapshotError::Unsupported {
-        call_id: call.call_id,
-        feature,
-    }
 }
 
 #[test]
@@ -322,19 +313,6 @@ fn group_limits_without_any_limit_are_unlimited() {
 }
 
 #[test]
-fn an_unsupported_feature_says_which_call_needs_it() {
-    let call = call();
-
-    assert_eq!(
-        unsupported(&call, UnsupportedFeature::Retries).to_string(),
-        format!(
-            "call {} needs retries and redelivery, which the Backend does not support yet",
-            call.call_id
-        )
-    );
-}
-
-#[test]
 fn a_contradicting_record_is_an_invalid_argument_with_its_message() {
     let call = with_record(|record| record.revision = 0);
     let error = rejection(&call);
@@ -345,25 +323,5 @@ fn a_contradicting_record_is_an_invalid_argument_with_its_message() {
     assert!(
         matches!(&backend_error, BackendError::Invalid { detail } if *detail == message),
         "{backend_error:?}"
-    );
-}
-
-#[test]
-fn an_unsupported_feature_is_an_internal_error_naming_it() {
-    let call = call();
-
-    let backend_error = BackendError::from(AdmitCallError::Snapshot(unsupported(
-        &call,
-        UnsupportedFeature::Broadcast,
-    )));
-
-    let BackendError::Internal { source } = &backend_error else {
-        panic!("expected an internal error, got {backend_error:?}");
-    };
-    assert_eq!(
-        source.downcast_ref::<MemoryBackendError>(),
-        Some(&MemoryBackendError::Unsupported {
-            feature: UnsupportedFeature::Broadcast
-        })
     );
 }

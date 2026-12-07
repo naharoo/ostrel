@@ -1,13 +1,14 @@
 use std::time::Duration;
 
 use ostrel_core::responders::{
-    AttemptState, BackendError, Invocation, LeaseState, RegisterError, RegisterRefused,
-    RegistrationError, ReportedResult, ResultRefused, Unauthenticated, UnknownRegistration,
+    AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, Invocation, LeaseState,
+    ProgressReport, RegisterError, RegisterRefused, RegistrationError, ReportedResult,
+    ResultRefused, Unauthenticated, UnknownRegistration,
 };
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptHeartbeat, CancelAck, Deregister, GrantInvocations, Heartbeat, HeartbeatAck, ReAuth,
-    ReAuthOk, RegState, RegisterFailed, Registered, RejectReason, ResultAck, SessionItem,
+    AttemptHeartbeat, CancelAck, Deregister, GrantInvocations, Heartbeat, HeartbeatAck, Progress,
+    ReAuth, ReAuthOk, RegState, RegisterFailed, Registered, RejectReason, ResultAck, SessionItem,
     session_client_frame::Frame as Client, session_server_frame::Frame as Server,
 };
 use prost_types::Timestamp;
@@ -304,7 +305,47 @@ async fn a_heartbeat_is_acknowledged_with_the_leases_and_the_attempt_states_it_r
             }],
         }
     );
-    assert_eq!(node.asked().rebound, vec![vec![attempt]]);
+    assert_eq!(
+        node.asked().rebound,
+        vec![vec![ReportedAttempt {
+            attempt,
+            progress: None
+        }]]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_hands_the_progress_it_carries_to_the_node_with_its_attempt() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    let mut session = registered_session(&node).await;
+
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: vec![AttemptHeartbeat {
+                r#ref: Some(wire_attempt(&attempt)),
+                progress: Some(Progress {
+                    percent: Some(60),
+                    message: "most of it".to_owned(),
+                    at: None,
+                }),
+            }],
+            regs: Vec::new(),
+        })))
+        .await;
+    let Some(Server::HeartbeatAck(_)) = session.next_frame().await.frame else {
+        panic!("a heartbeat ack");
+    };
+
+    assert_eq!(
+        node.asked().rebound,
+        vec![vec![ReportedAttempt {
+            attempt,
+            progress: Some(
+                ProgressReport::new(Some(60), "most of it".to_owned()).expect("a valid report")
+            ),
+        }]]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -878,5 +919,127 @@ async fn a_result_the_node_did_not_record_is_logged_in_the_context_of_its_attemp
     assert!(
         !logs.text().contains("the response"),
         "the response of a call is never logged"
+    );
+}
+
+fn stop_notice(attempt: &AttemptRef, reason: &str) -> ostrel_core::stop_notices::StopNotice {
+    ostrel_core::stop_notices::StopNotice {
+        attempt: attempt.clone(),
+        reason: reason.to_owned(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cancel_of_an_attempt_a_session_holds_is_sent_as_a_cancel_invocation_without_waiting_for_a_heartbeat()
+ {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_stop(Ok(Some((
+        attempt.clone(),
+        AttemptState::CancelRequested {
+            reason: "CANCEL".to_owned(),
+        },
+    ))));
+    let mut session = registered_session(&node).await;
+
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+
+    let Some(Server::Cancel(cancel)) = session.next_frame().await.frame else {
+        panic!("a CancelInvocation");
+    };
+    assert_eq!(
+        cancel,
+        wire::CancelInvocation {
+            r#ref: Some(wire_attempt(&attempt)),
+            reason: "CANCEL".to_owned(),
+        }
+    );
+    assert_eq!(node.asked().stopped, vec![attempt]);
+    assert_eq!(node.asked().renewed, 0, "no heartbeat was involved");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cancel_of_an_attempt_another_session_holds_sends_this_session_nothing() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_stop(Ok(None));
+    let mut session = registered_session(&node).await;
+
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+            regs: Vec::new(),
+        })))
+        .await;
+
+    let Some(Server::HeartbeatAck(ack)) = session.next_frame().await.frame else {
+        panic!("the ack of the heartbeat, the first frame the session wrote");
+    };
+    assert_eq!(ack.attempts, Vec::new());
+    assert_eq!(node.asked().stopped, vec![attempt]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cancel_of_an_attempt_that_already_ended_tells_the_responder_it_is_gone() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_stop(Ok(Some((attempt.clone(), AttemptState::Gone))));
+    let mut session = registered_session(&node).await;
+
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+
+    let Some(Server::HeartbeatAck(ack)) = session.next_frame().await.frame else {
+        panic!("a heartbeat ack carrying the end");
+    };
+    assert_eq!(
+        ack.attempts,
+        vec![wire::AttemptState {
+            r#ref: Some(wire_attempt(&attempt)),
+            state: wire::attempt_state::State::Gone.into(),
+            cancel_reason: String::new(),
+        }]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_the_node_could_not_read_the_attempt_for_sends_nothing_and_the_session_goes_on() {
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_stop(Err(BackendError::Conflict {
+        detail: "the backend is out of step".to_owned(),
+    }));
+    let mut session = registered_session(&node).await;
+
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+            regs: Vec::new(),
+        })))
+        .await;
+
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::HeartbeatAck(_))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_stop_arm_waits_for_ever_once_the_node_publishes_no_more_and_gives_the_notices_it_had()
+{
+    let notices = ostrel_core::stop_notices::StopNotices::new();
+    let mut inbox = notices.listen();
+    let attempt = attempt_of(CallId::generate());
+    notices.publish(stop_notice(&attempt, "CANCEL"));
+    drop(notices);
+
+    let before_the_end = next_stop(&mut inbox).await;
+    let after_the_end = tokio::time::timeout(Duration::from_hours(24), next_stop(&mut inbox)).await;
+
+    assert_eq!(before_the_end, attempt);
+    assert!(
+        after_the_end.is_err(),
+        "an ended publisher leaves the arm pending, not ready with nothing: {after_the_end:?}"
     );
 }

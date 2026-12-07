@@ -19,6 +19,7 @@ redis.call('HSET', call.key, 'state', 'WAITING', branch_field(UNICAST, 'state'),
   'wait_until', digits(until_at), 'wait_due', due)
 redis.call('ZREM', keys.expiry('Dispatch'), call_id)
 redis.call('ZADD', keys.expiry('Wait'), due, call_id)
+redis.call('ZADD', keys.calls_waiting(call.op), 0, call_id)
 if left == 'ADMITTED' then
   publish_call_changed(call_id, 'WAITING')
 end

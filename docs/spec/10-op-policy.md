@@ -55,7 +55,7 @@ Call options that callers may set (gRPC `CallHeader`, HTTP headers, SDK builder)
 
 | Option | Rule |
 |---|---|
-| `timeout` | `min(caller, policy.timeout)`; values ≤ 0 → `REJECTED/INVALID_ARGUMENT`. |
+| `timeout` | `min(caller, policy.timeout)` in whole milliseconds, a caller's fraction of a millisecond rounded down so that the deadline is exactly the snapshot's timeout after the admission; values ≤ 0, and values under a millisecond, → `REJECTED/INVALID_ARGUMENT`. |
 | `wait_for_responder` | `min(caller, policy.wait_for_responder)` [SD]. |
 | `max_attempts` | `min(caller, policy.retry.max_attempts)`, minimum 1. |
 | `target_group` | allowed only when `group_selection.mode = TARGETED`; if the op defines a `target` expression, the caller's value must equal the computed group ([§11.4](11-call-lifecycle.md)); otherwise `REJECTED/INVALID_ARGUMENT`. |

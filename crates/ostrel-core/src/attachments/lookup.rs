@@ -4,12 +4,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{CallRecord, StoredResult};
+use ostrel_backend::types::{BranchRecord, CallRecord, StoredResult};
 use ostrel_proto::identifiers::{Branch, CallId, OpId, OpIdError, Ts};
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress, RejectReason};
+use ostrel_proto::ostrel::gateway::v1::{
+    BranchResult, Executed, Outcome, OutcomeCode, Progress, RejectReason,
+};
 
-pub use ostrel_backend::types::{CallState, TtlError, UnsupportedFeature};
+pub use ostrel_backend::types::{CallState, TtlError};
 
 /// The detail a caller gets instead of anything the node knows about a record it cannot read, or about a
 /// Backend that failed.
@@ -54,13 +56,18 @@ pub struct InProgress {
     /// The outcome Ostrel decided while the call's attempts stop; a party waiting on the call gets it without
     /// waiting for them to end.
     pub pending_outcome: Option<Outcome>,
+    /// The branches of a Broadcast whose outcome is decided while its branches stop, as they stand; none for
+    /// a unicast call.
+    pub pending_branches: Vec<BranchResult>,
 }
 
-/// The outcome a party waiting on a finished call gets, with the response an `OK` kept.
+/// The outcome a party waiting on a finished call gets, with the response an `OK` kept, or the results of the
+/// branches of a Broadcast.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finished {
     pub outcome: Outcome,
     pub response: Bytes,
+    pub branches: Vec<BranchResult>,
 }
 
 /// Why no party can wait on a call, or see where it stands.
@@ -87,11 +94,6 @@ pub enum CallRefused {
     /// when any attachment of its own runs out.
     #[error("backend time is out of range, so no attachment to call {call_id} has a deadline")]
     BackendTimeOutOfRange { call_id: CallId },
-    #[error("call {call_id} needs {feature}, which the core loop does not support yet")]
-    NotYetSupported {
-        call_id: CallId,
-        feature: UnsupportedFeature,
-    },
     #[error("the record of call {call_id} names no op id")]
     OpNotAnOpId { call_id: CallId },
     #[error("the record of call {call_id} has no policy snapshot")]
@@ -116,9 +118,6 @@ impl CallRefused {
     pub fn outcome(&self) -> Outcome {
         match self {
             Self::NotFound { .. } => rejected(RejectReason::NotFound, "unknown call".to_owned()),
-            Self::NotYetSupported { feature, .. } => {
-                rejected(RejectReason::Unsupported, feature.to_string())
-            }
             Self::Deadline { error, .. } => {
                 rejected(RejectReason::InvalidArgument, error.to_string())
             }
@@ -127,14 +126,7 @@ impl CallRefused {
                 code,
                 executed,
                 attempts,
-            } => Outcome {
-                code: OutcomeCode::ResultExpired.into(),
-                executed: (*executed).into(),
-                detail_code: code.as_str_name().to_owned(),
-                attempts: *attempts,
-                call_id: call_id.to_string(),
-                ..Outcome::default()
-            },
+            } => result_expired_outcome(*call_id, *code, *executed, *attempts),
             Self::OpNotAnOpId { call_id }
             | Self::NoPolicySnapshot { call_id }
             | Self::ZeroTimeout { call_id }
@@ -148,7 +140,25 @@ impl CallRefused {
     }
 }
 
-fn rejected(reason: RejectReason, detail: String) -> Outcome {
+/// What a party is told when the call it named finished and no longer keeps the result: how the call ended,
+/// and nothing of what it answered.
+pub(crate) fn result_expired_outcome(
+    call_id: CallId,
+    code: OutcomeCode,
+    executed: Executed,
+    attempts: u32,
+) -> Outcome {
+    Outcome {
+        code: OutcomeCode::ResultExpired.into(),
+        executed: executed.into(),
+        detail_code: code.as_str_name().to_owned(),
+        attempts,
+        call_id: call_id.to_string(),
+        ..Outcome::default()
+    }
+}
+
+pub(crate) fn rejected(reason: RejectReason, detail: String) -> Outcome {
     Outcome {
         code: OutcomeCode::Rejected.into(),
         executed: Executed::No.into(),
@@ -158,7 +168,7 @@ fn rejected(reason: RejectReason, detail: String) -> Outcome {
     }
 }
 
-fn internal(call_id: String) -> Outcome {
+pub(crate) fn internal(call_id: String) -> Outcome {
     Outcome {
         code: OutcomeCode::Internal.into(),
         executed: Executed::Unknown.into(),
@@ -223,16 +233,6 @@ impl PartialEq for CallRefused {
                 },
             ) => ours == theirs && our_error == their_error,
             (
-                Self::NotYetSupported {
-                    call_id: ours,
-                    feature: our_feature,
-                },
-                Self::NotYetSupported {
-                    call_id: theirs,
-                    feature: their_feature,
-                },
-            ) => ours == theirs && our_feature == their_feature,
-            (
                 Self::UnknownDispatch {
                     call_id: ours,
                     value: our_value,
@@ -261,26 +261,25 @@ impl Found {
             .policy
             .as_ref()
             .ok_or(CallRefused::NoPolicySnapshot { call_id })?;
-        match Dispatch::try_from(snapshot.dispatch) {
-            Ok(Dispatch::Unicast) => {}
-            Ok(Dispatch::Broadcast) => {
-                return Err(CallRefused::NotYetSupported {
-                    call_id,
-                    feature: UnsupportedFeature::Broadcast,
-                });
-            }
+        let dispatch = match Dispatch::try_from(snapshot.dispatch) {
+            Ok(dispatch @ (Dispatch::Unicast | Dispatch::Broadcast)) => dispatch,
             Ok(Dispatch::Unspecified) | Err(_) => {
                 return Err(CallRefused::UnknownDispatch {
                     call_id,
                     value: snapshot.dispatch,
                 });
             }
-        }
-        let branch = record
-            .branches
-            .iter()
-            .find(|branch| branch.branch == Branch::Unicast)
-            .ok_or(CallRefused::NoUnicastBranch { call_id })?;
+        };
+        let unicast = match dispatch {
+            Dispatch::Broadcast | Dispatch::Unspecified => None,
+            Dispatch::Unicast => Some(
+                record
+                    .branches
+                    .iter()
+                    .find(|branch| branch.branch == Branch::Unicast)
+                    .ok_or(CallRefused::NoUnicastBranch { call_id })?,
+            ),
+        };
         if record.state.is_terminal() {
             return record
                 .outcome
@@ -295,17 +294,36 @@ impl Found {
         let timeout = Some(Duration::from_millis(snapshot.timeout_ms))
             .filter(|timeout| !timeout.is_zero())
             .ok_or(CallRefused::ZeroTimeout { call_id })?;
+        let (state, pending_outcome, pending_branches) = pending_of(record, unicast);
         Ok(Self::InProgress {
             op,
             progress: InProgress {
-                state: record.state,
+                state,
                 deadline: record.deadline,
                 timeout,
                 cancel_requested: record.cancel.is_some(),
                 progress: record.progress.clone(),
-                pending_outcome: branch.pending_outcome.clone(),
+                pending_outcome,
+                pending_branches,
             },
         })
+    }
+}
+
+/// The state a call in progress is reported in, and what it has decided: a unicast call decides with its one
+/// branch, and a Broadcast with the call, which is finished for whoever asks as soon as it is decided.
+fn pending_of(
+    record: &CallRecord,
+    unicast: Option<&BranchRecord>,
+) -> (CallState, Option<Outcome>, Vec<BranchResult>) {
+    match (unicast, &record.decided_outcome) {
+        (Some(branch), _) => (record.state, branch.pending_outcome.clone(), Vec::new()),
+        (None, Some(decided)) => (
+            CallState::Completed,
+            Some(decided.outcome.clone()),
+            decided.branches.clone(),
+        ),
+        (None, None) => (record.state, None, Vec::new()),
     }
 }
 
@@ -330,26 +348,27 @@ impl Finished {
             executed: completed.executed(),
             attempts: completed.attempts,
         })?;
-        if !result.branches.is_empty() {
-            return Err(CallRefused::NotYetSupported {
-                call_id,
-                feature: UnsupportedFeature::Broadcast,
-            });
-        }
         let outcome = result
             .outcome
             .ok_or(CallRefused::NoStoredOutcome { call_id })?;
         Ok(Self {
             outcome,
             response: Bytes::from(result.payload),
+            branches: result.branches,
         })
     }
 
     /// The outcome alone, as every end of a call other than a winning result delivers it.
     pub(super) fn of_outcome(outcome: Outcome) -> Self {
+        Self::of_decision(outcome, Vec::new())
+    }
+
+    /// The outcome a Broadcast decided, with its branches as they stand.
+    pub(super) fn of_decision(outcome: Outcome, branches: Vec<BranchResult>) -> Self {
         Self {
             outcome,
             response: Bytes::new(),
+            branches,
         }
     }
 }

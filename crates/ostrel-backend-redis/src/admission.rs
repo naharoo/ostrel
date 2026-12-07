@@ -8,7 +8,6 @@ use redis::Value;
 
 use crate::call_record::text_value;
 use crate::dedup::{DedupClaim, DedupWindow, hash, record_state};
-use crate::error::RedisBackendError;
 use crate::quotas::{push_args, throttled};
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
@@ -31,9 +30,6 @@ pub(crate) enum AdmissionError {
 impl From<AdmissionError> for BackendError {
     fn from(error: AdmissionError) -> Self {
         match error {
-            AdmissionError::Record(CallRecordError::Unsupported { feature, .. }) => {
-                RedisBackendError::Unsupported { feature }.into()
-            }
             AdmissionError::Record(error) => error.into(),
             AdmissionError::Reused { .. } => Self::Conflict {
                 detail: error.to_string(),

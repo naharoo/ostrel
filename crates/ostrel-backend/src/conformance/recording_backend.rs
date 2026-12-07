@@ -86,6 +86,10 @@ impl RecordingBackend {
             forward: Bytes::new(),
             trace: TraceContext::default(),
             lease_expires_at: Ts::UNIX_EPOCH,
+            tenant: String::new(),
+            declared_errors: Vec::new(),
+            progress_interval: None,
+            attempt_deadline: None,
         }
     }
 
