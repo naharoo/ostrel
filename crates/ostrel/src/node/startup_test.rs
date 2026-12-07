@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
-use ostrel_backend::conformance::FaultyBackend;
+use ostrel_backend::conformance::{FaultyBackend, Hold};
 use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
@@ -35,23 +35,46 @@ impl Cluster {
         }))
     }
 
-    fn lease(&'static self) -> &'static NodeLease<'static> {
-        Box::leak(Box::new(NodeLease::new(
+    fn lease_of(&'static self) -> (&'static NodeLease<'static>, NodeId) {
+        let node_id = NodeId::generate();
+        let lease = Box::leak(Box::new(NodeLease::new(
             &self.backend,
             NodeInfo {
-                node_id: NodeId::generate(),
+                node_id,
                 version: "0.1.0".to_owned(),
                 started_at: Ts::UNIX_EPOCH,
             },
-        )))
+        )));
+        (lease, node_id)
     }
 
-    async fn nodes(&self) -> usize {
+    fn lease(&'static self) -> &'static NodeLease<'static> {
+        self.lease_of().0
+    }
+
+    /// The nodes of the cluster, read around the faults and the gate.
+    async fn node_ids(&self) -> Vec<NodeId> {
         self.backend
+            .inner()
             .nodes()
             .await
             .expect("the nodes are listed")
-            .len()
+            .into_iter()
+            .map(|node| node.node_id)
+            .collect()
+    }
+
+    async fn nodes(&self) -> usize {
+        self.node_ids().await.len()
+    }
+
+    /// A start that took the lease of a node of this cluster, and the id of that node.
+    async fn took_a_lease(&'static self) -> (Taken, NodeId) {
+        let (lease, node_id) = self.lease_of();
+        lease.renew().await.expect("the lease is taken");
+        let mut taken = Taken::nothing();
+        taken.lease(lease);
+        (taken, node_id)
     }
 }
 
@@ -183,6 +206,53 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
     fn make_writer(&self) -> Self {
         self.clone()
     }
+}
+
+impl Logs {
+    fn messages(&self) -> Vec<String> {
+        let written = String::from_utf8(
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("the log is text");
+        written
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|line| line["msg"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn logger(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
+        crate::telemetry::json_subscriber(
+            tracing_subscriber::filter::LevelFilter::INFO,
+            self.clone(),
+        )
+    }
+}
+
+/// Waits, on a condition, until the logger wrote a line that says `message`, and fails with what it wrote.
+async fn until_logged(logs: &Logs, message: &str) {
+    let waiting = async {
+        while !logs.messages().iter().any(|line| line == message) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+        .await
+        .unwrap_or_else(|_stalled| {
+            panic!("`{message}` was never logged, only {:?}", logs.messages())
+        });
+}
+
+/// Waits, on a condition, until `calls` calls reached the gate, and fails with how many did.
+async fn arrived(hold: &Hold, calls: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), hold.until_calls(calls))
+        .await
+        .unwrap_or_else(|_stalled| {
+            panic!("{calls} calls never reached the gate, {} did", hold.calls())
+        });
 }
 
 #[tokio::test]
@@ -344,4 +414,39 @@ async fn a_start_that_gave_its_lease_up_says_so() {
         .filter_map(|line| line["msg"].as_str().map(str::to_owned))
         .collect();
     assert_eq!(messages, vec!["this node gave its lease up"]);
+}
+
+#[tokio::test]
+async fn a_start_dropped_while_its_lease_is_being_given_back_still_gives_it_back() {
+    let cluster = Cluster::leaked();
+    let (taken, _node) = cluster.took_a_lease().await;
+    let hold = cluster.backend.faults().hold_calls();
+    let mut ending = Box::pin(ended(taken, Err(bind_failed())));
+
+    tokio::select! {
+        biased;
+        _ = &mut ending => panic!("the leave answered while it was held"),
+        () = arrived(&hold, 1) => {}
+    }
+    drop(ending);
+    arrived(&hold, 2).await;
+    hold.release();
+
+    assert_eq!(until_nodes(cluster, 0).await, Ok(()));
+}
+
+#[tokio::test]
+async fn a_lease_given_back_by_a_dropped_start_is_logged_where_the_start_was_dropped() {
+    use tracing::instrument::WithSubscriber as _;
+
+    let cluster = Cluster::leaked();
+    let (taken, _node) = cluster.took_a_lease().await;
+    let logs = Logs::default();
+
+    async move { drop(taken) }
+        .with_subscriber(logs.logger())
+        .await;
+    until_logged(&logs, "this node gave its lease up").await;
+
+    assert_eq!(logs.messages(), vec!["this node gave its lease up"]);
 }
