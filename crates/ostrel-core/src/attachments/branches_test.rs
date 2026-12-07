@@ -822,3 +822,130 @@ async fn a_party_past_its_own_deadline_gets_no_report_though_its_record_holds_on
         }
     );
 }
+
+async fn wake_for_progress(
+    fleet: &BroadcastFixture,
+    attachment: &Attachment,
+) -> Result<Polled, CallRefused> {
+    let node = Node::of(&fleet.backend).await;
+    fleet.backend.take_calls();
+    attachments(&node, &fleet.backend, &fleet.latest)
+        .poll_with_progress(attachment)
+        .await
+}
+
+#[tokio::test]
+async fn a_wake_for_progress_of_a_unicast_call_reads_the_call_alone_and_carries_its_report() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    report_of_unicast(&fixture, Some(a_report(Some(40), "exporting"))).await;
+    let node = Node::of(&fixture.backend).await;
+    fixture.backend.take_calls();
+
+    let polled = attachments(&node, &fixture.backend, &fixture.latest)
+        .poll_with_progress(&Attachment::new(fixture.call_id, fixture.deadline))
+        .await
+        .expect("a unicast call answers");
+
+    assert_eq!(
+        polled,
+        Polled {
+            branches: Vec::new(),
+            waiting: polling_after_a_second(),
+            progress: Some(Reported {
+                report: a_report(Some(40), "exporting"),
+                read_at: node.clock.backend_now().expect("backend time is in range"),
+            }),
+        }
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::Call {
+            call_id: fixture.call_id
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_wake_for_progress_of_a_broadcast_reads_the_call_alone_and_reports_no_branch_though_one_ended()
+ {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    answer(&fleet, "eu", b"e").await;
+    report_of_branch(&fleet, "us", Some(a_report(Some(20), "us"))).await;
+
+    let polled = wake_for_progress(&fleet, &the_broadcast(&fleet))
+        .await
+        .expect("the wake is answered");
+
+    assert_eq!(
+        polled.branches,
+        Vec::new(),
+        "a stream that is sent progress alone is sent no branch"
+    );
+    assert_eq!(polled.waiting, polling_after_a_second());
+    assert_eq!(
+        polled.progress.map(|reported| reported.report),
+        Some(a_report(Some(20), "us"))
+    );
+    assert_eq!(
+        the_calls(&fleet),
+        vec![FakeCall::Call {
+            call_id: fleet.call_id
+        }],
+        "the read of the branches is not made"
+    );
+}
+
+#[tokio::test]
+async fn a_wake_for_progress_of_a_decided_broadcast_answers_with_the_decided_snapshot_and_no_branch_read()
+ {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    answer(&fleet, "eu", b"e").await;
+    fleet.backend.decide(
+        fleet.call_id,
+        ok_outcome(fleet.call_id),
+        &cancelled(fleet.call_id),
+    );
+    let snapshot = fleet
+        .backend
+        .branch_results(&fleet.call_id)
+        .await
+        .expect("the snapshot is read")
+        .expect("the call is held");
+
+    let polled = wake_for_progress(&fleet, &the_broadcast(&fleet))
+        .await
+        .expect("the wake is answered");
+
+    let Waiting::Answered(finished) = polled.waiting else {
+        panic!("a decided Broadcast answers at once");
+    };
+    assert_eq!(finished.branches, snapshot);
+    assert_eq!(polled.branches, Vec::new());
+    assert_eq!(polled.progress, None);
+    assert_eq!(
+        the_calls(&fleet),
+        vec![FakeCall::Call {
+            call_id: fleet.call_id
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_wake_for_progress_of_a_call_the_backend_does_not_hold_or_fails_to_read_is_refused() {
+    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+    let unknown = CallId::generate();
+
+    let missing =
+        wake_for_progress(&fleet, &Attachment::of_broadcast(unknown, fleet.deadline)).await;
+    fleet.backend.fail(FailingMethod::Call, 1);
+    let failed = wake_for_progress(&fleet, &the_broadcast(&fleet)).await;
+
+    assert_eq!(missing, Err(CallRefused::NotFound { call_id: unknown }));
+    assert!(
+        matches!(
+            failed,
+            Err(CallRefused::Backend(BackendError::NotExecuted { .. }))
+        ),
+        "{failed:?}"
+    );
+}

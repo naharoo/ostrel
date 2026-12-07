@@ -403,6 +403,7 @@ struct Programmed {
     attaches: VecDeque<Result<Attached, CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
     branch_polls: VecDeque<Result<Polled, CallRefused>>,
+    progress_polls: VecDeque<Result<Polled, CallRefused>>,
     look_ups: VecDeque<Result<CallLookup, CallRefused>>,
     cancels: VecDeque<Result<CancelResult, CallRefused>>,
     key_cancels: VecDeque<Result<CancelResult, KeyCancelRefused>>,
@@ -428,6 +429,8 @@ pub(crate) struct Asked {
     pub(crate) polled: Vec<Attachment>,
     /// The attachment and the groups already given of each poll that also reads branches, in order.
     pub(crate) branch_polled: Vec<(Attachment, BTreeSet<String>)>,
+    /// The attachment of each poll that reads the report alone, in order.
+    pub(crate) progress_polled: Vec<Attachment>,
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
@@ -540,6 +543,13 @@ impl FakeNode {
     /// programmed poll with no branch to send.
     pub(crate) fn will_poll_with_branches(&self, answer: Result<Polled, CallRefused>) -> &Self {
         self.programmed().branch_polls.push_back(answer);
+        self
+    }
+
+    /// The next poll that reads the report alone answers `answer`; one with nothing programmed answers the next
+    /// programmed poll with no branch to send.
+    pub(crate) fn will_poll_with_progress(&self, answer: Result<Polled, CallRefused>) -> &Self {
+        self.programmed().progress_polls.push_back(answer);
         self
     }
 
@@ -898,6 +908,7 @@ impl FakeNode {
         let attaching = self.clone();
         let polling = self.clone();
         let reading_branches = self.clone();
+        let reading_progress = self.clone();
         let looking_up = self.clone();
         let cancelling = self.clone();
         let cancelling_by_key = self.clone();
@@ -943,6 +954,21 @@ impl FakeNode {
                     node.asked().branch_polled.push((attachment, given));
                     let mut programmed = node.programmed();
                     match programmed.branch_polls.pop_front() {
+                        Some(answer) => answer,
+                        None => programmed
+                            .polls
+                            .pop_front()
+                            .expect("the test programmed a poll")
+                            .map(waiting_only),
+                    }
+                })
+            }),
+            poll_progress: Arc::new(move |attachment| {
+                let node = reading_progress.clone();
+                Box::pin(async move {
+                    node.asked().progress_polled.push(attachment);
+                    let mut programmed = node.programmed();
+                    match programmed.progress_polls.pop_front() {
                         Some(answer) => answer,
                         None => programmed
                             .polls

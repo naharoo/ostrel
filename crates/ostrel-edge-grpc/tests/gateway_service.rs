@@ -242,6 +242,18 @@ impl Node {
                         }))
                     })
                 }),
+                poll_progress: Arc::new(move |_attachment| {
+                    let answer = branch_poll.clone();
+                    Box::pin(async move {
+                        Ok(answer.unwrap_or(Polled {
+                            branches: Vec::new(),
+                            waiting: Waiting::Poll {
+                                after: Duration::from_secs(1),
+                            },
+                            progress: None,
+                        }))
+                    })
+                }),
                 look_up: Arc::new(move |_party, call_id, _listener| {
                     let answer = look_up.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })

@@ -1096,3 +1096,56 @@ async fn a_report_with_no_percent_with_zero_and_with_an_empty_message_is_sent_as
     );
     assert_eq!(call.next_frame().await, final_with(Vec::new()));
 }
+
+/// How many reads of each kind a stream made before it ended: plain, with branches, with the report alone.
+async fn reads_of(node: &FakeNode, branches: BranchFrames, progress: ProgressFrames) -> [usize; 3] {
+    let call_id = CallId::generate();
+    let (mut call, _conversation) = start_call_listing(node, call_id, branches, progress);
+    assert_eq!(call.next_frame().await, final_with(Vec::new()));
+    let asked = node.asked();
+    [
+        asked.polled.len(),
+        asked.branch_polled.len(),
+        asked.progress_polled.len(),
+    ]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_is_sent_neither_branches_nor_progress_reads_the_call_plainly() {
+    let node = FakeNode::new();
+    node.will_poll(Ok(answered_with(Vec::new())));
+
+    let reads = reads_of(&node, BranchFrames::Declined, ProgressFrames::Declined).await;
+
+    assert_eq!(reads, [1, 0, 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_is_sent_progress_alone_reads_the_report_and_not_the_branches() {
+    let node = FakeNode::new();
+    node.will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let reads = reads_of(&node, BranchFrames::Declined, ProgressFrames::Wanted).await;
+
+    assert_eq!(reads, [0, 0, 1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_is_sent_branches_alone_reads_them_with_the_call() {
+    let node = FakeNode::new();
+    node.will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let reads = reads_of(&node, BranchFrames::Wanted, ProgressFrames::Declined).await;
+
+    assert_eq!(reads, [0, 1, 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_is_sent_branches_and_progress_reads_them_with_the_call_and_nothing_else() {
+    let node = FakeNode::new();
+    node.will_poll_with_branches(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let reads = reads_of(&node, BranchFrames::Wanted, ProgressFrames::Wanted).await;
+
+    assert_eq!(reads, [0, 1, 0]);
+}
