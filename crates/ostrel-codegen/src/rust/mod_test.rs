@@ -922,17 +922,22 @@ fn a_declared_error_marks_itself_retryable_or_carries_a_message_as_the_error_a_h
 
 #[test]
 fn a_handler_trait_turns_into_the_handlers_of_every_op_of_its_service() {
-    let stub = orders_stub(TWO_OPS_ONE_ERROR);
+    let contract = orders_contract(TWO_OPS_ONE_ERROR);
+    let files = generate(&contract, &rust_parameters()).expect("the stub generates");
 
     assert_declares(
-        &stub,
-        "    /// The handlers of every op of the service, which `Client::serve` runs.\n    \
-         fn handlers(self) -> Result<Handlers, HandlersError>\n    where\n        Self: Sized,\n    {\n        \
-         let handler = Arc::new(self);\n        Handlers::new(\n            DESCRIPTOR_SET,\n            \
-         CONTENT_HASH,\n            vec![\n                Handler::of(Orders::CREATE, {\n                    \
-         let handler = Arc::clone(&handler);\n                    \
-         move |ctx, payload| orders_create_dispatch(Arc::clone(&handler), ctx, payload)\n                \
-         })?,\n                Handler::of(Orders::CANCEL, {",
+        files[0].content(),
+        &format!(
+            "    /// The handlers of every op of the service, which `Client::serve` runs.\n    \
+             fn handlers(self) -> Result<Handlers, HandlersError>\n    where\n        Self: Sized,\n    {{\n        \
+             let handler = Arc::new(self);\n        Handlers::for_contract(\n            DESCRIPTOR_SET,\n            \
+             ostrel_sdk::content_hash!(\"{}\"),\n            vec![\n                \
+             Handler::for_op(ostrel_sdk::op_id!(\"acme.orders.v1.Orders/Create\"), {{\n                    \
+             let handler = Arc::clone(&handler);\n                    \
+             move |ctx, payload| orders_create_dispatch(Arc::clone(&handler), ctx, payload)\n                \
+             }}),\n                Handler::for_op(ostrel_sdk::op_id!(\"acme.orders.v1.Orders/Cancel\"), {{",
+            contract.descriptor_set().content_hash()
+        ),
     );
 }
 
@@ -1013,8 +1018,10 @@ service Quotes {
     assert_declares(&stub, "pub trait OrdersHandler: Send + Sync + 'static {");
     assert_declares(&stub, "pub trait QuotesHandler: Send + Sync + 'static {");
     assert_eq!(
-        stub.matches("            DESCRIPTOR_SET,\n            CONTENT_HASH,\n")
-            .count(),
+        stub.matches(
+            "            DESCRIPTOR_SET,\n            ostrel_sdk::content_hash!(\"sha256:"
+        )
+        .count(),
         2
     );
     assert_declares(&stub, "fn orders_create_dispatch<H: OrdersHandler>(");

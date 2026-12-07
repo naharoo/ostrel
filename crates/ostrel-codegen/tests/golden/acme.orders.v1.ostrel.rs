@@ -244,38 +244,38 @@ pub trait OrdersHandler: Send + Sync + 'static {
         Self: Sized,
     {
         let handler = Arc::new(self);
-        Handlers::new(
+        Handlers::for_contract(
             DESCRIPTOR_SET,
-            CONTENT_HASH,
+            ostrel_sdk::content_hash!("sha256:c07b570b84c4a446818e51acb6c1b58ce57bde222e16bf239ba32bf07641f9d8"),
             vec![
-                Handler::of(Orders::CREATE, {
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Create"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_create_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Orders::AMEND, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Amend"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_amend_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Orders::RESTOCK, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Restock"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_restock_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Orders::CANCEL, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Cancel"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_cancel_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Orders::RESERVE, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Reserve"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_reserve_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Orders::TRACK, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Track"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_track_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Orders::MOVE, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Move"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| orders_move_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
+                }),
             ],
         )
     }
@@ -1199,18 +1199,18 @@ pub trait QuotesHandler: Send + Sync + 'static {
         Self: Sized,
     {
         let handler = Arc::new(self);
-        Handlers::new(
+        Handlers::for_contract(
             DESCRIPTOR_SET,
-            CONTENT_HASH,
+            ostrel_sdk::content_hash!("sha256:c07b570b84c4a446818e51acb6c1b58ce57bde222e16bf239ba32bf07641f9d8"),
             vec![
-                Handler::of(Quotes::CREATE, {
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Quotes/Create"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| quotes_create_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
-                Handler::of(Quotes::PRICE, {
+                }),
+                Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Quotes/Price"), {
                     let handler = Arc::clone(&handler);
                     move |ctx, payload| quotes_price_dispatch(Arc::clone(&handler), ctx, payload)
-                })?,
+                }),
             ],
         )
     }
