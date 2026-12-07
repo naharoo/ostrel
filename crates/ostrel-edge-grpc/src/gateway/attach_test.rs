@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
-use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished, Waiting};
+use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished, Polled, Waiting};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, BranchResult, CancelCall, InvokeServerFrame,
@@ -240,20 +240,25 @@ async fn an_attachment_that_lists_broadcast_is_sent_the_branches_that_ended_firs
  {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
-        .will_read_branches(Ok(vec![ended_branch("eu", b"e"), ended_branch("us", b"u")]))
-        .will_poll(Ok(Waiting::Answered(Finished {
+    node.will_attach(Ok(Attached::Waiting(Attachment::of_broadcast(
+        call_id,
+        deadline(),
+    ))))
+    .will_poll_with_branches(Ok(Polled {
+        branches: vec![ended_branch("eu", b"e"), ended_branch("us", b"u")],
+        waiting: Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: Vec::new().into(),
             branches: vec![ended_branch("eu", b"e"), ended_branch("us", b"u")],
-        })));
+        }),
+    }));
 
     let mut attach = attach_sending(&node, header(to_call(call_id)), BranchFrames::Wanted).await;
 
     assert_eq!(
         attach.next_frame().await,
         attached(
-            &Attachment::new(call_id, deadline()),
+            &Attachment::of_broadcast(call_id, deadline()),
             node.keepalive_interval()
         )
     );
@@ -269,8 +274,11 @@ async fn an_attachment_that_lists_broadcast_is_sent_the_branches_that_ended_firs
     assert!(matches!(last.frame, Some(Frame::Final(_))), "{last:?}");
     assert!(attach.ended().await);
     assert_eq!(
-        node.asked().branches_read,
-        vec![(Attachment::new(call_id, deadline()), BTreeSet::new())],
+        node.asked().branch_polled,
+        vec![(
+            Attachment::of_broadcast(call_id, deadline()),
+            BTreeSet::new()
+        )],
         "the attachment starts from the start: it was given no branch yet"
     );
 }
@@ -280,7 +288,6 @@ async fn an_attachment_that_does_not_list_broadcast_is_sent_its_final_alone() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_attach(Ok(Attached::Waiting(Attachment::new(call_id, deadline()))))
-        .will_read_branches(Ok(vec![ended_branch("eu", b"e")]))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: Vec::new().into(),
@@ -293,7 +300,7 @@ async fn an_attachment_that_does_not_list_broadcast_is_sent_its_final_alone() {
     let last = attach.next_frame().await;
     assert!(matches!(last.frame, Some(Frame::Final(_))), "{last:?}");
     assert!(attach.ended().await);
-    assert_eq!(node.asked().branches_read, Vec::new());
+    assert_eq!(node.asked().branch_polled, Vec::new());
 }
 
 #[tokio::test]
@@ -640,4 +647,56 @@ async fn an_attach_asks_for_the_call_on_the_listener_it_arrived_on_and_a_refusal
     tokio::task::yield_now().await;
 
     assert_eq!(node.asked().listeners_of_named_calls, ["internal"]);
+}
+
+#[tokio::test]
+async fn an_attachment_that_lists_broadcast_to_a_finished_broadcast_is_sent_every_branch_and_then_its_final()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    let branches = vec![
+        ended_branch("us", b"u"),
+        ended_branch("eu", b"e"),
+        ended_branch("ap", b"a"),
+    ];
+    node.will_attach(Ok(Attached::Finished(Finished {
+        outcome: ok_outcome(),
+        response: Vec::new().into(),
+        branches: branches.clone(),
+    })));
+
+    let mut attach = attach_sending(&node, header(to_call(call_id)), BranchFrames::Wanted).await;
+
+    for branch in &branches {
+        assert_eq!(attach.next_frame().await, branch_frame(branch.clone()));
+    }
+    let last = attach.next_frame().await;
+    let Some(Frame::Final(ending)) = last.frame else {
+        panic!("the call ends with a final frame, got {last:?}");
+    };
+    assert_eq!(
+        ending.branches, branches,
+        "the final carries what the frames did"
+    );
+    assert!(attach.ended().await, "nothing follows the final");
+}
+
+#[tokio::test]
+async fn an_attachment_that_lists_broadcast_to_a_finished_call_with_no_branch_is_sent_its_final_alone()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Ok(Attached::Finished(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+        branches: Vec::new(),
+    })));
+
+    let mut attach = attach_sending(&node, header(to_call(call_id)), BranchFrames::Wanted).await;
+
+    assert_eq!(
+        attach.next_frame().await,
+        final_outcome(ok_outcome(), b"the response")
+    );
+    assert!(attach.ended().await);
 }

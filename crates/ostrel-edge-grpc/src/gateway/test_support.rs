@@ -19,7 +19,7 @@ use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{
-    Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, Waiting,
+    Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, Polled, Waiting,
 };
 use ostrel_core::cancellation::{
     CallMove, CancelReason, CancelResult, KeyCancelRefused, Made, Moved,
@@ -38,8 +38,8 @@ use ostrel_proto::identifiers::{
 };
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::{
-    BranchResult, ExchangePattern, Executed, Hello, Identity, Outcome, OutcomeCode, Register,
-    Resume, SessionClientFrame, SessionServerFrame, TraceContext, session_client_frame,
+    ExchangePattern, Executed, Hello, Identity, Outcome, OutcomeCode, Register, Resume,
+    SessionClientFrame, SessionServerFrame, TraceContext, session_client_frame,
 };
 use ostrel_proto::ostrel::internal::v1::{CallMetadata, ForwardBlob};
 use prost::Message as _;
@@ -393,7 +393,7 @@ struct Programmed {
     admits: VecDeque<Result<AdmittedCall, AdmissionError>>,
     attaches: VecDeque<Result<Attached, CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
-    branch_reads: VecDeque<Result<Vec<BranchResult>, CallRefused>>,
+    branch_polls: VecDeque<Result<Polled, CallRefused>>,
     look_ups: VecDeque<Result<CallLookup, CallRefused>>,
     cancels: VecDeque<Result<CancelResult, CallRefused>>,
     key_cancels: VecDeque<Result<CancelResult, KeyCancelRefused>>,
@@ -417,7 +417,8 @@ pub(crate) struct Asked {
     pub(crate) admitted: Vec<AdmissionRequest>,
     pub(crate) attached: Vec<(String, CallId, Option<Duration>)>,
     pub(crate) polled: Vec<Attachment>,
-    pub(crate) branches_read: Vec<(Attachment, BTreeSet<String>)>,
+    /// The attachment and the groups already given of each poll that also reads branches, in order.
+    pub(crate) branch_polled: Vec<(Attachment, BTreeSet<String>)>,
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
@@ -526,12 +527,10 @@ impl FakeNode {
         self
     }
 
-    /// The next read of the ended branches answers `answer`; a read with nothing programmed finds none.
-    pub(crate) fn will_read_branches(
-        &self,
-        answer: Result<Vec<BranchResult>, CallRefused>,
-    ) -> &Self {
-        self.programmed().branch_reads.push_back(answer);
+    /// The next poll that also reads branches answers `answer`; one with nothing programmed answers the next
+    /// programmed poll with no branch to send.
+    pub(crate) fn will_poll_with_branches(&self, answer: Result<Polled, CallRefused>) -> &Self {
+        self.programmed().branch_polls.push_back(answer);
         self
     }
 
@@ -929,14 +928,22 @@ impl FakeNode {
                         .expect("the test programmed a poll")
                 })
             }),
-            ended_branches: Arc::new(move |attachment, given| {
+            poll_branches: Arc::new(move |attachment, given| {
                 let node = reading_branches.clone();
                 Box::pin(async move {
-                    node.asked().branches_read.push((attachment, given));
-                    node.programmed()
-                        .branch_reads
-                        .pop_front()
-                        .unwrap_or_else(|| Ok(Vec::new()))
+                    node.asked().branch_polled.push((attachment, given));
+                    let mut programmed = node.programmed();
+                    match programmed.branch_polls.pop_front() {
+                        Some(answer) => answer,
+                        None => programmed
+                            .polls
+                            .pop_front()
+                            .expect("the test programmed a poll")
+                            .map(|waiting| Polled {
+                                branches: Vec::new(),
+                                waiting,
+                            }),
+                    }
                 })
             }),
             look_up: Arc::new(move |party, call_id, listener| {

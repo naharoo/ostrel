@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
-use ostrel_core::attachments::{CallRefused, Finished, Waiting};
+use ostrel_core::attachments::{CallRefused, Finished, Polled, Waiting};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Credits, Detach, InvokeClientFrame, InvokeServerFrame, Item,
@@ -359,12 +359,14 @@ async fn a_caller_that_lists_broadcast_is_sent_a_branch_between_its_accepted_and
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_admit(Ok(admitted_call(call_id)))
-        .will_read_branches(Ok(vec![branch_of("eu", b"e")]))
-        .will_poll(Ok(Waiting::Answered(Finished {
-            outcome: ok_outcome(),
-            response: Vec::new().into(),
+        .will_poll_with_branches(Ok(Polled {
             branches: vec![branch_of("eu", b"e")],
-        })));
+            waiting: Waiting::Answered(Finished {
+                outcome: ok_outcome(),
+                response: Vec::new().into(),
+                branches: vec![branch_of("eu", b"e")],
+            }),
+        }));
 
     let mut invoke = invoke_sending(&node, header(create()), BranchFrames::Wanted).await;
 
@@ -389,7 +391,6 @@ async fn a_caller_that_does_not_list_broadcast_is_sent_its_final_alone() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_admit(Ok(admitted_call(call_id)))
-        .will_read_branches(Ok(vec![branch_of("eu", b"e")]))
         .will_poll(Ok(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: Vec::new().into(),
@@ -406,7 +407,7 @@ async fn a_caller_that_does_not_list_broadcast_is_sent_its_final_alone() {
     assert_eq!(ending.branches, vec![branch_of("eu", b"e")]);
     assert!(invoke.ended().await);
     assert_eq!(
-        node.asked().branches_read,
+        node.asked().branch_polled,
         Vec::new(),
         "the branches of a caller that did not ask for them are not read"
     );

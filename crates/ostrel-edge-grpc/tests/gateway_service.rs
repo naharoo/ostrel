@@ -26,7 +26,9 @@ use ostrel_config::{
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
-use ostrel_core::attachments::{CallLookup, CallRefused, Finished, Waiting};
+use ostrel_core::attachments::{
+    Attached, Attachment, CallLookup, CallRefused, Finished, Polled, Waiting,
+};
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
@@ -41,9 +43,10 @@ use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallHeader, Executed, GetCallRequest, Hello, InvokeClientFrame, InvokeServerFrame, Item,
-    Outcome, OutcomeCode, RejectReason, SessionClientFrame, SessionServerFrame,
-    invoke_client_frame, invoke_server_frame, session_client_frame, session_server_frame,
+    AttachClientFrame, AttachHeader, BranchResult, CallHeader, Executed, GetCallRequest, Hello,
+    InvokeClientFrame, InvokeServerFrame, Item, Outcome, OutcomeCode, RejectReason,
+    SessionClientFrame, SessionServerFrame, attach_client_frame, invoke_client_frame,
+    invoke_server_frame, session_client_frame, session_server_frame,
 };
 use tonic::Code;
 use tower::ServiceExt as _;
@@ -191,6 +194,9 @@ struct Node {
     admit: Option<Result<AdmittedCall, AdmissionError>>,
     poll: Option<Waiting>,
     look_up: Option<CallLookup>,
+    attach: Option<Attached>,
+    /// What the wake of a caller that is sent branches answers, where it differs from `poll`.
+    branch_poll: Option<Polled>,
 }
 
 impl Node {
@@ -198,14 +204,17 @@ impl Node {
         let admit = self.admit;
         let poll = self.poll;
         let look_up = self.look_up;
+        let attach = self.attach;
+        let branch_poll = self.branch_poll;
         Ok(GatewayService {
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
                     let answer = admit.clone();
                     Box::pin(async move { answer.unwrap_or(Err(AdmissionError::Unavailable)) })
                 }),
-                attach: Arc::new(|_party, call_id, _timeout, _listener| {
-                    Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
+                attach: Arc::new(move |_party, call_id, _timeout, _listener| {
+                    let answer = attach.clone();
+                    Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
                 watch: Arc::new(|call_id| {
                     Box::pin(async move { ostrel_core::attachments::CallWatch::unwatched(call_id) })
@@ -221,7 +230,17 @@ impl Node {
                         )
                     })
                 }),
-                ended_branches: Arc::new(|_attachment, _given| Box::pin(async { Ok(Vec::new()) })),
+                poll_branches: Arc::new(move |_attachment, _given| {
+                    let answer = branch_poll.clone();
+                    Box::pin(async move {
+                        Ok(answer.unwrap_or(Polled {
+                            branches: Vec::new(),
+                            waiting: Waiting::Poll {
+                                after: Duration::from_secs(1),
+                            },
+                        }))
+                    })
+                }),
                 look_up: Arc::new(move |_party, call_id, _listener| {
                     let answer = look_up.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
@@ -399,6 +418,37 @@ async fn of_sdk<M: prost::Message>(
     token: Option<&str>,
     sdk: Option<&str>,
 ) -> Fixture<Answer> {
+    exchange(service, method, messages, token, sdk, None).await
+}
+
+/// Calls one method of the served Gateway service, listing `capabilities` the way a caller states what it
+/// can read.
+async fn listing<M: prost::Message>(
+    service: GatewayService,
+    method: &str,
+    messages: &[M],
+    token: &str,
+    capabilities: &str,
+) -> Fixture<Answer> {
+    exchange(
+        service,
+        method,
+        messages,
+        Some(token),
+        None,
+        Some(capabilities),
+    )
+    .await
+}
+
+async fn exchange<M: prost::Message>(
+    service: GatewayService,
+    method: &str,
+    messages: &[M],
+    token: Option<&str>,
+    sdk: Option<&str>,
+    capabilities: Option<&str>,
+) -> Fixture<Answer> {
     let mut request = Request::builder()
         .method("POST")
         .uri(format!("/ostrel.gateway.v1.Gateway/{method}"))
@@ -408,6 +458,9 @@ async fn of_sdk<M: prost::Message>(
     }
     if let Some(sdk) = sdk {
         request = request.header("ostrel-sdk", sdk);
+    }
+    if let Some(capabilities) = capabilities {
+        request = request.header("ostrel-capabilities", capabilities);
     }
     let response = server(service)
         .oneshot(request.body(grpc_body(messages)?)?)
@@ -475,6 +528,7 @@ async fn an_admitted_call_is_accepted_then_final_and_the_rpc_completes_ok() -> F
             branches: Vec::new(),
         })),
         look_up: None,
+        ..Node::default()
     };
 
     let answer = call(node.service()?, "Invoke", &[header(create())], Some(&token)).await?;
@@ -711,6 +765,7 @@ async fn an_invoke_of_a_deprecated_sdk_runs() -> Fixture<()> {
             branches: Vec::new(),
         })),
         look_up: None,
+        ..Node::default()
     };
 
     let answer = of_sdk(
@@ -820,5 +875,168 @@ async fn an_unauthenticated_session_fails_before_any_frame() -> Fixture<()> {
         answer.session_frames()?.is_empty(),
         "a session that cannot authenticate carries no frame"
     );
+    Ok(())
+}
+
+fn east() -> BranchResult {
+    BranchResult {
+        group: "east".to_owned(),
+        outcome: Some(ok_outcome()),
+        payload: b"east".to_vec(),
+    }
+}
+
+fn finished_with_east() -> Finished {
+    Finished {
+        outcome: ok_outcome(),
+        response: Vec::new().into(),
+        branches: vec![east()],
+    }
+}
+
+/// A node whose plain poll answers with `Final` alone and whose wake of a caller sent branches adds the frame.
+fn a_broadcast_that_ended() -> Node {
+    Node {
+        poll: Some(Waiting::Answered(finished_with_east())),
+        branch_poll: Some(Polled {
+            branches: vec![east()],
+            waiting: Waiting::Answered(finished_with_east()),
+        }),
+        ..Node::default()
+    }
+}
+
+fn kinds(frames: &[InvokeServerFrame]) -> Vec<&'static str> {
+    frames
+        .iter()
+        .map(|frame| match &frame.frame {
+            Some(invoke_server_frame::Frame::Accepted(_)) => "accepted",
+            Some(invoke_server_frame::Frame::Branch(_)) => "branch",
+            Some(invoke_server_frame::Frame::Final(_)) => "final",
+            _ => "other",
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_invoke_whose_capabilities_name_broadcast_is_sent_a_frame_per_branch_and_any_other_is_not()
+-> Fixture<()> {
+    let token = access_token().await?;
+    let call_id = CallId::generate();
+    for (capabilities, expected) in [
+        ("broadcast", vec!["accepted", "branch", "final"]),
+        (
+            "attach, broadcast ,progress",
+            vec!["accepted", "branch", "final"],
+        ),
+        ("attach,progress", vec!["accepted", "final"]),
+        ("broadcasts", vec!["accepted", "final"]),
+        ("", vec!["accepted", "final"]),
+    ] {
+        let answer = listing(
+            a_broadcast_that_ended_for(call_id)?.service()?,
+            "Invoke",
+            &[header(create())],
+            &token,
+            capabilities,
+        )
+        .await?;
+
+        assert_eq!(answer.code, Code::Ok, "{capabilities:?}");
+        assert_eq!(kinds(&answer.frames()?), expected, "{capabilities:?}");
+    }
+    let answer = call(
+        a_broadcast_that_ended_for(call_id)?.service()?,
+        "Invoke",
+        &[header(create())],
+        Some(&token),
+    )
+    .await?;
+    assert_eq!(
+        kinds(&answer.frames()?),
+        vec!["accepted", "final"],
+        "no capability header"
+    );
+    Ok(())
+}
+
+fn a_broadcast_that_ended_for(call_id: CallId) -> Fixture<Node> {
+    Ok(Node {
+        admit: Some(Ok(admitted_call(call_id)?)),
+        ..a_broadcast_that_ended()
+    })
+}
+
+fn attaching(call_id: CallId) -> AttachClientFrame {
+    AttachClientFrame {
+        frame: Some(attach_client_frame::Frame::Header(AttachHeader {
+            call_id: call_id.to_string(),
+            ..AttachHeader::default()
+        })),
+    }
+}
+
+#[tokio::test]
+async fn an_attach_whose_capabilities_name_broadcast_is_sent_a_frame_per_branch_and_any_other_is_not()
+-> Fixture<()> {
+    let token = access_token().await?;
+    let call_id = CallId::generate();
+    let waiting = || Node {
+        attach: Some(Attached::Waiting(Attachment::of_broadcast(
+            call_id,
+            Ts::try_from(1_800_000_030_000_000_i64).expect("an instant"),
+        ))),
+        ..a_broadcast_that_ended()
+    };
+    for (capabilities, expected) in [
+        ("broadcast", vec!["accepted", "branch", "final"]),
+        ("attach, broadcast", vec!["accepted", "branch", "final"]),
+        ("attach", vec!["accepted", "final"]),
+        ("", vec!["accepted", "final"]),
+    ] {
+        let answer = listing(
+            waiting().service()?,
+            "Attach",
+            &[attaching(call_id)],
+            &token,
+            capabilities,
+        )
+        .await?;
+
+        assert_eq!(answer.code, Code::Ok, "{capabilities:?}");
+        assert_eq!(kinds(&answer.frames()?), expected, "{capabilities:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_attach_to_a_finished_broadcast_sends_every_branch_only_to_a_caller_that_lists_broadcast()
+-> Fixture<()> {
+    let token = access_token().await?;
+    let call_id = CallId::generate();
+    let finished = || Node {
+        attach: Some(Attached::Finished(finished_with_east())),
+        ..Node::default()
+    };
+
+    let capable = listing(
+        finished().service()?,
+        "Attach",
+        &[attaching(call_id)],
+        &token,
+        "broadcast",
+    )
+    .await?;
+    let declining = listing(
+        finished().service()?,
+        "Attach",
+        &[attaching(call_id)],
+        &token,
+        "attach",
+    )
+    .await?;
+
+    assert_eq!(kinds(&capable.frames()?), vec!["branch", "final"]);
+    assert_eq!(kinds(&declining.frames()?), vec!["final"]);
     Ok(())
 }

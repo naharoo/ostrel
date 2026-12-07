@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ostrel_core::attachments::{Attachment, CallRefused, Finished, Waiting};
+use ostrel_core::attachments::{Attachment, CallRefused, Finished, Polled, Waiting};
 use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -55,7 +55,10 @@ fn start_call_sending(
         serve(
             &service,
             &calling_client(),
-            Attachment::new(call_id, deadline()),
+            match branches {
+                BranchFrames::Wanted => Attachment::of_broadcast(call_id, deadline()),
+                BranchFrames::Declined => Attachment::new(call_id, deadline()),
+            },
             Box::pin(frames),
             asked_of_invoke,
             branches,
@@ -497,7 +500,7 @@ fn given(groups: &[&str]) -> BTreeSet<String> {
     groups.iter().map(|group| (*group).to_owned()).collect()
 }
 
-fn finished_with(branches: Vec<BranchResult>) -> Waiting {
+fn answered_with(branches: Vec<BranchResult>) -> Waiting {
     Waiting::Answered(Finished {
         outcome: ok_outcome(),
         response: Vec::new().into(),
@@ -505,99 +508,129 @@ fn finished_with(branches: Vec<BranchResult>) -> Waiting {
     })
 }
 
+fn polling(after: Duration) -> Waiting {
+    Waiting::Poll { after }
+}
+
+fn polled(branches: Vec<BranchResult>, waiting: Waiting) -> Result<Polled, CallRefused> {
+    Ok(Polled { branches, waiting })
+}
+
+fn final_with(branches: Vec<BranchResult>) -> InvokeServerFrame {
+    finished_frame(Finished {
+        outcome: ok_outcome(),
+        response: Vec::new().into(),
+        branches,
+    })
+}
+
+async fn closed(conversation: JoinHandle<()>) {
+    tokio::time::timeout(Duration::from_secs(3_600), conversation)
+        .await
+        .expect("the conversation ended")
+        .expect("the conversation did not panic");
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_caller_that_lists_broadcast_is_sent_each_branch_as_it_ends_and_then_the_final_frame() {
+async fn a_caller_that_lists_broadcast_is_sent_each_branch_as_it_ends_the_rest_at_the_answer_and_then_the_final_frame()
+ {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_read_branches(Ok(vec![ended("eu", b"e")]))
-        .will_poll(Ok(Waiting::Poll {
-            after: Duration::from_secs(1),
-        }))
-        .will_read_branches(Ok(vec![ended("us", b"u")]))
-        .will_poll(Ok(finished_with(vec![
+    node.will_poll_with_branches(polled(
+        vec![ended("eu", b"e")],
+        polling(Duration::from_secs(1)),
+    ))
+    .will_poll_with_branches(polled(
+        vec![ended("us", b"u"), ended("ap", b"a")],
+        answered_with(vec![
             ended("eu", b"e"),
             ended("us", b"u"),
-        ])));
+            ended("ap", b"a"),
+        ]),
+    ));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
 
     assert_eq!(call.next_frame().await, branch_frame(ended("eu", b"e")));
     assert_eq!(call.next_frame().await, branch_frame(ended("us", b"u")));
+    assert_eq!(call.next_frame().await, branch_frame(ended("ap", b"a")));
     assert_eq!(
         call.next_frame().await,
-        finished_frame(Finished {
-            outcome: ok_outcome(),
-            response: Vec::new().into(),
-            branches: vec![ended("eu", b"e"), ended("us", b"u")],
-        }),
-        "the final frame still carries every branch"
+        final_with(vec![
+            ended("eu", b"e"),
+            ended("us", b"u"),
+            ended("ap", b"a")
+        ]),
+        "the final frame still carries every branch, each equal to the frame of its group"
     );
     assert!(
         call.next().await.is_none(),
         "nothing follows the final frame"
     );
-    let attachment = Attachment::new(call_id, deadline());
+    let attachment = Attachment::of_broadcast(call_id, deadline());
     assert_eq!(
-        node.asked().branches_read,
+        node.asked().branch_polled,
         vec![
             (attachment.clone(), given(&[])),
             (attachment, given(&["eu"])),
         ],
-        "each read names the branches the stream was already given"
+        "each wake names the branches the stream was already given"
+    );
+    assert_eq!(
+        node.asked().polled,
+        Vec::new(),
+        "a caller that is sent branches is read through the one use case that reads them"
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_branch_the_core_reports_again_is_not_sent_twice_on_one_stream() {
+async fn a_broadcast_with_no_branch_gets_its_final_alone() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_read_branches(Ok(vec![ended("eu", b"e")]))
-        .will_poll(Ok(Waiting::Poll {
-            after: Duration::from_secs(1),
-        }))
-        .will_read_branches(Ok(vec![ended("eu", b"e"), ended("us", b"u")]))
-        .will_poll(Ok(finished_with(Vec::new())));
+    node.will_poll_with_branches(polled(Vec::new(), answered_with(Vec::new())));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
 
-    assert_eq!(call.next_frame().await, branch_frame(ended("eu", b"e")));
-    assert_eq!(call.next_frame().await, branch_frame(ended("us", b"u")));
-    assert!(matches!(
-        call.next_frame().await.frame,
-        Some(Frame::Final(_))
-    ));
+    assert_eq!(call.next_frame().await, final_with(Vec::new()));
     assert!(call.next().await.is_none());
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_caller_that_does_not_list_broadcast_is_sent_its_final_alone_and_no_branch_is_read() {
+async fn a_caller_that_does_not_list_broadcast_is_sent_its_final_alone_and_is_read_by_the_plain_poll()
+ {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_read_branches(Ok(vec![ended("eu", b"e")]))
-        .will_poll(Ok(finished_with(vec![ended("eu", b"e")])));
+    node.will_poll(Ok(answered_with(vec![ended("eu", b"e")])));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Declined);
 
-    assert_eq!(
-        call.next_frame().await,
-        finished_frame(Finished {
-            outcome: ok_outcome(),
-            response: Vec::new().into(),
-            branches: vec![ended("eu", b"e")],
-        })
-    );
+    assert_eq!(call.next_frame().await, final_with(vec![ended("eu", b"e")]));
     assert!(call.next().await.is_none());
-    assert_eq!(node.asked().branches_read, Vec::new());
+    assert_eq!(node.asked().branch_polled, Vec::new());
+    assert_eq!(
+        node.asked().polled,
+        vec![Attachment::new(call_id, deadline())]
+    );
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_failed_read_of_the_branches_ends_the_stream_as_a_failed_poll_does() {
+async fn a_refused_wake_ends_the_stream_with_a_final_that_carries_no_branch_after_the_frames_of_earlier_wakes()
+ {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_read_branches(Err(CallRefused::NotFound { call_id }));
+    node.will_poll_with_branches(polled(
+        vec![ended("eu", b"e")],
+        polling(Duration::from_secs(1)),
+    ))
+    .will_poll_with_branches(Err(CallRefused::NotFound { call_id }));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
 
+    assert_eq!(
+        call.next_frame().await,
+        branch_frame(ended("eu", b"e")),
+        "a frame of an earlier wake, while the call ran, stays sent"
+    );
     let frame = call.next_frame().await;
     let Some(Frame::Final(ending)) = frame.frame else {
         panic!("the call ends with a final frame, got {frame:?}");
@@ -605,10 +638,146 @@ async fn a_failed_read_of_the_branches_ends_the_stream_as_a_failed_poll_does() {
     let outcome = ending.outcome.expect("an outcome");
     assert_eq!(outcome.code(), OutcomeCode::Rejected);
     assert_eq!(outcome.reject_reason(), RejectReason::NotFound);
+    assert_eq!(ending.branches, Vec::new());
     assert!(call.next().await.is_none(), "the rpc completes OK");
     assert_eq!(
-        node.asked().polled,
-        Vec::new(),
+        node.asked().branch_polled.len(),
+        2,
         "the call is not read again"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_give_up_final_is_the_last_frame_with_no_frame_before_it_in_its_wake() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_branches(polled(
+        Vec::new(),
+        Waiting::Answered(Finished {
+            outcome: Outcome {
+                code: OutcomeCode::DeadlineExceeded.into(),
+                executed: Executed::Unknown.into(),
+                ..Outcome::default()
+            },
+            response: Vec::new().into(),
+            branches: Vec::new(),
+        }),
+    ));
+
+    let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
+
+    let frame = call.next_frame().await;
+    let Some(Frame::Final(ending)) = frame.frame else {
+        panic!("the first frame is the final, got {frame:?}");
+    };
+    assert_eq!(
+        ending.outcome.expect("an outcome").code(),
+        OutcomeCode::DeadlineExceeded
+    );
+    assert_eq!(ending.branches, Vec::new());
+    assert!(call.next().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_the_party_stopped_reading_ends_at_the_failed_frame_and_nothing_is_read_after_it()
+{
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_branches(polled(
+        vec![ended("eu", b"e"), ended("us", b"u")],
+        polling(Duration::from_secs(1)),
+    ));
+
+    let (call, conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
+    drop(call.server);
+    closed(conversation).await;
+
+    assert_eq!(
+        node.asked().branch_polled.len(),
+        1,
+        "nothing is read after a frame that could not be sent"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_draining_node_ends_a_stream_that_was_sent_branches_with_the_moved_frame() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_poll_with_branches(polled(
+        vec![ended("eu", b"e")],
+        polling(Duration::from_hours(1)),
+    ))
+    .will_poll_with_branches(polled(Vec::new(), polling(Duration::from_hours(1))));
+
+    let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
+    assert_eq!(call.next_frame().await, branch_frame(ended("eu", b"e")));
+    node.drain();
+
+    assert_eq!(call.next_frame().await, moved());
+    assert!(call.next().await.is_none(), "moved is the last frame");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_by_keepalive_or_by_a_client_frame_resends_no_branch() {
+    let call_id = CallId::generate();
+    let node = FakeNode::keeping_alive_every(Duration::from_secs(10));
+    node.will_poll_with_branches(polled(
+        vec![ended("eu", b"e")],
+        polling(Duration::from_hours(1)),
+    ))
+    .will_poll_with_branches(polled(Vec::new(), polling(Duration::from_hours(1))))
+    .will_poll_with_branches(polled(Vec::new(), polling(Duration::from_hours(1))))
+    .will_poll_with_branches(polled(Vec::new(), polling(Duration::from_hours(1))))
+    .will_cancel(Ok(cancel_finished(call_id, ok_outcome())));
+
+    let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
+
+    assert_eq!(call.next_frame().await, branch_frame(ended("eu", b"e")));
+    assert_eq!(
+        call.next_frame().await,
+        keepalive(),
+        "the keepalive wakes the stream"
+    );
+    call.send(invoke_client_frame::Frame::Cancel(CancelCall {
+        reason: "stop".to_owned(),
+    }))
+    .await;
+    tokio::time::timeout(Duration::from_secs(3_600), async {
+        while node.asked().branch_polled.len() < 4 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the client frame woke the stream");
+
+    let attachment = Attachment::of_broadcast(call_id, deadline());
+    assert_eq!(
+        node.asked().branch_polled,
+        vec![
+            (attachment.clone(), given(&[])),
+            (attachment.clone(), given(&["eu"])),
+            (attachment.clone(), given(&["eu"])),
+            (attachment, given(&["eu"])),
+        ],
+        "each later wake names the group already given, so core sends it no more"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_branch_found_by_the_first_read_is_sent_while_the_watch_is_still_opening() {
+    let call_id = CallId::generate();
+    let node = FakeNode::keeping_alive_every(Duration::from_hours(24));
+    node.will_poll_with_branches(polled(
+        vec![ended("eu", b"e")],
+        polling(Duration::from_hours(1)),
+    ));
+    let _held = node.will_hold_the_watch();
+
+    let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
+
+    let sent = tokio::time::timeout(Duration::from_secs(3_600), call.next_frame()).await;
+    assert_eq!(
+        sent.expect("sent with the watch still held"),
+        branch_frame(ended("eu", b"e"))
     );
 }
