@@ -218,9 +218,9 @@ async fn fetch_reports_a_document_that_is_not_a_key_set() {
 
 #[tokio::test]
 async fn fetch_reports_a_connection_failure() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/keys", listener.local_addr().unwrap());
-    drop(listener);
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("http://{}/keys", held.local_addr().unwrap());
     assert_eq!(
         fetcher(source("http://unused", Some(url.clone())))
             .fetch()

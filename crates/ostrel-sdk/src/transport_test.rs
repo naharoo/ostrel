@@ -338,9 +338,20 @@ async fn connected(address: SocketAddr) -> GatewayRpcs {
         .rpcs()
 }
 
+/// An address that refuses every connection for as long as the returned socket lives: it is bound, so no
+/// other process can take its port, and it never listens.
+fn refusing() -> (tokio::net::TcpSocket, SocketAddr) {
+    let socket = tokio::net::TcpSocket::new_v4().expect("the test's own socket");
+    socket
+        .bind("127.0.0.1:0".parse().expect("an address"))
+        .expect("the test's own port");
+    let address = socket.local_addr().expect("the test's own address");
+    (socket, address)
+}
+
 /// A file of this test's own, in a directory a test may write to.
 fn written(name: &str, contents: &[u8]) -> PathBuf {
-    let path = std::env::temp_dir().join(name);
+    let path = std::env::temp_dir().join(format!("{}-{name}", std::process::id()));
     std::fs::write(&path, contents).expect("the test's own file");
     path
 }
@@ -527,11 +538,7 @@ async fn a_status_read_names_the_call_and_whether_it_wants_the_result() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_rpc_of_a_caller_whose_node_is_gone_is_unavailable() {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("the test's own port");
-    let address = listener.local_addr().expect("the test's own address");
-    drop(listener);
+    let (_held, address) = refusing();
     let rpcs = connected(address).await;
 
     let refused = (rpcs.call_status)(

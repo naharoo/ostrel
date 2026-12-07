@@ -74,11 +74,10 @@ async fn connections_take_the_backends_in_turn() {
 
 #[tokio::test]
 async fn a_backend_that_does_not_accept_is_skipped() {
-    let dead = TcpListener::bind("127.0.0.1:0")
-        .await
+    let dead = tokio::net::TcpSocket::new_v4().expect("a socket");
+    dead.bind("127.0.0.1:0".parse().expect("an address"))
         .expect("a port is free");
     let dead_address = dead.local_addr().expect("an address");
-    drop(dead);
     let proxy = Proxy::start(vec![dead_address, named_backend("live").await])
         .await
         .expect("the proxy starts");
