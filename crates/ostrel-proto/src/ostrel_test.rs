@@ -1036,3 +1036,53 @@ fn the_node_sends_a_responder_a_cancel_invocation_in_field_7() {
         (7, "singular .ostrel.gateway.v1.CancelInvocation".to_owned())
     );
 }
+
+fn gateway_oneof(message: &str, field: &str) -> Option<String> {
+    let message = gateway_message(message).unwrap_or_else(|| panic!("{message} is declared"));
+    let field = message
+        .field
+        .iter()
+        .find(|candidate| candidate.name() == field)
+        .unwrap_or_else(|| panic!("{} has a field {field}", message.name()));
+    field.oneof_index.map(|index| {
+        let index = usize::try_from(index).expect("a oneof index is not negative");
+        message.oneof_decl[index].name().to_owned()
+    })
+}
+
+#[test]
+fn a_key_selector_names_the_op_in_field_1() {
+    assert_eq!(
+        gateway_field("KeySelector", "op"),
+        (1, "singular TYPE_STRING".to_owned())
+    );
+}
+
+#[test]
+fn a_cancel_invocation_names_its_attempt_and_its_reason() {
+    assert_eq!(
+        gateway_field("CancelInvocation", "ref"),
+        (1, "singular .ostrel.gateway.v1.AttemptRef".to_owned())
+    );
+    assert_eq!(
+        gateway_field("CancelInvocation", "reason"),
+        (2, "singular TYPE_STRING".to_owned())
+    );
+}
+
+#[test]
+fn the_frames_added_to_the_streams_are_members_of_the_oneof_of_their_message() {
+    for (message, field) in [
+        ("SessionServerFrame", "drained"),
+        ("SessionServerFrame", "cancel"),
+        ("InvokeServerFrame", "progress"),
+        ("InvokeServerFrame", "branch"),
+        ("InvokeServerFrame", "moved"),
+    ] {
+        assert_eq!(
+            gateway_oneof(message, field),
+            Some("frame".to_owned()),
+            "{message}.{field}"
+        );
+    }
+}
