@@ -68,3 +68,8 @@ F228 at the deadline of a Broadcast the pending outcome a timer set on a branch 
 F229 a cancel one microsecond before the deadline replaces that pending outcome on the branch with `CANCELLED`, executed `UNKNOWN`
 F230 a cancel at the deadline instant or after it leaves the branch `DEADLINE_EXCEEDED`, executed `UNKNOWN`, and decides the Broadcast `CANCELLED`
 F231 a waiting Broadcast failed `INCOMPLETE` (a `QUORUM(n)` the live groups cannot reach) ends `INCOMPLETE`, executed `NO`, attempts 0, at once, before its wait has ended, and the failure applies once, where a failure of a waiting call that is not `INCOMPLETE` is stale until the wait has ended
+F232 the results of the branches that ended are readable while the Broadcast runs, in the order of the dispatch, each with its outcome and the response of an `OK`; a queued or running branch is not reported
+F233 a branch that retried is read once with its final outcome and not while it backs off or its retry runs
+F234 once the Collect Policy is decided the read is the decided snapshot, with the running and the collect-cancelled branches, which a later result does not change and which agrees with the stored result after completion
+F235 a call that is not a dispatched Broadcast (undispatched, unicast running or ended) has no ended branch, and an unknown call has no record
+F236 a response at and over the cached result limit is read whole, and the end of a branch that leaves the call's state as it was announces `CallChanged` on the call's channel
