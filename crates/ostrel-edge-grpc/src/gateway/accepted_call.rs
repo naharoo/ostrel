@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 
 use ostrel_core::admission::caller::Caller;
-use ostrel_core::attachments::{Attachment, CallWatch, Finished, Polled, Waiting};
+use ostrel_core::attachments::{
+    Attachment, CallWatch, Finished, Offer, Polled, ProgressFeed, Reported, Waiting,
+};
 use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
@@ -12,7 +14,9 @@ use tonic::Status;
 
 use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
-use crate::gateway::frames::{branch_frame, final_outcome, finished_frame, keepalive, moved};
+use crate::gateway::frames::{
+    branch_frame, final_outcome, finished_frame, keepalive, moved, progress_frame,
+};
 use crate::gateway::status::ProtocolViolation;
 
 /// What a client frame of an accepted call asks for. A request-response call takes no others.
@@ -49,7 +53,7 @@ pub(crate) async fn serve<F>(
     mut frames: ClientFrames<F>,
     asked: fn(F) -> Result<Request, ProtocolViolation>,
     branches: BranchFrames,
-    _progress: ProgressFrames,
+    progress: ProgressFrames,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let mut keepalives = interval_at(
@@ -58,13 +62,16 @@ pub(crate) async fn serve<F>(
     );
     keepalives.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut drain = service.drain.clone();
-    let mut given = Given::of(branches);
-    let Some(mut watch) = open_watch_while_reading(service, &attachment, &mut given, sink).await
+    let mut sent = Sent {
+        given: Given::of(branches),
+        feed: Feed::of(progress),
+    };
+    let Some(mut watch) = open_watch_while_reading(service, &attachment, &mut sent, sink).await
     else {
         return;
     };
     loop {
-        let after = match read(service, &attachment, &mut given, sink).await {
+        let after = match read(service, &attachment, &mut sent, sink).await {
             Read::Answered => return,
             Read::Again { after } => after,
         };
@@ -94,11 +101,11 @@ pub(crate) async fn serve<F>(
 async fn open_watch_while_reading(
     service: &GatewayService,
     attachment: &Attachment,
-    given: &mut Given,
+    sent: &mut Sent,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Option<CallWatch> {
     let mut opening = std::pin::pin!((service.calls.watch)(attachment.call_id()));
-    let mut reading = std::pin::pin!(read(service, attachment, given, sink));
+    let mut reading = std::pin::pin!(read(service, attachment, sent, sink));
     let mut opened = None;
     let mut first_read_done = false;
     while opened.is_none() || !first_read_done {
@@ -144,27 +151,49 @@ impl Given {
     }
 }
 
+/// What this stream has sent its party: the branches and the progress reports.
+struct Sent {
+    given: Given,
+    feed: Feed,
+}
+
+/// The progress frames of a stream, none for a caller that is not sent them.
+struct Feed(Option<ProgressFeed>);
+
+impl Feed {
+    fn of(progress: ProgressFrames) -> Self {
+        Self(match progress {
+            ProgressFrames::Wanted => Some(ProgressFeed::new()),
+            ProgressFrames::Declined => None,
+        })
+    }
+}
+
 /// Reads the call once for the party, and sends it the branches the read says it is owed before anything the
 /// read answers with, so that no branch is sent after the `Final` frame and every branch the `Final` frame
 /// carries was sent before it.
 async fn read(
     service: &GatewayService,
     attachment: &Attachment,
-    given: &mut Given,
+    sent: &mut Sent,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Read {
-    let polled = match given.0.as_ref() {
-        Some(sent) => (service.calls.poll_branches)(attachment.clone(), sent.clone()).await,
-        None => (service.calls.poll)(attachment.clone())
+    let polled = if sent.given.0.is_some() || sent.feed.0.is_some() {
+        let given = sent.given.0.clone().unwrap_or_default();
+        (service.calls.poll_branches)(attachment.clone(), given).await
+    } else {
+        (service.calls.poll)(attachment.clone())
             .await
             .map(|waiting| Polled {
                 branches: Vec::new(),
                 waiting,
                 progress: None,
-            }),
+            })
     };
     let Polled {
-        branches, waiting, ..
+        branches,
+        waiting,
+        progress,
     } = match polled {
         Ok(polled) => polled,
         Err(refused) => {
@@ -172,7 +201,12 @@ async fn read(
             return Read::Answered;
         }
     };
-    if let Open::No = send_branches(given, branches, sink).await {
+    let branches = if sent.given.0.is_some() {
+        branches
+    } else {
+        Vec::new()
+    };
+    if let Open::No = send_branches(&mut sent.given, branches, sink).await {
         return Read::Answered;
     }
     match waiting {
@@ -180,7 +214,40 @@ async fn read(
             sink.end_with(finished_frame(finished)).await;
             Read::Answered
         }
-        Waiting::Poll { after } => Read::Again { after },
+        Waiting::Poll { after } => match send_progress(&mut sent.feed, progress, sink).await {
+            Err(Closed) => Read::Answered,
+            Ok(held_for) => Read::Again {
+                after: held_for.map_or(after, |opens_in| after.min(opens_in)),
+            },
+        },
+    }
+}
+
+/// The stream is closed to the party.
+struct Closed;
+
+/// Sends the report the wake found if the feed owes it, marking it sent only after its frame was. How long the
+/// window holds back a report that changed, so the stream reads the call again when it opens.
+async fn send_progress(
+    feed: &mut Feed,
+    found: Option<Reported>,
+    sink: &FrameSink<InvokeServerFrame>,
+) -> Result<Option<std::time::Duration>, Closed> {
+    let Some(feed) = feed.0.as_mut() else {
+        return Ok(None);
+    };
+    match feed.offer(found.as_ref()) {
+        Offer::Nothing => Ok(None),
+        Offer::Hold { opens_in } => Ok(Some(opens_in)),
+        Offer::Send(report) => {
+            sink.send(progress_frame(report))
+                .await
+                .map_err(|_gone| Closed)?;
+            if let Some(found) = &found {
+                feed.sent(found);
+            }
+            Ok(None)
+        }
     }
 }
 

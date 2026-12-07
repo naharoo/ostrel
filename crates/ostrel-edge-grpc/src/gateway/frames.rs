@@ -75,8 +75,7 @@ pub fn branch_frame(result: BranchResult) -> InvokeServerFrame {
 
 /// A frame for the latest progress report of the call.
 pub fn progress_frame(report: Progress) -> InvokeServerFrame {
-    let _ = report;
-    keepalive()
+    frame(Frame::Progress(report))
 }
 
 pub fn moved() -> InvokeServerFrame {

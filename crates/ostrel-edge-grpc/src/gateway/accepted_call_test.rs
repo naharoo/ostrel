@@ -961,7 +961,12 @@ async fn a_report_that_changed_inside_the_window_is_held_and_read_again_when_the
     let call_id = CallId::generate();
     let poll_interval = Duration::from_hours(1);
     let node = FakeNode::new();
+    // The first read opens the stream and the loop reads once more, so the report A is found twice.
     node.will_poll_with_branches(Ok(polled_with(
+        polling(poll_interval),
+        found(Some(10), "a", 10 * SECOND),
+    )))
+    .will_poll_with_branches(Ok(polled_with(
         polling(Duration::from_millis(100)),
         found(Some(10), "a", 10 * SECOND),
     )))
@@ -992,7 +997,7 @@ async fn a_report_that_changed_inside_the_window_is_held_and_read_again_when_the
         Duration::from_millis(100) + Duration::from_millis(900),
         "the stream woke when the window opened, not at its poll interval"
     );
-    assert_eq!(node.asked().branch_polled.len(), 3);
+    assert_eq!(node.asked().branch_polled.len(), 4);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1044,10 +1049,12 @@ async fn a_keepalive_resends_no_report() {
     let call_id = CallId::generate();
     let keepalive_every = Duration::from_secs(5);
     let node = FakeNode::keeping_alive_every(keepalive_every);
-    node.will_poll_with_branches(Ok(polled_with(
-        polling(Duration::from_hours(1)),
-        found(Some(10), "a", 10 * SECOND),
-    )));
+    for micros in [10 * SECOND, 10 * SECOND, 15 * SECOND, 20 * SECOND] {
+        node.will_poll_with_branches(Ok(polled_with(
+            polling(Duration::from_hours(1)),
+            found(Some(10), "a", micros),
+        )));
+    }
 
     let (mut call, _conversation) = start_reporting(&node, call_id);
 
@@ -1057,7 +1064,11 @@ async fn a_keepalive_resends_no_report() {
     );
     assert_eq!(call.next_frame().await, keepalive());
     assert_eq!(call.next_frame().await, keepalive());
-    assert_eq!(node.asked().branch_polled.len(), 1);
+    assert_eq!(
+        node.asked().branch_polled.len(),
+        4,
+        "each keepalive wake reads the call, and the report found again is not sent again"
+    );
 }
 
 #[tokio::test(start_paused = true)]
