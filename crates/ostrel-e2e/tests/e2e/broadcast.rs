@@ -26,9 +26,9 @@ use ostrel_testkit::broadcast_contract::{Notices, pb};
 use prost::Message as _;
 
 use crate::support::{
-    Test, accepted_frame, cancel_frame, cluster_serving_broadcast_with, final_of, options,
-    outcome_of, recorded, retry_policy, retrying, summed, triple, until_groups_serve,
-    watching_reapers,
+    Test, accepted_frame, assert_frames_are_the_branches_of, broadcast_final_of, cancel_frame,
+    cluster_serving_broadcast_with, options, outcome_of, recorded, retry_policy, retrying, summed,
+    triple, until_groups_serve, watching_reapers,
 };
 use crate::waiting::until_in;
 
@@ -179,7 +179,7 @@ async fn an_all_broadcast_whose_every_branch_answers_ends_ok_with_one_branch_per
     let notice = Behaviour::Answer.order_id("all-answer");
 
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
-    let done: Final = final_of(&mut call.stream).await?;
+    let done: Final = broadcast_final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -222,7 +222,7 @@ async fn an_all_broadcast_with_a_failing_branch_ends_incomplete_and_names_every_
     );
 
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, &notice, CALL_TIMEOUT).await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -265,7 +265,7 @@ async fn a_first_ok_broadcast_ends_ok_at_the_first_answer_and_cancels_the_branch
     let mut call = raw_notice(&cluster, Notices::PROBE, &notice, CALL_TIMEOUT).await?;
     until_started(&responders, &notice).await?;
     responders[0].release("east-held").await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -328,7 +328,7 @@ async fn a_quorum_broadcast_ends_ok_when_two_branches_answered_and_cancels_the_t
     until_started(&responders, &notice).await?;
     responders[0].release("east-held").await?;
     responders[1].release("north-held").await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -391,7 +391,7 @@ async fn a_quorum_that_can_no_longer_be_reached_ends_incomplete_before_the_last_
     until_started(&responders, &notice).await?;
     responders[0].release("east-held").await?;
     responders[1].release("north-held").await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -461,7 +461,7 @@ async fn a_cancel_of_a_broadcast_reaches_every_branch() -> Test {
     for responder in &mut responders {
         responder.release("held").await?;
     }
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -507,7 +507,7 @@ async fn a_cancel_of_a_broadcast_reaches_every_branch_long_before_the_next_heart
     for responder in &mut responders {
         responder.release("held").await?;
     }
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
         triple(outcome),
@@ -522,7 +522,7 @@ async fn a_broadcast_nobody_serves_ends_no_responders_with_nothing_executed() ->
     let cluster = cluster_serving_broadcast_with(options(2)).await?;
 
     let mut call = raw_notice(&cluster, Notices::ANNOUNCE, "nobody", CALL_TIMEOUT).await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -577,7 +577,7 @@ async fn a_broadcast_at_its_deadline_with_a_branch_still_running_ends_incomplete
     cluster
         .advance_clock(CALL_TIMEOUT_ON_THE_CLOCK + Duration::from_secs(1))
         .await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -617,8 +617,8 @@ async fn a_duplicate_of_a_running_broadcast_attaches_and_gets_the_same_final() -
     for responder in &mut responders {
         responder.release("held").await?;
     }
-    let first = final_of(&mut original.stream).await?;
-    let second = final_of(&mut duplicate.stream).await?;
+    let first = broadcast_final_of(&mut original.stream).await?;
+    let second = broadcast_final_of(&mut duplicate.stream).await?;
 
     assert_eq!(
         (original.attached, duplicate.attached, duplicate.call_id),
@@ -670,7 +670,12 @@ async fn a_branch_that_fails_retries_alone_and_the_other_branches_run_once() -> 
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let started_before = responders[2].count(&format!("started {notice}"));
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
-    let done = bounded("the Final frame", GRACE, final_of(&mut call.stream)).await??;
+    let done = bounded(
+        "the Final frame",
+        GRACE,
+        broadcast_final_of(&mut call.stream),
+    )
+    .await??;
 
     assert_eq!(started_before, 1, "the retry waits for its backoff");
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
@@ -732,7 +737,7 @@ async fn a_branch_whose_responder_is_killed_is_redelivered_alone_and_the_other_b
         )
         .await?;
     standby.release("south-held").await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -801,7 +806,7 @@ async fn a_broadcast_that_waits_takes_the_group_that_registers_during_the_wait_a
     let late = cluster.broadcast_responder(2, "north", 2)?;
     until_groups_serve(&cluster, Notices::ANNOUNCE, &["east", "north"]).await?;
     east.release("held").await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
 
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -829,7 +834,7 @@ async fn a_broadcast_no_group_registers_for_ends_no_responders_at_the_end_of_its
     cluster.until_reapers_passed(ExpiryKind::Wait).await?;
     let before = recorded(&cluster, 0, call.call_id).await?.state();
     cluster.advance_clock(PAST_THE_WAIT).await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
 
     assert_eq!(before, WireState::Waiting);
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
@@ -854,11 +859,11 @@ async fn a_duplicate_of_an_incomplete_broadcast_gets_the_cached_decided_result_a
     );
     let started = format!("started {notice}");
     let mut original = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
-    let first = final_of(&mut original.stream).await?;
+    let first = broadcast_final_of(&mut original.stream).await?;
     until_in(&cluster, 0, original.call_id, WireState::Completed).await?;
 
     let mut duplicate = raw_notice(&cluster, Notices::REPLICATE, &notice, CALL_TIMEOUT).await?;
-    let second = final_of(&mut duplicate.stream).await?;
+    let second = broadcast_final_of(&mut duplicate.stream).await?;
 
     let outcome = first.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -887,7 +892,7 @@ async fn the_record_of_a_cancelled_broadcast_is_released_so_the_same_key_runs_an
         .stream
         .send(cancel_frame("no longer wanted"))
         .await?;
-    let first = final_of(&mut original.stream).await?;
+    let first = broadcast_final_of(&mut original.stream).await?;
     for responder in &mut responders {
         responder.release("held").await?;
     }
@@ -901,7 +906,7 @@ async fn the_record_of_a_cancelled_broadcast_is_released_so_the_same_key_runs_an
         .await?;
     }
     anew.stream.send(cancel_frame("again")).await?;
-    let second = final_of(&mut anew.stream).await?;
+    let second = broadcast_final_of(&mut anew.stream).await?;
     for responder in &mut responders {
         responder.release("held").await?;
     }
@@ -948,19 +953,19 @@ async fn a_broadcast_holds_one_concurrency_slot_until_its_last_branch_ended() ->
     let mut first = raw_notice(&cluster, Notices::ANNOUNCE, &holder, CALL_TIMEOUT).await?;
     until_started(&responders, &holder).await?;
     first.stream.send(cancel_frame("no longer wanted")).await?;
-    let decided = final_of(&mut first.stream).await?;
+    let decided = broadcast_final_of(&mut first.stream).await?;
 
     let refused_id = Behaviour::Answer.order_id("slot-refused");
     let (_client, mut refused_stream) =
         sent_notice(&cluster, Notices::ANNOUNCE, &refused_id, CALL_TIMEOUT).await?;
-    let refused = final_of(&mut refused_stream).await?;
+    let refused = broadcast_final_of(&mut refused_stream).await?;
     for responder in &mut responders {
         responder.release("held").await?;
     }
     until_in(&cluster, 0, first.call_id, WireState::Completed).await?;
     let freed_id = Behaviour::Answer.order_id("slot-freed");
     let mut freed = raw_notice(&cluster, Notices::ANNOUNCE, &freed_id, CALL_TIMEOUT).await?;
-    let admitted = final_of(&mut freed.stream).await?;
+    let admitted = broadcast_final_of(&mut freed.stream).await?;
 
     let decision = decided.outcome.as_ref().ok_or("no outcome")?;
     assert_eq!(
@@ -998,7 +1003,7 @@ async fn a_branch_that_answers_ok_after_the_decision_changes_nothing_the_caller_
     let mut call = raw_notice(&cluster, Notices::PROBE, &notice, CALL_TIMEOUT).await?;
     until_started(&responders, &notice).await?;
     responders[0].release("east-held").await?;
-    let done = final_of(&mut call.stream).await?;
+    let done = broadcast_final_of(&mut call.stream).await?;
     for index in [1, 2] {
         responders[index]
             .event(
@@ -1081,7 +1086,12 @@ async fn a_broadcast_that_found_no_group_and_backs_off_takes_the_group_registere
     let before = recorded(&cluster, 0, call.call_id).await?.state();
     let started_before = east.count(&format!("started {notice}"));
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
-    let done = bounded("the Final frame", GRACE, final_of(&mut call.stream)).await??;
+    let done = bounded(
+        "the Final frame",
+        GRACE,
+        broadcast_final_of(&mut call.stream),
+    )
+    .await??;
 
     assert_eq!(
         before,
@@ -1121,7 +1131,12 @@ async fn a_broadcast_that_finds_no_group_again_when_it_retries_ends_no_responder
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let before = recorded(&cluster, 0, call.call_id).await?.state();
     cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
-    let done = bounded("the Final frame", GRACE, final_of(&mut call.stream)).await??;
+    let done = bounded(
+        "the Final frame",
+        GRACE,
+        broadcast_final_of(&mut call.stream),
+    )
+    .await??;
 
     assert_eq!(before, WireState::Backoff, "the budget is not spent early");
     let outcome = done.outcome.as_ref().ok_or("no outcome")?;
@@ -1191,7 +1206,7 @@ async fn a_broadcast_throttled_at_admission_is_waited_out_and_runs_every_branch_
     let mut finals = Vec::new();
     for stream in &mut streams {
         accepted_frame(stream).await?;
-        finals.push(bounded("the Final frame", GRACE, final_of(stream)).await??);
+        finals.push(bounded("the Final frame", GRACE, broadcast_final_of(stream)).await??);
     }
 
     for done in &finals {
@@ -1284,6 +1299,14 @@ async fn frames_to_the_end<Out>(
         .collect())
 }
 
+/// The branch a `branch` frame carries.
+fn branch_of(frame: Option<&invoke_server_frame::Frame>) -> Result<BranchResult, Box<dyn Error>> {
+    match frame {
+        Some(invoke_server_frame::Frame::Branch(branch)) => Ok(branch.clone()),
+        other => Err(format!("a branch frame was due, got {other:?}").into()),
+    }
+}
+
 fn the_final(frame: Option<&invoke_server_frame::Frame>) -> Result<&Final, Box<dyn Error>> {
     match frame {
         Some(invoke_server_frame::Frame::Final(done)) => Ok(done),
@@ -1315,6 +1338,7 @@ async fn a_caller_of_a_broadcast_is_sent_a_branch_frame_as_each_branch_ends_befo
     let north = next_branch(&mut call.stream).await?;
     responders[2].release("south-held").await?;
     let rest = frames_to_the_end(&mut call.stream).await?;
+    let south = branch_of(rest.first())?;
 
     assert_eq!(
         branches_of(std::slice::from_ref(&east))?,
@@ -1329,11 +1353,12 @@ async fn a_caller_of_a_broadcast_is_sent_a_branch_frame_as_each_branch_ends_befo
     );
     assert_eq!(receipt_of(&north)?, receipt_number(&notice));
     assert_eq!(
-        rest.len(),
-        1,
-        "the branch whose end completes the call is in the Final frame alone: {rest:?}"
+        branches_of(std::slice::from_ref(&south))?,
+        vec![seen("south", WireCode::Ok, WireExecuted::Yes, "", 1)],
+        "the branch whose end completes the call is sent as a frame too, just before the Final frame"
     );
-    let done = the_final(rest.first())?;
+    assert_eq!(rest.len(), 2, "its frame, then the Final frame: {rest:?}");
+    let done = the_final(rest.get(1))?;
     assert_eq!(
         sorted(branches_of(&done.branches)?),
         vec![
@@ -1343,8 +1368,7 @@ async fn a_caller_of_a_broadcast_is_sent_a_branch_frame_as_each_branch_ends_befo
         ],
         "the Final frame carries every branch"
     );
-    assert_eq!(done.branches.first(), Some(&east));
-    assert_eq!(done.branches.get(1), Some(&north));
+    assert_frames_are_the_branches_of(&[east, north, south], done)?;
     Ok(())
 }
 
@@ -1368,18 +1392,48 @@ async fn a_caller_attached_to_a_broadcast_in_flight_is_sent_the_branch_that_ende
     let joined_north = next_branch(&mut attaching).await?;
     responders[2].release("south-held").await?;
     let rest = frames_to_the_end(&mut attaching).await?;
+    let joined_south = branch_of(rest.first())?;
 
     assert_eq!(
         joined_east, east,
         "the branch that ended before the attach comes first"
     );
     assert_eq!(joined_north.group, "north");
-    assert_eq!(rest.len(), 1, "only the Final frame follows: {rest:?}");
     assert_eq!(
-        the_final(rest.first())?.branches.len(),
+        joined_south.group, "south",
+        "the last branch's frame precedes the Final"
+    );
+    assert_eq!(rest.len(), 2, "its frame, then the Final frame: {rest:?}");
+    let done = the_final(rest.get(1))?;
+    assert_eq!(
+        done.branches.len(),
         3,
         "the Final frame still carries every branch"
     );
+    assert_frames_are_the_branches_of(&[joined_east, joined_north, joined_south], done)?;
+    Ok(())
+}
+
+/// Two keepalives of a stream, read after it was drained of what it had already been sent, and nothing else.
+/// A stream reads its call after each keepalive it sends, so the read after the first one was made after the
+/// caller of this function knew that east had ended, and the second keepalive says it was made.
+async fn keepalives_after_the_end_of_east(stream: &mut NoticeStream) -> Result<(), Box<dyn Error>> {
+    while let Ok(frame) = stream.next(Duration::from_millis(200)).await {
+        match frame.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => return Err(format!("the declining stream was sent {other:?}").into()),
+        }
+    }
+    for _ in 0..2 {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => {
+                return Err(
+                    format!("a keepalive was due on the declining stream, got {other:?}").into(),
+                );
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1408,6 +1462,7 @@ async fn a_caller_that_does_not_list_broadcast_is_sent_the_final_frame_alone_wit
         .await?;
     crate::support::accepted_call_id(&mut observing).await?;
     let seen_by_observer = next_branch(&mut observing).await?;
+    keepalives_after_the_end_of_east(&mut declining).await?;
     responders[1].release("north-held").await?;
     let frames = frames_to_the_end(&mut declining).await?;
 
@@ -1468,8 +1523,15 @@ async fn a_branch_that_failed_is_sent_with_its_failure_and_no_response() -> Test
         Vec::<u8>::new(),
         "a failed branch carries no response"
     );
-    assert_eq!(rest.len(), 1, "only the Final frame follows: {rest:?}");
-    assert_eq!(the_final(rest.first())?.branches.len(), 3);
+    let west = branch_of(rest.first())?;
+    assert_eq!(
+        west.group, "west",
+        "the last branch's frame precedes the Final"
+    );
+    assert_eq!(rest.len(), 2, "its frame, then the Final frame: {rest:?}");
+    let done = the_final(rest.get(1))?;
+    assert_eq!(done.branches.len(), 3);
+    assert_frames_are_the_branches_of(&[first, second, west], done)?;
     Ok(())
 }
 
@@ -1515,14 +1577,125 @@ async fn a_branch_that_retries_is_sent_once_at_its_end_and_not_for_the_attempt_t
         "the first attempt of south failed and the retry waits"
     );
     assert_eq!(
-        branches_of(&[east, south])?,
+        branches_of(&[east.clone(), south.clone()])?,
         vec![
             seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
             seen("south", WireCode::Ok, WireExecuted::Yes, "", 2),
         ],
         "east when it ended, and south once, at the end of the attempt that answered"
     );
-    assert_eq!(rest.len(), 1, "only the Final frame follows: {rest:?}");
-    assert_eq!(the_final(rest.first())?.branches.len(), 3);
+    let west = branch_of(rest.first())?;
+    assert_eq!(
+        west.group, "west",
+        "the last branch's frame precedes the Final"
+    );
+    assert_eq!(rest.len(), 2, "its frame, then the Final frame: {rest:?}");
+    let done = the_final(rest.get(1))?;
+    assert_eq!(done.branches.len(), 3);
+    assert_frames_are_the_branches_of(&[east, south, west], done)?;
+    Ok(())
+}
+
+/// Three groups collected `FIRST_OK`: `east` answers once released, which decides the call and cancels the
+/// other two, which only end when they are released.
+fn first_ok_notice(tag: &str) -> String {
+    Behaviour::by_group(
+        tag,
+        &[
+            ("east", &Behaviour::Gate("east-held".to_owned())),
+            ("north", &Behaviour::AfterCancelled("north-held".to_owned())),
+            ("south", &Behaviour::AfterCancelled("south-held".to_owned())),
+        ],
+    )
+}
+
+fn cancelled_by_the_collect(group: &str) -> Seen {
+    seen(
+        group,
+        WireCode::Cancelled,
+        WireExecuted::Unknown,
+        "COLLECT_SATISFIED",
+        1,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_ok_broadcast_sends_the_deciding_branch_and_the_ones_it_cancelled_as_frames_before_the_final()
+-> Test {
+    let (cluster, mut responders) =
+        cluster_of_groups(&["east", "north", "south"], Notices::PROBE).await?;
+    let notice = first_ok_notice("first-ok-frames");
+
+    let mut call = raw_notice(&cluster, Notices::PROBE, &notice, CALL_TIMEOUT).await?;
+    until_started(&responders, &notice).await?;
+    responders[0].release("east-held").await?;
+    let frames = frames_to_the_end(&mut call.stream).await?;
+
+    let branches: Vec<BranchResult> = frames
+        .iter()
+        .take(3)
+        .map(|frame| branch_of(Some(frame)))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        branches_of(&branches)?,
+        vec![
+            seen("east", WireCode::Ok, WireExecuted::Yes, "", 1),
+            cancelled_by_the_collect("north"),
+            cancelled_by_the_collect("south"),
+        ],
+        "no branch ended before the decision, so the three arrive at it, in the order of the dispatch, \
+         the stopping ones with the outcome the decision fixed"
+    );
+    assert_eq!(
+        frames.len(),
+        4,
+        "three frames, then the Final frame: {frames:?}"
+    );
+    let done = the_final(frames.get(3))?;
+    assert_eq!(
+        done.branches, branches,
+        "every frame equals the entry of its group"
+    );
+    responders[1].release("north-held").await?;
+    responders[2].release("south-held").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_attaches_after_the_decision_is_sent_every_branch_and_then_the_final() -> Test
+{
+    let (cluster, mut responders) =
+        cluster_of_groups(&["east", "north", "south"], Notices::PROBE).await?;
+    let notice = first_ok_notice("first-ok-attached-after");
+    let mut call = raw_notice(&cluster, Notices::PROBE, &notice, CALL_TIMEOUT).await?;
+    until_started(&responders, &notice).await?;
+    responders[0].release("east-held").await?;
+    let decided = broadcast_final_of(&mut call.stream).await?;
+
+    let latecomer = cluster.raw_client(1).await?;
+    let mut attaching = latecomer.attach();
+    attaching
+        .send(crate::support::attach_header_frame(call.call_id))
+        .await?;
+    crate::support::accepted_call_id(&mut attaching).await?;
+    let frames = frames_to_the_end(&mut attaching).await?;
+
+    let branches: Vec<BranchResult> = frames
+        .iter()
+        .take(3)
+        .map(|frame| branch_of(Some(frame)))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        frames.len(),
+        4,
+        "three frames, then the Final frame: {frames:?}"
+    );
+    assert_eq!(
+        branches, decided.branches,
+        "the same branches, in the order of the dispatch"
+    );
+    assert_eq!(the_final(frames.get(3))?.branches, decided.branches);
+    responders[1].release("north-held").await?;
+    responders[2].release("south-held").await?;
     Ok(())
 }

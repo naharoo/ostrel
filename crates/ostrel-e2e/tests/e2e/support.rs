@@ -14,9 +14,9 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::Jitter;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted, AttachClientFrame, AttachHeader, CallStatus, CancelCall, Executed as WireExecuted,
-    Final, GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome, OutcomeCode as WireCode,
-    attach_client_frame, invoke_client_frame, invoke_server_frame,
+    Accepted, AttachClientFrame, AttachHeader, BranchResult, CallStatus, CancelCall,
+    Executed as WireExecuted, Final, GetCallRequest, InvokeClientFrame, InvokeServerFrame, Outcome,
+    OutcomeCode as WireCode, attach_client_frame, invoke_client_frame, invoke_server_frame,
 };
 use ostrel_sdk::{Attachment, Call, CallHandle, CallTimeout, Client, Completion, Failure};
 use ostrel_testkit::billing_contract::{self, Invoices};
@@ -377,7 +377,8 @@ pub(crate) async fn accepted_frame<Out>(
     }
 }
 
-/// The `Final` frame the node writes next, skipping every frame before it.
+/// The `Final` frame the node writes next, skipping the frames of a call that is not a Broadcast before it.
+/// A `branch` frame is a failure: only a Broadcast is sent them.
 pub(crate) async fn final_of<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
 ) -> Result<Final, Box<dyn Error>> {
@@ -385,13 +386,55 @@ pub(crate) async fn final_of<Out>(
         match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
             Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
             Some(
-                invoke_server_frame::Frame::Keepalive(_)
-                | invoke_server_frame::Frame::Accepted(_)
-                | invoke_server_frame::Frame::Branch(_),
+                invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
             ) => {}
             other => return Err(format!("the stream answered {other:?} before Final").into()),
         }
     }
+}
+
+/// The `Final` frame of a Broadcast, after the `branch` frames of a caller that lists `broadcast`, which must
+/// be exactly one per branch the `Final` carries, each equal to the entry of its group, all before the
+/// `Final`, and nothing after it.
+pub(crate) async fn broadcast_final_of<Out>(
+    stream: &mut RawStream<Out, InvokeServerFrame>,
+) -> Result<Final, Box<dyn Error>> {
+    let mut frames = Vec::new();
+    let done = loop {
+        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(invoke_server_frame::Frame::Final(done)) => break done,
+            Some(invoke_server_frame::Frame::Branch(branch)) => frames.push(branch),
+            Some(
+                invoke_server_frame::Frame::Keepalive(_) | invoke_server_frame::Frame::Accepted(_),
+            ) => {}
+            other => return Err(format!("the stream answered {other:?} before Final").into()),
+        }
+    };
+    if stream.next(GRACE).await?.is_some() {
+        return Err("a frame followed the Final frame".into());
+    }
+    assert_frames_are_the_branches_of(&frames, &done)?;
+    Ok(done)
+}
+
+/// That `frames` are one per branch of `done`, each equal to its entry.
+pub(crate) fn assert_frames_are_the_branches_of(
+    frames: &[BranchResult],
+    done: &Final,
+) -> Result<(), Box<dyn Error>> {
+    let mut sent: Vec<&BranchResult> = frames.iter().collect();
+    sent.sort_by(|left, right| left.group.cmp(&right.group));
+    let mut carried: Vec<&BranchResult> = done.branches.iter().collect();
+    carried.sort_by(|left, right| left.group.cmp(&right.group));
+    if sent != carried {
+        return Err(format!(
+            "the branch frames are not one per branch of the Final frame, each equal to its entry: \
+             frames {frames:?}, Final {:?}",
+            done.branches
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// The first frame of an `Attach` to `call_id`, which asks for the call's own timeout.
