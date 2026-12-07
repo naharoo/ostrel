@@ -511,3 +511,49 @@ async fn a_cancel_without_a_token_is_unauthenticated_and_cancels_nothing() {
         "a refused request cancels nothing"
     );
 }
+
+#[tokio::test]
+async fn a_status_read_asks_for_the_call_on_the_listener_it_arrived_on() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_look_up(Err(CallRefused::NotFound { call_id }));
+
+    node.service()
+        .get_call(
+            authenticated(GetCallRequest {
+                call_id: call_id.to_string(),
+                include_result: false,
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect_err("an unknown call is refused");
+
+    assert_eq!(node.asked().listeners_of_named_calls, ["internal"]);
+}
+
+#[tokio::test]
+async fn a_cancel_by_call_id_and_the_status_read_after_it_name_the_listener_it_arrived_on() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_cancel(Ok(cancel_stopping(call_id)))
+        .will_look_up(Ok(running()));
+
+    node.service()
+        .cancel(
+            authenticated(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "no longer needed".to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await,
+        )
+        .await
+        .expect("a cancelled call has a status");
+
+    assert_eq!(
+        node.asked().listeners_of_named_calls,
+        ["internal", "internal"]
+    );
+}

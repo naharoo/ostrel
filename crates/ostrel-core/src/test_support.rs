@@ -647,6 +647,20 @@ pub(crate) struct CallFixture {
 }
 
 impl CallFixture {
+    /// Admits another call, of `op_text`, made by the same Client in the same scope, and answers its id.
+    pub(crate) async fn admit_call_of(&self, op_text: &str) -> CallId {
+        let mut call = new_call(CallSettings::default(), self.clock.now());
+        call.op = op(op_text);
+        call.record.op_id = op_text.to_owned();
+        let call_id = call.call_id;
+        self.backend
+            .admit(call)
+            .await
+            .expect("the test call is admitted");
+        self.backend.take_calls();
+        call_id
+    }
+
     /// A call the Backend admitted and nothing dispatched yet.
     pub(crate) async fn admitted(settings: CallSettings) -> Self {
         let fixture = Self::new(settings).await;

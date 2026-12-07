@@ -627,3 +627,17 @@ async fn an_attachment_is_accepted_with_the_keepalive_interval_the_node_keeps() 
         other => panic!("expected an accepted frame, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn an_attach_asks_for_the_call_on_the_listener_it_arrived_on_and_a_refusal_is_an_unknown_calls()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Err(CallRefused::NotFound { call_id }));
+
+    let attach = attach(&node, header(to_call(call_id))).await;
+    drop(attach.server);
+    tokio::task::yield_now().await;
+
+    assert_eq!(node.asked().listeners_of_named_calls, ["internal"]);
+}

@@ -1299,3 +1299,161 @@ async fn a_watch_of_a_call_wakes_on_the_notification_the_backend_publishes_for_t
         .await
         .expect("the call changed");
 }
+
+const INVALID_ON_INTERNAL: &str = "acme.orders.v1.Orders/Slow";
+const UPLOAD: &str = "acme.orders.v1.Orders/Upload";
+const UNDECLARED_METHOD: &str = "acme.orders.v1.Orders/Gone";
+const UNHELD_PACKAGE: &str = "acme.gone.v1.Gone/Gone";
+
+/// Every way a call of an op can be hidden from a party on a listener, with the listener and the op.
+fn hiding_cases() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        ("an op the listener does not expose", "public", CREATE),
+        (
+            "an op exposed only through a label the listener cannot serve",
+            "public",
+            UPLOAD,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_the_listener_hides_is_looked_up_as_a_call_that_does_not_exist() {
+    for (what, on, op_text) in hiding_cases() {
+        let node = Node::running().await;
+        let call_id = node.fixture.admit_call_of(op_text).await;
+        let unknown = CallId::generate();
+
+        let hidden = node
+            .attachments()
+            .look_up(&calling_client(), call_id, &listener(on))
+            .await;
+        let absent = node
+            .attachments()
+            .look_up(&calling_client(), unknown, &listener(on))
+            .await;
+
+        assert_eq!(hidden, Err(CallRefused::NotFound { call_id }), "{what}");
+        assert_eq!(
+            hidden.map_err(|refused| refused.outcome()),
+            absent.map_err(|refused| refused.outcome()),
+            "{what}: the answer is the one an unknown call id gets"
+        );
+        assert_eq!(
+            node.fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call { call_id },
+                FakeCall::Call { call_id: unknown }
+            ],
+            "{what}: the record is read and nothing else"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_the_listener_hides_cannot_be_attached_to() {
+    for (what, on, op_text) in hiding_cases() {
+        let node = Node::running().await;
+        let call_id = node.fixture.admit_call_of(op_text).await;
+        let unknown = CallId::generate();
+
+        let hidden = node
+            .attachments()
+            .attach(&calling_client(), call_id, None, &listener(on))
+            .await;
+        let absent = node
+            .attachments()
+            .attach(&calling_client(), unknown, None, &listener(on))
+            .await;
+
+        assert_eq!(hidden, Err(CallRefused::NotFound { call_id }), "{what}");
+        assert_eq!(
+            hidden.map_err(|refused| refused.outcome()),
+            absent.map_err(|refused| refused.outcome()),
+            "{what}: the answer is the one an unknown call id gets"
+        );
+        assert_eq!(
+            node.fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call { call_id },
+                FakeCall::Call { call_id: unknown }
+            ],
+            "{what}: the record is read and nothing else"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_listener_hides_a_call_before_the_ops_rules_are_asked_who_may_see_it() {
+    let node = Node::running().await;
+    let call_id = node.fixture.admit_call_of(CREATE).await;
+    let stranger = caller("billing-app", "");
+
+    let by_maker = node
+        .attachments()
+        .look_up(&calling_client(), call_id, &listener("public"))
+        .await;
+    let by_stranger = node
+        .attachments()
+        .look_up(&stranger, call_id, &listener("public"))
+        .await;
+
+    assert_eq!(
+        (by_maker, by_stranger),
+        (
+            Err(CallRefused::NotFound { call_id }),
+            Err(CallRefused::NotFound { call_id })
+        ),
+        "the Client that made the call, whom the rules allow, is refused as a stranger is"
+    );
+}
+
+#[tokio::test]
+async fn a_call_of_an_invalid_op_the_listener_exposes_is_still_looked_up_and_attached_to() {
+    let node = Node::running().await;
+    let call_id = node.fixture.admit_call_of(INVALID_ON_INTERNAL).await;
+
+    let found = node
+        .attachments()
+        .look_up(&calling_client(), call_id, &listener("internal"))
+        .await
+        .expect("a call whose op can no longer be called is still seen");
+    let attached = node
+        .attachments()
+        .attach(&calling_client(), call_id, None, &listener("internal"))
+        .await
+        .expect("and still waited on");
+
+    assert!(
+        matches!(&found, CallLookup::InProgress { op: seen, .. } if *seen == op(INVALID_ON_INTERNAL)),
+        "{found:?}"
+    );
+    assert!(matches!(attached, Attached::Waiting(_)), "{attached:?}");
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_the_node_no_longer_knows_is_looked_up_and_attached_to_as_a_call_that_does_not_exist()
+ {
+    for op_text in [UNDECLARED_METHOD, UNHELD_PACKAGE] {
+        let node = Node::running().await;
+        let call_id = node.fixture.admit_call_of(op_text).await;
+
+        let looked_up = node
+            .attachments()
+            .look_up(&calling_client(), call_id, &listener("internal"))
+            .await;
+        let attached = node
+            .attachments()
+            .attach(&calling_client(), call_id, None, &listener("internal"))
+            .await;
+
+        assert_eq!(
+            (looked_up, attached),
+            (
+                Err(CallRefused::NotFound { call_id }),
+                Err(CallRefused::NotFound { call_id })
+            ),
+            "{op_text}"
+        );
+    }
+}

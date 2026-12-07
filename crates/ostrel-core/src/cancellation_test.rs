@@ -1262,3 +1262,127 @@ async fn a_malformed_key_is_refused_before_the_op_is_looked_at_so_a_hidden_op_an
         ]
     );
 }
+
+/// Cancels `call_id` as the Client that made it, on the listener named.
+async fn cancel_on_as_maker(
+    fixture: &CallFixture,
+    call_id: CallId,
+    on: &str,
+) -> Result<CancelResult, CallRefused> {
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    cancellations(fixture, &cel, &defaults)
+        .cancel_on(&calling_client(), call_id, &reason(), &listener(on))
+        .await
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_the_listener_hides_is_not_cancelled_by_call_id_and_the_answer_is_an_unknown_calls()
+ {
+    for (what, op_text) in [
+        ("an op the listener does not expose", CREATE),
+        (
+            "an op exposed only through a label the listener cannot serve",
+            UPLOAD,
+        ),
+    ] {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        let call_id = fixture.admit_call_of(op_text).await;
+        let unknown = CallId::generate();
+
+        let hidden = cancel_on_as_maker(&fixture, call_id, "public").await;
+        let absent = cancel_on_as_maker(&fixture, unknown, "public").await;
+
+        assert_eq!(
+            (hidden, absent),
+            (Ok(CancelResult::NotFound), Ok(CancelResult::NotFound)),
+            "{what}"
+        );
+        assert_eq!(
+            fixture.backend.state_of(&call_id),
+            Some(CallState::Admitted),
+            "{what}"
+        );
+        assert_eq!(
+            fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call { call_id },
+                FakeCall::Call { call_id: unknown }
+            ],
+            "{what}: the record is read, and no cancel is sent"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_listener_hides_a_call_from_a_cancel_before_the_ops_rules_are_asked() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call_id = fixture.admit_call_of(CREATE).await;
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+
+    let stranger = cancellations(&fixture, &cel, &defaults)
+        .cancel_on(
+            &caller("billing-app", ""),
+            call_id,
+            &reason(),
+            &listener("public"),
+        )
+        .await;
+    let maker = cancel_on_as_maker(&fixture, call_id, "public").await;
+
+    assert_eq!(
+        (stranger, maker),
+        (Ok(CancelResult::NotFound), Ok(CancelResult::NotFound))
+    );
+    assert_eq!(
+        fixture.backend.state_of(&call_id),
+        Some(CallState::Admitted)
+    );
+}
+
+#[tokio::test]
+async fn a_call_of_an_invalid_op_the_listener_exposes_is_still_cancelled_by_call_id() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call_id = fixture.admit_call_of(INVALID_ON_INTERNAL).await;
+
+    let result = cancel_on_as_maker(&fixture, call_id, "internal")
+        .await
+        .expect("a cancel is answered");
+
+    assert!(
+        matches!(&result, CancelResult::Finished { call_id: cancelled_id, .. } if *cancelled_id == call_id),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_call_of_an_op_the_node_no_longer_knows_is_not_cancelled_by_call_id() {
+    for op_text in ["acme.orders.v1.Orders/Gone", "acme.gone.v1.Gone/Gone"] {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        let call_id = fixture.admit_call_of(op_text).await;
+
+        let answer = cancel_on_as_maker(&fixture, call_id, "internal").await;
+
+        assert_eq!(answer, Ok(CancelResult::NotFound), "{op_text}");
+        assert_eq!(
+            fixture.backend.take_calls(),
+            vec![FakeCall::Call { call_id }],
+            "{op_text}: no cancel is sent"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_of_an_exposed_op_is_cancelled_by_call_id_on_the_listener_that_exposes_it() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+
+    let result = cancel_on_as_maker(&fixture, fixture.call_id, "internal")
+        .await
+        .expect("a cancel is answered");
+
+    assert!(
+        matches!(&result, CancelResult::Finished { call_id, .. } if *call_id == fixture.call_id),
+        "{result:?}"
+    );
+}
