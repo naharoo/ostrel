@@ -401,9 +401,9 @@ mod offset_floor_of_a_process {
 
         assert_eq!(
             clock.backend_now(),
-            Ok(ts(
-                LOCAL_START_MICROS + micros(BACKEND_AHEAD) + micros(TEN_MINUTES * 2)
-            ))
+            Ok(ts(LOCAL_START_MICROS
+                + micros(BACKEND_AHEAD)
+                + micros(TEN_MINUTES * 2)))
         );
     }
 }

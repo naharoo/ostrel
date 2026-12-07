@@ -1,10 +1,12 @@
 //! The clock the nodes of a manual-clock cluster share, and the file a scenario moves it through.
 //!
 //! Every node of the cluster reads the system clock plus an offset kept in one file, so a scenario that adds
-//! to the offset moves the time of all nodes, and the time the Backend takes from them, by the same amount at
-//! once. Time still passes by itself between advances.
+//! to the offset moves the time of all nodes, and the time the Backend takes from them, by the same amount.
+//! Each node process takes the move up by itself, its own clock first. Time still passes by itself between
+//! advances.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
@@ -107,10 +109,13 @@ const ACKNOWLEDGEMENT_PREFIX: &str = "clock-ack-";
 /// How often the node process looks at the offset file for an advance.
 const LOOK_INTERVAL: Duration = Duration::from_millis(5);
 
-/// Makes the node clock of this process read Backend time whenever the offset file moves, and says so in the
-/// acknowledgement file of the process once it has. Run by the end-to-end node binary, which is the only
-/// process that reads a manual clock.
-pub fn follow_advances(path: PathBuf) {
+/// Carries every move of the offset file into this process, and says so in the acknowledgement file of the
+/// process once it has. Run by the end-to-end node binary, which is the only process that reads a manual clock.
+///
+/// The order is the point: the node clock is put ahead first, `clock` (the time the scripts of this process
+/// hand the Backend) moves second, and the node clock reads Backend time last. A reaper that finds an entry due
+/// in the moved time therefore never computes an instant of its own in the time before the move.
+pub fn follow_advances(path: PathBuf, clock: Arc<FileClock>) {
     let file = ClockFile::at(path);
     let pid = std::process::id();
     std::thread::spawn(move || {
@@ -119,6 +124,10 @@ pub fn follow_advances(path: PathBuf) {
             if let Ok(offset) = file.offset()
                 && seen != Some(offset)
             {
+                if let Ok(micros) = i64::try_from(offset.as_micros()) {
+                    ostrel_core::node_clock::forced_refresh::raise_offset_floor(micros);
+                }
+                clock.adopt(offset);
                 let request = ostrel_core::node_clock::forced_refresh::request();
                 while ostrel_core::node_clock::forced_refresh::refreshed() < request {
                     std::thread::sleep(LOOK_INTERVAL);
@@ -139,29 +148,35 @@ fn parse(content: &str) -> Option<i64> {
         .filter(|micros| *micros >= 0)
 }
 
-/// The clock of a node: the system clock plus the offset in the file, which never goes back.
+/// The time the scripts of a node process hand the Backend: the system clock plus the offset the process has
+/// adopted, which never goes back. It starts at the offset the file holds and moves only when it is told to, so
+/// that the process decides when its Backend time moves; see [`follow_advances`].
 #[derive(Debug)]
 pub struct FileClock {
-    path: PathBuf,
     offset_micros: AtomicI64,
 }
 
 impl FileClock {
+    /// A clock at the offset the file at `path` holds now, or at none when the file is gone or unreadable.
     pub fn new(path: PathBuf) -> Self {
+        let held = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|content| parse(&content))
+            .unwrap_or(0);
         Self {
-            path,
-            offset_micros: AtomicI64::new(0),
+            offset_micros: AtomicI64::new(held),
         }
     }
 
-    /// The largest offset this clock has read: a file that is gone, unreadable or lower leaves it where it was.
-    fn offset(&self) -> i64 {
-        if let Some(read) = std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|content| parse(&content))
-        {
-            self.offset_micros.fetch_max(read, Ordering::SeqCst);
+    /// Moves the clock to `offset` ahead of the system clock, unless it is further ahead already or no time is
+    /// that far ahead.
+    pub fn adopt(&self, offset: Duration) {
+        if let Ok(micros) = i64::try_from(offset.as_micros()) {
+            self.offset_micros.fetch_max(micros, Ordering::SeqCst);
         }
+    }
+
+    fn offset(&self) -> i64 {
         self.offset_micros.load(Ordering::SeqCst)
     }
 }
