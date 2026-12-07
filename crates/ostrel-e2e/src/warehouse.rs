@@ -205,6 +205,16 @@ impl Behaviour {
     }
 }
 
+/// The message a handler reports: the same for every call, except that a Broadcast scripted by group tells the
+/// group, so that the reports of two groups differ.
+pub fn reported_message(order_id: &str, group: &str) -> String {
+    if order_id.starts_with(BY_GROUP) {
+        format!("half way in {group}")
+    } else {
+        "half way".to_owned()
+    }
+}
+
 /// Says that a handler started or ended, in a way the test that started this responder can read.
 pub type Report = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
@@ -243,7 +253,10 @@ impl Warehouse {
             Behaviour::Gate(name) => self.gates.wait(&name).await,
             Behaviour::ReportsProgress { report, finish } => {
                 self.gates.wait(&report).await;
-                if ctx.progress(Some(50), "half way").is_err() {
+                if ctx
+                    .progress(Some(50), &reported_message(order_id, &self.group))
+                    .is_err()
+                {
                     (self.report)("progress refused", order_id);
                 }
                 tokio::select! {

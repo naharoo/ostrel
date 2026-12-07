@@ -199,3 +199,13 @@ fn an_id_that_names_no_group_scripts_every_group_alike() {
 
     assert_eq!(Behaviour::of_group(&id, "north"), Behaviour::Hang);
 }
+
+#[test]
+fn a_handler_reports_the_same_message_for_every_call_but_names_its_group_in_a_broadcast_scripted_by_group()
+ {
+    let scripted = Behaviour::by_group("t", &[("east", &Behaviour::Answer)]);
+
+    assert_eq!(reported_message("reports:a:b:t", "warehouse"), "half way");
+    assert_eq!(reported_message(&scripted, "east"), "half way in east");
+    assert_eq!(reported_message(&scripted, "north"), "half way in north");
+}
