@@ -5484,4 +5484,34 @@ mod broadcast_decision {
             "{error:?}"
         );
     }
+
+    #[tokio::test]
+    async fn a_held_read_of_the_branches_answers_what_it_read_before_the_hold() {
+        let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
+        answer(&fleet, "eu", b"e").await;
+        let gate = fleet.backend.hold_next_branch_read();
+
+        let (read, ()) = tokio::join!(fleet.backend.branch_results(&fleet.call_id), async {
+            gate.entered().await;
+            answer(&fleet, "us", b"u").await;
+            gate.release();
+        });
+
+        assert_eq!(
+            read.unwrap().expect("the call is held").len(),
+            1,
+            "the branch that ended while the read was held is not in it"
+        );
+        assert_eq!(
+            fleet
+                .backend
+                .branch_results(&fleet.call_id)
+                .await
+                .unwrap()
+                .expect("the call is held")
+                .len(),
+            2,
+            "the hold is spent: the next read is not held and sees both"
+        );
+    }
 }

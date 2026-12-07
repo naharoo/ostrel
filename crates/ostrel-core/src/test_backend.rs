@@ -549,6 +549,7 @@ struct FakeState {
     admit_replies: VecDeque<AdmitReply>,
     /// The gates the next `call` reads wait on, after they have read, one gate per read.
     call_holds: VecDeque<Arc<AdmitGate>>,
+    branch_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `subscribe` calls wait on, before they subscribe, one gate per call.
     subscribe_holds: VecDeque<Arc<AdmitGate>>,
     /// The membership a test set for an op, which `members` answers instead of the derived one.
@@ -729,6 +730,14 @@ impl FakeBackend {
     pub(crate) fn hold_next_call_read(&self) -> Arc<AdmitGate> {
         let gate = Arc::new(AdmitGate::default());
         self.state().call_holds.push_back(Arc::clone(&gate));
+        gate
+    }
+
+    /// The next `branch_results` read answers what it read, but only once the returned gate is released, so a
+    /// test can change the Backend between that read and the read of the call that follows it.
+    pub(crate) fn hold_next_branch_read(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state().branch_holds.push_back(Arc::clone(&gate));
         gate
     }
 
@@ -3751,7 +3760,7 @@ impl Backend for FakeBackend {
         if failing(&mut self.state(), FailingMethod::BranchResults) {
             return scripted(|source| BackendError::NotExecuted { source });
         }
-        Ok(self.state().admitted.get(id).map(|stored| {
+        let read = self.state().admitted.get(id).map(|stored| {
             if let Some(decided) = &stored.decided {
                 return decided.branches.clone();
             }
@@ -3765,7 +3774,13 @@ impl Backend for FakeBackend {
                     payload: branch.response.to_vec(),
                 })
                 .collect()
-        }))
+        });
+        let hold = self.state().branch_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+        Ok(read)
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {

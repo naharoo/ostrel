@@ -180,3 +180,48 @@ fn an_attachment_that_ran_out_of_its_own_time_reports_an_execution_it_cannot_kno
         "the call runs on after the attachment left, so whether its handler ran stays unknown"
     );
 }
+
+fn admitted_with(plan: DispatchPlan) -> AdmittedCall {
+    AdmittedCall {
+        plan,
+        call_id: CallId::generate(),
+        op: "acme.orders.v1.Orders/Create"
+            .parse()
+            .expect("the test op id is valid"),
+        revision: 1,
+        admitted_at: now(),
+        deadline: ts(NOW_MICROS + 30_000_000),
+        effective_timeout: Duration::from_secs(30),
+        effective_wait_for_responder: Duration::ZERO,
+        effective_max_attempts: 1,
+        effective_attempt_timeout: None,
+        attached: false,
+        deprecated: false,
+        selection: GroupSelection::Any,
+        group_limits: GroupLimits::default(),
+    }
+}
+
+#[test]
+fn the_attachment_of_a_caller_knows_from_the_admission_that_its_call_is_a_broadcast() {
+    let unicast = admitted_with(DispatchPlan::Unicast);
+    let broadcast = admitted_with(DispatchPlan::Broadcast(
+        ostrel_backend::types::CollectRule::All,
+    ));
+
+    assert_eq!(
+        Attachment::of_caller(&unicast),
+        Attachment::new(unicast.call_id, unicast.deadline)
+    );
+    assert_eq!(
+        Attachment::of_caller(&broadcast),
+        Attachment::of_broadcast(broadcast.call_id, broadcast.deadline)
+    );
+    assert_ne!(
+        Attachment::new(broadcast.call_id, broadcast.deadline),
+        Attachment::of_broadcast(broadcast.call_id, broadcast.deadline),
+        "the kind of the call is part of what an attachment is"
+    );
+    assert!(Attachment::of_broadcast(broadcast.call_id, broadcast.deadline).is_broadcast());
+    assert!(!Attachment::new(unicast.call_id, unicast.deadline).is_broadcast());
+}
