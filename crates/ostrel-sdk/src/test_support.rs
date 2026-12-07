@@ -285,6 +285,18 @@ pub(crate) fn accepted(call_id: CallId, deadline: SystemTime) -> invoke_server_f
     invoke_server_frame::Frame::Accepted(accepted_frame(call_id, deadline))
 }
 
+/// An `Accepted` that tells the caller how often the node's keepalives come, as the node wrote it.
+pub(crate) fn accepted_every(
+    call_id: CallId,
+    deadline: SystemTime,
+    keepalive_interval: prost_types::Duration,
+) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Accepted(Accepted {
+        keepalive_interval: Some(keepalive_interval),
+        ..accepted_frame(call_id, deadline)
+    })
+}
+
 /// The frame a node answers a resubmission of a call with when it joined the call an earlier submission made.
 pub(crate) fn accepted_attaching(
     call_id: CallId,

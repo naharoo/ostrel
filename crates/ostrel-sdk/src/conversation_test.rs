@@ -8,7 +8,8 @@ use tokio::time::advance;
 use super::*;
 use crate::outcome::{Code, Completion, ProtocolViolation, ServerFrameKind, StreamBroken};
 use crate::test_support::{
-    accepted, at, call_stream, carrying, declared, failed, keepalive, moved, progress, responded,
+    accepted, accepted_every, at, call_stream, carrying, declared, failed, keepalive, moved,
+    progress, responded, then_silent,
 };
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
@@ -286,4 +287,95 @@ async fn a_conversation_prints_itself_without_the_frames_it_carries() {
     let conversation = reading(carrying(Vec::new()));
 
     assert_eq!(format!("{conversation:?}"), "Conversation");
+}
+
+fn every(seconds: i64, nanos: i32) -> prost_types::Duration {
+    prost_types::Duration { seconds, nanos }
+}
+
+/// How long a conversation that read an `Accepted` carrying `interval` waits in silence before it calls its
+/// stream broken, on the paused clock of the test.
+async fn silence_after_accepted(interval: Option<prost_types::Duration>) -> Duration {
+    let frame = match interval {
+        Some(interval) => accepted_every(call_id(), at(1_800_000_030), interval),
+        None => accepted(call_id(), at(1_800_000_030)),
+    };
+    let mut conversation = reading(then_silent(vec![frame]));
+    conversation.read().await.expect("the call was accepted");
+    let started = tokio::time::Instant::now();
+    let Err(Ended::Broken(StreamBroken::Silent { without_a_frame })) = conversation.read().await
+    else {
+        panic!("the stream is silent");
+    };
+    assert_eq!(
+        started.elapsed(),
+        without_a_frame,
+        "the conversation waited exactly the silence it reports"
+    );
+    without_a_frame
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_is_broken_after_three_of_the_keepalive_intervals_its_accepted_frame_named() {
+    assert_eq!(
+        silence_after_accepted(Some(every(10, 0))).await,
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        silence_after_accepted(Some(every(0, 250_000_000))).await,
+        Duration::from_secs(3),
+        "an interval below the floor of one second is read as the floor"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_accepted_frame_that_names_no_interval_leaves_the_default_of_an_older_node() {
+    assert_eq!(
+        silence_after_accepted(None).await,
+        KEEPALIVE_INTERVAL * MISSED_KEEPALIVES
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interval_of_zero_or_below_zero_is_read_as_none_and_the_floor_is_one_second_exactly() {
+    let default = KEEPALIVE_INTERVAL * MISSED_KEEPALIVES;
+    assert_eq!(silence_after_accepted(Some(every(0, 0))).await, default);
+    assert_eq!(silence_after_accepted(Some(every(-5, 0))).await, default);
+    assert_eq!(
+        silence_after_accepted(Some(every(1, 0))).await,
+        Duration::from_secs(3)
+    );
+    assert_eq!(
+        silence_after_accepted(Some(every(0, 999_999_000))).await,
+        Duration::from_secs(3)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interval_of_a_day_is_read_as_an_hour_so_no_stream_waits_for_days() {
+    assert_eq!(
+        silence_after_accepted(Some(every(3_600, 0))).await,
+        Duration::from_secs(3 * 3_600)
+    );
+    assert_eq!(
+        silence_after_accepted(Some(every(86_400, 0))).await,
+        Duration::from_secs(3 * 3_600)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_silence_before_the_accepted_frame_is_the_default_whatever_the_frame_will_name() {
+    let (_gateway, frames) = call_stream();
+    let mut conversation = reading(frames);
+    let started = tokio::time::Instant::now();
+
+    let read = conversation.read().await;
+
+    assert_eq!(
+        read,
+        Err(Ended::Broken(StreamBroken::Silent {
+            without_a_frame: KEEPALIVE_INTERVAL * MISSED_KEEPALIVES
+        }))
+    );
+    assert_eq!(started.elapsed(), KEEPALIVE_INTERVAL * MISSED_KEEPALIVES);
 }
