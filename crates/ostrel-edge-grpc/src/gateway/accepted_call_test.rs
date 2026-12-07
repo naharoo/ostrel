@@ -1149,3 +1149,49 @@ async fn a_stream_that_is_sent_branches_and_progress_reads_them_with_the_call_an
 
     assert_eq!(reads, [0, 1, 0]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_held_report_wakes_the_stream_at_its_poll_when_the_poll_comes_before_the_window_opens() {
+    let call_id = CallId::generate();
+    let poll_interval = Duration::from_hours(1);
+    let node = FakeNode::new();
+    node.will_poll_with_progress(Ok(polled_with(
+        polling(poll_interval),
+        Some(found(Some(10), "a", 10 * SECOND)),
+    )))
+    .will_poll_with_progress(Ok(polled_with(
+        polling(Duration::from_millis(100)),
+        Some(found(Some(10), "a", 10 * SECOND)),
+    )))
+    .will_poll_with_progress(Ok(polled_with(
+        polling(Duration::from_millis(200)),
+        Some(found(Some(20), "a", 10 * SECOND + 100_000)),
+    )))
+    .will_poll_with_progress(Ok(polled_with(
+        polling(poll_interval),
+        Some(found(Some(20), "a", 10 * SECOND + 300_000)),
+    )))
+    .will_poll_with_progress(Ok(polled_with(
+        polling(poll_interval),
+        Some(found(Some(20), "a", 11 * SECOND)),
+    )))
+    .will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
+    let started = Instant::now();
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(10), "a"))
+    );
+    assert_eq!(
+        call.next_frame().await,
+        progress_frame(report(Some(20), "a"))
+    );
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_millis(100 + 200 + 700),
+        "the stream woke at its own poll 200 ms after the hold, then at the window's end 700 ms later"
+    );
+    assert_eq!(node.asked().progress_polled.len(), 5);
+}
