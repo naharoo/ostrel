@@ -1235,7 +1235,13 @@ async fn next_content<Out>(
             .ok_or("the stream ended")?
         {
             invoke_server_frame::Frame::Keepalive(_) => {}
-            frame => return Ok(frame),
+            frame @ (invoke_server_frame::Frame::Accepted(_)
+            | invoke_server_frame::Frame::Item(_)
+            | invoke_server_frame::Frame::Credits(_)
+            | invoke_server_frame::Frame::Progress(_)
+            | invoke_server_frame::Frame::Branch(_)
+            | invoke_server_frame::Frame::Final(_)
+            | invoke_server_frame::Frame::Moved(_)) => return Ok(frame),
         }
     }
 }
@@ -1246,7 +1252,15 @@ async fn next_branch<Out>(
 ) -> Result<BranchResult, Box<dyn Error>> {
     match next_content(stream).await? {
         invoke_server_frame::Frame::Branch(branch) => Ok(branch),
-        other => Err(format!("the stream answered {other:?} where a branch was due").into()),
+        other @ (invoke_server_frame::Frame::Accepted(_)
+        | invoke_server_frame::Frame::Item(_)
+        | invoke_server_frame::Frame::Credits(_)
+        | invoke_server_frame::Frame::Progress(_)
+        | invoke_server_frame::Frame::Final(_)
+        | invoke_server_frame::Frame::Moved(_)
+        | invoke_server_frame::Frame::Keepalive(_)) => {
+            Err(format!("the stream answered {other:?} where a branch was due").into())
+        }
     }
 }
 
@@ -1303,13 +1317,13 @@ async fn a_caller_of_a_broadcast_is_sent_a_branch_frame_as_each_branch_ends_befo
     let rest = frames_to_the_end(&mut call.stream).await?;
 
     assert_eq!(
-        branches_of(&[east.clone()])?,
+        branches_of(std::slice::from_ref(&east))?,
         vec![seen("east", WireCode::Ok, WireExecuted::Yes, "", 1)],
         "the first branch to end, while the other two are held"
     );
     assert_eq!(receipt_of(&east)?, receipt_number(&notice));
     assert_eq!(
-        branches_of(&[north.clone()])?,
+        branches_of(std::slice::from_ref(&north))?,
         vec![seen("north", WireCode::Ok, WireExecuted::Yes, "", 1)],
         "the second, while the last is held"
     );
@@ -1385,20 +1399,20 @@ async fn a_caller_that_does_not_list_broadcast_is_sent_the_final_frame_alone_wit
         .await?;
     let accepted = accepted_frame(&mut declining).await?;
 
-    let observer = cluster.raw_client(1).await?;
-    let mut observing = observer.attach();
+    let second_node = cluster.raw_client(1).await?;
+    let mut observing = second_node.attach();
     observing
         .send(crate::support::attach_header_frame(
             accepted.call_id.parse()?,
         ))
         .await?;
     crate::support::accepted_call_id(&mut observing).await?;
-    let observed = next_branch(&mut observing).await?;
+    let seen_by_observer = next_branch(&mut observing).await?;
     responders[1].release("north-held").await?;
     let frames = frames_to_the_end(&mut declining).await?;
 
     assert_eq!(
-        observed.group, "east",
+        seen_by_observer.group, "east",
         "the branch had ended, and a caller that lists broadcast was sent it"
     );
     assert_eq!(frames.len(), 1, "the Final frame alone: {frames:?}");
