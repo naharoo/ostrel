@@ -2417,17 +2417,73 @@ async fn an_invocation_of_the_latest_revision_costs_no_backend_read() {
     assert_eq!(fixture.backend.take_calls(), Vec::new());
 }
 
+fn revision_reads(fixture: &Fixture) -> usize {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Revision { .. }))
+        .count()
+}
+
+/// A node whose latest revision is 2, for the call admitted under revision 1.
+async fn fixture_of_two_revisions() -> Fixture {
+    let fixture = fixture().await;
+    fixture
+        .backend
+        .store_revision(orders_revision(&receipts(), 2));
+    fixture
+        .latest
+        .sync(&fixture.backend)
+        .await
+        .expect("the fake Backend lists contracts");
+    fixture
+}
+
 #[tokio::test]
-async fn a_revision_the_backend_no_longer_holds_is_served_by_the_types_of_the_latest() {
+async fn an_older_revision_the_backend_no_longer_holds_carries_no_types_and_is_read_once() {
+    let fixture = fixture_of_two_revisions().await;
+    fixture.backend.forget_revision(
+        &"acme.orders.v1".parse().expect("a package"),
+        revision_number(1),
+    );
+    fixture.backend.take_calls();
+
+    let mut types = Vec::new();
+    for _invocation in 0..3 {
+        types.push(types_of(&fixture, CREATE, 1).await);
+    }
+
+    assert_eq!(types, vec![(String::new(), String::new()); 3]);
+    assert_eq!(revision_reads(&fixture), 1);
+}
+
+#[tokio::test]
+async fn a_revision_the_node_does_not_know_yet_and_the_backend_does_not_hold_carries_no_types() {
     let fixture = fixture().await;
 
     assert_eq!(
         types_of(&fixture, CREATE, 7).await,
-        (
-            "acme.orders.v1.CreateOrder".to_owned(),
-            "acme.orders.v1.Order".to_owned()
-        )
+        (String::new(), String::new())
     );
+}
+
+#[tokio::test]
+async fn an_older_revision_that_does_not_load_carries_no_types_and_is_read_once() {
+    let fixture = fixture_of_two_revisions().await;
+    fixture.backend.corrupt_revision(
+        &"acme.orders.v1".parse().expect("a package"),
+        revision_number(1),
+    );
+    fixture.backend.take_calls();
+
+    let mut types = Vec::new();
+    for _invocation in 0..3 {
+        types.push(types_of(&fixture, CREATE, 1).await);
+    }
+
+    assert_eq!(types, vec![(String::new(), String::new()); 3]);
+    assert_eq!(revision_reads(&fixture), 1);
 }
 
 #[tokio::test]

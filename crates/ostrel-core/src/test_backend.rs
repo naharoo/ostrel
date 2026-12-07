@@ -725,6 +725,29 @@ impl FakeBackend {
         entry.1.push(revision);
     }
 
+    /// The Backend no longer holds the stored revision `number` of `package`, as after a retention sweep.
+    pub(crate) fn forget_revision(&self, package: &ContractPackage, number: RevisionNumber) {
+        let mut state = self.state();
+        if let Some((_, revisions)) = state.contracts.get_mut(package) {
+            revisions.retain(|revision| revision.meta.revision != number);
+        }
+    }
+
+    /// Replaces the descriptor set of the stored revision `number` of `package` with bytes that do not decode.
+    pub(crate) fn corrupt_revision(&self, package: &ContractPackage, number: RevisionNumber) {
+        let mut state = self.state();
+        let stored = state
+            .contracts
+            .get_mut(package)
+            .and_then(|(_, revisions)| {
+                revisions
+                    .iter_mut()
+                    .find(|revision| revision.meta.revision == number)
+            })
+            .expect("the fake corrupts only stored revisions");
+        stored.descriptor_set = bytes::Bytes::from_static(b"garbage");
+    }
+
     /// The next `admit` calls are answered by `replies`, in order; later calls behave normally.
     pub(crate) fn script_admits(&self, replies: impl IntoIterator<Item = AdmitReply>) {
         self.state().admit_replies.extend(replies);
