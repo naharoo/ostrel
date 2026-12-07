@@ -8,6 +8,8 @@ use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, KeySelector, OutcomeCode, cancel_request,
 };
+use tonic::codegen::http::HeaderValue;
+use tonic::metadata::MetadataMap;
 use tonic::{Code, Request, Status};
 
 use super::super::*;
@@ -338,4 +340,85 @@ async fn a_cancel_by_key_on_behalf_of_a_user_is_refused_while_user_auth_is_unsup
     assert_eq!(refusal.code(), Code::Unauthenticated);
     assert_eq!(refusal.message(), "user tokens are not supported yet");
     assert_eq!(node.asked().cancelled_by_key, Vec::new());
+}
+
+/// A cancel by key whose RPC carries one `ostrel-capabilities` header per entry of `values`, as raw bytes.
+async fn asking_with_headers(values: &[&[u8]]) -> Request<CancelRequest> {
+    let mut headers = bearer_metadata().await.into_headers();
+    for value in values {
+        headers.append(
+            "ostrel-capabilities",
+            HeaderValue::from_bytes(value).expect("a header value"),
+        );
+    }
+    let mut request = Request::new(by_key(OP, KEY));
+    *request.metadata_mut() = MetadataMap::from_headers(headers);
+    request
+}
+
+async fn served_with_headers(values: &[&[u8]]) -> bool {
+    let node = FakeNode::new();
+    node.will_cancel_by_key(Ok(CancelResult::NotFound));
+
+    let refusal = node
+        .service()
+        .cancel(asking_with_headers(values).await)
+        .await
+        .expect_err("no call holds the key, or the capability is not listed");
+
+    match refusal.code() {
+        Code::NotFound => {
+            assert_eq!(refusal.message(), "unknown call");
+            assert_eq!(node.asked().cancelled_by_key.len(), 1);
+            true
+        }
+        Code::Unimplemented => {
+            assert_eq!(node.asked().cancelled_by_key, Vec::new());
+            false
+        }
+        other => panic!("answered {other:?}: {}", refusal.message()),
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_is_served_to_a_caller_whose_capabilities_name_it_exactly() {
+    let cases: [(&str, &[&[u8]]); 11] = [
+        ("alone", &[b"cancel_by_key"]),
+        ("with spaces around it", &[b" cancel_by_key "]),
+        ("after another name", &[b"attach, cancel_by_key"]),
+        ("before another name", &[b"cancel_by_key,moved"]),
+        ("beside an unknown name", &[b"a_future_thing,cancel_by_key"]),
+        ("after an empty element", &[b",cancel_by_key"]),
+        ("before an empty element", &[b"cancel_by_key,"]),
+        ("listed twice", &[b"cancel_by_key,cancel_by_key"]),
+        ("in the second header value", &[b"attach", b"cancel_by_key"]),
+        ("in the first header value", &[b"cancel_by_key", b"attach"]),
+        (
+            "beside a header value that is not text",
+            &[b"\xff\xfe", b"cancel_by_key"],
+        ),
+    ];
+
+    for (what, values) in cases {
+        assert!(served_with_headers(values).await, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_is_not_served_to_a_caller_whose_capabilities_do_not_name_it_exactly() {
+    let cases: [(&str, &[&[u8]]); 9] = [
+        ("no header", &[]),
+        ("an empty header", &[b""]),
+        ("only empty elements", &[b",,"]),
+        ("a name that contains it", &[b"xcancel_by_key"]),
+        ("a name it is the prefix of", &[b"cancel_by_key_v2"]),
+        ("another case", &[b"Cancel_By_Key"]),
+        ("upper case", &[b"CANCEL_BY_KEY"]),
+        ("a value that is not text", &[b"cancel_by_key\xff"]),
+        ("a space inside the name", &[b"cancel by_key"]),
+    ];
+
+    for (what, values) in cases {
+        assert!(!served_with_headers(values).await, "{what}");
+    }
 }
