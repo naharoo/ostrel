@@ -310,6 +310,130 @@ fn a_claim_that_took_nothing_still_advances_the_claim_id() {
     );
 }
 
+fn answer_lost() -> BackendError {
+    BackendError::Ambiguous {
+        source: "the connection dropped".into(),
+    }
+}
+
+fn pending(held: &SessionRegistrations, reg_id: &RegId) -> Option<(ClaimId, u32)> {
+    held.pending_claim(&session(), reg_id)
+        .expect("the Session holds it")
+        .map(|pending| (pending.claim_id, pending.max.get()))
+}
+
+#[test]
+fn a_registration_with_no_credits_and_no_lost_claim_has_no_claim_to_make() {
+    let (held, reg_id) = holding(4);
+
+    assert_eq!(pending(&held, &reg_id), None);
+    assert_eq!(held.unanswered_claims(), Vec::new());
+}
+
+#[test]
+fn a_registrations_claim_takes_as_many_invocations_as_it_has_credits() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 3).expect("the Session holds it");
+
+    let (claim_id, max) = pending(&held, &reg_id).expect("it has credits");
+
+    assert_eq!(max, 3);
+    assert_eq!(
+        claim_id,
+        held.claim_id(&session(), &reg_id)
+            .expect("the Session holds it")
+    );
+}
+
+#[test]
+fn a_claim_whose_answer_was_lost_is_repeated_as_it_was_made_whatever_the_credits_became() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    let first = pending(&held, &reg_id).expect("it has credits");
+
+    held.claim_failed(&reg_id, &answer_lost())
+        .expect("the Session holds it");
+    held.grant_more(&reg_id, 1).expect("the Session holds it");
+
+    assert_eq!(held.unanswered_claims(), vec![reg_id]);
+    assert_eq!(pending(&held, &reg_id), Some(first));
+}
+
+#[test]
+fn a_second_lost_answer_keeps_the_claim_the_first_one_was() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    let first = pending(&held, &reg_id).expect("it has credits");
+    held.claim_failed(&reg_id, &answer_lost())
+        .expect("the Session holds it");
+    held.grant_more(&reg_id, 1).expect("the Session holds it");
+
+    held.claim_failed(&reg_id, &answer_lost())
+        .expect("the Session holds it");
+
+    assert_eq!(pending(&held, &reg_id), Some(first));
+}
+
+#[test]
+fn a_claim_answered_settles_the_claim_whose_answer_was_lost() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    held.claim_failed(&reg_id, &answer_lost())
+        .expect("the Session holds it");
+
+    held.claimed(&reg_id, [attempt()])
+        .expect("the Session holds it");
+
+    assert_eq!(held.unanswered_claims(), Vec::new());
+    assert_eq!(
+        pending(&held, &reg_id).map(|(_, max)| max),
+        Some(1),
+        "the next claim is a new one with the credit that is left"
+    );
+}
+
+#[test]
+fn a_failure_that_proves_the_claim_took_nothing_leaves_no_claim_unanswered() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    let failures = [
+        BackendError::NotExecuted {
+            source: "never sent".into(),
+        },
+        BackendError::Conflict {
+            detail: "out of step".to_owned(),
+        },
+        BackendError::Invalid {
+            detail: "refused".to_owned(),
+        },
+        BackendError::Internal {
+            source: "broken".into(),
+        },
+    ];
+
+    for failure in failures {
+        held.claim_failed(&reg_id, &failure)
+            .expect("the Session holds it");
+
+        assert_eq!(held.unanswered_claims(), Vec::new(), "{failure}");
+    }
+}
+
+#[test]
+fn a_registration_the_session_does_not_hold_has_no_claim_to_settle() {
+    let mut held = SessionRegistrations::default();
+    let reg_id = RegId::generate();
+
+    assert_eq!(
+        held.pending_claim(&session(), &reg_id),
+        Err(UnknownRegistration { reg_id })
+    );
+    assert_eq!(
+        held.claim_failed(&reg_id, &answer_lost()),
+        Err(UnknownRegistration { reg_id })
+    );
+}
+
 #[test]
 fn the_claim_ids_of_two_registrations_never_meet() {
     let mut held = SessionRegistrations::default();

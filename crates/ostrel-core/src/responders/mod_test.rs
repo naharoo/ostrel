@@ -1027,7 +1027,10 @@ async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_whatever_th
     });
 
     assert!(
-        matches!(lost, RegistrationError::Backend(BackendError::Ambiguous { .. })),
+        matches!(
+            lost,
+            RegistrationError::Backend(BackendError::Ambiguous { .. })
+        ),
         "{lost:?}"
     );
     assert_eq!(

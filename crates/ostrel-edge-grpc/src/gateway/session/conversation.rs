@@ -104,10 +104,11 @@ enum Woke {
 }
 
 /// Reads the Session's frames until it closes: a frame the responder sent, the claim its credits are due, or
-/// the drain of the node. Once a responder that listed `drain_ack` sent `Drain`, the Session claims nothing more:
-/// every claim a step makes writes its invocations before the next frame is read, so `Drained` follows all of
-/// them. A responder that did not list it is claimed for as before. A Session whose access token has run out closes `UNAUTHENTICATED`, which the claim
-/// cadence makes prompt even for a responder that has gone quiet.
+/// the drain of the node. Once a responder that listed `drain_ack` sent `Drain`, the Session makes no new claim:
+/// every claim a step makes writes its invocations before the next frame is read, and a claim whose answer
+/// was lost is repeated at each claim tick, so `Drained` follows every invocation the Backend claimed. A
+/// responder that did not list it is claimed for as before. A Session whose access token has run out closes
+/// `UNAUTHENTICATED`, which the claim cadence makes prompt even for a responder that has gone quiet.
 async fn exchange(
     service: &GatewayService,
     mut session: Session,
@@ -123,6 +124,7 @@ async fn exchange(
     let mut drain = service.drain.clone();
     let mut stops = service.stops.listen();
     let mut draining_responder = false;
+    let mut drained_owed = false;
     loop {
         if let Err(unauthenticated) = session.instance.token.check(service.authentication.now()) {
             return close(sink, &unauthenticated).await;
@@ -136,7 +138,13 @@ async fn exchange(
         let step = match woke {
             Woke::Drained => return sink.end_with(go_away()).await,
             Woke::Stopped(attempt) => stopped(service, session, attempt, sink).await,
-            Woke::ClaimDue if draining_responder => Step::Go(session),
+            Woke::ClaimDue if draining_responder => {
+                let held = session.registrations.unanswered_claims();
+                match claim_each(service, session, held, sink).await {
+                    Step::Go(session) => settle_drain(session, &mut drained_owed, sink).await,
+                    Step::Over => Step::Over,
+                }
+            }
             Woke::ClaimDue => claim_due(service, session, sink).await,
             Woke::Asked(None) => return,
             Woke::Asked(Some(Err(status))) => {
@@ -146,13 +154,9 @@ async fn exchange(
             Woke::Asked(Some(Ok(frame))) => match asked_of(*frame) {
                 Err(refusal) => return sink.fail(refusal.status()).await,
                 Ok(Asked::Drain) => {
-                    let answer = drain_ack && !draining_responder;
+                    drained_owed |= drain_ack && !draining_responder;
                     draining_responder = true;
-                    if answer {
-                        write(sink, vec![drained()], session).await
-                    } else {
-                        Step::Go(session)
-                    }
+                    settle_drain(session, &mut drained_owed, sink).await
                 }
                 Ok(Asked::Register { reg_ref, request }) => {
                     register(service, session, reg_ref, request, sink).await
@@ -173,6 +177,21 @@ async fn exchange(
             Step::Go(next) => session = next,
             Step::Over => return,
         }
+    }
+}
+
+/// Sends the `Drained` a Session is owed once the node knows it holds no claimed invocation it has not sent:
+/// a claim whose answer is unknown may have claimed some, so `Drained` waits for the repeat that settles it.
+async fn settle_drain(
+    session: Session,
+    drained_owed: &mut bool,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    if *drained_owed && session.registrations.unanswered_claims().is_empty() {
+        *drained_owed = false;
+        write(sink, vec![drained()], session).await
+    } else {
+        Step::Go(session)
     }
 }
 
@@ -277,7 +296,7 @@ async fn grant(
 /// credits takes the invocations that arrived since its last grant.
 async fn claim_due(
     service: &GatewayService,
-    mut session: Session,
+    session: Session,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
     let held: Vec<RegId> = session
@@ -286,6 +305,16 @@ async fn claim_due(
         .iter()
         .map(|renewal| renewal.reg_id)
         .collect();
+    claim_each(service, session, held, sink).await
+}
+
+/// Claims for each of the registrations in turn.
+async fn claim_each(
+    service: &GatewayService,
+    mut session: Session,
+    held: Vec<RegId>,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
     for reg_id in held {
         match claim(service, session, reg_id, sink).await {
             Step::Go(next) => session = next,

@@ -33,7 +33,7 @@ use ostrel_registry::op_policy::ClusterPolicy;
 use tokio::sync::mpsc;
 
 pub use self::completion::{ResultAck, ResultRefused, UnreadableRecord, complete_attempt};
-pub use self::credits::{Granted, SessionRegistrations, UnknownRegistration};
+pub use self::credits::{Granted, PendingClaim, SessionRegistrations, UnknownRegistration};
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_types::InvocationTypes;
 pub use self::registration::{
@@ -492,34 +492,39 @@ impl<'a> ResponderSessions<'a> {
     }
 
     /// Claims as many invocations as the registration has credits, and nothing at all while it has none. Each
-    /// invocation claimed spends a credit and counts as in flight until its attempt ends.
+    /// invocation claimed spends a credit and counts as in flight until its attempt ends. A claim whose answer
+    /// the Backend lost is repeated as it was made, with no credit needed, until the Backend answers it.
     pub async fn claim(
         &self,
         instance: &ResponderInstance,
         held: &mut SessionRegistrations,
         reg_id: &RegId,
     ) -> Result<Vec<Invocation>, RegistrationError> {
-        let Some(max) = held
-            .claimable(reg_id)
+        let Some(pending) = held
+            .pending_claim(&instance.session_id, reg_id)
             .map_err(RegistrationError::UnknownRegistration)?
         else {
             return Ok(Vec::new());
         };
-        let claim_id = held
-            .claim_id(&instance.session_id, reg_id)
-            .map_err(RegistrationError::UnknownRegistration)?;
-        let invocations = self
+        let claimed = self
             .backend
             .claim_invocations(ostrel_backend::types::ClaimRequest {
-                claim_id,
+                claim_id: pending.claim_id,
                 reg_id: *reg_id,
                 session_id: instance.session_id.clone(),
                 node_id: self.node_id,
-                max: max.get(),
+                max: pending.max.get(),
                 lease_ttl: self.lease_ttl(),
             })
-            .await
-            .map_err(RegistrationError::Backend)?;
+            .await;
+        let invocations = match claimed {
+            Ok(invocations) => invocations,
+            Err(error) => {
+                held.claim_failed(reg_id, &error)
+                    .map_err(RegistrationError::UnknownRegistration)?;
+                return Err(RegistrationError::Backend(error));
+            }
+        };
         held.claimed(
             reg_id,
             invocations

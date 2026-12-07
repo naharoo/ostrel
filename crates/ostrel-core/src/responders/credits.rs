@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
+use ostrel_backend::BackendError;
 use ostrel_backend::types::{ClaimId, RegRenewal, SessionId};
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 
@@ -27,6 +28,17 @@ struct HeldRegistration {
     in_flight: Vec<AttemptRef>,
     /// How many claims the Backend has answered, which numbers the next claim.
     claims: u32,
+    /// The `max` of the claim whose answer is unknown: the Backend may have claimed invocations for it that
+    /// only a repeat of that claim returns.
+    unanswered: Option<NonZeroU32>,
+}
+
+/// The next claim of a registration: a new one while it has credits, or the repeat of one whose answer is
+/// unknown, which asks for the invocations it first asked for whatever the credits are now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingClaim {
+    pub claim_id: ClaimId,
+    pub max: NonZeroU32,
 }
 
 /// What a grant of credits did to a registration.
@@ -66,6 +78,7 @@ impl SessionRegistrations {
                 credits: 0,
                 in_flight: Vec::new(),
                 claims: 0,
+                unanswered: None,
             });
     }
 
@@ -98,6 +111,46 @@ impl SessionRegistrations {
         Ok(NonZeroU32::new(self.entry(reg_id)?.credits))
     }
 
+    /// The claim the registration makes next: the repeat of one whose answer is unknown, else a new one with
+    /// as many invocations as it has credits; none while it has neither.
+    pub fn pending_claim(
+        &self,
+        session_id: &SessionId,
+        reg_id: &RegId,
+    ) -> Result<Option<PendingClaim>, UnknownRegistration> {
+        let held = self.entry(reg_id)?;
+        Ok(held
+            .unanswered
+            .or_else(|| NonZeroU32::new(held.credits))
+            .map(|max| PendingClaim {
+                claim_id: claim_id_of(session_id, reg_id, held.claims),
+                max,
+            }))
+    }
+
+    /// Notes that the Backend failed a claim of the registration: an answer lost after the claim was sent
+    /// leaves it unknown, and any other failure says the claim took nothing.
+    pub fn claim_failed(
+        &mut self,
+        reg_id: &RegId,
+        error: &BackendError,
+    ) -> Result<(), UnknownRegistration> {
+        let held = self.entry_mut(reg_id)?;
+        if matches!(error, BackendError::Ambiguous { .. }) {
+            held.unanswered = held.unanswered.or_else(|| NonZeroU32::new(held.credits));
+        }
+        Ok(())
+    }
+
+    /// The registrations whose last claim has no answer, which a repeat of it settles.
+    pub fn unanswered_claims(&self) -> Vec<RegId> {
+        self.held
+            .iter()
+            .filter(|(_, held)| held.unanswered.is_some())
+            .map(|(reg_id, _)| *reg_id)
+            .collect()
+    }
+
     /// The id of the registration's next claim. A claim the node repeats before the Backend answered one
     /// carries the same id, so the Backend replays it instead of claiming more invocations. The Session is
     /// in it because a resumed Session counts from zero again, and the Backend keeps a claim's id for a
@@ -119,6 +172,7 @@ impl SessionRegistrations {
     ) -> Result<(), UnknownRegistration> {
         let held = self.entry_mut(reg_id)?;
         held.claims = held.claims.wrapping_add(1);
+        held.unanswered = None;
         for attempt in attempts {
             held.credits = held.credits.saturating_sub(1);
             held.in_flight.push(attempt);

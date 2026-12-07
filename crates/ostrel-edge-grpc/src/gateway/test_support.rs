@@ -1092,8 +1092,8 @@ fn resumed(mut session: Session, answer: &Result<Resumed, RegisterError>) -> Ses
     session
 }
 
-/// The invocations a claim answers: at most what the registration's credits allow, each spending one, as
-/// `ResponderSessions::claim` does.
+/// The invocations a claim answers: at most what the claim may take, each spending one credit, and the
+/// failure of a claim noted as `ResponderSessions::claim` notes it.
 fn claimed(
     mut session: Session,
     reg_id: RegId,
@@ -1101,26 +1101,36 @@ fn claimed(
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
         .registrations
-        .claimable(&reg_id)
+        .pending_claim(&session.instance.session_id, &reg_id)
         .ok()
         .flatten()
-        .map_or(0, NonZeroU32::get);
-    let answer = answer.map(|invocations| {
-        let claimed: Vec<Invocation> = invocations
-            .into_iter()
-            .take(usize::try_from(allowed).unwrap_or(usize::MAX))
-            .collect();
-        session
-            .registrations
-            .claimed(
-                &reg_id,
-                claimed
-                    .iter()
-                    .map(|invocation| invocation.attempt_ref.clone()),
-            )
-            .expect("the registration a claim answered is held");
-        claimed
-    });
+        .map_or(0, |pending| pending.max.get());
+    let answer = match answer {
+        Ok(invocations) => {
+            let claimed: Vec<Invocation> = invocations
+                .into_iter()
+                .take(usize::try_from(allowed).unwrap_or(usize::MAX))
+                .collect();
+            session
+                .registrations
+                .claimed(
+                    &reg_id,
+                    claimed
+                        .iter()
+                        .map(|invocation| invocation.attempt_ref.clone()),
+                )
+                .expect("the registration a claim answered is held");
+            Ok(claimed)
+        }
+        Err(RegistrationError::Backend(error)) => {
+            session
+                .registrations
+                .claim_failed(&reg_id, &error)
+                .expect("the registration a claim failed for is held");
+            Err(RegistrationError::Backend(error))
+        }
+        Err(other) => Err(other),
+    };
     (session, answer)
 }
 
