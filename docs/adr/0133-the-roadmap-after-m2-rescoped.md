@@ -22,7 +22,8 @@ The maintainer approves the scope of each remaining milestone in turn; this reco
 - M3 emits no span and exports none: it only decides where a span id comes from.
 - **M4 is users, tenancy and a hardened gRPC edge**, with no HTTP: scope and acceptance in [§31](../spec/31-milestones.md). It settles two points in ADRs of its own, in the direction the maintainer approved: a listener with `accept_user_auth` off refuses a call that carries a user token, and callers with no client identity share one quota counter instead of escaping a quota keyed by who calls.
 - A forwarded user token is stored unencrypted for the life of its call until payload encryption exists, and a node says so at startup when an op sets `forward_token`.
-- **The HTTP edge follows M4** as a milestone of its own, and the former M5 follows it; both keep their [ADR 0019](0019-milestones.md) scope until rescoped here.
+- **M5 is the HTTP edge**, whole: scope and acceptance in [§31](../spec/31-milestones.md). It comes after streaming, so request-stream over SSE is built with the rest of the listener and not after it, and it starts by settling in one ADR the points [§24](../spec/24-edge-http.md) leaves open. It also serves the OAuth routes on the control port, which [ADR 0071](0071-minimal-control-port-contract-check-and-push.md) describes and no node does.
+- The former "M5 — Control plane & security" follows it and keeps its [ADR 0019](0019-milestones.md) scope until rescoped here.
 
 ## Consequences
 
