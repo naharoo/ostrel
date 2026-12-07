@@ -16,7 +16,7 @@ const ACCEPTED_OP_IDS: [&str; 7] = [
     "acme.v1.v1.Orders/Create",
 ];
 
-const REFUSED_OP_IDS: [&str; 22] = [
+const REFUSED_OP_IDS: [&str; 24] = [
     "",
     "acme.orders.v1.Orders",
     "acme.orders.v1.Orders/",
@@ -32,6 +32,8 @@ const REFUSED_OP_IDS: [&str; 22] = [
     "acme.orders.v0.Orders/Create",
     "acme.orders.v01.Orders/Create",
     "acme.orders.v1alpha.Orders/Create",
+    "acme.orders.v1beta.Orders/Create",
+    "acme.orders.v1beta0.Orders/Create",
     "acme.orders.v1alpha0.Orders/Create",
     "acme.orders.v1gamma1.Orders/Create",
     "acme..v1.Orders/Create",
@@ -134,21 +136,121 @@ fn content_hash_literal_accepts_exactly_sixty_four_lowercase_hex_digits() {
     assert_eq!(ContentHash::from(literal).as_str(), text);
 }
 
+const MUTATION_CHARACTERS: [char; 12] = ['/', '.', '0', '1', '9', 'A', 'z', '_', '-', ' ', 'é', ':'];
+
+#[derive(Debug, Clone, Copy)]
+enum Mutation {
+    Drop,
+    Insert,
+    Replace,
+    Truncate,
+    Extend,
+}
+
+fn valid_op_id() -> impl Strategy<Value = String> {
+    let identifier = "[a-zA-Z_][a-zA-Z0-9_]{0,6}";
+    let version = (
+        1..1000_u32,
+        prop::option::of((prop::sample::select(vec!["alpha", "beta"]), 1..100_u32)),
+    )
+        .prop_map(|(major, pre_release)| match pre_release {
+            Some((kind, number)) => format!("v{major}{kind}{number}"),
+            None => format!("v{major}"),
+        });
+    (
+        prop::collection::vec(identifier, 0..3),
+        version,
+        identifier,
+        identifier,
+    )
+        .prop_map(|(mut package, version, service, method)| {
+            package.push(version);
+            format!("{}.{service}/{method}", package.join("."))
+        })
+}
+
+fn valid_content_hash() -> impl Strategy<Value = String> {
+    "[0-9a-f]{64}".prop_map(|digest| digest_with("sha256:", &digest))
+}
+
+fn mutated(valid: impl Strategy<Value = String>) -> impl Strategy<Value = String> {
+    (
+        valid,
+        prop::sample::select(vec![
+            Mutation::Drop,
+            Mutation::Insert,
+            Mutation::Replace,
+            Mutation::Truncate,
+            Mutation::Extend,
+        ]),
+        any::<prop::sample::Index>(),
+        prop::sample::select(MUTATION_CHARACTERS.to_vec()),
+    )
+        .prop_map(|(text, mutation, position, character)| {
+            let mut characters: Vec<char> = text.chars().collect();
+            let at = position.index(characters.len());
+            match mutation {
+                Mutation::Drop => {
+                    characters.remove(at);
+                }
+                Mutation::Insert => characters.insert(at, character),
+                Mutation::Replace => characters[at] = character,
+                Mutation::Truncate => characters.truncate(at),
+                Mutation::Extend => characters.extend(std::iter::repeat_n(character, 64)),
+            }
+            characters.into_iter().collect()
+        })
+}
+
+fn op_id_validators_agree(text: &str) -> Result<(), TestCaseError> {
+    let literal = OpIdLiteral::of(text).map(OpId::from);
+
+    prop_assert_eq!(literal, text.parse::<OpId>().ok());
+    Ok(())
+}
+
+fn content_hash_validators_agree(text: &str) -> Result<(), TestCaseError> {
+    let literal = ContentHashLiteral::of(text).map(ContentHash::from);
+
+    prop_assert_eq!(literal, text.parse::<ContentHash>().ok());
+    Ok(())
+}
+
 proptest! {
     #[test]
     fn op_id_literal_accepts_exactly_what_the_parser_accepts(text in "[a-zA-Z0-9_./é]{0,24}") {
-        let literal = OpIdLiteral::of(&text).map(OpId::from);
-
-        prop_assert_eq!(literal, text.parse::<OpId>().ok());
+        op_id_validators_agree(&text)?;
     }
 
     #[test]
     fn content_hash_literal_accepts_exactly_what_the_parser_accepts(
         text in "(sha256:)?[0-9a-fA-Fg]{0,66}"
     ) {
-        let literal = ContentHashLiteral::of(&text).map(ContentHash::from);
+        content_hash_validators_agree(&text)?;
+    }
 
-        prop_assert_eq!(literal, text.parse::<ContentHash>().ok());
+    #[test]
+    fn both_validators_accept_every_op_id_the_grammar_builds(text in valid_op_id()) {
+        prop_assert!(OpIdLiteral::of(&text).is_some(), "{text:?}");
+        prop_assert!(text.parse::<OpId>().is_ok(), "{text:?}");
+    }
+
+    #[test]
+    fn both_validators_agree_on_a_valid_op_id_changed_by_one_edit(text in mutated(valid_op_id())) {
+        op_id_validators_agree(&text)?;
+    }
+
+    #[test]
+    fn both_validators_accept_every_content_hash_the_grammar_builds(text in valid_content_hash()) {
+        prop_assert!(ContentHashLiteral::of(&text).is_some(), "{text:?}");
+        prop_assert!(text.parse::<ContentHash>().is_ok(), "{text:?}");
+    }
+
+    #[test]
+    fn both_validators_agree_on_a_valid_content_hash_changed_by_one_edit(
+        text in mutated(valid_content_hash())
+    ) {
+        content_hash_validators_agree(&text)?;
     }
 }
 
