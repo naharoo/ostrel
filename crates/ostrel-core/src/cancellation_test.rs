@@ -22,8 +22,8 @@ use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
     CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings, KEYED_CONTRACT,
-    authz_defaults, backend_clock, caller, calling_client, cel_compiler, config, listener, new_call, op,
-    orders_revision, synced_revisions,
+    authz_defaults, backend_clock, caller, calling_client, cel_compiler, config, listener,
+    new_call, op, orders_revision, synced_revisions,
 };
 
 const WENT_AWAY: &str = "the caller went away";
@@ -1063,4 +1063,46 @@ fn two_refusals_of_a_cancel_by_key_are_equal_when_they_say_the_same_and_a_backen
         KeyCancelRefused::UnknownOp
     );
     assert_ne!(backend_error(), backend_error());
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_of_an_op_the_listener_does_not_expose_is_answered_as_an_op_nobody_knows() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    let cancellations = cancellations(&fixture, &cel, &defaults);
+
+    let hidden = cancellations
+        .cancel_by_key(
+            &calling_client(),
+            &op(CREATE),
+            KEY,
+            &reason(),
+            &listener("public"),
+        )
+        .await
+        .expect_err("the op is not exposed on the listener");
+    let missing = cancellations
+        .cancel_by_key(
+            &calling_client(),
+            &op("acme.orders.v1.Orders/Missing"),
+            KEY,
+            &reason(),
+            &listener("public"),
+        )
+        .await
+        .expect_err("the op does not exist");
+
+    assert_eq!(hidden.outcome(), missing.outcome());
+    assert_eq!(
+        fixture.backend.state_of(&call.call_id),
+        Some(CallState::Admitted),
+        "the call of the hidden op is not cancelled"
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        Vec::new(),
+        "the Backend is not read for an op the listener hides"
+    );
 }

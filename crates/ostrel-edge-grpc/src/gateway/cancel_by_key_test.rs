@@ -11,11 +11,13 @@ use tonic::{Code, Request, Status};
 
 use super::super::*;
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, bearer_metadata, cancel_finished, cancel_stopping, deadline, ok_outcome,
+    CLIENT, FakeNode, authenticated_client, bearer_metadata, calling_client, cancel_finished,
+    cancel_stopping, deadline, ok_outcome,
 };
 
 const OP: &str = "acme.orders.v1.Orders/Create";
 const KEY: &str = "order-17";
+const LISTENER: &str = "internal";
 
 fn op() -> OpId {
     OP.parse().expect("an op id")
@@ -85,7 +87,13 @@ async fn a_cancel_by_key_stops_the_call_the_key_names_and_answers_with_its_call_
     assert!(status.cancel_requested);
     assert_eq!(
         node.asked().cancelled_by_key,
-        vec![(CLIENT.to_owned(), op(), KEY.to_owned(), reason())]
+        vec![(
+            calling_client(),
+            LISTENER.to_owned(),
+            op(),
+            KEY.to_owned(),
+            reason()
+        )]
     );
     assert!(
         node.asked().cancelled.is_empty(),
@@ -226,7 +234,13 @@ async fn an_empty_key_is_the_cores_to_refuse() {
     assert_eq!(refusal.code(), Code::InvalidArgument);
     assert_eq!(
         node.asked().cancelled_by_key,
-        vec![(CLIENT.to_owned(), op(), String::new(), reason())]
+        vec![(
+            calling_client(),
+            LISTENER.to_owned(),
+            op(),
+            String::new(),
+            reason()
+        )]
     );
 }
 
@@ -283,5 +297,35 @@ async fn a_call_id_selector_needs_no_capability() {
         .expect("a cancel by call id is served");
 
     assert_eq!(node.asked().cancelled.len(), 1);
+    assert_eq!(node.asked().cancelled_by_key, Vec::new());
+}
+
+#[tokio::test]
+async fn the_party_a_cancel_by_key_is_given_is_the_one_the_rpc_authenticated() {
+    let node = FakeNode::new();
+    node.will_cancel_by_key(Ok(CancelResult::NotFound));
+
+    cancel_by_key(&node, by_key(OP, KEY))
+        .await
+        .expect_err("no call holds the key");
+
+    let asked = node.asked().cancelled_by_key.clone();
+    let authenticated = authenticated_client().await;
+    assert_eq!(asked.len(), 1);
+    assert_eq!(&asked[0].0, authenticated.caller());
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_on_behalf_of_a_user_is_refused_while_user_auth_is_unsupported() {
+    let node = FakeNode::new();
+    let mut message = by_key(OP, KEY);
+    message.on_behalf_of = "a.user.jwt".to_owned();
+
+    let refusal = cancel_by_key(&node, message)
+        .await
+        .expect_err("a user token is refused");
+
+    assert_eq!(refusal.code(), Code::Unauthenticated);
+    assert_eq!(refusal.message(), "user tokens are not supported yet");
     assert_eq!(node.asked().cancelled_by_key, Vec::new());
 }

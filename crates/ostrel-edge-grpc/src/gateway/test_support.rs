@@ -418,7 +418,8 @@ pub(crate) struct Asked {
     pub(crate) polled: Vec<Attachment>,
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
-    pub(crate) cancelled_by_key: Vec<(String, OpId, String, CancelReason)>,
+    /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
+    pub(crate) cancelled_by_key: Vec<(Caller, String, OpId, String, CancelReason)>,
     pub(crate) authenticated: Vec<String>,
     pub(crate) named: Vec<BTreeMap<String, String>>,
     pub(crate) token_renewals: Vec<String>,
@@ -920,12 +921,12 @@ impl FakeNode {
                         .expect("the test programmed a cancel")
                 })
             }),
-            cancel_by_key: Arc::new(move |party, op, key, reason, _listener| {
+            cancel_by_key: Arc::new(move |party, op, key, reason, listener| {
                 let node = cancelling_by_key.clone();
                 Box::pin(async move {
                     node.asked()
                         .cancelled_by_key
-                        .push((party.client.id.clone(), op, key, reason));
+                        .push((party, listener.name, op, key, reason));
                     node.programmed()
                         .key_cancels
                         .pop_front()

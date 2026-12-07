@@ -35,15 +35,14 @@ pub(super) async fn serve(
         .parse()
         .map_err(|not_an_op| ProtocolViolation::NotAnOpId(not_an_op).status())?;
     let reason = parse_cancel_reason(reason).map_err(|not_a_reason| not_a_reason.status())?;
-    let answered =
-        (service.calls.cancel_by_key)(
-            party.clone(),
-            op,
-            selector.idempotency_key.clone(),
-            reason,
-            service.authentication.listener().clone(),
-        )
-        .await;
+    let answered = (service.calls.cancel_by_key)(
+        party.clone(),
+        op,
+        selector.idempotency_key.clone(),
+        reason,
+        service.authentication.listener().clone(),
+    )
+    .await;
     match answered {
         Ok(CancelResult::Stopping { call_id, .. } | CancelResult::Finished { call_id, .. }) => {
             call_status(call_id, (service.calls.look_up)(party, call_id).await, true)
