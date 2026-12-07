@@ -19,6 +19,7 @@ use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
+pub use self::branches::Polled;
 pub use self::call_watch::CallWatch;
 use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
@@ -98,13 +99,17 @@ impl<'a> Attachments<'a> {
         timeout: Option<Duration>,
         listener: &ListenerConfig,
     ) -> Result<Attached, CallRefused> {
-        match self.look_up(party, call_id, listener).await? {
-            CallLookup::Finished { finished, .. } => Ok(Attached::Finished(finished)),
-            CallLookup::InProgress { progress, .. } => {
+        match self.look_up_of_kind(party, call_id, listener).await? {
+            (CallLookup::Finished { finished, .. }, _) => Ok(Attached::Finished(finished)),
+            (CallLookup::InProgress { progress, .. }, broadcast) => {
                 let now = self.backend_now(call_id)?;
                 let deadline = attachment_deadline(now, timeout, progress.timeout)
                     .map_err(|error| CallRefused::Deadline { call_id, error })?;
-                Ok(Attached::Waiting(Attachment::new(call_id, deadline)))
+                Ok(Attached::Waiting(if broadcast {
+                    Attachment::of_broadcast(call_id, deadline)
+                } else {
+                    Attachment::new(call_id, deadline)
+                }))
             }
         }
     }
@@ -117,6 +122,16 @@ impl<'a> Attachments<'a> {
         call_id: CallId,
         listener: &ListenerConfig,
     ) -> Result<CallLookup, CallRefused> {
+        Ok(self.look_up_of_kind(party, call_id, listener).await?.0)
+    }
+
+    /// [`Self::look_up`], with whether the call is a Broadcast, which the record it read already says.
+    async fn look_up_of_kind(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        listener: &ListenerConfig,
+    ) -> Result<(CallLookup, bool), CallRefused> {
         let record = self
             .backend
             .call(&call_id)
@@ -129,7 +144,8 @@ impl<'a> Attachments<'a> {
         self.authz
             .authorize_attach(party, call_id, &record)
             .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
-        Ok(match Found::of_record(call_id, Some(&record))? {
+        let broadcast = lookup::is_broadcast(&record);
+        let found = match Found::of_record(call_id, Some(&record))? {
             Found::Completed {
                 op,
                 outcome,
@@ -140,7 +156,8 @@ impl<'a> Attachments<'a> {
                 cancel_requested,
             },
             Found::InProgress { op, progress } => CallLookup::InProgress { op, progress },
-        })
+        };
+        Ok((found, broadcast))
     }
 
     /// The result a finished call kept, which answers every party waiting on it.

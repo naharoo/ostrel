@@ -1,50 +1,58 @@
-//! The branches of a Broadcast that ended since a party last looked.
+//! The branches of a Broadcast a party is sent in the wake that reads its call.
 
 use std::collections::BTreeSet;
 
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
-use super::lookup::Found;
-use super::{Attachment, Attachments, CallRefused};
+use super::{Attachment, Attachments, CallRefused, Waiting};
+
+/// What one wake of an attachment produced: the branches to send before anything else, and what the wake
+/// tells the party to do next.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Polled {
+    pub branches: Vec<BranchResult>,
+    pub waiting: Waiting,
+}
 
 impl Attachments<'_> {
-    /// The branches of the attachment's Broadcast that ended and are not in `given`, in the order of the
-    /// dispatch. Nothing for a call that is not a Broadcast, one that is decided or finished, or one the Backend
-    /// no longer holds: those parties get their answer from `poll`.
+    /// Reads the attachment's call once, as [`Self::poll`] does, and with it the branches of a Broadcast the
+    /// party is to be sent: one frame per branch its answer carries, so that a party that is not yet given a
+    /// branch gets it before the answer.
     ///
-    /// The branches are read before the call, so a branch that comes back was read while the call had decided
-    /// nothing: a decision that lands between the two reads makes the call read decided, and nothing is
-    /// reported, where the other order could report a branch the decision fixed after it.
-    pub async fn ended_branches(
+    /// While the call runs, the branches are the ones that ended and are not in `given`. At the answer they
+    /// are the branches of the answer not in `given`, the very value the answer carries, in the order of the
+    /// dispatch. A wake that ends in a give-up carries none, and one the call refuses is an error.
+    ///
+    /// The branches are read before the call, so a branch list that comes back was read while the call had
+    /// decided nothing, and a decision that lands between the two reads makes the one read of the call answer
+    /// with the decided branches, from which the earlier list is dropped. A call that is not a Broadcast costs
+    /// the one read of the call; a Broadcast costs the read of its branches besides.
+    pub async fn poll_with_branches(
         &self,
         attachment: &Attachment,
         given: &BTreeSet<String>,
-    ) -> Result<Vec<BranchResult>, CallRefused> {
-        let call_id = attachment.call_id();
-        let Some(results) = self
+    ) -> Result<Polled, CallRefused> {
+        if !attachment.is_broadcast() {
+            return Ok(Polled {
+                branches: Vec::new(),
+                waiting: self.poll(attachment).await?,
+            });
+        }
+        let ended = self
             .backend
-            .branch_results(&call_id)
-            .await
-            .map_err(CallRefused::Backend)?
-        else {
-            return Ok(Vec::new());
-        };
-        let record = self
-            .backend
-            .call(&call_id)
+            .branch_results(&attachment.call_id())
             .await
             .map_err(CallRefused::Backend)?;
-        let undecided = match Found::of_record(call_id, record.as_ref())? {
-            Found::Completed { .. } => false,
-            Found::InProgress { progress, .. } => progress.pending_outcome.is_none(),
+        let waiting = self.poll(attachment).await?;
+        let branches = match &waiting {
+            Waiting::Answered(finished) => finished.unsent_branches(given),
+            Waiting::Poll { .. } => ended
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|result| !given.contains(&result.group))
+                .collect(),
         };
-        if !undecided {
-            return Ok(Vec::new());
-        }
-        Ok(results
-            .into_iter()
-            .filter(|result| !given.contains(&result.group))
-            .collect())
+        Ok(Polled { branches, waiting })
     }
 }
 

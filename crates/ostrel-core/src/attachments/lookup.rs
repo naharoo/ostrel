@@ -1,5 +1,6 @@
 //! What a node finds when it looks a call up for a party that wants to wait on it, or to see where it stands.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -327,6 +328,15 @@ fn pending_of(
     }
 }
 
+/// Whether the record is of a Broadcast, as its policy snapshot says.
+pub(super) fn is_broadcast(record: &CallRecord) -> bool {
+    record
+        .init
+        .policy
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.dispatch == i32::from(Dispatch::Broadcast))
+}
+
 /// The op the record names. Every reader of a record parses it once, so nothing deeper reads it as text.
 fn op_of(call_id: CallId, op_id: &str) -> Result<OpId, CallRefused> {
     op_id
@@ -356,6 +366,16 @@ impl Finished {
             response: Bytes::from(result.payload),
             branches: result.branches,
         })
+    }
+
+    /// The branches the party was not yet given, in the order this answer carries them, which is the order of
+    /// the dispatch.
+    pub fn unsent_branches(&self, given: &BTreeSet<String>) -> Vec<BranchResult> {
+        self.branches
+            .iter()
+            .filter(|branch| !given.contains(&branch.group))
+            .cloned()
+            .collect()
     }
 
     /// The outcome alone, as every end of a call other than a winning result delivers it.
