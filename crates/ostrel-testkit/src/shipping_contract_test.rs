@@ -1,6 +1,6 @@
 use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
 use ostrel_proto::identifiers::{GroupName, OpId};
-use ostrel_sdk::{CallError, Client, Ctx, Executed};
+use ostrel_sdk::{CallError, Client, Ctx, Executed, HandlerError};
 
 use super::*;
 
@@ -11,7 +11,7 @@ impl ShipmentsHandler for Depot {
         &self,
         _ctx: Ctx,
         request: pb::Parcel,
-    ) -> impl Future<Output = Result<pb::Label, ShipmentsDispatchError>> + Send {
+    ) -> impl Future<Output = Result<pb::Label, HandlerError<ShipmentsDispatchError>>> + Send {
         std::future::ready(Ok(pb::Label {
             number: request.parcel_id,
         }))
@@ -21,7 +21,7 @@ impl ShipmentsHandler for Depot {
         &self,
         _ctx: Ctx,
         request: pb::Parcel,
-    ) -> impl Future<Output = Result<pb::Label, ShipmentsRouteError>> + Send {
+    ) -> impl Future<Output = Result<pb::Label, HandlerError<ShipmentsRouteError>>> + Send {
         std::future::ready(Ok(pb::Label {
             number: request.parcel_id,
         }))
@@ -90,7 +90,6 @@ fn the_error_dispatch_declares_is_the_union_a_caller_decodes() {
 fn the_targeted_op_takes_the_group_a_caller_names() {
     fn named(client: &Client, group: GroupName) -> ShipmentsRouteCall {
         ShipmentsClient::new(client)
-            .expect("the ops of a generated stub are op ids")
             .route(pb::Parcel::default())
             .target_group(group)
     }

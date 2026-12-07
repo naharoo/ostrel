@@ -47,14 +47,14 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         request: pb::CreateOrderRequest,
-    ) -> impl Future<Output = Result<pb::CreateOrderResponse, OrdersCreateError>> + Send {
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send
+    {
         std::future::ready(if request.quantity > 10 {
-            Err(OrdersCreateError::InsufficientStock(
-                pb::InsufficientStock {
-                    sku: request.sku,
-                    available: 10,
-                },
-            ))
+            Err(OrdersCreateError::InsufficientStock(pb::InsufficientStock {
+                sku: request.sku,
+                available: 10,
+            })
+            .into())
         } else {
             Ok(pb::CreateOrderResponse {
                 order_id: request.order_id,
@@ -66,7 +66,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersCancelError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersCancelError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -74,7 +75,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::ReserveRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersReserveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersReserveError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -82,7 +84,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::TrackRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersTrackError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersTrackError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -90,7 +93,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersMoveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersMoveError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 }
@@ -102,7 +106,8 @@ impl QuotesHandler for Pricing {
         &self,
         _ctx: Ctx,
         _request: pb::Quote,
-    ) -> impl Future<Output = Result<pb::QuoteResponse, QuotesCreateError>> + Send {
+    ) -> impl Future<Output = Result<pb::QuoteResponse, HandlerError<QuotesCreateError>>> + Send
+    {
         std::future::ready(Ok(pb::QuoteResponse { total: 0 }))
     }
 
@@ -110,13 +115,15 @@ impl QuotesHandler for Pricing {
         &self,
         _ctx: Ctx,
         _request: pb::quote::Line,
-    ) -> impl Future<Output = Result<pb::QuoteResponse, QuotesPriceError>> + Send {
+    ) -> impl Future<Output = Result<pb::QuoteResponse, HandlerError<QuotesPriceError>>> + Send
+    {
         std::future::ready(Err(QuotesPriceError::InsufficientStock(
             pb::InsufficientStock {
                 sku: String::new(),
                 available: 0,
             },
-        )))
+        )
+        .into()))
     }
 }
 

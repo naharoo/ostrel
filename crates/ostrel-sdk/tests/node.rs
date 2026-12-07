@@ -5,7 +5,7 @@ use std::error::Error;
 use std::future::{Future, IntoFuture};
 use std::time::Duration;
 
-use ostrel_sdk::{CallError, Ctx, OutcomeCode};
+use ostrel_sdk::{CallError, Ctx, HandlerError, OutcomeCode};
 use ostrel_testkit::call_log::CallLog;
 use ostrel_testkit::drive::advancing;
 use ostrel_testkit::example_contract::{
@@ -22,7 +22,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         request: pb::CreateOrderRequest,
-    ) -> impl Future<Output = Result<pb::CreateOrderResponse, OrdersCreateError>> + Send {
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send
+    {
         std::future::ready(Ok(pb::CreateOrderResponse {
             order_id: request.order_id,
         }))
@@ -32,7 +33,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersCancelError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersCancelError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -40,7 +42,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::ReserveRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersReserveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersReserveError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -48,7 +51,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::TrackRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersTrackError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersTrackError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -56,7 +60,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         request: pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersMoveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersMoveError>>> + Send
+    {
         self.0.record(request.order_id);
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
@@ -87,7 +92,7 @@ async fn a_generated_call_reaches_the_handler_served_on_a_node_with_a_manual_clo
         Duration::from_secs(1),
         "the call",
         PATIENCE,
-        OrdersClient::new(&client)?.r#move(request).into_future(),
+        OrdersClient::new(&client).r#move(request).into_future(),
     )
     .await?;
 
@@ -106,7 +111,7 @@ async fn a_generated_call_reaches_the_handler_served_on_a_node_with_a_manual_clo
 )]
 async fn until_served(client: &ostrel_sdk::Client) -> Result<(), Box<dyn Error>> {
     loop {
-        let probe = OrdersClient::new(client)?
+        let probe = OrdersClient::new(client)
             .cancel(pb::CancelOrderRequest {
                 order_id: "probe".to_owned(),
             })

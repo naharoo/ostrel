@@ -14,7 +14,7 @@ async fn the_shipping_contract_is_pushed_and_dispatch_answers_the_label_of_its_p
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
 
-    let label = ShipmentsClient::new(&caller)?
+    let label = ShipmentsClient::new(&caller)
         .dispatch(pb::Parcel {
             parcel_id: "p-1".to_owned(),
         })
@@ -31,7 +31,7 @@ async fn route_answers_the_label_of_its_parcel_in_the_group_the_caller_names() -
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
 
-    let label = ShipmentsClient::new(&caller)?
+    let label = ShipmentsClient::new(&caller)
         .route(pb::Parcel {
             parcel_id: "p-2".to_owned(),
         })

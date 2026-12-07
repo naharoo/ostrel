@@ -7,7 +7,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, Handlers, HandlersError};
+use ostrel_sdk::{Ctx, DeclaredReply, Handled, Handler, HandlerError, Handlers, HandlersError};
 use ostrel_testkit::billing_contract::{InvoicesHandler, InvoicesIssueError, pb as billing};
 use ostrel_testkit::example_contract::{
     OrdersCancelError, OrdersCreateError, OrdersHandler, OrdersMoveError, OrdersReserveError,
@@ -424,7 +424,7 @@ impl InvoicesHandler for Warehouse {
         &self,
         ctx: Ctx,
         request: billing::IssueRequest,
-    ) -> Result<billing::Invoice, InvoicesIssueError> {
+    ) -> Result<billing::Invoice, HandlerError<InvoicesIssueError>> {
         self.behave(&ctx, &request.order_id).await;
         Ok(billing::Invoice {
             number: invoice_number(&request.order_id),
@@ -437,7 +437,7 @@ impl OrdersHandler for Warehouse {
         &self,
         ctx: Ctx,
         request: pb::CreateOrderRequest,
-    ) -> Result<pb::CreateOrderResponse, OrdersCreateError> {
+    ) -> Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>> {
         self.behave(&ctx, &request.order_id).await;
         Ok(pb::CreateOrderResponse {
             order_id: request.order_id,
@@ -448,7 +448,7 @@ impl OrdersHandler for Warehouse {
         &self,
         ctx: Ctx,
         request: pb::CancelOrderRequest,
-    ) -> Result<pb::Acknowledgement, OrdersCancelError> {
+    ) -> Result<pb::Acknowledgement, HandlerError<OrdersCancelError>> {
         self.behave(&ctx, &request.order_id).await;
         Ok(pb::Acknowledgement {})
     }
@@ -457,7 +457,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::ReserveRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersReserveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersReserveError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -465,7 +466,8 @@ impl OrdersHandler for Warehouse {
         &self,
         _ctx: Ctx,
         _request: pb::TrackRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersTrackError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersTrackError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -473,7 +475,7 @@ impl OrdersHandler for Warehouse {
         &self,
         ctx: Ctx,
         request: pb::CancelOrderRequest,
-    ) -> Result<pb::Acknowledgement, OrdersMoveError> {
+    ) -> Result<pb::Acknowledgement, HandlerError<OrdersMoveError>> {
         self.behave(&ctx, &request.order_id).await;
         Ok(pb::Acknowledgement {})
     }

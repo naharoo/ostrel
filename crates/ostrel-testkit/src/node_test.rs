@@ -11,7 +11,9 @@ use ostrel::node::serving::BindFailed;
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, RejectReason};
-use ostrel_sdk::{CallError, CallTimeout, ClientId, Ctx, Executed, OutcomeCode, RegistrationError};
+use ostrel_sdk::{
+    CallError, CallTimeout, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError,
+};
 use tonic::Code;
 use tonic::transport::Channel;
 
@@ -34,7 +36,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 )]
 async fn until_served(client: &Client) -> TestResult {
     loop {
-        let probe = OrdersClient::new(client)?
+        let probe = OrdersClient::new(client)
             .cancel(pb::CancelOrderRequest {
                 order_id: "probe".to_owned(),
             })
@@ -67,7 +69,8 @@ impl OrdersHandler for Stuck {
         &self,
         _ctx: Ctx,
         request: pb::CreateOrderRequest,
-    ) -> impl Future<Output = Result<pb::CreateOrderResponse, OrdersCreateError>> + Send {
+    ) -> impl Future<Output = Result<pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send
+    {
         std::future::ready(Ok(pb::CreateOrderResponse {
             order_id: request.order_id,
         }))
@@ -77,7 +80,8 @@ impl OrdersHandler for Stuck {
         &self,
         _ctx: Ctx,
         _request: pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersCancelError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersCancelError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -85,7 +89,8 @@ impl OrdersHandler for Stuck {
         &self,
         _ctx: Ctx,
         _request: pb::ReserveRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersReserveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersReserveError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -93,7 +98,8 @@ impl OrdersHandler for Stuck {
         &self,
         _ctx: Ctx,
         _request: pb::TrackRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersTrackError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersTrackError>>> + Send
+    {
         std::future::ready(Ok(pb::Acknowledgement {}))
     }
 
@@ -101,7 +107,8 @@ impl OrdersHandler for Stuck {
         &self,
         _ctx: Ctx,
         request: pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<pb::Acknowledgement, OrdersMoveError>> + Send {
+    ) -> impl Future<Output = Result<pb::Acknowledgement, HandlerError<OrdersMoveError>>> + Send
+    {
         self.started.record(request.order_id);
         std::future::pending()
     }
@@ -140,7 +147,7 @@ async fn a_running_call_ends_deadline_exceeded_when_the_manual_clock_passes_its_
     );
     within("the responder serving", PATIENCE, until_served(&client)).await??;
     let call = tokio::spawn(
-        OrdersClient::new(&client)?
+        OrdersClient::new(&client)
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
             })
@@ -425,7 +432,7 @@ async fn a_call_nobody_serves_ends_no_responders_at_once_and_not_after_the_dispa
     let ended = within(
         "the call ending",
         PATIENCE,
-        OrdersClient::new(&client)?
+        OrdersClient::new(&client)
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
             })
