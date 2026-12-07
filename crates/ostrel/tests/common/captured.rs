@@ -2,11 +2,10 @@
 
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use serde_json::Value;
 
-use super::ports::{port_bound, says};
+use super::ports::port_bound;
 
 #[derive(Clone, Default)]
 pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -49,19 +48,5 @@ impl Captured {
     /// The port of `port` once the node logged that it bound it.
     pub(crate) fn port(&self, port: &str) -> Option<u16> {
         self.lines().iter().find_map(|line| port_bound(line, port))
-    }
-
-    /// Waits until the node logged a line saying `msg`.
-    pub(crate) async fn until_logged(&self, msg: &str) -> Result<(), String> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        loop {
-            if self.lines().iter().any(|line| says(line, msg)) {
-                return Ok(());
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(format!("the node never logged `{msg}`"));
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
     }
 }

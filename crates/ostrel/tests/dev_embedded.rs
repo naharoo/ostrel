@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel::dev::settings::DevSettings;
-use ostrel::node::StartupAbort;
 use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
 use ostrel::node::serving::BindFailed;
+use ostrel::node::{StartStep, StartupAbort};
 use ostrel_backend::ManualClock;
 use ostrel_proto::identifiers::Ts;
 use tokio::net::TcpStream;
@@ -191,21 +191,6 @@ async fn an_embedded_node_on_a_bind_that_is_not_loopback_refuses_to_start_and_bi
     Ok(())
 }
 
-/// A shutdown that is not yet asked for when the node starts, and is asked for at the `nth` time the node
-/// looks at it: it wakes itself until then, so that polling it is how a node finds out.
-fn asked_at_poll(nth: u32) -> impl Future<Output = ()> {
-    let mut polled = 0_u32;
-    std::future::poll_fn(move |cx| {
-        polled += 1;
-        if polled >= nth {
-            std::task::Poll::Ready(())
-        } else {
-            cx.waker().wake_by_ref();
-            std::task::Poll::Pending
-        }
-    })
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_embedded_node_whose_shutdown_was_asked_for_before_it_started_ends_without_being_ready()
 -> Ok {
@@ -227,85 +212,154 @@ async fn an_embedded_node_whose_shutdown_was_asked_for_before_it_started_ends_wi
     Ok(())
 }
 
-/// The most checks a start is expected to make: a start that is not ready by then is a defect of the sweep.
-const MOST_CHECKS: u32 = 64;
-
 const STOPPED: &str = "this node was stopped while it started";
 const GAVE_UP: &str = "this node gave its lease up";
+const READY: &str = "this node is ready";
+const BOUND: &str = "this node bound a port";
+const LISTENS: &str = "this node listens on a port";
+const SERVES: &str = "this node serves a port";
 
 fn count_of(lines: &[serde_json::Value], msg: &str) -> usize {
     lines.iter().filter(|line| line["msg"] == msg).count()
 }
 
+/// The ports a start has bound when it stops at `step`: the ops port, then the control port, then the data
+/// listener. A `match` without a wildcard, so that a step added to the start is a step this test must place.
+fn bound_before(step: StartStep) -> (bool, bool, bool) {
+    match step {
+        StartStep::Config
+        | StartStep::ClientAuth
+        | StartStep::Backend
+        | StartStep::Lease
+        | StartStep::Contracts
+        | StartStep::Housekeeping
+        | StartStep::Ops => (false, false, false),
+        StartStep::Control => (true, false, false),
+        StartStep::Listener => (true, true, false),
+        StartStep::Listening => (true, true, true),
+    }
+}
+
+/// Whether the start has taken its lease when it stops at `step`.
+fn lease_taken_before(step: StartStep) -> bool {
+    match step {
+        StartStep::Config | StartStep::ClientAuth | StartStep::Backend | StartStep::Lease => false,
+        StartStep::Contracts
+        | StartStep::Housekeeping
+        | StartStep::Ops
+        | StartStep::Control
+        | StartStep::Listener
+        | StartStep::Listening => true,
+    }
+}
+
+#[test]
+fn every_step_of_a_start_is_listed_in_the_order_the_start_takes_them() {
+    assert_eq!(StartStep::ALL.len(), 10);
+    assert!(
+        StartStep::ALL.windows(2).all(|pair| pair[0] < pair[1]),
+        "{:?}",
+        StartStep::ALL
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn an_embedded_node_stops_at_the_next_step_of_its_start_wherever_the_shutdown_is_asked_for()
+async fn an_embedded_node_stops_at_every_step_of_its_start_having_given_back_what_it_took_and_served_nothing_beyond_ops()
 -> Ok {
-    let mut gave_up_before = 0;
-    for nth in 1..=MOST_CHECKS {
+    for step in StartStep::ALL {
         let settings = DevSettings::built_in().on_free_ports();
-        let (embedding, bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));
+        let (embedding, mut bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));
         let logs = Captured::default();
+        let mut node = Box::pin(
+            dev_embedded(
+                &settings,
+                embedding.stopping_at(step),
+                std::future::pending(),
+            )
+            .with_subscriber(logger_of(&logs)),
+        );
 
-        let ended = tokio::time::timeout(
-            PATIENCE,
-            Box::pin(dev_embedded(&settings, embedding, asked_at_poll(nth)))
-                .with_subscriber(logger_of(&logs)),
-        )
+        let ended = tokio::time::timeout(PATIENCE, async {
+            tokio::select! {
+                biased;
+                ended = &mut node => Ok(ended),
+                ports = &mut bound => Err(format!("the node was ready although it was asked to stop at {step:?}: {ports:?}")),
+            }
+        })
         .await
-        .map_err(|_stalled| format!("a node asked to stop at poll {nth} kept starting"))?;
+        .map_err(|_stalled| format!("a node asked to stop at {step:?} kept starting"))??;
 
-        assert_eq!(
-            ended.map_err(|abort| abort.to_string()),
-            Ok(()),
-            "poll {nth}"
+        assert_eq!(ended.map_err(|abort| abort.to_string()), Ok(()), "{step:?}");
+        assert!(
+            bound.await.is_err(),
+            "a node stopped at {step:?} reported its ports"
         );
         let lines = logs.lines();
-        let ready = bound.await.is_ok();
-        let gave_up = count_of(&lines, GAVE_UP);
-        if ready {
-            assert_eq!(
-                gave_up, 0,
-                "a node that ran left its lease to its drain, asked at poll {nth}"
-            );
-            assert!(nth > 1, "the node was ready at the first poll");
-            return Ok(());
-        }
-        logs.until_logged(STOPPED).await?;
+        assert_eq!(count_of(&lines, STOPPED), 1, "{step:?}");
+        assert_eq!(count_of(&lines, READY), 0, "{step:?}");
+        let (ops, control, listener) = bound_before(step);
+        assert_eq!(
+            (
+                logs.port("ops").is_some(),
+                logs.port("control").is_some(),
+                logs.port("listener").is_some()
+            ),
+            (ops, control, listener),
+            "the ports bound by a start stopped at {step:?}"
+        );
+        assert_eq!(
+            count_of(&lines, BOUND),
+            usize::from(ops) + usize::from(control) + usize::from(listener),
+            "{step:?}"
+        );
+        assert_eq!(
+            (count_of(&lines, LISTENS), count_of(&lines, SERVES)),
+            (usize::from(ops), usize::from(ops)),
+            "only the ops port listens and serves in a start stopped at {step:?}"
+        );
+        assert_eq!(
+            count_of(&lines, GAVE_UP),
+            usize::from(lease_taken_before(step)),
+            "the lease given back by a start stopped at {step:?}"
+        );
         let stopped_at = lines
             .iter()
-            .position(|line| line["msg"] == STOPPED)
+            .rposition(|line| line["msg"] == STOPPED)
             .ok_or("the stop was not logged")?;
-        assert_eq!(count_of(&lines, STOPPED), 1, "poll {nth}");
         assert_eq!(
-            lines
-                .iter()
-                .enumerate()
-                .filter(|(at, line)| *at > stopped_at && line["msg"] == "this node bound a port")
-                .count(),
-            0,
-            "a port was bound after the node stopped, asked at poll {nth}"
+            lines.len() - 1,
+            stopped_at,
+            "something was logged after the stop of a start stopped at {step:?}"
         );
-        let ops_address = logs.port("ops").map(|port| format!("127.0.0.1:{port}"));
-        let served_beyond_ops: Vec<_> = lines
-            .iter()
-            .filter(|line| line["msg"] == "this node serves a port")
-            .filter(|line| ops_address.as_deref() != line["address"].as_str())
-            .collect();
-        assert!(
-            served_beyond_ops.is_empty(),
-            "a control or data port served in a start that was stopped, asked at poll {nth}: {served_beyond_ops:?}"
-        );
-        assert!(
-            gave_up <= 1 && gave_up >= gave_up_before,
-            "{gave_up} leases given up at poll {nth}, after {gave_up_before} at the one before"
-        );
-        if logs.port("ops").is_some() {
-            assert_eq!(
-                gave_up, 1,
-                "the node bound a port, so it had its lease, and gave it back at poll {nth}"
-            );
-        }
-        gave_up_before = gave_up;
     }
-    Err(format!("no start was ready within {MOST_CHECKS} checks").into())
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shutdown_asked_for_once_the_ops_port_is_bound_stops_the_start_at_the_next_check() -> Ok {
+    let settings = DevSettings::built_in().on_free_ports();
+    let (embedding, bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));
+    let logs = Captured::default();
+    let asked = std::future::poll_fn(|_cx| {
+        if logs.port("ops").is_some() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    });
+
+    let ended = tokio::time::timeout(
+        PATIENCE,
+        Box::pin(dev_embedded(&settings, embedding, asked)).with_subscriber(logger_of(&logs)),
+    )
+    .await
+    .map_err(|_stalled| "a node that was asked to stop kept starting")?;
+
+    assert_eq!(ended.map_err(|abort| abort.to_string()), Ok(()));
+    assert!(bound.await.is_err(), "the stopped node was never ready");
+    let lines = logs.lines();
+    assert_eq!(count_of(&lines, BOUND), 1, "only the ops port was bound");
+    assert_eq!(count_of(&lines, GAVE_UP), 1);
+    assert_eq!(count_of(&lines, STOPPED), 1);
+    Ok(())
 }

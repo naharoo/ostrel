@@ -39,6 +39,8 @@ fn secrets() -> SecretSource<'static> {
 mod captured;
 #[path = "common/ports.rs"]
 mod ports;
+#[path = "common/waiting.rs"]
+mod waiting;
 
 use captured::Captured;
 use tracing::instrument::WithSubscriber as _;

@@ -16,7 +16,6 @@ pub mod use_cases;
 
 use std::future::Future;
 use std::io::Write;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -59,7 +58,8 @@ use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
 use self::serving::{BindFailed, serve_port};
 use self::start::Start;
-use self::startup::{Started, Taken, asked_for, ended};
+pub use self::startup::StartStep;
+use self::startup::{Checkpoints, Started, Taken, ended};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
@@ -163,15 +163,16 @@ async fn run(
 ) -> Result<(), StartupAbort> {
     let mut shutdown = std::pin::pin!(shutdown);
     let mut taken = Taken::nothing();
-    let outcome = Box::pin(starting(&mut start, secrets, shutdown.as_mut(), &mut taken)).await;
+    let checkpoints = Checkpoints::new(shutdown.as_mut(), start.stop_step());
+    let outcome = Box::pin(starting(&mut start, secrets, checkpoints, &mut taken)).await;
     ended(taken, outcome).await
 }
 
-/// Ends the start with `Started::Stopped` where the shutdown was asked for, which every step of the start
-/// checks once it is taken.
+/// Ends the start with `Started::Stopped` where it was asked to stop, which every step of the start checks
+/// by the name of the step it is about to take.
 macro_rules! unless_asked_to_stop {
-    ($shutdown:expr) => {
-        if asked_for(&mut $shutdown) {
+    ($checkpoints:expr, $step:expr) => {
+        if $checkpoints.stop_at($step) {
             return Ok(Started::Stopped);
         }
     };
@@ -186,10 +187,10 @@ macro_rules! unless_asked_to_stop {
 async fn starting(
     start: &mut Start<'_>,
     secrets: &SecretSource<'_>,
-    mut shutdown: Pin<&mut impl Future<Output = ()>>,
+    mut checkpoints: Checkpoints<'_, impl Future<Output = ()>>,
     taken: &mut Taken,
 ) -> Result<Started, StartupAbort> {
-    unless_asked_to_stop!(shutdown);
+    unless_asked_to_stop!(checkpoints, StartStep::Config);
     let readiness = Arc::new(Readiness::starting());
 
     let checked = start.config(secrets)?;
@@ -205,16 +206,16 @@ async fn starting(
             name: without_auth.name.clone(),
         });
     }
-    unless_asked_to_stop!(shutdown);
+    unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
     readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
-    unless_asked_to_stop!(shutdown);
+    unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
     let opened = start.open_backend(&config.backend, secrets).await?;
     let unmeasured: &'static dyn Backend = Box::leak(opened.backend);
     check_layout(unmeasured.layout_version().await?)?;
-    unless_asked_to_stop!(shutdown);
+    unless_asked_to_stop!(checkpoints, StartStep::Lease);
 
     let clock: &'static NodeClock = Box::leak(Box::new(
         NodeClock::sync(start.local_clock(), unmeasured).await?,
@@ -246,7 +247,7 @@ async fn starting(
     taken.lease(lease);
     lease.renew().await?;
     housekeeping::probe_once(backend, &readiness).await?;
-    unless_asked_to_stop!(shutdown);
+    unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();
     let rules: &'static Arc<ContractRules> = Box::leak(Box::new(Arc::new(ContractRules::new(
@@ -261,7 +262,7 @@ async fn starting(
         tracing::error!(%failed, "a contract revision this node holds no longer loads");
     }
     readiness.satisfy(ReadinessCheck::ContractsLoaded);
-    unless_asked_to_stop!(shutdown);
+    unless_asked_to_stop!(checkpoints, StartStep::Housekeeping);
 
     let cel: &'static CelCompiler = rules.cel();
     let authz_defaults = Box::leak(Box::new(checked.authz_defaults));
@@ -294,7 +295,7 @@ async fn starting(
     let mut ports = Switch::watched_by(Arc::clone(&readiness));
     let mut ops = Switch::new();
 
-    unless_asked_to_stop!(shutdown);
+    unless_asked_to_stop!(checkpoints, StartStep::Ops);
     start.announce()?;
     let ops_listener = start.bind(Port::Ops, &config.ops.bind).await?.listen()?;
     serve_port(
@@ -317,7 +318,7 @@ async fn starting(
             Arc::clone(rules),
             &config.registry.ownership,
         )?));
-        unless_asked_to_stop!(shutdown);
+        unless_asked_to_stop!(checkpoints, StartStep::Control);
         let control_listener = start.bind(Port::Control, &config.control.bind).await?;
         let admin_api = control_port::admin_api(
             control_port::ContractParts {
@@ -403,7 +404,7 @@ async fn starting(
         let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock());
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
         for listener in &served_listeners {
-            unless_asked_to_stop!(shutdown);
+            unless_asked_to_stop!(checkpoints, StartStep::Listener);
             let bound_listener = start
                 .bind(Port::Listener(&listener.name), &listener.bind)
                 .await?;
@@ -429,7 +430,7 @@ async fn starting(
         }
     }
 
-    unless_asked_to_stop!(shutdown);
+    unless_asked_to_stop!(checkpoints, StartStep::Listening);
     let control_port = control_port
         .map(|(bound_control, admin_api)| {
             bound_control.listen().map(|listener| (listener, admin_api))
@@ -451,7 +452,7 @@ async fn starting(
     start.ready();
     tracing::info!(%node_id, "this node is ready");
 
-    housekeeping.alongside(shutdown).await;
+    housekeeping.alongside(checkpoints.into_shutdown()).await;
     let steps = drain(DrainOf {
         readiness: &readiness,
         streams: &streams,

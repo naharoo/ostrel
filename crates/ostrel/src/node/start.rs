@@ -13,6 +13,7 @@ use super::StartupAbort;
 use super::auth::{ClientAuthentication, client_auth};
 use super::embedding::{Embedding, Port};
 use super::serving::{BindFailed, Bound, bound};
+use super::startup::StartStep;
 use crate::backend::{self, BackendOpenError, OpenedBackend};
 use crate::cli::Cli;
 use crate::config_check::{self, CheckedConfig, Secrets};
@@ -77,6 +78,14 @@ impl Start<'_> {
         secrets: &SecretSource<'_>,
     ) -> Result<OpenedBackend, BackendOpenError> {
         backend::open_on(config, secrets, self.local_clock()).await
+    }
+
+    /// The step an embedding has the start stop at, if it named one.
+    pub(super) fn stop_step(&self) -> Option<StartStep> {
+        match self {
+            Self::Serve { .. } | Self::Dev { .. } => None,
+            Self::Embedded { embedding, .. } => embedding.stop_step(),
+        }
     }
 
     /// The clock the node reads: the system's, or the one of its embedding.

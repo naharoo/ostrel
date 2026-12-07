@@ -498,3 +498,44 @@ async fn a_lease_given_back_by_a_dropped_start_is_logged_where_the_start_was_dro
 
     assert_eq!(logs.messages(), vec!["this node gave its lease up"]);
 }
+
+#[test]
+fn a_start_with_no_stop_asked_for_stops_at_no_step() {
+    let mut shutdown = std::pin::pin!(std::future::pending::<()>());
+    let mut checkpoints = Checkpoints::new(shutdown.as_mut(), None);
+
+    let stops: Vec<bool> = StartStep::ALL
+        .iter()
+        .map(|step| checkpoints.stop_at(*step))
+        .collect();
+
+    assert_eq!(stops, vec![false; StartStep::ALL.len()]);
+}
+
+#[test]
+fn a_start_told_to_stop_at_a_step_stops_at_that_step_alone() {
+    for named in StartStep::ALL {
+        let mut shutdown = std::pin::pin!(std::future::pending::<()>());
+        let mut checkpoints = Checkpoints::new(shutdown.as_mut(), Some(named));
+
+        let stops: Vec<StartStep> = StartStep::ALL
+            .into_iter()
+            .filter(|step| checkpoints.stop_at(*step))
+            .collect();
+
+        assert_eq!(stops, vec![named]);
+    }
+}
+
+#[test]
+fn a_start_whose_shutdown_was_asked_for_stops_at_every_step() {
+    let mut shutdown = std::pin::pin!(std::future::poll_fn(|_cx| std::task::Poll::Ready(())));
+    let mut checkpoints = Checkpoints::new(shutdown.as_mut(), None);
+
+    let stops: Vec<bool> = StartStep::ALL
+        .iter()
+        .map(|step| checkpoints.stop_at(*step))
+        .collect();
+
+    assert_eq!(stops, vec![true; StartStep::ALL.len()]);
+}

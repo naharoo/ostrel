@@ -20,9 +20,67 @@ pub(super) enum Started {
     Stopped,
 }
 
+/// The steps of a start at which it looks whether a stop was asked for, in the order it takes them. Each names
+/// what the start does next, so a stop at a step has taken nothing of it. A step after the last one that
+/// reads no shutdown is a drain's, not a start's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StartStep {
+    Config,
+    ClientAuth,
+    Backend,
+    Lease,
+    Contracts,
+    Housekeeping,
+    Ops,
+    Control,
+    Listener,
+    /// The last step: the control and data ports are bound and begin to listen next, and from there on a
+    /// shutdown is a drain.
+    Listening,
+}
+
+impl StartStep {
+    /// Every step, in the order a start takes them.
+    pub const ALL: [Self; 10] = [
+        Self::Config,
+        Self::ClientAuth,
+        Self::Backend,
+        Self::Lease,
+        Self::Contracts,
+        Self::Housekeeping,
+        Self::Ops,
+        Self::Control,
+        Self::Listener,
+        Self::Listening,
+    ];
+}
+
+/// Where a start looks whether it was asked to stop: at every step, by the shutdown it was given, and at the
+/// one step an embedding named, whatever the shutdown says.
+pub(super) struct Checkpoints<'a, Shutdown> {
+    shutdown: Pin<&'a mut Shutdown>,
+    stop_at: Option<StartStep>,
+}
+
+impl<'a, Shutdown: Future<Output = ()>> Checkpoints<'a, Shutdown> {
+    pub(super) fn new(shutdown: Pin<&'a mut Shutdown>, stop_at: Option<StartStep>) -> Self {
+        Self { shutdown, stop_at }
+    }
+
+    /// Whether the start stops at `step`.
+    pub(super) fn stop_at(&mut self, step: StartStep) -> bool {
+        self.stop_at == Some(step) || asked_for(&mut self.shutdown)
+    }
+
+    /// The shutdown, for the node that is ready to wait for it.
+    pub(super) fn into_shutdown(self) -> Pin<&'a mut Shutdown> {
+        self.shutdown
+    }
+}
+
 /// Whether the shutdown has been asked for, without waiting for it. A shutdown that is not yet asked for
 /// is polled again by whoever waits for it next, which registers that waiter's own waker.
-pub(super) fn asked_for(shutdown: &mut Pin<&mut impl Future<Output = ()>>) -> bool {
+fn asked_for(shutdown: &mut Pin<&mut impl Future<Output = ()>>) -> bool {
     shutdown
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()))
