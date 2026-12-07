@@ -482,6 +482,25 @@ pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
 /// The longest call of a [`retrying`] cluster.
 pub(crate) const LONGEST_CALL: Duration = Duration::from_hours(1);
 
+/// `nodes` nodes on a manual clock, with the longest call of a [`retrying`] cluster and its lease.
+pub(crate) fn on_a_manual_clock(nodes: usize) -> ClusterOptions {
+    ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                manual_clock: true,
+                op_timeout: Some(LONGEST_CALL),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        timing: Timing {
+            lease_ttl: LEASE_TTL,
+            ..Timing::default()
+        },
+        ..options(nodes)
+    }
+}
+
 /// The retry the nodes of a [`retrying`] cluster apply: four attempts, a backoff of ten minutes doubling up to
 /// half an hour with equal jitter, one redelivery, and a retry that prefers another responder.
 pub(crate) fn retry_policy() -> RetrySpec {

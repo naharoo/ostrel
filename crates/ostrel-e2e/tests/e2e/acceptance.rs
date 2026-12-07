@@ -1,7 +1,7 @@
 //! The seven acceptance criteria of the first milestone. The sixth, that the Backend conformance suite
 //! passes on both Backends, is `just conformance`, which `just ci` runs before this suite.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::Timing;
@@ -13,8 +13,8 @@ use prost::Message as _;
 use prost_types::FileDescriptorSet;
 
 use crate::support::{
-    BILLING_PACKAGE, Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of,
-    issue_call, move_call, options,
+    BILLING_PACKAGE, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_with, failed,
+    invoice_of, issue_call, move_call, on_a_manual_clock, options,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -87,12 +87,12 @@ async fn a_responder_whose_node_was_killed_resumes_on_another_node_and_delivers_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_and_a_reaper_interval()
 -> Test {
-    let cluster = cluster_serving_contracts(3).await?;
+    let cluster = cluster_with(on_a_manual_clock(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = Behaviour::Hang.order_id("o-4");
-    let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
+    let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
     responder
         .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
@@ -103,23 +103,13 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
     } = cluster.timing();
 
     responder.kill().await?;
-    let killed_at = Instant::now();
-    let completion = bounded(
-        "the call ending",
-        lease_ttl + reaper_interval + GRACE,
-        handle.result(),
-    )
-    .await?;
+    cluster.advance_clock(lease_ttl + reaper_interval).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     let failure = failed(completion)?;
     assert_eq!(
         (failure.code(), failure.executed(), failure.detail_code()),
         (OutcomeCode::ResponderLost, Executed::Unknown, "")
-    );
-    assert!(
-        killed_at.elapsed() <= lease_ttl + reaper_interval + GRACE,
-        "{:?}",
-        killed_at.elapsed()
     );
     let replacement = cluster.responder(2, "warehouse", 4)?;
     cluster.until_serving(&caller).await?;

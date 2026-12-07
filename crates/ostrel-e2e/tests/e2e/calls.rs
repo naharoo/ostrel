@@ -1,6 +1,6 @@
 //! What a caller sees of a call: how it ends before, while and after a responder has it, and how it is joined.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::node_config::Timing;
@@ -9,11 +9,12 @@ use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_sdk::{
     Attachment, CallState, CancelReason, Completion, Executed, OutcomeCode, StatusRead,
 };
+use ostrel_testkit::billing_contract::Invoices;
 use prost::Message as _;
 
 use crate::support::{
     Test, accepted, cluster_serving_contracts, cluster_with, failed, invoice_of, issue_call,
-    move_call, options,
+    move_call, on_a_manual_clock, options,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -96,36 +97,31 @@ async fn a_call_whose_deadline_passes_while_it_is_queued_ends_deadline_exceeded_
     Ok(())
 }
 
+/// How long the deadline of the call that outlives it is: the clock moves across it, so no real time passes.
+const DEADLINE_ON_THE_MANUAL_CLOCK: Duration = Duration::from_mins(30);
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_handler_outlives_the_deadline_ends_deadline_exceeded_with_executed_unknown_at_the_deadline()
 -> Test {
-    let cluster = cluster_serving_contracts(3).await?;
+    let cluster = cluster_with(on_a_manual_clock(3)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
-    let deadline = Duration::from_secs(4);
     let order = Behaviour::Hang.order_id("slow");
-    let accepted_at = Instant::now();
-    let handle = accepted(&caller, issue_call(&order, deadline)?).await?;
+    let handle = accepted(&caller, issue_call(&order, DEADLINE_ON_THE_MANUAL_CLOCK)?).await?;
     responder
-        .event(
-            "the handler starting",
-            &format!("started {order}"),
-            deadline,
-        )
+        .event("the handler starting", &format!("started {order}"), GRACE)
         .await?;
 
-    let completion = bounded("the call ending", deadline + GRACE, handle.result()).await?;
+    cluster
+        .advance_clock_renewing(DEADLINE_ON_THE_MANUAL_CLOCK, Invoices::ISSUE, 1)
+        .await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     let failure = failed(completion)?;
     assert_eq!(
         (failure.code(), failure.executed(), failure.detail_code()),
         (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
-    );
-    assert!(
-        accepted_at.elapsed() <= deadline + GRACE,
-        "{:?}",
-        accepted_at.elapsed()
     );
     assert_eq!(responder.count(&format!("started {order}")), 1);
     Ok(())

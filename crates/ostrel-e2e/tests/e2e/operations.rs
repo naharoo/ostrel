@@ -17,6 +17,10 @@ use crate::support::{
 
 /// Shorter than the time a node waits for the answer of one Backend command.
 const SHORT_OUTAGE: Duration = Duration::from_secs(1);
+
+/// A lease no real delay of the machine reaches: the outage that is shorter than it lasts one second, and no
+/// scenario that uses it waits for it.
+const LEASE_NO_DELAY_REACHES: Duration = Duration::from_secs(120);
 const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[tokio::test(flavor = "multi_thread")]
@@ -49,6 +53,16 @@ async fn sigint_drains_a_node_as_sigterm_does_and_its_caller_moves_to_another_no
         .await?;
     assert_eq!(exit.code(), Some(0));
     Ok(())
+}
+
+fn long_lease() -> ClusterOptions {
+    ClusterOptions {
+        timing: Timing {
+            lease_ttl: LEASE_NO_DELAY_REACHES,
+            ..Timing::default()
+        },
+        ..short_lease()
+    }
 }
 
 fn short_lease() -> ClusterOptions {
@@ -87,7 +101,7 @@ async fn until_every_node_is(cluster: &Cluster, ready: bool) -> Test {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_survives_a_redis_that_stops_answering_for_less_than_a_lease_and_ends_ok() -> Test {
-    let cluster = cluster_with(short_lease()).await?;
+    let cluster = cluster_with(long_lease()).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
