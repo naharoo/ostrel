@@ -533,24 +533,26 @@ fn handler(contract: &Contract, service: &Service, messages: &MessagesPath) -> V
         "        Self: Sized,".to_owned(),
         "    {".to_owned(),
         "        let handler = Arc::new(self);".to_owned(),
-        "        Handlers::new(".to_owned(),
+        "        Handlers::for_contract(".to_owned(),
         "            DESCRIPTOR_SET,".to_owned(),
-        "            CONTENT_HASH,".to_owned(),
+        format!(
+            "            ostrel_sdk::content_hash!({:?}),",
+            contract.descriptor_set().content_hash().as_str()
+        ),
         "            vec![".to_owned(),
     ]);
     for op in service.ops() {
         lines.extend([
             format!(
-                "                Handler::of({}::{}, {{",
-                namespace_of(service),
-                names::screaming_snake(op.method())
+                "                Handler::for_op(ostrel_sdk::op_id!({:?}), {{",
+                op.id().to_string()
             ),
             "                    let handler = Arc::clone(&handler);".to_owned(),
             format!(
                 "                    move |ctx, payload| {}(Arc::clone(&handler), ctx, payload)",
                 dispatcher_of(service, op)
             ),
-            "                })?,".to_owned(),
+            "                }),".to_owned(),
         ]);
     }
     lines.extend([
