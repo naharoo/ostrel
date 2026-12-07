@@ -221,6 +221,7 @@ impl Node {
                         )
                     })
                 }),
+                ended_branches: Arc::new(|_attachment, _given| Box::pin(async { Ok(Vec::new()) })),
                 look_up: Arc::new(move |_party, call_id| {
                     let answer = look_up.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })

@@ -14,7 +14,7 @@ use tonic::Status;
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
-use crate::gateway::accepted_call::{self, Request};
+use crate::gateway::accepted_call::{self, BranchFrames, Request};
 use crate::gateway::authentication::AuthenticatedCaller;
 use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
@@ -28,6 +28,7 @@ use crate::gateway::status::{ProtocolViolation, parse_call_id, parse_cancel_reas
 pub(crate) async fn serve(
     service: &GatewayService,
     authenticated: AuthenticatedCaller,
+    branches: BranchFrames,
     mut frames: ClientFrames<AttachClientFrame>,
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
     let header = first_header(&mut frames).await?;
@@ -35,7 +36,16 @@ pub(crate) async fn serve(
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
-        converse(&service, &authenticated, header, call_id, frames, &sink).await;
+        converse(
+            &service,
+            &authenticated,
+            header,
+            call_id,
+            branches,
+            frames,
+            &sink,
+        )
+        .await;
     });
     Ok(stream)
 }
@@ -72,6 +82,7 @@ async fn converse(
     authenticated: &AuthenticatedCaller,
     header: AttachHeader,
     call_id: CallId,
+    branches: BranchFrames,
     frames: ClientFrames<AttachClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
@@ -86,7 +97,7 @@ async fn converse(
         Ok(timeout) => timeout,
         Err(rejection) => return refuse(sink, rejection).await,
     };
-    wait(service, party, call_id, timeout, frames, sink).await;
+    wait(service, party, call_id, timeout, branches, frames, sink).await;
 }
 
 async fn wait(
@@ -94,6 +105,7 @@ async fn wait(
     party: Caller,
     call_id: CallId,
     timeout: Option<Duration>,
+    branches: BranchFrames,
     frames: ClientFrames<AttachClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
@@ -109,13 +121,21 @@ async fn wait(
             {
                 return;
             }
-            accepted_call::serve(service, &party, attachment, frames, asked_of_attach, sink)
-                .instrument(
-                    CallLogContext::of(call_id)
-                        .caller(&party.client.id, &party.tenant)
-                        .span(),
-                )
-                .await;
+            accepted_call::serve(
+                service,
+                &party,
+                attachment,
+                frames,
+                asked_of_attach,
+                branches,
+                sink,
+            )
+            .instrument(
+                CallLogContext::of(call_id)
+                    .caller(&party.client.id, &party.tenant)
+                    .span(),
+            )
+            .await;
         }
         Err(refused) => sink.end_with(final_outcome(refused.outcome(), &[])).await,
     }

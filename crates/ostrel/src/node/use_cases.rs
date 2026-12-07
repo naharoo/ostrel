@@ -41,6 +41,9 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         poll: Arc::new(move |attachment| {
             Box::pin(async move { attachments.poll(&attachment).await })
         }),
+        ended_branches: Arc::new(move |attachment, given| {
+            Box::pin(async move { attachments.ended_branches(&attachment, &given).await })
+        }),
         look_up: Arc::new(move |party, call_id| {
             Box::pin(async move { attachments.look_up(&party, call_id).await })
         }),

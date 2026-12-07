@@ -4,7 +4,7 @@ use ostrel_core::admission::{AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
 
 use super::*;
 
@@ -273,6 +273,25 @@ fn a_duration_longer_than_the_wire_holds_is_reported_as_the_longest_one() {
         prost_types::Duration {
             seconds: i64::MAX,
             nanos: 999_999_999
+        }
+    );
+}
+
+#[test]
+fn a_branch_frame_carries_the_result_of_the_branch_unchanged() {
+    let result = BranchResult {
+        group: "eu".to_owned(),
+        outcome: Some(Outcome {
+            code: OutcomeCode::Ok.into(),
+            ..Outcome::default()
+        }),
+        payload: b"the response".to_vec(),
+    };
+
+    assert_eq!(
+        branch_frame(result.clone()),
+        InvokeServerFrame {
+            frame: Some(Frame::Branch(result)),
         }
     );
 }

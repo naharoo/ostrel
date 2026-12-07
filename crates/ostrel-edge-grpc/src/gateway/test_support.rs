@@ -2,7 +2,7 @@
 //! on, the clock their tokens are read against, and a use case of the call lifecycle for each one that
 //! answers what the test programmed and remembers what it was asked.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
@@ -38,8 +38,8 @@ use ostrel_proto::identifiers::{
 };
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::{
-    ExchangePattern, Executed, Hello, Identity, Outcome, OutcomeCode, Register, Resume,
-    SessionClientFrame, SessionServerFrame, TraceContext, session_client_frame,
+    BranchResult, ExchangePattern, Executed, Hello, Identity, Outcome, OutcomeCode, Register,
+    Resume, SessionClientFrame, SessionServerFrame, TraceContext, session_client_frame,
 };
 use ostrel_proto::ostrel::internal::v1::{CallMetadata, ForwardBlob};
 use prost::Message as _;
@@ -393,6 +393,7 @@ struct Programmed {
     admits: VecDeque<Result<AdmittedCall, AdmissionError>>,
     attaches: VecDeque<Result<Attached, CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
+    branch_reads: VecDeque<Result<Vec<BranchResult>, CallRefused>>,
     look_ups: VecDeque<Result<CallLookup, CallRefused>>,
     cancels: VecDeque<Result<CancelResult, CallRefused>>,
     key_cancels: VecDeque<Result<CancelResult, KeyCancelRefused>>,
@@ -416,6 +417,7 @@ pub(crate) struct Asked {
     pub(crate) admitted: Vec<AdmissionRequest>,
     pub(crate) attached: Vec<(String, CallId, Option<Duration>)>,
     pub(crate) polled: Vec<Attachment>,
+    pub(crate) branches_read: Vec<(Attachment, BTreeSet<String>)>,
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
@@ -519,6 +521,15 @@ impl FakeNode {
 
     pub(crate) fn will_poll(&self, answer: Result<Waiting, CallRefused>) -> &Self {
         self.programmed().polls.push_back(answer);
+        self
+    }
+
+    /// The next read of the ended branches answers `answer`; a read with nothing programmed finds none.
+    pub(crate) fn will_read_branches(
+        &self,
+        answer: Result<Vec<BranchResult>, CallRefused>,
+    ) -> &Self {
+        self.programmed().branch_reads.push_back(answer);
         self
     }
 
@@ -859,6 +870,7 @@ impl FakeNode {
         let admitting = self.clone();
         let attaching = self.clone();
         let polling = self.clone();
+        let reading_branches = self.clone();
         let looking_up = self.clone();
         let cancelling = self.clone();
         let cancelling_by_key = self.clone();
@@ -895,6 +907,16 @@ impl FakeNode {
                         .polls
                         .pop_front()
                         .expect("the test programmed a poll")
+                })
+            }),
+            ended_branches: Arc::new(move |attachment, given| {
+                let node = reading_branches.clone();
+                Box::pin(async move {
+                    node.asked().branches_read.push((attachment, given));
+                    node.programmed()
+                        .branch_reads
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(Vec::new()))
                 })
             }),
             look_up: Arc::new(move |party, call_id| {

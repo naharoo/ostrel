@@ -20,6 +20,14 @@ pub(crate) enum Request {
     Detach,
 }
 
+/// Whether the caller lists the `broadcast` capability, which is what it takes to be sent a frame per branch of
+/// a Broadcast as the branch ends. A caller that does not is sent the `Final` frame alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BranchFrames {
+    Wanted,
+    Declined,
+}
+
 /// Reads the call for the party waiting on it until it has its outcome, serving the frames of its stream
 /// meanwhile: a cancel or a detach from the caller, a `Keepalive` every interval, and a `Moved` when the
 /// node starts draining. The `Final` frame is the last one in every case, after which the RPC completes
@@ -30,6 +38,7 @@ pub(crate) async fn serve<F>(
     attachment: Attachment,
     mut frames: ClientFrames<F>,
     asked: fn(F) -> Result<Request, ProtocolViolation>,
+    _branches: BranchFrames,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let mut keepalives = interval_at(

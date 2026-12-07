@@ -1,10 +1,11 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_core::attachments::{Attachment, CallRefused, Finished, Waiting};
 use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallHeader, CancelCall, Credits, Detach, Executed, HalfClose, InvokeClientFrame,
+    BranchResult, CallHeader, CancelCall, Credits, Detach, Executed, HalfClose, InvokeClientFrame,
     InvokeServerFrame, Item, Outcome, OutcomeCode, RejectReason, invoke_client_frame,
     invoke_server_frame::Frame,
 };
@@ -13,6 +14,7 @@ use tonic::Code;
 
 use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel};
+use crate::gateway::frames::{branch_frame, finished_frame};
 use crate::gateway::invoke::asked_of_invoke;
 use crate::gateway::test_support::{
     CLIENT, FakeNode, calling_client, cancel_finished, deadline, ok_outcome,
@@ -37,6 +39,15 @@ fn serve_call(node: &FakeNode, call_id: CallId) -> Call {
 
 /// Serves an accepted call, with the conversation to await where a test needs it to end.
 fn start_call(node: &FakeNode, call_id: CallId) -> (Call, JoinHandle<()>) {
+    start_call_sending(node, call_id, BranchFrames::Declined)
+}
+
+/// Serves an accepted call of a caller that is sent, or not, a frame per branch as it ends.
+fn start_call_sending(
+    node: &FakeNode,
+    call_id: CallId,
+    branches: BranchFrames,
+) -> (Call, JoinHandle<()>) {
     let (client, frames) = frame_channel::<InvokeClientFrame>();
     let (sink, server) = frame_channel::<InvokeServerFrame>();
     let service = node.service();
@@ -47,6 +58,7 @@ fn start_call(node: &FakeNode, call_id: CallId) -> (Call, JoinHandle<()>) {
             Attachment::new(call_id, deadline()),
             Box::pin(frames),
             asked_of_invoke,
+            branches,
             &sink,
         )
         .await;
@@ -471,4 +483,129 @@ async fn a_call_that_ended_while_its_watch_opened_is_answered_by_the_read_after_
         "the second read came with the open watch, not at the poll interval"
     );
     assert_eq!(node.asked().polled.len(), 2);
+}
+
+fn ended(group: &str, payload: &[u8]) -> BranchResult {
+    BranchResult {
+        group: group.to_owned(),
+        outcome: Some(ok_outcome()),
+        payload: payload.to_vec(),
+    }
+}
+
+fn given(groups: &[&str]) -> BTreeSet<String> {
+    groups.iter().map(|group| (*group).to_owned()).collect()
+}
+
+fn finished_with(branches: Vec<BranchResult>) -> Result<Waiting, CallRefused> {
+    Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: Vec::new().into(),
+        branches,
+    }))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_lists_broadcast_is_sent_each_branch_as_it_ends_and_then_the_final_frame() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_read_branches(Ok(vec![ended("eu", b"e")]))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_read_branches(Ok(vec![ended("us", b"u")]))
+        .will_poll(finished_with(vec![ended("eu", b"e"), ended("us", b"u")]));
+
+    let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
+
+    assert_eq!(call.next_frame().await, branch_frame(ended("eu", b"e")));
+    assert_eq!(call.next_frame().await, branch_frame(ended("us", b"u")));
+    assert_eq!(
+        call.next_frame().await,
+        finished_frame(Finished {
+            outcome: ok_outcome(),
+            response: Vec::new().into(),
+            branches: vec![ended("eu", b"e"), ended("us", b"u")],
+        }),
+        "the final frame still carries every branch"
+    );
+    assert!(
+        call.next().await.is_none(),
+        "nothing follows the final frame"
+    );
+    let attachment = Attachment::new(call_id, deadline());
+    assert_eq!(
+        node.asked().branches_read,
+        vec![
+            (attachment.clone(), given(&[])),
+            (attachment, given(&["eu"])),
+        ],
+        "each read names the branches the stream was already given"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_branch_the_core_reports_again_is_not_sent_twice_on_one_stream() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_read_branches(Ok(vec![ended("eu", b"e")]))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_read_branches(Ok(vec![ended("eu", b"e"), ended("us", b"u")]))
+        .will_poll(finished_with(Vec::new()));
+
+    let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
+
+    assert_eq!(call.next_frame().await, branch_frame(ended("eu", b"e")));
+    assert_eq!(call.next_frame().await, branch_frame(ended("us", b"u")));
+    assert!(matches!(
+        call.next_frame().await.frame,
+        Some(Frame::Final(_))
+    ));
+    assert!(call.next().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_does_not_list_broadcast_is_sent_its_final_alone_and_no_branch_is_read() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_read_branches(Ok(vec![ended("eu", b"e")]))
+        .will_poll(finished_with(vec![ended("eu", b"e")]));
+
+    let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Declined);
+
+    assert_eq!(
+        call.next_frame().await,
+        finished_frame(Finished {
+            outcome: ok_outcome(),
+            response: Vec::new().into(),
+            branches: vec![ended("eu", b"e")],
+        })
+    );
+    assert!(call.next().await.is_none());
+    assert_eq!(node.asked().branches_read, Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_of_the_branches_ends_the_stream_as_a_failed_poll_does() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_read_branches(Err(CallRefused::NotFound { call_id }));
+
+    let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
+
+    let frame = call.next_frame().await;
+    let Some(Frame::Final(ending)) = frame.frame else {
+        panic!("the call ends with a final frame, got {frame:?}");
+    };
+    let outcome = ending.outcome.expect("an outcome");
+    assert_eq!(outcome.code(), OutcomeCode::Rejected);
+    assert_eq!(outcome.reject_reason(), RejectReason::NotFound);
+    assert!(call.next().await.is_none(), "the rpc completes OK");
+    assert_eq!(
+        node.asked().polled,
+        Vec::new(),
+        "the call is not read again"
+    );
 }

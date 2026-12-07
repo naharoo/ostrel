@@ -13,7 +13,7 @@ use tonic::Code;
 
 use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
-use crate::gateway::frames::{accepted, final_outcome};
+use crate::gateway::frames::{accepted, branch_frame, final_outcome};
 use crate::gateway::test_support::{
     CLIENT, FakeNode, access_token, admitted_call, authenticated_client, cancel_stopping,
     capturing_logs, listener, node_id, ok_outcome,
@@ -26,11 +26,20 @@ struct Invoke {
 }
 
 async fn invoke(node: &FakeNode, first: InvokeClientFrame) -> Invoke {
+    invoke_sending(node, first, BranchFrames::Declined).await
+}
+
+async fn invoke_sending(
+    node: &FakeNode,
+    first: InvokeClientFrame,
+    branches: BranchFrames,
+) -> Invoke {
     let (client, frames) = frame_channel::<InvokeClientFrame>();
     client.send(first).await.expect("the conversation reads");
     let server = serve(
         &node.service(),
         authenticated_client().await,
+        branches,
         Box::pin(frames),
     )
     .await;
@@ -44,6 +53,7 @@ async fn invoke_without_frames(node: &FakeNode) -> Status {
     serve(
         &node.service(),
         authenticated_client().await,
+        BranchFrames::Declined,
         Box::pin(frames),
     )
     .await
@@ -158,6 +168,7 @@ async fn an_invoke_whose_client_stream_fails_carries_the_failure() {
     let refused = serve(
         &node.service(),
         authenticated_client().await,
+        BranchFrames::Declined,
         Box::pin(frames),
     )
     .await
@@ -333,6 +344,72 @@ async fn an_admitted_call_is_accepted_and_then_final() {
         final_outcome(ok_outcome(), b"the response")
     );
     assert!(invoke.ended().await, "the rpc completes OK after its final");
+}
+
+fn branch_of(group: &str, payload: &[u8]) -> ostrel_proto::ostrel::gateway::v1::BranchResult {
+    ostrel_proto::ostrel::gateway::v1::BranchResult {
+        group: group.to_owned(),
+        outcome: Some(ok_outcome()),
+        payload: payload.to_vec(),
+    }
+}
+
+#[tokio::test]
+async fn a_caller_that_lists_broadcast_is_sent_a_branch_between_its_accepted_and_its_final() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_read_branches(Ok(vec![branch_of("eu", b"e")]))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: Vec::new().into(),
+            branches: vec![branch_of("eu", b"e")],
+        })));
+
+    let mut invoke = invoke_sending(&node, header(create()), BranchFrames::Wanted).await;
+
+    assert_eq!(
+        invoke.next_frame().await,
+        accepted(&admitted_call(call_id), node.keepalive_interval())
+    );
+    assert_eq!(
+        invoke.next_frame().await,
+        branch_frame(branch_of("eu", b"e"))
+    );
+    let last = invoke.next_frame().await;
+    let Some(Frame::Final(ending)) = last.frame else {
+        panic!("the call ends with a final frame, got {last:?}");
+    };
+    assert_eq!(ending.branches, vec![branch_of("eu", b"e")]);
+    assert!(invoke.ended().await, "the rpc completes OK after its final");
+}
+
+#[tokio::test]
+async fn a_caller_that_does_not_list_broadcast_is_sent_its_final_alone() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_read_branches(Ok(vec![branch_of("eu", b"e")]))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: Vec::new().into(),
+            branches: vec![branch_of("eu", b"e")],
+        })));
+
+    let mut invoke = invoke(&node, header(create())).await;
+
+    invoke.next_frame().await;
+    let last = invoke.next_frame().await;
+    let Some(Frame::Final(ending)) = last.frame else {
+        panic!("the call ends with a final frame, got {last:?}");
+    };
+    assert_eq!(ending.branches, vec![branch_of("eu", b"e")]);
+    assert!(invoke.ended().await);
+    assert_eq!(
+        node.asked().branches_read,
+        Vec::new(),
+        "the branches of a caller that did not ask for them are not read"
+    );
 }
 
 #[tokio::test]
