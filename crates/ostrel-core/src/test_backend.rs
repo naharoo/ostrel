@@ -169,6 +169,7 @@ pub(crate) enum FailingMethod {
     Progress,
     Cancel,
     Call,
+    BranchResults,
     Calls,
     ClaimExpired,
     AckExpired,
@@ -3682,6 +3683,9 @@ impl Backend for FakeBackend {
 
     async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>> {
         self.record(FakeCall::BranchResults { call_id: *id });
+        if failing(&mut self.state(), FailingMethod::BranchResults) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         Ok(self.state().admitted.get(id).map(|stored| {
             stored
                 .branches

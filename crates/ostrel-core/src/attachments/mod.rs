@@ -6,6 +6,7 @@
 //! converge without one.
 
 pub mod attachment;
+mod branches;
 mod call_watch;
 pub mod lookup;
 mod waiting;
