@@ -6,10 +6,10 @@ use prost_types::Timestamp;
 
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
-use crate::gateway::test_support::{CLIENT, attempt_of, forwarded, invocation as claimed};
+use crate::gateway::test_support::{CLIENT, attempt_of, forwarded, invocation as claimed, reg_id};
 
 fn delivered(claimed: &Invocation) -> wire::Invocation {
-    let Some(Frame::Invocation(invocation)) = invocation(claimed)
+    let Some(Frame::Invocation(invocation)) = invocation(claimed, reg_id())
         .expect("the call's own data decodes")
         .frame
     else {
@@ -62,7 +62,7 @@ fn an_invocation_delivers_the_attempt_the_op_and_the_request_of_the_call_it_clai
             request_type: String::new(),
             response_type: String::new(),
             stream: None,
-            reg_id: String::new(),
+            reg_id: reg_id().to_string(),
         }
     );
 }
@@ -110,7 +110,7 @@ fn an_invocation_whose_call_forwards_an_unreadable_token_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed),
+        invocation(&claimed, reg_id()),
         Err(UnreadableInvocation::ForwardedToken)
     );
 }
@@ -122,7 +122,10 @@ fn an_invocation_whose_calls_custom_metadata_does_not_decode_is_refused() {
         ..claimed(attempt_of(CallId::generate()))
     };
 
-    assert_eq!(invocation(&claimed), Err(UnreadableInvocation::Metadata));
+    assert_eq!(
+        invocation(&claimed, reg_id()),
+        Err(UnreadableInvocation::Metadata)
+    );
 }
 
 #[test]
@@ -132,7 +135,10 @@ fn an_invocation_whose_calls_identities_do_not_decode_is_refused() {
         ..claimed(attempt_of(CallId::generate()))
     };
 
-    assert_eq!(invocation(&claimed), Err(UnreadableInvocation::Identities));
+    assert_eq!(
+        invocation(&claimed, reg_id()),
+        Err(UnreadableInvocation::Identities)
+    );
 }
 
 #[test]

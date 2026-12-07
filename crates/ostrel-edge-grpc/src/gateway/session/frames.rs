@@ -17,7 +17,10 @@ use crate::gateway::frames::{DRAINING, timestamp, wire_duration};
 
 /// The optional features of the Gateway protocol this release serves on a Session. A responder uses one only
 /// where its own `Hello` listed it too.
-const CAPABILITIES: [&str; 2] = ["progress", "resume"];
+const CAPABILITIES: [&str; 3] = [DRAIN_ACK, "progress", "resume"];
+
+/// The capability of a Session whose node answers a `Drain` with `Drained`.
+pub const DRAIN_ACK: &str = "drain_ack";
 
 /// What a node tells a responder about the Session it just opened, with the attempts of a resume that have
 /// already ended.
@@ -105,6 +108,11 @@ pub fn go_away() -> wire::SessionServerFrame {
         reason: DRAINING.to_owned(),
         reconnect_after: None,
     }))
+}
+
+/// The answer to a `Drain`: every invocation the node claimed for the Session has been sent, and none follows.
+pub fn drained() -> wire::SessionServerFrame {
+    frame(Frame::Drained(wire::Drained {}))
 }
 
 /// The attempt a frame names.

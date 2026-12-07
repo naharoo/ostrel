@@ -17,8 +17,8 @@ use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::session::Opened;
 use crate::gateway::session::asked::{Asked, asked_of};
 use crate::gateway::session::frames::{
-    cancel_invocation, go_away, heartbeat_ack, reauth_ok, register_failed, registered, result_ack,
-    welcome,
+    cancel_invocation, drained, go_away, heartbeat_ack, reauth_ok, register_failed, registered,
+    result_ack, welcome,
 };
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
@@ -41,6 +41,7 @@ pub(crate) async fn converse(
         sdk,
         registrations,
         gone,
+        drain_ack,
     } = opened;
     let opening = std::iter::once(welcome(
         &session.instance,
@@ -56,7 +57,7 @@ pub(crate) async fn converse(
     )
     .collect();
     match write(sink, opening, session).await {
-        Step::Go(session) => exchange(service, session, frames, sink).await,
+        Step::Go(session) => exchange(service, session, drain_ack, frames, sink).await,
         Step::Over => {}
     }
 }
@@ -103,11 +104,14 @@ enum Woke {
 }
 
 /// Reads the Session's frames until it closes: a frame the responder sent, the claim its credits are due, or
-/// the drain of the node. A Session whose access token has run out closes `UNAUTHENTICATED`, which the claim
+/// the drain of the node. Once a responder that listed `drain_ack` sent `Drain`, the Session claims nothing more:
+/// every claim a step makes writes its invocations before the next frame is read, so `Drained` follows all of
+/// them. A responder that did not list it is claimed for as before. A Session whose access token has run out closes `UNAUTHENTICATED`, which the claim
 /// cadence makes prompt even for a responder that has gone quiet.
 async fn exchange(
     service: &GatewayService,
     mut session: Session,
+    drain_ack: bool,
     mut frames: ClientFrames<wire::SessionClientFrame>,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) {
@@ -142,15 +146,21 @@ async fn exchange(
             Woke::Asked(Some(Ok(frame))) => match asked_of(*frame) {
                 Err(refusal) => return sink.fail(refusal.status()).await,
                 Ok(Asked::Drain) => {
+                    let answer = drain_ack && !draining_responder;
                     draining_responder = true;
-                    Step::Go(session)
+                    if answer {
+                        write(sink, vec![drained()], session).await
+                    } else {
+                        Step::Go(session)
+                    }
                 }
                 Ok(Asked::Register { reg_ref, request }) => {
                     register(service, session, reg_ref, request, sink).await
                 }
                 Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
                 Ok(Asked::Grant { reg_id, credits }) => {
-                    grant(service, session, reg_id, credits, sink).await
+                    let claiming = !(drain_ack && draining_responder);
+                    grant(service, session, reg_id, credits, claiming, sink).await
                 }
                 Ok(Asked::Heartbeat(attempts)) => heartbeat(service, session, attempts, sink).await,
                 Ok(Asked::Reported { attempt, result }) => {
@@ -239,6 +249,7 @@ async fn grant(
     mut session: Session,
     reg_id: RegId,
     credits: u32,
+    claiming: bool,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
     match session.registrations.grant_more(&reg_id, credits) {
@@ -255,7 +266,11 @@ async fn grant(
             return Step::Go(session);
         }
     }
-    claim(service, session, reg_id, sink).await
+    if claiming {
+        claim(service, session, reg_id, sink).await
+    } else {
+        Step::Go(session)
+    }
 }
 
 /// Claims for every registration the Session holds, which is what the poll interval is for: a responder with
@@ -302,7 +317,7 @@ async fn claim(
     };
     let delivered = claimed
         .iter()
-        .filter_map(|claimed| match invocation(claimed) {
+        .filter_map(|claimed| match invocation(claimed, reg_id) {
             Ok(frame) => Some(frame),
             Err(unreadable) => {
                 tracing::warn!(
