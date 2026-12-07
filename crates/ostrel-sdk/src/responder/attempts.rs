@@ -249,6 +249,14 @@ impl Attempts {
             .running
             .get_mut(&attempt)
             .filter(|entry| matches!(entry.state, State::Running))?;
+        if matches!(reported, Reported::Cancelled)
+            && matches!(*entry.stop.borrow(), Some(Cancelled::DeadlinePassed))
+        {
+            // The handler stopped for a deadline only this runtime noticed: no cancel was asked for, so an
+            // ack would end the call as an unrequested cancel, and the node's own deadline ends it as it must.
+            self.running.remove(&attempt);
+            return None;
+        }
         entry.state = State::Reported {
             reported,
             delivery: Delivery::Due,
