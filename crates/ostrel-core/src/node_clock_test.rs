@@ -340,3 +340,70 @@ mod forced_refresh_that_cannot_read_backend_time {
 
     const BACKOFF_FOREVER: Duration = Duration::from_hours(24);
 }
+
+#[cfg(feature = "test-clock")]
+mod offset_floor_of_a_process {
+    use super::*;
+    use crate::node_clock::forced_refresh;
+
+    const TEN_MINUTES: Duration = Duration::from_mins(10);
+
+    #[tokio::test]
+    async fn a_raised_floor_puts_backend_time_ahead_before_any_read_of_the_backend() {
+        let backend = FakeBackend::new(backend_clock());
+        let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
+        backend.take_calls();
+
+        forced_refresh::raise_offset_floor(micros(TEN_MINUTES));
+
+        assert_eq!(
+            (clock.backend_now(), backend.take_calls()),
+            (Ok(ts(LOCAL_START_MICROS + micros(TEN_MINUTES))), vec![])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_floor_under_the_offset_the_clock_read_changes_nothing() {
+        let backend = FakeBackend::new(backend_clock());
+        let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
+
+        forced_refresh::raise_offset_floor(micros(BACKEND_AHEAD) - 1);
+
+        assert_eq!(
+            clock.backend_now(),
+            Ok(ts(LOCAL_START_MICROS + micros(BACKEND_AHEAD)))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_floor_is_never_lowered() {
+        let backend = FakeBackend::new(backend_clock());
+        let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
+        forced_refresh::raise_offset_floor(micros(TEN_MINUTES));
+
+        forced_refresh::raise_offset_floor(micros(TEN_MINUTES) / 2);
+
+        assert_eq!(
+            clock.backend_now(),
+            Ok(ts(LOCAL_START_MICROS + micros(TEN_MINUTES)))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_of_the_backend_beyond_the_floor_takes_over() {
+        let remote = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&remote));
+        let clock = NodeClock::sync(local_clock(), &backend).await.unwrap();
+        forced_refresh::raise_offset_floor(micros(TEN_MINUTES));
+        remote.advance(TEN_MINUTES * 2).unwrap();
+
+        clock.refresh(&backend).await.unwrap();
+
+        assert_eq!(
+            clock.backend_now(),
+            Ok(ts(
+                LOCAL_START_MICROS + micros(BACKEND_AHEAD) + micros(TEN_MINUTES * 2)
+            ))
+        );
+    }
+}
