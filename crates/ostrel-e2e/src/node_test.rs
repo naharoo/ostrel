@@ -52,6 +52,78 @@ async fn logs_collect_from_two_streams_into_one_list() {
     assert_eq!(lines, ["from err", "from out"]);
 }
 
+#[tokio::test]
+async fn logs_are_complete_once_every_stream_ended_without_waiting_for_the_collector() {
+    let logs = Logs::default();
+    let (mut writer, reader) = tokio::io::duplex(1024);
+    logs.collect_from(reader);
+    writer
+        .write_all(b"last words\n")
+        .await
+        .expect("the pipe takes bytes");
+    drop(writer);
+
+    let completed = logs.completed(Duration::from_secs(5)).await;
+
+    assert_eq!(completed, Ok(()));
+    assert_eq!(logs.lines(), ["last words"]);
+}
+
+#[tokio::test]
+async fn logs_are_not_complete_while_a_stream_is_open() {
+    let logs = Logs::default();
+    let (_writer, reader) = tokio::io::duplex(1024);
+    logs.collect_from(reader);
+    let within = Duration::from_millis(100);
+
+    let completed = logs.completed(within).await;
+
+    assert_eq!(
+        completed,
+        Err(Stalled {
+            what: "the output of the process ending",
+            within
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_node_that_exited_reports_every_line_it_printed_before_it_exited() {
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg("echo first; echo last >&2; exit 3")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("sh starts");
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let mut node = node_around(NOTHING_LISTENS, child);
+    node.logs.collect_from(stdout);
+    node.logs.collect_from(stderr);
+    node.child().wait().await.expect("sh exits");
+
+    let exited = node.exited_while_starting().await;
+
+    let Ok(Some(StartError::Exited { status, output })) = exited else {
+        panic!("the node did not report its exit: {exited:?}");
+    };
+    assert_eq!(status.code(), Some(3));
+    let mut lines: Vec<&str> = output.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["first", "last"]);
+}
+
+#[tokio::test]
+async fn a_node_that_still_runs_has_not_exited_while_starting() {
+    let mut node = running_node(NOTHING_LISTENS);
+
+    let exited = node.exited_while_starting().await;
+
+    assert!(matches!(exited, Ok(None)), "{exited:?}");
+}
+
 fn node_around(ops: u16, child: Child) -> Node {
     Node {
         child: Mutex::new(child),
