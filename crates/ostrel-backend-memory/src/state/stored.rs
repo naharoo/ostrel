@@ -3,7 +3,7 @@ use ostrel_backend::types::{
     NewCall, Next, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, Ts};
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Outcome};
 
 use super::call_effects::CallEffects;
 use super::call_snapshot::CallSnapshot;
@@ -113,6 +113,13 @@ impl Stored {
         match self {
             Self::Unicast(stored) => stored.result(),
             Self::Broadcast(stored) => stored.result(),
+        }
+    }
+
+    pub(crate) fn branch_results(&self) -> Option<Vec<BranchResult>> {
+        match self {
+            Self::Unicast(_) => Some(Vec::new()),
+            Self::Broadcast(stored) => stored.branch_results(),
         }
     }
 

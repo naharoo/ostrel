@@ -70,6 +70,14 @@ struct Done {
     result: Option<StoredResult>,
 }
 
+/// The call's state and how many of its branches had ended when a transition began: a branch that ends without
+/// changing the call's state is still a change its watchers read.
+#[derive(Debug, Clone, Copy)]
+struct Before {
+    state: CallState,
+    ended: usize,
+}
+
 /// What a transition of the call makes of its branches and of the call itself.
 #[derive(Debug, Default)]
 struct Effects {
@@ -203,6 +211,14 @@ impl StoredBroadcast {
                 .completed
                 .as_ref()
                 .and_then(|done| done.result.clone()),
+        }
+    }
+
+    /// The results of the branches as they stand: none before the dispatch.
+    pub(crate) fn branch_results(&self) -> Option<Vec<BranchResult>> {
+        match &self.phase {
+            Phase::Head(_) => Some(Vec::new()),
+            Phase::Dispatched(dispatched) => dispatched.branch_results(),
         }
     }
 
@@ -527,6 +543,49 @@ impl Dispatched {
         }
     }
 
+    /// Before the decision the branches that are terminal, each with its own outcome and the response of its
+    /// winning result; from the decision on the snapshot it fixed. Nothing once the call completed and no longer
+    /// keeps its result.
+    fn branch_results(&self) -> Option<Vec<BranchResult>> {
+        if self
+            .completed
+            .as_ref()
+            .is_some_and(|done| done.result.is_none())
+        {
+            return None;
+        }
+        if let Some(decided) = &self.decided {
+            return Some(decided.results.clone());
+        }
+        Some(
+            self.branches
+                .iter()
+                .filter(|stored| stored.state().is_terminal())
+                .map(|stored| BranchResult {
+                    group: stored.branch().to_string(),
+                    outcome: stored.branch_outcome().cloned(),
+                    payload: stored.winning_result().0,
+                })
+                .collect(),
+        )
+    }
+
+    /// What a transition starts from, to tell what it changed.
+    fn before(&self) -> Before {
+        Before {
+            state: self.state(),
+            ended: self.ended_branches(),
+        }
+    }
+
+    /// How many branches have ended.
+    fn ended_branches(&self) -> usize {
+        self.branches
+            .iter()
+            .filter(|stored| stored.state().is_terminal())
+            .count()
+    }
+
     fn standing_move(&self) -> Moved {
         let state = self.state();
         Moved {
@@ -581,7 +640,7 @@ impl Dispatched {
         now: Ts,
         apply: impl FnOnce(&mut StoredCall) -> Option<(R, CallEffects)>,
     ) -> Option<(R, CallEffects)> {
-        let before = self.state();
+        let before = self.before();
         let stored = self
             .branches
             .iter_mut()
@@ -604,6 +663,7 @@ impl Dispatched {
             state: self.state(),
             branches: self.branches.iter().map(StoredCall::observe).collect(),
         };
+        let ended_before = self.ended_branches();
         let Some(stored) = self
             .branches
             .iter_mut()
@@ -623,9 +683,12 @@ impl Dispatched {
             };
             return (Completion::Accepted { is_final, moved }, effects);
         }
-        let before = match &before_seen {
-            Seen::One(observed) => observed.state(),
-            Seen::Many { state, .. } => *state,
+        let before = Before {
+            state: match &before_seen {
+                Seen::One(observed) => observed.state(),
+                Seen::Many { state, .. } => *state,
+            },
+            ended: ended_before,
         };
         let mut acc = Effects::default();
         acc.branch(&attempt_ref.branch, effects);
@@ -650,7 +713,7 @@ impl Dispatched {
             state: self.state(),
             branches: self.branches.iter().map(StoredCall::observe).collect(),
         };
-        let before = self.state();
+        let before = self.before();
         self.cancel = Some(mark.clone());
         let mut acc = Effects::default();
         for stored in &mut self.branches {
@@ -680,7 +743,7 @@ impl Dispatched {
             return None;
         }
         self.deadline_applied = true;
-        let before = self.state();
+        let before = self.before();
         let mut acc = Effects::default();
         for stored in &mut self.branches {
             if stored.state().is_terminal() {
@@ -751,7 +814,7 @@ impl Dispatched {
 
     /// Decides the call if the branches' ends so far reach the Collect Policy's decision, cancelling the
     /// branches that are left, and completes it once every branch is terminal.
-    fn settle(&mut self, before: CallState, now: Ts, acc: &mut Effects) {
+    fn settle(&mut self, before: Before, now: Ts, acc: &mut Effects) {
         if self.decided.is_none()
             && let Some(code) = self.decision()
         {
@@ -811,7 +874,7 @@ impl Dispatched {
     }
 
     /// Completes the call once its last branch is terminal, else reports its state if it changed.
-    fn finish(&mut self, before: CallState, now: Ts, acc: &mut Effects) {
+    fn finish(&mut self, before: Before, now: Ts, acc: &mut Effects) {
         let state = self.state();
         if state == CallState::Completed && self.completed.is_none() {
             if self.decided.is_none() {
@@ -832,7 +895,7 @@ impl Dispatched {
                 done.expires_at = expires_at;
             }
             acc.call.changed = Some(CallState::Completed);
-        } else if state != before {
+        } else if state != before.state || self.ended_branches() > before.ended {
             acc.call.changed = Some(state);
         }
     }

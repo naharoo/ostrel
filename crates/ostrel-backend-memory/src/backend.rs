@@ -15,6 +15,7 @@ use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
+use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
 use crate::error::MemoryBackendError;
 use crate::state::{RecordKey, State, expires_at, node_lease};
@@ -253,6 +254,11 @@ impl Backend for MemoryBackend {
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
         let (state, now) = self.lock_at_now()?;
         Ok(state.calls.result(id, now))
+    }
+
+    async fn branch_results(&self, id: &CallId) -> Result<Option<Vec<BranchResult>>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.calls.branch_results(id, now))
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {

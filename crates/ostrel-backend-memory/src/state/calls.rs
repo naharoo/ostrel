@@ -11,7 +11,7 @@ use ostrel_backend::types::{
     check_time_range,
 };
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
-use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, OutcomeCode};
 
 use super::call_effects::CallEffects;
 use super::call_snapshot::{CallSnapshot, CallSnapshotError};
@@ -210,6 +210,10 @@ impl CallsState {
 
     pub(crate) fn result(&self, call_id: &CallId, now: Ts) -> Option<StoredResult> {
         self.live(call_id, now).and_then(Stored::result)
+    }
+
+    pub(crate) fn branch_results(&self, call_id: &CallId, now: Ts) -> Option<Vec<BranchResult>> {
+        self.live(call_id, now).and_then(Stored::branch_results)
     }
 
     /// The calls matching every field of `filter`, by call id, skipping expired ones. A page's cursor is the call
