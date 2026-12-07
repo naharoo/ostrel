@@ -93,7 +93,8 @@ impl Node {
     pub async fn start(launch: &Launch, redis_url: &str) -> Result<Self, StartError> {
         let mut last = None;
         for _attempt in 0..START_ATTEMPTS {
-            match Self::start_once(launch, redis_url).await {
+            let ports = Ports::allocate().map_err(StartError::Ports)?;
+            match Self::start_once(launch, redis_url, ports).await {
                 Ok(node) => return Ok(node),
                 Err(exited @ StartError::Exited { .. }) => last = Some(exited),
                 Err(other) => return Err(other),
@@ -102,8 +103,21 @@ impl Node {
         Err(last.unwrap_or_else(|| StartError::Spawn(std::io::Error::other("no attempt was made"))))
     }
 
-    async fn start_once(launch: &Launch, redis_url: &str) -> Result<Self, StartError> {
-        let ports = Ports::allocate().map_err(StartError::Ports)?;
+    /// Starts a node on `ports` once, and says why it did not start: a node that exits while it starts is
+    /// not started again.
+    pub async fn start_on(
+        launch: &Launch,
+        redis_url: &str,
+        ports: Ports,
+    ) -> Result<Self, StartError> {
+        Self::start_once(launch, redis_url, ports).await
+    }
+
+    async fn start_once(
+        launch: &Launch,
+        redis_url: &str,
+        ports: Ports,
+    ) -> Result<Self, StartError> {
         let config = NodeConfig {
             cluster_name: launch.cluster_name.clone(),
             ports,

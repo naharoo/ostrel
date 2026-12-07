@@ -96,6 +96,139 @@ fn secret_hash_reads_the_secret_from_the_process_stdin() -> Ok {
     Ok(())
 }
 
+/// The signal a node is told to stop with before it is ready, as an orchestrator that stops a pod during its
+/// start does.
+fn terminated_before_ready(subcommand: &str, name: &str, yaml: &str) -> Ok {
+    let path = config_file(name, yaml)?;
+    let mut node = RunningNode(
+        Command::new(OSTREL)
+            .args(["--config", &path.display().to_string(), subcommand])
+            .env("OSTREL_SIGNING_KEYS", signing_keys())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let logged = logged_lines(node.0.stdout.take().ok_or("the node's stdout was piped")?);
+
+    let listening = logged_within(&logged, "this node listens for SIGTERM and SIGINT");
+    let signalled = Command::new("kill")
+        .args(["-TERM", &node.0.id().to_string()])
+        .status()?;
+    let exit = exit_within(&mut node.0, Duration::from_secs(60))?;
+
+    assert!(listening, "the node never said it listens for SIGTERM");
+    assert!(signalled.success(), "the node was sent SIGTERM");
+    assert_eq!(
+        exit.map(|status| status.code()),
+        Some(Some(0)),
+        "a node that was stopped while it started exits zero, and in time"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_node_that_is_sent_sigterm_as_soon_as_it_listens_exits_zero() -> Ok {
+    terminated_before_ready(
+        "serve",
+        "binary-serve-early",
+        &serve_yaml(free_port()?, free_port()?, free_port()?),
+    )
+}
+
+#[test]
+fn a_dev_node_that_is_sent_sigterm_as_soon_as_it_listens_exits_zero() -> Ok {
+    terminated_before_ready(
+        "dev",
+        "binary-dev-early",
+        &dev_yaml(free_port()?, free_port()?, free_port()?),
+    )
+}
+
+/// What a node writes on its standard output, one JSON line at a time, as it writes it.
+fn logged_lines(stdout: std::process::ChildStdout) -> std::sync::mpsc::Receiver<serde_json::Value> {
+    use std::io::BufRead as _;
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if let Ok(parsed) = serde_json::from_str(&line)
+                && sender.send(parsed).is_err()
+            {
+                return;
+            }
+        }
+    });
+    receiver
+}
+
+/// Whether the node logs a line saying `msg` within a minute, reading what it logged as it goes.
+fn logged_within(logged: &std::sync::mpsc::Receiver<serde_json::Value>, msg: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match logged.recv_timeout(left) {
+            Ok(line) if line["msg"] == msg => return true,
+            Ok(_other) => {}
+            Err(_ended_or_timed_out) => return false,
+        }
+    }
+    false
+}
+
+fn signing_keys() -> String {
+    format!(
+        r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
+    )
+}
+
+fn serve_yaml(data: u16, control: u16, ops: u16) -> String {
+    format!(
+        "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:{data}
+control:
+  bind: 127.0.0.1:{control}
+  ui:
+    enabled: false
+ops:
+  bind: 127.0.0.1:{ops}
+auth:
+  client:
+    issuer: https://ostrel.internal.acme.com
+    signing_keys_env: OSTREL_SIGNING_KEYS
+"
+    )
+}
+
+fn dev_yaml(data: u16, control: u16, ops: u16) -> String {
+    format!(
+        "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:{data}
+control:
+  bind: 127.0.0.1:{control}
+  ui:
+    enabled: false
+ops:
+  bind: 127.0.0.1:{ops}
+"
+    )
+}
+
 #[test]
 fn a_node_drains_on_sigterm_and_exits_zero() -> Ok {
     let ops = free_port()?;

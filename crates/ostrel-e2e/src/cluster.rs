@@ -299,6 +299,12 @@ impl Cluster {
         Ok(self.nodes.len() - 1)
     }
 
+    /// Starts one more node on `ports` without adding it to the cluster, and says why it did not start. A node
+    /// that exits while it starts is not started again.
+    pub async fn try_node_on(&self, ports: Ports) -> Result<Node, StartError> {
+        Node::start_on(&self.launch, self.redis.url(), ports).await
+    }
+
     /// Starts one more node whose data listener exposes only `labels`, so that it hides every op whose
     /// `expose` names none of them, and answers its index. The other nodes keep the listener the cluster
     /// was started with.

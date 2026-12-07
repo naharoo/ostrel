@@ -11,6 +11,7 @@ pub mod ops_port;
 pub mod readiness;
 pub mod serving;
 mod start;
+mod startup;
 pub mod use_cases;
 
 use std::future::Future;

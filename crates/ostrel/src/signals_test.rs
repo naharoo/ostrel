@@ -80,3 +80,73 @@ async fn a_process_that_can_listen_for_no_signal_is_left_running() {
 
     assert_eq!(ended, Err("no signal ended the wait"));
 }
+
+fn arrives_in_three_seconds() -> Delivery {
+    Box::pin(tokio::time::sleep(Duration::from_secs(3)))
+}
+
+fn never() -> Delivery {
+    Box::pin(std::future::pending())
+}
+
+type Installed = std::cell::RefCell<Vec<SignalKind>>;
+
+fn recording(installed: &Installed) -> impl Fn(SignalKind) -> io::Result<Delivery> {
+    |kind| {
+        installed.borrow_mut().push(kind);
+        Ok(never())
+    }
+}
+
+#[test]
+fn both_handlers_are_installed_when_the_node_starts_listening_and_not_when_the_wait_is_first_polled()
+ {
+    let installed = Installed::default();
+
+    let _listening = listen(&recording(&installed));
+
+    assert_eq!(
+        installed.into_inner(),
+        vec![SignalKind::terminate(), SignalKind::interrupt()],
+        "a signal sent before anything polls the wait must meet a handler"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delivery_that_was_installed_ends_the_wait_when_it_arrives() {
+    let listening = listen(&|kind| {
+        if kind == SignalKind::terminate() {
+            Ok(arrives_in_three_seconds())
+        } else {
+            Ok(never())
+        }
+    });
+
+    let ended = tokio::time::timeout(LONG, listening).await;
+
+    assert_eq!(ended, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_whose_handlers_cannot_be_installed_is_left_running() {
+    let listening = listen(&|_kind| Err(cannot_listen()));
+
+    let ended = tokio::time::timeout(LONG, listening).await;
+
+    assert!(ended.is_err(), "no signal ended the wait");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sigterm_handler_that_failed_to_install_leaves_the_sigint_one_working() {
+    let listening = listen(&|kind| {
+        if kind == SignalKind::terminate() {
+            Err(cannot_listen())
+        } else {
+            Ok(arrives_in_three_seconds())
+        }
+    });
+
+    let ended = tokio::time::timeout(LONG, listening).await;
+
+    assert_eq!(ended, Ok(()));
+}
