@@ -6,7 +6,7 @@ use ostrel_backend::types::{
     RecordEffect, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode, Progress};
 
 use super::call_effects::CallEffects;
 use super::call_snapshot::CallSnapshot;
@@ -52,6 +52,8 @@ struct Dispatched {
     decided: Option<Decided>,
     deadline_applied: bool,
     completed: Option<Done>,
+    /// The report most recently made by any branch, which a branch's end keeps.
+    progress: Option<Progress>,
 }
 
 /// The call-level outcome fixed by the Collect Policy, with the branch results at that moment, and what they
@@ -325,6 +327,7 @@ impl StoredBroadcast {
             decided: None,
             deadline_applied: false,
             completed: None,
+            progress: None,
         }));
         invocations
     }
@@ -447,10 +450,20 @@ impl StoredBroadcast {
         holds: &dyn Fn(&AttemptRecord) -> bool,
         now: Ts,
     ) -> Renewed {
-        self.branch_mut(&attempt_ref.branch)
+        let Phase::Dispatched(dispatched) = &mut self.phase else {
+            return Renewed::Gone;
+        };
+        let renewed = dispatched
+            .branches
+            .iter_mut()
+            .find(|stored| stored.branch() == &attempt_ref.branch)
             .map_or(Renewed::Gone, |stored| {
                 stored.renew(attempt_ref, renewal, holds, now)
-            })
+            });
+        if let (Renewed::Live { reported: true, .. }, Some(report)) = (&renewed, &renewal.report) {
+            dispatched.progress = Some(report.clone());
+        }
+        renewed
     }
 
     pub(crate) fn complete_result(
@@ -537,7 +550,7 @@ impl Dispatched {
                 outcome: decided.outcome.clone(),
                 branches: decided.results.clone(),
             }),
-            progress: self.branches.iter().find_map(StoredCall::progress),
+            progress: self.progress.clone(),
             outcome: self.outcome(),
             expires_at: self.completed.as_ref().and_then(|done| done.expires_at),
             ..self.base.clone()
