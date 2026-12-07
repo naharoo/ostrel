@@ -212,9 +212,14 @@ message SessionItem { AttemptRef ref = 1; uint64 seq = 2; bytes payload = 3; }
 message SessionCredits { AttemptRef ref = 1; uint32 items = 2; uint64 bytes = 3; }
 message SessionHalfClose { AttemptRef ref = 1; }
 message ReAuth { string access_token = 1; }
-message Drain {}                           // the responder takes no more invocations from this Session, once the node answers Drained
-// The node's answer to Drain, sent only to a Session whose Hello lists the drain_ack capability: every invocation the node
-// sent before it is on the Session and no invocation follows it, so the responder may finish what it holds and close.
+// The responder grants no more credits and starts to close. The responder keeps running its handlers and reporting their results as
+// always. On a Session without drain_ack nothing answers Drain, and an invocation the node had claimed before it read Drain can still
+// arrive and runs if the responder is still open; the responder closes when its handlers end or its drain timeout runs out. On a
+// Session whose node listed drain_ack, closing the Session waits for Drained (bounded by the same drain timeout), and until Drained
+// the responder still accepts and runs any Invocation it is sent.
+message Drain {}
+// The node's answer to Drain, sent only to a Session whose Hello and Welcome both list the drain_ack capability: every invocation the
+// node sent before it is on the Session and no invocation follows it, so the responder may finish what it holds and close.
 message Drained {}
 
 message SessionServerFrame {
