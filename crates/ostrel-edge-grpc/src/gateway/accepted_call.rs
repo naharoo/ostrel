@@ -1,5 +1,7 @@
 //! The frames an accepted request-response call exchanges until its `Final`.
 
+use std::collections::BTreeSet;
+
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attachment, CallWatch, Waiting};
 use ostrel_core::cancellation::CancelReason;
@@ -10,7 +12,7 @@ use tonic::Status;
 
 use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
-use crate::gateway::frames::{final_outcome, finished_frame, keepalive, moved};
+use crate::gateway::frames::{branch_frame, final_outcome, finished_frame, keepalive, moved};
 use crate::gateway::status::ProtocolViolation;
 
 /// What a client frame of an accepted call asks for. A request-response call takes no others.
@@ -38,7 +40,7 @@ pub(crate) async fn serve<F>(
     attachment: Attachment,
     mut frames: ClientFrames<F>,
     asked: fn(F) -> Result<Request, ProtocolViolation>,
-    _branches: BranchFrames,
+    branches: BranchFrames,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let mut keepalives = interval_at(
@@ -47,11 +49,13 @@ pub(crate) async fn serve<F>(
     );
     keepalives.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut drain = service.drain.clone();
-    let Some(mut watch) = open_watch_while_reading(service, &attachment, sink).await else {
+    let mut given = Given::of(branches);
+    let Some(mut watch) = open_watch_while_reading(service, &attachment, &mut given, sink).await
+    else {
         return;
     };
     loop {
-        let after = match read(service, &attachment, sink).await {
+        let after = match read(service, &attachment, &mut given, sink).await {
             Read::Answered => return,
             Read::Again { after } => after,
         };
@@ -81,10 +85,11 @@ pub(crate) async fn serve<F>(
 async fn open_watch_while_reading(
     service: &GatewayService,
     attachment: &Attachment,
+    given: &mut Given,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Option<CallWatch> {
     let mut opening = std::pin::pin!((service.calls.watch)(attachment.call_id()));
-    let mut reading = std::pin::pin!(read(service, attachment, sink));
+    let mut reading = std::pin::pin!(read(service, attachment, given, sink));
     let mut opened = None;
     let mut first_read_done = false;
     while opened.is_none() || !first_read_done {
@@ -108,11 +113,63 @@ enum Read {
     },
 }
 
+/// The groups of the branches this stream was sent, kept for as long as the stream lives and so lost with it:
+/// an attachment that moves to another node, or attaches again, is sent the ended branches from the start.
+/// `None` for a caller that is not sent branches.
+struct Given(Option<BTreeSet<String>>);
+
+impl Given {
+    fn of(branches: BranchFrames) -> Self {
+        Self(match branches {
+            BranchFrames::Wanted => Some(BTreeSet::new()),
+            BranchFrames::Declined => None,
+        })
+    }
+}
+
+/// Sends the branches that ended since the last read, before the call is read again, so that a branch is
+/// never sent after the `Final` frame. Whether the stream is still open to the party.
+async fn send_ended_branches(
+    service: &GatewayService,
+    attachment: &Attachment,
+    given: &mut Given,
+    sink: &FrameSink<InvokeServerFrame>,
+) -> Open {
+    let Some(sent) = given.0.as_mut() else {
+        return Open::Yes;
+    };
+    match (service.calls.ended_branches)(attachment.clone(), sent.clone()).await {
+        Ok(ended) => {
+            for result in ended {
+                if sent.insert(result.group.clone())
+                    && sink.send(branch_frame(result)).await.is_err()
+                {
+                    return Open::No;
+                }
+            }
+            Open::Yes
+        }
+        Err(refused) => {
+            sink.end_with(final_outcome(refused.outcome(), &[])).await;
+            Open::No
+        }
+    }
+}
+
+enum Open {
+    Yes,
+    No,
+}
+
 async fn read(
     service: &GatewayService,
     attachment: &Attachment,
+    given: &mut Given,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Read {
+    if let Open::No = send_ended_branches(service, attachment, given, sink).await {
+        return Read::Answered;
+    }
     match (service.calls.poll)(attachment.clone()).await {
         Ok(Waiting::Answered(finished)) => {
             sink.end_with(finished_frame(finished)).await;

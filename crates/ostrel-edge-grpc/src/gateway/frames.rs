@@ -69,8 +69,8 @@ pub fn finished_frame(finished: Finished) -> InvokeServerFrame {
 }
 
 /// A frame for a branch of a Broadcast that ended while the call goes on.
-pub fn branch_frame(_result: BranchResult) -> InvokeServerFrame {
-    keepalive()
+pub fn branch_frame(result: BranchResult) -> InvokeServerFrame {
+    frame(Frame::Branch(result))
 }
 
 pub fn moved() -> InvokeServerFrame {

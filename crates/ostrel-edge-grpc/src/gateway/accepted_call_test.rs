@@ -497,12 +497,12 @@ fn given(groups: &[&str]) -> BTreeSet<String> {
     groups.iter().map(|group| (*group).to_owned()).collect()
 }
 
-fn finished_with(branches: Vec<BranchResult>) -> Result<Waiting, CallRefused> {
-    Ok(Waiting::Answered(Finished {
+fn finished_with(branches: Vec<BranchResult>) -> Waiting {
+    Waiting::Answered(Finished {
         outcome: ok_outcome(),
         response: Vec::new().into(),
         branches,
-    }))
+    })
 }
 
 #[tokio::test(start_paused = true)]
@@ -514,7 +514,10 @@ async fn a_caller_that_lists_broadcast_is_sent_each_branch_as_it_ends_and_then_t
             after: Duration::from_secs(1),
         }))
         .will_read_branches(Ok(vec![ended("us", b"u")]))
-        .will_poll(finished_with(vec![ended("eu", b"e"), ended("us", b"u")]));
+        .will_poll(Ok(finished_with(vec![
+            ended("eu", b"e"),
+            ended("us", b"u"),
+        ])));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
 
@@ -553,7 +556,7 @@ async fn a_branch_the_core_reports_again_is_not_sent_twice_on_one_stream() {
             after: Duration::from_secs(1),
         }))
         .will_read_branches(Ok(vec![ended("eu", b"e"), ended("us", b"u")]))
-        .will_poll(finished_with(Vec::new()));
+        .will_poll(Ok(finished_with(Vec::new())));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Wanted);
 
@@ -571,7 +574,7 @@ async fn a_caller_that_does_not_list_broadcast_is_sent_its_final_alone_and_no_br
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_read_branches(Ok(vec![ended("eu", b"e")]))
-        .will_poll(finished_with(vec![ended("eu", b"e")]));
+        .will_poll(Ok(finished_with(vec![ended("eu", b"e")])));
 
     let (mut call, _conversation) = start_call_sending(&node, call_id, BranchFrames::Declined);
 

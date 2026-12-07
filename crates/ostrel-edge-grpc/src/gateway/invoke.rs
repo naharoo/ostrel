@@ -32,7 +32,7 @@ pub(crate) async fn serve(
     let (sink, stream) = frame_channel();
     let service = service.clone();
     tokio::spawn(async move {
-        converse(&service, &authenticated, header, branches, frames, &sink).await
+        converse(&service, &authenticated, header, branches, frames, &sink).await;
     });
     Ok(stream)
 }
