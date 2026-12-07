@@ -683,6 +683,14 @@ async fn f236_stop_grace<F: BackendFactory>(factory: &F) -> Result<(), Conforman
     fleet.claim_all(backend, &["eu", "us"]).await?;
     backend.cancel(by_id(id), cancel_request()).await?;
     let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    let record = fleet.record(backend).await?;
+    assert_eq!(
+        [branch(&record, "eu")?, branch(&record, "us")?]
+            .map(|stopping| (stopping.state, stopping.outcome.as_ref().map(Outcome::code))),
+        [(CallState::Running, None); 2],
+        "both branches wait out their stop grace with no outcome of their own"
+    );
+    let decided_by_the_cancel = read(backend, &id).await?;
     fixture.clock().set(later(conformance_start(), grace))?;
     let ended = backend
         .resolve(of_attempt(
@@ -698,6 +706,21 @@ async fn f236_stop_grace<F: BackendFactory>(factory: &F) -> Result<(), Conforman
             ("eu".to_owned(), OutcomeCode::Cancelled),
             ("us".to_owned(), OutcomeCode::Cancelled)
         ]
+    );
+    let record = fleet.record(backend).await?;
+    assert_eq!(
+        [branch(&record, "eu")?, branch(&record, "us")?]
+            .map(|stopping| (stopping.state, stopping.outcome.as_ref().map(Outcome::code))),
+        [
+            (CallState::Completed, Some(OutcomeCode::Cancelled)),
+            (CallState::Running, None)
+        ],
+        "the end of the stop grace ended the branch whose attempt it resolved and no other"
+    );
+    assert_eq!(
+        read(backend, &id).await?,
+        decided_by_the_cancel,
+        "the read is the snapshot the cancel decided, which the end of a stop grace does not change"
     );
     Ok(())
 }
