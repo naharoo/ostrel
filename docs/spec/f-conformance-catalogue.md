@@ -73,3 +73,4 @@ F233 a branch that retried is read once with its final outcome and not while it 
 F234 once the Collect Policy is decided the read is the decided snapshot, with the running and the collect-cancelled branches, which a later result does not change and which agrees with the stored result after completion
 F235 a call that is not a dispatched Broadcast (undispatched, unicast running or ended) has no ended branch, and an unknown call has no record
 F236 a response at and over the cached result limit is read whole, and the end of a branch that leaves the call's state as it was announces `CallChanged` on the call's channel
+F237 the step that decides a Broadcast's outcome announces `CallChanged` on the call's channel once, whether or not a branch ended in it: the deadline or a cancel with every branch running, an early exit, and a deadline that also ends a queued branch
