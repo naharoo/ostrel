@@ -131,7 +131,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:{data}
-control:
+{listener_expose}control:
   bind: 127.0.0.1:{control}
   ui:
     enabled: false
@@ -174,6 +174,7 @@ housekeeping:
             claim = millis(claim_grace),
             sweep = millis(sweep_interval),
             keepalive = millis(invoke_keepalive_interval),
+            listener_expose = listener_expose(&self.extra.listener_expose),
             housekeeping_extra = housekeeping_extra(wait_recheck_interval, stop_grace),
             client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),
             role_lines = self.extra.options.role_lines(),
@@ -188,6 +189,14 @@ housekeeping:
         }
         yaml
     }
+}
+
+/// The `expose` key of the data listener, ending its line; none for the listener's default label.
+fn listener_expose(labels: &[String]) -> String {
+    if labels.is_empty() {
+        return String::new();
+    }
+    format!("    expose: [{}]\n", labels.join(", "))
 }
 
 /// The housekeeping keys only a scenario that sets them writes, each already ending its line.

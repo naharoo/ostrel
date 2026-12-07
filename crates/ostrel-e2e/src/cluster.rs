@@ -299,6 +299,17 @@ impl Cluster {
         Ok(self.nodes.len() - 1)
     }
 
+    /// Starts one more node whose data listener exposes only `labels`, so that it hides every op whose
+    /// `expose` names none of them, and answers its index. The other nodes keep the listener the cluster
+    /// was started with.
+    pub async fn spawn_node_exposing(&mut self, labels: &[&str]) -> Result<usize, ClusterError> {
+        let mut launch = self.launch.clone();
+        launch.extra.listener_expose = labels.iter().map(|label| (*label).to_owned()).collect();
+        let node = Node::start(&launch, self.redis.url()).await?;
+        self.nodes.push(node);
+        Ok(self.nodes.len() - 1)
+    }
+
     /// Replaces the node at `index` with one started on `signing_keys`, as a rolling restart onto a new key set
     /// does: the old node is asked to drain and must exit zero before the new one starts. Every node started
     /// from now on gets the same keys.
