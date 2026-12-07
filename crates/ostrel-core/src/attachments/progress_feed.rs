@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::Progress;
 
 use super::Reported;
@@ -31,6 +32,9 @@ pub enum Offer {
 #[derive(Debug, Default)]
 pub struct ProgressFeed {
     sent: Option<Reported>,
+    /// When the window of the last frame started: the read that sent it, or the first read dated before it,
+    /// which a clock that moved back makes.
+    window_from: Option<Ts>,
 }
 
 impl ProgressFeed {
@@ -38,9 +42,10 @@ impl ProgressFeed {
         Self::default()
     }
 
-    /// What a wake that read `reported` owes the party. Nothing is recorded: a frame that could not be sent
-    /// leaves the report owed.
-    pub fn offer(&self, reported: Option<&Reported>) -> Offer {
+    /// What a wake that read `reported` owes the party. A frame that could not be sent leaves the report owed.
+    /// A report read at a time before the window started makes that read the start of the window, so a clock
+    /// that moved back holds a report for one window at most.
+    pub fn offer(&mut self, reported: Option<&Reported>) -> Offer {
         let Some(found) = reported else {
             return Offer::Nothing;
         };
@@ -50,7 +55,11 @@ impl ProgressFeed {
         if last.report == found.report {
             return Offer::Nothing;
         }
-        match until_window_opens(last, found) {
+        let window_from = self
+            .window_from
+            .map_or(last.read_at, |from| from.min(found.read_at));
+        self.window_from = Some(window_from);
+        match until_window_opens(window_from, found.read_at) {
             Some(opens_in) => Offer::Hold { opens_in },
             None => Offer::Send(found.report.clone()),
         }
@@ -59,14 +68,13 @@ impl ProgressFeed {
     /// Records that the frame for `reported` was sent, which starts a window at the time of its read.
     pub fn sent(&mut self, reported: &Reported) {
         self.sent = Some(reported.clone());
+        self.window_from = Some(reported.read_at);
     }
 }
 
-/// How much of the window of the last frame is left at the read of `found`; `None` once it is open. A read
-/// dated before the last frame, which a clock that moved back makes, holds for one window at most.
-fn until_window_opens(last: &Reported, found: &Reported) -> Option<Duration> {
-    let elapsed = found.read_at.unix_micros() - last.read_at.unix_micros();
-    let elapsed = u64::try_from(elapsed).unwrap_or(0);
+/// How much of the window that started at `from` is left at the read at `at`; `None` once it is open.
+fn until_window_opens(from: Ts, at: Ts) -> Option<Duration> {
+    let elapsed = u64::try_from(at.unix_micros() - from.unix_micros()).unwrap_or(0);
     PROGRESS_WINDOW
         .checked_sub(Duration::from_micros(elapsed))
         .filter(|left| !left.is_zero())

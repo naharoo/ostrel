@@ -58,7 +58,7 @@ fn the_first_report_is_offered_at_once() {
 
 #[test]
 fn a_report_that_was_sent_is_not_offered_again_in_or_after_its_window() {
-    let feed = feed_that_sent(report(Some(10), "a"), 5 * SECOND);
+    let mut feed = feed_that_sent(report(Some(10), "a"), 5 * SECOND);
 
     for micros in [5 * SECOND, 5 * SECOND + 1, 6 * SECOND, 3_600 * SECOND] {
         assert_eq!(
@@ -71,7 +71,7 @@ fn a_report_that_was_sent_is_not_offered_again_in_or_after_its_window() {
 
 #[test]
 fn a_report_that_changed_inside_the_window_is_held_for_exactly_the_rest_of_it() {
-    let feed = feed_that_sent(report(Some(10), "a"), 5 * SECOND);
+    let mut feed = feed_that_sent(report(Some(10), "a"), 5 * SECOND);
 
     assert_eq!(
         feed.offer(Some(&read(report(Some(11), "a"), 5 * SECOND))),
@@ -96,7 +96,7 @@ fn a_report_that_changed_inside_the_window_is_held_for_exactly_the_rest_of_it() 
 
 #[test]
 fn a_report_that_changed_is_offered_from_the_instant_the_window_opens() {
-    let feed = feed_that_sent(report(Some(10), "a"), 5 * SECOND);
+    let mut feed = feed_that_sent(report(Some(10), "a"), 5 * SECOND);
 
     for micros in [6 * SECOND, 6 * SECOND + 1, 3_600 * SECOND] {
         assert_eq!(
@@ -117,7 +117,7 @@ fn a_report_differs_by_its_percent_its_message_or_its_time_alone() {
             nanos: 0,
         }),
     };
-    let feed = feed_that_sent(sent.clone(), 5 * SECOND);
+    let mut feed = feed_that_sent(sent.clone(), 5 * SECOND);
     let later = 7 * SECOND;
     let variants = [
         Progress {
@@ -165,12 +165,12 @@ fn no_percent_zero_and_one_hundred_are_three_reports_and_an_empty_message_is_sen
         ProgressFeed::new().offer(Some(&read(none.clone(), SECOND))),
         Offer::Send(none.clone())
     );
-    let feed = feed_that_sent(none, SECOND);
+    let mut feed = feed_that_sent(none, SECOND);
     assert_eq!(
         feed.offer(Some(&read(zero.clone(), 3 * SECOND))),
         Offer::Send(zero.clone())
     );
-    let feed = feed_that_sent(zero, 3 * SECOND);
+    let mut feed = feed_that_sent(zero, 3 * SECOND);
     assert_eq!(
         feed.offer(Some(&read(full.clone(), 5 * SECOND))),
         Offer::Send(full)
@@ -179,7 +179,7 @@ fn no_percent_zero_and_one_hundred_are_three_reports_and_an_empty_message_is_sen
 
 #[test]
 fn a_percent_that_goes_back_is_sent_as_the_record_holds_it() {
-    let feed = feed_that_sent(report(Some(80), "attempt 1"), SECOND);
+    let mut feed = feed_that_sent(report(Some(80), "attempt 1"), SECOND);
 
     assert_eq!(
         feed.offer(Some(&read(report(Some(5), "attempt 2"), 3 * SECOND))),
@@ -189,7 +189,7 @@ fn a_percent_that_goes_back_is_sent_as_the_record_holds_it() {
 
 #[test]
 fn a_held_report_that_went_back_to_the_one_sent_is_nothing_new() {
-    let feed = feed_that_sent(report(Some(10), "a"), 5 * SECOND);
+    let mut feed = feed_that_sent(report(Some(10), "a"), 5 * SECOND);
 
     assert_eq!(
         feed.offer(Some(&read(report(Some(10), "a"), 6 * SECOND))),
@@ -227,7 +227,7 @@ fn marking_a_report_sent_starts_the_window_from_that_read() {
 
 #[test]
 fn a_read_before_the_last_send_holds_for_one_window_at_most() {
-    let feed = feed_that_sent(report(Some(10), "a"), 100 * SECOND);
+    let mut feed = feed_that_sent(report(Some(10), "a"), 100 * SECOND);
 
     assert_eq!(
         feed.offer(Some(&read(report(Some(11), "a"), 50 * SECOND))),
