@@ -42,10 +42,11 @@ impl Attachments<'_> {
         given: &BTreeSet<String>,
     ) -> Result<Polled, CallRefused> {
         if !attachment.is_broadcast() {
+            let (waiting, progress) = self.poll_reporting(attachment).await?;
             return Ok(Polled {
                 branches: Vec::new(),
-                waiting: self.poll(attachment).await?,
-                progress: None,
+                waiting,
+                progress,
             });
         }
         let ended = self
@@ -53,7 +54,7 @@ impl Attachments<'_> {
             .branch_results(&attachment.call_id())
             .await
             .map_err(CallRefused::Backend)?;
-        let waiting = self.poll(attachment).await?;
+        let (waiting, progress) = self.poll_reporting(attachment).await?;
         let branches = match &waiting {
             Waiting::Answered(finished) => finished.unsent_branches(given),
             Waiting::Poll { .. } => ended
@@ -65,7 +66,7 @@ impl Attachments<'_> {
         Ok(Polled {
             branches,
             waiting,
-            progress: None,
+            progress,
         })
     }
 }

@@ -45,7 +45,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
-    BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode,
+    BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
@@ -295,6 +295,8 @@ struct StoredCall {
     /// The outcome the collect rule decided for a Broadcast with the branches as they stood, fixed from then
     /// on; the call itself ends only when its stopping branches have.
     decided: Option<DecidedOutcome>,
+    /// The latest progress report of any attempt of the call.
+    progress: Option<Progress>,
     /// The branches of a Broadcast, one per group of its membership snapshot; empty for a unicast call.
     branches: Branches,
 }
@@ -976,6 +978,7 @@ impl FakeBackend {
                 wait_until: None,
                 collect: None,
                 decided: None,
+                progress: None,
                 branches: Branches::default(),
             },
         );
@@ -1830,7 +1833,7 @@ impl FakeBackend {
                     .collect()
             },
             decided_outcome: stored.decided.clone(),
-            progress: None,
+            progress: stored.progress.clone(),
             outcome: stored.outcome.clone(),
             expires_at: stored.expires_at(),
         })
@@ -3104,6 +3107,11 @@ fn renew_attempt(
             attempt.reported_at = Some(now);
             due_after(now, interval?)
         });
+    if let Some(report) = &entry.progress
+        && let Some(stored) = state.admitted.get_mut(&attempt_ref.call_id)
+    {
+        stored.progress = Some(report.clone());
+    }
     schedule_attempt_entry(
         &mut state.expiry,
         ExpiryKind::AttemptLease,

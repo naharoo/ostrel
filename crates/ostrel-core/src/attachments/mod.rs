@@ -62,6 +62,13 @@ pub enum Waiting {
     Poll { after: Duration },
 }
 
+/// What one read of an attachment's call found.
+struct Read {
+    step: Step,
+    /// The latest report of the record, only while the call goes on undecided.
+    progress: Option<Reported>,
+}
+
 /// The attachments of one node: it reads calls for the parties waiting on them, and makes the transition a
 /// call's own deadline calls for rather than leaving every end to a reaper.
 pub struct Attachments<'a> {
@@ -183,24 +190,34 @@ impl<'a> Attachments<'a> {
     /// answer of `Stale` means the Backend's own clock disagrees or another node is handling it, so the
     /// attachment simply reads again.
     pub async fn poll(&self, attachment: &Attachment) -> Result<Waiting, CallRefused> {
+        Ok(self.poll_reporting(attachment).await?.0)
+    }
+
+    /// [`Self::poll`], with the latest progress report the call's record held at the read that produced the
+    /// result, which is the one read of the call the poll makes anyway. A wake that ends in an answer, a
+    /// give-up or a refusal carries none: the party is sent no progress after its last frame.
+    pub(crate) async fn poll_reporting(
+        &self,
+        attachment: &Attachment,
+    ) -> Result<(Waiting, Option<Reported>), CallRefused> {
         let call_id = attachment.call_id();
         let read = self.read(attachment).await?;
-        if let Some(answer) = self.answer(call_id, &read).await? {
-            return Ok(Waiting::Answered(answer));
+        if let Some(answer) = self.answer(call_id, &read.step).await? {
+            return Ok((Waiting::Answered(answer), None));
         }
-        if let Step::Poll { after } = read {
-            return Ok(Waiting::Poll { after });
+        if let Step::Poll { after } = read.step {
+            return Ok((Waiting::Poll { after }, read.progress));
         }
         let reached = reach_deadline(self.backend, call_id)
             .await
             .map_err(CallRefused::Backend)?;
         if reached == DeadlineReached::Stale {
-            return Ok(self.read_again());
+            return Ok((self.read_again(), None));
         }
         let decided = self.read(attachment).await?;
-        Ok(match self.answer(call_id, &decided).await? {
-            Some(answer) => Waiting::Answered(answer),
-            None => self.read_again(),
+        Ok(match self.answer(call_id, &decided.step).await? {
+            Some(answer) => (Waiting::Answered(answer), None),
+            None => (self.read_again(), decided.progress),
         })
     }
 
@@ -216,7 +233,7 @@ impl<'a> Attachments<'a> {
 
     /// What the attachment does with its call as this node reads both. Holding the attachment is the proof
     /// that the rules let this party wait on the call, so a read does not apply them again.
-    async fn read(&self, attachment: &Attachment) -> Result<Step, CallRefused> {
+    async fn read(&self, attachment: &Attachment) -> Result<Read, CallRefused> {
         let call_id = attachment.call_id();
         let record = self
             .backend
@@ -225,7 +242,17 @@ impl<'a> Attachments<'a> {
             .map_err(CallRefused::Backend)?;
         let found = Found::of_record(call_id, record.as_ref())?;
         let now = self.backend_now(call_id)?;
-        Ok(step(&found, attachment, now, self.poll_interval))
+        let step = step(&found, attachment, now, self.poll_interval);
+        let progress = match (&step, &found) {
+            (Step::Poll { .. }, Found::InProgress { progress, .. }) => {
+                progress.progress.clone().map(|report| Reported {
+                    report,
+                    read_at: now,
+                })
+            }
+            _ => None,
+        };
+        Ok(Read { step, progress })
     }
 
     /// What the step tells the attachment, reading the call's stored result where the answer is its response;

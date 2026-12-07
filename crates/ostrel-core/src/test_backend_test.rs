@@ -5515,3 +5515,48 @@ mod broadcast_decision {
         );
     }
 }
+
+#[tokio::test]
+async fn the_fake_keeps_the_latest_report_of_a_live_attempt_on_the_call_record_and_a_heartbeat_without_one_leaves_it()
+ {
+    use crate::test_support::{CallFixture, CallSettings};
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let heartbeat = |progress: Option<Progress>| AttemptProgress {
+        attempt_ref: fixture.attempt.clone(),
+        session_id: fixture.session.clone(),
+        node_id: fixture.node_id,
+        lease_ttl: LEASE_TTL,
+        progress,
+    };
+    let first = Progress {
+        percent: Some(10),
+        message: "first".to_owned(),
+        at: None,
+    };
+    let second = Progress {
+        percent: None,
+        message: String::new(),
+        at: None,
+    };
+    let recorded = || async { fixture.record().await.progress };
+
+    assert_eq!(recorded().await, None, "nothing was reported yet");
+    fixture
+        .backend
+        .progress(&[heartbeat(Some(first.clone()))])
+        .await
+        .expect("the heartbeat is accepted");
+    assert_eq!(recorded().await, Some(first.clone()));
+    fixture
+        .backend
+        .progress(&[heartbeat(None)])
+        .await
+        .expect("the heartbeat is accepted");
+    assert_eq!(recorded().await, Some(first), "a heartbeat reports nothing");
+    fixture
+        .backend
+        .progress(&[heartbeat(Some(second.clone()))])
+        .await
+        .expect("the heartbeat is accepted");
+    assert_eq!(recorded().await, Some(second), "the latest report wins");
+}

@@ -1,4 +1,10 @@
 //! Which progress report a party waiting on a call is sent next, and when.
+//!
+//! The call's record holds one latest report, whichever attempt or branch sent it, and a party is sent that
+//! report: a retry's first report after an older attempt's, whose percent may be lower, is sent as the record
+//! holds it. A report is the same as the one last sent when its percent, its message and its time are, and
+//! then nothing is owed; the record does not stamp a time today, so two reports of equal content cannot be
+//! told apart.
 
 use std::time::Duration;
 
@@ -6,18 +12,22 @@ use ostrel_proto::ostrel::gateway::v1::Progress;
 
 use super::Reported;
 
-/// How long a stream waits after a progress frame before it sends the next.
+/// How long a stream waits after a progress frame before it sends the next, in Backend time.
 pub const PROGRESS_WINDOW: Duration = Duration::from_secs(1);
 
-/// What a wake that found `reported` owes the party.
+/// What a wake that found a report owes the party.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Offer {
+    /// No report, or the one the party was last sent.
     Nothing,
+    /// A report not sent yet, whose window is open.
     Send(Progress),
+    /// A report not sent yet that the window of the last frame holds back for this long: the stream is to
+    /// read the call again then, which finds the latest report.
     Hold { opens_in: Duration },
 }
 
-/// The progress frames one stream has sent.
+/// The progress frames one stream has sent, which decides what its next wake sends.
 #[derive(Debug, Default)]
 pub struct ProgressFeed {
     sent: Option<Reported>,
@@ -28,13 +38,38 @@ impl ProgressFeed {
         Self::default()
     }
 
-    pub fn offer(&self, _reported: Option<&Reported>) -> Offer {
-        Offer::Nothing
+    /// What a wake that read `reported` owes the party. Nothing is recorded: a frame that could not be sent
+    /// leaves the report owed.
+    pub fn offer(&self, reported: Option<&Reported>) -> Offer {
+        let Some(found) = reported else {
+            return Offer::Nothing;
+        };
+        let Some(last) = &self.sent else {
+            return Offer::Send(found.report.clone());
+        };
+        if last.report == found.report {
+            return Offer::Nothing;
+        }
+        match until_window_opens(last, found) {
+            Some(opens_in) => Offer::Hold { opens_in },
+            None => Offer::Send(found.report.clone()),
+        }
     }
 
+    /// Records that the frame for `reported` was sent, which starts a window at the time of its read.
     pub fn sent(&mut self, reported: &Reported) {
         self.sent = Some(reported.clone());
     }
+}
+
+/// How much of the window of the last frame is left at the read of `found`; `None` once it is open. A read
+/// dated before the last frame, which a clock that moved back makes, holds for one window at most.
+fn until_window_opens(last: &Reported, found: &Reported) -> Option<Duration> {
+    let elapsed = found.read_at.unix_micros() - last.read_at.unix_micros();
+    let elapsed = u64::try_from(elapsed).unwrap_or(0);
+    PROGRESS_WINDOW
+        .checked_sub(Duration::from_micros(elapsed))
+        .filter(|left| !left.is_zero())
 }
 
 #[cfg(test)]

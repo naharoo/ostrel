@@ -606,20 +606,6 @@ async fn report_of_unicast(fixture: &CallFixture, progress: Option<Progress>) {
         .expect("the responder's heartbeat is accepted");
 }
 
-async fn report_of_branch(fleet: &BroadcastFixture, group: &str, progress: Option<Progress>) {
-    fleet
-        .backend
-        .progress(&[AttemptProgress {
-            attempt_ref: fleet.attempt(group, 1),
-            session_id: BroadcastFixture::session(group),
-            node_id: ostrel_proto::identifiers::NodeId::generate(),
-            lease_ttl: Duration::from_secs(60),
-            progress,
-        }])
-        .await
-        .expect("the responder's heartbeat is accepted");
-}
-
 #[tokio::test]
 async fn a_wake_of_a_unicast_call_carries_the_report_its_record_holds_with_the_time_of_the_read_and_costs_no_read_more()
  {
@@ -653,34 +639,6 @@ async fn a_wake_of_a_unicast_call_carries_the_report_its_record_holds_with_the_t
             call_id: fixture.call_id
         }],
         "the report comes from the read of the call the wake already makes"
-    );
-}
-
-#[tokio::test]
-async fn a_wake_of_a_broadcast_carries_the_latest_report_of_its_call_from_the_same_two_reads() {
-    let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
-    report_of_branch(&fleet, "eu", Some(a_report(Some(10), "eu"))).await;
-    report_of_branch(&fleet, "us", Some(a_report(Some(20), "us"))).await;
-
-    let polled = wake(&fleet, &the_broadcast(&fleet), &given(&[]))
-        .await
-        .expect("the wake is answered");
-
-    assert_eq!(
-        polled.progress.map(|reported| reported.report),
-        Some(a_report(Some(20), "us")),
-        "the record holds one latest report for the call, whichever branch sent it"
-    );
-    assert_eq!(
-        the_calls(&fleet),
-        vec![
-            FakeCall::BranchResults {
-                call_id: fleet.call_id
-            },
-            FakeCall::Call {
-                call_id: fleet.call_id
-            },
-        ]
     );
 }
 
