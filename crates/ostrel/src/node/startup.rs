@@ -27,20 +27,22 @@ pub(super) fn asked_for(shutdown: &mut Pin<&mut impl Future<Output = ()>>) -> bo
         .is_ready()
 }
 
-/// What a starting node has taken from its cluster and must give back unless it ran.
+/// What a starting node has taken from its cluster and must give back unless it ran. A start that is dropped
+/// or panics before it ended gives it back on the runtime it runs on, best effort: where no runtime is
+/// running, or the runtime ends first, the lease expires instead.
 #[derive(Default)]
-pub(super) struct Taken<'a> {
-    lease: Option<&'a NodeLease<'a>>,
+pub(super) struct Taken {
+    lease: Option<&'static NodeLease<'static>>,
 }
 
-impl<'a> Taken<'a> {
+impl Taken {
     pub(super) fn nothing() -> Self {
         Self::default()
     }
 
     /// Notes the lease the node is about to take, so that a start that ends after any part of it was written
     /// gives it up.
-    pub(super) fn lease(&mut self, lease: &'a NodeLease<'a>) {
+    pub(super) fn lease(&mut self, lease: &'static NodeLease<'static>) {
         self.lease = Some(lease);
     }
 
@@ -49,11 +51,33 @@ impl<'a> Taken<'a> {
         self.lease = None;
     }
 
-    async fn give_back(self) {
-        let Some(lease) = self.lease else {
+    async fn give_back(mut self) {
+        if let Some(lease) = self.lease.take() {
+            leave(lease).await;
+        }
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        let Some(lease) = self.lease.take() else {
             return;
         };
-        if let Err(error) = lease.leave().await {
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn(leave(lease))),
+            Err(_no_runtime) => {
+                tracing::warn!(
+                    "a start ended where no runtime runs, so its lease is left to expire"
+                );
+            }
+        }
+    }
+}
+
+async fn leave(lease: &NodeLease<'_>) {
+    match lease.leave().await {
+        Ok(()) => tracing::info!("this node gave its lease up"),
+        Err(error) => {
             tracing::warn!(%error, "a node that did not run could not give its lease up");
         }
     }
@@ -62,7 +86,7 @@ impl<'a> Taken<'a> {
 /// The end of a start: whatever the node took is given back unless it ran, and the abort that ended the start
 /// is the one reported however the giving back went.
 pub(super) async fn ended(
-    taken: Taken<'_>,
+    taken: Taken,
     outcome: Result<Started, StartupAbort>,
 ) -> Result<(), StartupAbort> {
     match outcome {

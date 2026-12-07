@@ -187,7 +187,7 @@ async fn starting(
     start: &mut Start<'_>,
     secrets: &SecretSource<'_>,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
-    taken: &mut Taken<'static>,
+    taken: &mut Taken,
 ) -> Result<Started, StartupAbort> {
     unless_asked_to_stop!(shutdown);
     let readiness = Arc::new(Readiness::starting());
