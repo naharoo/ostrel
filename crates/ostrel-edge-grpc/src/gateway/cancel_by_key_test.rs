@@ -210,7 +210,7 @@ async fn an_empty_op_or_an_op_that_is_not_an_op_id_is_refused_before_the_core_is
             "op {op:?}: {}",
             refusal.message()
         );
-        assert!(node.asked().cancelled_by_key.is_empty(), "op {op:?}");
+        assert_eq!(node.asked().cancelled_by_key, Vec::new(), "op {op:?}");
     }
 }
 
@@ -241,7 +241,7 @@ async fn a_reason_that_is_not_one_is_refused_before_the_core_is_asked() {
         .expect_err("the reason is too long");
 
     assert_eq!(refusal.code(), Code::InvalidArgument);
-    assert!(node.asked().cancelled_by_key.is_empty());
+    assert_eq!(node.asked().cancelled_by_key, Vec::new());
 }
 
 #[tokio::test]
@@ -261,7 +261,7 @@ async fn a_caller_that_does_not_list_cancel_by_key_is_not_served_it() {
             "a cancel by idempotency key needs the cancel_by_key capability",
             "{capabilities:?}"
         );
-        assert!(node.asked().cancelled_by_key.is_empty());
+        assert_eq!(node.asked().cancelled_by_key, Vec::new());
     }
 }
 
@@ -283,5 +283,5 @@ async fn a_call_id_selector_needs_no_capability() {
         .expect("a cancel by call id is served");
 
     assert_eq!(node.asked().cancelled.len(), 1);
-    assert!(node.asked().cancelled_by_key.is_empty());
+    assert_eq!(node.asked().cancelled_by_key, Vec::new());
 }
