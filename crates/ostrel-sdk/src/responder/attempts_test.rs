@@ -501,7 +501,7 @@ async fn the_attempts_still_running_when_the_drain_timeout_passes_are_stopped_an
             .expect("the test's own cell")
             .as_ref()
             .expect("the handler holds its context")
-            .cancelled_error(),
+            .cancellation(),
         Some(Cancelled::DrainTimeout)
     );
     assert_eq!(

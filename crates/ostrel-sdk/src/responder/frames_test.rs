@@ -431,6 +431,57 @@ fn the_deadline_of_an_attempt_is_the_earlier_of_the_call_s_and_the_attempt_s() {
 }
 
 #[test]
+fn an_invocation_keeps_the_deadline_of_its_attempt_whether_or_not_it_is_the_earlier() {
+    let earlier = at(DEADLINE - 10);
+    let later = at(DEADLINE + 10);
+
+    let attempt_first = invoked(wire::Invocation {
+        attempt_deadline: Some(earlier.into()),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+    let call_first = invoked(wire::Invocation {
+        attempt_deadline: Some(later.into()),
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+    let untimed = invoked(invocation_frame(
+        CALL,
+        1,
+        "acme.orders.v1.Orders/Create",
+        b"",
+    ));
+
+    assert_eq!(attempt_first.details.attempt_deadline, Some(earlier));
+    assert_eq!(call_first.details.attempt_deadline, Some(later));
+    assert_eq!(untimed.details.attempt_deadline, None);
+}
+
+#[test]
+fn an_invocation_keeps_the_errors_its_op_declares_in_order() {
+    let declaring = invoked(wire::Invocation {
+        declared_errors: vec![
+            "acme.orders.v1.OrderAlreadyExists".to_owned(),
+            "acme.orders.v1.InsufficientStock".to_owned(),
+        ],
+        ..invocation_frame(CALL, 1, "acme.orders.v1.Orders/Create", b"")
+    });
+    let declaring_none = invoked(invocation_frame(
+        CALL,
+        1,
+        "acme.orders.v1.Orders/Create",
+        b"",
+    ));
+
+    assert_eq!(
+        declaring.details.declared_errors,
+        [
+            "acme.orders.v1.OrderAlreadyExists",
+            "acme.orders.v1.InsufficientStock"
+        ]
+    );
+    assert!(declaring_none.details.declared_errors.is_empty());
+}
+
+#[test]
 fn an_invocation_with_no_attempt_cannot_be_answered() {
     let unreadable = unreadable(wire::Invocation {
         r#ref: None,

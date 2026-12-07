@@ -87,7 +87,78 @@ fn a_context_is_not_cancelled_until_the_runtime_stops_the_attempt() {
     let built = built(details());
 
     assert!(!built.ctx.is_cancelled());
-    assert_eq!(built.ctx.cancelled_error(), None);
+    assert_eq!(built.ctx.cancellation(), None);
+}
+
+#[test]
+fn a_context_tells_the_attempt_deadline_apart_from_the_deadline_of_the_call() {
+    let details = CallDetails {
+        deadline: at(DEADLINE),
+        attempt_deadline: Some(at(DEADLINE - 5)),
+        ..details()
+    };
+
+    let ctx = built(details).ctx;
+
+    assert_eq!(ctx.deadline(), at(DEADLINE));
+    assert_eq!(ctx.attempt_deadline(), Some(at(DEADLINE - 5)));
+}
+
+#[test]
+fn a_context_of_a_call_whose_attempts_have_no_timeout_has_no_attempt_deadline() {
+    let ctx = built(details()).ctx;
+
+    assert_eq!(ctx.attempt_deadline(), None);
+}
+
+#[test]
+fn a_context_lists_the_errors_the_op_declares_in_the_order_the_node_sent_them() {
+    let details = CallDetails {
+        declared_errors: vec![
+            "acme.orders.v1.OrderAlreadyExists".to_owned(),
+            "acme.orders.v1.InsufficientStock".to_owned(),
+        ],
+        ..details()
+    };
+
+    let ctx = built(details).ctx;
+
+    assert_eq!(
+        ctx.declared_errors(),
+        [
+            "acme.orders.v1.OrderAlreadyExists",
+            "acme.orders.v1.InsufficientStock"
+        ]
+    );
+}
+
+#[test]
+fn a_context_of_an_op_that_declares_no_error_lists_none() {
+    let ctx = built(details()).ctx;
+
+    assert!(ctx.declared_errors().is_empty());
+}
+
+#[test]
+fn the_error_a_handler_returns_to_report_its_cancellation_is_one_whatever_the_op_declares() {
+    let built = built(details());
+    built.stop.send_replace(Some(Cancelled::Requested {
+        reason: "the customer gave up".to_owned(),
+    }));
+
+    let cancelled: HandlerError<std::convert::Infallible> = built.ctx.cancelled_error();
+
+    assert_eq!(cancelled, HandlerError::cancelled());
+}
+
+#[test]
+fn the_error_that_reports_a_cancellation_is_the_same_when_nothing_cancelled_the_attempt() {
+    let built = built(details());
+    assert!(!built.ctx.is_cancelled());
+
+    let cancelled: HandlerError<std::convert::Infallible> = built.ctx.cancelled_error();
+
+    assert_eq!(cancelled, HandlerError::cancelled());
 }
 
 #[test]
@@ -100,7 +171,7 @@ fn a_context_reports_why_the_attempt_was_stopped() {
     built.stop.send_replace(Some(why.clone()));
 
     assert!(built.ctx.is_cancelled());
-    assert_eq!(built.ctx.cancelled_error(), Some(why));
+    assert_eq!(built.ctx.cancellation(), Some(why));
 }
 
 #[tokio::test(start_paused = true)]

@@ -51,6 +51,23 @@ fn a_call_that_tightens_nothing_leaves_every_option_to_the_op_policy() {
 }
 
 #[test]
+fn a_call_carries_the_idempotency_key_its_caller_gave_it() {
+    let header = create().idempotency_key("order-7".to_owned()).header();
+
+    assert_eq!(header.idempotency_key, "order-7");
+}
+
+#[test]
+fn the_last_idempotency_key_given_to_a_call_is_the_one_it_carries() {
+    let header = create()
+        .idempotency_key("order-7".to_owned())
+        .idempotency_key("order-8".to_owned())
+        .header();
+
+    assert_eq!(header.idempotency_key, "order-8");
+}
+
+#[test]
 fn every_call_names_a_client_request_id_of_its_own() {
     let one = create();
     let another = create();

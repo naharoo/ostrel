@@ -63,6 +63,17 @@ fn a_declared_error_the_handler_marked_retryable_is_reported_retryable_with_its_
 }
 
 #[test]
+fn a_cancellation_a_handler_returned_is_reported_as_the_cancel_acknowledgement_of_its_attempt() {
+    let reported = Reported::of(Handled::Cancelled);
+
+    assert_eq!(reported, Reported::Cancelled);
+    assert_eq!(
+        reported_by(&reported),
+        result_of(Answer::Cancelled(wire::CancelAck {}))
+    );
+}
+
+#[test]
 fn an_undeclared_error_is_reported_as_a_failure_that_says_nothing_of_the_error() {
     let reported = Reported::of(Handled::Undeclared {
         description: "connection refused by db-7.internal:5432".to_owned(),
