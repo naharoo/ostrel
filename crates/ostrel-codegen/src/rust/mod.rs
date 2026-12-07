@@ -77,14 +77,14 @@ const STD_IMPORTS: [(&str, &[&str]); 4] = [
 ];
 
 /// The identifiers every stub imports; `GROUP_NAME` joins them in a stub that names a group.
-const IDENTIFIER_IMPORTS: [&str; 2] = ["OpId", "OpIdError"];
+const IDENTIFIER_IMPORTS: [&str; 1] = ["OpId"];
 
 /// Reserved in every stub, so that a contract's name does not depend on whether one of its ops targets a
 /// group.
 const GROUP_NAME: &str = "GroupName";
 
 /// The items of the SDK's root every stub imports.
-const SDK_IMPORTS: [&str; 16] = [
+const SDK_IMPORTS: [&str; 17] = [
     "Call",
     "CallError",
     "CallTimeout",
@@ -96,6 +96,7 @@ const SDK_IMPORTS: [&str; 16] = [
     "Failure",
     "Handled",
     "Handler",
+    "HandlerError",
     "Handlers",
     "HandlersError",
     "Interruption",
@@ -248,7 +249,7 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
         .services()
         .iter()
         .flat_map(Service::ops)
-        .any(|op| op.key_field().is_some())
+        .any(|op| checked_key_field(op).is_some())
     {
         blocks.push(missing_idempotency_key());
     }
@@ -266,6 +267,11 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
         }
     }
     joined(&blocks)
+}
+
+/// The key field of an op that a request can leave empty, which is the only key field a stub checks.
+fn checked_key_field(op: &Op) -> Option<&KeyField> {
+    op.key_field().filter(|key| key.can_be_empty())
 }
 
 /// The blocks of a generated file, one blank line between them and one newline at the end.
@@ -379,12 +385,16 @@ fn call_options(contract: &Contract) -> Vec<String> {
         lines.push("    target_group: Option<GroupName>,".to_owned());
     }
     lines.extend([
+        "    idempotency_key: Option<String>,".to_owned(),
         "    metadata: Vec<(MetadataName, String)>,".to_owned(),
         "}".to_owned(),
         String::new(),
         "impl CallOptions {".to_owned(),
         "    fn apply(self, call: Call) -> Call {".to_owned(),
         "        let mut call = call;".to_owned(),
+        "        if let Some(key) = self.idempotency_key {".to_owned(),
+        "            call = call.idempotency_key(key);".to_owned(),
+        "        }".to_owned(),
         "        if let Some(user) = self.on_behalf_of {".to_owned(),
         "            call = call.on_behalf_of(user);".to_owned(),
         "        }".to_owned(),
@@ -464,24 +474,18 @@ fn client(contract: &Contract, service: &Service, messages: &MessagesPath) -> Ve
         "}".to_owned(),
         String::new(),
         format!("impl {client} {{"),
-        "    /// # Errors".to_owned(),
-        "    ///".to_owned(),
-        "    /// Returns the error of the first op id that does not parse, which only a defect of"
-            .to_owned(),
-        "    /// `protoc-gen-ostrel` produces.".to_owned(),
-        "    pub fn new(ostrel: &Client) -> Result<Self, OpIdError> {".to_owned(),
-        "        Ok(Self {".to_owned(),
+        "    pub fn new(ostrel: &Client) -> Self {".to_owned(),
+        "        Self {".to_owned(),
         "            ostrel: ostrel.clone(),".to_owned(),
     ]);
     lines.extend(service.ops().iter().map(|op| {
         format!(
-            "            {}: {}::{}.parse()?,",
+            "            {}: ostrel_sdk::op_id!({:?}),",
             method_of(op),
-            namespace_of(service),
-            names::screaming_snake(op.method())
+            op.id().to_string()
         )
     }));
-    lines.extend(["        })".to_owned(), "    }".to_owned()]);
+    lines.extend(["        }".to_owned(), "    }".to_owned()]);
     for op in service.ops() {
         lines.push(String::new());
         lines.extend(op_method(service, op, messages));
@@ -515,7 +519,7 @@ fn handler(contract: &Contract, service: &Service, messages: &MessagesPath) -> V
                 type_path(messages, op.request_type())
             ),
             format!(
-                "    ) -> impl Future<Output = Result<{}, {}>> + Send;",
+                "    ) -> impl Future<Output = Result<{}, HandlerError<{}>>> + Send;",
                 type_path(messages, op.response_type()),
                 error_of(service, op)
             ),
@@ -620,6 +624,7 @@ fn key_check(service: &Service, op: &Op, key: &KeyField) -> Vec<String> {
 
 /// The `if` whose condition holds when the key field is absent or empty.
 fn empty_key(key: &KeyField, indent: usize) -> Vec<String> {
+    let leaf_test = empty_leaf(key.leaf());
     let mut calls: Vec<String> = Vec::new();
     for (step, message) in key.messages().iter().enumerate() {
         let field = names::snake(message);
@@ -630,35 +635,35 @@ fn empty_key(key: &KeyField, indent: usize) -> Vec<String> {
                 calls.push(format!(".and_then(|{holder}| {holder}.{field}.as_ref())"));
             }
         }
-        if step == 0 {
+        if step == 0 && (leaf_test.is_some() || key.messages().len() > 1) {
             calls.push(".as_ref()".to_owned());
         }
     }
-    match key.messages().last() {
-        None => calls.push(format!(".{}", empty_leaf(key.leaf()))),
-        Some(holder) => {
+    match (key.messages().last(), leaf_test) {
+        (None, Some(test)) => calls.push(format!(".{test}")),
+        (Some(holder), Some(test)) => {
             let holder = names::snake(holder);
-            calls.push(format!(
-                ".is_none_or(|{holder}| {holder}.{})",
-                empty_leaf(key.leaf())
-            ));
+            calls.push(format!(".is_none_or(|{holder}| {holder}.{test})"));
         }
+        (Some(_), None) => calls.push(".is_none()".to_owned()),
+        (None, None) => {}
     }
     wrapped_if("self.request", &calls, indent)
 }
 
-/// The test that is true when the key field of a message is absent or empty. A field with explicit
-/// presence is read through its default, so no closure of the test is a bare method call, which the
-/// lint profile of a stub's reader may refuse.
-fn empty_leaf(leaf: &KeyFieldLeaf) -> String {
+/// The test that is true when the key field of a message is empty, and none for a field no value of
+/// which is empty: every integer is a key, 0 included, so only an absent optional integer is empty. A
+/// field with explicit presence is read through its default, so no closure of the test is a bare method
+/// call, which the lint profile of a stub's reader may refuse.
+fn empty_leaf(leaf: &KeyFieldLeaf) -> Option<String> {
     let field = names::snake(leaf.name());
     match (leaf.kind(), leaf.has_explicit_presence()) {
-        (ScalarKind::Text | ScalarKind::Bytes, false) => format!("{field}.is_empty()"),
-        (ScalarKind::Integer, false) => format!("{field} == 0"),
+        (ScalarKind::Text | ScalarKind::Bytes, false) => Some(format!("{field}.is_empty()")),
+        (ScalarKind::Integer, false) => None,
         (ScalarKind::Text | ScalarKind::Bytes, true) => {
-            format!("{field}.as_deref().unwrap_or_default().is_empty()")
+            Some(format!("{field}.as_deref().unwrap_or_default().is_empty()"))
         }
-        (ScalarKind::Integer, true) => format!("{field}.unwrap_or_default() == 0"),
+        (ScalarKind::Integer, true) => Some(format!("{field}.is_none()")),
     }
 }
 
@@ -713,8 +718,26 @@ fn declared_error(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<St
         }));
         lines.push("}".to_owned());
     }
-    lines.push(String::new());
-    lines.push(format!("impl fmt::Display for {error} {{"));
+    lines.extend([
+        String::new(),
+        format!("impl {error} {{"),
+        "    /// Marks the error as one the handler vouches the call may try again after."
+            .to_owned(),
+        "    #[must_use]".to_owned(),
+        "    pub fn retryable(self) -> HandlerError<Self> {".to_owned(),
+        "        HandlerError::from(self).retryable()".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        "    /// A human-readable message the caller can read, which the node sanitizes first."
+            .to_owned(),
+        "    #[must_use]".to_owned(),
+        "    pub fn with_message(self, message: String) -> HandlerError<Self> {".to_owned(),
+        "        HandlerError::from(self).with_message(message)".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
+        String::new(),
+        format!("impl fmt::Display for {error} {{"),
+    ]);
     if op.declared_errors().is_empty() {
         lines.extend([
             "    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {".to_owned(),
@@ -797,7 +820,7 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "/// The call of `{}` a caller tightens before awaiting it.",
         op.id()
     )];
-    if let Some(key) = op.key_field() {
+    if let Some(key) = checked_key_field(op) {
         lines.push("///".to_owned());
         lines.extend(doc(
             0,
@@ -844,6 +867,18 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
             "    }".to_owned(),
         ]);
     }
+    if op.takes_key_from_header() {
+        lines.extend([
+            String::new(),
+            "    /// The idempotency key of the call, which the op reads from the call's header."
+                .to_owned(),
+            "    #[must_use]".to_owned(),
+            "    pub fn idempotency_key(mut self, key: String) -> Self {".to_owned(),
+            "        self.options.idempotency_key = Some(key);".to_owned(),
+            "        self".to_owned(),
+            "    }".to_owned(),
+        ]);
+    }
     lines.extend([
         String::new(),
         "    /// One metadata entry the responder receives unchanged.".to_owned(),
@@ -865,7 +900,7 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         "    fn into_future(self) -> Self::IntoFuture {".to_owned(),
         "        Box::pin(async move {".to_owned(),
     ]);
-    if let Some(key) = op.key_field() {
+    if let Some(key) = checked_key_field(op) {
         lines.extend(key_check(service, op, key));
     }
     lines.extend([
@@ -947,7 +982,7 @@ fn dispatch(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> 
         ),
         "            Ok(response) => Handled::Response(response.encode_to_vec()),".to_owned(),
         format!(
-            "            Err(error) => Handled::Declared({}(&error)),",
+            "            Err(error) => error.into_handled({}),",
             replier_of(service, op)
         ),
         "        }".to_owned(),

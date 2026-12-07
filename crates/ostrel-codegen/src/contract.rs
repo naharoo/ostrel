@@ -50,6 +50,7 @@ pub struct Op {
     declared_errors: Vec<MessageType>,
     deprecated: bool,
     key_field: Option<KeyField>,
+    key_header: bool,
     caller_targets_group: bool,
 }
 
@@ -265,6 +266,11 @@ impl Op {
         self.key_field.as_ref()
     }
 
+    /// Whether the op reads its idempotency key from the call's header, which a caller may set.
+    pub fn takes_key_from_header(&self) -> bool {
+        self.key_header
+    }
+
     /// Whether the caller names the group: `TARGETED` without a target in the op's own policy.
     pub fn caller_targets_group(&self) -> bool {
         self.caller_targets_group
@@ -308,6 +314,13 @@ impl KeyField {
     pub fn leaf(&self) -> &KeyFieldLeaf {
         &self.leaf
     }
+
+    /// Whether a request can leave the key empty: any request can where a message on the path may be
+    /// absent or the field is text, bytes or optional, and none can where the field is an integer that is
+    /// always there, since every integer, 0 included, is a key.
+    pub fn can_be_empty(&self) -> bool {
+        !self.messages.is_empty() || self.leaf.can_be_empty()
+    }
 }
 
 impl KeyFieldLeaf {
@@ -322,6 +335,13 @@ impl KeyFieldLeaf {
     /// Whether the field tells an absent key from an empty one, as an `optional` field does.
     pub fn has_explicit_presence(&self) -> bool {
         self.explicit_presence
+    }
+
+    pub(crate) fn can_be_empty(&self) -> bool {
+        !matches!(
+            (self.kind, self.explicit_presence),
+            (ScalarKind::Integer, false)
+        )
     }
 }
 
@@ -429,6 +449,7 @@ fn op_of(
         declared_errors: declared_errors(&options, method, &id, package)?,
         deprecated: is_deprecated(method),
         key_field: key_field(&options, method, &id)?,
+        key_header: takes_key_from_header(&options),
         caller_targets_group: caller_targets_group(&options),
         method: method.name().to_owned(),
         id,
@@ -498,6 +519,16 @@ fn caller_targets_group(options: &OpOptions) -> bool {
     options.group_selection.as_ref().is_some_and(|selection| {
         selection.mode() == group_selection::Mode::Targeted && selection.target.is_none()
     })
+}
+
+fn takes_key_from_header(options: &OpOptions) -> bool {
+    matches!(
+        options
+            .idempotency
+            .as_ref()
+            .and_then(|idempotency| idempotency.source.as_ref()),
+        Some(idempotency::Source::KeyHeader(true))
+    )
 }
 
 fn key_field(

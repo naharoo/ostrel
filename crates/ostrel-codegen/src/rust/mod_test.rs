@@ -551,10 +551,7 @@ service Orders {
          pub fn target_group(mut self, group: GroupName) -> Self {\n        \
          self.options.target_group = Some(group);\n        self\n    }",
     );
-    assert_declares(
-        &stub,
-        "use ostrel_sdk::identifiers::{GroupName, OpId, OpIdError};",
-    );
+    assert_declares(&stub, "use ostrel_sdk::identifiers::{GroupName, OpId};");
 }
 
 #[test]
@@ -562,7 +559,7 @@ fn an_op_that_is_not_targeted_has_no_group_to_name() {
     let stub = orders_stub(ONE_OP);
 
     assert_does_not_declare(&stub, "pub fn target_group");
-    assert_declares(&stub, "use ostrel_sdk::identifiers::{OpId, OpIdError};");
+    assert_declares(&stub, "use ostrel_sdk::identifiers::OpId;");
 }
 
 #[test]

@@ -16,8 +16,7 @@ use ostrel_sdk::{
 use prost::Message as _;
 
 /// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by.
-pub const CONTENT_HASH: &str =
-    "sha256:b7aae53efe168ed6907576ce797b040e612ddfce19b704ac27e99a5d4fca6c05";
+pub const CONTENT_HASH: &str = "sha256:b7aae53efe168ed6907576ce797b040e612ddfce19b704ac27e99a5d4fca6c05";
 
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";
@@ -177,31 +176,31 @@ pub trait OrdersHandler: Send + Sync + 'static {
         &self,
         ctx: Ctx,
         request: crate::pb::CreateOrderRequest,
-    ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, OrdersCreateError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::CreateOrderResponse, HandlerError<OrdersCreateError>>> + Send;
 
     fn cancel(
         &self,
         ctx: Ctx,
         request: crate::pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersCancelError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, HandlerError<OrdersCancelError>>> + Send;
 
     fn reserve(
         &self,
         ctx: Ctx,
         request: crate::pb::ReserveRequest,
-    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersReserveError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, HandlerError<OrdersReserveError>>> + Send;
 
     fn track(
         &self,
         ctx: Ctx,
         request: crate::pb::TrackRequest,
-    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersTrackError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, HandlerError<OrdersTrackError>>> + Send;
 
     fn r#move(
         &self,
         ctx: Ctx,
         request: crate::pb::CancelOrderRequest,
-    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, OrdersMoveError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::Acknowledgement, HandlerError<OrdersMoveError>>> + Send;
 
     /// The handlers of every op of the service, which `Client::serve` runs.
     fn handlers(self) -> Result<Handlers, HandlersError>
@@ -245,6 +244,20 @@ pub enum OrdersCreateError {
     OrderAlreadyExists(crate::pb::OrderAlreadyExists),
 }
 
+impl OrdersCreateError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
 impl fmt::Display for OrdersCreateError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -262,13 +275,15 @@ impl std::error::Error for OrdersCreateError {}
 
 fn orders_create_error(error: &DeclaredError) -> Result<OrdersCreateError, Interruption> {
     match error.type_name() {
-        "acme.orders.v1.InsufficientStock" => crate::pb::InsufficientStock::decode(error.payload())
-            .map(OrdersCreateError::InsufficientStock)
-            .map_err(|source| Interruption::UnreadableResponse {
-                reason: format!(
-                    "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
-                ),
-            }),
+        "acme.orders.v1.InsufficientStock" => {
+            crate::pb::InsufficientStock::decode(error.payload())
+                .map(OrdersCreateError::InsufficientStock)
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                    ),
+                })
+        }
         "acme.orders.v1.OrderAlreadyExists" => {
             crate::pb::OrderAlreadyExists::decode(error.payload())
                 .map(OrdersCreateError::OrderAlreadyExists)
@@ -367,7 +382,7 @@ fn orders_create_dispatch<H: OrdersHandler>(
         };
         match handler.create(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_create_reply(&error)),
+            Err(error) => error.into_handled(orders_create_reply),
         }
     })
 }
@@ -375,6 +390,20 @@ fn orders_create_dispatch<H: OrdersHandler>(
 /// The errors `acme.orders.v1.Orders/Cancel` declares.
 #[derive(Debug)]
 pub enum OrdersCancelError {}
+
+impl OrdersCancelError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
 
 impl fmt::Display for OrdersCancelError {
     fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -460,7 +489,7 @@ fn orders_cancel_dispatch<H: OrdersHandler>(
         };
         match handler.cancel(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_cancel_reply(&error)),
+            Err(error) => error.into_handled(orders_cancel_reply),
         }
     })
 }
@@ -468,6 +497,20 @@ fn orders_cancel_dispatch<H: OrdersHandler>(
 /// The errors `acme.orders.v1.Orders/Reserve` declares.
 #[derive(Debug)]
 pub enum OrdersReserveError {}
+
+impl OrdersReserveError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
 
 impl fmt::Display for OrdersReserveError {
     fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -524,13 +567,7 @@ impl IntoFuture for OrdersReserveCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self
-                .request
-                .reservation_id
-                .as_deref()
-                .unwrap_or_default()
-                .is_empty()
-            {
+            if self.request.reservation_id.as_deref().unwrap_or_default().is_empty() {
                 return Err(missing_idempotency_key(Orders::RESERVE, "reservation_id"));
             }
             let call = Call::of(self.op, self.request.encode_to_vec())
@@ -565,7 +602,7 @@ fn orders_reserve_dispatch<H: OrdersHandler>(
         };
         match handler.reserve(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_reserve_reply(&error)),
+            Err(error) => error.into_handled(orders_reserve_reply),
         }
     })
 }
@@ -573,6 +610,20 @@ fn orders_reserve_dispatch<H: OrdersHandler>(
 /// The errors `acme.orders.v1.Orders/Track` declares.
 #[derive(Debug)]
 pub enum OrdersTrackError {}
+
+impl OrdersTrackError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
 
 impl fmt::Display for OrdersTrackError {
     fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -589,9 +640,6 @@ fn orders_track_error(error: &DeclaredError) -> Result<OrdersTrackError, Interru
 }
 
 /// The call of `acme.orders.v1.Orders/Track` a caller tightens before awaiting it.
-///
-/// Awaiting it sends nothing and answers `REJECTED/INVALID_ARGUMENT`, executed `NO`, when
-/// `sequence`, the op's idempotency key field, is empty.
 #[derive(Debug)]
 pub struct OrdersTrackCall {
     ostrel: Client,
@@ -629,9 +677,6 @@ impl IntoFuture for OrdersTrackCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self.request.sequence == 0 {
-                return Err(missing_idempotency_key(Orders::TRACK, "sequence"));
-            }
             let call = Call::of(self.op, self.request.encode_to_vec())
                 .request_type("acme.orders.v1.TrackRequest".to_owned());
             completed(
@@ -664,7 +709,7 @@ fn orders_track_dispatch<H: OrdersHandler>(
         };
         match handler.track(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_track_reply(&error)),
+            Err(error) => error.into_handled(orders_track_reply),
         }
     })
 }
@@ -672,6 +717,20 @@ fn orders_track_dispatch<H: OrdersHandler>(
 /// The errors `acme.orders.v1.Orders/Move` declares.
 #[derive(Debug)]
 pub enum OrdersMoveError {}
+
+impl OrdersMoveError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
 
 impl fmt::Display for OrdersMoveError {
     fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -757,7 +816,7 @@ fn orders_move_dispatch<H: OrdersHandler>(
         };
         match handler.r#move(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(orders_move_reply(&error)),
+            Err(error) => error.into_handled(orders_move_reply),
         }
     })
 }
@@ -779,16 +838,12 @@ pub struct QuotesClient {
 }
 
 impl QuotesClient {
-    /// # Errors
-    ///
-    /// Returns the error of the first op id that does not parse, which only a defect of
-    /// `protoc-gen-ostrel` produces.
-    pub fn new(ostrel: &Client) -> Result<Self, OpIdError> {
-        Ok(Self {
+    pub fn new(ostrel: &Client) -> Self {
+        Self {
             ostrel: ostrel.clone(),
-            create: Quotes::CREATE.parse()?,
-            price: Quotes::PRICE.parse()?,
-        })
+            create: ostrel_sdk::op_id!("acme.orders.v1.Quotes/Create"),
+            price: ostrel_sdk::op_id!("acme.orders.v1.Quotes/Price"),
+        }
     }
 
     pub fn create(&self, request: crate::pb::Quote) -> QuotesCreateCall {
@@ -818,13 +873,13 @@ pub trait QuotesHandler: Send + Sync + 'static {
         &self,
         ctx: Ctx,
         request: crate::pb::Quote,
-    ) -> impl Future<Output = Result<crate::pb::QuoteResponse, QuotesCreateError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::QuoteResponse, HandlerError<QuotesCreateError>>> + Send;
 
     fn price(
         &self,
         ctx: Ctx,
         request: crate::pb::quote::Line,
-    ) -> impl Future<Output = Result<crate::pb::QuoteResponse, QuotesPriceError>> + Send;
+    ) -> impl Future<Output = Result<crate::pb::QuoteResponse, HandlerError<QuotesPriceError>>> + Send;
 
     /// The handlers of every op of the service, which `Client::serve` runs.
     fn handlers(self) -> Result<Handlers, HandlersError>
@@ -855,6 +910,20 @@ pub enum QuotesCreateError {
     InsufficientStock(crate::pb::InsufficientStock),
 }
 
+impl QuotesCreateError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
 impl fmt::Display for QuotesCreateError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -869,13 +938,15 @@ impl std::error::Error for QuotesCreateError {}
 
 fn quotes_create_error(error: &DeclaredError) -> Result<QuotesCreateError, Interruption> {
     match error.type_name() {
-        "acme.orders.v1.InsufficientStock" => crate::pb::InsufficientStock::decode(error.payload())
-            .map(QuotesCreateError::InsufficientStock)
-            .map_err(|source| Interruption::UnreadableResponse {
-                reason: format!(
-                    "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
-                ),
-            }),
+        "acme.orders.v1.InsufficientStock" => {
+            crate::pb::InsufficientStock::decode(error.payload())
+                .map(QuotesCreateError::InsufficientStock)
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                    ),
+                })
+        }
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
         }),
@@ -930,12 +1001,7 @@ impl IntoFuture for QuotesCreateCall {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            if self
-                .request
-                .line
-                .as_ref()
-                .is_none_or(|line| line.sku.is_empty())
-            {
+            if self.request.line.as_ref().is_none_or(|line| line.sku.is_empty()) {
                 return Err(missing_idempotency_key(Quotes::CREATE, "line.sku"));
             }
             let call = Call::of(self.op, self.request.encode_to_vec())
@@ -974,7 +1040,7 @@ fn quotes_create_dispatch<H: QuotesHandler>(
         };
         match handler.create(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(quotes_create_reply(&error)),
+            Err(error) => error.into_handled(quotes_create_reply),
         }
     })
 }
@@ -983,6 +1049,20 @@ fn quotes_create_dispatch<H: QuotesHandler>(
 #[derive(Debug)]
 pub enum QuotesPriceError {
     InsufficientStock(crate::pb::InsufficientStock),
+}
+
+impl QuotesPriceError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
 }
 
 impl fmt::Display for QuotesPriceError {
@@ -999,13 +1079,15 @@ impl std::error::Error for QuotesPriceError {}
 
 fn quotes_price_error(error: &DeclaredError) -> Result<QuotesPriceError, Interruption> {
     match error.type_name() {
-        "acme.orders.v1.InsufficientStock" => crate::pb::InsufficientStock::decode(error.payload())
-            .map(QuotesPriceError::InsufficientStock)
-            .map_err(|source| Interruption::UnreadableResponse {
-                reason: format!(
-                    "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
-                ),
-            }),
+        "acme.orders.v1.InsufficientStock" => {
+            crate::pb::InsufficientStock::decode(error.payload())
+                .map(QuotesPriceError::InsufficientStock)
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.InsufficientStock` does not decode: {source}"
+                    ),
+                })
+        }
         type_name => Err(Interruption::UndeclaredError {
             type_name: type_name.to_owned(),
         }),
@@ -1093,7 +1175,7 @@ fn quotes_price_dispatch<H: QuotesHandler>(
         };
         match handler.price(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
-            Err(error) => Handled::Declared(quotes_price_reply(&error)),
+            Err(error) => error.into_handled(quotes_price_reply),
         }
     })
 }
