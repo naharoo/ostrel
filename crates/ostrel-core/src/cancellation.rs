@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use ostrel_backend::types::{CallSelector, CancelRequest};
 use ostrel_backend::{Backend, BackendError};
+use ostrel_config::ListenerConfig;
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
 
@@ -136,6 +137,7 @@ impl<'a> Cancellations<'a> {
         op: &OpId,
         key: &str,
         reason: &CancelReason,
+        _listener: &ListenerConfig,
     ) -> Result<CancelResult, KeyCancelRefused> {
         let key = IdempotencyKey::parse(key).map_err(KeyCancelRefused::InvalidKey)?;
         let scope = self

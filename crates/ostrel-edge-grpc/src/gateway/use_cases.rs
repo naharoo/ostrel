@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ostrel_config::ListenerConfig;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::AdmissionError;
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
@@ -31,7 +32,13 @@ pub type RequestCancel = Arc<
 >;
 /// A cancel of the call a party's own dedup scope holds under a key, for an op.
 pub type RequestCancelByKey = Arc<
-    dyn Fn(Caller, OpId, String, CancelReason) -> Answer<Result<CancelResult, KeyCancelRefused>>
+    dyn Fn(
+            Caller,
+            OpId,
+            String,
+            CancelReason,
+            ListenerConfig,
+        ) -> Answer<Result<CancelResult, KeyCancelRefused>>
         + Send
         + Sync,
 >;

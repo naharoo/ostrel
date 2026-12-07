@@ -920,7 +920,7 @@ impl FakeNode {
                         .expect("the test programmed a cancel")
                 })
             }),
-            cancel_by_key: Arc::new(move |party, op, key, reason| {
+            cancel_by_key: Arc::new(move |party, op, key, reason, _listener| {
                 let node = cancelling_by_key.clone();
                 Box::pin(async move {
                     node.asked()

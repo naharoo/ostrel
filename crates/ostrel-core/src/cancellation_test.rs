@@ -22,7 +22,7 @@ use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
     CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings, KEYED_CONTRACT,
-    authz_defaults, backend_clock, caller, calling_client, cel_compiler, config, new_call, op,
+    authz_defaults, backend_clock, caller, calling_client, cel_compiler, config, listener, new_call, op,
     orders_revision, synced_revisions,
 };
 
@@ -496,7 +496,7 @@ async fn cancel_by_key_as(
     let cel = cel_compiler();
     let defaults = authz_defaults();
     cancellations(fixture, &cel, &defaults)
-        .cancel_by_key(party, &op(CREATE), key, &reason())
+        .cancel_by_key(party, &op(CREATE), key, &reason(), &listener("internal"))
         .await
 }
 
@@ -722,6 +722,7 @@ async fn a_cancel_by_key_of_an_op_nobody_knows_is_refused() {
             &op("acme.orders.v1.Orders/Missing"),
             KEY,
             &reason(),
+            &listener("internal"),
         )
         .await;
 
@@ -744,7 +745,13 @@ async fn a_cluster_that_denies_every_cancel_denies_the_cancel_by_key_too() {
     .expect("the test cancel default compiles");
 
     let answer = cancellations(&fixture, &cel, &defaults)
-        .cancel_by_key(&calling_client(), &op(CREATE), KEY, &reason())
+        .cancel_by_key(
+            &calling_client(),
+            &op(CREATE),
+            KEY,
+            &reason(),
+            &listener("internal"),
+        )
         .await
         .expect("the cancel is answered");
 
@@ -1030,6 +1037,7 @@ async fn a_party_whose_scope_the_op_cannot_compute_is_refused_and_the_backend_is
             &op("acme.orders.v1.Keyed/Unscoped"),
             KEY,
             &reason(),
+            &listener("internal"),
         )
         .await;
 
