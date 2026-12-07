@@ -1,0 +1,158 @@
+use proptest::prelude::*;
+
+use crate::canonical_descriptor_set::{ContentHash, ContentHashLiteral};
+use crate::identifiers::{OpId, OpIdLiteral};
+use crate::{content_hash, detail_code, op_id};
+
+const DIGEST: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+const ACCEPTED_OP_IDS: [&str; 7] = [
+    "acme.orders.v1.Orders/Create",
+    "a.v1.S/M",
+    "acme.orders.v2beta1.Orders/Create",
+    "acme.orders.v10alpha3.Orders/Create",
+    "_a._b.v1._S/_m",
+    "acme.orders.v1.Orders/Create_2",
+    "acme.v1.v1.Orders/Create",
+];
+
+const REFUSED_OP_IDS: [&str; 22] = [
+    "",
+    "acme.orders.v1.Orders",
+    "acme.orders.v1.Orders/",
+    "Orders/Create",
+    ".Orders/Create",
+    "acme.orders.v1./Create",
+    "acme.orders.v1.Orders/Create/More",
+    "acme.orders.v1.Orders/1Create",
+    "acme.orders.v1.1Orders/Create",
+    "acme.orders.v1.Ord-ers/Create",
+    "acme.orders.v1.Orders/Cre ate",
+    "acme.orders.Orders/Create",
+    "acme.orders.v0.Orders/Create",
+    "acme.orders.v01.Orders/Create",
+    "acme.orders.v1alpha.Orders/Create",
+    "acme.orders.v1alpha0.Orders/Create",
+    "acme.orders.v1gamma1.Orders/Create",
+    "acme..v1.Orders/Create",
+    "acme.1orders.v1.Orders/Create",
+    "acme.orders.v1.Ordérs/Create",
+    "acme.orders.v1.Orders/Créate",
+    " acme.orders.v1.Orders/Create",
+];
+
+fn digest_with(prefix: &str, digest: &str) -> String {
+    format!("{prefix}{digest}")
+}
+
+#[test]
+fn op_id_macro_builds_the_op_id_its_text_parses_to() {
+    let built: OpId = op_id!("acme.orders.v1.Orders/Create");
+
+    assert_eq!(
+        Ok(built),
+        "acme.orders.v1.Orders/Create".parse::<OpId>()
+    );
+}
+
+#[test]
+fn op_id_macro_is_usable_in_a_const_context() {
+    const LITERAL: OpIdLiteral<'static> = op_id!(literal "acme.orders.v1.Orders/Create");
+
+    assert_eq!(OpId::from(LITERAL).to_string(), "acme.orders.v1.Orders/Create");
+}
+
+#[test]
+fn op_id_literal_accepts_each_valid_text_and_agrees_with_the_parser() {
+    for text in ACCEPTED_OP_IDS {
+        let literal = OpIdLiteral::of(text).unwrap_or_else(|| panic!("{text} is accepted"));
+
+        assert_eq!(Ok(OpId::from(literal)), text.parse::<OpId>(), "{text}");
+    }
+}
+
+#[test]
+fn op_id_literal_refuses_each_invalid_text_the_parser_refuses() {
+    for text in REFUSED_OP_IDS {
+        assert!(OpIdLiteral::of(text).is_none(), "{text:?}");
+        assert!(text.parse::<OpId>().is_err(), "{text:?}");
+    }
+}
+
+#[test]
+fn content_hash_macro_builds_the_hash_its_text_parses_to() {
+    let built: ContentHash = content_hash!("sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+    assert_eq!(
+        Ok(built),
+        digest_with("sha256:", DIGEST).parse::<ContentHash>()
+    );
+}
+
+#[test]
+fn content_hash_macro_is_usable_in_a_const_context() {
+    const LITERAL: ContentHashLiteral<'static> = content_hash!(literal "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+    assert_eq!(
+        ContentHash::from(LITERAL).as_str(),
+        digest_with("sha256:", DIGEST)
+    );
+}
+
+#[test]
+fn content_hash_literal_refuses_what_the_parser_refuses() {
+    let upper = DIGEST.to_uppercase();
+    let non_hex = digest_with("g", &DIGEST[1..]);
+    let short = &DIGEST[..63];
+    let long = digest_with(DIGEST, "0");
+    let cases = [
+        String::new(),
+        "sha256:".to_owned(),
+        digest_with("", DIGEST),
+        digest_with("sha512:", DIGEST),
+        digest_with("SHA256:", DIGEST),
+        digest_with("sha256:", short),
+        digest_with("sha256:", &long),
+        digest_with("sha256:", &upper),
+        digest_with("sha256:", &non_hex),
+        digest_with("sha256:", "é"),
+    ];
+
+    for text in &cases {
+        assert!(ContentHashLiteral::of(text).is_none(), "{text:?}");
+        assert!(text.parse::<ContentHash>().is_err(), "{text:?}");
+    }
+}
+
+#[test]
+fn content_hash_literal_accepts_exactly_sixty_four_lowercase_hex_digits() {
+    let text = digest_with("sha256:", DIGEST);
+
+    let literal = ContentHashLiteral::of(&text).expect("a valid hash is accepted");
+
+    assert_eq!(ContentHash::from(literal).as_str(), text);
+}
+
+proptest! {
+    #[test]
+    fn op_id_literal_accepts_exactly_what_the_parser_accepts(text in "[a-zA-Z0-9_./é]{0,24}") {
+        let literal = OpIdLiteral::of(&text).map(OpId::from);
+
+        prop_assert_eq!(literal, text.parse::<OpId>().ok());
+    }
+
+    #[test]
+    fn content_hash_literal_accepts_exactly_what_the_parser_accepts(
+        text in "(sha256:)?[0-9a-fA-Fg]{0,66}"
+    ) {
+        let literal = ContentHashLiteral::of(&text).map(ContentHash::from);
+
+        prop_assert_eq!(literal, text.parse::<ContentHash>().ok());
+    }
+}
+
+#[test]
+fn the_detail_codes_a_node_and_an_sdk_name_are_spelled_once_here() {
+    assert_eq!(detail_code::INVALID_RESPONSE, "INVALID_RESPONSE");
+    assert_eq!(detail_code::UNDECLARED_ERROR, "UNDECLARED_ERROR");
+}

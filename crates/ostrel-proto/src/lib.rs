@@ -3,3 +3,5 @@
 pub mod canonical_descriptor_set;
 pub mod identifiers;
 pub mod ostrel;
+pub mod detail_code;
+mod literals;
