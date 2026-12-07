@@ -1384,6 +1384,46 @@ async fn a_call_of_an_op_the_listener_hides_cannot_be_attached_to() {
 }
 
 #[tokio::test]
+async fn a_call_of_an_op_the_listener_hides_stays_hidden_after_it_has_finished() {
+    for (what, on, op_text) in hiding_cases() {
+        let node = Node::running().await;
+        let call_id = node.fixture.admit_call_of(op_text).await;
+        node.fixture.complete_another(call_id, b"a secret").await;
+        let unknown = CallId::generate();
+
+        let looked_up = node
+            .attachments()
+            .look_up(&calling_client(), call_id, &listener(on))
+            .await;
+        let attached = node
+            .attachments()
+            .attach(&calling_client(), call_id, None, &listener(on))
+            .await;
+        let absent = node
+            .attachments()
+            .look_up(&calling_client(), unknown, &listener(on))
+            .await;
+
+        assert_eq!(looked_up, Err(CallRefused::NotFound { call_id }), "{what}");
+        assert_eq!(attached, Err(CallRefused::NotFound { call_id }), "{what}");
+        assert_eq!(
+            looked_up.map_err(|refused| refused.outcome()),
+            absent.map_err(|refused| refused.outcome()),
+            "{what}: the answer is the one an unknown call id gets"
+        );
+        assert_eq!(
+            node.fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call { call_id },
+                FakeCall::Call { call_id },
+                FakeCall::Call { call_id: unknown }
+            ],
+            "{what}: the record is read, the result of the finished call is not"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_listener_hides_a_call_before_the_ops_rules_are_asked_who_may_see_it() {
     let node = Node::running().await;
     let call_id = node.fixture.admit_call_of(CREATE).await;

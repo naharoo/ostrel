@@ -1315,6 +1315,40 @@ async fn a_call_of_an_op_the_listener_hides_is_not_cancelled_by_call_id_and_the_
 }
 
 #[tokio::test]
+async fn a_finished_call_of_an_op_the_listener_hides_is_not_cancelled_by_call_id_and_the_answer_is_an_unknown_calls()
+ {
+    for (what, op_text) in [
+        ("an op the listener does not expose", CREATE),
+        (
+            "an op exposed only through a label the listener cannot serve",
+            UPLOAD,
+        ),
+    ] {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        let call_id = fixture.admit_call_of(op_text).await;
+        fixture.complete_another(call_id, b"a secret").await;
+        let unknown = CallId::generate();
+
+        let hidden = cancel_on_as_maker(&fixture, call_id, "public").await;
+        let absent = cancel_on_as_maker(&fixture, unknown, "public").await;
+
+        assert_eq!(
+            (hidden, absent),
+            (Ok(CancelResult::NotFound), Ok(CancelResult::NotFound)),
+            "{what}"
+        );
+        assert_eq!(
+            fixture.backend.take_calls(),
+            vec![
+                FakeCall::Call { call_id },
+                FakeCall::Call { call_id: unknown }
+            ],
+            "{what}: the record is read, and no cancel is sent"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_listener_hides_a_call_from_a_cancel_before_the_ops_rules_are_asked() {
     let fixture = CallFixture::admitted(CallSettings::default()).await;
     let call_id = fixture.admit_call_of(CREATE).await;

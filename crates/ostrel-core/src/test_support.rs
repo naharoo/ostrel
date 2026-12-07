@@ -748,6 +748,79 @@ impl CallFixture {
         assert_eq!(claimed.len(), 1, "the responder claims the other call");
     }
 
+    /// A call other than the fixture's, admitted already, is run by a responder of its own op and completed
+    /// `OK` with `response`, so that the Backend keeps its result.
+    pub(crate) async fn complete_another(&self, call_id: CallId, response: &'static [u8]) {
+        let op = self
+            .backend
+            .admitted_call(&call_id)
+            .expect("the call was admitted")
+            .op;
+        let session =
+            SessionId::try_from("session-completer").expect("the session id is not empty");
+        let reg_id = RegId::generate();
+        let node_id = NodeId::generate();
+        self.backend
+            .register(Registration {
+                reg_id,
+                client_id: "orders-app".to_owned(),
+                session_id: session.clone(),
+                node_id,
+                group: group(),
+                ops: vec![op],
+                capacity: 1,
+                labels: BTreeMap::new(),
+                lease_ttl: Duration::from_secs(600),
+            })
+            .await
+            .expect("the completing registration is accepted");
+        self.backend
+            .dispatch(
+                &call_id,
+                DispatchSpec {
+                    target: Target::Group {
+                        branch: Branch::Unicast,
+                        group: group(),
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at: self.deadline,
+                    avoid_session: None,
+                    collect: None,
+                },
+            )
+            .await
+            .expect("the call is queued");
+        let claimed = self
+            .backend
+            .claim_invocations(ClaimRequest {
+                claim_id: ClaimId::try_from("claim-completer")
+                    .expect("the test claim id is not empty"),
+                reg_id,
+                session_id: session,
+                node_id,
+                max: 1,
+                lease_ttl: Duration::from_secs(30),
+            })
+            .await
+            .expect("the test claim is answered");
+        assert_eq!(claimed.len(), 1, "the responder claims the call");
+        self.backend
+            .complete(
+                &AttemptRef {
+                    call_id,
+                    branch: Branch::Unicast,
+                    attempt: AttemptNumber::FIRST,
+                },
+                ostrel_backend::types::AttemptResult::Ok {
+                    result: Bytes::from_static(response),
+                },
+                ostrel_backend::types::Next::Final,
+            )
+            .await
+            .expect("the other call is completed");
+        self.backend.take_calls();
+    }
+
     /// The responder of the fixture claims the one invocation that waits for it, with a lease of 30 s.
     pub(crate) async fn claim(&self, claim_id: &str) {
         let invocations = self
