@@ -526,12 +526,22 @@ pub(crate) fn watching_reapers(mut options: ClusterOptions) -> ClusterOptions {
 
 /// An `Orders/Create` call of `order_id`, which behaves as the order id scripts.
 pub(crate) fn create_call(order_id: &str, timeout: Duration) -> Result<Call, Box<dyn Error>> {
+    order_call(Orders::CREATE, order_id, timeout)
+}
+
+/// A call of `op`, one of the ops of `Orders` that take an order and answer with it, for `order_id`, which
+/// behaves as the order id scripts.
+pub(crate) fn order_call(
+    op: &str,
+    order_id: &str,
+    timeout: Duration,
+) -> Result<Call, Box<dyn Error>> {
     let request = example_contract::pb::CreateOrderRequest {
         order_id: order_id.to_owned(),
         sku: "A-1".to_owned(),
         quantity: 1,
     };
-    Ok(Call::of(Orders::CREATE.parse()?, request.encode_to_vec())
+    Ok(Call::of(op.parse()?, request.encode_to_vec())
         .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
         .timeout(CallTimeout::try_from(timeout)?))
 }

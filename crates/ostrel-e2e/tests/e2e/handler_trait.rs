@@ -7,28 +7,31 @@ use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::ClusterOptions;
-use ostrel_e2e::config_options::ConfigOptions;
-use ostrel_e2e::node_config::Extra;
-use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
+use ostrel_e2e::node_config::{Extra, Timing};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, CARRIER, REFUSAL_MESSAGE, RETRY_MESSAGE};
 use ostrel_proto::ostrel::gateway::v1::{
-    CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode, cancel_request,
+    CallState as WireState, CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode,
+    cancel_request,
 };
 use ostrel_sdk::{CallError, CallTimeout, Completion, Executed, OutcomeCode};
-use ostrel_testkit::example_contract::{OrdersClient, OrdersCreateError, pb};
+use ostrel_testkit::example_contract::{Orders, OrdersClient, OrdersCreateError, pb};
 use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
     LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_serving_shipping,
-    cluster_with, create_call, options, outcome_of, recorded, retry_policy, retrying, triple,
-    watching_reapers,
+    cluster_with, create_call, options, order_call, outcome_of, recorded, retry_policy, retrying,
+    triple, watching_reapers,
 };
 
 /// How far the first advance goes: under the least the first retry waits.
 const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
 /// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
 const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
+/// How long a scenario waits for a call whose end takes the lease of its attempt to run out.
+const LEASE_LONG: Duration = Duration::from_secs(60);
 const DECLARED_BY_CREATE: &str =
     "acme.orders.v1.InsufficientStock,acme.orders.v1.OrderAlreadyExists";
 
@@ -234,6 +237,194 @@ async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a
             "UNREQUESTED_CANCEL"
         )
     );
+    assert_eq!(ended.attempts, 1);
+    Ok(())
+}
+
+/// A cluster on the wall clock whose attempts time out after a second, whose attempts hold their lease for
+/// three seconds, and whose reapers run every `reaper_interval`.
+fn timing_out_after_a_second(
+    reaper_interval: Duration,
+    retry: Option<RetrySpec>,
+) -> ClusterOptions {
+    ClusterOptions {
+        timing: Timing {
+            lease_ttl: Duration::from_secs(3),
+            reaper_interval,
+            ..Timing::default()
+        },
+        extra: Extra {
+            options: ConfigOptions {
+                attempt_timeout: Some(Duration::from_secs(1)),
+                retry,
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        ..options(3)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancellation_returned_after_the_sdks_own_deadline_stop_is_not_the_cancel_ack_the_node_decides_by()
+-> Test {
+    let cluster = cluster_with(timing_out_after_a_second(Duration::from_hours(1), None)).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::ReturnCancelled.order_id("deadline-stop");
+    let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event(
+            "the cancellation returned",
+            &format!("returned cancelled {order}"),
+            LEASE_LONG,
+        )
+        .await?;
+    let later = accepted(
+        &caller,
+        order_call(
+            Orders::AMEND,
+            &Behaviour::Answer.order_id("after-deadline-stop"),
+            LONG_CALL,
+        )?,
+    )
+    .await?;
+    bounded("the later call ending", LEASE_LONG, later.result()).await?;
+
+    let status = recorded(&cluster, 2, call_id).await?;
+
+    assert_eq!(status.state(), WireState::Running);
+    assert_eq!(status.outcome, None);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancellation_returned_after_the_sdks_own_deadline_stop_ends_the_call_with_the_attempt_timeout_and_is_not_retried()
+-> Test {
+    let cluster = cluster_with(timing_out_after_a_second(
+        Duration::from_secs(1),
+        Some(retry_policy()),
+    ))
+    .await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::ReturnCancelled.order_id("timed-out");
+    let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+
+    let completion = bounded("the call ending", LEASE_LONG, handle.result()).await?;
+
+    let Completion::Failed(failure) = &completion else {
+        return Err(format!("the call ended {completion:?}").into());
+    };
+    assert_eq!(failure.code(), OutcomeCode::DeadlineExceeded);
+    let status = recorded(&cluster, 2, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(
+        triple(ended),
+        (
+            WireCode::DeadlineExceeded,
+            WireExecuted::Unknown,
+            "ATTEMPT_TIMEOUT"
+        )
+    );
+    assert_eq!(ended.attempts, 1);
+    assert_eq!(responder.count(&format!("started {order}")), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_retried() -> Test {
+    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::RetryableOnFirstAttempt.order_id("restock");
+    let handle = accepted(&caller, order_call(Orders::RESTOCK, &order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the first attempt", &format!("started {order}"), GRACE)
+        .await?;
+
+    cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
+    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert_eq!(
+        completion,
+        Completion::Response(
+            pb::CreateOrderResponse {
+                order_id: order.clone()
+            }
+            .encode_to_vec()
+        )
+    );
+    let status = recorded(&cluster, 2, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 2);
+    assert_eq!(responder.count(&format!("started {order}")), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retryable_declared_error_of_an_op_that_does_not_retry_on_it_is_final_and_releases_its_key()
+-> Test {
+    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::RetryableOnFirstAttempt.order_id("amend");
+    let first = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
+    let first_id = first.call_id();
+
+    let completion = bounded("the first call ending", GRACE, first.result()).await?;
+
+    let Completion::Declared(error) = &completion else {
+        return Err(format!("the call ended {completion:?}").into());
+    };
+    assert!(error.is_retryable());
+    assert_eq!(error.message(), RETRY_MESSAGE);
+    let status = recorded(&cluster, 2, first_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::AppError, WireExecuted::No, ""));
+    assert_eq!(ended.attempts, 1);
+    let second = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
+    let second_id = second.call_id();
+    let second_completion = bounded("the second call ending", GRACE, second.result()).await?;
+    assert_ne!(second_id, first_id);
+    assert_eq!(second_completion, completion);
+    assert_eq!(responder.count(&format!("started {order}")), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retrying_failures_retries()
+-> Test {
+    let cluster = cluster_with(watching_reapers(retrying(3, retry_policy()))).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = Behaviour::CancelsUnasked.order_id("unasked-amend");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
+    responder
+        .event("the first attempt", &started, GRACE)
+        .await?;
+
+    cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
+    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
+    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until("the second attempt", GRACE, || async {
+        (responder.count(&started) == 2).then_some(())
+    })
+    .await?;
+
+    drop(handle);
     Ok(())
 }
 

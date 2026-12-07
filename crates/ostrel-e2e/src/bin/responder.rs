@@ -64,10 +64,12 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     let serving = client
         .serve(OrdersHandler::handlers(warehouse.clone())?)
         .only(&[
+            Orders::AMEND,
             Orders::CANCEL,
             Orders::CREATE,
             Orders::MOVE,
             Orders::RESERVE,
+            Orders::RESTOCK,
             Orders::TRACK,
         ])
         .group(&args.group)
