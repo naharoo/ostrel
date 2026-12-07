@@ -3,7 +3,7 @@
 use ostrel_backend::Backend;
 use ostrel_backend::types::RevisionNumber;
 use ostrel_proto::identifiers::OpId;
-use ostrel_registry::latest_revisions::{LatestRevisions, OpValidity};
+use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, OpValidity};
 
 /// The fully qualified names of the request and response message types of an op. Both are empty where the node
 /// cannot read the op's revision.
@@ -36,7 +36,7 @@ pub async fn invocation_types(
             return InvocationTypes::default();
         }
     };
-    let Some(OpValidity::Valid(valid)) = revision.op(op).map(|loaded| loaded.validity()) else {
+    let Some(OpValidity::Valid(valid)) = revision.op(op).map(LoadedOp::validity) else {
         return InvocationTypes::default();
     };
     InvocationTypes {

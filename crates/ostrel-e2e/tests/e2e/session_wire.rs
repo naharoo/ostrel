@@ -35,10 +35,11 @@ async fn registered(
 }
 
 async fn invocation_of(session: &mut Session) -> Result<Invocation, Box<dyn Error>> {
-    match next_frame(session).await? {
-        session_server_frame::Frame::Invocation(invocation) => Ok(invocation),
-        other => Err(format!("an invocation was expected, not {other:?}").into()),
-    }
+    let frame = next_frame(session).await?;
+    let session_server_frame::Frame::Invocation(invocation) = frame else {
+        return Err(format!("an invocation was expected, not {frame:?}").into());
+    };
+    Ok(invocation)
 }
 
 #[tokio::test(flavor = "multi_thread")]

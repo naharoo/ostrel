@@ -14,7 +14,9 @@ use ostrel_core::attachments::Attachments;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
-use ostrel_edge_grpc::gateway::session::use_cases::{ResponderUseCases, Session};
+use ostrel_edge_grpc::gateway::session::use_cases::{
+    DeclareInvocationTypes, ResponderUseCases, Session,
+};
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
 
 /// The parts of a node the call use cases read, which live as long as the process.
@@ -85,6 +87,13 @@ const SESSION_PREFIX: &str = "s_";
 fn session_id() -> SessionId {
     SessionId::try_from(format!("{SESSION_PREFIX}{}", uuid::Uuid::now_v7()))
         .expect("a session id built from a prefix and a uuid is not empty")
+}
+
+/// The types of an op's messages, as the node's registry holds them.
+fn declaring_types(sessions: &'static ResponderSessions<'static>) -> DeclareInvocationTypes {
+    Arc::new(move |op, revision| {
+        Box::pin(async move { sessions.invocation_types(&op, revision).await })
+    })
 }
 
 /// Binds every responder use case to the node's Sessions.
@@ -177,9 +186,7 @@ pub fn responder_use_cases(
                 (session, claimed)
             })
         }),
-        types: Arc::new(move |op, revision| {
-            Box::pin(async move { sessions.invocation_types(&op, revision).await })
-        }),
+        types: declaring_types(sessions),
         complete: Arc::new(move |mut session: Session, attempt, reported| {
             Box::pin(async move {
                 let completed = sessions
