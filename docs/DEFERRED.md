@@ -32,13 +32,13 @@ Cheap now and breaking afterwards, because each changes a public type that users
 | A quota keyed by `user.subject` | No call carries a user until user auth exists, so no end-to-end or core test can show a positive key from a user; the core pins that a call with no user is rejected when a quota is keyed by `user.subject`, because the key cannot be computed (`a_key_that_reads_the_subject_of_a_user_nobody_identified_rejects_the_call`). The scenario that two users of one client are counted apart is written with the user tokens. |
 | Listener limits | `max_connections`, `max_concurrent_streams_per_connection` and `keepalive` of a listener are parsed and validated, and nothing applies them: a node serves every connection it is offered and sends no HTTP/2 ping. |
 
-## The HTTP edge
+## M5: the HTTP edge
 
 | Item | What is missing, and why it waits |
 |---|---|
 | The public HTTP+SSE listener | `ostrel-edge-http` is an empty crate, so port 7710 serves nothing and the SSE half of the drain of [§6.5](spec/06-deployment-runtime.md) has nothing to act on. A listener of kind `http` is refused at startup rather than half served. |
 
-## M5: control plane and security
+## Control plane and security
 
 | Item | What is missing, and why it waits |
 |---|---|
@@ -81,7 +81,7 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 
 | Item | What is unsettled |
 |---|---|
-| Largest message | 32 MiB is a crate constant because `listeners[]` has no field for it. |
+| Largest message | 32 MiB is a crate constant because `listeners[]` has no field for it. M5 adds the key. |
 | Token endpoint rate limits | They have no config key, so an operator cannot tune them. |
 | `control.ui.enabled` | It defaults to `true`, which makes `control.public_url` required, in a release that serves no UI. Every fixture has to turn it off. |
 | `ContentHash` in the SDK | `ostrel-sdk` does not re-export it, so a generated stub leaves `CallHeader.descriptor_hash` unset rather than make every user depend on `ostrel-proto` for one log field. |
