@@ -113,6 +113,61 @@ async fn an_invocation_carries_the_request_and_response_types_of_its_contract() 
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn two_registrations_with_one_reg_ref_are_each_registered_and_answered_with_that_reg_ref()
+-> Test {
+    let cluster = cluster_serving_contracts(1).await?;
+    let (mut session, _welcome) = open_with_welcome(&cluster.raw_client(0).await?).await?;
+    let mut answered = Vec::new();
+    for _registration in 0..2 {
+        match register(&mut session, billing_registration("same", "shared")).await? {
+            Answer::Registered(registered) => answered.push(registered),
+            Answer::Refused(refused) => {
+                return Err(format!("the registration was refused: {refused:?}").into());
+            }
+        }
+    }
+    let (first, second) = (&answered[0], &answered[1]);
+    assert_eq!(
+        (first.reg_ref.as_str(), second.reg_ref.as_str()),
+        ("same", "same"),
+        "each answer carries the reference of the frame it answers"
+    );
+    assert_ne!(
+        first.reg_id, second.reg_id,
+        "each is a registration of its own"
+    );
+
+    grant_credits(&mut session, &first.reg_id, 1).await?;
+    grant_credits(&mut session, &second.reg_id, 1).await?;
+    heartbeat_acked(&mut session).await?;
+    cluster.until_credits_advertised(Invoices::ISSUE, 2).await?;
+    let caller = cluster.client(0).await?;
+    let one = accepted(&caller, issue_call("one", LONG_CALL)?).await?;
+    let two = accepted(&caller, issue_call("two", LONG_CALL)?).await?;
+    let mut named = Vec::new();
+    for _call in 0..2 {
+        let invocation = invocation_of(&mut session).await?;
+        named.push(invocation.reg_id.clone());
+        let attempt = invocation
+            .r#ref
+            .ok_or("the invocation has no attempt reference")?;
+        session.send(result_frame(&attempt, "issued")).await?;
+    }
+    named.sort_unstable();
+    let mut expected = vec![first.reg_id.clone(), second.reg_id.clone()];
+    expected.sort_unstable();
+    assert_eq!(named, expected, "each registration claimed one invocation");
+    for handle in [one, two] {
+        let completion = bounded("the call ending", GRACE, handle.result()).await?;
+        assert!(
+            matches!(completion, Completion::Response(_)),
+            "{completion:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A Session whose `Hello` lists `capabilities`, registered for the billing op with room for two invocations
 /// and one credit advertised, and the call it will be given queued for it. The caller sends nothing more.
 struct Queued {

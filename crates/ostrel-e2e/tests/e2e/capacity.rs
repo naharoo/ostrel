@@ -107,8 +107,9 @@ async fn call_of(
 }
 
 async fn invocation(session: &mut Session) -> Result<AttemptRef, Box<dyn Error>> {
-    let session_server_frame::Frame::Invocation(invocation) = next_frame(session).await? else {
-        return Err("the session was given no invocation".into());
+    let frame = next_frame(session).await?;
+    let session_server_frame::Frame::Invocation(invocation) = frame else {
+        return Err(format!("the session was given {frame:?}, not an invocation").into());
     };
     invocation
         .r#ref
@@ -380,6 +381,54 @@ async fn a_group_limit_of_one_runs_the_second_call_only_once_the_first_has_ended
         given_while_the_first_runs,
         Vec::new(),
         "a group at its limit gives its second responder nothing, though it has a credit and asked"
+    );
+    assert_eq!(
+        invoice_of(bounded("the first result", GRACE, running.result()).await?)?,
+        "INV-running"
+    );
+    assert_eq!(
+        invoice_of(bounded("the second result", GRACE, waiting.result()).await?)?,
+        "INV-waiting"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_limit_of_one_holds_for_two_registrations_of_one_session_in_that_group() -> Test {
+    let cluster = cluster_of(capacity(Some(1))?).await?;
+    let mut session = open(&cluster.raw_client(0).await?).await?;
+    let mut registered = Vec::new();
+    for reg_ref in ["one", "two"] {
+        let Answer::Registered(answer) =
+            register(&mut session, billing_registration(reg_ref, "raw")).await?
+        else {
+            return Err("the registration was refused".into());
+        };
+        registered.push(answer.reg_id);
+    }
+    let caller = cluster.client(0).await?;
+    grant_credits(&mut session, &registered[0], 1).await?;
+    let running = accepted(&caller, issue_call("running", LONGEST_CALL)?).await?;
+    let held = invocation(&mut session).await?;
+    let (waiting, _call_id) = call_of(&cluster, &caller, "waiting").await?;
+
+    grant_credits(&mut session, &registered[1], 1).await?;
+    let given_while_the_first_runs = heartbeat_acked(&mut session).await?;
+    session.send(result_frame(&held, "INV-running")).await?;
+    let acknowledged = next_frame(&mut session).await?;
+    let given_after = invocation(&mut session).await?;
+    session
+        .send(result_frame(&given_after, "INV-waiting"))
+        .await?;
+
+    assert!(
+        matches!(acknowledged, session_server_frame::Frame::ResultAck(_)),
+        "{acknowledged:?}"
+    );
+    assert_eq!(
+        given_while_the_first_runs,
+        Vec::new(),
+        "the limit is the group's: the second registration of the Session has a credit and gets nothing while the first runs"
     );
     assert_eq!(
         invoice_of(bounded("the first result", GRACE, running.result()).await?)?,
