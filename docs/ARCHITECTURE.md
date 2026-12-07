@@ -65,7 +65,7 @@ These three ports are the only abstraction seams. A test that must replace I/O p
 | [§27](spec/27-payload-encryption.md) Payload encryption | `ostrel-crypto`; applied by `ostrel-core` before data reaches the Backend |
 | [§28](spec/28-observability.md) Observability | `ostrel` (the JSON logger, the Metered Backend that measures every Backend call and the end of every attempt and call, the `/metrics` route); `ostrel-core` (the metrics and their one spelling, `measure_end`, the call context of a log line); the edge and the reapers log inside the call's span |
 | [§29](spec/29-control-plane.md) Control plane | `ostrel-control`; `ostrel ctl` CLI in `ostrel` |
-| [§30](spec/30-sdks-codegen.md) SDKs & codegen | `ostrel-sdk`, `ostrel-codegen`, `sdks/*` (from the polyglot SDK milestone) |
+| [§30](spec/30-sdks-codegen.md) SDKs & codegen | `ostrel-sdk`, `ostrel-codegen`, `sdks/*` (from M8) |
 | [Appendix E](spec/e-state-machines.md) state machines | `ostrel-core` (decisions); backends (atomic transitions) |
 | [Appendix F](spec/f-conformance-catalogue.md) conformance catalogue | `ostrel-backend` (`conformance` module) |
 
