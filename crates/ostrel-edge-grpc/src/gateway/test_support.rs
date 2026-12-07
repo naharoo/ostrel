@@ -434,6 +434,7 @@ struct Programmed {
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
+    claim_gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
@@ -654,6 +655,13 @@ impl FakeNode {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         self.programmed().watch_gate = Some(Arc::clone(&gate));
         WatchGate(gate)
+    }
+
+    /// Every claim is held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_claims(&self) -> ClaimGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().claim_gate = Some(Arc::clone(&gate));
+        ClaimGate(gate)
     }
 
     /// Where the node's listener publishes the cancels of its attempts.
@@ -917,6 +925,10 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().claimed.push(reg_id);
+                let gate = node.programmed().claim_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
                 let answer = node
                     .programmed()
                     .claims
@@ -1331,6 +1343,15 @@ pub(crate) fn capturing_logs() -> (Logs, tracing::subscriber::DefaultGuard) {
 pub(crate) struct WatchGate(Arc<tokio::sync::Semaphore>);
 
 impl WatchGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the claims a test held open, one at a time.
+pub(crate) struct ClaimGate(Arc<tokio::sync::Semaphore>);
+
+impl ClaimGate {
     pub(crate) fn open_one(&self) {
         self.0.add_permits(1);
     }
