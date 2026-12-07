@@ -237,3 +237,72 @@ fn a_read_before_the_last_send_holds_for_one_window_at_most() {
         "a clock that moved back never holds a report longer than a window"
     );
 }
+
+#[test]
+fn reads_dated_before_the_last_send_hold_one_window_from_the_first_of_them_and_then_send() {
+    let mut feed = feed_that_sent(report(Some(10), "a"), 100 * SECOND);
+
+    assert_eq!(
+        feed.offer(Some(&read(report(Some(11), "a"), 50 * SECOND))),
+        Offer::Hold {
+            opens_in: PROGRESS_WINDOW
+        }
+    );
+    assert_eq!(
+        feed.offer(Some(&read(report(Some(12), "a"), 50 * SECOND + 500_000))),
+        Offer::Hold {
+            opens_in: Duration::from_millis(500)
+        },
+        "the window runs from the read that found time gone back"
+    );
+    assert_eq!(
+        feed.offer(Some(&read(report(Some(13), "a"), 51 * SECOND))),
+        Offer::Send(report(Some(13), "a")),
+        "a window after it the report is sent, not held until time catches up with the last send"
+    );
+}
+
+#[test]
+fn time_that_goes_back_twice_starts_the_window_again_from_the_earlier_read() {
+    let mut feed = feed_that_sent(report(Some(10), "a"), 100 * SECOND);
+
+    assert_eq!(
+        feed.offer(Some(&read(report(Some(11), "a"), 50 * SECOND))),
+        Offer::Hold {
+            opens_in: PROGRESS_WINDOW
+        }
+    );
+    assert_eq!(
+        feed.offer(Some(&read(report(Some(12), "a"), 40 * SECOND))),
+        Offer::Hold {
+            opens_in: PROGRESS_WINDOW
+        },
+        "a read earlier still is the start of the window"
+    );
+    assert_eq!(
+        feed.offer(Some(&read(report(Some(13), "a"), 40 * SECOND + 999_999))),
+        Offer::Hold {
+            opens_in: Duration::from_micros(1)
+        }
+    );
+    assert_eq!(
+        feed.offer(Some(&read(report(Some(14), "a"), 41 * SECOND))),
+        Offer::Send(report(Some(14), "a"))
+    );
+}
+
+#[test]
+fn a_read_of_the_report_last_sent_at_an_earlier_time_neither_sends_nor_moves_the_window() {
+    let mut feed = feed_that_sent(report(Some(10), "a"), 100 * SECOND);
+
+    assert_eq!(
+        feed.offer(Some(&read(report(Some(10), "a"), 50 * SECOND))),
+        Offer::Nothing
+    );
+    assert_eq!(
+        feed.offer(Some(&read(report(Some(11), "a"), 100 * SECOND + 250_000))),
+        Offer::Hold {
+            opens_in: Duration::from_millis(750)
+        }
+    );
+}
