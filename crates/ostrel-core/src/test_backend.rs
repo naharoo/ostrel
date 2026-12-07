@@ -128,6 +128,9 @@ pub(crate) enum FakeCall {
     Result {
         call_id: CallId,
     },
+    BranchResults {
+        call_id: CallId,
+    },
     ClaimExpired {
         kind: ExpiryKind,
         batch: u32,
