@@ -14,6 +14,19 @@ use ostrel_backend::ManualClock;
 use ostrel_proto::identifiers::Ts;
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
+use tracing::instrument::WithSubscriber as _;
+
+#[path = "common/captured.rs"]
+mod captured;
+#[path = "common/ports.rs"]
+mod ports;
+
+use captured::Captured;
+
+/// A logger that writes the lines of a node to `logs`.
+fn logger_of(logs: &Captured) -> impl tracing::Subscriber + Send + Sync + 'static {
+    ostrel::telemetry::json_subscriber(tracing_subscriber::filter::LevelFilter::INFO, logs.clone())
+}
 
 type Ok = Result<(), Box<dyn Error>>;
 
@@ -214,16 +227,30 @@ async fn an_embedded_node_whose_shutdown_was_asked_for_before_it_started_ends_wi
     Ok(())
 }
 
+/// The most checks a start is expected to make: a start that is not ready by then is a defect of the sweep.
+const MOST_CHECKS: u32 = 64;
+
+const STOPPED: &str = "this node was stopped while it started";
+const GAVE_UP: &str = "this node gave its lease up";
+
+fn count_of(lines: &[serde_json::Value], msg: &str) -> usize {
+    lines.iter().filter(|line| line["msg"] == msg).count()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_embedded_node_stops_at_the_next_step_of_its_start_wherever_the_shutdown_is_asked_for()
 -> Ok {
-    for nth in 1..=4 {
+    let mut gave_up_before = 0;
+    let mut stops = 0;
+    for nth in 1..=MOST_CHECKS {
         let settings = DevSettings::built_in().on_free_ports();
         let (embedding, bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));
+        let logs = Captured::default();
 
         let ended = tokio::time::timeout(
             PATIENCE,
-            Box::pin(dev_embedded(&settings, embedding, asked_at_poll(nth))),
+            Box::pin(dev_embedded(&settings, embedding, asked_at_poll(nth)))
+                .with_subscriber(logger_of(&logs)),
         )
         .await
         .map_err(|_stalled| format!("a node asked to stop at poll {nth} kept starting"))?;
@@ -233,10 +260,44 @@ async fn an_embedded_node_stops_at_the_next_step_of_its_start_wherever_the_shutd
             Ok(()),
             "poll {nth}"
         );
-        assert!(
-            bound.await.is_err(),
-            "a node asked to stop at poll {nth} became ready"
+        let lines = logs.lines();
+        let ready = bound.await.is_ok();
+        let gave_up = count_of(&lines, GAVE_UP);
+        if ready {
+            assert_eq!(
+                gave_up, 0,
+                "a node that ran left its lease to its drain, asked at poll {nth}"
+            );
+            assert!(stops > 0, "the node was ready at the first poll");
+            return Ok(());
+        }
+        stops += 1;
+        logs.until_logged(STOPPED).await?;
+        let stopped_at = lines
+            .iter()
+            .position(|line| line["msg"] == STOPPED)
+            .ok_or("the stop was not logged")?;
+        assert_eq!(count_of(&lines, STOPPED), 1, "poll {nth}");
+        assert_eq!(
+            lines
+                .iter()
+                .enumerate()
+                .filter(|(at, line)| *at > stopped_at && line["msg"] == "this node bound a port")
+                .count(),
+            0,
+            "a port was bound after the node stopped, asked at poll {nth}"
         );
+        assert!(
+            gave_up <= 1 && gave_up >= gave_up_before,
+            "{gave_up} leases given up at poll {nth}, after {gave_up_before} at the one before"
+        );
+        if logs.port("ops").is_some() {
+            assert_eq!(
+                gave_up, 1,
+                "the node bound a port, so it had its lease, and gave it back at poll {nth}"
+            );
+        }
+        gave_up_before = gave_up;
     }
-    Ok(())
+    Err(format!("no start was ready within {MOST_CHECKS} checks").into())
 }
