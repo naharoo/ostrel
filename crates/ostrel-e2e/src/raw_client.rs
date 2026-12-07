@@ -282,6 +282,18 @@ pub fn hello() -> SessionClientFrame {
     }
 }
 
+/// The `Hello` of [`hello`] listing exactly `capabilities`.
+pub fn hello_listing(capabilities: &[&str]) -> SessionClientFrame {
+    let mut opening = hello();
+    if let Some(session_client_frame::Frame::Hello(hello)) = &mut opening.frame {
+        hello.capabilities = capabilities
+            .iter()
+            .map(|capability| (*capability).to_owned())
+            .collect();
+    }
+    opening
+}
+
 /// A header for a call of `op` with `payload`, whose deadline is generous and which sets nothing else.
 pub fn call_header(op: &str, payload: Vec<u8>) -> CallHeader {
     CallHeader {

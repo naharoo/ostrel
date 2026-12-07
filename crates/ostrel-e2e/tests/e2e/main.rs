@@ -44,6 +44,7 @@ mod retries;
 mod stop_grace;
 
 mod session;
+mod session_wire;
 mod shipping;
 mod support;
 mod targeting;
