@@ -124,6 +124,17 @@ impl<'a> Cancellations<'a> {
             .map_err(CallRefused::Backend)
     }
 
+    /// A cancel by call id of a party on `listener`.
+    pub async fn cancel_on(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        reason: &CancelReason,
+        _listener: &ListenerConfig,
+    ) -> Result<CancelResult, CallRefused> {
+        self.cancel(party, call_id, reason).await
+    }
+
     /// Requests on `party`'s behalf that the call its dedup scope holds under `key` for `op` stop. The scope is
     /// computed from the party, never named by it, so a party can only reach the keys of its own scope; a call
     /// is cancelled only when the op's cancel rule lets the party cancel it, exactly as by call id.

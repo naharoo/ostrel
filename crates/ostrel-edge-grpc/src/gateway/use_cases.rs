@@ -20,8 +20,16 @@ type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 pub type Admit =
     Arc<dyn Fn(AdmissionRequest) -> Answer<Result<AdmittedCall, AdmissionError>> + Send + Sync>;
+/// An attach of a party on a listener, which only shows it the calls of the ops that listener exposes.
 pub type AttachToCall = Arc<
-    dyn Fn(Caller, CallId, Option<Duration>) -> Answer<Result<Attached, CallRefused>> + Send + Sync,
+    dyn Fn(
+            Caller,
+            CallId,
+            Option<Duration>,
+            ListenerConfig,
+        ) -> Answer<Result<Attached, CallRefused>>
+        + Send
+        + Sync,
 >;
 /// A watch of the call a party waits on, opened before its first read.
 pub type WatchCall = Arc<dyn Fn(CallId) -> Answer<CallWatch> + Send + Sync>;
@@ -33,10 +41,26 @@ pub type ReadEndedBranches = Arc<
         + Send
         + Sync,
 >;
-pub type LookUpCall =
-    Arc<dyn Fn(Caller, CallId) -> Answer<Result<CallLookup, CallRefused>> + Send + Sync>;
+/// Where a call stands for a party on a listener, which only shows it the calls of the ops that listener
+/// exposes.
+pub type LookUpCall = Arc<
+    dyn Fn(Caller, CallId, ListenerConfig) -> Answer<Result<CallLookup, CallRefused>> + Send + Sync,
+>;
+/// A cancel the call's own stream sends: the stream was opened through its listener's check.
 pub type RequestCancel = Arc<
     dyn Fn(Caller, CallId, CancelReason) -> Answer<Result<CancelResult, CallRefused>> + Send + Sync,
+>;
+/// A standalone cancel by call id of a party on a listener, which only reaches the calls of the ops that
+/// listener exposes.
+pub type RequestCancelOnListener = Arc<
+    dyn Fn(
+            Caller,
+            CallId,
+            CancelReason,
+            ListenerConfig,
+        ) -> Answer<Result<CancelResult, CallRefused>>
+        + Send
+        + Sync,
 >;
 /// A cancel of the call a party's own dedup scope holds under a key, for an op.
 pub type RequestCancelByKey = Arc<
@@ -63,5 +87,6 @@ pub struct CallUseCases {
     pub ended_branches: ReadEndedBranches,
     pub look_up: LookUpCall,
     pub cancel: RequestCancel,
+    pub cancel_on: RequestCancelOnListener,
     pub cancel_by_key: RequestCancelByKey,
 }

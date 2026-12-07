@@ -22,7 +22,7 @@ use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
 use crate::test_support::{
     CREATE, CallFixture, CallSettings, LOCAL_START_MICROS, authz_defaults, caller, calling_client,
-    cel_compiler, local_clock, op,
+    cel_compiler, listener, local_clock, op,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -109,7 +109,12 @@ async fn the_caller_of_an_admitted_call_waits_until_the_calls_own_deadline() {
 
     let attached = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect("the call takes an attachment");
 
@@ -131,6 +136,7 @@ async fn a_re_attach_that_asks_for_less_time_keeps_its_own_deadline() {
             &calling_client(),
             node.call_id(),
             Some(Duration::from_secs(5)),
+            &listener("internal"),
         )
         .await
         .expect("the call takes an attachment");
@@ -156,6 +162,7 @@ async fn a_re_attach_that_asks_for_more_time_than_the_op_allows_is_tightened() {
             &calling_client(),
             node.call_id(),
             Some(Duration::from_secs(300)),
+            &listener("internal"),
         )
         .await
         .expect("the call takes an attachment");
@@ -176,7 +183,12 @@ async fn an_attachment_whose_timeout_is_zero_is_refused() {
 
     let refused = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), Some(Duration::ZERO))
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            Some(Duration::ZERO),
+            &listener("internal"),
+        )
         .await
         .expect_err("no party waits no time at all");
 
@@ -196,7 +208,7 @@ async fn attaching_to_a_call_no_backend_holds_a_record_of_is_not_found() {
 
     let refused = node
         .attachments()
-        .attach(&calling_client(), gone, None)
+        .attach(&calling_client(), gone, None, &listener("internal"))
         .await
         .expect_err("there is nothing to wait on");
 
@@ -226,7 +238,12 @@ async fn attaching_to_a_finished_call_delivers_its_outcome_and_response() {
 
     let attached = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect("the finished call answers at once");
 
@@ -269,7 +286,7 @@ async fn a_client_of_the_scope_of_a_call_reads_the_result_another_client_made_it
 
     let attached = node
         .attachments()
-        .attach(&colleague, node.call_id(), None)
+        .attach(&colleague, node.call_id(), None, &listener("internal"))
         .await
         .expect("a client of the same scope may attach");
 
@@ -302,7 +319,12 @@ async fn attaching_to_a_finished_call_that_keeps_no_result_reports_result_expire
 
     let refused = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect_err("the result the attachment came for is gone");
 
@@ -354,7 +376,7 @@ async fn a_lookup_of_a_broadcast_in_progress_reports_its_state_with_nothing_deci
 
     let found = node
         .attachments()
-        .look_up(&calling_client(), node.call_id())
+        .look_up(&calling_client(), node.call_id(), &listener("internal"))
         .await
         .expect("a Broadcast is looked up like a unicast call");
 
@@ -400,7 +422,7 @@ async fn a_lookup_reports_the_state_of_a_call_in_progress() {
 
     let found = node
         .attachments()
-        .look_up(&calling_client(), node.call_id())
+        .look_up(&calling_client(), node.call_id(), &listener("internal"))
         .await
         .expect("the call can be waited on");
 
@@ -427,7 +449,12 @@ async fn detaching_from_a_call_changes_nothing_about_it() {
     let state = node.fixture.backend.state_of(&node.call_id());
     let attached = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect("the call takes an attachment");
     node.fixture.backend.take_calls();
@@ -1056,7 +1083,12 @@ async fn an_attachment_cannot_be_made_while_backend_time_is_out_of_range() {
 
     let refused = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect_err("a node that cannot read Backend time gives no deadline");
 
@@ -1074,7 +1106,12 @@ async fn the_client_that_made_the_call_may_attach_to_it() {
 
     let attached = node
         .attachments()
-        .attach(&calling_client(), node.call_id(), None)
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect("the client that made the call may wait on it");
 
@@ -1088,12 +1125,17 @@ async fn attaching_to_a_call_the_rules_refuse_is_the_answer_an_unknown_call_gets
 
     let refused = node
         .attachments()
-        .attach(&caller("billing-app", ""), node.call_id(), None)
+        .attach(
+            &caller("billing-app", ""),
+            node.call_id(),
+            None,
+            &listener("internal"),
+        )
         .await
         .expect_err("a party the rules refuse waits on nothing");
     let absent = node
         .attachments()
-        .attach(&calling_client(), unknown, None)
+        .attach(&calling_client(), unknown, None, &listener("internal"))
         .await
         .expect_err("there is nothing to wait on");
 
@@ -1122,7 +1164,11 @@ async fn looking_up_a_call_the_rules_refuse_is_the_answer_an_unknown_call_gets()
 
     let refused = node
         .attachments()
-        .look_up(&caller("billing-app", ""), node.call_id())
+        .look_up(
+            &caller("billing-app", ""),
+            node.call_id(),
+            &listener("internal"),
+        )
         .await
         .expect_err("a party the rules refuse sees nothing");
 
@@ -1140,7 +1186,7 @@ async fn an_anonymous_party_may_not_attach_to_a_call() {
 
     let refused = node
         .attachments()
-        .attach(&caller("", ""), node.call_id(), None)
+        .attach(&caller("", ""), node.call_id(), None, &listener("internal"))
         .await
         .expect_err("an anonymous party waits on nothing");
 
@@ -1169,7 +1215,7 @@ async fn a_lookup_of_a_finished_call_delivers_the_response_it_kept() {
 
     let found = node
         .attachments()
-        .look_up(&calling_client(), node.call_id())
+        .look_up(&calling_client(), node.call_id(), &listener("internal"))
         .await
         .expect("the client that made the call may see it");
 

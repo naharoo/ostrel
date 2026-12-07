@@ -109,7 +109,14 @@ async fn wait(
     frames: ClientFrames<AttachClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
-    match (service.calls.attach)(party.clone(), call_id, timeout).await {
+    match (service.calls.attach)(
+        party.clone(),
+        call_id,
+        timeout,
+        service.authentication.listener().clone(),
+    )
+    .await
+    {
         Ok(Attached::Finished(finished)) => {
             sink.end_with(finished_frame(finished)).await;
         }

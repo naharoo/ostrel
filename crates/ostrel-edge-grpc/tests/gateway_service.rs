@@ -204,7 +204,7 @@ impl Node {
                     let answer = admit.clone();
                     Box::pin(async move { answer.unwrap_or(Err(AdmissionError::Unavailable)) })
                 }),
-                attach: Arc::new(|_party, call_id, _timeout| {
+                attach: Arc::new(|_party, call_id, _timeout, _listener| {
                     Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
                 }),
                 watch: Arc::new(|call_id| {
@@ -222,11 +222,14 @@ impl Node {
                     })
                 }),
                 ended_branches: Arc::new(|_attachment, _given| Box::pin(async { Ok(Vec::new()) })),
-                look_up: Arc::new(move |_party, call_id| {
+                look_up: Arc::new(move |_party, call_id, _listener| {
                     let answer = look_up.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
                 cancel: Arc::new(|_party, _call_id, _reason| {
+                    Box::pin(async move { Ok(CancelResult::NotFound) })
+                }),
+                cancel_on: Arc::new(|_party, _call_id, _reason, _listener| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
                 cancel_by_key: Arc::new(|_party, _op, _key, _reason, _listener| {

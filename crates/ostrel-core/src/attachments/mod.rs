@@ -14,7 +14,7 @@ mod waiting;
 use std::time::Duration;
 
 use ostrel_backend::Backend;
-use ostrel_config::HousekeepingConfig;
+use ostrel_config::{HousekeepingConfig, ListenerConfig};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
@@ -96,8 +96,9 @@ impl<'a> Attachments<'a> {
         party: &Caller,
         call_id: CallId,
         timeout: Option<Duration>,
+        listener: &ListenerConfig,
     ) -> Result<Attached, CallRefused> {
-        match self.look_up(party, call_id).await? {
+        match self.look_up(party, call_id, listener).await? {
             CallLookup::Finished { finished, .. } => Ok(Attached::Finished(finished)),
             CallLookup::InProgress { progress, .. } => {
                 let now = self.backend_now(call_id)?;
@@ -114,6 +115,7 @@ impl<'a> Attachments<'a> {
         &self,
         party: &Caller,
         call_id: CallId,
+        _listener: &ListenerConfig,
     ) -> Result<CallLookup, CallRefused> {
         let record = self
             .backend

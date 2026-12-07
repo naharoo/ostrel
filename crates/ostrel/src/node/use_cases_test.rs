@@ -51,6 +51,14 @@ control:
     enabled: false
 ";
 
+fn listener() -> ostrel_config::ListenerConfig {
+    config()
+        .listeners
+        .into_iter()
+        .next()
+        .expect("the fixture's config has a listener")
+}
+
 fn config() -> ClusterConfig {
     ClusterConfig::from_yaml(CONFIG).expect("the fixture's config parses")
 }
@@ -206,7 +214,7 @@ async fn looking_a_call_up_that_does_not_exist_answers_that_it_is_not_there() {
     let node = node().await;
     let call_id = CallId::generate();
 
-    let looked_up = (node.calls.look_up)(party(), call_id).await;
+    let looked_up = (node.calls.look_up)(party(), call_id, listener()).await;
 
     assert_eq!(looked_up, Err(CallRefused::NotFound { call_id }));
 }
@@ -216,7 +224,7 @@ async fn attaching_to_a_call_that_does_not_exist_answers_that_it_is_not_there() 
     let node = node().await;
     let call_id = CallId::generate();
 
-    let attached = (node.calls.attach)(party(), call_id, None).await;
+    let attached = (node.calls.attach)(party(), call_id, None, listener()).await;
 
     assert_eq!(attached, Err(CallRefused::NotFound { call_id }));
 }

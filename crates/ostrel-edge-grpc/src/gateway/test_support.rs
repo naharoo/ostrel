@@ -59,7 +59,7 @@ use crate::gateway::session::use_cases::{
     NameInstance, RebindAttempts, Register as RegisterUseCase, RenewRegistrations,
     RenewSessionToken, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
 };
-use crate::gateway::use_cases::{CallUseCases, WatchCall};
+use crate::gateway::use_cases::{CallUseCases, RequestCancelOnListener, WatchCall};
 use crate::oauth::test_support::{NOW, at, client_auth};
 
 /// The Client every fixture authenticates as.
@@ -422,6 +422,8 @@ pub(crate) struct Asked {
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
     pub(crate) cancelled_by_key: Vec<(Caller, String, OpId, String, CancelReason)>,
+    /// The listener each attach, look-up and standalone cancel by call id was asked for, in order.
+    pub(crate) listeners_of_named_calls: Vec<String>,
     pub(crate) authenticated: Vec<String>,
     pub(crate) named: Vec<BTreeMap<String, String>>,
     pub(crate) token_renewals: Vec<String>,
@@ -866,6 +868,23 @@ impl FakeNode {
         })
     }
 
+    fn cancelling_on_listener(&self) -> RequestCancelOnListener {
+        let node = self.clone();
+        Arc::new(move |party, call_id, reason, listener| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().listeners_of_named_calls.push(listener.name);
+                node.asked()
+                    .cancelled
+                    .push((party.client.id.clone(), call_id, reason));
+                node.programmed()
+                    .cancels
+                    .pop_front()
+                    .expect("the test programmed a cancel")
+            })
+        })
+    }
+
     fn use_cases(&self) -> CallUseCases {
         let admitting = self.clone();
         let attaching = self.clone();
@@ -887,9 +906,10 @@ impl FakeNode {
                         .expect("the test programmed an admission")
                 })
             }),
-            attach: Arc::new(move |party, call_id, timeout| {
+            attach: Arc::new(move |party, call_id, timeout, listener| {
                 let node = attaching.clone();
                 Box::pin(async move {
+                    node.asked().listeners_of_named_calls.push(listener.name);
                     node.asked()
                         .attached
                         .push((party.client.id.clone(), call_id, timeout));
@@ -919,9 +939,10 @@ impl FakeNode {
                         .unwrap_or_else(|| Ok(Vec::new()))
                 })
             }),
-            look_up: Arc::new(move |party, call_id| {
+            look_up: Arc::new(move |party, call_id, listener| {
                 let node = looking_up.clone();
                 Box::pin(async move {
+                    node.asked().listeners_of_named_calls.push(listener.name);
                     node.asked()
                         .looked_up
                         .push((party.client.id.clone(), call_id));
@@ -943,6 +964,7 @@ impl FakeNode {
                         .expect("the test programmed a cancel")
                 })
             }),
+            cancel_on: self.cancelling_on_listener(),
             cancel_by_key: Arc::new(move |party, op, key, reason, listener| {
                 let node = cancelling_by_key.clone();
                 Box::pin(async move {

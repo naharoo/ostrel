@@ -34,8 +34,12 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
     } = parts;
     CallUseCases {
         admit: Arc::new(move |request| Box::pin(admission.admit(request))),
-        attach: Arc::new(move |party, call_id, timeout| {
-            Box::pin(async move { attachments.attach(&party, call_id, timeout).await })
+        attach: Arc::new(move |party, call_id, timeout, listener| {
+            Box::pin(async move {
+                attachments
+                    .attach(&party, call_id, timeout, &listener)
+                    .await
+            })
         }),
         watch: Arc::new(move |call_id| Box::pin(async move { attachments.watch(call_id).await })),
         poll: Arc::new(move |attachment| {
@@ -44,11 +48,18 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         ended_branches: Arc::new(move |attachment, given| {
             Box::pin(async move { attachments.ended_branches(&attachment, &given).await })
         }),
-        look_up: Arc::new(move |party, call_id| {
-            Box::pin(async move { attachments.look_up(&party, call_id).await })
+        look_up: Arc::new(move |party, call_id, listener| {
+            Box::pin(async move { attachments.look_up(&party, call_id, &listener).await })
         }),
         cancel: Arc::new(move |party, call_id, reason| {
             Box::pin(async move { cancellations.cancel(&party, call_id, &reason).await })
+        }),
+        cancel_on: Arc::new(move |party, call_id, reason, listener| {
+            Box::pin(async move {
+                cancellations
+                    .cancel_on(&party, call_id, &reason, &listener)
+                    .await
+            })
         }),
         cancel_by_key: Arc::new(move |party, op, key, reason, listener| {
             Box::pin(async move {

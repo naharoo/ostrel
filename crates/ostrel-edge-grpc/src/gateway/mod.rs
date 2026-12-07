@@ -102,10 +102,13 @@ impl GatewayService {
         call_id: CallId,
         reason: CancelReason,
     ) -> Result<CallStatus, Status> {
-        match (self.calls.cancel)(party.clone(), call_id, reason).await {
-            Ok(CancelResult::Stopping { .. } | CancelResult::Finished { .. }) => {
-                call_status(call_id, (self.calls.look_up)(party, call_id).await, true)
-            }
+        let listener = self.authentication.listener().clone();
+        match (self.calls.cancel_on)(party.clone(), call_id, reason, listener.clone()).await {
+            Ok(CancelResult::Stopping { .. } | CancelResult::Finished { .. }) => call_status(
+                call_id,
+                (self.calls.look_up)(party, call_id, listener).await,
+                true,
+            ),
             Ok(CancelResult::NotFound) => {
                 call_status(call_id, Err(CallRefused::NotFound { call_id }), true)
             }
@@ -237,7 +240,8 @@ impl Gateway for GatewayService {
             .map_err(|rejection| rejection_status(&rejection))?;
         let party = self.party(&authenticated, &request.on_behalf_of)?;
         let call_id = parse_call_id(&request.call_id).map_err(|not_a_call| not_a_call.status())?;
-        let lookup = (self.calls.look_up)(party, call_id).await;
+        let lookup =
+            (self.calls.look_up)(party, call_id, self.authentication.listener().clone()).await;
         Ok(Response::new(call_status(
             call_id,
             lookup,

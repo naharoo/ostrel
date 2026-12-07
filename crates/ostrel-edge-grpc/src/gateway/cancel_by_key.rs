@@ -45,7 +45,10 @@ pub(super) async fn serve(
     .await;
     match answered {
         Ok(CancelResult::Stopping { call_id, .. } | CancelResult::Finished { call_id, .. }) => {
-            call_status(call_id, (service.calls.look_up)(party, call_id).await, true)
+            let looked_up =
+                (service.calls.look_up)(party, call_id, service.authentication.listener().clone())
+                    .await;
+            call_status(call_id, looked_up, true)
         }
         Ok(CancelResult::NotFound) => Err(Status::not_found(UNKNOWN_CALL)),
         Err(KeyCancelRefused::Backend(_)) => Err(Status::internal(INTERNAL_DETAIL)),
