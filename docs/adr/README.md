@@ -159,3 +159,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0135](0135-a-drain-is-answered-by-a-drained-frame-on-a-session-that-lists-drain_ack.md) | A Drain is answered by a Drained frame on a Session that lists drain_ack | Accepted |
 | [0136](0136-a-cancel-by-key-that-finds-no-call-means-no-call-holds-the-key-now.md) | A cancel by key that finds no call means no call holds the key now | Accepted |
 | [0137](0137-the-detail-codes-live-in-ostrel-proto-and-an-op-id-or-content-hash-literal-is-checked-at-build-time.md) | The detail codes live in ostrel-proto, and an op id or content hash literal is checked at build time | Accepted |
+| [0142](0142-a-cancel-by-key-is-served-to-a-caller-that-lists-cancel_by_key-and-its-refusals-are-the-statuses-of-a-cancel-by-call-id.md) | A cancel by key is served to a caller that lists cancel_by_key, and its refusals are the statuses of a cancel by call id | Accepted |

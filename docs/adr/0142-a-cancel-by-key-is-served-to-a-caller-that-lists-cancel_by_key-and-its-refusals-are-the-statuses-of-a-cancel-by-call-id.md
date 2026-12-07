@@ -1,0 +1,19 @@
+# 0142. A cancel by key is served to a caller that lists cancel_by_key, and its refusals are the statuses of a cancel by call id
+
+- Status: Accepted
+- Date: 2026-12-07
+
+## Context
+
+The core cancels by key ([ADR 0112](0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md)) and the wire declares the `KeySelector` ([ADR 0134](0134-the-wire-changes-of-the-reliability-milestone-are-made-once.md), [ADR 0136](0136-a-cancel-by-key-that-finds-no-call-means-no-call-holds-the-key-now.md)); the node answered every key selector `UNIMPLEMENTED`. [§30.9](../spec/30-sdks-codegen.md) says a feature is used only if both sides list it, and names `cancel_by_key`. The spec does not say what a caller that does not list it gets, nor the status of each refusal of the core.
+
+## Decision
+
+- A caller lists its capabilities in the `ostrel-capabilities` metadata of the RPC. A cancel with a key selector from a caller that does not list `cancel_by_key` is answered `UNIMPLEMENTED`, as it was before the node served it, and the core is not asked. A call-id selector needs no capability.
+- A key selector whose `op` is not an op id (an empty one included) is `INVALID_ARGUMENT` naming why, before the core is asked. An empty or illegal key is the core's to refuse (`INVALID_ARGUMENT`).
+- The answer of the core maps as a cancel by call id does: a call cancelled or finished answers the `CallStatus` of that call read by its call id for the party that asked; no call holding the key, or one the cancel rule does not let the party cancel, is `NOT_FOUND` with the detail `unknown call`, so a key of another scope reveals nothing; a party with no dedup scope is `PERMISSION_DENIED`, an unknown op `NOT_FOUND` (`unknown op`), an unresolved scope `INVALID_ARGUMENT`, and a Backend failure `INTERNAL` without its cause.
+- `Accepted` of an `Attach` carries `attached: true` (the attachment joins a call by its id) and, like every `Accepted`, the node's `invoke_keepalive_interval` in `keepalive_interval`, the value its own keepalive uses.
+
+## Consequences
+
+An SDK that implements a cancel by key lists `cancel_by_key`; one that does not is told it is not served, never `NOT_FOUND`. A caller cannot tell a key of another scope from a key no call holds.
