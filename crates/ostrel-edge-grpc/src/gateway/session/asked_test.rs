@@ -150,7 +150,10 @@ fn a_heartbeat_that_still_carries_the_removed_regs_is_handled_as_one_without_the
     }
     .encode_to_vec();
     heartbeat.extend_from_slice(&[0x12, 0x07, 0x0a, 0x03, b'a', b'b', b'c', 0x10, 0x02]);
-    let mut frame = vec![0x2a, u8::try_from(heartbeat.len()).expect("a short heartbeat")];
+    let mut frame = vec![
+        0x2a,
+        u8::try_from(heartbeat.len()).expect("a short heartbeat"),
+    ];
     frame.extend_from_slice(&heartbeat);
 
     let received = SessionClientFrame::decode(frame.as_slice()).expect("regs is skipped");

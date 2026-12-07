@@ -136,7 +136,8 @@ fn content_hash_literal_accepts_exactly_sixty_four_lowercase_hex_digits() {
     assert_eq!(ContentHash::from(literal).as_str(), text);
 }
 
-const MUTATION_CHARACTERS: [char; 12] = ['/', '.', '0', '1', '9', 'A', 'z', '_', '-', ' ', 'é', ':'];
+const MUTATION_CHARACTERS: [char; 12] =
+    ['/', '.', '0', '1', '9', 'A', 'z', '_', '-', ' ', 'é', ':'];
 
 #[derive(Debug, Clone, Copy)]
 enum Mutation {
