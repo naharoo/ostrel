@@ -824,3 +824,143 @@ pub async fn f237_the_step_that_decides_a_broadcast_announces_the_call_once_whet
     .await?;
     Ok(())
 }
+
+/// Finishes the last branch of `fleet`, which decides the Broadcast, and answers the branches read at the
+/// decision and the ones the stored result keeps.
+async fn decided_by_the_last_branch<B: Backend>(
+    backend: &crate::conformance::FaultyBackend<B>,
+    fleet: &Fleet,
+    last: &str,
+) -> Result<(Vec<BranchResult>, Vec<BranchResult>), ConformanceError> {
+    let id = fleet.call_id();
+    fleet.finish(backend, last, ok_result("last")).await?;
+    let record = fleet.record(backend).await?;
+    let decided = record
+        .decided_outcome
+        .ok_or(ConformanceError::Setup {
+            what: "the last branch to end decides an ALL Broadcast",
+        })?
+        .branches;
+    assert_eq!(
+        record.state,
+        CallState::Completed,
+        "no branch is left to stop, so the decision completes the call"
+    );
+    assert_eq!(
+        read(backend, &id).await?,
+        Some(decided.clone()),
+        "after the decision the read is the decided snapshot"
+    );
+    let stored = backend
+        .result(&id)
+        .await?
+        .map(|stored| stored.branches)
+        .ok_or(ConformanceError::Setup {
+            what: "a completed Broadcast keeps its result",
+        })?;
+    Ok((decided, stored))
+}
+
+pub async fn f238_a_branch_read_before_the_decision_has_the_outcome_and_the_response_the_decision_and_the_stored_result_carry<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us", "ap"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu", "us", "ap"]).await?;
+    fleet.finish(backend, "eu", ok_result("e")).await?;
+    fleet.finish(backend, "us", app_error(false)).await?;
+    let failed = branch(&fleet.record(backend).await?, "us")?.outcome.clone();
+    let before = read(backend, &id).await?.unwrap_or_default();
+    assert_eq!(
+        before,
+        vec![
+            ended(id, "eu", "e"),
+            BranchResult {
+                group: "us".to_owned(),
+                outcome: failed,
+                payload: Vec::new(),
+            },
+        ],
+        "an OK with its response and a failure without one, both read before the decision"
+    );
+
+    let (decided, stored) = decided_by_the_last_branch(backend, &fleet, "ap").await?;
+    assert_eq!(
+        decided.get(..2),
+        Some(before.as_slice()),
+        "the decided snapshot carries the two branches as they were read"
+    );
+    assert_eq!(
+        decided.get(2),
+        Some(&ended(id, "ap", "last")),
+        "and the branch that decided, after them"
+    );
+    assert_eq!(decided.len(), 3);
+    assert_eq!(
+        stored, decided,
+        "the stored result carries the branches the decision fixed, response of each included"
+    );
+    f238_an_older_attempts_late_ok_that_won_the_branch(factory).await
+}
+
+async fn f238_an_older_attempts_late_ok_that_won_the_branch<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let retry_at = later(conformance_start(), 20 * SECOND);
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut call = broadcast_call(conformance_start());
+    if let Some(policy) = call.record.policy.as_mut() {
+        policy.attempt_timeout_ms = Some(10_000);
+    }
+    let fleet = start_call(&fixture, call, &["eu", "us", "ap"], CollectRule::All).await?;
+    let id = fleet.call_id();
+    fleet.claim_all(backend, &["eu", "us", "ap"]).await?;
+    fixture
+        .clock()
+        .set(later(conformance_start(), 10 * SECOND))?;
+    backend
+        .resolve(timed_out(
+            &fleet.attempt("eu", 1),
+            Next::StopAndRetryAt(retry_at),
+        ))
+        .await?;
+    fleet.finish(backend, "eu", ok_result("late")).await?;
+    fleet.finish(backend, "us", ok_result("u")).await?;
+    let before = read(backend, &id).await?.unwrap_or_default();
+    assert_eq!(
+        before
+            .iter()
+            .map(|result| {
+                let outcome = result.outcome.as_ref();
+                (
+                    result.group.as_str(),
+                    outcome.map(Outcome::code),
+                    outcome.map(|outcome| outcome.attempts),
+                    result.payload.as_slice(),
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            ("eu", Some(OutcomeCode::Ok), Some(1), b"late".as_slice()),
+            ("us", Some(OutcomeCode::Ok), Some(1), b"u".as_slice()),
+        ],
+        "the late OK of the older attempt won the branch before the decision"
+    );
+
+    let (decided, stored) = decided_by_the_last_branch(backend, &fleet, "ap").await?;
+    assert_eq!(
+        decided.get(..2),
+        Some(before.as_slice()),
+        "the decided snapshot carries the branch the late OK won as it was read"
+    );
+    assert_eq!(
+        stored, decided,
+        "and so does the stored result, with the response of the older attempt"
+    );
+    Ok(())
+}

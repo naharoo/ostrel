@@ -10,6 +10,7 @@ pub use self::branch_results::{
     f235_a_call_that_is_not_a_dispatched_broadcast_has_no_ended_branch_and_an_unknown_call_has_no_record,
     f236_a_response_over_the_cached_result_limit_is_read_whole_and_a_branch_end_announces_itself_on_the_call_channel,
     f237_the_step_that_decides_a_broadcast_announces_the_call_once_whether_or_not_a_branch_ended,
+    f238_a_branch_read_before_the_decision_has_the_outcome_and_the_response_the_decision_and_the_stored_result_carry,
 };
 
 use std::collections::{HashMap, HashSet};
