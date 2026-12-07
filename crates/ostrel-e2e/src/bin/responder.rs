@@ -68,6 +68,7 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
             Orders::CREATE,
             Orders::MOVE,
             Orders::RESERVE,
+            Orders::TRACK,
         ])
         .group(&args.group)
         .capacity(args.capacity)

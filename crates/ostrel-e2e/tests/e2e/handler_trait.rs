@@ -10,7 +10,7 @@ use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::wait::{GRACE, bounded};
-use ostrel_e2e::warehouse::Behaviour;
+use ostrel_e2e::warehouse::{Behaviour, REFUSAL_MESSAGE};
 use ostrel_proto::ostrel::gateway::v1::{
     CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode, cancel_request,
 };
@@ -27,7 +27,6 @@ use crate::support::{
 const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
 /// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
 const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
-const THE_STOCK_MESSAGE: &str = "the shelf is empty";
 const DECLARED_BY_CREATE: &str =
     "acme.orders.v1.InsufficientStock,acme.orders.v1.OrderAlreadyExists";
 
@@ -85,7 +84,7 @@ async fn a_declared_error_that_is_not_retryable_is_final_at_once_and_its_message
     };
     assert_eq!(error.type_name(), "acme.orders.v1.InsufficientStock");
     assert!(!error.is_retryable());
-    assert_eq!(error.message(), THE_STOCK_MESSAGE);
+    assert_eq!(error.message(), REFUSAL_MESSAGE);
     let status = recorded(&cluster, 2, call_id).await?;
     let ended = outcome_of(&status)?;
     assert_eq!(triple(ended), (WireCode::AppError, WireExecuted::Yes, ""));
@@ -137,7 +136,7 @@ async fn a_handler_reads_its_attempt_deadline_and_the_errors_its_op_declares() -
     let cluster = cluster_with(ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
-                attempt_timeout: Some(Duration::from_mins(2)),
+                attempt_timeout: Some(Duration::from_secs(20)),
                 ..ConfigOptions::default()
             },
             ..Extra::default()
@@ -196,6 +195,9 @@ async fn an_op_keyed_by_an_integer_field_accepts_key_zero_and_deduplicates_two_c
 
     assert!(first.is_ok(), "{first:?}");
     assert!(second.is_ok(), "{second:?}");
+    responder
+        .event("the one execution", "started sequence:0", GRACE)
+        .await?;
     assert_eq!(responder.count("started sequence:0"), 1);
     Ok(())
 }
