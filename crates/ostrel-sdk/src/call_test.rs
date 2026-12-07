@@ -299,3 +299,88 @@ fn a_cancel_reason_reads_back_the_text_it_was_parsed_from() -> Result<(), Cancel
     );
     Ok(())
 }
+
+#[test]
+fn a_call_that_names_no_key_sends_an_empty_one() {
+    assert_eq!(create().header().idempotency_key, "");
+}
+
+#[test]
+fn a_key_the_caller_names_is_the_key_of_the_header() {
+    let header = create().idempotency_key("order-17".to_owned()).header();
+
+    assert_eq!(header.idempotency_key, "order-17");
+}
+
+#[test]
+fn a_call_generates_a_version_four_uuid_for_a_key_the_caller_did_not_name() {
+    let header = create().generating_a_missing_key().header();
+
+    let key = Uuid::parse_str(&header.idempotency_key).expect("the generated key is a uuid");
+    assert_eq!(key.get_version_num(), 4);
+    assert_eq!(
+        header.idempotency_key,
+        key.as_hyphenated().to_string(),
+        "in its hyphenated form"
+    );
+}
+
+#[test]
+fn a_call_keeps_the_key_the_caller_named_instead_of_generating_one() {
+    let header = create()
+        .idempotency_key("order-17".to_owned())
+        .generating_a_missing_key()
+        .header();
+
+    assert_eq!(header.idempotency_key, "order-17");
+}
+
+#[test]
+fn a_key_the_caller_named_after_the_generation_replaces_the_generated_one() {
+    let header = create()
+        .generating_a_missing_key()
+        .idempotency_key("order-17".to_owned())
+        .header();
+
+    assert_eq!(header.idempotency_key, "order-17");
+}
+
+#[test]
+fn every_header_of_one_call_carries_the_key_generated_once_for_it() {
+    let call = create().generating_a_missing_key();
+
+    let first = call.clone().header().idempotency_key;
+    let second = call.header().idempotency_key;
+
+    assert_eq!(first, second);
+    assert_ne!(first, "");
+}
+
+#[test]
+fn two_calls_generate_two_keys() {
+    let first = create().generating_a_missing_key().header();
+    let second = create().generating_a_missing_key().header();
+
+    assert_ne!(first.idempotency_key, second.idempotency_key);
+}
+
+#[test]
+fn a_call_whose_caller_named_an_empty_key_says_so_and_one_that_named_none_does_not() {
+    assert!(create().idempotency_key(String::new()).names_an_empty_key());
+    assert!(!create().names_an_empty_key());
+    assert!(!create().generating_a_missing_key().names_an_empty_key());
+    assert!(
+        !create()
+            .idempotency_key("order-17".to_owned())
+            .names_an_empty_key()
+    );
+}
+
+#[test]
+fn a_call_whose_caller_named_an_empty_key_generates_none_for_it() {
+    let call = create()
+        .idempotency_key(String::new())
+        .generating_a_missing_key();
+
+    assert!(call.names_an_empty_key());
+}

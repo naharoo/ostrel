@@ -1186,3 +1186,45 @@ fn a_reserved_item_error_says_the_stub_already_uses_the_name() {
          already uses"
     );
 }
+
+const LEDGER_POST: &str = r"
+message M {}
+service Ledger {
+  rpc Post(M) returns (M) {
+    option (ostrel.op) = { delivery: AT_LEAST_ONCE idempotency: { key_header: true } };
+  }
+  rpc Note(M) returns (M) {
+    option (ostrel.op) = { idempotency: { key_header: true } };
+  }
+  rpc Peek(M) returns (M);
+}
+";
+
+fn call_of<'a>(stub: &'a str, name: &str, next: &str) -> &'a str {
+    stub.split(&format!("pub struct {name}"))
+        .nth(1)
+        .and_then(|rest| rest.split(next).next())
+        .expect("the stub declares the call")
+}
+
+#[test]
+fn a_call_of_an_at_least_once_op_that_takes_its_key_from_the_header_generates_one_unless_the_caller_names_it()
+ {
+    let stub = orders_stub(LEDGER_POST);
+
+    let post = call_of(&stub, "LedgerPostCall", "fn ledger_post_reply");
+    assert!(
+        post.contains("self.options.apply(call).generating_a_missing_key()"),
+        "the call of Post generates no key: {post}"
+    );
+}
+
+#[test]
+fn a_call_of_an_op_whose_key_is_optional_or_not_in_the_header_generates_no_key() {
+    let stub = orders_stub(LEDGER_POST);
+
+    let note = call_of(&stub, "LedgerNoteCall", "pub struct LedgerPeekCall");
+    let peek = call_of(&stub, "LedgerPeekCall", "fn ledger_peek_reply");
+    assert!(!note.contains("generating_a_missing_key"), "{note}");
+    assert!(!peek.contains("generating_a_missing_key"), "{peek}");
+}

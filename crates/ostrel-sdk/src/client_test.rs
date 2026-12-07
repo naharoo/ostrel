@@ -655,3 +655,45 @@ async fn a_client_whose_token_endpoint_cannot_be_reached_cannot_be_built() {
         "{error}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_caller_named_an_empty_key_is_refused_and_sends_nothing() {
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        responded(b"never"),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let failure = client
+        .start(create().idempotency_key(String::new()))
+        .await
+        .expect_err("a key that is empty is no key");
+
+    assert_eq!(failure.code(), OutcomeCode::Rejected);
+    assert_eq!(failure.executed(), Executed::No);
+    assert_eq!(
+        failure.interruption(),
+        Some(&Interruption::InvalidRequest {
+            detail: format!("the idempotency key of `{OP}` is empty")
+        })
+    );
+    assert_eq!(fake.headers().len(), 0, "no header was written");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_names_no_key_is_sent_with_none_and_a_generated_one_is_sent_as_it_is() {
+    let fake = FakeGateway::answering(vec![
+        Answer::Silent(vec![accepted(call_id(), at(DEADLINE))]),
+        Answer::Silent(vec![accepted(call_id(), at(DEADLINE))]),
+    ]);
+    let client = client(&fake, issuing());
+
+    let _plain = client.start(create()).await.expect("accepted");
+    let generated = create().generating_a_missing_key();
+    let key = generated.clone().header().idempotency_key;
+    let _keyed = client.start(generated).await.expect("accepted");
+
+    let headers = fake.headers();
+    assert_eq!(headers[0].idempotency_key, "");
+    assert_eq!(headers[1].idempotency_key, key);
+}
