@@ -199,6 +199,7 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
 
 const SERVES: &str = "this node serves a port";
 const BOUND: &str = "this node bound a port";
+const LISTENS: &str = "this node listens on a port";
 
 /// The `address` of each line of `lines` that says `msg`, in the order they were logged.
 fn addresses_of(lines: &[serde_json::Value], msg: &str) -> Vec<String> {
@@ -262,11 +263,17 @@ async fn a_node_binds_every_port_before_any_of_its_control_and_data_ports_serves
         .max()
         .ok_or("no port was bound")?;
     for address in &bound[1..] {
+        let listening_at = position_of(&lines, LISTENS, address)
+            .ok_or_else(|| format!("{address} was bound and never listened: {lines:?}"))?;
         let serving_at = position_of(&lines, SERVES, address)
             .ok_or_else(|| format!("{address} was bound and never served: {lines:?}"))?;
         assert!(
-            last_bound < serving_at,
-            "{address} served before every port was bound: {lines:?}"
+            last_bound < listening_at,
+            "{address} listened before every port was bound: {lines:?}"
+        );
+        assert!(
+            listening_at < serving_at,
+            "{address} served before it listened: {lines:?}"
         );
     }
     Ok(())

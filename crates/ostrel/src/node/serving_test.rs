@@ -43,6 +43,20 @@ async fn requested(connection: &mut TcpStream) -> String {
 }
 
 #[tokio::test]
+async fn a_port_that_is_bound_refuses_every_connection_until_it_listens() {
+    let taken = bound(&"127.0.0.1:0".parse().expect("an address"))
+        .await
+        .expect("a free port is taken");
+    let address = taken.local_addr().expect("the port has an address");
+
+    let refused = TcpStream::connect(address)
+        .await
+        .expect_err("a port that is bound and does not listen refuses");
+
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+}
+
+#[tokio::test]
 async fn an_address_taken_by_another_listener_is_a_bind_that_failed_naming_it() {
     let (_taken, address) = on_loopback().await;
     let host_port = address.to_string().parse().expect("an address");
