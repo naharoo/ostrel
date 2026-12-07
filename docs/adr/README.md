@@ -44,14 +44,14 @@ File names are `NNNN-kebab-case-title.md`.
 | [0016](0016-control-plane.md) | Control plane (L127–L128) | Accepted |
 | [0017](0017-observability.md) | Observability (L129–L130) | Accepted; amended by 0035 |
 | [0018](0018-payloads-at-rest.md) | Payloads at rest (L131–L136) | Accepted |
-| [0019](0019-milestones.md) | Milestones (L137–L138) | Accepted |
+| [0019](0019-milestones.md) | Milestones (L137–L138) | Accepted. Amended by [0133](0133-the-roadmap-after-m2-rescoped.md) |
 | [0020](0020-documentation-layout.md) | Documentation layout | Accepted |
 | [0021](0021-test-driven-development.md) | Test-driven development | Accepted |
 | [0022](0022-test-taxonomy-and-layout.md) | Test taxonomy and layout | Accepted |
 | [0023](0023-clean-architecture-crate-dependency-rule.md) | Clean Architecture crate dependency rule | Accepted; amended by 0056 |
 | [0024](0024-solid-and-dry.md) | SOLID and DRY | Accepted |
 | [0025](0025-comment-policy.md) | Comment policy | Accepted |
-| [0026](0026-workspace-build-and-toolchain.md) | Workspace, build and toolchain | Accepted |
+| [0026](0026-workspace-build-and-toolchain.md) | Workspace, build and toolchain | Accepted. Amended by [0133](0133-the-roadmap-after-m2-rescoped.md) |
 | [0027](0027-licensing-and-dependency-policy.md) | Licensing and dependency policy | Accepted |
 | [0028](0028-performance-targets.md) | Performance targets | Accepted |
 | [0029](0029-redis-cluster-and-multi-region.md) | Redis Cluster and multi-region | Accepted |
@@ -154,3 +154,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0130](0130-the-retries-a-broadcast-spent-finding-a-group-count-against-every-one-of-its-branches.md) | The retries a Broadcast spent finding a group count against every one of its branches | Accepted |
 | [0131](0131-a-node-moves-its-own-clock-before-the-time-its-scripts-hand-the-backend.md) | A node moves its own clock before the time its scripts hand the Backend | Accepted. Amends [0110](0110-an-advance-of-the-manual-clock-reaches-every-node-before-the-harness-returns.md) |
 | [0132](0132-under-an-injected-clock-a-script-runs-at-the-latest-time-any-script-of-its-prefix-was-given.md) | Under an injected clock a script runs at the latest time any script of its prefix was given | Accepted. Amends [0096](0096-the-end-to-end-harness-a-manual-clock-typed-config-and-the-frames-a-scenario-writes.md) |
+| [0133](0133-the-roadmap-after-m2-rescoped.md) | The roadmap after M2, rescoped | Accepted. Amends [0019](0019-milestones.md) and [0026](0026-workspace-build-and-toolchain.md) |

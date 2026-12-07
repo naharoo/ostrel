@@ -6,9 +6,10 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 |---|---|---|
 | M1 — Core loop (Rust only) | [M1.md](M1.md) | Delivered: every work package merged, acceptance criteria pass |
 | M2 — Reliability semantics | [M2.md](M2.md) | Approved, in progress |
-| M3 — Streaming & polyglot SDKs | decomposed when M2 is accepted | Not started |
+| M3 — Streaming (Rust only) | decomposed when M2 is accepted | Not started |
 | M4 — External edge & users | decomposed when M3 is accepted | Not started |
 | M5 — Control plane & security | decomposed when M4 is accepted | Not started |
+| Polyglot SDKs (the last milestone) | decomposed when every milestone before it is accepted | Not started |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. A milestone's plan is approved by the maintainer before its first work package starts.
 

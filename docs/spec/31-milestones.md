@@ -10,9 +10,10 @@ Acceptance: (1) a Rust caller calls a Rust responder through 3 nodes on Redis; (
 Scope: `AT_LEAST_ONCE` + redelivery; idempotency & dedup (all [§14](14-idempotency-dedup.md) rules); retries & backoff & safety rules; attempt timeouts; broadcast + collect policies; quotas (rate, concurrency, exact & local); responder capacity & `group_max_in_flight`; `OVERLOADED`; `wait_for_responder` (both modes); `progress_interval`; registration ownership on resume (the owning Client recorded on the registration, so a resume naming another instance's `reg_id` is refused, [§18.2](18-responders.md)).
 Acceptance: chaos tests (random node/responder kills, notification drops) show: no lost ALO calls before deadline; duplicates with the same key never start a second execution while the first is in flight (with `stop_grace` unset; with it set, only after `stop_grace`); quotas exact under concurrency (±0 for exact mode); collect policies correct.
 
-## M3 — Streaming & polyglot SDKs
-Scope: request-stream, stream-request, channel with credits, idle timeouts, half-close, interruption; Java, TypeScript, Python runtimes + codegen + test kits; capability negotiation & support window hardened (mixed-version test matrix).
-Acceptance: a slow consumer bounds backend memory to the window; cross-language matrix (each SDK as caller × each SDK as responder) passes for all patterns; mixed SDK versions interoperate.
+## M3 — Streaming (Rust only)
+Scope: decided first, each as an ADR: span ids stored or derived ([§28.1](28-observability.md)), whether the `CallHeader` payload is item 1 of a stream and counts against the grant, the byte side of the initial grant, and who numbers a half-close; request-stream, stream-request and channel over the gRPC edge; credits, sequence numbers, item limits and per-item validation, half-close, idle timeouts, the call deadline delivered to both sides, a caller's detach or disconnect cancelling the stream; `STREAM_INTERRUPTED` when the node carrying a stream is lost and when a draining node's `node.stream_drain_grace` runs out; the Backend's stream methods and the stream sweep on both adapters; the Rust SDK's caller and responder streaming APIs, Rust codegen for the three patterns and the runtime version check a stub declares; capability negotiation (the node reads the caller's capabilities and `Hello.protocol`, both sides gate features on them, `streams` is a capability); `ostrel_stream_items_total`.
+Acceptance: (1) a Rust caller and a Rust responder complete each of the three patterns through 3 nodes on Redis; (2) a slow consumer bounds backend memory to the window, on both backends; (3) killing the node that carries a stream ends both sides `STREAM_INTERRUPTED` within `lease_ttl` + reaper interval; (4) a stream with no traffic ends at its idle timeout, and a draining node ends its streams after `node.stream_drain_grace`; (5) a caller that does not list `streams` is refused a streaming op and its unary calls still work; (6) the conformance suite passes on both backends, with only the crypto and audit codes (F69, F70) not run.
+Not in M3: the Java, TypeScript and Python SDKs and the mixed-version matrix ([the last milestone](#polyglot-sdks-the-last-milestone)); request-stream over SSE; encryption of stream items; emitting spans and OTLP export (only the span id decision is made here).
 
 ## M4 — External edge & users
 Scope: HTTP+SSE listener (request-response, broadcast, request-stream, async calls, call resources, problem+json, JSON transcoding); User auth (issuers, JWKS cache, attribute mappings); tenancy; visibility labels & servability; custom metadata; CORS option.
@@ -21,6 +22,11 @@ Acceptance: the same op callable via gRPC and HTTP with identical dedup behaviou
 ## M5 — Control plane & security
 Scope: Admin API, UI, CLI, MCP with Control auth & roles; payload encryption (static, then aws-kms) with DEK lifecycle; audit log; `private_key_jwt`; payload inspection; full metrics set.
 Acceptance: UI shows effective policy sources; payload view audited; KMS calls per node bounded by DEK rotation (verified with a KMS mock); disabling a tenant key makes only that tenant's payloads unreadable, within the bound stated in [§27.3](27-payload-encryption.md) (`dek_cache.ttl`).
+
+## Polyglot SDKs (the last milestone)
+Moved out of M3 ([ADR 0133](../adr/0133-the-roadmap-after-m2-rescoped.md)); it follows every other milestone, and is numbered when the milestones before it are rescoped.
+Scope: Java, TypeScript, Python runtimes + codegen + test kits; the support window hardened (mixed-version test matrix).
+Acceptance: cross-language matrix (each SDK as caller × each SDK as responder) passes for all patterns; mixed SDK versions interoperate.
 
 ## Performance targets (all milestones)
 
