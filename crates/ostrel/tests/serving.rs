@@ -196,6 +196,122 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
     Ok(())
 }
 
+const SERVES: &str = "this node serves a port";
+const BOUND: &str = "this node bound a port";
+
+/// The `address` of each line of `lines` that says `msg`, in the order they were logged.
+fn addresses_of(lines: &[serde_json::Value], msg: &str) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|line| line["msg"] == msg)
+        .filter_map(|line| line["address"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Where the first line of `lines` that says `msg` of `address` is.
+fn position_of(lines: &[serde_json::Value], msg: &str, address: &str) -> Option<usize> {
+    lines
+        .iter()
+        .position(|line| line["msg"] == msg && line["address"] == address)
+}
+
+/// A config of two gRPC Listeners, the second on `second`.
+fn config_with_second_listener(second: &str) -> String {
+    config().replacen(
+        "control:\n  bind",
+        &format!("  - name: second\n    kind: grpc\n    bind: {second}\ncontrol:\n  bind"),
+        1,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_binds_every_port_before_any_of_its_control_and_data_ports_serves() -> Ok {
+    let path = config_file(
+        "serving-bind-before-serve",
+        &config_with_second_listener("127.0.0.1:0"),
+    )?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let watching = async {
+        logs.until_logged("this node is ready").await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let (served, watched) = tokio::join!(Box::pin(serving), watching);
+    served?;
+    watched?;
+
+    let lines = logs.lines();
+    let bound = addresses_of(&lines, BOUND);
+    assert_eq!(
+        bound.len(),
+        4,
+        "ops, control and two data listeners: {bound:?}"
+    );
+    let last_bound = bound
+        .iter()
+        .filter_map(|address| position_of(&lines, BOUND, address))
+        .max()
+        .ok_or("no port was bound")?;
+    for address in &bound[1..] {
+        let serves = position_of(&lines, SERVES, address)
+            .ok_or_else(|| format!("{address} was bound and never served: {lines:?}"))?;
+        assert!(
+            last_bound < serves,
+            "{address} served before every port was bound: {lines:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_second_data_listener_cannot_bind_served_on_none_of_its_control_and_data_ports()
+-> Ok {
+    let held = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let path = config_file(
+        "serving-second-listener-held",
+        &config_with_second_listener(&held.local_addr()?.to_string()),
+    )?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let logs = Captured::default();
+
+    let aborted = Box::pin(serve(&cli, &secrets, std::future::pending()))
+        .with_subscriber(logger_of(&logs))
+        .await;
+
+    assert_eq!(
+        aborted.err().map(|abort| abort.to_string()),
+        Some(format!(
+            "cannot bind {}: Address already in use (os error 98)",
+            held.local_addr()?
+        ))
+    );
+    let lines = logs.lines();
+    let bound = addresses_of(&lines, BOUND);
+    assert_eq!(
+        bound.len(),
+        3,
+        "ops, control and the first data listener: {bound:?}"
+    );
+    assert_eq!(
+        addresses_of(&lines, SERVES)
+            .into_iter()
+            .filter(|address| bound[1..].contains(address))
+            .count(),
+        0,
+        "a control or data port served although the node did not start: {lines:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_refuses_to_start_on_a_listener_this_release_cannot_serve() -> Ok {
     let with_http = "\
